@@ -17,3 +17,5 @@ Alpha.2 adds all ten Library methods to Lite, Full and Server. The [v1 source in
 Local Windows checks passed 426 data tests, 25 policy tests, 10 Library tests, and two Playwright scenarios including a console scan of a temporary WAV. A 20-tone folder round-tripped edits through the v1 reader. Cargo deny passed. The release engine test filtered and sorted 10,000 indexed synthetic tracks and produced 50 JSON rows in 13.6 ms. This single measurement excludes initial scanning and WebSocket transfer. Reproduce with `cargo test --release -p amp-library --lib first_page_through_engine -- --nocapture`.
 
 Artwork returns an inline PNG data URL to avoid exposing a filesystem route. Unregistered IDs change on file moves. The signing and GitHub plan restrictions from A still apply.
+
+Windows workspace total was 472 passed. Desktop library.stats returned zero counts on a fresh profile. CI caught missing Node type declarations for the generated WAV test. Adding the types to the test workspace fixed local lint without changing the app.
