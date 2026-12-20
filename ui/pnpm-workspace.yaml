@@ -1,0 +1,6 @@
+packages:
+  - app
+  - kit
+  - api
+allowBuilds:
+  esbuild: true

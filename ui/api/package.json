@@ -1,0 +1,9 @@
+{
+  "name": "@amp/api",
+  "private": true,
+  "type": "module",
+  "exports": {".": "./client.ts", "./types": "./types.ts"},
+  "dependencies": {"@tauri-apps/api": "^2.9.0"},
+  "scripts": {"test": "vitest run"},
+  "devDependencies": {"vitest": "^4.0.0"}
+}

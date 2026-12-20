@@ -1,0 +1,14 @@
+[package]
+publish = false
+name="amp-core"
+version="2.0.0-alpha.1"
+edition="2024"
+[dependencies]
+amp-engine-sdk={path="../amp-engine-sdk"}
+async-trait="0.1"
+tokio={version="1",features=["full"]}
+serde_json="1"
+tempfile="3"
+futures-util="0.3"
+[dev-dependencies]
+amp-demo={path="../engines/demo"}

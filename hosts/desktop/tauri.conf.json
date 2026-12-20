@@ -1,0 +1,42 @@
+{
+  "productName": "AMP Verse v2",
+  "identifier": "cloud.gitwide.ampverse.v2",
+  "build": {
+    "frontendDist": "../../ui/app/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "AMP Verse v2",
+        "url": "dev/engines",
+        "width": 1000,
+        "height": 760
+      }
+    ],
+    "security": {
+      "capabilities": [
+        {
+          "identifier": "console",
+          "windows": [
+            "main"
+          ],
+          "permissions": [
+            "core:event:allow-listen",
+            "core:event:allow-unlisten"
+          ]
+        }
+      ],
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}

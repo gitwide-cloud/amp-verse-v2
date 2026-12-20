@@ -1,0 +1,367 @@
+use amp_engine_sdk::*;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+type Job = (Request, oneshot::Sender<Outcome>);
+struct Entry {
+    manifest: Manifest,
+    state: &'static str,
+    tx: Option<mpsc::Sender<Job>>,
+}
+struct Inner {
+    profile: PathBuf,
+    settings: Mutex<Value>,
+    registry: Mutex<BTreeMap<EngineId, Entry>>,
+    bus: broadcast::Sender<Announcement>,
+    seq: Mutex<BTreeMap<EngineId, u64>>,
+    log: Mutex<()>,
+}
+#[derive(Clone)]
+pub struct Core(Arc<Inner>);
+fn core_id() -> EngineId {
+    "core".parse().unwrap()
+}
+fn failed() -> ApiError {
+    ApiError::new(ErrorCode::Failed, "The operation failed.")
+}
+impl Core {
+    pub fn new(profile: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(profile.join("logs"))?;
+        let settings = match fs::read(profile.join("settings.json")) {
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
+            Err(e) => return Err(e),
+        };
+        if !settings.is_object() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let manifest = Manifest {
+            id: core_id(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            methods: [
+                "manifest",
+                "ping",
+                "settings.get",
+                "settings.set",
+                "log.tail",
+            ]
+            .map(MethodSpec::local)
+            .into(),
+            topics: vec!["core.engines".into()],
+            depends_on: vec![],
+        };
+        let registry = BTreeMap::from([(
+            core_id(),
+            Entry {
+                manifest,
+                state: "running",
+                tx: None,
+            },
+        )]);
+        Ok(Self(Arc::new(Inner {
+            profile,
+            settings: Mutex::new(settings),
+            registry: Mutex::new(registry),
+            bus: broadcast::channel(1024).0,
+            seq: Mutex::default(),
+            log: Mutex::default(),
+        })))
+    }
+    pub fn subscribe(&self) -> broadcast::Receiver<Announcement> {
+        self.0.bus.subscribe()
+    }
+    fn state(&self, id: &EngineId, state: &'static str) {
+        let mut registry = self.0.registry.lock().unwrap();
+        let entry = registry.get_mut(id).unwrap();
+        entry.state = state;
+        if state == "failed" {
+            entry.tx = None
+        }
+        self.announce(&core_id(), "core.engines", json!({"id":id,"state":state}));
+    }
+    pub async fn install<E: Engine>(
+        &self,
+        make: impl Fn() -> E + Send + 'static,
+    ) -> Result<(), ApiError> {
+        let engine = make();
+        let manifest = engine.manifest();
+        let id = manifest.id.clone();
+        let dir = self.0.profile.join("engines").join(id.as_str());
+        fs::create_dir_all(&dir).map_err(|_| failed())?;
+        let ctx = Ctx::new(id.clone(), dir, Arc::new(self.clone()));
+        let (tx, mut rx) = mpsc::channel::<Job>(256);
+        {
+            let mut reg = self.0.registry.lock().unwrap();
+            if reg.contains_key(&id)
+                || manifest
+                    .depends_on
+                    .iter()
+                    .any(|d| !reg.get(d).is_some_and(|r| r.state == "running"))
+            {
+                return Err(failed());
+            }
+            reg.insert(
+                id.clone(),
+                Entry {
+                    manifest,
+                    state: "starting",
+                    tx: Some(tx),
+                },
+            );
+        }
+        let core = self.clone();
+        let (ready, wait) = oneshot::channel();
+        tokio::spawn(async move {
+            let mut ready = Some(ready);
+            let mut previous = None;
+            let mut engine = engine;
+            loop {
+                let mut job = None;
+                let run = async {
+                    engine.start(ctx.clone()).await?;
+                    core.state(&id, "running");
+                    if let Some(signal) = ready.take() {
+                        let _ = signal.send(Ok(()));
+                    }
+                    while let Some((req, reply)) = rx.recv().await {
+                        if reply.is_closed() {
+                            continue;
+                        }
+                        job = Some(reply);
+                        let result = engine.handle(req, &ctx).await;
+                        let _ = job.take().unwrap().send(result);
+                    }
+                    engine.stop().await;
+                    Ok::<(), ApiError>(())
+                };
+                use futures_util::FutureExt;
+                match std::panic::AssertUnwindSafe(run).catch_unwind().await {
+                    Ok(Ok(())) => {
+                        core.state(&id, "stopped");
+                        break;
+                    }
+                    Err(_)
+                        if previous
+                            .is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(60)) =>
+                    {
+                        previous = Some(Instant::now());
+                        core.state(&id, "restarting");
+                        engine = make();
+                    }
+                    _ => {
+                        core.state(&id, "failed");
+                        break;
+                    }
+                }
+            }
+        });
+        wait.await.unwrap_or_else(|_| Err(failed()))
+    }
+    pub async fn stop(&self) {
+        let mut events = self.subscribe();
+        {
+            for e in self.0.registry.lock().unwrap().values_mut() {
+                e.tx = None
+            }
+        }
+        while self
+            .0
+            .registry
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, e)| id.as_str() != "core" && !matches!(e.state, "stopped" | "failed"))
+        {
+            let _ = events.recv().await;
+        }
+    }
+    pub async fn request(&self, mut req: Request, origin: Origin) -> Reply {
+        req.origin = origin;
+        let id = req.id;
+        let start = Instant::now();
+        let mut record = json!({"engine":req.engine,"origin":req.origin.kind()});
+        let outcome = self.route(req, &mut record).await;
+        record["elapsed_ms"] = json!(start.elapsed().as_millis());
+        record["outcome"] = match &outcome {
+            Outcome::Ok(_) => json!("ok"),
+            Outcome::Error(e) => json!(e.code),
+        };
+        if self.log(record).is_err() {
+            eprintln!("Could not write the Core log.")
+        }
+        Reply { id, outcome }
+    }
+    async fn route(&self, req: Request, record: &mut Value) -> Outcome {
+        let (tx, ms) = {
+            let reg = self.0.registry.lock().unwrap();
+            let Some(entry) = reg.get(&req.engine) else {
+                return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed.");
+            };
+            let Some(spec) = entry.manifest.methods.iter().find(|m| m.name == req.method) else {
+                return Outcome::error(ErrorCode::NotImplemented, "Method is not implemented.");
+            };
+            record["method"] = json!(spec.name);
+            if !spec.allowed.contains(&req.origin.kind()) {
+                return Outcome::error(ErrorCode::Denied, "Permission denied.");
+            }
+            if !matches!(entry.state, "running" | "restarting") {
+                return Outcome::Error(failed());
+            }
+            (entry.tx.clone(), spec.timeout_ms)
+        };
+        let work = async {
+            if req.engine.as_str() == "core" {
+                return self.builtin(req);
+            }
+            let Some(tx) = tx else {
+                return Outcome::Error(failed());
+            };
+            let (reply, wait) = oneshot::channel();
+            match tx.try_send((req, reply)) {
+                Ok(()) => wait.await.unwrap_or_else(|_| Outcome::Error(failed())),
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    Outcome::error(ErrorCode::Busy, "Engine is busy.")
+                }
+                Err(_) => Outcome::Error(failed()),
+            }
+        };
+        tokio::time::timeout(Duration::from_millis(ms), work)
+            .await
+            .unwrap_or_else(|_| Outcome::error(ErrorCode::Timeout, "Request timed out."))
+    }
+    fn builtin(&self, req: Request) -> Outcome {
+        let p = req.params;
+        match req.method.as_str() {
+            "ping" => Outcome::Ok(json!("pong")),
+            "manifest" => Outcome::Ok(Value::Array(
+                self.0
+                    .registry
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .map(|entry| {
+                        let mut m = json!(entry.manifest);
+                        m["state"] = json!(entry.state);
+                        m
+                    })
+                    .collect(),
+            )),
+            "log.tail" => {
+                let _lock = self.0.log.lock().unwrap();
+                let log =
+                    fs::read_to_string(self.0.profile.join("logs/core.log")).unwrap_or_default();
+                let mut lines: Vec<Value> = log
+                    .lines()
+                    .rev()
+                    .take(p["limit"].as_u64().unwrap_or(100).min(1000) as usize)
+                    .filter_map(|l| serde_json::from_str(l).ok())
+                    .collect();
+                lines.reverse();
+                Outcome::Ok(json!(lines))
+            }
+            _ => {
+                let Ok(id) = serde_json::from_value::<EngineId>(p["engine"].clone()) else {
+                    return Outcome::error(ErrorCode::BadParams, "Choose an engine.");
+                };
+                if req.method == "settings.get" {
+                    return Outcome::Ok(self.get(&id));
+                }
+                if !p["value"].is_object() {
+                    return Outcome::error(ErrorCode::BadParams, "Settings must be an object.");
+                }
+                match self.set(&id, p["value"].clone()) {
+                    Ok(()) => Outcome::Ok(Value::Null),
+                    Err(e) => Outcome::Error(e),
+                }
+            }
+        }
+    }
+    fn log(&self, record: Value) -> io::Result<()> {
+        let _lock = self.0.log.lock().unwrap();
+        let path = self.0.profile.join("logs/core.log");
+        let line = record.to_string();
+        if path
+            .metadata()
+            .is_ok_and(|m| m.len() + line.len() as u64 + 1 > 5_000_000)
+        {
+            let old = path.with_extension("log.1");
+            if old.exists() {
+                fs::rename(&old, path.with_extension("log.2"))?
+            }
+            fs::rename(&path, old)?;
+        }
+        writeln!(
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?,
+            "{line}"
+        )
+    }
+}
+#[async_trait::async_trait]
+impl Backend for Core {
+    fn announce(&self, id: &EngineId, topic: &str, data: Value) {
+        if !topic
+            .strip_prefix(id.as_str())
+            .is_some_and(|s| s.starts_with('.'))
+        {
+            return;
+        }
+        let mut seq = self.0.seq.lock().unwrap();
+        let n = seq.entry(id.clone()).or_default();
+        *n += 1;
+        let _ = self.0.bus.send(Announcement {
+            engine: id.clone(),
+            topic: topic.into(),
+            seq: *n,
+            data,
+        });
+    }
+    async fn ask(&self, from: &EngineId, engine: EngineId, method: &str, params: Value) -> Outcome {
+        let origin = Origin::Engine {
+            engine: from.clone(),
+        };
+        self.request(
+            Request {
+                id: 0,
+                engine,
+                method: method.into(),
+                params,
+                origin: origin.clone(),
+            },
+            origin,
+        )
+        .await
+        .outcome
+    }
+    fn get(&self, id: &EngineId) -> Value {
+        self.0
+            .settings
+            .lock()
+            .unwrap()
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or(json!({}))
+    }
+    fn set(&self, id: &EngineId, value: Value) -> Result<(), ApiError> {
+        let mut settings = self.0.settings.lock().unwrap();
+        let mut next = settings.clone();
+        next[id.as_str()] = value;
+        let mut file = tempfile::NamedTempFile::new_in(&self.0.profile).map_err(|_| failed())?;
+        serde_json::to_writer(&mut file, &next).map_err(|_| failed())?;
+        file.as_file().sync_all().map_err(|_| failed())?;
+        file.persist(self.0.profile.join("settings.json"))
+            .map_err(|_| failed())?;
+        *settings = next;
+        Ok(())
+    }
+}
