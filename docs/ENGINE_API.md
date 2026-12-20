@@ -52,3 +52,24 @@ Core writes `<profile>/settings.json` by atomic replacement and preserves unknow
 The TypeScript client in `ui/api/client.ts` chooses the transport for `request(engine, method, params)` and `subscribe(topics, cb)`. Tauri uses the command `api_send(envelope)` and event `api` for replies and announcements on desktop and, from Phase Q, Android. Browsers open a WebSocket at `GET /api` and send one envelope per text frame. Until Phase J the server binds only to `127.0.0.1:18790`.
 
 Edit [amp-api](../crates/amp-api/src/lib.rs) for wire changes. Run `bash tools/gen-ts.sh` to regenerate `ui/api/types.ts` with ts-rs and commit the result. CI checks for drift.
+
+## Library
+
+All methods allow LocalUi. The timeout is 5,000 ms except `rescan` at 300,000 ms. See [the generated types](../ui/api/library.ts). Pass an empty object when no fields are required.
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| add_folder | {path} absolute directory | null. Registers the folder. Call rescan to index it. |
+| remove_folder | {path} | null. Drops the index and registration without removing files. |
+| folders | {} | Array of registered paths |
+| rescan | {folder?} | Stats after scanning one registered folder or all folders |
+| songs | {query?, sort?, offset, limit} | Page with total and songs. Offset starts at zero. Limit is 1 to 1,000. |
+| song | {id} | Song with tags, manual cues and preparation summary |
+| set_tags | {id, tags} | null. Partial update. Pass null for an individual field to clear its override. Rating is 0 to 5. |
+| set_cues | {id, cues} | null. Replaces up to 128 manual cues and preserves automatic cues. |
+| artwork | {id, size} | PNG data URL bounded to size in pixels (1 to 1,024). Missing stored artwork returns not_found. |
+| stats | {} | Folder count, song count, total bytes and last scan in Unix milliseconds or null |
+
+Search matches all query words without case sensitivity across v1 columns. See [sort fields](../crates/engines/library/src/search/SOURCES.md). Prefix a field with a minus sign for descending order. Song IDs use the registered ID when available and a path-derived ID otherwise. Moving an unregistered file changes its ID.
+
+`library.scan` reports completed and total folder counts. `library.changed` carries added, changed and removed ID arrays. Engines receive a separate context for each build profile. Edits use the v1 revision guard so concurrent writes cannot silently replace a newer preparation.

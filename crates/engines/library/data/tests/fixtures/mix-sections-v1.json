@@ -1,0 +1,12 @@
+{
+  "cue_in": 0,
+  "cue_out": 120,
+  "bpm": 120,
+  "beat_offset": 0,
+  "manual_override": false,
+  "manual_cues": [],
+  "analysis": {"engine":"amp-prep-heuristic-6","duration":120,"tempo_confidence":0.9,"key_confidence":0.8,"reviewed":false},
+  "energy_profile_method":"amp-section-activity-1",
+  "auto_mix_sections": {"version":1,"engine":"amp-prep-heuristic-6","method":"amp-section-activity-1","duration":120,"entry":24,"exit":72,"minimum_passage":16},
+  "energy_profile": {"version":2,"duration":120,"step":2,"sections":[],"curve":[0.15,0.15,0.15,0.15,0.15,0.15,0.15,0.15,0.15,0.15,0.15,0.15,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.85,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2]}
+}

@@ -1,0 +1,168 @@
+use super::*;
+use std::{fs, sync::Arc, time::Instant};
+
+fn tone(hz: f64) -> Vec<u8> {
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend(1636u32.to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    for n in [1u16, 1] {
+        bytes.extend(n.to_le_bytes())
+    }
+    for n in [8000u32, 16000] {
+        bytes.extend(n.to_le_bytes())
+    }
+    for n in [2u16, 16] {
+        bytes.extend(n.to_le_bytes())
+    }
+    bytes.extend(b"data");
+    bytes.extend(1600u32.to_le_bytes());
+    for i in 0..800 {
+        bytes.extend(
+            ((10000. * (std::f64::consts::TAU * hz * i as f64 / 8000.).sin()) as i16).to_le_bytes(),
+        )
+    }
+    bytes
+}
+async fn call(e: &mut LibraryEngine, c: &Ctx, method: &str, params: Value) -> Value {
+    let req = Request {
+        id: 1,
+        engine: "library".parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::LocalUi,
+    };
+    match e.handle(req, c).await {
+        Outcome::Ok(v) => v,
+        Outcome::Error(err) => panic!("{method} {err:?}"),
+    }
+}
+#[tokio::test]
+async fn folder_scan_search_edit_and_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    for i in 0..20 {
+        fs::write(root.join(format!("Tone {i:02}.wav")), tone(220. + i as f64)).unwrap()
+    }
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), root.clone());
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    let folder = json!({"path":root});
+    call(&mut e, &c, "add_folder", folder.clone()).await;
+    assert_eq!(call(&mut e, &c, "folders", json!({})).await, json!([root]));
+    assert_eq!(
+        call(&mut e, &c, "rescan", json!({"folder":root})).await["songs"],
+        20
+    );
+    assert_eq!(
+        call(&mut e, &c, "stats", json!({})).await["total_size"],
+        32880
+    );
+    let page = call(
+        &mut e,
+        &c,
+        "songs",
+        json!({"query":"tone 09","sort":"title","offset":0,"limit":5}),
+    )
+    .await;
+    assert_eq!(page["total"], 1);
+    let id = &page["songs"][0]["id"];
+    assert!(id.is_string());
+    let params = json!({"id":id});
+    call(
+        &mut e,
+        &c,
+        "set_tags",
+        json!({"id":id,"tags":{"artist":"Synth","rating":4}}),
+    )
+    .await;
+    call(
+        &mut e,
+        &c,
+        "set_cues",
+        json!({"id":id,"cues":[{"id":"intro","label":"Intro","kind":"hot_cue","seconds":0.01}]}),
+    )
+    .await;
+    let audio = root.join("Tone 09.wav");
+    let mut saved = data::preparation::load(&audio).unwrap();
+    assert_eq!(saved.extensions["artist"], "Synth");
+    assert_eq!(saved.manual_cues[0].label, "Intro");
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(16, 16)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let key = data::artwork::save(&root, &png.into_inner()).unwrap();
+    saved.extensions.insert("artwork_id".into(), json!(key));
+    data::preparation::save(&root, Path::new("Tone 09.wav"), &saved).unwrap();
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    let song = call(&mut e, &c, "song", params).await;
+    assert_eq!(song["tags"]["rating"], 4);
+    assert_eq!(song["cues"][0]["id"], "intro");
+    let url = call(&mut e, &c, "artwork", json!({"id":id,"size":8})).await;
+    let bytes = STANDARD
+        .decode(
+            url.as_str()
+                .unwrap()
+                .strip_prefix("data:image/png;base64,")
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 8);
+    call(&mut e, &c, "remove_folder", folder).await;
+    assert_eq!(call(&mut e, &c, "stats", json!({})).await["songs"], 0);
+    assert!(audio.exists());
+    let events = fake.events.lock().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.topic == "library.scan" && e.data["completed"] == 1)
+    );
+    assert_eq!(
+        events.last().unwrap().data["removed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        20
+    );
+}
+#[tokio::test]
+async fn first_page_through_engine() {
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), PathBuf::new());
+    let mut e = LibraryEngine::default();
+    for i in 0..10_000 {
+        let path = PathBuf::from(format!("{i}.wav"));
+        e.index.insert(
+            data::Track {
+                title: format!("Tone {i:04}"),
+                path: path.clone(),
+                preparation: Default::default(),
+            },
+            Location {
+                folder: PathBuf::new(),
+                root: PathBuf::new(),
+                relative: path,
+                id: i.to_string(),
+                size: 0,
+                modified: None,
+            },
+        );
+    }
+    let start = Instant::now();
+    let page = call(
+        &mut e,
+        &c,
+        "songs",
+        json!({"query":"tone","sort":"title","offset":0,"limit":50}),
+    )
+    .await;
+    let elapsed = start.elapsed();
+    assert_eq!(page["total"], 10000);
+    assert_eq!(page["songs"][49]["title"], "Tone 0049");
+    eprintln!("Indexed songs first page {elapsed:?}");
+    if !cfg!(debug_assertions) {
+        assert!(elapsed.as_millis() < 150)
+    }
+}

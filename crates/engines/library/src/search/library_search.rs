@@ -1,0 +1,189 @@
+//! Shared native Library search, used by Library, Player and DJ source browsers.
+//! Read-only: callers retain source membership/order and own module actions.
+use amp_library_data::Track;
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct Query {
+    words: Vec<String>,
+}
+impl Query {
+    pub(super) fn new(text: &str) -> Self {
+        Self {
+            words: text.split_whitespace().map(str::to_lowercase).collect(),
+        }
+    }
+    pub(super) fn matches(&self, track: &Track) -> bool {
+        if self.words.is_empty() {
+            return true;
+        }
+        let mut text = format!("{} {}", track.title, track.path.display());
+        for (key, _, _, _) in super::track_columns::FIELDS {
+            text.push(' ');
+            text.push_str(&super::track_columns::cell(track, key));
+        }
+        let text = text.to_lowercase();
+        self.words.iter().all(|word| text.contains(word))
+    }
+}
+
+#[cfg(test)]
+mod browser {
+    use super::*;
+    use amp_library_data::Library;
+    /// Bound to an immutable browser snapshot. Reset on the existing capture event;
+    /// no timer, filesystem reads or preparation writes are needed for filtering.
+    #[derive(Default)]
+    pub(super) struct Search {
+        query: Query,
+        input: Vec<usize>,
+        matching: Vec<usize>,
+        music_only: bool,
+        ready: bool,
+    }
+    impl Search {
+        #[cfg(test)]
+        pub(super) fn filter(
+            &mut self,
+            input: Vec<usize>,
+            query: &str,
+            library: &Library,
+        ) -> Vec<usize> {
+            self.filter_source(input, query, library, false)
+        }
+        pub(super) fn filter_music(
+            &mut self,
+            input: Vec<usize>,
+            query: &str,
+            library: &Library,
+        ) -> Vec<usize> {
+            self.filter_source(input, query, library, true)
+        }
+        fn filter_source(
+            &mut self,
+            input: Vec<usize>,
+            query: &str,
+            library: &Library,
+            music_only: bool,
+        ) -> Vec<usize> {
+            let query = Query::new(query);
+            if self.ready
+                && self.query == query
+                && self.input == input
+                && self.music_only == music_only
+            {
+                return self.matching.clone();
+            }
+            self.matching = input
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    library.tracks.get(i).is_some_and(|track| {
+                        (!music_only
+                            || amp_library_data::media_kind::is_music(
+                                &track.path,
+                                &track.preparation,
+                            ))
+                            && query.matches(track)
+                    })
+                })
+                .collect();
+            self.query = query;
+            self.input = input;
+            self.music_only = music_only;
+            self.ready = true;
+            self.matching.clone()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn fixture() -> Library {
+            let mut song = Track {
+                path: "Music/Singer/Record/song.mp3".into(),
+                title: "Filename title".into(),
+                preparation: Default::default(),
+            };
+            song.preparation
+                .extensions
+                .insert("title".into(), serde_json::json!("September"));
+            song.preparation
+                .extensions
+                .insert("artist".into(), serde_json::json!("Earth Wind Fire"));
+            song.preparation
+                .extensions
+                .insert("album".into(), serde_json::json!("Greatest Hits"));
+            let mut podcast = song.clone();
+            podcast.path = "Podcasts/episode.mp3".into();
+            podcast
+                .preparation
+                .extensions
+                .insert("media_kind".into(), serde_json::json!("podcast"));
+            Library {
+                tracks: vec![song, podcast],
+                tree: amp_library_data::Folder {
+                    name: "Music".into(),
+                    folders: vec![],
+                    tracks: vec![0, 1],
+                },
+            }
+        }
+        #[test]
+        fn library_and_source_browsers_share_case_insensitive_cross_field_search() {
+            let library = fixture();
+            let before = serde_json::to_value(&library).unwrap();
+            let mut browser = Search::default();
+            for text in [
+                " SEPTEMBER wind  hits ",
+                "record September",
+                "Filename FIRE",
+            ] {
+                let query = Query::new(text);
+                let expected: Vec<_> = library
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, track)| query.matches(track))
+                    .map(|(i, _)| i)
+                    .collect();
+                assert_eq!(browser.filter(vec![0, 1], text, &library), expected);
+            }
+            assert!(
+                browser
+                    .filter(vec![0, 1], "other singer", &library)
+                    .is_empty()
+            );
+            assert_eq!(serde_json::to_value(&library).unwrap(), before);
+        }
+        #[test]
+        fn dj_excludes_speech_but_player_preserves_membership_order_and_duplicates() {
+            let library = fixture();
+            let mut search = Search::default();
+            assert_eq!(
+                search.filter(vec![1, 0, 0, 99], "", &library),
+                vec![1, 0, 0]
+            );
+            assert_eq!(
+                search.filter_music(vec![1, 0, 0, 99], "", &library),
+                vec![0, 0]
+            );
+            assert_eq!(
+                search.filter(vec![1, 0, 0, 99], "", &library),
+                vec![1, 0, 0]
+            );
+        }
+        #[test]
+        fn captured_snapshot_refresh_replaces_search_results() {
+            let mut library = fixture();
+            let mut search = Search::default();
+            assert_eq!(search.filter(vec![0], "september", &library), vec![0]);
+            library.tracks[0]
+                .preparation
+                .extensions
+                .insert("title".into(), serde_json::json!("New title"));
+            search = Search::default();
+            assert!(search.filter(vec![0], "september", &library).is_empty());
+            assert_eq!(search.filter(vec![0], "new wind", &library), vec![0]);
+        }
+    }
+}

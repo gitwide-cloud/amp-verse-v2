@@ -20,6 +20,10 @@ pub async fn start() -> io::Result<Core> {
     core.install(amp_demo::Demo::default)
         .await
         .map_err(|_| io::Error::other("Demo engine failed to start"))?;
+    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    core.install(amp_library::LibraryEngine::default)
+        .await
+        .map_err(|_| io::Error::other("Library failed to start"))?;
     Ok(core)
 }
 

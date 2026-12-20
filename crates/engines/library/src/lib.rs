@@ -1,0 +1,454 @@
+mod metadata;
+mod search;
+pub mod wire;
+use amp_engine_sdk::*;
+use amp_library_data as data;
+use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::Cursor,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use wire::*;
+
+#[cfg(test)]
+#[ctor::ctor]
+fn isolate() {
+    data::test_profile::isolate();
+    data::coordination::set_profile(std::env::var_os("AMP_DEVICE_CONFIG_DIR").unwrap().into())
+        .unwrap();
+}
+
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::BadParams, "Check the library parameters.")
+}
+fn failed() -> ApiError {
+    ApiError::new(
+        ErrorCode::Failed,
+        "The library operation failed. Check folder access.",
+    )
+}
+fn missing() -> ApiError {
+    ApiError::new(
+        ErrorCode::NotFound,
+        "The requested library item was not found.",
+    )
+}
+fn parse<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
+    serde_json::from_value(value).map_err(|_| bad())
+}
+
+struct Location {
+    folder: PathBuf,
+    root: PathBuf,
+    relative: PathBuf,
+    id: String,
+    size: u64,
+    modified: Option<SystemTime>,
+}
+struct Index {
+    library: data::Library,
+    locations: Vec<Location>,
+    ids: HashMap<String, usize>,
+}
+impl Default for Index {
+    fn default() -> Self {
+        Self {
+            library: data::Library {
+                tracks: vec![],
+                tree: data::Folder {
+                    name: String::new(),
+                    folders: vec![],
+                    tracks: vec![],
+                },
+            },
+            locations: vec![],
+            ids: HashMap::new(),
+        }
+    }
+}
+impl Index {
+    fn insert(&mut self, track: data::Track, location: Location) {
+        if self.ids.contains_key(&location.id) {
+            return;
+        }
+        self.ids.insert(location.id.clone(), self.locations.len());
+        self.locations.push(location);
+        self.library.tracks.push(track);
+    }
+    fn row(&self, i: usize) -> SongRow {
+        let loc = &self.locations[i];
+        let track = &self.library.tracks[i];
+        SongRow {
+            id: loc.id.clone(),
+            title: track.title.clone(),
+            path: loc.root.join(&loc.relative).to_string_lossy().into_owned(),
+            size: loc.size,
+        }
+    }
+    fn lookup(&self, id: &str) -> Result<usize, ApiError> {
+        self.ids.get(id).copied().ok_or_else(missing)
+    }
+    fn replace(&mut self, folder: &Path, tracks: Vec<(data::Track, Location)>) -> Changed {
+        let old = std::mem::take(self);
+        let mut previous = HashMap::new();
+        for (track, loc) in old.library.tracks.into_iter().zip(old.locations) {
+            if loc.folder == folder {
+                previous.insert(loc.id.clone(), (track, loc));
+            } else {
+                self.insert(track, loc)
+            }
+        }
+        let mut change = Changed {
+            added: vec![],
+            changed: vec![],
+            removed: vec![],
+        };
+        for (track, loc) in tracks {
+            if self.ids.contains_key(&loc.id) {
+                continue;
+            }
+            match previous.remove(&loc.id) {
+                None => change.added.push(loc.id.clone()),
+                Some((t, l))
+                    if t.preparation != track.preparation
+                        || l.size != loc.size
+                        || l.modified != loc.modified
+                        || l.relative != loc.relative =>
+                {
+                    change.changed.push(loc.id.clone())
+                }
+                _ => {}
+            }
+            self.insert(track, loc);
+        }
+        change.removed.extend(previous.into_keys());
+        change
+    }
+}
+fn scan(folder: &Path) -> Result<Vec<(data::Track, Location)>, ApiError> {
+    let library = data::scan(folder).map_err(|_| failed())?;
+    library
+        .tracks
+        .into_iter()
+        .map(|track| {
+            let (root, relative) =
+                data::music_sources::owner(folder, &track.path).map_err(|_| failed())?;
+            let path = root.join(&relative);
+            let info = path.metadata().map_err(|_| failed())?;
+            let id = data::song_registry::registered_id(&track.preparation)
+                .map(str::to_owned)
+                .unwrap_or_else(|| data::song_registry::legacy_id(&path.to_string_lossy()));
+            Ok((
+                track,
+                Location {
+                    folder: folder.to_owned(),
+                    root,
+                    relative,
+                    id,
+                    size: info.len(),
+                    modified: info.modified().ok(),
+                },
+            ))
+        })
+        .collect()
+}
+#[derive(Default)]
+pub struct LibraryEngine {
+    folders: BTreeMap<PathBuf, String>,
+    index: Index,
+    last_scan: Option<u64>,
+}
+impl LibraryEngine {
+    fn stats(&self) -> Value {
+        json!(Stats {
+            folders: self.folders.len(),
+            songs: self.index.locations.len(),
+            total_size: self.index.locations.iter().map(|l| l.size).sum(),
+            last_scan: self.last_scan
+        })
+    }
+    fn save(&self, ctx: &Ctx) -> Result<(), ApiError> {
+        let mut settings = ctx.settings().get();
+        settings["folders"] = json!(self.folders.values().collect::<Vec<_>>());
+        ctx.settings().set(settings)
+    }
+    fn folder(&self, path: &str) -> Result<PathBuf, ApiError> {
+        self.folders
+            .iter()
+            .find(|(_, v)| v.as_str() == path)
+            .map(|(k, _)| k.clone())
+            .or_else(|| {
+                Path::new(path)
+                    .canonicalize()
+                    .ok()
+                    .filter(|p| self.folders.contains_key(p))
+            })
+            .ok_or_else(missing)
+    }
+    async fn rescan(&mut self, folders: Vec<PathBuf>, ctx: &Ctx) -> Result<Value, ApiError> {
+        let total = folders.len();
+        ctx.announce(
+            "library.scan",
+            Scan {
+                completed: 0,
+                total,
+            },
+        );
+        for (i, folder) in folders.into_iter().enumerate() {
+            let root = folder.clone();
+            let tracks = tokio::task::spawn_blocking(move || scan(&root))
+                .await
+                .map_err(|_| failed())??;
+            ctx.announce("library.changed", self.index.replace(&folder, tracks));
+            ctx.announce(
+                "library.scan",
+                Scan {
+                    completed: i + 1,
+                    total,
+                },
+            );
+        }
+        self.last_scan = Some(UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64);
+        Ok(self.stats())
+    }
+    async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        let p = req.params;
+        match req.method.as_str() {
+            "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
+            "stats" => Ok(self.stats()),
+            "add_folder" => {
+                let FolderParams { path } = parse(p)?;
+                if !Path::new(&path).is_absolute() {
+                    return Err(bad());
+                }
+                let folder = Path::new(&path).canonicalize().map_err(|_| missing())?;
+                if !folder.is_dir()
+                    || self
+                        .folders
+                        .keys()
+                        .any(|f| f != &folder && (f.starts_with(&folder) || folder.starts_with(f)))
+                {
+                    return Err(bad());
+                }
+                if !self.folders.contains_key(&folder) {
+                    self.folders.insert(folder.clone(), path);
+                    if let Err(e) = self.save(ctx) {
+                        self.folders.remove(&folder);
+                        return Err(e);
+                    }
+                }
+                Ok(Value::Null)
+            }
+            "remove_folder" => {
+                let FolderParams { path } = parse(p)?;
+                let folder = self.folder(&path)?;
+                let previous = self.folders.remove(&folder).unwrap();
+                if let Err(e) = self.save(ctx) {
+                    self.folders.insert(folder, previous);
+                    return Err(e);
+                }
+                ctx.announce("library.changed", self.index.replace(&folder, vec![]));
+                Ok(Value::Null)
+            }
+            "rescan" => {
+                let Rescan { folder } = parse(p)?;
+                let roots = match folder {
+                    Some(f) => vec![self.folder(&f)?],
+                    None => self.folders.keys().cloned().collect(),
+                };
+                self.rescan(roots, ctx).await
+            }
+            "songs" => {
+                let Songs {
+                    query,
+                    sort,
+                    offset,
+                    limit,
+                } = parse(p)?;
+                if !(1..=1000).contains(&limit) {
+                    return Err(bad());
+                }
+                let rows = search::indices(
+                    &self.index.library,
+                    &query.unwrap_or_default(),
+                    &sort.unwrap_or_default(),
+                );
+                Ok(json!(Page {
+                    total: rows.len(),
+                    songs: rows
+                        .into_iter()
+                        .skip(offset)
+                        .take(limit)
+                        .map(|i| self.index.row(i))
+                        .collect()
+                }))
+            }
+            "song" => {
+                let SongParams { id } = parse(p)?;
+                let i = self.index.lookup(&id)?;
+                let l = &self.index.locations[i];
+                let mut result = metadata::read(&l.root, &l.relative).map_err(|_| failed())?;
+                result
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(json!(self.index.row(i)).as_object().unwrap().clone());
+                Ok(result)
+            }
+            "artwork" => {
+                let Artwork { id, size } = parse(p)?;
+                let i = self.index.lookup(&id)?;
+                if !(1..=1024).contains(&size) {
+                    return Err(bad());
+                }
+                let track = &self.index.library.tracks[i];
+                let key = track
+                    .preparation
+                    .extensions
+                    .get("artwork_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(missing)?;
+                let bytes = data::artwork::read(&self.index.locations[i].root, key)
+                    .map_err(|_| failed())?
+                    .ok_or_else(missing)?;
+                thumbnail(bytes, size)
+            }
+            "set_tags" | "set_cues" => {
+                let (id, value, write) = if req.method == "set_tags" {
+                    let SetTags { id, tags } = parse(p)?;
+                    (
+                        id,
+                        tags,
+                        metadata::set_tags as fn(&Path, &Path, Value) -> Result<(), String>,
+                    )
+                } else {
+                    let SetCues { id, cues } = parse(p)?;
+                    (
+                        id,
+                        cues,
+                        metadata::set_cues as fn(&Path, &Path, Value) -> Result<(), String>,
+                    )
+                };
+                let i = self.index.lookup(&id)?;
+                let l = &self.index.locations[i];
+                write(&l.root, &l.relative, value).map_err(|_| bad())?;
+                let track = &mut self.index.library.tracks[i];
+                let path = l.root.join(&l.relative);
+                track.preparation = data::preparation::load(&path).map_err(|_| failed())?;
+                data::genres::read_embedded(&path, &mut track.preparation);
+                track.title = track
+                    .preparation
+                    .extensions
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        path.file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    });
+                ctx.announce(
+                    "library.changed",
+                    Changed {
+                        added: vec![],
+                        removed: vec![],
+                        changed: vec![id],
+                    },
+                );
+                Ok(Value::Null)
+            }
+            _ => Err(ApiError::new(
+                ErrorCode::NotImplemented,
+                "Unknown library method.",
+            )),
+        }
+    }
+}
+fn thumbnail(bytes: Vec<u8>, size: u32) -> Result<Value, ApiError> {
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err(failed());
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| failed())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|_| failed())?.thumbnail(size, size);
+    let mut out = Cursor::new(Vec::new());
+    image
+        .write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|_| failed())?;
+    Ok(json!(format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(out.into_inner())
+    )))
+}
+#[async_trait]
+impl Engine for LibraryEngine {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "library".parse().unwrap(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            methods: [
+                "add_folder",
+                "remove_folder",
+                "folders",
+                "rescan",
+                "songs",
+                "song",
+                "set_tags",
+                "set_cues",
+                "artwork",
+                "stats",
+            ]
+            .into_iter()
+            .map(|name| {
+                let mut spec = MethodSpec::local(name);
+                if name == "rescan" {
+                    spec.timeout_ms = 300_000
+                }
+                spec
+            })
+            .collect(),
+            topics: vec!["library.scan".into(), "library.changed".into()],
+            depends_on: vec![],
+        }
+    }
+    async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        #[cfg(not(test))]
+        data::coordination::set_profile(ctx.data_dir()).map_err(|_| failed())?;
+        let settings = ctx.settings().get();
+        if let Some(paths) = settings.get("folders") {
+            for path in parse::<Vec<String>>(paths.clone())? {
+                let root = PathBuf::from(&path);
+                if !root.is_absolute() {
+                    return Err(bad());
+                }
+                let folder = root.canonicalize().unwrap_or(root);
+                self.folders.insert(folder.clone(), path);
+                if folder.is_dir() {
+                    let _ = self.rescan(vec![folder], &ctx).await;
+                }
+            }
+        }
+        Ok(())
+    }
+    async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        match self.run(req, ctx).await {
+            Ok(value) => Outcome::Ok(value),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+    async fn stop(&mut self) {}
+}
+#[cfg(test)]
+mod tests;

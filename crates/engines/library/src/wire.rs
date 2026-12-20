@@ -1,0 +1,113 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+#[derive(Deserialize, TS)]
+pub struct FolderParams {
+    pub path: String,
+}
+#[derive(Deserialize, TS)]
+pub struct Rescan {
+    #[ts(optional)]
+    pub folder: Option<String>,
+}
+#[derive(Deserialize, TS)]
+pub struct Songs {
+    #[ts(optional)]
+    pub query: Option<String>,
+    #[ts(optional)]
+    pub sort: Option<String>,
+    pub offset: usize,
+    pub limit: usize,
+}
+#[derive(Deserialize, TS)]
+pub struct SongParams {
+    pub id: String,
+}
+#[derive(Deserialize, TS)]
+pub struct Artwork {
+    pub id: String,
+    pub size: u32,
+}
+#[derive(Deserialize, TS)]
+pub struct SetTags {
+    pub id: String,
+    #[ts(type = "Tags")]
+    pub tags: Value,
+}
+#[derive(Deserialize, TS)]
+pub struct SetCues {
+    pub id: String,
+    #[ts(type = "Cue[]")]
+    pub cues: Value,
+}
+#[derive(Serialize, TS)]
+pub struct SongRow {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub size: u64,
+}
+#[derive(Serialize, TS)]
+pub struct Page {
+    pub total: usize,
+    pub songs: Vec<SongRow>,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct Tags {
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    #[ts(optional = nullable)]
+    pub artist: Option<String>,
+    #[ts(optional = nullable)]
+    pub album: Option<String>,
+    #[ts(optional = nullable)]
+    pub genre: Option<String>,
+    #[ts(optional = nullable)]
+    pub year: Option<String>,
+    #[ts(optional = nullable)]
+    pub track: Option<String>,
+    #[ts(optional = nullable)]
+    pub rating: Option<u8>,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct Cue {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub seconds: f64,
+    #[ts(optional = nullable)]
+    pub number: Option<u16>,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct Preparation {
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    pub cue_in: f64,
+    pub cue_out: Option<f64>,
+}
+#[derive(Serialize, TS)]
+pub struct Song {
+    #[serde(flatten)]
+    pub row: SongRow,
+    pub tags: Tags,
+    pub cues: Vec<Cue>,
+    pub preparation: Preparation,
+}
+#[derive(Serialize, TS)]
+pub struct Stats {
+    pub folders: usize,
+    pub songs: usize,
+    pub total_size: u64,
+    pub last_scan: Option<u64>,
+}
+#[derive(Serialize, TS)]
+pub struct Changed {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+}
+#[derive(Serialize, TS)]
+pub struct Scan {
+    pub completed: usize,
+    pub total: usize,
+}

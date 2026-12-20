@@ -1,0 +1,101 @@
+# Library data provenance
+
+Ported from gitwide-cloud/amp-verse at 0312c7751c4af41de83697e278581619bbdf7c0e, MIT. Paths below are relative to that commit. The matching files live under this directory with the crates/amp-core prefix removed.
+
+The library owns scan, preparation, metadata and catalog persistence. Playlist, grid, policy and timeline types are required by the original validators and their round-trip tests. The ffplay prototype and its playback-only test were omitted. Analysis execution is disabled. The host supplies the v2 profile for device identity, work queues and exports. No fallback to the v1 profile is allowed.
+
+- crates/amp-core/Cargo.toml
+- LICENSE
+- crates/amp-core/src/analysis_queue.rs
+- crates/amp-core/src/artwork.rs
+- crates/amp-core/src/batch.rs
+- crates/amp-core/src/beat_timeline_cache.rs
+- crates/amp-core/src/beat_timeline.rs
+- crates/amp-core/src/beat_worker_protocol.rs
+- crates/amp-core/src/catalog_db.rs
+- crates/amp-core/src/catalog_id_seed_tests.rs
+- crates/amp-core/src/catalog_id_seed.rs
+- crates/amp-core/src/catalog_shards.rs
+- crates/amp-core/src/consolidate.rs
+- crates/amp-core/src/content_advisory.rs
+- crates/amp-core/src/coordination.rs
+- crates/amp-core/src/cue_policy.rs
+- crates/amp-core/src/edm_sections.rs
+- crates/amp-core/src/energy_profile.rs
+- crates/amp-core/src/engine_api.rs
+- crates/amp-core/src/functional_sections.rs
+- crates/amp-core/src/genres.rs
+- crates/amp-core/src/grid_review.rs
+- crates/amp-core/src/hype_sections.rs
+- crates/amp-core/src/import_organize.rs
+- crates/amp-core/src/key_timeline.rs
+- crates/amp-core/src/lib.rs
+- crates/amp-core/src/library_commits.rs
+- crates/amp-core/src/library_engine.rs
+- crates/amp-core/src/loudness_probe.rs
+- crates/amp-core/src/loudness_settings.rs
+- crates/amp-core/src/loudness.rs
+- crates/amp-core/src/media_kind.rs
+- crates/amp-core/src/memory.rs
+- crates/amp-core/src/mix_schedule.rs
+- crates/amp-core/src/music_annotations.rs
+- crates/amp-core/src/music_location.rs
+- crates/amp-core/src/music_sources.rs
+- crates/amp-core/src/offline.rs
+- crates/amp-core/src/playlist_import.rs
+- crates/amp-core/src/playlist_learning.rs
+- crates/amp-core/src/playlist_names.rs
+- crates/amp-core/src/playlist_source.rs
+- crates/amp-core/src/playlist_sync_contract.rs
+- crates/amp-core/src/playlist_text_import.rs
+- crates/amp-core/src/playlist_versions.rs
+- crates/amp-core/src/preparation.rs
+- crates/amp-core/src/review.rs
+- crates/amp-core/src/show.rs
+- crates/amp-core/src/smart_filters.rs
+- crates/amp-core/src/smart.rs
+- crates/amp-core/src/song_identity.rs
+- crates/amp-core/src/song_registry.rs
+- crates/amp-core/src/stem_mix.rs
+- crates/amp-core/src/storage.rs
+- crates/amp-core/src/test_profile.rs
+- crates/amp-core/src/transcripts.rs
+- crates/amp-core/src/transition_plan.rs
+- crates/amp-core/src/variable_schedule.rs
+- crates/amp-core/src/beat_worker_protocol/generated-worker-responses.json
+- crates/amp-core/src/beat_worker_protocol/tests.rs
+- crates/amp-core/src/content_advisory/hints.rs
+- crates/amp-core/src/content_advisory/policy.rs
+- crates/amp-core/src/content_advisory/review.rs
+- crates/amp-core/src/energy_profile/structure.rs
+- crates/amp-core/src/preparation/proposal_tests.rs
+- crates/amp-core/src/smart_filters/seasonal.rs
+- crates/amp-core/src/song_registry/activation.rs
+- crates/amp-core/src/song_registry/library_backup.rs
+- crates/amp-core/src/song_registry/migration_records.rs
+- crates/amp-core/src/song_registry/migration_stage.rs
+- crates/amp-core/src/song_registry/playlist.rs
+- crates/amp-core/src/song_registry/prepared_song.rs
+- crates/amp-core/src/song_registry/projection.rs
+- crates/amp-core/src/song_registry/registered_rescan.rs
+- crates/amp-core/src/song_registry/routing_tests.rs
+- crates/amp-core/src/song_registry/scan_plan.rs
+- crates/amp-core/src/song_registry/source_playlist.rs
+- crates/amp-core/src/song_registry/activation/tests.rs
+- crates/amp-core/tests/fixtures/content_presets.json
+- crates/amp-core/tests/fixtures/current-edm-passages.json
+- crates/amp-core/tests/fixtures/key-timeline-v1.json
+- crates/amp-core/tests/fixtures/mix-sections-v1.json
+- crates/amp-core/tests/fixtures/track_categories.json
+
+The shared timing and key dependency lives at crates/amp-dj-policy.
+
+- crates/amp-dj-policy/Cargo.toml
+- LICENSE
+- crates/amp-dj-policy/src/android_timing.rs
+- crates/amp-dj-policy/src/energy.rs
+- crates/amp-dj-policy/src/event_clock.rs
+- crates/amp-dj-policy/src/lib.rs
+- crates/amp-dj-policy/src/section_navigation.rs
+- crates/amp-dj-policy/src/source_timing.rs
+- crates/amp-dj-policy/src/transition.rs
