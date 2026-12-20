@@ -1,0 +1,33 @@
+[package]
+name = "amp-library-data"
+version = "1.0.22"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[features]
+default = []
+
+# CI checks content IDs when another dependency enables insertion-ordered JSON.
+knowledge-order-check = ["serde_json/preserve_order"]
+
+[dependencies]
+amp-dj-policy = { path = "../../../amp-dj-policy" }
+url = "2"
+lofty = "0.25.5"
+rusqlite = { version = "0.41", features = ["bundled", "blob", "fallible_uint"] }
+serde={version="1",features=["derive"]}
+# Preparation and content identities must retain measured f64 values on reload.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+ctor = "0.4"
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("analysis","playback"))'] }

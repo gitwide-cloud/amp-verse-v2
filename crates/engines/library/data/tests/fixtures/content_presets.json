@@ -1,0 +1,56 @@
+[
+  {
+    "name": "Meeting",
+    "filters": [
+      {
+        "type": "Flag",
+        "field": "AvoidExplicit",
+        "value": true
+      }
+    ]
+  },
+  {
+    "name": "Walk-In",
+    "filters": [
+      {
+        "type": "Flag",
+        "field": "AvoidExplicit",
+        "value": true
+      }
+    ]
+  },
+  {
+    "name": "Recognition",
+    "filters": [
+      {
+        "type": "Flag",
+        "field": "AvoidExplicit",
+        "value": true
+      }
+    ]
+  },
+  {
+    "name": "Background",
+    "filters": [
+      {
+        "type": "Flag",
+        "field": "AvoidExplicit",
+        "value": true
+      }
+    ]
+  },
+  {
+    "name": "Everyday",
+    "filters": [
+      {
+        "type": "Flag",
+        "field": "AvoidExplicit",
+        "value": true
+      }
+    ]
+  },
+  {
+    "name": "Party",
+    "filters": []
+  }
+]

@@ -1,0 +1,39 @@
+{
+  "cue_in": 0,
+  "cue_out": 32,
+  "bpm": 128,
+  "key": "C major",
+  "harmonic_key": "8B",
+  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "analysis": {
+    "engine": "amp-prep-heuristic-7",
+    "duration": 32,
+    "tempo_confidence": 1,
+    "key_confidence": 0.8,
+    "reviewed": false
+  },
+  "key_timeline": {
+    "version": 1,
+    "method": "amp-chroma-viterbi-1",
+    "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "duration": 32,
+    "reviewed": false,
+    "segments": [
+      {
+        "start": 0,
+        "end": 16,
+        "key": "C major",
+        "harmonic_key": "8B",
+        "confidence": 0.8
+      },
+      {
+        "start": 16,
+        "end": 32,
+        "key": "C# major",
+        "harmonic_key": "3B",
+        "confidence": 0.9
+      }
+    ],
+    "section_keys": []
+  }
+}
