@@ -55,7 +55,7 @@ Edit [amp-api](../crates/amp-api/src/lib.rs) for wire changes. Run `bash tools/g
 
 ## Library
 
-All methods allow LocalUi. The timeout is 5,000 ms except `rescan` at 300,000 ms. See [the generated types](../ui/api/library.ts). Pass an empty object when no fields are required.
+All methods allow LocalUi. The song method also allows Engine for playback lookup. The timeout is 5,000 ms except `rescan` at 300,000 ms. See [the generated types](../ui/api/library.ts). Pass an empty object when no fields are required.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
@@ -73,3 +73,31 @@ All methods allow LocalUi. The timeout is 5,000 ms except `rescan` at 300,000 ms
 Search matches all query words without case sensitivity across v1 columns. See [sort fields](../crates/engines/library/src/search/SOURCES.md). Prefix a field with a minus sign for descending order. Song IDs use the registered ID when available and a path-derived ID otherwise. Moving an unregistered file changes its ID.
 
 `library.scan` reports completed and total folder counts. `library.changed` carries added, changed and removed ID arrays. Engines receive a separate context for each build profile. Edits use the v1 revision guard so concurrent writes cannot silently replace a newer preparation.
+
+## Player
+
+All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
+
+| Method | Parameters | Effect or result |
+| --- | --- | --- |
+| play | {song?} or {queue_index?} | Start a single Library ID, select a queue entry or resume with {} |
+| pause | {} | Keep position |
+| stop | {} | Stop and rewind the current selection |
+| seek | {seconds} | Set position in a loaded track |
+| next | {} | Play the next queue entry |
+| previous | {} | Play the preceding entry |
+| queue | {} | Queue with ids and current index under start |
+| set_queue | {ids, start} | Replace the queue and stop. Call play to start. Empty ids with start 0 clears it. |
+| enqueue | {ids, position} | Insert next or append at end |
+| remove | {queue_index} | Remove one occurrence. Removing the current track stops it. |
+| move | {from, to} | Reorder without changing the selected occurrence |
+| set_volume | {volume} | Linear gain from 0 to 1 |
+| outputs | {} | Array of device ID strings including default and null |
+| set_output | {device_id} | Open a device. The null sink advances in real time without audible output. |
+| set_crossfade | {seconds} | Overlap 0.5 to 30 seconds, or 0 for gapless handoff |
+| set_loudness | {on, target_lufs} | Apply integrated gain from −24 to −9 LUFS. Gain is bounded to −12 through +9 dB. |
+| state | {} | State with playing, paused or stopped, song and queue_index |
+| position | {} | Seconds and duration |
+| settings | {} | Volume, device ID, crossfade and loudness settings |
+
+The player emits player.state with State on transport changes, player.position with Position at 4 Hz during playback and on seek, and player.queue with Queue on edits. Device and DSP preferences persist in Core settings.

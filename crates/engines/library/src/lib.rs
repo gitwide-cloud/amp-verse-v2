@@ -413,6 +413,9 @@ impl Engine for LibraryEngine {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if name == "song" {
+                    spec.allowed.push(OriginKind::Engine);
+                }
                 if name == "rescan" {
                     spec.timeout_ms = 300_000
                 }

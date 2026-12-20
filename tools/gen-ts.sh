@@ -5,3 +5,5 @@ cargo run --quiet -p amp-api --bin gen-ts > ui/api/types.ts.tmp
 mv ui/api/types.ts.tmp ui/api/types.ts
 cargo run --quiet -p amp-library --bin gen-library > ui/api/library.ts.tmp
 mv ui/api/library.ts.tmp ui/api/library.ts
+cargo run --quiet -p amp-player --bin gen-player > ui/api/player.ts.tmp
+mv ui/api/player.ts.tmp ui/api/player.ts

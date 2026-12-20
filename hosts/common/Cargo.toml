@@ -1,14 +1,14 @@
 [package]
 publish = false
 name = "amp-common"
-version = "2.0.0-alpha.2"
+version = "2.0.0-alpha.3"
 edition = "2024"
 
 [features]
 default = ["full"]
-lite = ["dep:amp-demo", "dep:amp-library"]
-full = ["dep:amp-demo", "dep:amp-library"]
-server = ["dep:amp-demo", "dep:amp-library"]
+lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player"]
+full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player"]
+server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player"]
 
 [dependencies]
 amp-api = { path = "../../crates/amp-api" }
@@ -17,3 +17,4 @@ tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "signa
 amp-demo = { path = "../../crates/engines/demo", optional = true }
 dirs = "6"
 amp-library = { path = "../../crates/engines/library", optional = true }
+amp-player = { path = "../../crates/engines/player", optional = true }

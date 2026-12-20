@@ -1,0 +1,525 @@
+mod decode;
+pub mod dsp;
+mod output;
+pub mod wire;
+use amp_engine_sdk::*;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use wire::*;
+
+const RATE: usize = 48_000;
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::BadParams, "Check the player parameters.")
+}
+fn failed() -> ApiError {
+    ApiError::new(ErrorCode::Failed, "Audio could not be opened.")
+}
+fn parse<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
+    serde_json::from_value(v).map_err(|_| bad())
+}
+
+struct Clip {
+    samples: Vec<f32>,
+    lufs: Option<f64>,
+}
+impl Clip {
+    fn frames(&self) -> usize {
+        self.samples.len() / 2
+    }
+    fn gain(&self, settings: &Settings) -> f32 {
+        if settings.on {
+            dsp::gain(self.lufs, settings.target_lufs)
+        } else {
+            1.
+        }
+    }
+}
+async fn load(ctx: &Ctx, id: &str) -> Result<Clip, ApiError> {
+    let result = match ctx.ask("library", "song", json!({"id":id})).await {
+        Outcome::Ok(song) => song,
+        Outcome::Error(e) => return Err(e),
+    };
+    let path = result["path"].as_str().ok_or_else(failed)?.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let samples = decode::decode(std::path::Path::new(&path)).map_err(|_| failed())?;
+        if samples.len() < 2 {
+            return Err(failed());
+        }
+        let lufs = dsp::measure(&samples);
+        Ok(Clip { samples, lufs })
+    })
+    .await
+    .map_err(|_| failed())?
+}
+struct Mixer {
+    ids: Vec<String>,
+    index: usize,
+    status: Status,
+    frame: usize,
+    current: Option<Clip>,
+    next: Option<Clip>,
+    retired: Option<Clip>,
+    settings: Settings,
+    limiter: dsp::LookaheadLimiter,
+    dirty: bool,
+    drain: usize,
+}
+impl Default for Mixer {
+    fn default() -> Self {
+        Self {
+            ids: vec![],
+            index: 0,
+            status: Status::Stopped,
+            frame: 0,
+            current: None,
+            next: None,
+            retired: None,
+            settings: Settings::default(),
+            limiter: dsp::LookaheadLimiter::new(RATE as u32),
+            dirty: false,
+            drain: 0,
+        }
+    }
+}
+impl Mixer {
+    fn state(&self) -> State {
+        State {
+            state: self.status,
+            song: self.ids.get(self.index).cloned(),
+            queue_index: (!self.ids.is_empty()).then_some(self.index),
+        }
+    }
+    fn queue(&self) -> Queue {
+        Queue {
+            ids: self.ids.clone(),
+            start: (!self.ids.is_empty()).then_some(self.index),
+        }
+    }
+    fn position(&self) -> Position {
+        Position {
+            seconds: self.frame as f64 / RATE as f64,
+            duration: self.current.as_ref().map_or(0, Clip::frames) as f64 / RATE as f64,
+        }
+    }
+    fn reset(&mut self) {
+        self.current = None;
+        self.next = None;
+        self.status = Status::Stopped;
+        self.rewind(0);
+    }
+    fn rewind(&mut self, frame: usize) {
+        self.frame = frame;
+        self.drain = 0;
+        self.limiter = dsp::LookaheadLimiter::new(RATE as u32);
+    }
+    fn render(&mut self, out: &mut [f32]) {
+        out.fill(0.);
+        if self.status != Status::Playing {
+            return;
+        }
+        let mut gain = self.current.as_ref().map_or(1., |c| c.gain(&self.settings));
+        let next_gain = self.next.as_ref().map_or(1., |c| c.gain(&self.settings));
+        let fade = (self.settings.crossfade * RATE as f64).round() as usize;
+        for frame in out.as_chunks_mut::<2>().0 {
+            let Some(c) = &self.current else { break };
+            if self.frame >= c.frames() {
+                if self.drain == self.limiter.latency() {
+                    self.status = Status::Stopped;
+                    self.dirty = true;
+                    break;
+                }
+                frame.copy_from_slice(&self.limiter.process([0.; 2]));
+                self.drain += 1;
+                continue;
+            }
+            let remaining = c.frames() - self.frame;
+            let overlap = self.next.as_ref().map_or(0, |n| {
+                fade.min(c.frames()).min(n.frames().saturating_sub(1))
+            });
+            let mut pair = [
+                c.samples[self.frame * 2] * gain,
+                c.samples[self.frame * 2 + 1] * gain,
+            ];
+            if remaining <= overlap
+                && let Some(next) = &self.next
+            {
+                let elapsed = overlap - remaining;
+                let (a, b) = dsp::fade(elapsed, overlap);
+                for (ch, s) in pair.iter_mut().enumerate() {
+                    *s = *s * a + next.samples[2 * elapsed + ch] * next_gain * b
+                }
+            }
+            frame.copy_from_slice(
+                &self
+                    .limiter
+                    .process(pair.map(|s| s * self.settings.volume))
+                    .map(dsp::limit),
+            );
+            self.frame += 1;
+            if remaining == 1 && self.next.is_some() {
+                self.retired = self.current.take();
+                self.current = self.next.take();
+                self.index += 1;
+                self.frame = overlap;
+                gain = next_gain;
+                self.dirty = true;
+            }
+        }
+    }
+    fn changed(&mut self, ctx: &Ctx, queue: bool) {
+        self.dirty = false;
+        if queue {
+            ctx.announce("player.queue", self.queue())
+        }
+        ctx.announce("player.state", self.state());
+    }
+}
+#[derive(Default)]
+pub struct Player {
+    mixer: Arc<Mutex<Mixer>>,
+    output: Option<Arc<Mutex<output::Output>>>,
+    tick: Option<tokio::task::JoinHandle<()>>,
+}
+impl Drop for Player {
+    fn drop(&mut self) {
+        if let Some(t) = self.tick.take() {
+            t.abort()
+        }
+    }
+}
+impl Player {
+    fn open(&mut self, id: &str) -> Result<(), ApiError> {
+        let mixer = self.mixer.clone();
+        let device = output::open(id, move |out| match mixer.try_lock() {
+            Ok(mut m) => m.render(out),
+            Err(_) => out.fill(0.),
+        })
+        .map_err(|_| failed())?;
+        self.output = Some(Arc::new(Mutex::new(device)));
+        Ok(())
+    }
+    fn watch(&mut self, ctx: Ctx) {
+        if let Some(t) = self.tick.take() {
+            t.abort()
+        }
+        let mixer = self.mixer.clone();
+        let output = Arc::downgrade(self.output.as_ref().unwrap());
+        self.tick = Some(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(250));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut pending = None;
+            loop {
+                interval.tick().await;
+                let Some(device) = output.upgrade() else {
+                    break;
+                };
+                let broken = device.lock().unwrap().failed();
+                drop(device);
+                let mut m = mixer.lock().unwrap();
+                m.retired = None;
+                if broken {
+                    m.reset();
+                    m.changed(&ctx, false);
+                    break;
+                }
+                if m.dirty {
+                    m.changed(&ctx, false)
+                }
+                if m.status != Status::Playing {
+                    continue;
+                }
+                ctx.announce("player.position", m.position());
+                let want = m.ids.get(m.index + 1).cloned();
+                if let Some(id) = want.as_ref()
+                    && m.next.is_none()
+                    && pending.as_ref() != Some(id)
+                {
+                    pending = want.clone();
+                    let mixer = mixer.clone();
+                    let ctx = ctx.clone();
+                    let id = id.clone();
+                    tokio::spawn(async move {
+                        if let Ok(clip) = load(&ctx, &id).await {
+                            let mut m = mixer.lock().unwrap();
+                            if m.ids.get(m.index + 1) == Some(&id) && m.current.is_some() {
+                                m.next = Some(clip)
+                            }
+                        }
+                    });
+                }
+                if m.next.is_some() || want.is_none() {
+                    pending = None
+                }
+            }
+        }));
+    }
+    async fn play(&mut self, ctx: &Ctx, p: Play) -> Result<Value, ApiError> {
+        if p.song.is_some() && p.queue_index.is_some() {
+            return Err(bad());
+        }
+        let (index, id, resume, device) = {
+            let m = self.mixer.lock().unwrap();
+            let index = p.queue_index.unwrap_or(m.index);
+            let id = p
+                .song
+                .clone()
+                .or_else(|| m.ids.get(index).cloned())
+                .ok_or_else(bad)?;
+            (
+                index,
+                id,
+                p.song.is_none()
+                    && p.queue_index.is_none()
+                    && m.current.is_some()
+                    && m.status != Status::Stopped,
+                m.settings.device_id.clone(),
+            )
+        };
+        let clip = if resume {
+            None
+        } else {
+            Some(load(ctx, &id).await?)
+        };
+        if self
+            .output
+            .as_ref()
+            .is_none_or(|d| d.lock().unwrap().failed())
+        {
+            self.open(&device)?
+        }
+        let replace = p.song.is_some();
+        {
+            let mut m = self.mixer.lock().unwrap();
+            if let Some(clip) = clip {
+                m.reset();
+                if replace {
+                    m.ids = vec![id];
+                    m.index = 0
+                } else {
+                    m.index = index
+                }
+                m.current = Some(clip);
+            }
+            m.status = Status::Playing;
+            m.changed(ctx, replace);
+        }
+        self.watch(ctx.clone());
+        Ok(Value::Null)
+    }
+    async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        let p = req.params;
+        let name = req.method.as_str();
+        match name {
+            "play" => return self.play(ctx, parse(p)?).await,
+            "next" | "previous" => {
+                let i = self.mixer.lock().unwrap().index;
+                let index = if name == "next" {
+                    i + 1
+                } else {
+                    i.checked_sub(1).ok_or_else(bad)?
+                };
+                return self
+                    .play(
+                        ctx,
+                        Play {
+                            song: None,
+                            queue_index: Some(index),
+                        },
+                    )
+                    .await;
+            }
+            "outputs" => return Ok(json!(output::devices())),
+            "set_volume" | "set_output" | "set_loudness" | "set_crossfade" => {
+                let mut s = self.mixer.lock().unwrap().settings.clone();
+                match name {
+                    "set_volume" => s.volume = parse::<Volume>(p)?.volume,
+                    "set_crossfade" => s.crossfade = parse::<Seconds>(p)?.seconds,
+                    "set_loudness" => {
+                        let v: Loudness = parse(p)?;
+                        s.on = v.on;
+                        s.target_lufs = v.target_lufs;
+                    }
+                    _ => {
+                        s.device_id = parse::<OutputDevice>(p)?.device_id;
+                        self.open(&s.device_id)?;
+                        self.watch(ctx.clone());
+                    }
+                }
+                if !s.valid() {
+                    return Err(bad());
+                }
+                ctx.settings().set(json!(s))?;
+                self.mixer.lock().unwrap().settings = s;
+                return Ok(Value::Null);
+            }
+            _ => {}
+        }
+        let mut m = self.mixer.lock().unwrap();
+        let mut queue = false;
+        match name {
+            "state" => return Ok(json!(m.state())),
+            "position" => return Ok(json!(m.position())),
+            "queue" => return Ok(json!(m.queue())),
+            "settings" => return Ok(json!(m.settings)),
+            "pause" => {
+                if m.status == Status::Playing {
+                    m.status = Status::Paused
+                }
+            }
+            "stop" => m.reset(),
+            "seek" => {
+                let seconds = parse::<Seconds>(p)?.seconds;
+                if m.current.is_none() || !(0.0..=m.position().duration).contains(&seconds) {
+                    return Err(bad());
+                }
+                m.rewind((seconds * RATE as f64).round() as usize);
+                ctx.announce("player.position", m.position())
+            }
+            "set_queue" => {
+                let SetQueue { ids, start } = parse(p)?;
+                if start >= ids.len().max(1) || ids.iter().any(String::is_empty) {
+                    return Err(bad());
+                }
+                m.reset();
+                m.ids = ids;
+                m.index = start;
+                queue = true
+            }
+            "enqueue" => {
+                let Enqueue { ids, position } = parse(p)?;
+                if ids.iter().any(String::is_empty) {
+                    return Err(bad());
+                }
+                let at = match position {
+                    Placement::Next => (m.index + 1).min(m.ids.len()),
+                    Placement::End => m.ids.len(),
+                };
+                m.ids.splice(at..at, ids);
+                queue = true
+            }
+            "remove" => {
+                let i = parse::<Remove>(p)?.queue_index;
+                if i >= m.ids.len() {
+                    return Err(bad());
+                }
+                m.ids.remove(i);
+                if i == m.index {
+                    m.reset();
+                    m.index = i.min(m.ids.len().saturating_sub(1))
+                } else if i < m.index {
+                    m.index -= 1
+                }
+                queue = true
+            }
+            "move" => {
+                let Move { from, to } = parse(p)?;
+                if from >= m.ids.len() || to >= m.ids.len() {
+                    return Err(bad());
+                }
+                let id = m.ids.remove(from);
+                m.ids.insert(to, id);
+                if from == m.index {
+                    m.index = to
+                } else if from < m.index && to >= m.index {
+                    m.index -= 1
+                } else if from > m.index && to <= m.index {
+                    m.index += 1
+                }
+                queue = true
+            }
+            _ => {
+                return Err(ApiError::new(
+                    ErrorCode::NotImplemented,
+                    "Unknown player method.",
+                ));
+            }
+        }
+        if queue {
+            m.next = None
+        }
+        m.changed(ctx, queue);
+        Ok(Value::Null)
+    }
+}
+impl Settings {
+    fn valid(&self) -> bool {
+        (0.0..=1.).contains(&self.volume)
+            && (self.crossfade == 0. || (0.5..=30.).contains(&self.crossfade))
+            && (-24.0..=-9.).contains(&self.target_lufs)
+    }
+}
+#[async_trait::async_trait]
+impl Engine for Player {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "player".parse().unwrap(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            methods: [
+                "play",
+                "pause",
+                "stop",
+                "seek",
+                "next",
+                "previous",
+                "queue",
+                "set_queue",
+                "enqueue",
+                "remove",
+                "move",
+                "set_volume",
+                "set_output",
+                "outputs",
+                "set_crossfade",
+                "set_loudness",
+                "state",
+                "position",
+                "settings",
+            ]
+            .into_iter()
+            .map(|name| {
+                let mut spec = MethodSpec::local(name);
+                if matches!(name, "play" | "next" | "previous") {
+                    spec.timeout_ms = 60000
+                }
+                if matches!(name, "play" | "set_queue" | "enqueue") {
+                    spec.allowed.push(OriginKind::Engine)
+                }
+                spec
+            })
+            .collect(),
+            topics: vec![
+                "player.state".into(),
+                "player.position".into(),
+                "player.queue".into(),
+            ],
+            depends_on: vec!["library".parse().unwrap()],
+        }
+    }
+    async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        let settings: Settings = parse(ctx.settings().get())?;
+        if !settings.valid() {
+            return Err(bad());
+        }
+        self.mixer.lock().unwrap().settings = settings;
+        Ok(())
+    }
+    async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        match self.run(req, ctx).await {
+            Ok(v) => Outcome::Ok(v),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+    async fn stop(&mut self) {
+        if let Some(t) = self.tick.take() {
+            t.abort()
+        }
+        self.output = None;
+        self.mixer.lock().unwrap().reset()
+    }
+}
+#[cfg(test)]
+mod tests;
