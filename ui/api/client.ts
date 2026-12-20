@@ -1,0 +1,83 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import type { Envelope, Announcement, Reply, Request } from './types'
+
+type Send = (message: Envelope) => Promise<void>
+type Listener = (message: Announcement) => void
+const subscriptions = new Map<Listener, string[]>()
+const pending = new Map<number, { resolve: (reply: Reply) => void, reject: (error: Error) => void }>()
+let nextId = 1
+let connection: Promise<Send> | undefined
+
+function receive(message: Envelope) {
+  if (message.kind === 'reply') {
+    pending.get(message.id)?.resolve(message)
+    pending.delete(message.id)
+  } else if (message.kind === 'announcement') {
+    for (const [listener, topics] of subscriptions) {
+      if (topics.some(topic => topic === message.topic ||
+        (topic.endsWith('.*') && message.topic.startsWith(topic.slice(0, -1))))) listener(message)
+    }
+  }
+}
+
+async function connect(): Promise<Send> {
+  if (isTauri()) {
+    await listen<Envelope>('api', event => receive(event.payload))
+    return envelope => invoke<void>('api_send', { envelope })
+  }
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket('/api')
+    socket.onmessage = event => receive(JSON.parse(event.data))
+    socket.onopen = () => resolve(async envelope => {
+      if (socket.readyState !== WebSocket.OPEN) throw new Error('Disconnected')
+      socket.send(JSON.stringify(envelope))
+    })
+    socket.onclose = () => {
+      connection = undefined
+      const error = new Error('Disconnected. Reload to reconnect.')
+      reject(error)
+      for (const call of pending.values()) call.reject(error)
+      pending.clear()
+    }
+  })
+}
+
+async function send(message: Envelope) {
+  const transmit = await (connection ??= connect())
+  await transmit(message)
+}
+
+export function request(engine: string, method: string, params: Request['params']): Promise<Reply> {
+  const id = nextId++
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject })
+    send({ kind: 'request', id, engine, method, params }).catch(error => {
+      pending.delete(id)
+      reject(error)
+    })
+  })
+}
+
+function activeTopics() {
+  return new Set([...subscriptions.values()].flat())
+}
+
+export async function subscribe(topics: string[], cb: Listener) {
+  const listener: Listener = message => cb(message)
+  const active = activeTopics()
+  subscriptions.set(listener, topics)
+  try {
+    const added = topics.filter(topic => !active.has(topic))
+    if (added.length) await send({ kind: 'subscribe', topics: added })
+  } catch (error) {
+    subscriptions.delete(listener)
+    throw error
+  }
+  return async () => {
+    if (!subscriptions.delete(listener)) return
+    const remaining = activeTopics()
+    const removed = topics.filter(topic => !remaining.has(topic))
+    if (removed.length) await send({ kind: 'unsubscribe', topics: removed })
+  }
+}

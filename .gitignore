@@ -1,0 +1,13 @@
+/target/
+node_modules/
+dist/
+playwright-report/
+test-results/
+.audit/
+THREAT-MODEL.md
+AUDIT_REVIEW_REPORT.md
+*.zip
+*.pfx
+*.pem
+.env*
+/hosts/desktop/gen/

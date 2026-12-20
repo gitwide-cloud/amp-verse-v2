@@ -1,0 +1,139 @@
+use amp_core::Core;
+use amp_demo::Demo;
+use amp_engine_sdk::*;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+use tokio::time::{sleep, timeout};
+
+async fn setup() -> (TempDir, Core) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Core::new(dir.path().to_owned()).unwrap();
+    c.install(Demo::default).await.unwrap();
+    (dir, c)
+}
+fn req(engine: &str, method: &str) -> Request {
+    Request {
+        id: 7,
+        engine: engine.parse().unwrap(),
+        method: method.into(),
+        params: json!({"hello":"v2"}),
+        origin: Origin::LocalUi,
+    }
+}
+async fn call(c: &Core, engine: &str, method: &str) -> Outcome {
+    let r = c.request(req(engine, method), Origin::LocalUi).await;
+    assert_eq!(r.id, 7);
+    r.outcome
+}
+fn error(o: Outcome) -> ErrorCode {
+    let Outcome::Error(e) = o else {
+        panic!("Expected error")
+    };
+    e.code
+}
+
+#[tokio::test]
+async fn dispatch() {
+    let (_d, c) = setup().await;
+    assert_eq!(
+        call(&c, "demo", "echo").await,
+        Outcome::Ok(json!({"hello":"v2"}))
+    );
+    assert_eq!(
+        error(call(&c, "missing", "echo").await),
+        ErrorCode::NotInstalled
+    );
+    assert_eq!(
+        error(call(&c, "demo", "stub").await),
+        ErrorCode::NotImplemented
+    );
+    assert_eq!(error(call(&c, "demo", "fail").await), ErrorCode::Failed);
+    let guest = Origin::Guest {
+        session: "test".into(),
+    };
+    assert_eq!(
+        error(c.request(req("demo", "echo"), guest).await.outcome),
+        ErrorCode::Denied
+    );
+    c.stop().await;
+}
+#[tokio::test]
+async fn timeout_and_parallel_ping() {
+    let (_d, c) = setup().await;
+    let now = Instant::now();
+    let (slow, _) = tokio::join!(call(&c, "demo", "slow"), async {
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(call(&c, "core", "ping").await, Outcome::Ok(json!("pong")));
+        assert!(now.elapsed() < Duration::from_millis(900));
+    });
+    assert_eq!(error(slow), ErrorCode::Timeout);
+    assert!((950..1800).contains(&now.elapsed().as_millis()));
+}
+#[tokio::test]
+async fn overload() {
+    let (_d, c) = setup().await;
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..258 {
+        let c = c.clone();
+        tasks.spawn(async move { call(&c, "demo", "slow").await });
+    }
+    let first = timeout(Duration::from_millis(900), tasks.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(error(first), ErrorCode::Busy);
+}
+#[tokio::test]
+async fn restart_once() {
+    let (_d, c) = setup().await;
+    let mut events = c.subscribe();
+    assert_eq!(error(call(&c, "demo", "panic").await), ErrorCode::Failed);
+    assert_eq!(
+        call(&c, "demo", "echo").await,
+        Outcome::Ok(json!({"hello":"v2"}))
+    );
+    assert_eq!(error(call(&c, "demo", "panic").await), ErrorCode::Failed);
+    assert_eq!(error(call(&c, "demo", "echo").await), ErrorCode::Failed);
+    for (i, state) in ["restarting", "running", "failed"].iter().enumerate() {
+        let e = timeout(Duration::from_secs(1), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(e.topic, "core.engines");
+        assert_eq!(e.seq, i as u64 + 2);
+        assert_eq!(e.data["state"], *state);
+    }
+}
+#[tokio::test]
+async fn persistence_and_log_privacy() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("settings.json");
+    fs::write(&path, r#"{"unknown":{"v":1}}"#).unwrap();
+    let open = || Core::new(d.path().to_owned()).unwrap();
+    let mut r = req("core", "settings.set");
+    r.params = json!({"engine":"demo","value":{"label":"fixture-name"}});
+    assert_eq!(
+        open().request(r, Origin::LocalUi).await.outcome,
+        Outcome::Ok(Value::Null)
+    );
+    let mut r = req("core", "settings.get");
+    r.params = json!({"engine":"demo"});
+    assert_eq!(
+        open().request(r, Origin::LocalUi).await.outcome,
+        Outcome::Ok(json!({"label":"fixture-name"}))
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["unknown"]["v"],
+        1
+    );
+    assert!(
+        !fs::read_to_string(d.path().join("logs/core.log"))
+            .unwrap()
+            .contains("fixture-name")
+    );
+}
