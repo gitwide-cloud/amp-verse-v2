@@ -154,3 +154,6 @@ Added tools/check-server.mjs beside the refreshed server packages. With Node 22.
 
 ### Lab rendering
 All six Lab tests passed. A generated stereo fixture verified both channels sample by sample through a five-frame crossfade centered on the 4096-frame render block boundary. This checks the offline editor only.
+
+### Lab project discovery
+Added LocalUi lab.projects and regenerated the Lab IdList type. The regression first reproduced the missing API, then all seven Lab tests passed, including project discovery after restart and separation of recordings and projects. All 16 Playwright tests passed against the rebuilt Windows release server, including create/list/open through the console. Previously staged packages predate this change.

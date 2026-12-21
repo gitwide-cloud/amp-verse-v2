@@ -169,3 +169,28 @@ async fn stereo_crossfade_straddles_render_blocks() {
         ])
     );
 }
+
+#[tokio::test]
+async fn projects_are_discoverable_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    let recording = sample(&mut lab, &ctx).await;
+    let project = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    fs::write(dir.path().join("unrelated.project"), b"{}").unwrap();
+    fs::create_dir(dir.path().join(format!("{}.project", id()))).unwrap();
+    let mut restarted = Lab::default();
+    let ids = restarted.run("projects", json!({}), &ctx).await.unwrap();
+    assert_eq!(ids, json!([project["project"]]));
+    assert_eq!(
+        restarted.run("recordings", json!({}), &ctx).await.unwrap(),
+        json!([recording])
+    );
+    assert_eq!(
+        restarted
+            .run("project_get", json!({"project":ids[0]}), &ctx)
+            .await
+            .unwrap(),
+        project
+    );
+}

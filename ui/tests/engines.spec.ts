@@ -162,3 +162,23 @@ test('guest polling follows the live policy and stops with the session', async (
     }
   }).toBe(403)
 })
+
+test('Lab can find and reopen a saved project through Core', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/dev/engines')
+  await page.getByRole('combobox', { name: 'Engine' }).selectOption('lab')
+  const reply = page.getByTestId('reply')
+  async function send(method: string, params = {}) {
+    await page.getByRole('combobox', { name: 'Method' }).selectOption(method)
+    await page.getByLabel('JSON params').fill(JSON.stringify(params))
+    await page.getByRole('button', { name: 'Send' }).click()
+  }
+  await send('project_create')
+  await expect(reply).toContainText('"clips"')
+  const created = JSON.parse(await reply.innerText())
+  await send('projects')
+  await expect(reply).toHaveText(/^\[/)
+  expect(JSON.parse(await reply.innerText())).toContain(created.project)
+  await send('project_get', { project: created.project })
+  await expect(reply).toContainText('"clips"')
+  expect(JSON.parse(await reply.innerText())).toEqual(created)
+})

@@ -20,6 +20,8 @@ mod editor;
 pub mod processing;
 pub use editor::*;
 mod stem_mix;
+#[derive(Serialize, TS)]
+pub struct IdList(pub Vec<String>);
 #[derive(Deserialize, TS)]
 pub struct Samples {
     pub samples: Vec<i16>,
@@ -135,20 +137,21 @@ impl Lab {
                 Ok(Value::Null)
             }
             "record_stop" => self.finish(ctx),
-            "recordings" => {
+            "recordings" | "projects" => {
+                let suffix = if m == "projects" { ".project" } else { ".wav" };
                 let mut list = vec![];
                 for entry in fs::read_dir(dir).map_err(|_| failed())? {
                     let e = entry.map_err(|_| failed())?;
                     if e.file_type().map_err(|_| failed())?.is_file()
                         && let Some(name) =
-                            e.file_name().to_str().and_then(|s| s.strip_suffix(".wav"))
+                            e.file_name().to_str().and_then(|s| s.strip_suffix(suffix))
                         && check(name).is_ok()
                     {
                         list.push(name.to_owned())
                     }
                 }
                 list.sort();
-                Ok(json!(list))
+                Ok(json!(IdList(list)))
             }
             "timeline" => {
                 let rec = parse::<Recording>(p)?.recording;
@@ -307,6 +310,7 @@ impl Engine for Lab {
                 MethodSpec::local("push_pcm"),
                 MethodSpec::local("record_stop"),
                 MethodSpec::local("recordings"),
+                MethodSpec::local("projects"),
                 MethodSpec {
                     timeout_ms: 60000,
                     ..MethodSpec::local("timeline")

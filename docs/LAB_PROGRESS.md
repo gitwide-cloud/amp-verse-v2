@@ -10,6 +10,7 @@ All methods below allow LocalUi only. Timeout is 5 seconds unless marked. Audio 
 | recordings | {} | recording IDs |
 | timeline (60 s) | {recording} | {frames,rate,channels,peaks} |
 | read_audio | {recording,offset?} | {samples,offset,total} up to one second |
+| projects | {} | Sorted project IDs (IdList). Pass an ID to project_get to reopen an edit. |
 | project_create | {} | {project,clips} |
 | project_get | {project} | {project,clips} |
 | project_save | {project,clips} | validated project saved atomically |
