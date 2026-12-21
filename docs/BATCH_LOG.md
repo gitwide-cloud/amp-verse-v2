@@ -59,3 +59,9 @@ Phase F [PR #12](https://github.com/gitwide-cloud/amp-verse-v2/pull/12) passed 5
 ## Issue 7 · Library rows
 
 [Alpha 7](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.7) supplies the Music page fields, stats and generated types. Preserved the full song cue array and added scan-time thumbnails. The artwork URL uses the existing inline data format with image-only CSP permission. Match and suggestion are populated by issue 6 next. Server and Genius values use the temporary defaults requested in issue 7. Release-mode CI now runs the 10,000-track page budget.
+
+Issue 7 [PR #14](https://github.com/gitwide-cloud/amp-verse-v2/pull/14) passed 511 Rust tests plus two release latency reruns on Ubuntu and 509 Rust tests on Windows. Both passed two Vitest tests and six browser scenarios. The Ubuntu release engine page took 10.8 ms. The packaged server returned all ten new fields.
+
+## Issue 6 · Shared search
+
+[Alpha 8](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.8) adds amp-search to Library, Playlists, smart text filters, podcast subscriptions, episodes and downloads. The same matcher is intended for DJ, Remote and Discord when those engines land. Normalized Library fields are indexed at scan and refreshed after metadata edits. Damerau distance is bounded to words of at most 128 characters to limit the cost of pathological inputs. Longer terms still support exact and substring matching. Exact smart filters retain their explicit equality semantics.

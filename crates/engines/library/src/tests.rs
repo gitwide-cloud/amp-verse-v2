@@ -84,6 +84,16 @@ async fn folder_scan_search_edit_and_reopen() {
         json!({"id":id,"cues":[{"id":"intro","label":"Intro","kind":"hot_cue","seconds":0.01}]}),
     )
     .await;
+    let typo = call(
+        &mut e,
+        &c,
+        "songs",
+        json!({"query":"synht","offset":0,"limit":5}),
+    )
+    .await;
+    assert_eq!(typo["total"], 1);
+    assert_eq!(typo["did_you_mean"], "synth");
+    assert_eq!(typo["songs"][0]["match"], "fuzzy");
     let audio = root.join("Tone 09.wav");
     let mut saved = data::preparation::load(&audio).unwrap();
     assert_eq!(saved.extensions["artist"], "Synth");
@@ -194,6 +204,22 @@ async fn first_page_through_engine() {
     assert_eq!(page["total"], 10000);
     assert_eq!(page["songs"][49]["title"], "Tone 0049");
     eprintln!("Indexed songs first page {elapsed:?}");
+    let start = Instant::now();
+    let page = call(
+        &mut e,
+        &c,
+        "songs",
+        json!({"query":"toen","sort":"title","offset":0,"limit":50}),
+    )
+    .await;
+    let typo = start.elapsed();
+    assert_eq!(page["total"], 10000);
+    assert_eq!(page["did_you_mean"], "tone");
+    assert_eq!(page["songs"][0]["match"], "fuzzy");
+    eprintln!("Indexed typo first page {typo:?}");
+    if !cfg!(debug_assertions) {
+        assert!(typo.as_millis() < 150)
+    }
     if !cfg!(debug_assertions) {
         assert!(elapsed.as_millis() < 150)
     }

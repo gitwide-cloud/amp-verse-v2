@@ -1,31 +1,33 @@
-//! Shared native Library search, used by Library, Player and DJ source browsers.
-//! Read-only: callers retain source membership/order and own module actions.
+use super::track_columns::cell;
 use amp_library_data::Track;
+use amp_search::Doc;
 
-#[derive(Default, PartialEq, Eq)]
-pub(super) struct Query {
-    words: Vec<String>,
+pub(crate) fn document(track: &Track) -> Doc {
+    let title = cell(track, "title");
+    let filename = track.path.file_stem().unwrap_or_default().to_string_lossy();
+    let path = format!("{} {} {}", filename, track.path.display(), track.title);
+    Doc::new(
+        &title,
+        &cell(track, "artist"),
+        &cell(track, "album"),
+        &cell(track, "genre"),
+        &path,
+        track.preparation.bpm,
+        crate::camelot(&track.preparation).as_deref(),
+    )
 }
+#[cfg(test)]
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct Query(amp_search::Matcher);
+#[cfg(test)]
 impl Query {
     pub(super) fn new(text: &str) -> Self {
-        Self {
-            words: text.split_whitespace().map(str::to_lowercase).collect(),
-        }
+        Self(amp_search::Matcher::new(text))
     }
     pub(super) fn matches(&self, track: &Track) -> bool {
-        if self.words.is_empty() {
-            return true;
-        }
-        let mut text = format!("{} {}", track.title, track.path.display());
-        for (key, _, _, _) in super::track_columns::FIELDS {
-            text.push(' ');
-            text.push_str(&super::track_columns::cell(track, key));
-        }
-        let text = text.to_lowercase();
-        self.words.iter().all(|word| text.contains(word))
+        self.0.score(&document(track)).is_some()
     }
 }
-
 #[cfg(test)]
 mod browser {
     use super::*;

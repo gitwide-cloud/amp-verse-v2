@@ -1,0 +1,9 @@
+[package]
+name="amp-search"
+version="2.0.0-alpha.8"
+edition="2024"
+publish=false
+
+[dependencies]
+strsim="0.11"
+unicode-normalization="0.1"

@@ -2,23 +2,34 @@ mod library_search;
 pub(super) mod track_columns;
 mod track_sort;
 
-pub(crate) fn indices(library: &amp_library_data::Library, query: &str, sort: &str) -> Vec<usize> {
-    let query = library_search::Query::new(query);
-    let input: Vec<_> = library
-        .tracks
+use amp_search::{Doc, Matcher, Score};
+pub(crate) use library_search::document;
+
+pub(crate) fn indices(
+    library: &amp_library_data::Library,
+    docs: &[Doc],
+    query: &str,
+    sort: &str,
+) -> (Vec<(usize, Score)>, Option<String>) {
+    let matcher = Matcher::new(query);
+    let mut rows: Vec<_> = docs
         .iter()
         .enumerate()
-        .filter_map(|(i, t)| query.matches(t).then_some(i))
+        .filter_map(|(i, d)| matcher.score(d).map(|score| (i, score)))
         .collect();
-    if sort.is_empty() {
-        return input;
+    if !sort.is_empty() {
+        let input: Vec<_> = rows.iter().map(|r| r.0).collect();
+        rows = track_sort::rows(library, &input, sort)
+            .into_iter()
+            .map(|row| rows[row])
+            .collect();
     }
-    track_sort::rows(library, &input, sort)
-        .into_iter()
-        .map(|row| input[row])
-        .collect()
+    rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+    let hint = rows
+        .first()
+        .and_then(|(i, _)| matcher.suggestion(&docs[*i]));
+    (rows, hint)
 }
-
 #[test]
 fn first_page_of_ten_thousand() {
     use amp_library_data::{Folder, Library, Track};
@@ -37,12 +48,13 @@ fn first_page_of_ten_thousand() {
             tracks: (0..10000).collect(),
         },
     };
+    let docs: Vec<_> = library.tracks.iter().map(document).collect();
     let started = std::time::Instant::now();
-    let rows = indices(&library, "tone", "title");
+    let (rows, _) = indices(&library, &docs, "tone", "title");
     let page: Vec<_> = rows
         .iter()
         .take(50)
-        .map(|&i| library.tracks[i].title.clone())
+        .map(|&(i, _)| library.tracks[i].title.clone())
         .collect();
     let elapsed = started.elapsed();
     assert_eq!(rows.len(), 10000);

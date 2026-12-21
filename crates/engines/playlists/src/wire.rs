@@ -5,6 +5,8 @@ use ts_rs::TS;
 pub struct List {
     #[ts(optional)]
     pub folder: Option<String>,
+    #[ts(optional)]
+    pub query: Option<String>,
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct Create {

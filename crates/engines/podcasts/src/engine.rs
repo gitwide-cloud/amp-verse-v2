@@ -7,6 +7,7 @@ use crate::{
     wire::*,
 };
 use amp_engine_sdk::*;
+use amp_search::{Doc, Matcher};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -43,6 +44,32 @@ fn summary(id: &str, f: &Feed) -> Subscription {
         artwork: f.artwork.clone(),
         count: f.episodes.len(),
     }
+}
+fn document(f: &Feed, episode: Option<&Episode>) -> Doc {
+    Doc::new(
+        episode.map_or(&f.title, |e| &e.title),
+        &f.author,
+        if episode.is_some() { &f.title } else { "" },
+        &f.categories.join(" "),
+        "",
+        None,
+        None,
+    )
+}
+fn ranked<T>(
+    rows: impl Iterator<Item = T>,
+    query: Option<String>,
+    doc: impl Fn(&T) -> Doc,
+) -> Vec<T> {
+    let Some(query) = query.filter(|q| !q.trim().is_empty()) else {
+        return rows.collect();
+    };
+    let matcher = Matcher::new(&query);
+    let mut found: Vec<_> = rows
+        .filter_map(|row| Some((matcher.score(&doc(&row))?, row)))
+        .collect();
+    found.sort_by_key(|row| std::cmp::Reverse(row.0));
+    found.into_iter().map(|(_, row)| row).collect()
 }
 fn directory(ctx: &Ctx) -> PathBuf {
     ctx.data_dir().join("downloads")
@@ -150,31 +177,43 @@ impl Podcasts {
         let p = req.params;
         match req.method.as_str() {
             "list" => {
+                let query = parse::<Option<List>>(p)?.and_then(|v| v.query);
                 return Ok(json!(
-                    self.data
-                        .feeds
-                        .iter()
+                    ranked(self.data.feeds.iter(), query, |(_, f)| document(f, None))
+                        .into_iter()
                         .map(|(id, f)| summary(id, f))
                         .collect::<Vec<_>>()
                 ));
             }
             "episodes" => {
-                let Channel { id } = parse(p)?;
+                let Episodes { id, query } = parse(p)?;
                 let f = self.data.feeds.get(&id).ok_or_else(missing)?;
                 return Ok(json!(
-                    f.episodes
-                        .iter()
+                    ranked(f.episodes.iter(), query, |e| document(f, Some(e)))
+                        .into_iter()
                         .map(|e| self.item(ctx, e))
                         .collect::<Vec<_>>()
                 ));
             }
             "downloads" => {
+                let query = parse::<Option<List>>(p)?.and_then(|v| v.query);
+                let mut shows = BTreeMap::new();
+                if query.as_ref().is_some_and(|q| !q.trim().is_empty()) {
+                    for feed in self.data.feeds.values() {
+                        for e in &feed.episodes {
+                            if self.data.offline.contains_key(&e.id) {
+                                shows.insert(&e.id, feed);
+                            }
+                        }
+                    }
+                }
                 return Ok(json!(
-                    self.data
-                        .offline
-                        .values()
-                        .map(|e| self.item(ctx, e))
-                        .collect::<Vec<_>>()
+                    ranked(self.data.offline.values(), query, |e| shows
+                        .get(&e.id)
+                        .map_or_else(|| Doc::title(&e.title), |f| document(f, Some(e))))
+                    .into_iter()
+                    .map(|e| self.item(ctx, e))
+                    .collect::<Vec<_>>()
                 ));
             }
             "subscribe" => {
