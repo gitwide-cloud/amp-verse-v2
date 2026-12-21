@@ -100,13 +100,49 @@ for (const [engine, method, text] of [
   })
 }
 
-test('remote guest session starts and stops', async ({page}) => {
+test('guest polling follows the live policy and stops with the session', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/dev/engines')
   await page.getByRole('combobox', {name:'Engine'}).selectOption('remote')
-  for (const [method, expected] of [['session_start','/qr.svg'],['guests','"pending"'],['session_stop','null']]) {
+  const reply = page.getByTestId('reply')
+  async function send(method: string, params = {}) {
     await page.getByRole('combobox', {name:'Method'}).selectOption(method)
-    await page.getByLabel('JSON params').fill('{}')
+    await page.getByLabel('JSON params').fill(JSON.stringify(params))
     await page.getByRole('button', {name:'Send'}).click()
-    await expect(page.getByTestId('reply')).toContainText(expected)
   }
+  await send('session_start')
+  await expect(reply).toContainText('/qr.svg')
+  const {url, qr} = JSON.parse(await reply.innerText())
+  expect(new URL(url).hostname).toBe('127.0.0.1')
+  const poll = () => fetch(url, {signal: AbortSignal.timeout(3000), redirect: 'error'})
+  const search = () => fetch(url + '/command', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({guest:'fixture-browser-01', command:'search', item:'levles'}),
+    signal: AbortSignal.timeout(5000), redirect: 'error'
+  })
+  try {
+    const first = await poll()
+    expect(first.headers.get('cache-control')).toBe('no-store')
+    expect(await first.json()).toMatchObject({request:true, skip:false})
+    expect(qr === url + '/qr.svg').toBe(true)
+    expect((await fetch(qr, {redirect:'error'})).headers.get('content-type')).toContain('image/svg+xml')
+    const results = await search()
+    expect(results.status).toBe(200)
+    expect((await results.json()).songs).toEqual([])
+    await send('session_set', {switches:{request:false}})
+    await expect(reply).toHaveText('null')
+    expect((await (await poll()).json()).request).toBe(false)
+    expect((await search()).status).toBe(403)
+    await send('guests')
+    await expect(reply).toContainText('"pending"')
+  } finally {
+    await send('session_stop')
+    await expect(reply).toHaveText('null')
+  }
+  await expect.poll(async () => {
+    try { return (await poll()).status }
+    catch (error) {
+      if (error instanceof TypeError && (error.cause as NodeJS.ErrnoException)?.code === 'ECONNREFUSED') return 403
+      throw error
+    }
+  }).toBe(403)
 })

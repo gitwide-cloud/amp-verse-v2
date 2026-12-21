@@ -137,3 +137,9 @@ Pedro clarified that engines must be usable before installer management. For loc
 - Android Lite and Full dependency checks passed. JDK 17 and Rust ARM64/x86_64 targets were verified. Using an extended UNC path for the Tauri process cleared the earlier path check. SDK and NDK installation awaits license acceptance. No APK or emulator test.
 Server passed 21 tests including paired catalog sync, the 256-bit TLS 1.3 suite check and Node Companion. See SERVER_PROGRESS.md for remaining connectivity gaps.
 Remote passed five tests including a fake tunnel process, QR fetching, role and switch enforcement, request limits, path filtering, password lockout and disabling. Strict Clippy passed for all five new engines and the common host. Android SDK licensing is still pending.
+
+### Linux server alpha.14 local package
+Built d8aace6 with the server feature for x86_64-unknown-linux-gnu using Debian 12 libraries. The archive under Build/artifacts/Linux-alpha14 passed SHA-256, executable mode and ELF checks. All 394 required dynamic symbol names were present across the seven linked libraries and the Linux loader (Build/linux-x64/imports.py). Highest referenced glibc version is 2.35. These are static checks only. Linux startup, audio and optional stems runtime remain unverified.
+
+### Remote guest polling on Windows alpha.14
+Expanded the existing session smoke test to poll over loopback, fetch QR SVG, search a temporary empty library, disable requests through Core, confirm HTTP 403 and verify access ends on stop. The focused test and all 15 Playwright tests passed against the local server. No external tunnel or guest screen was used.
