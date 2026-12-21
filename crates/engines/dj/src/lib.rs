@@ -306,6 +306,10 @@ impl Dj {
                 }
                 m.decks[deck as usize].hz = hz;
             }
+            "set_lofi" => {
+                let fx: LoFi = parse(p)?;
+                m.decks[fx.deck as usize].set_lofi(fx)?;
+            }
             "set_robot" => {
                 let Robot { deck, hz, mix } = parse(p)?;
                 if !(20..=2000).contains(&hz) || !(0.0..=1.).contains(&mix) {
@@ -381,6 +385,7 @@ impl Engine for Dj {
             "set_eq",
             "set_filter",
             "set_robot",
+            "set_lofi",
             "set_fader",
             "set_crossfader",
             "outputs",

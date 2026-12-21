@@ -16,5 +16,6 @@ export type Pad = { pad: number, };
 export type Sample = { pad: number, song: string, };
 export type Filter = { deck: Deck, hz: number, };
 export type Robot = { deck: Deck, hz: number, mix: number, };
-export type DeckState = { song: string | null, playing: boolean, seconds: number, duration: number, bpm: number | null, rate: number, key_lock: boolean, eq: [number, number, number], fader: number, filter_hz: number, robot_hz: number, robot_mix: number, };
+export type LoFi = { deck: Deck, bits: number, hold_frames: number, mix: number, };
+export type DeckState = { song: string | null, playing: boolean, seconds: number, duration: number, bpm: number | null, rate: number, key_lock: boolean, eq: [number, number, number], fader: number, filter_hz: number, robot_hz: number, robot_mix: number, lofi_bits: number, lofi_hold_frames: number, lofi_mix: number, };
 export type State = { a: DeckState, b: DeckState, manual: boolean, crossfader: number, scheduled: boolean, transitioning: boolean, };

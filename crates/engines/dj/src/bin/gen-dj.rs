@@ -21,6 +21,7 @@ fn main() {
         Sample::decl(&cfg),
         Filter::decl(&cfg),
         Robot::decl(&cfg),
+        LoFi::decl(&cfg),
         DeckState::decl(&cfg),
         State::decl(&cfg),
     ] {

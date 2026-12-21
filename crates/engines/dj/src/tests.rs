@@ -248,3 +248,54 @@ async fn robot_is_deck_local_and_keeps_output_frequency_at_double_tempo() {
     dj.mixer.lock().unwrap().render(&mut buf);
     assert!((buf[6] - 0.4).abs() < 1e-5);
 }
+
+#[tokio::test]
+async fn lofi_is_stereo_and_never_holds_a_fader_or_pre_seek_sample() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    {
+        let mut mixer = dj.mixer.lock().unwrap();
+        let mut audio = tone(0);
+        audio.samples = vec![0.3, -0.7, 0.6, 0.9, -0.8, 0.4, 0.2, -0.2];
+        mixer.decks[0].load(audio);
+        mixer.decks[0].playing = true;
+        mixer.cross = -1.;
+    }
+    let set = |bits, hold, mix| {
+        request(
+            false,
+            "set_lofi",
+            json!({"deck":"a","bits":bits,"hold_frames":hold,"mix":mix}),
+        )
+    };
+    dj.run(set(3, 4, 1.), &ctx).await.unwrap();
+    for (bits, hold, mix) in [
+        (1, 4, 1.),
+        (17, 4, 1.),
+        (3, 0, 1.),
+        (3, 49, 1.),
+        (3, 4, 1.1),
+    ] {
+        assert!(dj.run(set(bits, hold, mix), &ctx).await.is_err());
+    }
+    let state = dj
+        .run(request(false, "state", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(state["a"]["lofi_bits"], 3);
+    assert_eq!(state["a"]["lofi_hold_frames"], 4);
+    assert_eq!(state["b"]["lofi_mix"], 0.0);
+    let mut buf = [0.; 2];
+    let mut mixer = dj.mixer.lock().unwrap();
+    mixer.render(&mut buf);
+    assert_eq!(buf, [0.25, -0.75]);
+    mixer.decks[0].fader = 0.5;
+    mixer.render(&mut buf);
+    assert_eq!(buf, [0.125, -0.375]);
+    mixer.decks[0].seek(2.);
+    mixer.render(&mut buf);
+    assert_eq!(buf, [-0.375, 0.25]);
+    mixer.decks[0].load(tone(0));
+    assert_eq!(json!(mixer.state())["a"]["lofi_mix"], 0.);
+}

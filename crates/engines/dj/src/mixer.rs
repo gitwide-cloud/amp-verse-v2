@@ -86,6 +86,11 @@ pub struct Voice {
     pub robot_hz: u32,
     pub robot_mix: f32,
     robot_phase: u32,
+    lofi_bits: u8,
+    lofi_hold: u8,
+    lofi_mix: f32,
+    remaining: u8,
+    held: [f32; 2],
     low: [f32; 2],
     high: [f32; 2],
     filter: [f32; 2],
@@ -105,6 +110,11 @@ impl Default for Voice {
             robot_hz: 100,
             robot_mix: 0.,
             robot_phase: 0,
+            lofi_bits: 8,
+            lofi_hold: 3,
+            lofi_mix: 0.,
+            remaining: 0,
+            held: [0.; 2],
             low: [0.; 2],
             high: [0.; 2],
             filter: [0.; 2],
@@ -125,6 +135,7 @@ impl Voice {
         self.high = [0.; 2];
         self.filter = [0.; 2];
         self.robot_phase = 0;
+        self.remaining = 0;
         self.stretch = Stretch::default();
     }
     pub fn state(&self) -> DeckState {
@@ -141,6 +152,9 @@ impl Voice {
             filter_hz: self.hz,
             robot_hz: self.robot_hz,
             robot_mix: self.robot_mix,
+            lofi_bits: self.lofi_bits,
+            lofi_hold_frames: self.lofi_hold,
+            lofi_mix: self.lofi_mix,
         }
     }
     fn frame(&mut self) -> [f32; 2] {
@@ -179,19 +193,32 @@ impl Voice {
             cutoff: alpha(self.hz),
         }
     }
+    pub fn set_lofi(&mut self, fx: LoFi) -> Result<(), ApiError> {
+        if !(2..=16).contains(&fx.bits)
+            || !(1..=48).contains(&fx.hold_frames)
+            || !(0.0..=1.).contains(&fx.mix)
+        {
+            return Err(bad());
+        }
+        self.lofi_bits = fx.bits;
+        self.lofi_hold = fx.hold_frames;
+        self.lofi_mix = fx.mix;
+        self.remaining = 0;
+        Ok(())
+    }
     fn filtered(&mut self, g: Gains) -> [f32; 2] {
         if !self.playing {
             return [0.; 2];
         }
         let frame = self.frame();
-        let mut gain = self.fader;
+        let mut gain = 1.;
         if self.robot_mix > 0. {
             // Advance once per output frame, independent of the source playback rate.
             let carrier = (TAU * self.robot_phase as f32 / RATE as f32).cos();
             self.robot_phase = (self.robot_phase + self.robot_hz) % RATE as u32;
             gain *= 1. - self.robot_mix + self.robot_mix * carrier;
         }
-        std::array::from_fn(|ch| {
+        let mut pair: [f32; 2] = std::array::from_fn(|ch| {
             self.low[ch] += alpha(200.) * (frame[ch] - self.low[ch]);
             self.high[ch] += alpha(2000.) * (frame[ch] - self.high[ch]);
             let value = self.low[ch] * g.eq[0]
@@ -203,7 +230,19 @@ impl Voice {
             } else {
                 self.filter[ch]
             }
-        })
+        });
+        if self.lofi_mix > 0. {
+            if self.remaining == 0 {
+                let scale = (1u32 << (self.lofi_bits - 1)) as f32;
+                self.held = pair.map(|s| (s * scale).round().clamp(-scale, scale - 1.) / scale);
+                self.remaining = self.lofi_hold;
+            }
+            self.remaining -= 1;
+            for (s, wet) in pair.iter_mut().zip(self.held) {
+                *s = *s * (1. - self.lofi_mix) + wet * self.lofi_mix;
+            }
+        }
+        pair.map(|s| s * self.fader)
     }
 }
 struct Fade {

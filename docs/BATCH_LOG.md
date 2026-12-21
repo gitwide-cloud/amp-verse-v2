@@ -202,3 +202,6 @@ Added a Playwright socket disconnect test. The old console stopped updating its 
 
 ### DJ deck robot
 Added LocalUi set_robot and per-deck robot_hz and robot_mix, including generated types and API docs. The initial test reproduced an unknown command. All 11 DJ and 10 DJ⚡Ai tests now pass, including deck isolation, invalid settings, stereo phase across callback boundaries, double tempo and bypass. Strict DJ Clippy passed. Local source only. Hardware listening and packaged console checks remain pending.
+
+### DJ deck lo-fi
+Added LocalUi set_lofi and deck state fields with generated TypeScript. The new regression reproduced the missing control before implementation. It verifies channel isolation, immediate fader response during sample hold, release on seek and reload, and invalid ranges. All 12 DJ and 10 DJ⚡Ai tests passed plus strict DJ Clippy. The portable builds still predate DJ robot and lo-fi.
