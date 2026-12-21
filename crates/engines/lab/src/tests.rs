@@ -138,3 +138,34 @@ async fn blind() {
     );
     assert!(lab.run("ab_test_vote", p, &ctx).await.is_err())
 }
+
+#[tokio::test]
+async fn stereo_crossfade_straddles_render_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    lab.run("record_start", json!({}), &ctx).await.unwrap();
+    let samples = [[12000, -4000].repeat(5), [-4000, 12000].repeat(5)].concat();
+    lab.run("push_pcm", json!({"samples": samples}), &ctx)
+        .await
+        .unwrap();
+    let rec = lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let mut project = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    project["clips"] = json!([
+        {"recording":rec["recording"],"track":0,"start":4094,"offset":0,"frames":5,"gain":1,"fade_in":0,"fade_out":5},
+        {"recording":rec["recording"],"track":1,"start":4094,"offset":5,"frames":5,"gain":1,"fade_in":5,"fade_out":0}
+    ]);
+    lab.run("project_save", project.clone(), &ctx)
+        .await
+        .unwrap();
+    let mut out = lab.run("project_render", project, &ctx).await.unwrap();
+    out["offset"] = json!(4093);
+    let audio = lab.run("read_audio", out, &ctx).await.unwrap();
+    // Frame 4096 starts the second block at exactly half gain on both tracks.
+    assert_eq!(
+        audio["samples"],
+        json!([
+            0, 0, 12000, -4000, 8000, 0, 4000, 4000, 0, 8000, -4000, 12000
+        ])
+    );
+}

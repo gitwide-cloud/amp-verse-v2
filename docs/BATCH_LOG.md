@@ -151,3 +151,6 @@ Both optimized server builds now include guest no-store handling in Build/artifa
 
 ### Standalone server package check
 Added tools/check-server.mjs beside the refreshed server packages. With Node 22.15 or later run node check-server.mjs ./amp-server after extracting on Linux, or node check-server.mjs ./amp-server.exe on Windows. The Windows release served the embedded console, answered ping and echo, reported all 19 registry entries running and wrote an isolated Core log. The check refused an occupied port. Linux runtime remains untested.
+
+### Lab rendering
+All six Lab tests passed. A generated stereo fixture verified both channels sample by sample through a five-frame crossfade centered on the 4096-frame render block boundary. This checks the offline editor only.
