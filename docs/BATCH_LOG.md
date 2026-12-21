@@ -163,3 +163,6 @@ Build/artifacts/Servers-alpha14-5a25a56 includes Windows and Linux x64 servers, 
 
 ### Lab master processing
 project_render accepts optional fx for three-band EQ and low-pass or high-pass processing of the mix. Existing requests bypass the processor. The renderer shares its DSP with blind playback and keeps independent stereo state across blocks. Generated Render and Processing declarations in ui/api/lab.ts. All eight Lab tests and strict all-target Lab Clippy passed. The regression reproduced ignored settings before implementation, then verified channel isolation, filter continuity, invalid settings rejection and an unchanged project. Staged servers and desktop predate this change.
+
+### Windows Full and server refresh 8d3a645
+Staged unsigned NSIS, portable desktop, Windows server, test launchers and checksums in Build/artifacts/Windows-alpha14-8d3a645. All 16 Playwright tests passed. Desktop WebView2 passed echo, clock, ping and Lab project checks. Both hosts rendered the expected half-amplitude stereo samples through project_render with master EQ. Standalone server smoke passed, checksums verified and Gitleaks reported no findings in the staged folder. Installer was built without installing it. Linux package still predates master processing.
