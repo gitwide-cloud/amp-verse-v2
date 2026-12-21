@@ -157,3 +157,6 @@ All six Lab tests passed. A generated stereo fixture verified both channels samp
 
 ### Lab project discovery
 Added LocalUi lab.projects and regenerated the Lab IdList type. The regression first reproduced the missing API, then all seven Lab tests passed, including project discovery after restart and separation of recordings and projects. All 16 Playwright tests passed against the rebuilt Windows release server, including create/list/open through the console. Previously staged packages predate this change.
+
+### Server packages at 5a25a56
+Build/artifacts/Servers-alpha14-5a25a56 includes Windows and Linux x64 servers, checksums and an updated Node smoke test. The packaged Windows server passed create/list/reopen in a fresh Lab profile and all 19 engine checks. The Linux archive passed permission, checksum, ELF and 394 symbol checks. Linux startup still needs a Linux runtime.
