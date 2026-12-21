@@ -393,6 +393,20 @@ impl Player {
         self.watch(ctx.clone());
         Ok(Value::Null)
     }
+    fn remote_only(name: &str) -> bool {
+        matches!(
+            name,
+            "state"
+                | "position"
+                | "queue"
+                | "pause"
+                | "stop"
+                | "next"
+                | "previous"
+                | "seek"
+                | "set_volume"
+        )
+    }
     async fn set_stem(&mut self, ctx: &Ctx, part: StemPart) -> Result<Value, ApiError> {
         let (index, id) = {
             let m = self.mixer.lock().unwrap();
@@ -426,6 +440,15 @@ impl Player {
         Ok(Value::Null)
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        if let Origin::Engine { engine } = &req.origin
+            && engine.as_str() != "remote"
+            && Self::remote_only(&req.method)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "Only Remote may use this playback control.",
+            ));
+        }
         let p = req.params;
         let name = req.method.as_str();
         match name {
@@ -487,14 +510,6 @@ impl Player {
                     .await;
             }
             "next" | "previous" => {
-                if let Origin::Engine { engine } = &req.origin
-                    && engine.as_str() != "remote"
-                {
-                    return Err(ApiError::new(
-                        ErrorCode::Denied,
-                        "Only Remote may skip a song.",
-                    ));
-                }
                 let i = self.mixer.lock().unwrap().index;
                 let index = if name == "next" {
                     i + 1
@@ -677,7 +692,7 @@ impl Engine for Player {
                 if matches!(name, "play" | "next" | "previous") {
                     spec.timeout_ms = 60000
                 }
-                if matches!(name, "play" | "set_queue" | "enqueue" | "next") {
+                if Self::remote_only(name) || matches!(name, "play" | "set_queue" | "enqueue") {
                     spec.allowed.push(OriginKind::Engine)
                 }
                 spec

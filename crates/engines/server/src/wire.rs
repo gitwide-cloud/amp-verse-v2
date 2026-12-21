@@ -2,6 +2,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 #[derive(Deserialize, TS)]
+pub struct ControlCommand {
+    pub password: String,
+    pub engine: String,
+    pub method: String,
+    pub params: Value,
+}
+#[derive(Deserialize, TS)]
 pub struct PairFinish {
     pub code: String,
     pub device_key: String,

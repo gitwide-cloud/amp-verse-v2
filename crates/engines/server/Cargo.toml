@@ -26,3 +26,6 @@ qrcode={version="0.14",default-features=false,features=["svg"]}
 keyring={version="3",features=["windows-native","apple-native","sync-secret-service","crypto-rust"]}
 [dev-dependencies]
 amp-core={path="../../amp-core"}
+amp-remote={path="../remote"}
+amp-player={path="../player"}
+amp-dj={path="../dj"}

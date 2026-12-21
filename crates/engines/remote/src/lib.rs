@@ -280,6 +280,56 @@ impl Remote {
     async fn run(&mut self, r: Request, ctx: &Ctx) -> Result<Value> {
         let m = r.method.as_str();
         let p = r.params;
+        if m == "apply_control" {
+            if !matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+                return Err(denied());
+            }
+            let ip: IpAddr = parse(p["ip"].clone())?;
+            let cmd = &p["command"];
+            let engine = cmd["engine"].as_str().ok_or_else(bad)?;
+            let method = cmd["method"].as_str().ok_or_else(bad)?;
+            let allowed = match engine {
+                "player" => matches!(
+                    method,
+                    "state"
+                        | "position"
+                        | "queue"
+                        | "play"
+                        | "pause"
+                        | "stop"
+                        | "next"
+                        | "previous"
+                        | "seek"
+                        | "enqueue"
+                        | "set_volume"
+                ),
+                "playlists" => matches!(method, "list" | "play"),
+                "dj" => matches!(
+                    method,
+                    "state"
+                        | "load"
+                        | "play"
+                        | "pause"
+                        | "cue"
+                        | "sync"
+                        | "set_tempo"
+                        | "set_fader"
+                        | "set_crossfader"
+                        | "set_eq"
+                        | "set_filter"
+                ),
+                "dj.ai" => matches!(
+                    method,
+                    "requests" | "plan" | "skip" | "play_next" | "mix_now" | "remove_request"
+                ),
+                _ => false,
+            };
+            if !allowed {
+                return Err(denied());
+            }
+            self.authenticate(ctx, ip, cmd["password"].as_str().ok_or_else(denied)?)?;
+            return ok(ctx.ask(engine, method, &cmd["params"]).await);
+        }
         match &r.origin {
             Origin::LocalUi if !matches!(m, "discord_command" | "guest_command") => {}
             Origin::Engine { engine }
@@ -378,6 +428,7 @@ impl Engine for Remote {
             topics: vec![],
             depends_on: vec![],
             methods: [
+                "apply_control",
                 "enable_control",
                 "disable_control",
                 "session_start",
@@ -402,6 +453,10 @@ impl Engine for Remote {
                     spec.timeout_ms = 20000;
                 }
                 match name {
+                    "apply_control" => {
+                        spec.allowed = vec![OriginKind::Engine];
+                        spec.timeout_ms = 123000;
+                    }
                     "discord_command" | "guest_command" => spec.allowed = vec![OriginKind::Engine],
                     "session_start" | "session_stop" => spec.allowed.push(OriginKind::Companion),
                     _ => {}

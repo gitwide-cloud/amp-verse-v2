@@ -207,6 +207,18 @@ impl Server {
         if grant.is_some() {
             return Err(denied());
         }
+        if method == "control" {
+            if !local {
+                return Err(denied());
+            }
+            return ok(ctx
+                .ask(
+                    "remote",
+                    "apply_control",
+                    json!({"ip":peer.ip(),"command":p}),
+                )
+                .await);
+        }
         if method == "command_next" {
             if !local {
                 return Err(denied());
@@ -300,6 +312,7 @@ impl Server {
                         *s,
                         "sync"
                             | "companion"
+                            | "control"
                             | "command_next"
                             | "pair_finish"
                             | "stream"
@@ -334,6 +347,16 @@ impl Server {
             return Err(denied());
         }
         match m {
+            "control" if !self.host => {
+                let peer = self.peer.as_ref().ok_or_else(denied)?;
+                if !lan(peer.address.ip()) {
+                    return Err(denied());
+                }
+                let key = self.key.as_ref().ok_or_else(denied)?;
+                // Control credentials must never travel to an away-from-home fallback.
+                let packet = auth::sign(key, &peer.device, "control", p, now());
+                transport::send(peer.address, &peer.certificate, packet).await
+            }
             "connect" => {
                 let result = self.connect(ctx, p).await?;
                 self.poll(ctx)?;
@@ -465,6 +488,7 @@ impl Engine for Server {
                 "pair_start",
                 "pair_finish",
                 "connect",
+                "control",
                 "devices",
                 "revoke",
                 "sync",

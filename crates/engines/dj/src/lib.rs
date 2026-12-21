@@ -127,10 +127,31 @@ impl Dj {
         }
         Ok(())
     }
+    fn remote_action(name: &str) -> bool {
+        matches!(
+            name,
+            "state"
+                | "load"
+                | "play"
+                | "pause"
+                | "cue"
+                | "sync"
+                | "set_tempo"
+                | "set_fader"
+                | "set_crossfader"
+                | "set_eq"
+                | "set_filter"
+        )
+    }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         let ai = match req.origin {
             Origin::LocalUi | Origin::Companion => false,
             Origin::Engine { engine } if engine.as_str() == "dj.ai" => true,
+            Origin::Engine { engine }
+                if engine.as_str() == "remote" && Self::remote_action(&req.method) =>
+            {
+                false
+            }
             _ => return Err(denied()),
         };
         let method = req.method.as_str();
@@ -529,7 +550,7 @@ impl Engine for Dj {
         .chain(FILTERS)
         .map(|name| {
             let mut s = MethodSpec::local(name);
-            if matches!(name, "load" | "play" | "pause" | "state") {
+            if Self::remote_action(name) {
                 s.allowed.push(OriginKind::Engine);
             }
             if matches!(name, "load" | "cue" | "play") {

@@ -290,3 +290,123 @@ async fn catalog_sync_uses_core_and_drops_local_paths() {
         json!({"offset":100,"limit":100})
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paired_lan_controls_require_target_consent_and_keep_dj_optional() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let host = Core::new(a.path().into()).unwrap();
+    let client = Core::new(b.path().into()).unwrap();
+    host.install(|| Server::new(true)).await.unwrap();
+    client.install(|| Server::new(false)).await.unwrap();
+    host.install(amp_remote::Remote::default).await.unwrap();
+    let invite = call(&host, "pair_start", json!({})).await.unwrap();
+    let paired = call(&client, "connect", invite).await.unwrap();
+    let password = format!("fixture-{}", rand::random::<u128>());
+    let local = |method: &str, params: Value| {
+        host.request(
+            Request {
+                id: 1,
+                engine: "remote".parse().unwrap(),
+                method: method.into(),
+                params,
+                origin: Origin::LocalUi,
+            },
+            Origin::LocalUi,
+        )
+    };
+    let send = |engine: &str, method: &str, params: Value| {
+        call(
+            &client,
+            "control",
+            json!({"engine":engine,"method":method,"params":params,"password":password}),
+        )
+    };
+    assert_eq!(
+        send("player", "state", json!({})).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    ok(local("enable_control", json!({"password":password}))
+        .await
+        .outcome)
+    .unwrap();
+    assert_eq!(
+        ok(local("apply_control", json!({})).await.outcome)
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    assert_eq!(call(&client,"control",json!({"engine":"player","method":"state","params":{},"password":format!("invalid-{}",rand::random::<u128>())})).await.unwrap_err().code,ErrorCode::Denied);
+    assert_eq!(
+        send("core", "settings.get", json!({}))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    assert_eq!(
+        send("dj", "state", json!({})).await.unwrap_err().code,
+        ErrorCode::NotInstalled
+    );
+    struct Library;
+    #[async_trait::async_trait]
+    impl Engine for Library {
+        fn manifest(&self) -> Manifest {
+            Manifest {
+                id: "library".parse().unwrap(),
+                version: "1.0.0".into(),
+                methods: vec![],
+                topics: vec![],
+                depends_on: vec![],
+            }
+        }
+        async fn start(&mut self, _: Ctx) -> Result<()> {
+            Ok(())
+        }
+        async fn handle(&mut self, _: Request, _: &Ctx) -> Outcome {
+            Outcome::Error(denied())
+        }
+        async fn stop(&mut self) {}
+    }
+    host.install(|| Library).await.unwrap();
+    host.install(amp_player::Player::default).await.unwrap();
+    assert_eq!(
+        send("player", "state", json!({})).await.unwrap()["state"],
+        "stopped"
+    );
+    host.install(amp_dj::Dj::default).await.unwrap();
+    send("dj", "set_crossfader", json!({"value":0.25}))
+        .await
+        .unwrap();
+    assert_eq!(
+        send("dj", "state", json!({})).await.unwrap()["crossfader"],
+        0.25
+    );
+    assert_eq!(
+        send("dj", "set_output", json!({})).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    ok(local("disable_control", json!({})).await.outcome).unwrap();
+    assert_eq!(
+        send("player", "state", json!({})).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    ok(local("enable_control", json!({"password":password}))
+        .await
+        .outcome)
+    .unwrap();
+    call(&host, "revoke", paired).await.unwrap();
+    assert_eq!(
+        send("player", "state", json!({})).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    for root in [&a, &b] {
+        assert!(
+            !std::fs::read_to_string(root.path().join("logs/core.log"))
+                .unwrap()
+                .contains(&password)
+        );
+    }
+    client.stop().await;
+    host.stop().await;
+}

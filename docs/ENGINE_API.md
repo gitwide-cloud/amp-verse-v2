@@ -395,3 +395,8 @@ The official live processor uses the host-provided amp-filter-api interface. The
 ### Add-on manager handoff for issue #17
 
 An add-on must run with the base package alone. Package its own sub-engines alongside it. Other add-ons can supply optional capabilities. Disabling a provider must remove its controls without disabling a consumer. A third-party filter pack should work independently of Lab and DJ. The manager should generate a self-contained guide and prompt from the installed host capabilities, usable with Gemini or another AI. The output is an importable .ampaddon with source. Keep external code isolated from the realtime audio callback. The current trusted processor interface is internal. Third-party transport, installation, removal and permission checks are pending manager work.
+
+### Paired LAN control (development)
+- `server.control` accepts `ControlCommand { engine, method, params, password }` from LocalUi on a paired client (130 s). It sends a signed request over pinned TLS to the paired LAN address only. Never save the password with presets or history.
+- `remote.apply_control` accepts `{ ip, command }` only from the server engine (123 s). The transport supplies the address. The target must enable Remote and authenticate the password. Both methods return the selected action's result or error. An absent optional engine returns `not_installed`.
+- Player supports state, position, queue, play, pause, stop, next, previous, seek, enqueue and set_volume. Playlists supports list and play. DJ supports state, load, play, pause, cue, sync, set_tempo, set_fader, set_crossfader, set_eq and set_filter. DJ AI supports requests, plan, skip, play_next, mix_now and remove_request. Guest and Discord commands remain separate.

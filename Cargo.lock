@@ -475,7 +475,10 @@ name = "amp-server-engine"
 version = "2.0.0-alpha.12"
 dependencies = [
  "amp-core",
+ "amp-dj",
  "amp-engine-sdk",
+ "amp-player",
+ "amp-remote",
  "argon2",
  "async-trait",
  "base64 0.22.1",
