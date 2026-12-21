@@ -49,7 +49,7 @@ Core writes `<profile>/settings.json` by atomic replacement and preserves unknow
 
 ## Transports and bindings
 
-The TypeScript client in `ui/api/client.ts` chooses the transport for `request(engine, method, params)` and `subscribe(topics, cb)`. Tauri uses the command `api_send(envelope)` and event `api` for replies and announcements on desktop and, from Phase Q, Android. Browsers open a WebSocket at `GET /api` and send one envelope per text frame. Until Phase J the server binds only to `127.0.0.1:18790`.
+The TypeScript client in `ui/api/client.ts` chooses the transport for `request(engine, method, params)` and `subscribe(topics, cb)`. Tauri uses the command `api_send(envelope)` and event `api` for replies and announcements on desktop and, from Phase Q, Android. Browsers open a WebSocket at `GET /api` and send one envelope per text frame. After a disconnect, the next request or nonempty subscription reconnects and restores active topics. Interrupted commands reject and are never replayed. Missed announcements are not buffered. Until Phase J the server binds only to `127.0.0.1:18790`.
 
 Edit [amp-api](../crates/amp-api/src/lib.rs) for wire changes. Run `bash tools/gen-ts.sh` to regenerate `ui/api/types.ts` with ts-rs and commit the result. CI checks for drift.
 

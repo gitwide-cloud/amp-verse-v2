@@ -36,7 +36,7 @@ async function connect(): Promise<Send> {
     })
     socket.onclose = () => {
       connection = undefined
-      const error = new Error('Disconnected. Reload to reconnect.')
+      const error = new Error('Disconnected. The next request will reconnect.')
       reject(error)
       for (const call of pending.values()) call.reject(error)
       pending.clear()
@@ -45,6 +45,19 @@ async function connect(): Promise<Send> {
 }
 
 async function send(message: Envelope) {
+  if (!connection && !isTauri()) {
+    if (message.kind === 'unsubscribe') return
+    // Each socket starts with an empty topic set. Restore listeners before new commands.
+    const topics = [...activeTopics()]
+    connection = connect().then(async transmit => {
+      if (topics.length) await transmit({ kind: 'subscribe', topics })
+      return transmit
+    })
+    if (message.kind === 'subscribe') {
+      await connection
+      return
+    }
+  }
   const transmit = await (connection ??= connect())
   await transmit(message)
 }
@@ -70,7 +83,7 @@ export async function subscribe(topics: string[], cb: Listener) {
   subscriptions.set(listener, topics)
   try {
     const added = topics.filter(topic => !active.has(topic))
-    if (added.length) await send({ kind: 'subscribe', topics: added })
+    if (added.length || (!connection && topics.length)) await send({ kind: 'subscribe', topics: added })
   } catch (error) {
     subscriptions.delete(listener)
     throw error

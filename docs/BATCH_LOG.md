@@ -193,3 +193,6 @@ Staged portable Windows Full, unsigned NSIS and server in Build/artifacts/Window
 
 ### Streaming WAV client
 Added exportWav to @amp/api so a screen can pull validated WAV chunks, stop and resume without buffering a whole recording. Seven client tests and strict TypeScript passed. A local Node harness against packaged Windows Server 8a1086f stopped after 65,536 bytes, resumed over the WebSocket client and verified all 34,000 generated samples. No screens changed. File selection and writing remain with the caller.
+
+### Browser subscription recovery
+Fixed silent topic loss after a socket disconnect. The next request or subscription restores remaining listeners without repeating interrupted commands. The regression failed first, then all eight client tests and strict TypeScript passed. A loopback client against Windows Server 8a1086f recovered live clock announcements after a forced disconnect and ping. WAV resume still matched all 34,000 samples. Local client source only. Existing embedded consoles predate this fix.
