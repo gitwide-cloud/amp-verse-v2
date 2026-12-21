@@ -257,3 +257,9 @@ Passed 12 Player and 7 Remote tests, strict Clippy for both and strict TypeScrip
 Staged the Windows desktop, unsigned NSIS installer and server under Build/artifacts/Windows-alpha14-90570c9. Matching server binaries are under Build/artifacts/Servers-alpha14-90570c9. The Windows server started all 20 engines including lab.filters. All 18 browser checks passed. Desktop WebView and browser tests verified the DJ filter catalog, high-pass, Auto-Tune, Reverb and isolated deck settings. Tested with temporary profiles. Verified 395 Linux imports and 394 symbol versions against the Debian sysroot. SHA256 manifests generated. Gitleaks reported no findings in scanned content and skipped binaries.
 
 Local only. The Full test packages still include the optional engines together. The manager, native Linux launch, installer execution and hardware listening remain unverified.
+
+### Remote build notes for 90570c9
+
+Added docs/BUILD_NOTES.md and linked it from the README. Copies sit alongside both current local test packages in Windows-alpha14-90570c9 and Servers-alpha14-90570c9. Verified the original SHA256 manifests, added the notes and verified all entries again. No binaries changed. The notes separate client control, DJ extensions, guest permissions, QR and web access, and Discord combinations. The password guard is present but client control still needs LAN transport. The current guest link returns JSON. Live Discord, public tunnel validation and the guest screen remain pending.
+
+Keep the Remote section in future build notes and stage the matching notes with both local packages before generating checksums.

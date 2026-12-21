@@ -9,3 +9,5 @@ Install Rust via rustup, Node 24, pnpm 11.25.0 and the [Tauri prerequisites](htt
 - See [Android](docs/ANDROID.md) for unsigned Lite and Full builds and manual signing.
 
 Set AMP_TEST_PROFILE to an empty temporary directory for manual checks. Run `cargo test --workspace` at the root and `pnpm e2e` in ui with Chromium installed and the server running. See [the API](docs/ENGINE_API.md) and [batch log](docs/BATCH_LOG.md).
+
+See [build notes](docs/BUILD_NOTES.md) for Remote, guest sessions, the web UI, Discord and DJ integration in the latest local test packages.
