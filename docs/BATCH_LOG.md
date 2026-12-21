@@ -187,3 +187,6 @@ Added optional project_render reverb after echo and regenerated TypeScript. The 
 
 ### Lab WAV export
 LocalUi export_wav returns original file bytes in resumable chunks up to 64 KiB. Destination selection stays with the client. The regression first reproduced the missing method and now verifies two-chunk reassembly, exact decoded samples, EOF and path rejection. All 13 Lab tests and strict all-target Clippy passed. Regenerated TypeScript and rebuilt Windows Full and Server. All 16 Playwright tests passed on the rebuilt server including WAV export and reverb. Staged packages still predate both features.
+
+### WAV and reverb package refresh 8a1086f
+Staged portable Windows Full, unsigned NSIS and server in Build/artifacts/Windows-alpha14-8a1086f and both servers in Servers-alpha14-8a1086f. Desktop WebView2 and all 16 packaged Windows server browser tests passed, including Lab reverb and WAV byte checks. Server smoke, checksums, Linux archive, 394 symbol names and 393 versioned imports passed. Gitleaks found nothing in the content it scanned. Linux execution and installer execution remain untested. The console returns WAV chunks and has no file-save dialog.
