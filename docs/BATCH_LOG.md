@@ -184,3 +184,6 @@ Staged Windows Full, unsigned NSIS and Windows Server under Build/artifacts/Wind
 
 ### Lab stereo reverb
 Added optional project_render reverb after echo and regenerated TypeScript. The impulse regression first reproduced the missing tail. It now checks stereo decay, exact bypass duration and samples, and invalid settings. All 12 Lab tests and strict all-target Clippy passed. Local source only. Listening quality and packaged builds with reverb remain unverified.
+
+### Lab WAV export
+LocalUi export_wav returns original file bytes in resumable chunks up to 64 KiB. Destination selection stays with the client. The regression first reproduced the missing method and now verifies two-chunk reassembly, exact decoded samples, EOF and path rejection. All 13 Lab tests and strict all-target Clippy passed. Regenerated TypeScript and rebuilt Windows Full and Server. All 16 Playwright tests passed on the rebuilt server including WAV export and reverb. Staged packages still predate both features.

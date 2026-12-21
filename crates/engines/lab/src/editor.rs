@@ -36,6 +36,18 @@ pub struct Audition {
     pub offset: u32,
 }
 #[derive(Deserialize, TS)]
+pub struct ExportWav {
+    pub recording: String,
+    #[ts(optional)]
+    pub byte_offset: Option<u32>,
+}
+#[derive(Serialize, TS)]
+pub struct WavChunk {
+    pub byte_offset: u32,
+    pub total_bytes: u32,
+    pub bytes: Vec<u8>,
+}
+#[derive(Deserialize, TS)]
 pub struct ReadAudio {
     pub recording: String,
     #[serde(default)]
@@ -382,6 +394,31 @@ pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
             c.fade_out = 0;
             edit.clips.insert(i + 1, right);
             store(dir, edit)
+        }
+        "export_wav" => {
+            let query: ExportWav = parse(p)?;
+            let wav = reader(dir, &query.recording)?;
+            let payload = u64::from(wav.len()) * 2;
+            let mut file = wav.into_inner();
+            let len = file.get_ref().metadata().map_err(|_| failed())?.len();
+            // Lab writes PCM last. Reject truncated recordings and unexpected trailing data.
+            if file.stream_position().map_err(|_| failed())? + payload != len {
+                return Err(bad());
+            }
+            let total_bytes = u32::try_from(len).map_err(|_| bad())?;
+            let byte_offset = query.byte_offset.unwrap_or_default();
+            if byte_offset >= total_bytes {
+                return Err(bad());
+            }
+            file.seek(SeekFrom::Start(u64::from(byte_offset)))
+                .map_err(|_| failed())?;
+            let mut bytes = vec![0; (total_bytes - byte_offset).min(65536) as usize];
+            file.read_exact(&mut bytes).map_err(|_| failed())?;
+            Ok(json!(WavChunk {
+                byte_offset,
+                total_bytes,
+                bytes
+            }))
         }
         "read_audio" => {
             let r: ReadAudio = parse(p)?;

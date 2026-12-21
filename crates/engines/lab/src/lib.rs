@@ -184,7 +184,7 @@ impl Lab {
                 .map_err(|_| failed())?
             }
             "project_create" | "project_save" | "project_get" | "project_split"
-            | "project_render" | "read_audio" => {
+            | "project_render" | "read_audio" | "export_wav" => {
                 let method = m.to_owned();
                 tokio::task::spawn_blocking(move || editor::edit(&dir, &method, p))
                     .await
@@ -324,6 +324,7 @@ impl Engine for Lab {
                     ..MethodSpec::local("project_render")
                 },
                 MethodSpec::local("read_audio"),
+                MethodSpec::local("export_wav"),
                 MethodSpec::local("ab_test_audio"),
                 MethodSpec::local("ab_test_create"),
                 MethodSpec::local("ab_test_vote"),

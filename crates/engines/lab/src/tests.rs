@@ -421,3 +421,47 @@ async fn reverb_has_a_decaying_stereo_tail_and_a_true_bypass() {
         assert!(lab.run("project_render", invalid, &ctx).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn wav_export_reassembles_an_exact_recording_without_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    lab.run("record_start", json!({}), &ctx).await.unwrap();
+    let samples = [1234i16, -5678].repeat(17000);
+    lab.run("push_pcm", json!({"samples":samples}), &ctx)
+        .await
+        .unwrap();
+    let rec = lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let first = lab.run("export_wav", rec.clone(), &ctx).await.unwrap();
+    assert_eq!(first["byte_offset"], 0);
+    let mut bytes: Vec<u8> = serde_json::from_value(first["bytes"].clone()).unwrap();
+    assert_eq!(bytes.len(), 65536);
+    let mut next = rec.clone();
+    next["byte_offset"] = json!(bytes.len());
+    let last = lab.run("export_wav", next.clone(), &ctx).await.unwrap();
+    assert_eq!(last["byte_offset"], 65536);
+    bytes.extend(serde_json::from_value::<Vec<u8>>(last["bytes"].clone()).unwrap());
+    assert_eq!(json!(bytes.len()), first["total_bytes"]);
+    assert_eq!(
+        bytes,
+        fs::read(
+            dir.path()
+                .join(format!("{}.wav", rec["recording"].as_str().unwrap()))
+        )
+        .unwrap()
+    );
+    let decoded = hound::WavReader::new(bytes.as_slice())
+        .unwrap()
+        .into_samples::<i16>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(decoded, samples);
+    next["byte_offset"] = json!(bytes.len());
+    assert!(lab.run("export_wav", next, &ctx).await.is_err());
+    assert!(
+        lab.run("export_wav", json!({"recording":"../outside"}), &ctx)
+            .await
+            .is_err()
+    );
+}

@@ -21,6 +21,8 @@ fn main() {
         Split::decl(&c),
         Audition::decl(&c),
         ReadAudio::decl(&c),
+        ExportWav::decl(&c),
+        WavChunk::decl(&c),
         Pcm::decl(&c),
         Test::decl(&c),
         Vote::decl(&c),
