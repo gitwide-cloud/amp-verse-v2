@@ -93,6 +93,12 @@ pub struct Flanger {
     pub mix: f32,
 }
 #[derive(Deserialize, TS)]
+pub struct Reverb {
+    pub deck: Deck,
+    pub decay_ms: u32,
+    pub mix: f32,
+}
+#[derive(Deserialize, TS)]
 pub struct Echo {
     pub deck: Deck,
     pub delay_ms: u32,
@@ -130,6 +136,8 @@ pub struct DeckState {
     pub flanger_rate_hz: f32,
     pub flanger_depth_ms: f32,
     pub flanger_mix: f32,
+    pub reverb_decay_ms: u32,
+    pub reverb_mix: f32,
     pub echo_delay_ms: u32,
     pub echo_feedback: f32,
     pub echo_mix: f32,

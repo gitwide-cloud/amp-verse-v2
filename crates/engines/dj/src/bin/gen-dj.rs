@@ -24,6 +24,7 @@ fn main() {
         Robot::decl(&cfg),
         LoFi::decl(&cfg),
         Flanger::decl(&cfg),
+        Reverb::decl(&cfg),
         Echo::decl(&cfg),
         DeckState::decl(&cfg),
         State::decl(&cfg),

@@ -229,3 +229,7 @@ Built the unsigned Windows x64 desktop installer and server in Build/artifacts/W
 ### DJ brake
 
 Added LocalUi brake and generated its TypeScript request and countdown field. Chose a 10–5000 ms range with a final 5 ms fade. A generated tone at 1.5x with key lock enabled stopped on output frame 4800 for a 100 ms brake across uneven callback sizes. The test checks midpoint, final position, silence, deck isolation, preserved settings and rejected parameters. Passed 15 DJ tests, 10 DJ AI tests and strict DJ Clippy. Local source only. Hardware listening and refreshed packages remain pending.
+
+### Live DJ reverb
+
+Moved Lab stereo reverb into amp-pcm so DJ decks and Lab exports share the same 48 kHz processing. Added set_reverb, deck state and generated types. Each deck defaults to bypass with a 1000 ms decay. Verified reflection timing across uneven buffers, isolation, invalid settings, seek reset and bypass (1e-6 tolerance for the running EQ). Passed 16 DJ, 10 DJ AI, 13 Lab and 2 PCM tests. Strict Clippy passed on DJ, Lab and PCM. Local source only. Listening tests and refreshed packages remain pending.

@@ -154,6 +154,7 @@ pub struct Voice {
     pub robot_mix: f32,
     robot_phase: u32,
     flanger: Sweep,
+    pub room: amp_pcm::Room,
     echo: Delay,
     lofi_bits: u8,
     lofi_hold: u8,
@@ -186,6 +187,7 @@ impl Default for Voice {
                 depth: 4.,
                 ..Default::default()
             },
+            room: Default::default(),
             echo: Delay {
                 ms: 250,
                 ..Default::default()
@@ -232,6 +234,7 @@ impl Voice {
         self.filter = [0.; 2];
         self.robot_phase = 0;
         self.flanger.clear();
+        self.room.clear();
         self.echo.clear();
         self.remaining = 0;
         self.stretch = Stretch::default();
@@ -254,6 +257,8 @@ impl Voice {
             flanger_rate_hz: self.flanger.rate,
             flanger_depth_ms: self.flanger.depth,
             flanger_mix: self.flanger.mix,
+            reverb_decay_ms: self.room.decay_ms(),
+            reverb_mix: self.room.mix(),
             echo_delay_ms: self.echo.ms,
             echo_feedback: self.echo.feedback,
             echo_mix: self.echo.mix,
@@ -406,6 +411,7 @@ impl Voice {
         }
         self.flanger.process(&mut pair);
         self.echo.process(&mut pair);
+        pair = self.room.apply(pair);
         pair.map(|s| s * self.fader * brake_gain)
     }
 }

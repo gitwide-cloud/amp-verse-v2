@@ -152,38 +152,6 @@ pub struct Reverb {
     pub mix: f32,
 }
 
-struct Room {
-    lines: [Vec<f32>; 4],
-    feedback: [f32; 4],
-    mix: f32,
-}
-impl Room {
-    fn new(r: Reverb) -> Self {
-        // Unequal delay lengths at 48 kHz. Each line loses 60 dB over decay_ms.
-        let lengths = [1187, 1429, 1699, 1999];
-        Self {
-            lines: lengths.map(|n| vec![0.; n]),
-            feedback: lengths.map(|n| 0.001_f32.powf(n as f32 / (48. * r.decay_ms as f32))),
-            mix: r.mix,
-        }
-    }
-    fn apply(&mut self, frame: usize, [left, right]: [f32; 2]) -> [f32; 2] {
-        let delayed = self.lines.each_ref().map(|line| line[frame % line.len()]);
-        // A Householder reflection spreads energy without amplifying feedback.
-        let half_sum = delayed.iter().sum::<f32>() * 0.5;
-        let input = [left, right, left, -right];
-        for (i, line) in self.lines.iter_mut().enumerate() {
-            let slot = frame % line.len();
-            line[slot] = input[i] + self.feedback[i] * (delayed[i] - half_sum);
-        }
-        let [a, b, c, d] = delayed;
-        [
-            left * (1. - self.mix) + (a + c) * 0.5 * self.mix,
-            right * (1. - self.mix) + (b - d) * 0.5 * self.mix,
-        ]
-    }
-}
-
 #[derive(Deserialize, TS)]
 pub struct Render {
     #[ts(optional)]
@@ -278,17 +246,14 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
             .map_err(|_| failed())?;
     let mut block = [0f32; 8192];
     let dry_end = end;
-    let (mut room, ring_out) = match params.reverb {
-        Some(r) if (100..=5000).contains(&r.decay_ms) && (0.0..=1.0).contains(&r.mix) => {
-            if r.mix == 0. {
-                (None, 0)
-            } else {
-                let frames = r.decay_ms * 48;
-                (Some(Room::new(r)), frames)
-            }
-        }
-        Some(_) => return Err(bad()),
-        None => (None, 0),
+    let mut room = amp_pcm::Room::default();
+    if let Some(r) = params.reverb {
+        room.configure(r.decay_ms, r.mix).map_err(|_| bad())?;
+    }
+    let ring_out = if room.mix() > 0. {
+        room.decay_ms() * 48
+    } else {
+        0
     };
     let end = end + tail + ring_out;
     for from in (0..end).step_by(4096) {
@@ -340,9 +305,7 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
             }
             stereo[ch] = mixed;
             if ch == 1 {
-                if let Some(room) = &mut room {
-                    stereo = room.apply(frame as usize, stereo);
-                }
+                stereo = room.apply(stereo);
                 for sample in stereo {
                     out.write_sample(sample.round() as i16)
                         .map_err(|_| failed())?;

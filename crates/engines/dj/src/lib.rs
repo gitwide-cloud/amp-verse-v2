@@ -318,6 +318,13 @@ impl Dj {
                 let fx: Flanger = parse(p)?;
                 m.decks[fx.deck as usize].set_flanger(fx)?;
             }
+            "set_reverb" => {
+                let fx: Reverb = parse(p)?;
+                m.decks[fx.deck as usize]
+                    .room
+                    .configure(fx.decay_ms, fx.mix)
+                    .map_err(|_| bad())?;
+            }
             "set_echo" => {
                 let fx: Echo = parse(p)?;
                 m.decks[fx.deck as usize].set_echo(fx)?;
@@ -404,6 +411,7 @@ impl Engine for Dj {
             "set_robot",
             "set_lofi",
             "set_flanger",
+            "set_reverb",
             "set_echo",
             "set_fader",
             "set_crossfader",

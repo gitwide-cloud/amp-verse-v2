@@ -1,3 +1,5 @@
+mod room;
+pub use room::Room;
 use std::{fs::File, io::ErrorKind, path::Path};
 use symphonia::core::{
     audio::SampleBuffer, codecs::DecoderOptions, errors::Error, formats::FormatOptions,

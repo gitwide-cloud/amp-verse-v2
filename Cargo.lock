@@ -306,6 +306,7 @@ name = "amp-lab"
 version = "2.0.0-alpha.14"
 dependencies = [
  "amp-engine-sdk",
+ "amp-pcm",
  "async-trait",
  "hound",
  "rand 0.8.8",

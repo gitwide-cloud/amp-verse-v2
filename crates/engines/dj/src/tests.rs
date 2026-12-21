@@ -439,3 +439,61 @@ async fn brake_slows_to_a_sample_accurate_stop_without_changing_tempo() {
     m.render(&mut buf);
     assert!(buf.iter().all(|x| *x == 0.));
 }
+
+#[tokio::test]
+async fn reverb_preserves_the_tail_across_blocks_and_clears_on_seek_and_bypass() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    {
+        let mut m = dj.mixer.lock().unwrap();
+        m.cross = -1.;
+        let mut audio = tone(0);
+        audio.samples.fill(0.);
+        audio.samples[..2].copy_from_slice(&[0.5, -0.25]);
+        m.decks[0].load(audio);
+        m.decks[0].playing = true;
+    }
+    let set = |ms, mix| {
+        request(
+            false,
+            "set_reverb",
+            json!({"deck":"a","decay_ms":ms,"mix":mix}),
+        )
+    };
+    dj.run(set(500, 0.5), &ctx).await.unwrap();
+    for (ms, mix) in [(99, 1.), (5001, 1.), (100, -0.1), (500, 1.1)] {
+        assert!(dj.run(set(ms, mix), &ctx).await.is_err());
+    }
+    let state = dj
+        .run(request(false, "state", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(state["a"]["reverb_decay_ms"], 500);
+    assert_eq!(state["b"]["reverb_mix"], 0.);
+    let mut buf = vec![0.; 6000];
+    {
+        let mut m = dj.mixer.lock().unwrap();
+        for part in buf.chunks_mut(74) {
+            m.render(part);
+        }
+        for (idx, want) in [
+            (0, 0.25),
+            (1, -0.125),
+            (1187 * 2, 0.125),
+            (1429 * 2 + 1, -0.0625),
+        ] {
+            assert!((buf[idx] - want).abs() < 1e-6);
+        }
+        m.decks[0].seek(5000.);
+        m.render(&mut buf);
+        assert!(buf.iter().all(|s| *s == 0.));
+        m.decks[0].seek(0.);
+        m.render(&mut buf[..2]);
+    }
+    dj.run(set(500, 0.), &ctx).await.unwrap();
+    dj.run(set(500, 1.), &ctx).await.unwrap();
+    dj.mixer.lock().unwrap().render(&mut buf);
+    // Bypassing reverb leaves the upstream EQ running with f32 rounding.
+    assert!(buf.iter().all(|s| s.abs() < 1e-6));
+}
