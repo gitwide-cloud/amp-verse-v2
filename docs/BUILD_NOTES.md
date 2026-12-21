@@ -34,3 +34,11 @@ Remote is for controlling a desktop or server from another AMP Verse client. Its
 ### Verification
 
 The Windows server started 20 engines. All 18 browser tests passed, including guest polling, policy changes and session shutdown. Standalone Remote and Player tests used temporary profiles, simulated engine replies and null audio output. No public tunnel, live Discord bot or real guest device was used. The Linux x86-64 server passed static compatibility checks only. The Windows installer is unsigned. These packages remain local.
+
+## Cast and optional extensions
+
+Cast owns audio delivery. It should send one mix to multiple outputs at once and remember each output’s timing adjustment so you can line up rooms and devices by ear. DLNA and Google Cast audio belong in Cast. A separate plug-in should never be required for those functions.
+
+In this build the engine accepts 48 kHz stereo audio through `push_pcm`, supports multiple outputs, and saves per-output delays. It can discover DLNA receivers and use explicitly configured Google Cast receivers. The live Player and DJ mix still needs to be connected. Physical speaker sync and long-running playback have not been verified.
+
+The add-on manager is intended to install, update, disable and remove independent packages. An add-on can also offer extra functions to another installed add-on. Video and NDI are examples of possible third-party extensions. Neither is included in Cast. Removing an extension should leave audio casting, device settings and timing adjustments intact. Third-party installation is pending.

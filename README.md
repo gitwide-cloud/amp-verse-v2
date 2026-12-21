@@ -10,4 +10,8 @@ Install Rust via rustup, Node 24, pnpm 11.25.0 and the [Tauri prerequisites](htt
 
 Set AMP_TEST_PROFILE to an empty temporary directory for manual checks. Run `cargo test --workspace` at the root and `pnpm e2e` in ui with Chromium installed and the server running. See [the API](docs/ENGINE_API.md) and [batch log](docs/BATCH_LOG.md).
 
-See [build notes](docs/BUILD_NOTES.md) for Remote, guest sessions, the web UI, Discord and DJ integration in the latest local test packages.
+See [build notes](docs/BUILD_NOTES.md) for Cast, optional extensions, Remote, guest sessions, the web UI, Discord and DJ integration in the latest local test packages.
+
+### Testing add-ons independently
+
+For a local development build, select only the add-ons you want on top of Lite. For example, run `cargo test --locked -p amp-common --no-default-features --features remote --lib` to check the Remote host without DJ. Use `--features remote,dj` to test the combination. The desktop and server packages accept the same feature names with `--no-default-features`. Options are `remote`, `cast`, `dj`, `lab` and `downloader`. DJ includes DJ⚡Ai, Lab includes lab.filters, and Cast and Remote share one Discord adapter on desktop and server. These are developer build options. Installing external packages through the manager is still pending.

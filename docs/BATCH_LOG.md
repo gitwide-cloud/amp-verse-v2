@@ -263,3 +263,9 @@ Local only. The Full test packages still include the optional engines together. 
 Added docs/BUILD_NOTES.md and linked it from the README. Copies sit alongside both current local test packages in Windows-alpha14-90570c9 and Servers-alpha14-90570c9. Verified the original SHA256 manifests, added the notes and verified all entries again. No binaries changed. The notes separate client control, DJ extensions, guest permissions, QR and web access, and Discord combinations. The password guard is present but client control still needs LAN transport. The current guest link returns JSON. Live Discord, public tunnel validation and the guest screen remain pending.
 
 Keep the Remote section in future build notes and stage the matching notes with both local packages before generating checksums.
+
+### Host add-on selection and Cast build notes
+
+Desktop, server and Android host manifests now expose individual development features for Cast, Remote, DJ, Lab and Downloader. The default Full and server selections are unchanged. The common host now registers the matching engine set and supplies the Lab processor to DJ only when both are selected. Windows Remote-only common host passed 2 tests, including a manifest check with DJ, Cast, Lab and Downloader absent. Checked the declared dependencies for all 32 subsets per host and Full before platform exclusions. Other subsets and Android have not been runtime-tested. Dynamic package installation remains deferred.
+
+Added the distinction between Cast audio functions and optional third-party extensions to both copies of the 90570c9 notes. Verified both checksum manifests. No video or NDI implementation. The binaries still predate the new feature selections. The next Remote implementation priority is opt-in paired-client control of a desktop or server over LAN, with DJ actions available only when installed. Keep guest and Discord privileges separate.
