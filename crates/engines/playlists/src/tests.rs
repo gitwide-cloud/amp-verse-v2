@@ -35,6 +35,34 @@ fn fixture() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
     (dir, core, ctx)
 }
 #[tokio::test]
+async fn search_ranks_exact_playlists_before_typos() {
+    let (_dir, _core, ctx) = fixture();
+    let existing = call(&ctx, "list", json!({}))
+        .await
+        .as_array()
+        .unwrap()
+        .len();
+    for name in ["Lovels", "Levels", "Sunrise"] {
+        call(&ctx, "create", json!({"name":name})).await;
+    }
+    let found = call(&ctx, "list", json!({"query":"levels"})).await;
+    assert_eq!(found.as_array().unwrap().len(), 2);
+    assert_eq!(found[0]["name"], "Levels");
+    assert_eq!(found[1]["name"], "Lovels");
+    assert_eq!(
+        call(&ctx, "list", json!({"query":"levles"})).await[0]["name"],
+        "Levels"
+    );
+    assert_eq!(
+        call(&ctx, "list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        existing + 3
+    );
+}
+#[tokio::test]
 async fn edit_play_and_learn() {
     let (dir, core, c) = fixture();
     let root = dir.path().canonicalize().unwrap();

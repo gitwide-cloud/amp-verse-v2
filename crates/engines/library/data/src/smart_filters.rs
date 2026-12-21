@@ -254,10 +254,12 @@ impl Filter {
                     !v.trim().is_empty()
                         && (terms.is_empty()
                             || terms.iter().any(|term| {
-                                if *exact {
-                                    v.trim().to_lowercase() == *term
+                                if *exact || *field == Field::Camelot {
+                                    amp_search::normalize(v) == amp_search::normalize(term)
                                 } else {
-                                    v.to_lowercase().contains(term)
+                                    amp_search::Matcher::new(term)
+                                        .score(&amp_search::Doc::title(v))
+                                        .is_some()
                                 }
                             }))
                 })

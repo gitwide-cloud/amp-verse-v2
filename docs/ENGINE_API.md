@@ -169,3 +169,9 @@ Client IDs, theme names and state keys are nonblank, at most 128 UTF-8 bytes and
 The library.songs page adds did_you_mean, null until a correction is available. Each SongRow adds nullable artist, bpm, Camelot key, energy on a 1–10 scale and art. Art is a PNG data URL generated at scan time, bounded to 48 pixels per side. Identical artwork in a scan shares one thumbnail. Cues is a count on the row, while library.song keeps its cues array. cues_yours indicates manual cues. Match is exact until the shared matcher finds fuzzy hits.
 
 Until Genius is installed, analysis is waiting, stats.analysed is null and stats.waiting equals the song count. The analysis type also accepts running, done, yours, new_cues and failed. Until Server is installed, on contains This PC and stats.devices is 1. Existing origins and timeouts are unchanged.
+
+## Shared search · alpha.8
+
+library.songs now ranks normalized query words across title, artist, album, genre and file name. Camelot codes require an exact harmonic key. Numeric searches can also match exact BPM. Matches without edits precede typo hits, then total weighted score, then the requested sort or source order. Rows that need typo correction return match "fuzzy". When the best row needs correction, did_you_mean contains the corrected normalized query. Offsets apply after ranking.
+
+playlists.list, podcasts.list, podcasts.episodes and podcasts.downloads accept an optional query string. No query retains the previous order and result shape. Smart text filters keep semicolon alternatives. Exact filters compare normalized values and non-exact filters use the shared matcher. Camelot uses exact matching. No permission, timeout or topic changes.

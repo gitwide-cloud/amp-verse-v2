@@ -20,9 +20,11 @@ for (const engine of ['playlists', 'podcasts']) {
     await page.goto('http://127.0.0.1:18790/dev/engines')
     await page.getByRole('combobox', { name: 'Engine' }).selectOption(engine)
     await page.getByRole('combobox', { name: 'Method' }).selectOption('list')
-    await page.getByLabel('JSON params').fill('{}')
-    await page.getByRole('button', { name: 'Send' }).click()
-    await expect(page.getByTestId('reply')).toHaveText('[]')
+    for (const params of [{}, { query: 'levles' }]) {
+      await page.getByLabel('JSON params').fill(JSON.stringify(params))
+      await page.getByRole('button', { name: 'Send' }).click()
+      await expect(page.getByTestId('reply')).toHaveText('[]')
+    }
   })
 }
 

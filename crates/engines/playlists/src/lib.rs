@@ -7,6 +7,7 @@ use amp_library_data::{
     playlist_learning::{Event, Learning},
     show::{self, Settings, SmartPlaylist},
 };
+use amp_search::{Doc, Matcher};
 use async_trait::async_trait;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -219,7 +220,21 @@ fn run(method: &str, params: Value, mut roots: Vec<PathBuf>) -> Result<Action> {
         }
     }
     if method == "list" {
-        return reply(list(&roots)?);
+        let rows = list(&roots)?;
+        let query = parse::<Option<List>>(params)?.and_then(|args| args.query);
+        let Some(query) = query.filter(|q| !q.trim().is_empty()) else {
+            return reply(rows);
+        };
+        let matcher = Matcher::new(&query);
+        let mut ranked: Vec<_> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let score = matcher.score(&Doc::title(&row.name))?;
+                Some((score, row))
+            })
+            .collect();
+        ranked.sort_by_key(|row| std::cmp::Reverse(row.0));
+        return reply(ranked.into_iter().map(|(_, row)| row).collect::<Vec<_>>());
     }
     let root = roots.first().ok_or_else(missing)?;
     match method {

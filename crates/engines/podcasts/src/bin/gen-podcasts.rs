@@ -6,6 +6,8 @@ fn main() {
     for ty in [
         Subscribe::decl(&cfg),
         Channel::decl(&cfg),
+        List::decl(&cfg),
+        Episodes::decl(&cfg),
         Refresh::decl(&cfg),
         SelectEpisode::decl(&cfg),
         Progress::decl(&cfg),

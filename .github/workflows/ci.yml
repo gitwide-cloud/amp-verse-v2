@@ -50,7 +50,7 @@ jobs:
       - run: cargo test --workspace
       - name: Release library page latency
         if: runner.os == 'Linux'
-        run: cargo test --release -p amp-library --lib first_page -- --nocapture
+        run: cargo test --release -p amp-search -p amp-library --lib first_page -- --nocapture
       - shell: bash
         run: |
           bash tools/gen-ts.sh

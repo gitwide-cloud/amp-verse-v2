@@ -33,13 +33,51 @@ async fn offline_feed_cache_and_progress_survive_restart() {
     let feed = call(&mut p, &ctx, "subscribe", json!({"url":url})).await;
     assert_eq!(feed["author"], "Publisher");
     assert_eq!(feed["categories"], json!(["Technology"]));
+    assert_eq!(
+        call(&mut p, &ctx, "list", json!({"query":"shwo publishre"})).await[0]["id"],
+        feed["id"]
+    );
+    assert_eq!(
+        call(&mut p, &ctx, "list", json!({"query":"missing"})).await,
+        json!([])
+    );
     let key = json!({"id":feed["id"]});
     call(&mut p, &ctx, "refresh", key.clone()).await;
     let items = call(&mut p, &ctx, "episodes", key.clone()).await;
+    assert_eq!(
+        call(
+            &mut p,
+            &ctx,
+            "episodes",
+            json!({"id":feed["id"],"query":"episdoe publisher show"})
+        )
+        .await,
+        items
+    );
+    assert_eq!(
+        call(
+            &mut p,
+            &ctx,
+            "episodes",
+            json!({"id":feed["id"],"query":"missing"})
+        )
+        .await,
+        json!([])
+    );
     assert_eq!(items[0]["episode"]["duration"], "12:34");
     let id = items[0]["episode"]["id"].clone();
     let episode = json!({"episode":id});
     call(&mut p, &ctx, "download", episode.clone()).await;
+    assert_eq!(
+        call(
+            &mut p,
+            &ctx,
+            "downloads",
+            json!({"query":"publisher episdoe"})
+        )
+        .await[0]["episode"]["id"],
+        id
+    );
     call(
         &mut p,
         &ctx,
@@ -56,6 +94,14 @@ async fn offline_feed_cache_and_progress_survive_restart() {
         15.25
     );
     call(&mut p, &ctx, "unsubscribe", key).await;
+    assert_eq!(
+        call(&mut p, &ctx, "downloads", json!({"query":"episdoe"})).await[0]["episode"]["id"],
+        id
+    );
+    assert_eq!(
+        call(&mut p, &ctx, "downloads", json!({"query":"missing"})).await,
+        json!([])
+    );
     assert_eq!(
         call(&mut p, &ctx, "downloads", json!({})).await[0]["downloaded"],
         true

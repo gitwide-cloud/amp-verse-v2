@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+amp-search = {path="../../amp-search"}
 amp-library-data = { path="data" }
 amp-engine-sdk = { path="../../amp-engine-sdk" }
 async-trait = "0.1"

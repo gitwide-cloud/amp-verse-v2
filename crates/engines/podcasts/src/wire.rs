@@ -10,6 +10,17 @@ pub struct Channel {
     pub id: String,
 }
 #[derive(Deserialize, TS)]
+pub struct List {
+    #[ts(optional)]
+    pub query: Option<String>,
+}
+#[derive(Deserialize, TS)]
+pub struct Episodes {
+    pub id: String,
+    #[ts(optional)]
+    pub query: Option<String>,
+}
+#[derive(Deserialize, TS)]
 pub struct Refresh {
     #[ts(optional)]
     pub id: Option<String>,

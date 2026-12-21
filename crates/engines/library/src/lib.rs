@@ -52,6 +52,7 @@ struct Location {
     modified: Option<SystemTime>,
 }
 struct Index {
+    docs: Vec<amp_search::Doc>,
     library: data::Library,
     locations: Vec<Location>,
     ids: HashMap<String, usize>,
@@ -68,6 +69,7 @@ impl Default for Index {
                 },
             },
             locations: vec![],
+            docs: vec![],
             ids: HashMap::new(),
         }
     }
@@ -79,6 +81,7 @@ impl Index {
         }
         self.ids.insert(location.id.clone(), self.locations.len());
         self.locations.push(location);
+        self.docs.push(search::document(&track));
         self.library.tracks.push(track);
     }
     fn row(&self, i: usize) -> SongRow {
@@ -325,19 +328,26 @@ impl LibraryEngine {
                 if !(1..=1000).contains(&limit) {
                     return Err(bad());
                 }
-                let rows = search::indices(
+                let (rows, did_you_mean) = search::indices(
                     &self.index.library,
+                    &self.index.docs,
                     &query.unwrap_or_default(),
                     &sort.unwrap_or_default(),
                 );
                 Ok(json!(Page {
-                    did_you_mean: None,
+                    did_you_mean,
                     total: rows.len(),
                     songs: rows
                         .into_iter()
                         .skip(offset)
                         .take(limit)
-                        .map(|i| self.index.row(i))
+                        .map(|(i, score)| {
+                            let mut row = self.index.row(i);
+                            if score.fuzzy() {
+                                row.matched = Match::Fuzzy;
+                            }
+                            row
+                        })
                         .collect()
                 }))
             }
@@ -407,6 +417,7 @@ impl LibraryEngine {
                             .to_string_lossy()
                             .into_owned()
                     });
+                self.index.docs[i] = search::document(track);
                 ctx.announce(
                     "library.changed",
                     Changed {

@@ -42,6 +42,9 @@ test('library scans a temporary tone and finds it by title', async ({ page }) =>
     analysis:'waiting', on:['This PC'], art:null, match:'exact'
   })
   const song = pageResult.songs[0].id
+  await send('songs', {query:'fixtuer', offset:0, limit:5})
+  await expect(reply).toContainText('"match":"fuzzy"')
+  expect(JSON.parse(await reply.innerText()).did_you_mean).toBe('fixture')
   const engine = page.getByRole('combobox', { name: 'Engine' })
   await engine.selectOption('player')
   await send('set_output', {device_id:'null'})
