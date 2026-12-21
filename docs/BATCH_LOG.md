@@ -45,3 +45,11 @@ Phase D CI passed 497 Rust tests on Ubuntu and 495 on Windows. Both ran two Vite
 [Alpha 5](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.5) adds public RSS and Atom feeds, managed offline downloads, progress and playback through Core. See [podcast sources](../crates/engines/podcasts/SOURCES.md). The Player decodes episodes in bounded blocks so long shows can play without the music buffer limit. Lite and Full now have separate unsigned Windows installer assets. They share the app identity and use the same engines at this phase.
 
 Nine offline podcast tests passed on Windows. Tests cover resume, changed validators, guarded deletion, non-public address rejection, RSS/Atom fixtures, cache and progress after restart and routing via FakeCore. Live providers and audio hardware were not used. Download runs in the Podcasts inbox and playback waits for the complete file. Progress is saved when the client calls set_progress. A decode error during playback currently stops the episode like end-of-file. The UI engine follows in F as ordered in the brief.
+
+Phase E [PR #11](https://github.com/gitwide-cloud/amp-verse-v2/pull/11) passed 508 Rust tests on Ubuntu and 506 on Windows, including 12 Player tests. Both platforms passed two Vitest tests and five browser scenarios. The release server responded to Podcasts and played a generated playlist. The three uploads matched their hashes.
+
+## Phase F · UI engine
+
+[Alpha 6](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.6) adds per-client layout selection, persistent themes and isolated 64 KiB screen state. No design kit or screen changes. The phone threshold is a shorter side below 720 logical pixels on touch devices. Settings can override detection. The default theme name is system. The API package now exports the generated playlists, podcasts and ui modules.
+
+Three Windows UI engine tests passed, covering device reports, theme announcements, setting preservation, state isolation, exact byte limits and restart. Added a Playwright console scenario for TV and per-client state.

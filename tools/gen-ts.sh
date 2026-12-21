@@ -11,3 +11,5 @@ cargo run --quiet -p amp-playlists --bin gen-playlists > ui/api/playlists.ts.tmp
 mv ui/api/playlists.ts.tmp ui/api/playlists.ts
 cargo run --quiet -p amp-podcasts --bin gen-podcasts > ui/api/podcasts.ts.tmp
 mv ui/api/podcasts.ts.tmp ui/api/podcasts.ts
+cargo run --quiet -p amp-ui --bin gen-ui > ui/api/ui.ts.tmp
+mv ui/api/ui.ts.tmp ui/api/ui.ts
