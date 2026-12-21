@@ -145,3 +145,6 @@ Built d8aace6 with the server feature for x86_64-unknown-linux-gnu using Debian 
 Expanded the existing session smoke test to poll over loopback, fetch QR SVG, search a temporary empty library, disable requests through Core, confirm HTTP 403 and verify access ends on stop. The focused test and all 15 Playwright tests passed against the local server. No external tunnel or guest screen was used.
 The loopback test also confirmed that re-enabling requests leaves a blocked guest ID denied (403) while a second guest ID can search (200). All 15 Playwright checks passed. This tests ID-level blocking only.
 Remote now sends Cache-Control no-store across the guest router, including command replies and errors. The malformed JSON regression failed before the change and all six Remote tests passed after it. Local source only, existing alpha.14 packages predate this change.
+
+### Server refresh at 89529ea
+Both optimized server builds now include guest no-store handling in Build/artifacts/Servers-alpha14-89529ea with SHA-256 checksums. Windows passed all 15 Playwright checks including 200 and 403 command response headers. Linux passed archive, ELF and 394 symbol checks, with no Linux runtime available. Desktop installer and original packages remain unchanged.
