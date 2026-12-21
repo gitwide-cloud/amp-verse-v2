@@ -278,3 +278,28 @@ async fn routed_pipeline_and_redaction() {
     let log = fs::read_to_string(dir.path().join("logs/core.log")).unwrap();
     assert!(log.contains("validate_key") && !log.contains(&secret));
 }
+
+#[tokio::test]
+async fn priorities_and_live_pause() {
+    let (_dir, _f, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    g.enqueue(vec!["x".into(), "y".into(), "x".into()], Priority::Normal)
+        .unwrap();
+    g.enqueue(vec!["y".into()], Priority::Deck).unwrap();
+    assert_eq!(g.jobs.len(), 2);
+    assert_eq!(g.jobs[0].id, "y");
+    g.jobs.remove(0);
+    g.jobs[0].stage = "deep".into();
+    let mut live = req("set_live", json!({"live":true}));
+    live.origin = Origin::Engine {
+        engine: "dj".parse().unwrap(),
+    };
+    g.dispatch(live, &c).await.unwrap();
+    g.schedule(&c);
+    assert!(g.task.is_none());
+    g.dispatch(req("cancel", json!({"id":"x"})), &c)
+        .await
+        .unwrap();
+    assert!(g.jobs.is_empty());
+}

@@ -72,10 +72,7 @@ fn checked(root: &Path, relative: &Path, create: bool) -> Result<PathBuf, ApiErr
                         meta.is_file() && !create
                     } else {
                         meta.is_dir()
-                    } =>
-            {
-                ()
-            }
+                    } => {}
             Ok(_) => return Err(bad()),
             Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
                 if !last {

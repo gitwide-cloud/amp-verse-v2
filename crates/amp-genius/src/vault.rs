@@ -38,7 +38,10 @@ fn restrict(dir: &Path) -> Result<()> {
         .output()
         .map_err(|_| failed())?;
     if !status.status.success() {
-        return Err(failed());
+        return Err(ApiError::new(
+            ErrorCode::Failed,
+            "This profile cannot enforce owner-only permissions. Use a protected profile or AMP_ACOUSTID_KEY.",
+        ));
     }
     Ok(())
 }

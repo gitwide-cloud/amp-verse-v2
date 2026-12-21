@@ -238,6 +238,10 @@ async fn genius_publication_preserves_manual_fields_and_survives_a_move() {
     let mut engine = LibraryEngine::default();
     engine.start(ctx.clone()).await.unwrap();
     call(&mut engine, &ctx, "add_folder", json!({"path":root})).await;
+    assert_eq!(
+        call(&mut engine, &ctx, "rescan", json!({})).await["songs"],
+        1
+    );
     let id = engine.index.locations[0].id.clone();
     let request = |method: &str, params: Value| Request {
         id: 1,

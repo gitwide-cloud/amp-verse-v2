@@ -115,6 +115,14 @@ impl Engine for Genius {
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
         let result = self.dispatch(r, ctx).await;
+        if self.task.is_some()
+            && self.jobs.len() > 1
+            && self.jobs[0].stage == "deep"
+            && (self.jobs[1].priority as u8) < self.jobs[0].priority as u8
+        {
+            self.interrupt(ctx).await;
+            self.jobs.sort_by_key(|j| j.priority as u8);
+        }
         self.schedule(ctx);
         match result {
             Ok(v) => Outcome::Ok(v),
@@ -141,12 +149,20 @@ impl Genius {
         if ids.len() > 50000 || ids.iter().any(|s| s.trim().is_empty() || s.len() > 512) {
             return Err(bad());
         }
+        let mut positions: std::collections::HashMap<_, _> = self
+            .jobs
+            .iter()
+            .enumerate()
+            .map(|(i, j)| (j.id.clone(), i))
+            .collect();
         for id in ids {
-            if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
+            if let Some(&i) = positions.get(&id) {
+                let j = &mut self.jobs[i];
                 if (priority as u8) < j.priority as u8 {
                     j.priority = priority
                 }
             } else {
+                positions.insert(id.clone(), self.jobs.len());
                 self.jobs.push(wire::Job {
                     id,
                     priority,
@@ -213,6 +229,16 @@ impl Genius {
             _ => {}
         }
         if self.role == Role::Phone || self.paired {
+            if self.role == Role::Desktop
+                && m == "cancel"
+                && self.jobs.iter().any(|j| p["id"] == j.id)
+            {
+                if p["id"] == self.jobs[0].id {
+                    self.interrupt(ctx).await
+                }
+                self.jobs.retain(|j| p["id"] != j.id);
+                return Ok(json!(true));
+            }
             if self.role == Role::Desktop && matches!(m, "analyze" | "need") {
                 let mut local = vec![];
                 let mut remote = vec![];
