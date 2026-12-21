@@ -1,0 +1,95 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+#[derive(Deserialize, TS)]
+pub struct Play {
+    #[ts(optional)]
+    pub song: Option<String>,
+    #[ts(optional)]
+    pub queue_index: Option<usize>,
+}
+#[derive(Deserialize, TS)]
+pub struct Seconds {
+    pub seconds: f64,
+}
+#[derive(Deserialize, TS)]
+pub struct SetQueue {
+    pub ids: Vec<String>,
+    pub start: usize,
+}
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Placement {
+    Next,
+    End,
+}
+#[derive(Deserialize, TS)]
+pub struct Enqueue {
+    pub ids: Vec<String>,
+    pub position: Placement,
+}
+#[derive(Deserialize, TS)]
+pub struct Remove {
+    pub queue_index: usize,
+}
+#[derive(Deserialize, TS)]
+pub struct Move {
+    pub from: usize,
+    pub to: usize,
+}
+#[derive(Deserialize, TS)]
+pub struct Volume {
+    pub volume: f32,
+}
+#[derive(Deserialize, TS)]
+pub struct OutputDevice {
+    pub device_id: String,
+}
+#[derive(Deserialize, TS)]
+pub struct Loudness {
+    pub on: bool,
+    pub target_lufs: f64,
+}
+#[derive(Default, Clone, Copy, Serialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Playing,
+    Paused,
+    #[default]
+    Stopped,
+}
+#[derive(Serialize, TS)]
+pub struct State {
+    pub state: Status,
+    pub song: Option<String>,
+    pub queue_index: Option<usize>,
+}
+#[derive(Serialize, TS)]
+pub struct Position {
+    pub seconds: f64,
+    pub duration: f64,
+}
+#[derive(Serialize, TS)]
+pub struct Queue {
+    pub ids: Vec<String>,
+    pub start: Option<usize>,
+}
+#[derive(Serialize, Deserialize, Clone, TS)]
+#[serde(default)]
+pub struct Settings {
+    pub volume: f32,
+    pub device_id: String,
+    pub crossfade: f64,
+    pub on: bool,
+    pub target_lufs: f64,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            volume: 1.,
+            device_id: "default".into(),
+            crossfade: 8.,
+            on: false,
+            target_lufs: -14.,
+        }
+    }
+}

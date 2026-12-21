@@ -24,6 +24,10 @@ pub async fn start() -> io::Result<Core> {
     core.install(amp_library::LibraryEngine::default)
         .await
         .map_err(|_| io::Error::other("Library failed to start"))?;
+    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    core.install(amp_player::Player::default)
+        .await
+        .map_err(|_| io::Error::other("Player failed to start"))?;
     Ok(core)
 }
 

@@ -19,3 +19,13 @@ Local Windows checks passed 426 data tests, 25 policy tests, 10 Library tests, a
 Artwork returns an inline PNG data URL to avoid exposing a filesystem route. Unregistered IDs change on file moves. The signing and GitHub plan restrictions from A still apply.
 
 Windows workspace total was 472 passed. Desktop library.stats returned zero counts on a fresh profile. CI caught missing Node type declarations for the generated WAV test. Adding the types to the test workspace fixed local lint without changing the app.
+
+[Alpha 2](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.2) shipped the verified CI server after [PR #2](https://github.com/gitwide-cloud/amp-verse-v2/pull/2) passed both platforms.
+
+## Phase C · Player
+
+Alpha.3 adds playback, a queue, output selection, crossfade and loudness in Lite, Full and Server. See [the port notes](../crates/engines/player/SOURCES.md). At this revision engine.rs is an analysis adapter, so the playback port uses mixer.rs. CPAL handles output and Symphonia decodes audio without spawning FFmpeg. Library song lookup now permits Engine origins through Core. No screen signature changed.
+
+Ten Player tests passed, including a paced null output, seek within 20 ms, four seconds of measured stereo overlap within 50 ms and normalized −8 and −20 LUFS tones within one LU of −14. Three browser tests passed. A temporary two-second WAV played through the server. Core logged the engine-origin lookup and the paused seek returned 1.22 s. Clippy and cargo deny passed.
+
+Hardware was not exercised. This decoder accepts mono and stereo and limits each decoded buffer to 256 MiB (about 11 minutes 39 seconds). Long podcasts need streaming playback. Handoff to DJ and station receivers belongs with those engines. Windows signing and GitHub plan limits remain open.
