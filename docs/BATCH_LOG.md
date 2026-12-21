@@ -178,3 +178,6 @@ Added optional lo-fi bit reduction and stereo sample hold to project_render befo
 
 ### Lab robot effect
 Optional project_render robot applies stereo ring modulation after the master filter and before lo-fi and echo. Regenerated TypeScript. The test first reproduced ignored robot settings and now verifies both channels at five oscillator phases across a block boundary plus invalid input rejection. All eleven Lab tests and strict all-target Clippy passed. Existing packages still predate echo, lo-fi and robot.
+
+### Lab effects package refresh 23ecd33
+Staged Windows Full, unsigned NSIS and Windows Server under Build/artifacts/Windows-alpha14-23ecd33 and both x64 servers under Servers-alpha14-23ecd33. The combined robot, lo-fi and echo console regression failed against the older build and passed with exact stereo samples on Windows Server and desktop WebView2. All 16 browser tests and the packaged server smoke test passed. Checksums verified and Gitleaks found no leaks in scanned content. Linux archive, permissions, 394 symbol names and 393 versioned imports checked. No Linux launch or installer execution.

@@ -200,4 +200,19 @@ test('Lab can find and reopen a saved project through Core', async ({ page }) =>
   await send('read_audio', mix)
   await expect(reply).toContainText('"samples"')
   expect(JSON.parse(await reply.innerText()).samples).toEqual(samples.map(x => x / 2))
+
+  await send('project_render', {
+    project: created.project,
+    robot: { hz: 2000, mix: 1 },
+    lofi: { bits: 8, hold_frames: 1 },
+    echo: { delay_ms: 1, decay: 0.5, repeats: 1 },
+  })
+  await expect(reply).toContainText('"recording"')
+  await send('read_audio', JSON.parse(await reply.innerText()))
+  await expect(reply).toContainText('"samples"')
+  const dry = [12032, -5888, 7680, -3840]
+  // The delayed copy starts at frame 48, after two stereo frames and 46 silent ones.
+  expect(JSON.parse(await reply.innerText()).samples).toEqual([
+    ...dry, ...Array(46 * 2).fill(0), ...dry.map(x => x / 2),
+  ])
 })
