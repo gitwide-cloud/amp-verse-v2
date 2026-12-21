@@ -20,6 +20,9 @@ pub trait Engine: Send + 'static {
 pub trait Backend: Send + Sync {
     fn announce(&self, id: &EngineId, topic: &str, data: Value);
     async fn ask(&self, from: &EngineId, engine: EngineId, method: &str, params: Value) -> Outcome;
+    async fn companion(&self, _from: &EngineId, _request: Request) -> Outcome {
+        Outcome::error(ErrorCode::Denied, "Companion routing is unavailable.")
+    }
     async fn paired(&self, _from: &EngineId, _device: String, _request: Request) -> Outcome {
         Outcome::error(ErrorCode::Denied, "Paired routing is unavailable.")
     }
@@ -50,6 +53,9 @@ impl Ctx {
             return Outcome::error(ErrorCode::BadParams, "Invalid parameters.");
         };
         self.backend.ask(&self.id, id, method, value).await
+    }
+    pub async fn companion(&self, request: Request) -> Outcome {
+        self.backend.companion(&self.id, request).await
     }
     pub async fn paired(&self, device: String, request: Request) -> Outcome {
         self.backend.paired(&self.id, device, request).await

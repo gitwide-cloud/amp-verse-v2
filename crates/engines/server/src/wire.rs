@@ -74,3 +74,12 @@ pub struct Backup {
     pub created: u64,
     pub bytes: u64,
 }
+#[derive(Deserialize, TS)]
+pub struct Grant {
+    pub device: String,
+    pub on: bool,
+}
+#[derive(Deserialize, TS)]
+pub struct AcceptCommands {
+    pub on: bool,
+}

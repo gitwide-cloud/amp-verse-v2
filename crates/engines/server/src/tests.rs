@@ -72,3 +72,156 @@ async fn two_process_sync_and_revocation() {
     );
     core.stop().await;
 }
+
+#[tokio::test]
+async fn companion_requires_grant_and_cannot_elevate() {
+    let root = tempfile::tempdir().unwrap();
+    let c = Core::new(root.path().into()).unwrap();
+    c.install(|| Server::new(true)).await.unwrap();
+    let invite = call(&c, "pair_start", json!({})).await.unwrap();
+    let key = SigningKey::generate(&mut OsRng);
+    let paired = call(
+        &c,
+        "pair_finish",
+        json!({"code":invite["code"],"device_key":STANDARD.encode(key.verifying_key().to_bytes())}),
+    )
+    .await
+    .unwrap();
+    let id = paired["device"].as_str().unwrap();
+    let addr = parse(invite["address"].clone()).unwrap();
+    let cert = invite["certificate"].as_str().unwrap();
+    let action = |engine: &str, method: &str| {
+        auth::sign(
+            &key,
+            id,
+            "companion",
+            json!({"kind":"request","id":1,"engine":engine,"method":method,"params":{}}),
+            now(),
+        )
+    };
+    let send = |packet| transport::send(addr, cert, packet);
+    assert_eq!(
+        send(action("player", "pause")).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    call(&c, "allow_companion", json!({"device":id,"on":true}))
+        .await
+        .unwrap();
+    assert_eq!(
+        send(action("core", "settings.get")).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    assert_eq!(
+        send(auth::sign(&key, id, "sync", json!({"since":0}), now()))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    let _ = send(action("player", "pause")).await.unwrap_err();
+    let log = std::fs::read_to_string(root.path().join("logs/core.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.contains("player") && line.contains("companion"))
+    );
+    call(&c, "allow_companion", json!({"device":id,"on":false}))
+        .await
+        .unwrap();
+    assert_eq!(
+        send(action("player", "pause")).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    c.stop().await;
+}
+
+struct Player;
+#[async_trait::async_trait]
+impl Engine for Player {
+    fn manifest(&self) -> Manifest {
+        let mut spec = MethodSpec::local("seek");
+        spec.allowed = vec![OriginKind::Companion];
+        Manifest {
+            id: "player".parse().unwrap(),
+            version: "1.0.0".into(),
+            methods: vec![spec],
+            topics: vec![],
+            depends_on: vec![],
+        }
+    }
+    async fn start(&mut self, _: Ctx) -> Result<()> {
+        Ok(())
+    }
+    async fn stop(&mut self) {}
+    async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+        assert!(matches!(r.origin, Origin::Companion));
+        assert_eq!(r.params["seconds"], 12.345);
+        Outcome::Ok(Value::Null)
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Node and installed integrations/companion dependencies"]
+async fn node_companion_end_to_end() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    let c = Core::new(root.path().into()).unwrap();
+    c.install(|| Server::new(true)).await.unwrap();
+    c.install(|| Player).await.unwrap();
+    let invite = call(&c, "pair_start", json!({})).await.unwrap();
+    let script = r#"
+ import { generateKeyPairSync } from 'node:crypto'
+ import { connection,send,identity } from './client.js'
+ const {privateKey}=generateKeyPairSync('ed25519')
+ console.log(identity(privateKey).device_key)
+ for await (const bytes of process.stdin) {
+ const conn=connection(JSON.parse(bytes.toString()))
+ await send(conn,privateKey,{engine:'player',method:'seek',params:{seconds:12.345}},new AbortController().signal)
+ break
+ }
+ "#;
+    let mut child = tokio::process::Command::new(
+        std::env::var_os("AMP_TEST_NODE").unwrap_or_else(|| "node".into()),
+    )
+    .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../integrations/companion"))
+    .args(["--input-type=module", "-e", script])
+    .kill_on_drop(true)
+    .stdout(Stdio::piped())
+    .stdin(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let public = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap();
+    let paired = call(
+        &c,
+        "pair_finish",
+        json!({"device_key":public,"code":invite["code"]}),
+    )
+    .await
+    .unwrap();
+    call(
+        &c,
+        "allow_companion",
+        json!({"device":paired["device"],"on":true}),
+    )
+    .await
+    .unwrap();
+    let config = json!({"endpoint":format!("wss://{}/api",invite["address"].as_str().unwrap()),"certificate":invite["certificate"]});
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(config.to_string().as_bytes())
+        .await
+        .unwrap();
+    assert!(child.wait().await.unwrap().success());
+    let log = std::fs::read_to_string(root.path().join("logs/core.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|s| s.contains("companion") && s.contains("seek") && s.contains("ok"))
+    );
+    c.stop().await;
+}

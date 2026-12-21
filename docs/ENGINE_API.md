@@ -297,3 +297,7 @@ Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi o
 A device signs each packet. Replay state and revocation survive restart. After seven days without sync only LAN access remains, and a LAN sync renews access. Network admin calls require an authenticated device on a private interface and an admin password. Five failed attempts lock that address for 15 minutes. Do not put a forwarding proxy in front of this endpoint. The server uses the actual TCP peer address for the LAN check.
 
 Internal incoming takes peer and packet. has_song takes id and returns a boolean. genius_request takes method and params and routes with the authenticated device origin. A signed stream request takes id and offset and reads at most 256 KiB, returning Base64 data, offset and length. Local-only desktop analysis uploads are staged separately from server-owned results.
+
+## Phase P — Companion
+
+See COMPANION.md for the action table. The signed companion packet wraps an API request for the server or server.command {device, engine, method, params} for a client. Companion never selects its origin. LocalUi grants with server.allow_companion {device,on} on the server and enables polling with server.accept_commands {on} on a paired desktop. Both return null and have 130 s timeouts. server.command announces {id,ok} at the recipient. Controller requests use the existing engine timeouts. Companion is an additional allowed origin for player.play, player.seek, player.pause, player.next, playlists.play, dj.load, dj.play and dj.cue.

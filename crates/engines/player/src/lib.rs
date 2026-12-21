@@ -646,6 +646,9 @@ impl Engine for Player {
                 if name == "set_stem" {
                     spec.timeout_ms = 120000;
                 }
+                if matches!(name, "play" | "seek" | "pause" | "next") {
+                    spec.allowed.push(OriginKind::Companion)
+                }
                 if name == "play_episode" {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 60000;

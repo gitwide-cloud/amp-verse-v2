@@ -101,3 +101,12 @@ The first loopback run passed 11 server tests, including two-process pairing and
 
 Current boundaries: the desktop OS vault and protected production certificate directory need a supported filesystem. Local tests use memory-only identities because V does not support the required ACLs. Remote mode records an address for synchronization. Automatic UPnP/NAT-PMP, Tailscale and tunnel provisioning, address discovery and multi-path fallback are pending. No unverified external access is enabled by default. A private IP is required for LAN administration. The connection log retains the last 500 operations in memory. Sync currently carries endpoint metadata, without full HLS, playlist and catalog replication. Chunks are available by authenticated song ID. Genius forwards requests with device identity and flushes on sync, but automatic result push, local upload reconciliation and Android Keystore integration are pending. See backup.SOURCES.md for the backup allowlist. The existing loopback browser console is unchanged.
 Final TLS provider run passed the same 11 tests. Full host registration and subscription tests passed (2). Strict server engine Clippy passed. Windows CI and releases remain pending.
+
+## Phases K through O — deferred
+
+Issue #17 requires the add-on host before Cast, Discord, Remote, Lab and Downloader. Pedro has paused that host pending Claude’s update. The open Codex issues and their comments were rechecked before moving to the independent Companion module. No add-on binaries have been put in the default hosts.
+
+## Phase P — Companion (local branch phase-p)
+
+The external Node module uses paired signing and pinned WebSockets. Desktop command delivery is opt-in with a short-lived at-most-once queue. The first Windows run passed 16 Rust tests. The action table is in COMPANION.md. Session actions require Remote, which is deferred. The module is independent of the default builds. No live Bitfocus hardware was used.
+Final verification passed 17 Rust tests, including an actual Node 22 to Rust signed seek through the pinned WebSocket and Core. Five Node module tests passed, covering all ten actions. Strict server Clippy passed.

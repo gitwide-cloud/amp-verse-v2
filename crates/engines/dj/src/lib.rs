@@ -120,7 +120,7 @@ impl Dj {
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         let ai = match req.origin {
-            Origin::LocalUi => false,
+            Origin::LocalUi | Origin::Companion => false,
             Origin::Engine { engine } if engine.as_str() == "dj.ai" => true,
             _ => return Err(denied()),
         };
@@ -391,6 +391,9 @@ impl Engine for Dj {
             let mut s = MethodSpec::local(name);
             if matches!(name, "load" | "play" | "pause" | "state") {
                 s.allowed.push(OriginKind::Engine);
+            }
+            if matches!(name, "load" | "cue" | "play") {
+                s.allowed.push(OriginKind::Companion)
             }
             if matches!(name, "set_auto" | "transition" | "cancel_transition") {
                 s.allowed = vec![OriginKind::Engine];

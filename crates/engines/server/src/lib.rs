@@ -1,6 +1,8 @@
 mod access;
 mod auth;
 mod backup;
+mod commands;
+mod companion;
 pub mod transport;
 pub mod wire;
 use amp_engine_sdk::*;
@@ -67,6 +69,8 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    commands: commands::Commands,
+    poller: Option<companion::Poll>,
     host: bool,
     auth: Option<auth::Auth>,
     listener: Option<Listener>,
@@ -193,6 +197,22 @@ impl Server {
             return Err(denied());
         }
         let device = self.registry()?.verify(packet, local, now())?;
+        let grant = config["companion"].get(&device);
+        if method == "companion" {
+            if !local || grant != Some(&Value::Bool(true)) {
+                return Err(denied());
+            }
+            return self.action(ctx, p).await;
+        }
+        if grant.is_some() {
+            return Err(denied());
+        }
+        if method == "command_next" {
+            if !local {
+                return Err(denied());
+            }
+            return Ok(self.commands.next(&device));
+        }
         match method {
             "sync" => {
                 let params: Sync = parse(p)?;
@@ -255,7 +275,9 @@ impl Server {
                 Ok(d)
             }
             "revoke" => {
-                self.registry()?.revoke(&parse::<DeviceId>(p)?.device)?;
+                let device = parse::<DeviceId>(p)?.device;
+                self.registry()?.revoke(&device)?;
+                self.commands.revoke(&device);
                 Ok(Value::Null)
             }
             "backups" => backup::list(&self.profile),
@@ -280,6 +302,8 @@ impl Server {
                     matches!(
                         *s,
                         "sync"
+                            | "companion"
+                            | "command_next"
                             | "pair_finish"
                             | "stream"
                             | "genius_request"
@@ -309,9 +333,18 @@ impl Server {
         match m {
             "connect" => {
                 let result = self.connect(ctx, p).await?;
+                self.poll(ctx)?;
                 relay(ctx);
                 Ok(result)
             }
+            "accept_commands" if !self.host => {
+                let mut s = ctx.settings().get();
+                s["accept_commands"] = json!(p["on"].as_bool().ok_or_else(bad)?);
+                ctx.settings().set(s)?;
+                self.poll(ctx)?;
+                Ok(Value::Null)
+            }
+            "allow_companion" if self.host => self.allow(ctx, p),
             "sync" if !self.host => {
                 let result = self.send(m, p).await?;
                 relay(ctx);
@@ -391,7 +424,7 @@ impl Engine for Server {
             id: "server".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             depends_on: vec![],
-            topics: vec![],
+            topics: vec!["server.command".into()],
             methods: [
                 "pair_start",
                 "pair_finish",
@@ -406,6 +439,8 @@ impl Engine for Server {
                 "set_remote",
                 "connection_log",
                 "set_admin",
+                "allow_companion",
+                "accept_commands",
                 "incoming",
                 "genius_request",
                 "has_song",
@@ -450,7 +485,7 @@ impl Engine for Server {
             }
             self.peer = Some(peer);
         }
-        Ok(())
+        self.poll(&ctx)
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
         match self.run(ctx, r).await {
@@ -459,6 +494,7 @@ impl Engine for Server {
         }
     }
     async fn stop(&mut self) {
+        self.poller = None;
         self.listener = None;
         self.key = None
     }

@@ -1,6 +1,7 @@
-//! One bounded request and reply per TLS connection. Device authentication belongs to server.incoming.
+//! TLS 1.3 JSON Lines and Companion WebSockets. Device authentication belongs to server.incoming.
 use amp_engine_sdk::{ApiError, Ctx, ErrorCode, Outcome};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -17,6 +18,15 @@ use tokio_rustls::{
         ClientConfig, RootCertStore, ServerConfig,
         pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName},
         version::TLS13,
+    },
+};
+use tokio_tungstenite::{
+    accept_hdr_async_with_config,
+    tungstenite::{
+        Message,
+        handshake::server::{ErrorResponse, Request, Response},
+        http::StatusCode,
+        protocol::WebSocketConfig,
     },
 };
 
@@ -193,24 +203,117 @@ async fn transmit(
     stream.write_all(&bytes).await.map_err(|_| failed())?;
     stream.flush().await.map_err(|_| failed())
 }
+#[allow(
+    clippy::result_large_err,
+    reason = "Tungstenite requires the HTTP response by value"
+)]
+fn upgrade(request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+    if request.uri() != "/api" || request.headers().contains_key("origin") {
+        let mut rejected = ErrorResponse::new(None);
+        *rejected.status_mut() = StatusCode::FORBIDDEN;
+        return Err(rejected);
+    }
+    Ok(response)
+}
+
+async fn dispatch(ctx: &Ctx, peer: SocketAddr, packet: Value) -> Outcome {
+    ctx.ask("server", "incoming", json!({"peer":peer,"packet":packet}))
+        .await
+}
+
+async fn companion(
+    stream: BufReader<tokio_rustls::server::TlsStream<TcpStream>>,
+    peer: SocketAddr,
+    ctx: Ctx,
+) -> Result<(), ApiError> {
+    let config = WebSocketConfig::default()
+        .max_frame_size(Some(MAX_LINE))
+        .max_message_size(Some(MAX_LINE));
+    let mut ws = timeout(
+        HANDSHAKE,
+        accept_hdr_async_with_config(stream, upgrade, Some(config)),
+    )
+    .await
+    .map_err(|_| expired())?
+    .map_err(|_| invalid())?;
+    let mut idle = HANDSHAKE;
+    loop {
+        // Control frames are handled by tungstenite. They cannot prolong the first-packet deadline.
+        let text = timeout(idle, async {
+            while let Some(message) = ws.next().await {
+                match message.map_err(|_| invalid())? {
+                    Message::Text(text) => return Ok(Some(text)),
+                    Message::Close(_) => break,
+                    Message::Ping(_) | Message::Pong(_) => continue,
+                    _ => return Err(invalid()),
+                }
+            }
+            Ok(None)
+        })
+        .await
+        .map_err(|_| expired())??;
+        let Some(text) = text else {
+            let _ = ws.flush().await;
+            return Ok(());
+        };
+        idle = ROUNDTRIP;
+        timeout(ROUNDTRIP, async {
+            let outcome = match serde_json::from_str::<Value>(&text) {
+                Ok(packet)
+                    if packet["method"] == "companion"
+                        && packet["signature"].is_string()
+                        && packet["params"]["kind"] == "request"
+                        && packet["params"].get("origin").is_none()
+                        && packet.get("origin").is_none() =>
+                {
+                    dispatch(&ctx, peer, packet).await
+                }
+                _ => Outcome::Error(invalid()),
+            };
+            let mut data = serde_json::to_string(&outcome).map_err(|_| failed())?;
+            if data.len() > MAX_LINE {
+                data = serde_json::to_string(&Outcome::Error(invalid())).map_err(|_| failed())?;
+            }
+            ws.send(Message::Text(data.into()))
+                .await
+                .map_err(|_| failed())
+        })
+        .await
+        .map_err(|_| expired())??;
+    }
+}
+
 async fn serve(
     acceptor: TlsAcceptor,
     stream: TcpStream,
     peer: SocketAddr,
     ctx: Ctx,
 ) -> Result<(), ApiError> {
-    let mut tls = timeout(HANDSHAKE, acceptor.accept(stream))
+    let tls = timeout(HANDSHAKE, acceptor.accept(stream))
         .await
         .map_err(|_| expired())?
         .map_err(|_| failed())?;
+    // Peek only inside TLS and retain the inspected bytes for either parser.
+    let mut tls = BufReader::new(tls);
+    let first = timeout(HANDSHAKE, tls.fill_buf())
+        .await
+        .map_err(|_| expired())?
+        .map_err(|_| failed())?
+        .first()
+        .copied();
+    if first == Some(b'G') {
+        return companion(tls, peer, ctx).await;
+    }
     let packet: Value = timeout(HANDSHAKE, receive(&mut tls))
         .await
         .map_err(|_| expired())??;
-    let reply = ctx
-        .ask("server", "incoming", json!({"peer":peer,"packet":packet}))
-        .await;
-    transmit(&mut tls, &reply).await?;
-    tls.shutdown().await.map_err(|_| failed())
+    timeout(ROUNDTRIP, async {
+        let reply = dispatch(&ctx, peer, packet).await;
+        transmit(&mut tls, &reply).await?;
+        tls.shutdown().await.map_err(|_| failed())
+    })
+    .await
+    .map_err(|_| expired())?
 }
 pub async fn listen(
     ctx: Ctx,
@@ -254,15 +357,15 @@ pub async fn listen(
                     continue;
                 }
             };
-            let run = serve(acceptor.clone(), stream, peer, ctx.clone());
-            jobs.spawn(async move {
-                let _ = timeout(ROUNDTRIP, run).await;
-            });
+            jobs.spawn(serve(acceptor.clone(), stream, peer, ctx.clone()));
         }
     });
     Ok((handle, certificate, addr))
 }
-pub async fn send(addr: SocketAddr, certificate: &str, packet: Value) -> Result<Value, ApiError> {
+async fn connect(
+    addr: SocketAddr,
+    certificate: &str,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, ApiError> {
     let pinned = CertificateDer::from(decode_cert(certificate)?);
     let mut roots = RootCertStore::empty();
     roots.add(pinned.clone()).map_err(|_| invalid())?;
@@ -272,26 +375,30 @@ pub async fn send(addr: SocketAddr, certificate: &str, packet: Value) -> Result<
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(config));
+    let tls = timeout(HANDSHAKE, async {
+        let tcp = TcpStream::connect(addr).await.map_err(|_| failed())?;
+        let name = ServerName::try_from(NAME).map_err(|_| failed())?;
+        connector.connect(name, tcp).await.map_err(|_| failed())
+    })
+    .await
+    .map_err(|_| expired())??;
+    if tls
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        != Some(&pinned)
+    {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "The server certificate changed.",
+        ));
+    }
+    Ok(tls)
+}
+pub async fn send(addr: SocketAddr, certificate: &str, packet: Value) -> Result<Value, ApiError> {
     timeout(ROUNDTRIP, async {
-        let mut tls = timeout(HANDSHAKE, async {
-            let tcp = TcpStream::connect(addr).await.map_err(|_| failed())?;
-            let name = ServerName::try_from(NAME).map_err(|_| failed())?;
-            connector.connect(name, tcp).await.map_err(|_| failed())
-        })
-        .await
-        .map_err(|_| expired())??;
-        if tls
-            .get_ref()
-            .1
-            .peer_certificates()
-            .and_then(|chain| chain.first())
-            != Some(&pinned)
-        {
-            return Err(ApiError::new(
-                ErrorCode::Denied,
-                "The server certificate changed.",
-            ));
-        }
+        let mut tls = connect(addr, certificate).await?;
         transmit(&mut tls, &packet).await?;
         match receive::<Outcome>(&mut tls).await? {
             Outcome::Ok(value) => Ok(value),
@@ -339,6 +446,82 @@ mod tests {
         let _ = handle.await;
         assert!(!temp.path().join("secrets").exists());
     }
+    #[tokio::test]
+    async fn companion_sessions_use_the_pinned_socket_and_only_forward_signed_requests() {
+        use tokio_tungstenite::{client_async, tungstenite::client::IntoClientRequest};
+        let temp = tempfile::tempdir().unwrap();
+        let core = Arc::new(FakeCore::default());
+        let ctx = core.ctx(
+            "server".parse().unwrap(),
+            temp.path().join("engines/server"),
+        );
+        let (handle, cert, addr) = listen(ctx, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        for path in ["/api", "/other", "/api?extra"] {
+            let mut request = format!("wss://ampverse.local{path}")
+                .into_client_request()
+                .unwrap();
+            if path == "/api" {
+                request
+                    .headers_mut()
+                    .insert("Origin", "https://example.org".parse().unwrap());
+            }
+            assert!(
+                client_async(request, connect(addr, &cert).await.unwrap())
+                    .await
+                    .is_err()
+            );
+        }
+        let tls = connect(addr, &cert).await.unwrap();
+        let (mut ws, _) = client_async("wss://ampverse.local/api", tls).await.unwrap();
+        let key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let device = format!("{:x}", Sha256::digest(key.verifying_key().to_bytes()));
+        for packet in [
+            json!({"method":"pair_finish"}),
+            json!({"method":"companion","params":{"kind":"request"}}),
+            crate::auth::sign(
+                &key,
+                &device,
+                "companion",
+                json!({"kind":"request","origin":"local_ui"}),
+                100,
+            ),
+        ] {
+            ws.send(Message::Text(packet.to_string().into()))
+                .await
+                .unwrap();
+            let reply = ws.next().await.unwrap().unwrap();
+            assert!(matches!(
+                serde_json::from_str::<Outcome>(reply.to_text().unwrap()).unwrap(),
+                Outcome::Error(_)
+            ));
+        }
+        assert!(core.calls.lock().unwrap().is_empty());
+        for id in 1..=2 {
+            let params =
+                json!({"kind":"request","id":id,"engine":"player","method":"play","params":{}});
+            let packet = crate::auth::sign(&key, &device, "companion", params, 100);
+            core.replies
+                .lock()
+                .unwrap()
+                .insert("server.incoming".into(), Outcome::Ok(json!({"id":id})));
+            ws.send(Message::Text(packet.to_string().into()))
+                .await
+                .unwrap();
+            let reply = ws.next().await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(reply.to_text().unwrap()).unwrap(),
+                json!({"ok":{"id":id}})
+            );
+            let calls = core.calls.lock().unwrap();
+            assert_eq!(calls.len(), id);
+            assert_eq!(calls[id - 1].params["packet"], packet);
+            assert_eq!(calls[0].params["peer"], calls[id - 1].params["peer"]);
+        }
+        ws.close(None).await.unwrap();
+        handle.abort();
+        let _ = handle.await;
+    }
+
     #[tokio::test]
     async fn oversized_and_partial_packets_are_rejected() {
         let oversized = vec![b' '; MAX_LINE + 2];

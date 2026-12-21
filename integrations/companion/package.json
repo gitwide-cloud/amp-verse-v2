@@ -1,0 +1,13 @@
+{
+  "name": "companion-module-ampverse-core",
+  "version": "2.0.0-alpha.13",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": "^22.20" },
+  "scripts": { "test": "node --test" },
+  "dependencies": {
+    "@companion-module/base": "2.0.4",
+    "ws": "8.23.4"
+  }
+}

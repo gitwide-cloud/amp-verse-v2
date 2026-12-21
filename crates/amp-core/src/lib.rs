@@ -344,6 +344,12 @@ impl Backend for Core {
         .await
         .outcome
     }
+    async fn companion(&self, from: &EngineId, request: Request) -> Outcome {
+        if from.as_str() != "server" {
+            return Outcome::error(ErrorCode::Denied, "Companion authorization required.");
+        }
+        self.request(request, Origin::Companion).await.outcome
+    }
     async fn paired(&self, from: &EngineId, device: String, request: Request) -> Outcome {
         if from.as_str() != "server" || device.is_empty() {
             return Outcome::error(ErrorCode::Denied, "Device authentication required.");

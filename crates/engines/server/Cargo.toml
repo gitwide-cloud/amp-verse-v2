@@ -4,6 +4,8 @@ version="2.0.0-alpha.12"
 edition="2024"
 publish=false
 [dependencies]
+tokio-tungstenite={version="0.29",default-features=false,features=["handshake"]}
+futures-util={version="0.3",features=["sink"]}
 amp-engine-sdk={path="../../amp-engine-sdk"}
 async-trait="0.1"
 serde={version="1",features=["derive"]}
