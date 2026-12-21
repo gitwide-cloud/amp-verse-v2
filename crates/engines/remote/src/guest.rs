@@ -94,15 +94,7 @@ impl Web {
         let app = Router::new()
             .route(
                 &format!("{prefix}/qr.svg"),
-                get(move || async move {
-                    (
-                        [
-                            ("content-type", "image/svg+xml"),
-                            ("cache-control", "no-store"),
-                        ],
-                        svg,
-                    )
-                }),
+                get(move || async move { ([("content-type", "image/svg+xml")], svg) }),
             )
             .route(
                 &prefix,
@@ -118,7 +110,7 @@ impl Web {
                             )
                             .await
                         {
-                            Outcome::Ok(v) => Ok(([("cache-control", "no-store")], Json(v))),
+                            Outcome::Ok(v) => Ok(Json(v)),
                             _ => Err(StatusCode::FORBIDDEN),
                         }
                     }
@@ -143,7 +135,16 @@ impl Web {
                     }
                 }),
             )
-            .layer(axum::extract::DefaultBodyLimit::max(4096));
+            .layer(axum::extract::DefaultBodyLimit::max(4096))
+            .layer(axum::middleware::map_response(
+                |mut response: axum::response::Response| async move {
+                    response.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("no-store"),
+                    );
+                    response
+                },
+            ));
         let task = tokio::spawn(async move {
             let _ = axum::serve(socket, app).await;
         });
@@ -179,4 +180,27 @@ async fn fake_tunnel_process() {
     };
     let (_child, url) = tunnel(cmd, "http://127.0.0.1:1234").await.unwrap();
     assert_eq!(url, "https://fixture.trycloudflare.com");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn guest_command_responses_are_not_cacheable() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = std::sync::Arc::new(FakeCore::default());
+    let ctx = core.ctx("remote".parse().unwrap(), dir.path().into());
+    let web = Web::start(ctx).await.unwrap();
+    let url = format!("{}/command", web.link.url);
+    tokio::task::spawn_blocking(move || {
+        let response = ureq::post(url)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("content-type", "application/json")
+            .send("!")
+            .unwrap();
+        assert_eq!(response.status(), 400);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+    })
+    .await
+    .unwrap();
 }

@@ -144,3 +144,4 @@ Built d8aace6 with the server feature for x86_64-unknown-linux-gnu using Debian 
 ### Remote guest polling on Windows alpha.14
 Expanded the existing session smoke test to poll over loopback, fetch QR SVG, search a temporary empty library, disable requests through Core, confirm HTTP 403 and verify access ends on stop. The focused test and all 15 Playwright tests passed against the local server. No external tunnel or guest screen was used.
 The loopback test also confirmed that re-enabling requests leaves a blocked guest ID denied (403) while a second guest ID can search (200). All 15 Playwright checks passed. This tests ID-level blocking only.
+Remote now sends Cache-Control no-store across the guest router, including command replies and errors. The malformed JSON regression failed before the change and all six Remote tests passed after it. Local source only, existing alpha.14 packages predate this change.
