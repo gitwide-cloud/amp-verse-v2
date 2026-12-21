@@ -233,3 +233,43 @@ Local UI methods have a 5 s request timeout. Preparation runs after the reply, o
 stems.progress includes running, cancelled, total, completed, failed and the current song ID or null. player.state includes part. Compact (default) and standard store vocals at 48 and 96 kbps respectively. Instrumental is computed from the source at playback. High stores both at 128 kbps per part. The cache defaults to 10 GB. The temporary playback WAV is separate from the compressed cache.
 
 Use a trusted installed ONNX Runtime 1.22 library at the absolute path in ORT_DYLIB_PATH and the verified FP16 vocals file from STEMS_MODELS.md at AMP_STEMS_MODEL. The model loads only during preparation. CMake is required to build libopus.
+
+## Phase I — DJ and DJ⚡Ai
+
+Full desktop, server and Android register dj and dj.ai separately. The deck ID is a or b. Local UI actions return null unless noted. The timeout is 5 seconds except load, preview and sample_load which allow 120 seconds.
+
+| DJ method | Input and result |
+| --- | --- |
+| load | deck, song ID |
+| play, pause | deck |
+| cue | deck, index (0 for cue-in, positive for hot cues) |
+| sync | deck to match the other deck |
+| set_tempo | deck, rate from 0.5 to 2 |
+| set_key_lock | deck, on |
+| set_eq | deck, low, mid, high in dB from −24 to 12 |
+| set_filter | deck, hz from 20 to 20000 |
+| set_fader | deck, value from 0 to 1 |
+| set_crossfader | value from −1 to 1 |
+| outputs | {} returns output names |
+| set_output, set_preview_output | device_id |
+| preview, stop_preview | song ID to preview, {} to stop |
+| sample_load | pad from 0 to 8, song ID |
+| sample_trigger, sample_stop | pad |
+| state | {} returns a, b, manual, crossfader, scheduled, transitioning |
+
+dj.decks carries both decks at 10 Hz during playback. dj.ai may call load, play, pause and state. Only dj.ai can call set_auto {on}, transition {deck, at_seconds, duration, cue_seconds} and cancel_transition {}. Transition timing uses the outgoing track position and the incoming cue in seconds.
+
+dj.ai methods allow LocalUi and authorized engine callers, with a 120 s timeout. External guest sessions require Remote. Actions return null unless noted.
+
+| Automatic DJ method | Input and result |
+| --- | --- |
+| start | playlist_id, energy_style (steady, chill or hype), returns Plan |
+| stop, skip | {} |
+| plan | {} returns running, manual, current, next (up to three transitions, including safe_mode) |
+| requests | {} returns pending SongRequest entries |
+| add_request | song, from, optional replay ID id, returns SongRequest |
+| play_next, mix_now, remove_request | request ID in request |
+| block | guest |
+| tick | {} internal timer, only dj.ai |
+
+dj.ai.plan and dj.ai.requests mirror plan and requests. Request history is local to the profile. Manual takeover stops automatic scheduling. Missing Deep data calls for a shorter safe mix. A future song with unknown duration uses 180 seconds until loaded. See ui/api/dj.ts and ui/api/dj-ai.ts for generated payloads.

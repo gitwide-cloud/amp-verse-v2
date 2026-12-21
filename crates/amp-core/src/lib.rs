@@ -313,9 +313,7 @@ impl Core {
 #[async_trait::async_trait]
 impl Backend for Core {
     fn announce(&self, id: &EngineId, topic: &str, data: Value) {
-        if !topic
-            .strip_prefix(id.as_str())
-            .is_some_and(|s| s.starts_with('.'))
+        if !matches!(topic.rsplit_once('.'),Some((owner,name)) if owner==id.as_str() && !name.is_empty())
         {
             return;
         }

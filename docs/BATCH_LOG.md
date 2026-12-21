@@ -87,3 +87,10 @@ Branched from the unmerged Phase G work per Pedro. CI, PRs, merges and release p
 Benchmarked three CPU model variants before implementation. See STEMS_MODELS.md. Added opt-in single-worker preparation, Lite delay, FIFO Opus cache, generated API, explicit playback switching and the shared amp-pcm decoder. Local Windows tests passed 7 Stems including verified FP16 inference and prepare/play, 11 Player and 2 PCM. Reconstruction noise power was below one millionth of input power for every quality. No real songs used.
 
 Limitations: the external runtime and verified model must be installed separately. No Pixel or laptop test. The Lite delay throttles starting songs, without changing OS thread priority. V1 three-part prepared archives are not modified or converted. Fresh preparations use the two-part cache. The new console scenario still needs a host run.
+
+## Phase I — DJ and DJ⚡Ai (local branch phase-i)
+
+Local Windows tests passed 25 DJ policy, 9 DJ, 8 DJ⚡Ai, 6 Core router and 2 Lite host tests. The two-tone scheduled handoff began on frame 48,000 at 48 kHz across uneven audio callbacks. The automation tests cover restart persistence, manual takeover and upgrading a safe plan after Deep finishes. Core now checks the complete engine ID on announcements to keep dj.ai topics separate from dj.
+
+The mixer uses Rust waveform overlap for key lock. Advanced v1 scratch, broadcast and transition-style routines remain outside this port. The shared decoder caps PCM at 256 MiB per song. Preview requires explicit device selection. Physical output and headphone checks remain pending. The test fixture uses null output. The Phase H strict Clippy rerun passed.
+The Full host passed both tests including engine registration and private method rejection. Strict DJ and DJ⚡Ai Clippy passed. Both TypeScript files were regenerated. Playwright and release packaging remain pending.

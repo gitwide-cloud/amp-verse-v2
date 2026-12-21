@@ -63,3 +63,14 @@ test('Stems waits for explicit requests', async ({page}) => {
   await page.getByRole('button', {name:'Send'}).click()
   await expect(page.getByTestId('reply')).toHaveText(/"running":false/)
 })
+
+test('DJ decks and automatic DJ expose separate state', async ({page}) => {
+  await page.goto('http://127.0.0.1:18790/dev/engines')
+  for (const [engine, method, field] of [['dj','state','crossfader'],['dj.ai','plan','next']]) {
+    await page.getByRole('combobox', {name:'Engine'}).selectOption(engine)
+    await page.getByRole('combobox', {name:'Method'}).selectOption(method)
+    await page.getByLabel('JSON params').fill('{}')
+    await page.getByRole('button', {name:'Send'}).click()
+    await expect(page.getByTestId('reply')).toContainText('"' + field + '"')
+  }
+})

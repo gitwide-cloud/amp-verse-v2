@@ -137,3 +137,16 @@ async fn persistence_and_log_privacy() {
             .contains("fixture-name")
     );
 }
+
+#[test]
+fn subengine_owns_its_topics() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::new(dir.path().into()).unwrap();
+    let mut bus = core.subscribe();
+    core.announce(&"dj".parse().unwrap(), "dj.ai.plan", json!({}));
+    core.announce(&"dj.ai".parse().unwrap(), "dj.ai.plan", json!({}));
+    let event = bus.try_recv().unwrap();
+    assert_eq!(event.engine.as_str(), "dj.ai");
+    assert_eq!(event.seq, 1);
+    assert!(bus.try_recv().is_err());
+}

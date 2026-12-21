@@ -1,16 +1,18 @@
 [package]
 publish = false
 name = "amp-common"
-version = "2.0.0-alpha.10"
+version = "2.0.0-alpha.11"
 edition = "2024"
 
 [features]
 default = ["full"]
 lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems"]
-full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
-server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
+full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems", "dep:amp-dj", "dep:amp-dj-ai", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
+server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems", "dep:amp-dj", "dep:amp-dj-ai", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
 
 [dependencies]
+amp-dj={path="../../crates/engines/dj",optional=true}
+amp-dj-ai={path="../../crates/engines/dj-ai",optional=true}
 amp-stems = { path = "../../crates/engines/stems", optional = true }
 amp-api = { path = "../../crates/amp-api" }
 amp-core = { path = "../../crates/amp-core" }
@@ -27,3 +29,7 @@ amp-genius = { path = "../../crates/amp-genius", optional = true }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 amp-genius-quick = { path = "../../crates/amp-genius-quick", optional = true }
 amp-genius-deep = { path = "../../crates/amp-genius-deep", optional = true }
+
+[dev-dependencies]
+tempfile="3"
+serde_json="1"

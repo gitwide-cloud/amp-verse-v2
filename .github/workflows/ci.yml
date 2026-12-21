@@ -48,8 +48,8 @@ jobs:
             exit 1
           fi
           cargo tree --locked -p amp-desktop --no-default-features --features lite -e normal,build --prefix none > "$RUNNER_TEMP/lite.txt"
-          if grep -E '^amp-genius(-quick|-deep)? ' "$RUNNER_TEMP/lite.txt"; then
-            echo "Lite must exclude local analysis engines"
+          if grep -E '^amp-(genius(-quick|-deep)?|dj(-ai)?) ' "$RUNNER_TEMP/lite.txt"; then
+            echo "Lite must exclude Genius and DJ engines"
             exit 1
           fi
       - uses: Swatinem/rust-cache@v2

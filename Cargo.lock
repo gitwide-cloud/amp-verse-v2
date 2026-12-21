@@ -76,11 +76,13 @@ dependencies = [
 
 [[package]]
 name = "amp-common"
-version = "2.0.0-alpha.10"
+version = "2.0.0-alpha.11"
 dependencies = [
  "amp-api",
  "amp-core",
  "amp-demo",
+ "amp-dj",
+ "amp-dj-ai",
  "amp-genius",
  "amp-genius-deep",
  "amp-genius-quick",
@@ -91,6 +93,8 @@ dependencies = [
  "amp-stems",
  "amp-ui",
  "dirs 6.0.0",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -119,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.10"
+version = "2.0.0-alpha.11"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -127,6 +131,36 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+]
+
+[[package]]
+name = "amp-dj"
+version = "2.0.0-alpha.11"
+dependencies = [
+ "amp-dj-policy",
+ "amp-engine-sdk",
+ "amp-pcm",
+ "async-trait",
+ "cpal",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ts-rs",
+]
+
+[[package]]
+name = "amp-dj-ai"
+version = "2.0.0-alpha.11"
+dependencies = [
+ "amp-dj-policy",
+ "amp-engine-sdk",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ts-rs",
 ]
 
 [[package]]
@@ -308,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.10"
+version = "2.0.0-alpha.11"
 dependencies = [
  "amp-api",
  "amp-common",
