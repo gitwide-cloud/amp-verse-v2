@@ -125,7 +125,14 @@ pub struct Echo {
     pub repeats: u8,
 }
 #[derive(Deserialize, TS)]
+pub struct LoFi {
+    pub bits: u8,
+    pub hold_frames: u32,
+}
+#[derive(Deserialize, TS)]
 pub struct Render {
+    #[ts(optional)]
+    pub lofi: Option<LoFi>,
     #[ts(optional)]
     pub echo: Option<Echo>,
     pub project: String,
@@ -170,12 +177,21 @@ fn render(
     clips: &[Clip],
     fx: processing::Processing,
     echo: Option<Echo>,
+    lofi: Option<LoFi>,
 ) -> Result<Value, ApiError> {
     let mut process = processor(fx)?;
     let end = validate(dir, clips)?;
     if end == 0 {
         return Err(bad());
     }
+    let quantizer = match lofi {
+        Some(l) if (2..=16).contains(&l.bits) && (1..=48).contains(&l.hold_frames) => {
+            Some(((1u32 << (16 - l.bits)) as f32, l.hold_frames))
+        }
+        Some(_) => return Err(bad()),
+        None => None,
+    };
+    let mut held = [0.0; 2];
     let (delay, tail, decay) = match echo {
         Some(e)
             if (1..=2000).contains(&e.delay_ms)
@@ -201,6 +217,7 @@ fn render(
         hound::WavWriter::new(BufWriter::new(tmp.reopen().map_err(|_| failed())?), spec())
             .map_err(|_| failed())?;
     let mut block = [0f32; 8192];
+    let dry_end = end;
     let end = end + tail;
     for from in (0..end).step_by(4096) {
         let to = end.min(from + 4096);
@@ -217,7 +234,15 @@ fn render(
             }
         }
         for (i, &s) in block[..(to - from) as usize * 2].iter().enumerate() {
-            let dry = process(i % 2, s);
+            let ch = i % 2;
+            let mut dry = process(ch, s);
+            if let Some((step, hold)) = quantizer {
+                let frame = from + (i / 2) as u32;
+                if frame.is_multiple_of(hold) {
+                    held[ch] = ((dry / step).round() * step).clamp(-32768., 32768. - step);
+                }
+                dry = if frame < dry_end { held[ch] } else { 0. };
+            }
             let mut mixed = dry;
             if !pending.is_empty() {
                 // Each tap schedules a dry copy. Never feed earlier echoes back into the delay.
@@ -287,7 +312,13 @@ pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
         "project_render" => {
             let params: Render = parse(p)?;
             let edit = open(dir, params.project)?;
-            render(dir, &edit.clips, params.fx.unwrap_or_default(), params.echo)
+            render(
+                dir,
+                &edit.clips,
+                params.fx.unwrap_or_default(),
+                params.echo,
+                params.lofi,
+            )
         }
         "project_get" => Ok(json!(open(dir, parse::<ProjectId>(p)?.project)?)),
         _ => Err(bad()),

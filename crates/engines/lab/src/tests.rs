@@ -291,3 +291,51 @@ async fn echo_preserves_stereo_and_renders_the_last_repeat() {
         assert!(lab.run("project_render", invalid, &ctx).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn lofi_holds_quantized_stereo_frames_across_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    lab.run("record_start", json!({}), &ctx).await.unwrap();
+    lab.run(
+        "push_pcm",
+        json!({"samples":[1000,-500,2000,0,3000,0,32767,-32768]}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let rec = lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let mut project = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    project["clips"] = json!([{"recording":rec["recording"],"track":0,"start":4095,"offset":0,"frames":4,"gain":1,"fade_in":0,"fade_out":0}]);
+    lab.run("project_save", project.clone(), &ctx)
+        .await
+        .unwrap();
+    let params = json!({"project":project["project"],"lofi":{"bits":8,"hold_frames":3},"echo":{"delay_ms":1,"decay":0.5,"repeats":1}});
+    let mut out = lab
+        .run("project_render", params.clone(), &ctx)
+        .await
+        .unwrap();
+    out["offset"] = json!(4095);
+    let data = lab.run("read_audio", out, &ctx).await.unwrap();
+    let audio = data["samples"].as_array().unwrap();
+    assert_eq!(
+        &audio[..8],
+        &[1024, -512, 1024, -512, 1024, -512, 32512, -32768]
+    );
+    assert!(audio[8..96].iter().all(|x| x == 0));
+    assert_eq!(
+        &audio[96..],
+        &[512, -256, 512, -256, 512, -256, 16256, -16384]
+    );
+    for (key, value) in [
+        ("bits", 1),
+        ("bits", 17),
+        ("hold_frames", 0),
+        ("hold_frames", 49),
+    ] {
+        let mut invalid = params.clone();
+        invalid["lofi"][key] = json!(value);
+        assert!(lab.run("project_render", invalid, &ctx).await.is_err());
+    }
+}

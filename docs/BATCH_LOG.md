@@ -172,3 +172,6 @@ Built Linux x86-64 from 165f44b (same engine code as 8d3a645) and staged both se
 
 ### Lab stereo echo
 Added optional echo to project_render with bounded delay, decay and repeat count, including the final repeat after the last clip. Regenerated the TypeScript contract. The new regression first reproduced ignored echo settings, then checked all 9,601 stereo frames and invalid inputs. Nine Lab tests and strict all-target Clippy passed. Local source only, staged packages predate echo.
+
+### Lab lo-fi
+Added optional lo-fi bit reduction and stereo sample hold to project_render before echo. Regenerated TypeScript. The regression first reproduced ignored settings and now checks channel values across a block boundary, saturation, the echo tail and input bounds. All ten Lab tests and strict all-target Clippy passed. Local source only, staged builds predate echo and lo-fi.
