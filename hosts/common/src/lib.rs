@@ -23,7 +23,7 @@ pub async fn start(host: Host) -> io::Result<Core> {
         .ok_or_else(|| io::Error::other("Profile directory unavailable"))?;
     start_at(host, profile).await
 }
-async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
+pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     #[cfg(any(not(any(feature = "full", feature = "server")), target_os = "android"))]
     let _ = host;
     #[cfg(any(feature = "server", feature = "full"))]

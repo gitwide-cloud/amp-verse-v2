@@ -1,0 +1,25 @@
+[package]
+publish = false
+name = "amp-android"
+version = "2.0.0-alpha.14"
+edition = "2024"
+
+[features]
+default = []
+lite = ["amp-common/lite"]
+full = ["amp-common/full"]
+
+
+[lib]
+name="amp_android"
+crate-type= ["cdylib", "rlib", "staticlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+amp-api = { path = "../../crates/amp-api" }
+amp-core = { path = "../../crates/amp-core" }
+tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "signal"] }
+amp-common = { path = "../common", default-features = false }
+tauri = { version = "2", features = [] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

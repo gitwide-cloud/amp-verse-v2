@@ -110,3 +110,10 @@ Issue #17 requires the add-on host before Cast, Discord, Remote, Lab and Downloa
 
 The external Node module uses paired signing and pinned WebSockets. Desktop command delivery is opt-in with a short-lived at-most-once queue. The first Windows run passed 16 Rust tests. The action table is in COMPANION.md. Session actions require Remote, which is deferred. The module is independent of the default builds. No live Bitfocus hardware was used.
 Final verification passed 17 Rust tests, including an actual Node 22 to Rust signed seek through the pinned WebSocket and Core. Five Node module tests passed, covering all ten actions. Strict server Clippy passed.
+
+## Phase Q — Android host (local, partial)
+
+Added a shared Tauri command/event bridge, Android app data directory, phone/TV host, Lite and Full dependency checks in CI, unsigned build script and manual signing instructions in ANDROID.md. Both Cargo graph checks passed for ARM64. No APK or emulator claim. This machine lacks the Android SDK, NDK, JDK and emulator. The build stopped at ANDROID_HOME. A separate Tauri init attempt hit AssetDirOutsideOfAppRoot on both mapped and UNC paths. No devices or signing keys used.
+
+The V drive rejected pnpm project symlinks. Used a disposable UI copy with npm dependencies resolved from the package manifests. Vite built and both Vitest API tests passed. Frozen pnpm verification still needs CI. No release or merge.
+Windows debug server built with cargo build --locked -p amp-server. All 10 Playwright console tests passed in Edge against that server using a disposable profile, including Genius, Stems, DJ, DJ AI and Server. These checks cover the browser transport only.

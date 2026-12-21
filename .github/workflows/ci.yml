@@ -41,12 +41,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo tree --locked -p amp-common --target aarch64-linux-android --no-default-features --features full -e normal,build --prefix none > "$RUNNER_TEMP/android.txt"
-          grep -q '^amp-genius ' "$RUNNER_TEMP/android.txt"
-          if grep -E '^(amp-genius-(quick|deep)|rusty-chromaprint) ' "$RUNNER_TEMP/android.txt"; then
-            echo "Android must use the Genius client only"
-            exit 1
-          fi
+          node tools/check-android.mjs
           cargo tree --locked -p amp-desktop --no-default-features --features lite -e normal,build --prefix none > "$RUNNER_TEMP/lite.txt"
           if grep -E '^amp-(genius(-quick|-deep)?|dj(-ai)?) ' "$RUNNER_TEMP/lite.txt"; then
             echo "Lite must exclude Genius and DJ engines"
