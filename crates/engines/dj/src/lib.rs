@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use wire::*;
 
-fn notify(tx: &watch::Sender<bool>, current: bool) {
-    tx.send_if_modified(|previous| std::mem::replace(previous, current) != current);
+fn notify(tx: &watch::Sender<bool>, current: bool) -> bool {
+    tx.send_if_modified(|previous| std::mem::replace(previous, current) != current)
 }
 
 fn bad() -> ApiError {
@@ -476,16 +476,14 @@ impl Engine for Dj {
         self.tick = Some(tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut was_live = false;
             loop {
                 interval.tick().await;
                 let state = {
                     let m = mixer.lock().unwrap();
                     let live = m.live();
-                    notify(&tx, live);
-                    let send = live || was_live;
-                    was_live = live;
-                    send.then(|| m.state())
+                    // Commands can start playback that ends before the next tick.
+                    let changed = notify(&tx, live);
+                    (live || changed).then(|| m.state())
                 };
                 if let Some(s) = state {
                     ctx.announce("dj.decks", s);

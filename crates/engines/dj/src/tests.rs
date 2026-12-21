@@ -497,3 +497,33 @@ async fn reverb_preserves_the_tail_across_blocks_and_clears_on_seek_and_bypass()
     // Bypassing reverb leaves the upstream EQ running with f32 rounding.
     assert!(buf.iter().all(|s| s.abs() < 1e-6));
 }
+
+#[tokio::test]
+async fn brake_finishing_between_ticks_announces_the_stopped_deck_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    dj.start(ctx.clone()).await.unwrap();
+    // On this single-thread runtime the mixer can finish before the clock first polls.
+    {
+        let mut mixer = dj.mixer.lock().unwrap();
+        mixer.decks[0].load(tone(0));
+        mixer.decks[0].playing = true;
+    }
+    dj.run(
+        request(false, "brake", json!({"deck":"a","duration_ms":10})),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    dj.mixer.lock().unwrap().render(&mut [0.; 960]);
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    dj.stop().await;
+    let events = core.events.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].data["a"]["playing"], true);
+    assert_eq!(events[1].topic, "dj.decks");
+    assert_eq!(events[1].data["a"]["playing"], false);
+    assert_eq!(events[1].data["a"]["brake_remaining_ms"], 0);
+}

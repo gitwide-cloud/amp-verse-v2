@@ -233,3 +233,7 @@ Added LocalUi brake and generated its TypeScript request and countdown field. Ch
 ### Live DJ reverb
 
 Moved Lab stereo reverb into amp-pcm so DJ decks and Lab exports share the same 48 kHz processing. Added set_reverb, deck state and generated types. Each deck defaults to bypass with a 1000 ms decay. Verified reflection timing across uneven buffers, isolation, invalid settings, seek reset and bypass (1e-6 tolerance for the running EQ). Passed 16 DJ, 10 DJ AI, 13 Lab and 2 PCM tests. Strict Clippy passed on DJ, Lab and PCM. Local source only. Listening tests and refreshed packages remain pending.
+
+### DJ stop announcements between clock ticks
+
+A 10 ms brake finishing before the first 100 ms clock tick left the last published deck state playing. The regression reproduced one event instead of two. The clock now uses the live state shared with command handlers and emits the final stopped state once. Passed 17 DJ and 10 DJ AI tests plus strict DJ Clippy. No API changes. Local source only, pending packaging.
