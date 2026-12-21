@@ -11,6 +11,8 @@ fn main() {
         Artwork::decl(&cfg),
         SetTags::decl(&cfg),
         SetCues::decl(&cfg),
+        Analysis::decl(&cfg),
+        Match::decl(&cfg),
         SongRow::decl(&cfg),
         Page::decl(&cfg),
         Tags::decl(&cfg),

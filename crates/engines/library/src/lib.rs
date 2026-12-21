@@ -43,6 +43,7 @@ fn parse<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
 }
 
 struct Location {
+    art: Option<std::sync::Arc<str>>,
     folder: PathBuf,
     root: PathBuf,
     relative: PathBuf,
@@ -83,7 +84,22 @@ impl Index {
     fn row(&self, i: usize) -> SongRow {
         let loc = &self.locations[i];
         let track = &self.library.tracks[i];
+        let p = &track.preparation;
+        let artist = search::track_columns::cell(track, "artist");
         SongRow {
+            artist: (!artist.trim().is_empty()).then_some(artist),
+            bpm: p.bpm,
+            key: camelot(p),
+            energy: data::show::energy(p),
+            cues: p.cues.len() + p.manual_cues.len(),
+            cues_yours: !p.manual_cues.is_empty()
+                || p.cues
+                    .iter()
+                    .any(|c| c.extensions.get("manual") == Some(&Value::Bool(true))),
+            analysis: Analysis::Waiting,
+            on: vec!["This PC".into()],
+            art: loc.art.as_deref().map(str::to_owned),
+            matched: Match::Exact,
             id: loc.id.clone(),
             title: track.title.clone(),
             path: loc.root.join(&loc.relative).to_string_lossy().into_owned(),
@@ -130,7 +146,24 @@ impl Index {
         change
     }
 }
+fn camelot(p: &data::Preparation) -> Option<String> {
+    for key in [p.harmonic_key.as_deref(), p.key.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        let key = key.trim().to_ascii_uppercase();
+        if let Some(n) = key
+            .strip_suffix(['A', 'B'])
+            .and_then(|s| s.parse::<u8>().ok())
+            && (1..=12).contains(&n)
+        {
+            return Some(format!("{n}{}", key.as_bytes()[key.len() - 1] as char));
+        }
+    }
+    None
+}
 fn scan(folder: &Path) -> Result<Vec<(data::Track, Location)>, ApiError> {
+    let mut covers = HashMap::<String, Option<std::sync::Arc<str>>>::new();
     let library = data::scan(folder).map_err(|_| failed())?;
     library
         .tracks
@@ -139,6 +172,21 @@ fn scan(folder: &Path) -> Result<Vec<(data::Track, Location)>, ApiError> {
             let (root, relative) =
                 data::music_sources::owner(folder, &track.path).map_err(|_| failed())?;
             let path = root.join(&relative);
+            let art = track
+                .preparation
+                .extensions
+                .get("artwork_id")
+                .and_then(Value::as_str)
+                .and_then(|key| {
+                    covers
+                        .entry(key.to_owned())
+                        .or_insert_with(|| {
+                            let bytes = data::artwork::read(&root, key).ok()??;
+                            let url = thumbnail(bytes, 48).ok()?;
+                            Some(std::sync::Arc::from(url.as_str()?))
+                        })
+                        .clone()
+                });
             let info = path.metadata().map_err(|_| failed())?;
             let id = data::song_registry::registered_id(&track.preparation)
                 .map(str::to_owned)
@@ -146,6 +194,7 @@ fn scan(folder: &Path) -> Result<Vec<(data::Track, Location)>, ApiError> {
             Ok((
                 track,
                 Location {
+                    art,
                     folder: folder.to_owned(),
                     root,
                     relative,
@@ -166,6 +215,9 @@ pub struct LibraryEngine {
 impl LibraryEngine {
     fn stats(&self) -> Value {
         json!(Stats {
+            devices: 1,
+            analysed: None,
+            waiting: self.index.locations.len(),
             folders: self.folders.len(),
             songs: self.index.locations.len(),
             total_size: self.index.locations.iter().map(|l| l.size).sum(),
@@ -279,6 +331,7 @@ impl LibraryEngine {
                     &sort.unwrap_or_default(),
                 );
                 Ok(json!(Page {
+                    did_you_mean: None,
                     total: rows.len(),
                     songs: rows
                         .into_iter()
@@ -293,10 +346,11 @@ impl LibraryEngine {
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
                 let mut result = metadata::read(&l.root, &l.relative).map_err(|_| failed())?;
-                result
-                    .as_object_mut()
-                    .unwrap()
-                    .extend(json!(self.index.row(i)).as_object().unwrap().clone());
+                let row = self.index.row(i);
+                result["id"] = json!(row.id);
+                result["title"] = json!(row.title);
+                result["path"] = json!(row.path);
+                result["size"] = json!(row.size);
                 Ok(result)
             }
             "artwork" => {

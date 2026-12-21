@@ -1,5 +1,5 @@
 mod library_search;
-mod track_columns;
+pub(super) mod track_columns;
 mod track_sort;
 
 pub(crate) fn indices(library: &amp_library_data::Library, query: &str, sort: &str) -> Vec<usize> {

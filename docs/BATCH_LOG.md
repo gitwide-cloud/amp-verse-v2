@@ -53,3 +53,9 @@ Phase E [PR #11](https://github.com/gitwide-cloud/amp-verse-v2/pull/11) passed 5
 [Alpha 6](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.6) adds per-client layout selection, persistent themes and isolated 64 KiB screen state. No design kit or screen changes. The phone threshold is a shorter side below 720 logical pixels on touch devices. Settings can override detection. The default theme name is system. The API package now exports the generated playlists, podcasts and ui modules.
 
 Three Windows UI engine tests passed, covering device reports, theme announcements, setting preservation, state isolation, exact byte limits and restart. Added a Playwright console scenario for TV and per-client state.
+
+Phase F [PR #12](https://github.com/gitwide-cloud/amp-verse-v2/pull/12) passed 511 Rust tests on Ubuntu and 509 on Windows. Both passed two Vitest and six browser scenarios. The release server selected the phone layout for a touch client and persisted screen state.
+
+## Issue 7 · Library rows
+
+[Alpha 7](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.7) supplies the Music page fields, stats and generated types. Preserved the full song cue array and added scan-time thumbnails. The artwork URL uses the existing inline data format with image-only CSP permission. Match and suggestion are populated by issue 6 next. Server and Genius values use the temporary defaults requested in issue 7. Release-mode CI now runs the 10,000-track page budget.
