@@ -37,6 +37,11 @@ fn fixture() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
 #[tokio::test]
 async fn search_ranks_exact_playlists_before_typos() {
     let (_dir, _core, ctx) = fixture();
+    let existing = call(&ctx, "list", json!({}))
+        .await
+        .as_array()
+        .unwrap()
+        .len();
     for name in ["Lovels", "Levels", "Sunrise"] {
         call(&ctx, "create", json!({"name":name})).await;
     }
@@ -54,7 +59,7 @@ async fn search_ranks_exact_playlists_before_typos() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        existing + 3
     );
 }
 #[tokio::test]
