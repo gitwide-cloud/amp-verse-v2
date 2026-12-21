@@ -274,6 +274,9 @@ impl Core {
                 if req.method == "settings.get" {
                     return Outcome::Ok(self.get(&id));
                 }
+                if id.as_str() == "genius" {
+                    return Outcome::error(ErrorCode::Denied, "Use Genius setup.");
+                }
                 if !p["value"].is_object() {
                     return Outcome::error(ErrorCode::BadParams, "Settings must be an object.");
                 }

@@ -1,0 +1,353 @@
+mod learning;
+mod vault;
+pub mod wire;
+mod work;
+use amp_engine_sdk::*;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, fs, path::PathBuf};
+use wire::Priority;
+type Result<T> = std::result::Result<T, ApiError>;
+fn failed() -> ApiError {
+    ApiError::new(
+        ErrorCode::Failed,
+        "Genius could not complete this operation.",
+    )
+}
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::BadParams, "Check the Genius parameters.")
+}
+fn denied() -> ApiError {
+    ApiError::new(ErrorCode::Denied, "This action is unavailable here.")
+}
+fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|_| bad())
+}
+async fn ask(ctx: &Ctx, e: &str, m: &str, p: Value) -> Result<Value> {
+    match ctx.ask(e, m, p).await {
+        Outcome::Ok(v) => Ok(v),
+        Outcome::Error(e) => Err(e),
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Server,
+    Desktop,
+    Phone,
+}
+pub struct Genius {
+    role: Role,
+    db: Option<learning::Db>,
+    jobs: Vec<wire::Job>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    serial: u64,
+    live: bool,
+    paired: bool,
+}
+impl Drop for Genius {
+    fn drop(&mut self) {
+        if let Some(t) = self.task.take() {
+            t.abort()
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Engine for Genius {
+    fn manifest(&self) -> Manifest {
+        let mut deps = vec!["library".parse().unwrap()];
+        if self.role != Role::Phone {
+            deps.extend(["quick", "deep"].map(|s| s.parse::<EngineId>().unwrap()))
+        }
+        Manifest {
+            id: "genius".parse().unwrap(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            depends_on: deps,
+            topics: ["progress", "done", "relearned", "needs_check"]
+                .map(|s| format!("genius.{s}"))
+                .to_vec(),
+            methods: [
+                "queue",
+                "analyze",
+                "need",
+                "cancel",
+                "result",
+                "set_key",
+                "set_grid",
+                "set_tags",
+                "accept_id",
+                "reject_id",
+                "identify_by_sound",
+                "feedback",
+                "recheck",
+                "learning.status",
+                "setup",
+                "setup_status",
+                "undo",
+                "relay",
+                "set_live",
+                "complete",
+            ]
+            .into_iter()
+            .map(|m| {
+                let mut spec = MethodSpec::local(m);
+                spec.timeout_ms = 125000;
+                match m {
+                    "relay" | "set_live" | "complete" => spec.allowed = vec![OriginKind::Engine],
+                    "setup" | "setup_status" | "undo" => {}
+                    _ => spec.allowed.push(OriginKind::Engine),
+                }
+                spec
+            })
+            .collect(),
+        }
+    }
+    async fn start(&mut self, ctx: Ctx) -> Result<()> {
+        fs::create_dir_all(ctx.data_dir()).map_err(|_| failed())?;
+        self.db = Some(learning::Db::open(&ctx.data_dir())?);
+        self.paired = ctx.settings().get()["paired"] == true;
+        Ok(())
+    }
+    async fn stop(&mut self) {
+        if let Some(t) = self.task.take() {
+            t.abort()
+        }
+        self.jobs.clear();
+        self.db = None
+    }
+    async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
+        let result = self.dispatch(r, ctx).await;
+        self.schedule(ctx);
+        match result {
+            Ok(v) => Outcome::Ok(v),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+}
+impl Genius {
+    pub fn new(role: Role) -> Self {
+        Self {
+            role,
+            db: None,
+            jobs: vec![],
+            task: None,
+            serial: 0,
+            live: false,
+            paired: false,
+        }
+    }
+    fn db(&mut self) -> Result<&mut learning::Db> {
+        self.db.as_mut().ok_or_else(failed)
+    }
+    fn enqueue(&mut self, ids: Vec<String>, priority: Priority) -> Result<Value> {
+        if ids.len() > 50000 || ids.iter().any(|s| s.trim().is_empty() || s.len() > 512) {
+            return Err(bad());
+        }
+        for id in ids {
+            if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
+                if (priority as u8) < j.priority as u8 {
+                    j.priority = priority
+                }
+            } else {
+                self.jobs.push(wire::Job {
+                    id,
+                    priority,
+                    stage: "quick".into(),
+                })
+            }
+        }
+        self.jobs[usize::from(self.task.is_some())..].sort_by_key(|j| j.priority as u8);
+        Ok(json!({"queued":self.jobs.len()}))
+    }
+    async fn dispatch(&mut self, r: Request, ctx: &Ctx) -> Result<Value> {
+        let p = r.params;
+        let m = r.method.as_str();
+        let caller = match &r.origin {
+            Origin::Engine { engine } => engine.as_str(),
+            _ => "",
+        };
+        match m {
+            "complete" => {
+                if caller != "genius" {
+                    return Err(denied());
+                }
+                return self.complete(ctx, p).await;
+            }
+            "set_live" => {
+                if !matches!(caller, "dj" | "dj.ai") {
+                    return Err(denied());
+                }
+                self.live = p["live"].as_bool().ok_or_else(bad)?;
+                if self.live
+                    && self
+                        .jobs
+                        .first()
+                        .is_some_and(|j| j.stage == "deep" && !matches!(j.priority, Priority::Deck))
+                {
+                    self.interrupt(ctx).await
+                }
+                return Ok(json!(true));
+            }
+            "relay" => {
+                if caller != "server" || self.role == Role::Server {
+                    return Err(denied());
+                }
+                if let Some(b) = p["paired"].as_bool() {
+                    self.paired = b;
+                    let mut s = ctx.settings().get();
+                    s["paired"] = json!(b);
+                    ctx.settings().set(s)?;
+                }
+                if let Some(id) = p["id"].as_str() {
+                    self.receive(id, &p["fields"])?;
+                    ctx.announce("genius.done", json!({"id":id,"stage":p["stage"]}))
+                }
+                return self.flush(ctx).await;
+            }
+            "setup_status" => return Ok(vault::status(ctx, self.role)),
+            "setup" => {
+                if self.paired {
+                    return Err(denied());
+                }
+                return vault::configure(ctx, self.role, p).await;
+            }
+            "undo" => return ask(ctx, "library", "undo_analysis", json!({})).await,
+            _ => {}
+        }
+        if self.role == Role::Phone || self.paired {
+            if self.role == Role::Desktop && matches!(m, "analyze" | "need") {
+                let mut local = vec![];
+                let mut remote = vec![];
+                for id in parse::<Vec<String>>(p["ids"].clone())? {
+                    let v = ask(ctx, "server", "has_song", json!({"id":id})).await?;
+                    if v == false {
+                        local.push(id)
+                    } else {
+                        remote.push(id)
+                    }
+                }
+                if !remote.is_empty() {
+                    let mut q = p.clone();
+                    q["ids"] = json!(remote);
+                    forward(ctx, m, q).await?;
+                }
+                return self.enqueue(
+                    local,
+                    if m == "need" {
+                        Priority::Deck
+                    } else {
+                        parse(p["priority"].clone())?
+                    },
+                );
+            }
+            return self.client(ctx, m, p).await;
+        }
+        match m {
+            "analyze" => {
+                let a: wire::Analyze = parse(p)?;
+                self.enqueue(a.ids, a.priority)
+            }
+            "need" => {
+                let a: wire::Need = parse(p)?;
+                let mut reply = self.enqueue(a.ids, Priority::Deck)?;
+                reply["within_s"] = json!(a.within_s);
+                Ok(reply)
+            }
+            "queue" => Ok(json!(self.jobs)),
+            "cancel" => {
+                let id = parse::<wire::SongId>(p)?.id;
+                if self.jobs.first().is_some_and(|j| j.id == id) {
+                    self.interrupt(ctx).await
+                }
+                self.jobs.retain(|j| j.id != id);
+                Ok(json!(true))
+            }
+            "result" => self.db()?.read(&parse::<wire::SongId>(p)?.id),
+            "learning.status" => self.db()?.status(),
+            "recheck" => {
+                let f: wire::Recheck = parse(p)?;
+                if !f.filter.is_object() {
+                    return Err(bad());
+                }
+                let ids = self.db()?.matching(&f.filter)?;
+                self.enqueue(ids, Priority::Normal)
+            }
+            "feedback" => self.learn(ctx, parse(p)?),
+            "identify_by_sound" => {
+                let id = parse::<wire::SongId>(p)?.id;
+                if ctx.settings().get()["online"] != true {
+                    return Err(denied());
+                }
+                let scan = ask(ctx, "quick", "scan", json!({"id":id})).await?;
+                let answer = work::identify(ctx, self.role, &id, &scan, true).await?;
+                self.merge(ctx, &id, "identified", answer).await?;
+                self.db()?.read(&id)
+            }
+            "set_key" | "set_grid" | "set_tags" | "reject_id" | "accept_id" => {
+                self.manual(ctx, m, p).await
+            }
+            _ => Err(ApiError::new(
+                ErrorCode::NotImplemented,
+                "Unknown Genius method.",
+            )),
+        }
+    }
+    fn receive(&mut self, id: &str, v: &Value) -> Result<()> {
+        let _: BTreeMap<String, wire::Field> = parse(v.clone())?;
+        self.db()?.save(id, v, &json!({}))
+    }
+    async fn flush(&mut self, ctx: &Ctx) -> Result<Value> {
+        while let Some((seq, m, p)) = self.db()?.oldest()? {
+            forward(ctx, &m, p).await?;
+            self.db()?.ack(seq)?
+        }
+        self.db()?.status()
+    }
+    async fn client(&mut self, ctx: &Ctx, m: &str, p: Value) -> Result<Value> {
+        if matches!(
+            m,
+            "feedback" | "set_grid" | "set_key" | "set_tags" | "accept_id" | "reject_id"
+        ) {
+            self.db()?.enqueue(m, &p)?;
+            return match self.flush(ctx).await {
+                Ok(v) => Ok(v),
+                Err(_) => Ok(json!({"queued":true})),
+            };
+        }
+        let response = forward(ctx, m, p.clone()).await;
+        if m == "result" {
+            let id = p["id"].as_str().ok_or_else(bad)?;
+            if let Ok(v) = response {
+                self.receive(id, &v)?;
+                return Ok(v);
+            }
+            if let Some(h) = p["content_hash"].as_str() {
+                return self.db()?.cached(id, h);
+            }
+            return self.db()?.read(id);
+        }
+        if response.is_err() && matches!(m, "need" | "analyze") {
+            return Ok(
+                json!({"analysis":"waiting","message":"Analysis runs on your AMP Verse server or computer"}),
+            );
+        }
+        response
+    }
+    fn learn(&mut self, ctx: &Ctx, f: wire::Feedback) -> Result<Value> {
+        let songs = self.db()?.record(&f)?;
+        if !songs.is_empty() {
+            ctx.announce("genius.relearned", json!({"rule":f.kind,"songs":songs}));
+            self.enqueue(songs, Priority::Normal)?;
+        }
+        self.db()?.status()
+    }
+}
+async fn forward(ctx: &Ctx, m: &str, p: Value) -> Result<Value> {
+    ask(
+        ctx,
+        "server",
+        "genius_request",
+        json!({"method":m,"params":p}),
+    )
+    .await
+}
+#[cfg(test)]
+mod tests;

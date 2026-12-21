@@ -224,3 +224,82 @@ async fn first_page_through_engine() {
         assert!(elapsed.as_millis() < 150)
     }
 }
+
+#[tokio::test]
+async fn genius_publication_preserves_manual_fields_and_survives_a_move() {
+    let profile = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let audio = root.join("old.wav");
+    let bytes = tone(220.);
+    fs::write(&audio, &bytes).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), profile.path().to_owned());
+    let mut engine = LibraryEngine::default();
+    engine.start(ctx.clone()).await.unwrap();
+    call(&mut engine, &ctx, "add_folder", json!({"path":root})).await;
+    let id = engine.index.locations[0].id.clone();
+    let request = |method: &str, params: Value| Request {
+        id: 1,
+        engine: "library".parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::Engine {
+            engine: "genius".parse().unwrap(),
+        },
+    };
+    let mut denied = request("apply_analysis", json!({"id":id,"state":"running"}));
+    denied.origin = Origin::Engine {
+        engine: "quick".parse().unwrap(),
+    };
+    assert!(matches!(
+        engine.handle(denied, &ctx).await,
+        Outcome::Error(ApiError {
+            code: ErrorCode::Denied,
+            ..
+        })
+    ));
+    let fields = json!({
+        "grid":{"value":{"bpm":124.,"beat_offset":0.02},"confidence":1.0,"source":"manual"},
+        "key":{"value":"9A","confidence":0.9,"source":"quick"},
+        "energy":{"value":5.5,"confidence":0.95,"source":"deep"}
+    });
+    engine
+        .run(
+            request(
+                "apply_analysis",
+                json!({"id":id,"state":"yours","fields":fields}),
+            ),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let saved = data::preparation::load(&audio).unwrap();
+    assert_eq!(saved.harmonic_key.as_deref(), Some("9A"));
+    assert_eq!(saved.extensions["energy"], 0.5);
+    assert_eq!(saved.beat_offset, Some(0.02));
+    assert_eq!(saved.extensions["genius"]["key"]["source"], "quick");
+    assert!(saved.manual_override);
+    assert_eq!(engine.stats()["analysed"], 1);
+    assert_eq!(engine.stats()["waiting"], 0);
+    let moved=engine.run(request("apply_analysis",json!({"id":id,"state":"yours","fields":{"bpm":{"value":88.0,"confidence":0.5,"source":"deep"}},"tags":{"title":"Recorded","artist":"Example","album":"Demo","track":1},"organize":true,"write_tags":true})),&ctx).await.unwrap();
+    assert_eq!(moved["id"], id);
+    assert!(!audio.exists());
+    call(&mut engine, &ctx, "rescan", json!({})).await;
+    let page = call(
+        &mut engine,
+        &ctx,
+        "songs",
+        json!({"query":"Recorded","offset":0,"limit":1}),
+    )
+    .await;
+    assert_eq!(page["songs"][0]["id"], id);
+    assert_eq!(page["songs"][0]["bpm"], 124.);
+    assert_eq!(page["songs"][0]["analysis"], "yours");
+    let result = engine
+        .run(request("undo_analysis", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(result["id"], id);
+    assert_eq!(fs::read(audio).unwrap(), bytes);
+}

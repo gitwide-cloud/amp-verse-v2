@@ -100,7 +100,7 @@ pub(crate) fn read(root: &Path, relative: &Path) -> Result<Value, String> {
         tags["genre"] = json!(genres::values(&p).join("; "));
     }
     Ok(
-        json!({"tags":tags,"cues":p.manual_cues,"preparation":{"bpm":p.bpm,"key":p.key,"cue_in":p.cue_in,"cue_out":p.cue_out}}),
+        json!({"tags":tags,"cues":p.manual_cues,"preparation":{"bpm":p.bpm,"key":p.harmonic_key.or(p.key),"cue_in":p.cue_in,"cue_out":p.cue_out}}),
     )
 }
 

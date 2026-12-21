@@ -65,3 +65,13 @@ Issue 7 [PR #14](https://github.com/gitwide-cloud/amp-verse-v2/pull/14) passed 5
 ## Issue 6 · Shared search
 
 [Alpha 8](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.8) adds amp-search to Library, Playlists, smart text filters, podcast subscriptions, episodes and downloads. The same matcher is intended for DJ, Remote and Discord when those engines land. Normalized Library fields are indexed at scan and refreshed after metadata edits. Damerau distance is bounded to words of at most 128 characters to limit the cost of pathological inputs. Longer terms still support exact and substring matching. Exact smart filters retain their explicit equality semantics.
+
+## Shared search verification
+
+PR #15, alpha.8. Ubuntu passed 516 workspace tests and three release repeats. Windows passed 514 workspace tests. Each ran two Vitest and six Playwright tests. The 10,000-song indexed typo query took 2.22 ms on the Linux release runner.
+
+## Phase G — Genius (issue #10)
+
+The revised brief replaces the original ONNX and Python workflow. Added the manager, Quick and Deep, file journal, Library preparation updates, generated types and console coverage. Local Windows tests passed 9 Quick and 18 Deep cases. One legacy throughput microbenchmark was ignored. Dedicated four-minute benchmarks run in CI.
+
+Pending integration: the first-run screen and installer destination need Claude's route. The Server transport arrives in J and Android in Q. Until then the client contract uses a fake Server and the Android check covers the common dependency tree. Identification tests use synthetic HTTP responses, without live keys. The journal refuses file operations on registry-enrolled tracks to protect v1 identity. Undo retains preparation sidecars, which can prevent reusing a destination. Deep currently uses 4/4, heuristic vocals and a one-hour input cap.

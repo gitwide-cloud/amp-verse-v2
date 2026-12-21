@@ -43,3 +43,14 @@ test('UI engine chooses TV and remembers screen state per client', async ({ page
   await send('screen_state', {client:'tv'}, {tab:'podcasts'})
   await send('screen_state', {client:'phone'}, {})
 })
+
+test('Genius manages both private analysis engines', async ({page}) => {
+  await page.goto('http://127.0.0.1:18790/dev/engines')
+  for (const [engine,method] of [['genius','queue'],['quick','scan'],['deep','analyze']]) {
+    await page.getByRole('combobox', {name:'Engine'}).selectOption(engine)
+    await page.getByRole('combobox', {name:'Method'}).selectOption(method)
+    await page.getByLabel('JSON params').fill('{}')
+    await page.getByRole('button', {name:'Send'}).click()
+    await expect(page.getByTestId('reply')).toHaveText(engine === 'genius' ? '[]' : /denied|allowed|permission/i)
+  }
+})
