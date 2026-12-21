@@ -119,7 +119,15 @@ fn fade(x: u32, n: u32) -> f32 {
     }
 }
 #[derive(Deserialize, TS)]
+pub struct Echo {
+    pub delay_ms: u32,
+    pub decay: f32,
+    pub repeats: u8,
+}
+#[derive(Deserialize, TS)]
 pub struct Render {
+    #[ts(optional)]
+    pub echo: Option<Echo>,
     pub project: String,
     #[ts(optional)]
     pub fx: Option<processing::Processing>,
@@ -157,12 +165,31 @@ fn processor(fx: processing::Processing) -> Result<impl FnMut(usize, f32) -> f32
         }
     })
 }
-fn render(dir: &Path, clips: &[Clip], fx: processing::Processing) -> Result<Value, ApiError> {
+fn render(
+    dir: &Path,
+    clips: &[Clip],
+    fx: processing::Processing,
+    echo: Option<Echo>,
+) -> Result<Value, ApiError> {
     let mut process = processor(fx)?;
     let end = validate(dir, clips)?;
     if end == 0 {
         return Err(bad());
     }
+    let (delay, tail, decay) = match echo {
+        Some(e)
+            if (1..=2000).contains(&e.delay_ms)
+                && (1..=8).contains(&e.repeats)
+                && (0.0..=1.0).contains(&e.decay) =>
+        {
+            let delay = e.delay_ms * 48;
+            (delay, delay * u32::from(e.repeats), e.decay)
+        }
+        Some(_) => return Err(bad()),
+        None => (0, 0, 0.0),
+    };
+    let mut pending = vec![0f32; tail as usize * 2];
+    let mut cursor = 0;
     let mut inputs = Vec::new();
     for c in clips {
         let mut r = reader(dir, &c.recording)?;
@@ -174,6 +201,7 @@ fn render(dir: &Path, clips: &[Clip], fx: processing::Processing) -> Result<Valu
         hound::WavWriter::new(BufWriter::new(tmp.reopen().map_err(|_| failed())?), spec())
             .map_err(|_| failed())?;
     let mut block = [0f32; 8192];
+    let end = end + tail;
     for from in (0..end).step_by(4096) {
         let to = end.min(from + 4096);
         block.fill(0.);
@@ -189,7 +217,21 @@ fn render(dir: &Path, clips: &[Clip], fx: processing::Processing) -> Result<Valu
             }
         }
         for (i, &s) in block[..(to - from) as usize * 2].iter().enumerate() {
-            out.write_sample(process(i % 2, s).round() as i16)
+            let dry = process(i % 2, s);
+            let mut mixed = dry;
+            if !pending.is_empty() {
+                // Each tap schedules a dry copy. Never feed earlier echoes back into the delay.
+                mixed += std::mem::take(&mut pending[cursor]);
+                let mut tap = dry;
+                let step = delay as usize * 2;
+                for offset in (step..=pending.len()).step_by(step) {
+                    tap *= decay;
+                    let slot = (cursor + offset) % pending.len();
+                    pending[slot] += tap;
+                }
+                cursor = (cursor + 1) % pending.len();
+            }
+            out.write_sample(mixed.round() as i16)
                 .map_err(|_| failed())?
         }
     }
@@ -245,7 +287,7 @@ pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
         "project_render" => {
             let params: Render = parse(p)?;
             let edit = open(dir, params.project)?;
-            render(dir, &edit.clips, params.fx.unwrap_or_default())
+            render(dir, &edit.clips, params.fx.unwrap_or_default(), params.echo)
         }
         "project_get" => Ok(json!(open(dir, parse::<ProjectId>(p)?.project)?)),
         _ => Err(bad()),

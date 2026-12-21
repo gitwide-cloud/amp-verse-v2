@@ -169,3 +169,6 @@ Staged unsigned NSIS, portable desktop, Windows server, test launchers and check
 
 ### Linux master processing refresh
 Built Linux x86-64 from 165f44b (same engine code as 8d3a645) and staged both servers under Build/artifacts/Servers-alpha14-8d3a645 with checksums and check-server.mjs. Windows passed the packaged smoke check. Linux verified 394 required symbol names including loader support and all 393 versioned imports against the specific Debian 12 libraries (Build/linux-x64/versions.py). Archive permissions and checksum passed. Gitleaks reported no findings in scanned text only. Linux launch remains untested.
+
+### Lab stereo echo
+Added optional echo to project_render with bounded delay, decay and repeat count, including the final repeat after the last clip. Regenerated the TypeScript contract. The new regression first reproduced ignored echo settings, then checked all 9,601 stereo frames and invalid inputs. Nine Lab tests and strict all-target Clippy passed. Local source only, staged packages predate echo.

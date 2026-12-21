@@ -13,6 +13,7 @@ fn main() {
         Project::decl(&c),
         ProjectId::decl(&c),
         processing::Processing::decl(&c),
+        Echo::decl(&c),
         Render::decl(&c),
         Split::decl(&c),
         Audition::decl(&c),

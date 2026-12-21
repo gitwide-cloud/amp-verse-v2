@@ -15,13 +15,15 @@ All methods below allow LocalUi only. Timeout is 5 seconds unless marked. Audio 
 | project_get | {project} | {project,clips} |
 | project_save | {project,clips} | validated project saved atomically |
 | project_split | {project,index,frame} zero-based clip index and absolute frame | updated project |
-| project_render (60 s) | {project,fx?} | {recording} referencing a new mixdown |
+| project_render (60 s) | {project,fx?,echo?} | {recording} referencing a new mixdown |
 | ab_test_create | {transitions,settings_a,settings_b} | {test} |
 | ab_test_audio | {test,choice,offset?} | {samples,offset,total} for current blind side |
 | ab_test_vote | {test,choice} | {completed,total,next} |
 | ab_test_results | {test} | progress until finished, then votes, transitions and settings |
 
 Each clip holds recording, track (0–31), start on the timeline, offset into the recording, frames, linear gain (0–4), fade_in and fade_out lengths. Adjust offset and frames to trim, change start to move and reuse a recording for repeated samples. Both fade lengths default conceptually to zero and must be sent explicitly. Split outside fade regions to preserve the existing envelope. A project supports 256 clips and one hour. Overlaps mix additively with final saturation to 16 bits. Save accepts the entire clip list. Keep the project ID in client state.
+
+Optional project_render echo takes {delay_ms,decay,repeats}. Delay is 1–2000 whole milliseconds, decay is a linear multiplier from 0 to 1, and repeats is 1–8. Each stereo repeat uses the previous gain times decay. The mixdown includes the full delay tail, even after the last clip. Echo follows EQ and filtering, before saturation. Omit echo for unchanged duration.
 
 Optional project_render fx applies three-band EQ and a low-pass or high-pass filter to the stereo mix before final saturation. The processor keeps channel state across blocks. Use the same settings as listening tests below. Omit fx for bypass. The source recordings and saved edit stay unchanged.
 

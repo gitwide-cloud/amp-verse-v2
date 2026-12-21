@@ -246,3 +246,48 @@ async fn project_render_applies_master_fx_across_blocks_without_changing_the_edi
         2
     );
 }
+
+#[tokio::test]
+async fn echo_preserves_stereo_and_renders_the_last_repeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    lab.run("record_start", json!({}), &ctx).await.unwrap();
+    lab.run("push_pcm", json!({"samples":[16000,-8000]}), &ctx)
+        .await
+        .unwrap();
+    let rec = lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let mut project = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    project["clips"] = json!([{"recording":rec["recording"],"track":0,"start":0,"offset":0,"frames":1,"gain":1,"fade_in":0,"fade_out":0}]);
+    lab.run("project_save", project.clone(), &ctx)
+        .await
+        .unwrap();
+    let params =
+        json!({"project":project["project"],"echo":{"delay_ms":100,"decay":0.5,"repeats":2}});
+    let rendered = lab
+        .run("project_render", params.clone(), &ctx)
+        .await
+        .unwrap();
+    let data = lab.run("read_audio", rendered, &ctx).await.unwrap();
+    let samples = data["samples"].as_array().unwrap();
+    assert_eq!(samples.len(), 9601 * 2);
+    for (i, pair) in samples.as_chunks::<2>().0.iter().enumerate() {
+        let expected = match i {
+            0 => [16000, -8000],
+            4800 => [8000, -4000],
+            9600 => [4000, -2000],
+            _ => [0, 0],
+        };
+        assert_eq!(pair, &expected, "frame {i}");
+    }
+    for (key, value) in [
+        ("delay_ms", json!(0)),
+        ("delay_ms", json!(2001)),
+        ("decay", json!(1.1)),
+        ("repeats", json!(9)),
+    ] {
+        let mut invalid = params.clone();
+        invalid["echo"][key] = value;
+        assert!(lab.run("project_render", invalid, &ctx).await.is_err());
+    }
+}
