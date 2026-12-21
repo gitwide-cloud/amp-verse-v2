@@ -37,3 +37,11 @@ Hardware was not exercised. This decoder accepts mono and stereo and limits each
 [Alpha 4](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.4) adds normal and smart playlists, learning, four import and export formats and playback via Core in every host. The engine shares the v1 data crate with Library and obtains configured roots via library.folders. See [sources](../crates/engines/playlists/SOURCES.md). Each playlist uses one library root. Reading members currently scans that root, so large network libraries may be slow. Learning updates are explicit via record_play.
 
 Five playlist tests passed on Windows. The shared suite passed 433 of 434 on V. The remaining queue fixture passed separately after fixing the fixture timestamp to avoid network filesystem timestamp changes. No queue behavior changed. The browser scenario checks the engine-origin player.set_queue log entry using a generated tone and the null device.
+
+Phase D CI passed 497 Rust tests on Ubuntu and 495 on Windows. Both ran two Vitest tests and four browser scenarios. The packaged Windows server played a temporary WAV through the null sink. Core logged player.set_queue with Engine origin. PR #9 merged before publishing alpha.4.
+
+## Phase E · Podcasts and Lite
+
+[Alpha 5](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.5) adds public RSS and Atom feeds, managed offline downloads, progress and playback through Core. See [podcast sources](../crates/engines/podcasts/SOURCES.md). The Player decodes episodes in bounded blocks so long shows can play without the music buffer limit. Lite and Full now have separate unsigned Windows installer assets. They share the app identity and use the same engines at this phase.
+
+Nine offline podcast tests passed on Windows. Tests cover resume, changed validators, guarded deletion, non-public address rejection, RSS/Atom fixtures, cache and progress after restart and routing via FakeCore. Live providers and audio hardware were not used. Download runs in the Podcasts inbox and playback waits for the complete file. Progress is saved when the client calls set_progress. A decode error during playback currently stops the episode like end-of-file. The UI engine follows in F as ordered in the brief.

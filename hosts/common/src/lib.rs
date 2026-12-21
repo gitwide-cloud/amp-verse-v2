@@ -32,6 +32,10 @@ pub async fn start() -> io::Result<Core> {
     core.install(amp_playlists::Playlists::default)
         .await
         .map_err(|_| io::Error::other("Playlists failed to start"))?;
+    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    core.install(amp_podcasts::Podcasts::default)
+        .await
+        .map_err(|_| io::Error::other("Podcasts failed to start"))?;
     Ok(core)
 }
 

@@ -1,0 +1,22 @@
+[package]
+name = "amp-podcasts"
+version = "2.0.0-alpha.5"
+edition = "2024"
+publish = false
+
+[dependencies]
+amp-engine-sdk = { path="../../amp-engine-sdk" }
+async-trait = "0.1"
+serde = { version="1",features=["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
+reqwest = { version="0.13", default-features=false, features=["native-tls"] }
+roxmltree = "0.21"
+tokio = { version="1",features=["rt","net","time","fs","io-util"] }
+ts-rs = { version="12",features=["serde-json-impl"] }
+tempfile = "3"
+
+[dev-dependencies]
+http = "1"
+tokio = { version="1",features=["macros","rt-multi-thread"] }

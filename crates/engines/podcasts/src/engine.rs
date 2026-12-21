@@ -1,0 +1,325 @@
+use crate::{
+    bad,
+    cache::{self, Cache},
+    failed,
+    feed::{self, Feed},
+    missing,
+    wire::*,
+};
+use amp_engine_sdk::*;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct State {
+    feeds: BTreeMap<String, Feed>,
+    progress: BTreeMap<String, f64>,
+    offline: BTreeMap<String, Episode>,
+    cache: Cache,
+}
+#[derive(Default)]
+pub struct Podcasts {
+    data: State,
+    #[cfg(test)]
+    pub(crate) fixtures: BTreeMap<String, String>,
+}
+fn parse<T: DeserializeOwned>(p: Value) -> Result<T, ApiError> {
+    serde_json::from_value(p).map_err(|_| bad())
+}
+fn summary(id: &str, f: &Feed) -> Subscription {
+    Subscription {
+        id: id.into(),
+        url: f.url.clone(),
+        title: f.title.clone(),
+        author: f.author.clone(),
+        description: f.description.clone(),
+        categories: f.categories.clone(),
+        artwork: f.artwork.clone(),
+        count: f.episodes.len(),
+    }
+}
+fn directory(ctx: &Ctx) -> PathBuf {
+    ctx.data_dir().join("downloads")
+}
+fn persist(path: &Path, s: &State) -> Result<(), ApiError> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path).map_err(|_| failed())?;
+    serde_json::to_writer(&mut tmp, s).map_err(|_| failed())?;
+    tmp.as_file().sync_all().map_err(|_| failed())?;
+    tmp.persist(path.join("subscriptions.json"))
+        .map_err(|_| failed())?;
+    Ok(())
+}
+impl Podcasts {
+    async fn commit(&mut self, ctx: &Ctx, state: State, ids: Vec<String>) -> Result<(), ApiError> {
+        let dir = ctx.data_dir();
+        self.data = tokio::task::spawn_blocking(move || {
+            persist(&dir, &state)?;
+            Ok::<_, ApiError>(state)
+        })
+        .await
+        .map_err(|_| failed())??;
+        ctx.announce("podcasts.changed", Changed { ids });
+        Ok(())
+    }
+    async fn feed(&self, url: &str) -> Result<Feed, ApiError> {
+        #[cfg(test)]
+        let body = self.fixtures.get(url).ok_or_else(missing)?.clone();
+        #[cfg(not(test))]
+        let body = crate::transfer::fetch(url).await?;
+        let mut feed = feed::parse_feed(url, &body).map_err(|_| bad())?;
+        if feed::http_url(&feed.artwork).is_err() {
+            feed.artwork.clear()
+        }
+        Ok(feed)
+    }
+    fn episode(&self, id: &str) -> Result<Episode, ApiError> {
+        self.data
+            .offline
+            .get(id)
+            .or_else(|| {
+                self.data
+                    .feeds
+                    .values()
+                    .flat_map(|f| &f.episodes)
+                    .find(|e| e.id == id)
+            })
+            .cloned()
+            .ok_or_else(missing)
+    }
+    fn item(&self, ctx: &Ctx, e: &Episode) -> Item {
+        Item {
+            seconds: self.data.progress.get(&e.id).copied().unwrap_or_default(),
+            downloaded: self
+                .data
+                .offline
+                .get(&e.id)
+                .is_some_and(|saved| cache::target(&directory(ctx), saved).is_file()),
+            episode: e.clone(),
+        }
+    }
+    async fn ensure(&mut self, ctx: &Ctx, e: &Episode) -> Result<PathBuf, ApiError> {
+        let path = cache::target(&directory(ctx), e);
+        let id = e.id.clone();
+        if path.exists() {
+            let cache = self.data.cache.clone();
+            let file = path.clone();
+            if tokio::task::spawn_blocking(move || cache.contains(&file, &id))
+                .await
+                .map_err(|_| failed())?
+            {
+                return Ok(path);
+            }
+            return Err(failed());
+        }
+        #[cfg(test)]
+        tokio::fs::write(&path, b"fixture")
+            .await
+            .map_err(|_| failed())?;
+        #[cfg(not(test))]
+        crate::transfer::download(&e.url, &path, |bytes, total| {
+            ctx.announce(
+                "podcasts.download",
+                Download {
+                    episode: e.id.clone(),
+                    bytes,
+                    total,
+                },
+            )
+        })
+        .await?;
+        let mut state = self.data.clone();
+        let file = path.clone();
+        let episode = e.clone();
+        let state = tokio::task::spawn_blocking(move || {
+            state.cache.record(&file, &episode.id, &episode.title)?;
+            state.offline.insert(episode.id.clone(), episode);
+            Ok::<_, ApiError>(state)
+        })
+        .await
+        .map_err(|_| failed())??;
+        self.commit(ctx, state, vec![e.id.clone()]).await?;
+        Ok(path)
+    }
+    async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        let p = req.params;
+        match req.method.as_str() {
+            "list" => {
+                return Ok(json!(
+                    self.data
+                        .feeds
+                        .iter()
+                        .map(|(id, f)| summary(id, f))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            "episodes" => {
+                let Channel { id } = parse(p)?;
+                let f = self.data.feeds.get(&id).ok_or_else(missing)?;
+                return Ok(json!(
+                    f.episodes
+                        .iter()
+                        .map(|e| self.item(ctx, e))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            "downloads" => {
+                return Ok(json!(
+                    self.data
+                        .offline
+                        .values()
+                        .map(|e| self.item(ctx, e))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            "subscribe" => {
+                let Subscribe { url } = parse(p)?;
+                let url = feed::http_url(&url).map_err(|_| bad())?.to_string();
+                let id = format!("{:x}", Sha256::digest(url.as_bytes()));
+                let feed = self.feed(&url).await?;
+                let result = summary(&id, &feed);
+                let mut state = self.data.clone();
+                state.feeds.insert(id.clone(), feed);
+                self.commit(ctx, state, vec![id]).await?;
+                return Ok(json!(result));
+            }
+            "unsubscribe" => {
+                let Channel { id } = parse(p)?;
+                let mut state = self.data.clone();
+                state.feeds.remove(&id).ok_or_else(missing)?;
+                self.commit(ctx, state, vec![id]).await?;
+            }
+            "refresh" => {
+                let Refresh { id } = parse(p)?;
+                let mut state = self.data.clone();
+                let mut ids = vec![];
+                for (key, f) in &mut state.feeds {
+                    if id.as_ref().is_none_or(|i| i == key) {
+                        *f = self.feed(&f.url).await?;
+                        ids.push(key.clone())
+                    }
+                }
+                if id.is_some() && ids.is_empty() {
+                    return Err(missing());
+                }
+                self.commit(ctx, state, ids).await?;
+            }
+            "set_progress" => {
+                let Progress { episode, seconds } = parse(p)?;
+                self.episode(&episode)?;
+                if !seconds.is_finite() || seconds < 0. {
+                    return Err(bad());
+                }
+                let mut state = self.data.clone();
+                state.progress.insert(episode.clone(), seconds);
+                self.commit(ctx, state, vec![episode]).await?;
+            }
+            "delete_download" => {
+                let SelectEpisode { episode } = parse(p)?;
+                let mut state = self.data.clone();
+                let e = state.offline.remove(&episode).ok_or_else(missing)?;
+                let path = cache::target(&directory(ctx), &e);
+                let state = tokio::task::spawn_blocking(move || {
+                    state.cache.delete(&path, &e.id)?;
+                    Ok::<_, ApiError>(state)
+                })
+                .await
+                .map_err(|_| failed())??;
+                self.commit(ctx, state, vec![episode]).await?;
+            }
+            "download" | "play" => {
+                let SelectEpisode { episode } = parse(p)?;
+                let e = self.episode(&episode)?;
+                let path = self.ensure(ctx, &e).await?;
+                if req.method == "play" {
+                    let seconds = self
+                        .data
+                        .progress
+                        .get(&episode)
+                        .copied()
+                        .unwrap_or_default();
+                    if let Outcome::Error(e) = ctx
+                        .ask(
+                            "player",
+                            "play_episode",
+                            json!({"episode":episode,"path":path,"seconds":seconds}),
+                        )
+                        .await
+                    {
+                        return Err(e);
+                    }
+                }
+            }
+            _ => return Err(missing()),
+        }
+        Ok(Value::Null)
+    }
+}
+#[async_trait]
+impl Engine for Podcasts {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "podcasts".parse().unwrap(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            methods: [
+                "subscribe",
+                "unsubscribe",
+                "list",
+                "episodes",
+                "refresh",
+                "download",
+                "downloads",
+                "delete_download",
+                "play",
+                "set_progress",
+            ]
+            .into_iter()
+            .map(|name| {
+                let mut spec = MethodSpec::local(name);
+                spec.timeout_ms = match name {
+                    "download" | "play" => 3600000,
+                    "refresh" => 600000,
+                    "subscribe" | "delete_download" => 120000,
+                    _ => 5000,
+                };
+                spec
+            })
+            .collect(),
+            topics: vec!["podcasts.changed".into(), "podcasts.download".into()],
+            depends_on: vec!["player".parse().unwrap()],
+        }
+    }
+    async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        let dir = directory(&ctx);
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|_| failed())?;
+        if dir.canonicalize().map_err(|_| failed())?
+            != ctx
+                .data_dir()
+                .canonicalize()
+                .map_err(|_| failed())?
+                .join("downloads")
+        {
+            return Err(failed());
+        }
+        self.data = match tokio::fs::read(ctx.data_dir().join("subscriptions.json")).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| failed())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
+            _ => return Err(failed()),
+        };
+        Ok(())
+    }
+    async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        match self.run(req, ctx).await {
+            Ok(v) => Outcome::Ok(v),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+    async fn stop(&mut self) {}
+}

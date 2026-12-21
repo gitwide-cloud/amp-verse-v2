@@ -1,0 +1,52 @@
+pub use crate::feed::Episode;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+#[derive(Deserialize, TS)]
+pub struct Subscribe {
+    pub url: String,
+}
+#[derive(Deserialize, TS)]
+pub struct Channel {
+    pub id: String,
+}
+#[derive(Deserialize, TS)]
+pub struct Refresh {
+    #[ts(optional)]
+    pub id: Option<String>,
+}
+#[derive(Deserialize, TS)]
+pub struct SelectEpisode {
+    pub episode: String,
+}
+#[derive(Deserialize, TS)]
+pub struct Progress {
+    pub episode: String,
+    pub seconds: f64,
+}
+#[derive(Serialize, TS)]
+pub struct Subscription {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub description: String,
+    pub author: String,
+    pub categories: Vec<String>,
+    pub artwork: String,
+    pub count: usize,
+}
+#[derive(Serialize, TS)]
+pub struct Item {
+    pub episode: Episode,
+    pub seconds: f64,
+    pub downloaded: bool,
+}
+#[derive(Serialize, TS)]
+pub struct Download {
+    pub episode: String,
+    pub bytes: u64,
+    pub total: Option<u64>,
+}
+#[derive(Serialize, TS)]
+pub struct Changed {
+    pub ids: Vec<String>,
+}

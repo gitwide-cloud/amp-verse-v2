@@ -126,3 +126,24 @@ A playlist belongs to one registered Library root. IDs are opaque and include th
 | record_play | {id, song, minute, energy?, skipped?} | {id} after updating the v1 learning file unless learning is frozen. Song is a member ID and energy ranges from 1 to 10. |
 
 The playlists.changed announcement carries {id} after each saved edit or learning change. Refresh list after deletion. Filters are combined with AND. For example, a numeric tempo filter is {"type":"Number","field":"Bpm","min":110,"max":130}.
+
+## Podcasts · alpha.5
+
+All podcasts methods require LocalUi. The [generated types](../ui/api/podcasts.ts) cover feed summaries, episodes, saved progress and events. IDs are opaque. Inputs are public HTTP(S) feeds without credentials. Private addresses, redirects to private networks and HTTPS downgrades are refused. Feed documents are limited to 8 MiB and 200 episodes. Downloaded content is untrusted.
+
+| Method | Parameters | Result | Timeout ms |
+|---|---|---|---|
+| subscribe | {url} | Subscription with id and summary | 120000 |
+| unsubscribe | {id} | null. Offline copies remain available. | 5000 |
+| list | {} | Subscription[] | 5000 |
+| episodes | {id} | Item[] with episode metadata, seconds and downloaded | 5000 |
+| refresh | {id?} | null after refreshing one feed or all subscriptions | 600000 |
+| download | {episode} | null after a verified transfer into the profile cache, up to 2 GiB | 3600000 |
+| downloads | {} | Item[] including retained episodes from unsubscribed feeds | 5000 |
+| delete_download | {episode} | null after deleting the unchanged managed file | 120000 |
+| play | {episode} | null after downloading if necessary and starting Player at the saved position | 3600000 |
+| set_progress | {episode, seconds} | null after saving a nonnegative position | 5000 |
+
+The podcasts.changed topic carries {ids} for affected feed or episode IDs. The podcasts.download topic carries {episode, bytes, total}, with null total for unknown lengths. Repeating download resumes a partial file when the server confirms the same entity and byte range. The client reports progress through set_progress.
+
+Player adds play_episode {episode, path, seconds} returning null, with a 60000 ms timeout. Only the podcasts Engine origin may use it. Player requires a file under the profile podcast download directory and streams it in bounded blocks. The music queue is retained. During an episode, player.state has the episode ID in song and a null queue_index. Unknown duration reports zero.

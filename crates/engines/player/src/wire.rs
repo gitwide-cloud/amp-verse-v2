@@ -7,6 +7,12 @@ pub struct Play {
     #[ts(optional)]
     pub queue_index: Option<usize>,
 }
+#[derive(Clone, Deserialize, TS)]
+pub struct PlayEpisode {
+    pub episode: String,
+    pub path: String,
+    pub seconds: f64,
+}
 #[derive(Deserialize, TS)]
 pub struct Seconds {
     pub seconds: f64,

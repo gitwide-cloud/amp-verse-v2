@@ -1,14 +1,14 @@
 [package]
 publish = false
 name = "amp-common"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 edition = "2024"
 
 [features]
 default = ["full"]
-lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists"]
-full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists"]
-server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists"]
+lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts"]
+full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts"]
+server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts"]
 
 [dependencies]
 amp-api = { path = "../../crates/amp-api" }
@@ -19,3 +19,4 @@ dirs = "6"
 amp-library = { path = "../../crates/engines/library", optional = true }
 amp-player = { path = "../../crates/engines/player", optional = true }
 amp-playlists = { path = "../../crates/engines/playlists", optional = true }
+amp-podcasts = { path = "../../crates/engines/podcasts", optional = true }

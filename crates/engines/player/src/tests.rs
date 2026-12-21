@@ -1,4 +1,65 @@
 use super::*;
+#[tokio::test]
+async fn downloaded_episode_requires_podcasts_and_streams_to_null() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("podcasts/downloads");
+    std::fs::create_dir_all(&root).unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().join("player"));
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    call(&mut player, &ctx, "set_output", json!({"device_id":"null"})).await;
+    let episode = "a".repeat(64);
+    let file = decode::tone();
+    let path = root.join(format!("{episode}.wav"));
+    std::fs::copy(file.path(), &path).unwrap();
+    let request = |origin, source: &std::path::Path| Request {
+        id: 1,
+        engine: "player".parse().unwrap(),
+        method: "play_episode".into(),
+        params: json!({"episode":episode,"path":source,"seconds":0.}),
+        origin,
+    };
+    let origin = |name: &str| Origin::Engine {
+        engine: name.parse().unwrap(),
+    };
+    for caller in [Origin::LocalUi, origin("library")] {
+        assert!(matches!(
+            player.handle(request(caller, &path), &ctx).await,
+            Outcome::Error(ApiError {
+                code: ErrorCode::Denied,
+                ..
+            })
+        ));
+    }
+    assert!(matches!(
+        player
+            .handle(request(origin("podcasts"), file.path()), &ctx)
+            .await,
+        Outcome::Error(_)
+    ));
+    assert!(matches!(
+        player
+            .handle(request(origin("podcasts"), &path), &ctx)
+            .await,
+        Outcome::Ok(_)
+    ));
+    call(&mut player, &ctx, "pause", json!({})).await;
+    call(&mut player, &ctx, "seek", json!({"seconds":0.3})).await;
+    assert_eq!(
+        call(&mut player, &ctx, "position", json!({})).await["seconds"],
+        0.3
+    );
+    call(&mut player, &ctx, "play", json!({})).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        call(&mut player, &ctx, "position", json!({})).await["seconds"]
+            .as_f64()
+            .unwrap()
+            > 0.3
+    );
+    player.stop().await;
+}
 async fn call(p: &mut Player, c: &Ctx, method: &str, params: Value) -> Value {
     let r = Request {
         id: 1,
