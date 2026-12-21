@@ -64,7 +64,8 @@ async fn edit_play_and_learn() {
     }
     call(&c, "record_play", json!({"id":id,"song":ids[1],"minute":3})).await;
     let raw = id.as_str().unwrap().rsplit(':').next().unwrap();
-    assert_eq!(Learning::load(&root, raw).songs[&ids[1]].played, 1);
+    let v1_id = show::song_id(&scan(&root).unwrap().tracks[1]);
+    assert_eq!(Learning::load(&root, raw).songs[&v1_id].played, 1);
     let path = root.join("out.m3u8");
     call(&c, "export", json!({"id":id,"format":"m3u8","path":path})).await;
     let copy = call(&c, "import", json!({"path":path})).await;

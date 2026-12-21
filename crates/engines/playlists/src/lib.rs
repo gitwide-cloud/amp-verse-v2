@@ -119,14 +119,14 @@ fn resolve<'a>(roots: &'a [PathBuf], id: &'a str) -> Result<(&'a Path, bool, &'a
     }
     Err(missing())
 }
-fn detail(root: &Path, smart: bool, key: &str) -> Result<Details> {
+fn detail(root: &Path, smart: bool, key: &str, lib: &data::Library) -> Result<Details> {
     if smart {
         let p = settings(root)?
             .playlists
             .into_iter()
             .find(|p| p.id == key)
             .ok_or_else(missing)?;
-        let m = members(root, &p, &scan(root)?, usize::MAX)?;
+        let m = members(root, &p, lib, usize::MAX)?;
         return Ok(Details {
             playlist: summary(root, true, key, p.name),
             song_ids: m.song_ids,
@@ -134,7 +134,7 @@ fn detail(root: &Path, smart: bool, key: &str) -> Result<Details> {
         });
     }
     let p = store::load(root, key)?;
-    let lib = scan(root)?;
+
     let by_path: HashMap<_, _> = lib.tracks.iter().map(|t| (&t.path, t)).collect();
     let song_ids = p
         .tracks
@@ -257,9 +257,9 @@ fn run(method: &str, params: Value, mut roots: Vec<PathBuf>) -> Result<Action> {
     let id = params["id"].as_str().ok_or_else(bad)?.to_string();
     let (root, smart, key) = resolve(&roots, &id)?;
     match method {
-        "get" => return reply(detail(root, smart, key)?),
+        "get" => return reply(detail(root, smart, key, &scan(root)?)?),
         "play" => {
-            let mut ids = detail(root, smart, key)?.song_ids;
+            let mut ids = detail(root, smart, key, &scan(root)?)?.song_ids;
             if ids.is_empty() {
                 return Err(bad());
             }
@@ -292,21 +292,28 @@ fn run(method: &str, params: Value, mut roots: Vec<PathBuf>) -> Result<Action> {
         }
         "record_play" => {
             let a: RecordPlay = parse(params)?;
+            let lib = scan(root)?;
             if a.minute < 0.
                 || a.energy.is_some_and(|e| !(1.0..=10.0).contains(&e))
-                || !detail(root, smart, key)?.song_ids.contains(&a.song)
+                || !detail(root, smart, key, &lib)?.song_ids.contains(&a.song)
             {
                 return Err(bad());
             }
+            let song = lib
+                .tracks
+                .iter()
+                .find(|t| track_id(root, t).is_ok_and(|id| id == a.song))
+                .map(show::song_id)
+                .ok_or_else(missing)?;
             let event = if a.skipped.unwrap_or(false) {
                 Event::Skipped {
-                    song: a.song,
+                    song,
                     energy: a.energy,
                     minute: a.minute,
                 }
             } else {
                 Event::PlayedThrough {
-                    song: a.song,
+                    song,
                     energy: a.energy,
                     minute: a.minute,
                 }

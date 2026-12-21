@@ -3,7 +3,7 @@ use crate::{Preparation, Track};
 use serde::{Deserialize, Serialize};
 mod seasonal;
 pub use seasonal::presets as seasonal_presets;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Field {
     AiGenerated,
     Acappella,
@@ -176,7 +176,7 @@ impl Field {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(ts_rs::TS, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Filter {
     Number {

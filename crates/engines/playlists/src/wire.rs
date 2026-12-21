@@ -44,14 +44,12 @@ pub struct CreateSmart {
     #[ts(optional)]
     pub folder: Option<String>,
     pub name: String,
-    #[ts(type = "Filter[]")]
     pub filters: Vec<Filter>,
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct Preview {
     #[ts(optional)]
     pub folder: Option<String>,
-    #[ts(type = "Filter[]")]
     pub filters: Vec<Filter>,
     pub limit: usize,
 }
@@ -94,7 +92,6 @@ pub struct Summary {
 pub struct Details {
     pub playlist: Summary,
     pub song_ids: Vec<String>,
-    #[ts(type = "Filter[]")]
     pub filters: Vec<Filter>,
 }
 #[derive(Deserialize, Serialize, TS)]
