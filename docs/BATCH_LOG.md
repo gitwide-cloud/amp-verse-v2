@@ -160,3 +160,6 @@ Added LocalUi lab.projects and regenerated the Lab IdList type. The regression f
 
 ### Server packages at 5a25a56
 Build/artifacts/Servers-alpha14-5a25a56 includes Windows and Linux x64 servers, checksums and an updated Node smoke test. The packaged Windows server passed create/list/reopen in a fresh Lab profile and all 19 engine checks. The Linux archive passed permission, checksum, ELF and 394 symbol checks. Linux startup still needs a Linux runtime.
+
+### Lab master processing
+project_render accepts optional fx for three-band EQ and low-pass or high-pass processing of the mix. Existing requests bypass the processor. The renderer shares its DSP with blind playback and keeps independent stereo state across blocks. Generated Render and Processing declarations in ui/api/lab.ts. All eight Lab tests and strict all-target Lab Clippy passed. The regression reproduced ignored settings before implementation, then verified channel isolation, filter continuity, invalid settings rejection and an unchanged project. Staged servers and desktop predate this change.

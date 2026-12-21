@@ -118,7 +118,47 @@ fn fade(x: u32, n: u32) -> f32 {
         x as f32 / n.saturating_sub(1).max(1) as f32
     }
 }
-fn render(dir: &Path, clips: &[Clip]) -> Result<Value, ApiError> {
+#[derive(Deserialize, TS)]
+pub struct Render {
+    pub project: String,
+    #[ts(optional)]
+    pub fx: Option<processing::Processing>,
+}
+fn processor(fx: processing::Processing) -> Result<impl FnMut(usize, f32) -> f32, ApiError> {
+    fx.validate().map_err(|_| bad())?;
+    if fx.stems_changed() {
+        return Err(bad());
+    }
+    let bypass = fx == processing::Processing::default();
+
+    let mut state = [[0f32; 3]; 2];
+    let gain = fx.eq_db.map(|db| 10f32.powf(db / 20.));
+    let alpha = |hz: f32| 1. - (-std::f32::consts::TAU * hz / 48000.).exp();
+    let cutoff = alpha(if fx.filter < 0. {
+        20000. * (80f32 / 20000.).powf(-fx.filter)
+    } else {
+        20. * 600f32.powf(fx.filter)
+    });
+    Ok(move |ch: usize, x: f32| {
+        if bypass {
+            return x;
+        }
+        let [lo, hi, lp] = &mut state[ch];
+        *lo += alpha(200.) * (x - *lo);
+        *hi += alpha(2000.) * (x - *hi);
+        let y = *lo * gain[0] + (*hi - *lo) * gain[1] + (x - *hi) * gain[2];
+        *lp += cutoff * (y - *lp);
+        if fx.filter < 0. {
+            *lp
+        } else if fx.filter > 0. {
+            y - *lp
+        } else {
+            y
+        }
+    })
+}
+fn render(dir: &Path, clips: &[Clip], fx: processing::Processing) -> Result<Value, ApiError> {
+    let mut process = processor(fx)?;
     let end = validate(dir, clips)?;
     if end == 0 {
         return Err(bad());
@@ -148,8 +188,9 @@ fn render(dir: &Path, clips: &[Clip]) -> Result<Value, ApiError> {
                 }
             }
         }
-        for s in &block[..(to - from) as usize * 2] {
-            out.write_sample(s.round() as i16).map_err(|_| failed())?
+        for (i, &s) in block[..(to - from) as usize * 2].iter().enumerate() {
+            out.write_sample(process(i % 2, s).round() as i16)
+                .map_err(|_| failed())?
         }
     }
     out.finalize().map_err(|_| failed())?;
@@ -201,14 +242,13 @@ pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
             let r: ReadAudio = parse(p)?;
             pcm(dir, &r.recording, r.offset, Default::default())
         }
-        _ => {
-            let edit = open(dir, parse::<ProjectId>(p)?.project)?;
-            if m == "project_render" {
-                render(dir, &edit.clips)
-            } else {
-                Ok(json!(edit))
-            }
+        "project_render" => {
+            let params: Render = parse(p)?;
+            let edit = open(dir, params.project)?;
+            render(dir, &edit.clips, params.fx.unwrap_or_default())
         }
+        "project_get" => Ok(json!(open(dir, parse::<ProjectId>(p)?.project)?)),
+        _ => Err(bad()),
     }
 }
 pub(super) fn pcm(
@@ -217,10 +257,7 @@ pub(super) fn pcm(
     offset: u32,
     fx: processing::Processing,
 ) -> Result<Value, ApiError> {
-    fx.validate().map_err(|_| bad())?;
-    if fx.stems_changed() {
-        return Err(bad());
-    }
+    let mut process = processor(fx)?;
     let mut r = reader(dir, rec)?;
     let total = r.duration();
     if offset >= total {
@@ -230,29 +267,11 @@ pub(super) fn pcm(
     let start = offset.saturating_sub(8192);
     r.seek(start).map_err(|_| failed())?;
     let mut samples = Vec::new();
-    let mut state = [[0f32; 3]; 2];
-    let gain = fx.eq_db.map(|db| 10f32.powf(db / 20.));
-    let alpha = |hz: f32| 1. - (-std::f32::consts::TAU * hz / 48000.).exp();
-    let cutoff = alpha(if fx.filter < 0. {
-        20000. * (80f32 / 20000.).powf(-fx.filter)
-    } else {
-        20. * 600f32.powf(fx.filter)
-    });
     let mut input = r.samples::<i16>();
     for frame in start..total.min(offset.saturating_add(48000)) {
-        for [lo, hi, lp] in &mut state {
+        for ch in 0..2 {
             let x = f32::from(input.next().ok_or_else(failed)?.map_err(|_| failed())?);
-            *lo += alpha(200.) * (x - *lo);
-            *hi += alpha(2000.) * (x - *hi);
-            let y = *lo * gain[0] + (*hi - *lo) * gain[1] + (x - *hi) * gain[2];
-            *lp += cutoff * (y - *lp);
-            let z = if fx.filter < 0. {
-                *lp
-            } else if fx.filter > 0. {
-                y - *lp
-            } else {
-                y
-            };
+            let z = process(ch, x);
             if frame >= offset {
                 samples.push(z.round() as i16)
             }

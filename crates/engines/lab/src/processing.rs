@@ -1,6 +1,6 @@
 //! Portable, non-destructive Lab processing shared by waveform and timeline editors.
 use serde::{Deserialize, Serialize};
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(default)]
 pub struct Processing {
     /// Neutral is zero; -1 removes a component, +1 boosts it (the DJ knob convention).

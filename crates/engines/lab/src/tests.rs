@@ -194,3 +194,55 @@ async fn projects_are_discoverable_after_restart() {
         project
     );
 }
+
+#[tokio::test]
+async fn project_render_applies_master_fx_across_blocks_without_changing_the_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    lab.run("record_start", json!({}), &ctx).await.unwrap();
+    let samples = [10000, 0].repeat(4200);
+    lab.run("push_pcm", json!({"samples":samples}), &ctx)
+        .await
+        .unwrap();
+    let rec = lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let mut project = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    project["clips"] = json!([{"recording":rec["recording"],"track":0,"start":0,"offset":0,"frames":4200,"gain":1.0,"fade_in":0,"fade_out":0}]);
+    lab.run("project_save", project.clone(), &ctx)
+        .await
+        .unwrap();
+    let mut params = json!({"project":project["project"],"fx":{"filter":-1.0,"eq_db":[-6,0,0]}});
+    let out = lab
+        .run("project_render", params.clone(), &ctx)
+        .await
+        .unwrap();
+    let data = lab.run("read_audio", out, &ctx).await.unwrap();
+    let audio = data["samples"].as_array().unwrap();
+    assert_eq!(audio.len(), 8400);
+    assert!(audio[0].as_i64().unwrap() < 200);
+    for frame in [4095, 4096, 4199] {
+        assert!((5009..=5015).contains(&audio[frame * 2].as_i64().unwrap()));
+        assert_eq!(audio[frame * 2 + 1], 0);
+    }
+    assert_eq!(
+        lab.run("project_get", project.clone(), &ctx).await.unwrap(),
+        project
+    );
+    for invalid in [json!({"filter":2}), json!({"stems":[1,0,0]})] {
+        params["fx"] = invalid;
+        assert!(
+            lab.run("project_render", params.clone(), &ctx)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        lab.run("recordings", json!({}), &ctx)
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

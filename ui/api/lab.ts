@@ -7,6 +7,16 @@ export type Create = { transitions: Array<string>, settings_a: unknown, settings
 export type Clip = { recording: string, track: number, start: number, offset: number, frames: number, gain: number, fade_in: number, fade_out: number, };
 export type Project = { project: string, clips: Array<Clip>, };
 export type ProjectId = { project: string, };
+export type Processing = {
+/**
+ * Neutral is zero; -1 removes a component, +1 boosts it (the DJ knob convention).
+ */
+stems: [number, number, number], eq_db: [number, number, number],
+/**
+ * Negative is low-pass, positive is high-pass; zero bypasses the filter.
+ */
+filter: number, };
+export type Render = { project: string, fx?: Processing, };
 export type Split = { project: string, index: number, frame: number, };
 export type Audition = { test: string, choice: string, offset: number, };
 export type ReadAudio = { recording: string, offset: number, };

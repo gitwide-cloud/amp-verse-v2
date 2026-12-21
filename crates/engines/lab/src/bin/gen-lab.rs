@@ -12,6 +12,8 @@ fn main() {
         Clip::decl(&c),
         Project::decl(&c),
         ProjectId::decl(&c),
+        processing::Processing::decl(&c),
+        Render::decl(&c),
         Split::decl(&c),
         Audition::decl(&c),
         ReadAudio::decl(&c),
@@ -19,6 +21,9 @@ fn main() {
         Test::decl(&c),
         Vote::decl(&c),
     ] {
-        println!("export {t}")
+        println!(
+            "export {}",
+            t.lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
+        )
     }
 }
