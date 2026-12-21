@@ -166,3 +166,6 @@ project_render accepts optional fx for three-band EQ and low-pass or high-pass p
 
 ### Windows Full and server refresh 8d3a645
 Staged unsigned NSIS, portable desktop, Windows server, test launchers and checksums in Build/artifacts/Windows-alpha14-8d3a645. All 16 Playwright tests passed. Desktop WebView2 passed echo, clock, ping and Lab project checks. Both hosts rendered the expected half-amplitude stereo samples through project_render with master EQ. Standalone server smoke passed, checksums verified and Gitleaks reported no findings in the staged folder. Installer was built without installing it. Linux package still predates master processing.
+
+### Linux master processing refresh
+Built Linux x86-64 from 165f44b (same engine code as 8d3a645) and staged both servers under Build/artifacts/Servers-alpha14-8d3a645 with checksums and check-server.mjs. Windows passed the packaged smoke check. Linux verified 394 required symbol names including loader support and all 393 versioned imports against the specific Debian 12 libraries (Build/linux-x64/versions.py). Archive permissions and checksum passed. Gitleaks reported no findings in scanned text only. Linux launch remains untested.
