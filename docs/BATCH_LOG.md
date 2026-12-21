@@ -175,3 +175,6 @@ Added optional echo to project_render with bounded delay, decay and repeat count
 
 ### Lab lo-fi
 Added optional lo-fi bit reduction and stereo sample hold to project_render before echo. Regenerated TypeScript. The regression first reproduced ignored settings and now checks channel values across a block boundary, saturation, the echo tail and input bounds. All ten Lab tests and strict all-target Clippy passed. Local source only, staged builds predate echo and lo-fi.
+
+### Lab robot effect
+Optional project_render robot applies stereo ring modulation after the master filter and before lo-fi and echo. Regenerated TypeScript. The test first reproduced ignored robot settings and now verifies both channels at five oscillator phases across a block boundary plus invalid input rejection. All eleven Lab tests and strict all-target Clippy passed. Existing packages still predate echo, lo-fi and robot.

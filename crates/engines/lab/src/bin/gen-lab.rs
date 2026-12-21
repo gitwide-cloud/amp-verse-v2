@@ -15,6 +15,7 @@ fn main() {
         processing::Processing::decl(&c),
         Echo::decl(&c),
         LoFi::decl(&c),
+        Robot::decl(&c),
         Render::decl(&c),
         Split::decl(&c),
         Audition::decl(&c),

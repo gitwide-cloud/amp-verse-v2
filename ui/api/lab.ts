@@ -18,7 +18,8 @@ stems: [number, number, number], eq_db: [number, number, number],
 filter: number, };
 export type Echo = { delay_ms: number, decay: number, repeats: number, };
 export type LoFi = { bits: number, hold_frames: number, };
-export type Render = { lofi?: LoFi, echo?: Echo, project: string, fx?: Processing, };
+export type Robot = { hz: number, mix: number, };
+export type Render = { robot?: Robot, lofi?: LoFi, echo?: Echo, project: string, fx?: Processing, };
 export type Split = { project: string, index: number, frame: number, };
 export type Audition = { test: string, choice: string, offset: number, };
 export type ReadAudio = { recording: string, offset: number, };

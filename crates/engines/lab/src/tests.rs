@@ -339,3 +339,38 @@ async fn lofi_holds_quantized_stereo_frames_across_blocks() {
         assert!(lab.run("project_render", invalid, &ctx).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn robot_modulation_shares_phase_across_channels_and_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    lab.run("record_start", json!({}), &ctx).await.unwrap();
+    let samples = [12000, -6000].repeat(49);
+    lab.run("push_pcm", json!({"samples":samples}), &ctx)
+        .await
+        .unwrap();
+    let rec = lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let mut project = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    project["clips"] = json!([{"recording":rec["recording"],"track":0,"start":4080,"offset":0,"frames":49,"gain":1,"fade_in":0,"fade_out":0}]);
+    lab.run("project_save", project.clone(), &ctx)
+        .await
+        .unwrap();
+    let params = json!({"project":project["project"],"robot":{"hz":1000,"mix":1.0}});
+    let mut out = lab
+        .run("project_render", params.clone(), &ctx)
+        .await
+        .unwrap();
+    out["offset"] = json!(4080);
+    let data = lab.run("read_audio", out, &ctx).await.unwrap();
+    let audio = data["samples"].as_array().unwrap();
+    for (i, scale) in [(0, 1), (12, 0), (24, -1), (36, 0), (48, 1)] {
+        assert_eq!(audio[i * 2], 12000 * scale);
+        assert_eq!(audio[i * 2 + 1], -6000 * scale);
+    }
+    for (key, value) in [("hz", 0), ("hz", 2001), ("mix", 2)] {
+        let mut invalid = params.clone();
+        invalid["robot"][key] = json!(value);
+        assert!(lab.run("project_render", invalid, &ctx).await.is_err());
+    }
+}

@@ -130,7 +130,14 @@ pub struct LoFi {
     pub hold_frames: u32,
 }
 #[derive(Deserialize, TS)]
+pub struct Robot {
+    pub hz: u32,
+    pub mix: f32,
+}
+#[derive(Deserialize, TS)]
 pub struct Render {
+    #[ts(optional)]
+    pub robot: Option<Robot>,
     #[ts(optional)]
     pub lofi: Option<LoFi>,
     #[ts(optional)]
@@ -172,19 +179,20 @@ fn processor(fx: processing::Processing) -> Result<impl FnMut(usize, f32) -> f32
         }
     })
 }
-fn render(
-    dir: &Path,
-    clips: &[Clip],
-    fx: processing::Processing,
-    echo: Option<Echo>,
-    lofi: Option<LoFi>,
-) -> Result<Value, ApiError> {
-    let mut process = processor(fx)?;
+fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
+    let edit = open(dir, params.project)?;
+    let clips = &edit.clips;
+    let mut process = processor(params.fx.unwrap_or_default())?;
+    if let Some(r) = &params.robot
+        && (!(20..=2000).contains(&r.hz) || !(0.0..=1.0).contains(&r.mix))
+    {
+        return Err(bad());
+    }
     let end = validate(dir, clips)?;
     if end == 0 {
         return Err(bad());
     }
-    let quantizer = match lofi {
+    let quantizer = match params.lofi {
         Some(l) if (2..=16).contains(&l.bits) && (1..=48).contains(&l.hold_frames) => {
             Some(((1u32 << (16 - l.bits)) as f32, l.hold_frames))
         }
@@ -192,7 +200,7 @@ fn render(
         None => None,
     };
     let mut held = [0.0; 2];
-    let (delay, tail, decay) = match echo {
+    let (delay, tail, decay) = match params.echo {
         Some(e)
             if (1..=2000).contains(&e.delay_ms)
                 && (1..=8).contains(&e.repeats)
@@ -233,11 +241,20 @@ fn render(
                 }
             }
         }
+        let mut modulation = 1.0;
         for (i, &s) in block[..(to - from) as usize * 2].iter().enumerate() {
             let ch = i % 2;
-            let mut dry = process(ch, s);
+            let frame = from + (i / 2) as u32;
+            if ch == 0
+                && let Some(r) = &params.robot
+            {
+                // Bound the phase before converting to float, even for hour-long edits.
+                let phase = (frame % 48000) * r.hz % 48000;
+                let carrier = (std::f32::consts::TAU * phase as f32 / 48000.).cos();
+                modulation = (1. - r.mix) + r.mix * carrier;
+            }
+            let mut dry = process(ch, s) * modulation;
             if let Some((step, hold)) = quantizer {
-                let frame = from + (i / 2) as u32;
                 if frame.is_multiple_of(hold) {
                     held[ch] = ((dry / step).round() * step).clamp(-32768., 32768. - step);
                 }
@@ -309,17 +326,7 @@ pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
             let r: ReadAudio = parse(p)?;
             pcm(dir, &r.recording, r.offset, Default::default())
         }
-        "project_render" => {
-            let params: Render = parse(p)?;
-            let edit = open(dir, params.project)?;
-            render(
-                dir,
-                &edit.clips,
-                params.fx.unwrap_or_default(),
-                params.echo,
-                params.lofi,
-            )
-        }
+        "project_render" => render(dir, parse(p)?),
         "project_get" => Ok(json!(open(dir, parse::<ProjectId>(p)?.project)?)),
         _ => Err(bad()),
     }

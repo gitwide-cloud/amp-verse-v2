@@ -15,7 +15,7 @@ All methods below allow LocalUi only. Timeout is 5 seconds unless marked. Audio 
 | project_get | {project} | {project,clips} |
 | project_save | {project,clips} | validated project saved atomically |
 | project_split | {project,index,frame} zero-based clip index and absolute frame | updated project |
-| project_render (60 s) | {project,fx?,lofi?,echo?} | {recording} referencing a new mixdown |
+| project_render (60 s) | {project,fx?,robot?,lofi?,echo?} | {recording} referencing a new mixdown |
 | ab_test_create | {transitions,settings_a,settings_b} | {test} |
 | ab_test_audio | {test,choice,offset?} | {samples,offset,total} for current blind side |
 | ab_test_vote | {test,choice} | {completed,total,next} |
@@ -23,7 +23,9 @@ All methods below allow LocalUi only. Timeout is 5 seconds unless marked. Audio 
 
 Each clip holds recording, track (0–31), start on the timeline, offset into the recording, frames, linear gain (0–4), fade_in and fade_out lengths. Adjust offset and frames to trim, change start to move and reuse a recording for repeated samples. Both fade lengths default conceptually to zero and must be sent explicitly. Split outside fade regions to preserve the existing envelope. A project supports 256 clips and one hour. Overlaps mix additively with final saturation to 16 bits. Save accepts the entire clip list. Keep the project ID in client state.
 
-Optional project_render lofi takes {bits,hold_frames}. It rounds each channel to 2–16 bits and holds the stereo pair for 1–48 frames, starting at frame zero of the project. The output remains 48 kHz stereo PCM. Lo-fi follows EQ and filtering and precedes echo. Omit lofi to bypass it.
+Optional project_render robot takes {hz,mix}. It applies ring modulation after EQ and filtering. Both channels use the same cosine oscillator at 20–2000 whole Hz, aligned to project frame zero. Set mix from 0 (dry) to 1 (fully modulated). Omit robot to bypass it.
+
+Optional project_render lofi takes {bits,hold_frames}. It rounds each channel to 2–16 bits and holds the stereo pair for 1–48 frames, starting at frame zero of the project. The output remains 48 kHz stereo PCM. Lo-fi follows robot and precedes echo. Omit lofi to bypass it.
 
 Optional project_render echo takes {delay_ms,decay,repeats}. Delay is 1–2000 whole milliseconds, decay is a linear multiplier from 0 to 1, and repeats is 1–8. Each stereo repeat uses the previous gain times decay. The mixdown includes the full delay tail, even after the last clip. Echo follows EQ and filtering, before saturation. Omit echo for unchanged duration.
 
