@@ -38,16 +38,10 @@ impl Processing {
             }
         }
         if self.filter < -0.001 {
-            out.push(format!(
-                "lowpass=f={:.2}",
-                20000_f32 * (80_f32 / 20000.).powf(-self.filter)
-            ));
+            out.push(format!("lowpass=f={:.2}", amp_pcm::filter_hz(self.filter)));
         }
         if self.filter > 0.001 {
-            out.push(format!(
-                "highpass=f={:.2}",
-                20_f32 * (12000_f32 / 20.).powf(self.filter)
-            ));
+            out.push(format!("highpass=f={:.2}", amp_pcm::filter_hz(self.filter)));
         }
         Ok(out)
     }

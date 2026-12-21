@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+amp-filter-api={path="../../amp-filter-api"}
 amp-engine-sdk = { path="../../amp-engine-sdk" }
 amp-dj-policy = { path="../../amp-dj-policy" }
 amp-pcm = { path="../../amp-pcm" }
@@ -16,6 +17,7 @@ ts-rs = "12"
 cpal = "=0.18.2"
 
 [dev-dependencies]
+amp-lab-dsp={path="../lab/dsp"}
 amp-pcm = { path="../../amp-pcm", features=["fixture"] }
 tokio = { version="1", features=["macros","rt-multi-thread"] }
 tempfile = "3"

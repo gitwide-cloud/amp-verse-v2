@@ -49,7 +49,7 @@ try {
   }
   assert.equal(await request(1, 'core', 'ping'), 'pong')
   const engines = await request(2, 'core', 'manifest')
-  const expected = 'core demo library player playlists stems podcasts ui quick deep genius cast discord remote lab downloader dj dj.ai server'.split(' ')
+  const expected = 'core demo library player playlists stems podcasts ui quick deep genius cast discord remote lab lab.filters downloader dj dj.ai server'.split(' ')
   assert.deepEqual(engines.map(e => e.id).sort(), expected.sort())
   for (const engine of engines) assert.equal(engine.state, 'running', engine.id)
   assert.deepEqual(await request(3, 'demo', 'echo', { hello: 'v2' }), { hello: 'v2' })
@@ -57,7 +57,7 @@ try {
   assert.deepEqual(await request(5, 'lab', 'projects'), [edit.project])
   assert.deepEqual(await request(6, 'lab', 'project_get', { project: edit.project }), edit)
   await access(join(profile, 'logs', 'core.log'))
-  console.log('Server passed: embedded console, ping, 19 engines running, echo, Lab project round trip and isolated log')
+  console.log('Server passed: embedded console, ping, 20 engines running, echo, Lab project round trip and isolated log')
 } finally {
   socket?.close()
   server.kill()

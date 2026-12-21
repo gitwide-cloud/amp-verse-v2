@@ -1,9 +1,16 @@
 use super::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
 pub const RATE: f64 = 48000.;
+pub struct Parts {
+    pub vocals: Vec<f32>,
+    pub drums: Option<Vec<f32>>,
+    pub gains: [f32; 3],
+}
 pub struct Audio {
+    pub parts: Option<Parts>,
     pub song: String,
     pub samples: Vec<f32>,
+    pub key: Option<String>,
     pub bpm: Option<f64>,
     pub cues: Vec<(u16, f64)>,
 }
@@ -17,9 +24,22 @@ impl Audio {
         }
         let frame = pos as usize;
         let next = (frame + 1).min(self.frames() - 1);
+        let mix = |i: usize| {
+            let original = self.samples[i];
+            let Some(parts) = &self.parts else {
+                return original;
+            };
+            let [voice, backing, drums] = parts.gains;
+            original * backing
+                + parts.vocals[i] * (voice - backing)
+                + parts
+                    .drums
+                    .as_ref()
+                    .map_or(0., |d| d[i] * (drums - backing))
+        };
         std::array::from_fn(|i| {
-            let a = self.samples[frame * 2 + i];
-            a + (self.samples[next * 2 + i] - a) * pos.fract() as f32
+            let a = mix(frame * 2 + i);
+            a + (mix(next * 2 + i) - a) * pos.fract() as f32
         })
     }
 }
@@ -74,55 +94,22 @@ impl Stretch {
         std::array::from_fn(|ch| a[ch] + (b[ch] - a[ch]) * blend)
     }
 }
+
 #[derive(Default)]
-struct Sweep {
-    frames: Vec<[f32; 2]>,
-    pos: usize,
-    phase: f64,
-    rate: f32,
-    depth: f32,
-    mix: f32,
-}
-impl Sweep {
-    fn clear(&mut self) {
-        self.frames.fill([0.; 2]);
-        self.pos = 0;
-        self.phase = 0.;
-    }
-    fn process(&mut self, pair: &mut [f32; 2]) {
-        if self.mix == 0. {
-            return;
-        }
-        let sweep = 0.5 * (1. - (std::f64::consts::TAU * self.phase).cos());
-        let delay = (1. + sweep * f64::from(self.depth)) * RATE / 1000.;
-        let n = self.frames.len();
-        let near = (self.pos + n - delay as usize) % n;
-        let far = (near + n - 1) % n;
-        self.frames[self.pos] = *pair;
-        for (ch, sample) in pair.iter_mut().enumerate() {
-            let a = self.frames[near][ch];
-            let wet = a + (self.frames[far][ch] - a) * delay.fract() as f32;
-            *sample += (wet - *sample) * self.mix;
-        }
-        self.pos = (self.pos + 1) % n;
-        self.phase = (self.phase + f64::from(self.rate) / RATE).fract();
-    }
-}
-#[derive(Default)]
-struct Delay {
+pub struct Delay {
     frames: Vec<[f32; 2]>,
     pos: usize,
     ready: bool,
-    ms: u32,
-    feedback: f32,
-    mix: f32,
+    pub ms: u32,
+    pub feedback: f32,
+    pub mix: f32,
 }
 impl Delay {
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.pos = 0;
         self.ready = false;
     }
-    fn process(&mut self, pair: &mut [f32; 2]) {
+    pub fn process(&mut self, pair: &mut [f32; 2]) {
         if self.mix == 0. {
             return;
         }
@@ -139,6 +126,44 @@ impl Delay {
         }
     }
 }
+impl Delay {
+    pub fn configure(
+        &mut self,
+        delay_ms: u32,
+        feedback: f32,
+        mix: f32,
+    ) -> Result<(), &'static str> {
+        if !(1..=2000).contains(&delay_ms)
+            || !(0.0..=0.95).contains(&feedback)
+            || !(0.0..=1.).contains(&mix)
+        {
+            return Err("Invalid effect settings.");
+        }
+        let delay = self;
+        if delay.ms != delay_ms || mix == 0. {
+            delay.clear();
+        }
+        if mix > 0. {
+            delay
+                .frames
+                .resize(delay_ms as usize * (RATE as usize / 1000), [0.; 2]);
+        }
+        delay.ms = delay_ms;
+        delay.feedback = feedback;
+        delay.mix = mix;
+        Ok(())
+    }
+}
+
+impl Delay {
+    pub fn new() -> Self {
+        Self {
+            ms: 250,
+            ..Default::default()
+        }
+    }
+}
+
 pub struct Voice {
     pub audio: Option<Audio>,
     pub playing: bool,
@@ -150,17 +175,9 @@ pub struct Voice {
     pub fader: f32,
     pub eq: [f32; 3],
     pub hz: f32,
-    pub robot_hz: u32,
-    pub robot_mix: f32,
-    robot_phase: u32,
-    flanger: Sweep,
-    pub room: amp_pcm::Room,
+    pub high_pass: bool,
+    pub effects: Option<Box<dyn amp_filter_api::Processor>>,
     echo: Delay,
-    lofi_bits: u8,
-    lofi_hold: u8,
-    lofi_mix: f32,
-    remaining: u8,
-    held: [f32; 2],
     low: [f32; 2],
     high: [f32; 2],
     filter: [f32; 2],
@@ -179,24 +196,9 @@ impl Default for Voice {
             fader: 1.,
             eq: [0.; 3],
             hz: 20000.,
-            robot_hz: 100,
-            robot_mix: 0.,
-            robot_phase: 0,
-            flanger: Sweep {
-                rate: 0.5,
-                depth: 4.,
-                ..Default::default()
-            },
-            room: Default::default(),
-            echo: Delay {
-                ms: 250,
-                ..Default::default()
-            },
-            lofi_bits: 8,
-            lofi_hold: 3,
-            lofi_mix: 0.,
-            remaining: 0,
-            held: [0.; 2],
+            high_pass: false,
+            effects: None,
+            echo: Delay::new(),
             low: [0.; 2],
             high: [0.; 2],
             filter: [0.; 2],
@@ -232,16 +234,26 @@ impl Voice {
         self.low = [0.; 2];
         self.high = [0.; 2];
         self.filter = [0.; 2];
-        self.robot_phase = 0;
-        self.flanger.clear();
-        self.room.clear();
+        if let Some(f) = &mut self.effects {
+            f.clear();
+        }
         self.echo.clear();
-        self.remaining = 0;
         self.stretch = Stretch::default();
     }
     pub fn state(&self) -> DeckState {
+        let fx = self
+            .effects
+            .as_ref()
+            .map(|f| f.settings())
+            .unwrap_or_default();
         DeckState {
             song: self.audio.as_ref().map(|a| a.song.clone()),
+            stem_gains: self
+                .audio
+                .as_ref()
+                .and_then(|a| a.parts.as_ref())
+                .map(|p| p.gains[..if p.drums.is_some() { 3 } else { 2 }].to_vec())
+                .unwrap_or_default(),
             playing: self.playing,
             brake_remaining_ms: self.brake_left.div_ceil(RATE as u32 / 1000),
             seconds: self.pos / RATE,
@@ -252,19 +264,22 @@ impl Voice {
             eq: self.eq,
             fader: self.fader,
             filter_hz: self.hz,
-            robot_hz: self.robot_hz,
-            robot_mix: self.robot_mix,
-            flanger_rate_hz: self.flanger.rate,
-            flanger_depth_ms: self.flanger.depth,
-            flanger_mix: self.flanger.mix,
-            reverb_decay_ms: self.room.decay_ms(),
-            reverb_mix: self.room.mix(),
+            filter_high_pass: self.high_pass,
+            auto_tune_strength: fx.auto_tune_strength,
+            auto_tune_key: self.audio.as_ref().and_then(|a| a.key.clone()),
+            robot_hz: fx.robot_hz,
+            robot_mix: fx.robot_mix,
+            flanger_rate_hz: fx.flanger_rate_hz,
+            flanger_depth_ms: fx.flanger_depth_ms,
+            flanger_mix: fx.flanger_mix,
+            reverb_decay_ms: fx.reverb_decay_ms,
+            reverb_mix: fx.reverb_mix,
             echo_delay_ms: self.echo.ms,
             echo_feedback: self.echo.feedback,
             echo_mix: self.echo.mix,
-            lofi_bits: self.lofi_bits,
-            lofi_hold_frames: self.lofi_hold,
-            lofi_mix: self.lofi_mix,
+            lofi_bits: fx.lofi_bits,
+            lofi_hold_frames: fx.lofi_hold_frames,
+            lofi_mix: fx.lofi_mix,
         }
     }
     fn frame(&mut self) -> [f32; 2] {
@@ -314,58 +329,10 @@ impl Voice {
             cutoff: alpha(self.hz),
         }
     }
-    pub fn set_flanger(&mut self, fx: Flanger) -> Result<(), ApiError> {
-        if !(0.05..=5.).contains(&fx.rate_hz)
-            || !(0.0..=9.).contains(&fx.depth_ms)
-            || !(0.0..=1.).contains(&fx.mix)
-        {
-            return Err(bad());
-        }
-        let f = &mut self.flanger;
-        if fx.mix == 0. {
-            f.clear();
-        } else {
-            // Maximum 10 ms delay plus one interpolation frame.
-            f.frames.resize(RATE as usize / 100 + 1, [0.; 2]);
-        }
-        f.rate = fx.rate_hz;
-        f.depth = fx.depth_ms;
-        f.mix = fx.mix;
-        Ok(())
-    }
     pub fn set_echo(&mut self, fx: Echo) -> Result<(), ApiError> {
-        if !(1..=2000).contains(&fx.delay_ms)
-            || !(0.0..=0.95).contains(&fx.feedback)
-            || !(0.0..=1.).contains(&fx.mix)
-        {
-            return Err(bad());
-        }
-        let delay = &mut self.echo;
-        if delay.ms != fx.delay_ms || fx.mix == 0. {
-            delay.clear();
-        }
-        if fx.mix > 0. {
-            delay
-                .frames
-                .resize(fx.delay_ms as usize * (RATE as usize / 1000), [0.; 2]);
-        }
-        delay.ms = fx.delay_ms;
-        delay.feedback = fx.feedback;
-        delay.mix = fx.mix;
-        Ok(())
-    }
-    pub fn set_lofi(&mut self, fx: LoFi) -> Result<(), ApiError> {
-        if !(2..=16).contains(&fx.bits)
-            || !(1..=48).contains(&fx.hold_frames)
-            || !(0.0..=1.).contains(&fx.mix)
-        {
-            return Err(bad());
-        }
-        self.lofi_bits = fx.bits;
-        self.lofi_hold = fx.hold_frames;
-        self.lofi_mix = fx.mix;
-        self.remaining = 0;
-        Ok(())
+        self.echo
+            .configure(fx.delay_ms, fx.feedback, fx.mix)
+            .map_err(|_| bad())
     }
     fn filtered(&mut self, g: Gains) -> [f32; 2] {
         if !self.playing {
@@ -378,13 +345,6 @@ impl Voice {
             ((self.brake_left - 1) as f32 / (RATE as f32 * 0.005)).min(1.)
         };
         let frame = self.frame();
-        let mut gain = 1.;
-        if self.robot_mix > 0. {
-            // Advance once per output frame, independent of the source playback rate.
-            let carrier = (TAU * self.robot_phase as f32 / RATE as f32).cos();
-            self.robot_phase = (self.robot_phase + self.robot_hz) % RATE as u32;
-            gain *= 1. - self.robot_mix + self.robot_mix * carrier;
-        }
         let mut pair: [f32; 2] = std::array::from_fn(|ch| {
             self.low[ch] += alpha(200.) * (frame[ch] - self.low[ch]);
             self.high[ch] += alpha(2000.) * (frame[ch] - self.high[ch]);
@@ -392,26 +352,21 @@ impl Voice {
                 + (self.high[ch] - self.low[ch]) * g.eq[1]
                 + (frame[ch] - self.high[ch]) * g.eq[2];
             self.filter[ch] += g.cutoff * (value - self.filter[ch]);
-            gain * if self.hz >= 20000. {
+            if self.high_pass {
+                value - self.filter[ch]
+            } else if self.hz >= 20000. {
                 value
             } else {
                 self.filter[ch]
             }
         });
-        if self.lofi_mix > 0. {
-            if self.remaining == 0 {
-                let scale = (1u32 << (self.lofi_bits - 1)) as f32;
-                self.held = pair.map(|s| (s * scale).round().clamp(-scale, scale - 1.) / scale);
-                self.remaining = self.lofi_hold;
-            }
-            self.remaining -= 1;
-            for (s, wet) in pair.iter_mut().zip(self.held) {
-                *s = *s * (1. - self.lofi_mix) + wet * self.lofi_mix;
-            }
+        if let Some(f) = &mut self.effects {
+            pair = f.before_echo(pair);
         }
-        self.flanger.process(&mut pair);
         self.echo.process(&mut pair);
-        pair = self.room.apply(pair);
+        if let Some(f) = &mut self.effects {
+            pair = f.after_echo(pair);
+        }
         pair.map(|s| s * self.fader * brake_gain)
     }
 }

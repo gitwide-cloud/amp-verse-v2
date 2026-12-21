@@ -19,6 +19,13 @@ pub struct Project {
     pub clips: Vec<Clip>,
 }
 #[derive(Deserialize, TS)]
+pub struct StemTracks {
+    pub vocals: String,
+    pub drums: String,
+    pub bass: String,
+    pub melody: String,
+}
+#[derive(Deserialize, TS)]
 pub struct ProjectId {
     pub project: String,
 }
@@ -153,7 +160,15 @@ pub struct Reverb {
 }
 
 #[derive(Deserialize, TS)]
+pub struct AutoTune {
+    #[ts(optional)]
+    pub key: Option<String>,
+    pub strength: f32,
+}
+#[derive(Deserialize, TS)]
 pub struct Render {
+    #[ts(optional)]
+    pub auto_tune: Option<AutoTune>,
     #[ts(optional)]
     pub reverb: Option<Reverb>,
     #[ts(optional)]
@@ -176,11 +191,7 @@ fn processor(fx: processing::Processing) -> Result<impl FnMut(usize, f32) -> f32
     let mut state = [[0f32; 3]; 2];
     let gain = fx.eq_db.map(|db| 10f32.powf(db / 20.));
     let alpha = |hz: f32| 1. - (-std::f32::consts::TAU * hz / 48000.).exp();
-    let cutoff = alpha(if fx.filter < 0. {
-        20000. * (80f32 / 20000.).powf(-fx.filter)
-    } else {
-        20. * 600f32.powf(fx.filter)
-    });
+    let cutoff = alpha(amp_pcm::filter_hz(fx.filter));
     Ok(move |ch: usize, x: f32| {
         if bypass {
             return x;
@@ -203,23 +214,25 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
     let edit = open(dir, params.project)?;
     let clips = &edit.clips;
     let mut process = processor(params.fx.unwrap_or_default())?;
-    if let Some(r) = &params.robot
-        && (!(20..=2000).contains(&r.hz) || !(0.0..=1.0).contains(&r.mix))
-    {
-        return Err(bad());
+    let mut tune = amp_lab_dsp::AutoTune::default();
+    if let Some(t) = params.auto_tune {
+        tune.configure(t.key.as_deref(), t.strength)
+            .map_err(|_| bad())?;
+    }
+    let has_lofi = params.lofi.is_some();
+    let mut color = amp_lab_dsp::Color::default();
+    if let Some(r) = params.robot {
+        color.set_robot(r.hz, r.mix).map_err(|_| bad())?;
+    }
+    if let Some(l) = params.lofi {
+        color
+            .set_lofi(l.bits, l.hold_frames.try_into().map_err(|_| bad())?, 1.)
+            .map_err(|_| bad())?;
     }
     let end = validate(dir, clips)?;
     if end == 0 {
         return Err(bad());
     }
-    let quantizer = match params.lofi {
-        Some(l) if (2..=16).contains(&l.bits) && (1..=48).contains(&l.hold_frames) => {
-            Some(((1u32 << (16 - l.bits)) as f32, l.hold_frames))
-        }
-        Some(_) => return Err(bad()),
-        None => None,
-    };
-    let mut held = [0.0; 2];
     let (delay, tail, decay) = match params.echo {
         Some(e)
             if (1..=2000).contains(&e.delay_ms)
@@ -246,7 +259,7 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
             .map_err(|_| failed())?;
     let mut block = [0f32; 8192];
     let dry_end = end;
-    let mut room = amp_pcm::Room::default();
+    let mut room = amp_lab_dsp::Room::default();
     if let Some(r) = params.reverb {
         room.configure(r.decay_ms, r.mix).map_err(|_| bad())?;
     }
@@ -270,46 +283,39 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
                 }
             }
         }
-        let mut modulation = 1.0;
-        let mut stereo = [0.; 2];
-        for (i, &s) in block[..(to - from) as usize * 2].iter().enumerate() {
-            let ch = i % 2;
-            let frame = from + (i / 2) as u32;
-            if ch == 0
-                && let Some(r) = &params.robot
-            {
-                // Bound the phase before converting to float, even for hour-long edits.
-                let phase = (frame % 48000) * r.hz % 48000;
-                let carrier = (std::f32::consts::TAU * phase as f32 / 48000.).cos();
-                modulation = (1. - r.mix) + r.mix * carrier;
-            }
-            let mut dry = process(ch, s) * modulation;
-            if let Some((step, hold)) = quantizer {
-                if frame.is_multiple_of(hold) {
-                    held[ch] = ((dry / step).round() * step).clamp(-32768., 32768. - step);
+        for (i, pair) in block[..(to - from) as usize * 2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let frame = from + i as u32;
+            let mut stereo =
+                color.apply(tune.apply(std::array::from_fn(|ch| process(ch, pair[ch]) / 32768.)));
+            for sample in &mut stereo {
+                let dry = if frame >= dry_end && has_lofi {
+                    0.
+                } else {
+                    *sample * 32768.
+                };
+                let mut mixed = dry;
+                if !pending.is_empty() {
+                    // Each tap schedules a dry copy. Never feed earlier echoes back into the delay.
+                    mixed += std::mem::take(&mut pending[cursor]);
+                    let mut tap = dry;
+                    let step = delay as usize * 2;
+                    for offset in (step..=pending.len()).step_by(step) {
+                        tap *= decay;
+                        let slot = (cursor + offset) % pending.len();
+                        pending[slot] += tap;
+                    }
+                    cursor = (cursor + 1) % pending.len();
                 }
-                dry = if frame < dry_end { held[ch] } else { 0. };
+                *sample = mixed;
             }
-            let mut mixed = dry;
-            if !pending.is_empty() {
-                // Each tap schedules a dry copy. Never feed earlier echoes back into the delay.
-                mixed += std::mem::take(&mut pending[cursor]);
-                let mut tap = dry;
-                let step = delay as usize * 2;
-                for offset in (step..=pending.len()).step_by(step) {
-                    tap *= decay;
-                    let slot = (cursor + offset) % pending.len();
-                    pending[slot] += tap;
-                }
-                cursor = (cursor + 1) % pending.len();
-            }
-            stereo[ch] = mixed;
-            if ch == 1 {
-                stereo = room.apply(stereo);
-                for sample in stereo {
-                    out.write_sample(sample.round() as i16)
-                        .map_err(|_| failed())?;
-                }
+            for sample in room.apply(stereo) {
+                out.write_sample(sample.round() as i16)
+                    .map_err(|_| failed())?;
             }
         }
     }
@@ -321,6 +327,34 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
 }
 pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
     match m {
+        "project_from_stems" => {
+            let stems: StemTracks = parse(p)?;
+            let ids = [stems.vocals, stems.drums, stems.bass, stems.melody];
+            let mut clips = Vec::new();
+            let frames = reader(dir, &ids[0])?.duration();
+            for (i, recording) in ids.iter().enumerate() {
+                if ids[..i].contains(recording) || reader(dir, recording)?.duration() != frames {
+                    return Err(bad());
+                }
+                clips.push(Clip {
+                    recording: recording.clone(),
+                    track: i as u16,
+                    start: 0,
+                    offset: 0,
+                    frames,
+                    gain: 1.,
+                    fade_in: 0,
+                    fade_out: 0,
+                });
+            }
+            store(
+                dir,
+                Project {
+                    project: id(),
+                    clips,
+                },
+            )
+        }
         "project_create" => store(
             dir,
             Project {

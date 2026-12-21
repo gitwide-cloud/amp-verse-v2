@@ -237,3 +237,11 @@ Moved Lab stereo reverb into amp-pcm so DJ decks and Lab exports share the same 
 ### DJ stop announcements between clock ticks
 
 A 10 ms brake finishing before the first 100 ms clock tick left the last published deck state playing. The regression reproduced one event instead of two. The clock now uses the live state shared with command handlers and emits the final stopped state once. Passed 17 DJ and 10 DJ AI tests plus strict DJ Clippy. No API changes. Local source only, pending packaging.
+
+### Independent DJ and Lab effects and prepared stems
+
+Local host registers lab.filters with Lab. The DJ production dependency tree uses amp-filter-api without Lab, verified with cargo tree -e normal. Lab runs without DJ. The host supplies the optional processor and DJ checks availability through Core. Advanced processing belongs to Lab. Added bipolar filtering and prepared two- or three-channel DJ mixing, plus independent four-track Lab projects from existing recordings. Auto-Tune targets single pitched sources and was measured on generated audio. See ENGINE_API.md and LAB_PROGRESS.md for the provider handoff and channel choices.
+
+Passed 50 library tests (2 common host, 20 DJ, 10 DJ AI, 15 Lab, 1 Lab DSP and 2 PCM), strict Clippy for DJ, Lab, Lab DSP and the filter API, and strict TypeScript checks on both regenerated modules. ts-rs ignores deny_unknown_fields when generating the filter union. Rust rejects ambiguous requests. No fresh installer or hardware listening check.
+
+Pending independence work includes Remote guest request handling without DJ AI (remote/src/lib.rs currently asks dj.ai for the queue), real third-party filter transport and manager installation under #17, and automatic three- and four-part source separation. The local Full host still bundles the official engines for testing. Keep the add-on manager deferred pending Claude.

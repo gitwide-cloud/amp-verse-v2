@@ -191,6 +191,8 @@ version = "2.0.0-alpha.11"
 dependencies = [
  "amp-dj-policy",
  "amp-engine-sdk",
+ "amp-filter-api",
+ "amp-lab-dsp",
  "amp-pcm",
  "async-trait",
  "cpal",
@@ -247,6 +249,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "amp-filter-api"
+version = "2.0.0-alpha.14"
 
 [[package]]
 name = "amp-genius"
@@ -306,6 +312,7 @@ name = "amp-lab"
 version = "2.0.0-alpha.14"
 dependencies = [
  "amp-engine-sdk",
+ "amp-lab-dsp",
  "amp-pcm",
  "async-trait",
  "hound",
@@ -315,6 +322,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "ts-rs",
+]
+
+[[package]]
+name = "amp-lab-dsp"
+version = "2.0.0-alpha.14"
+dependencies = [
+ "amp-filter-api",
 ]
 
 [[package]]

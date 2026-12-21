@@ -17,6 +17,9 @@ use std::{
     path::Path,
 };
 mod editor;
+mod filters;
+pub use amp_lab_dsp::deck_filters;
+pub use filters::Filters;
 pub mod processing;
 pub use editor::*;
 mod stem_mix;
@@ -183,8 +186,8 @@ impl Lab {
                 .await
                 .map_err(|_| failed())?
             }
-            "project_create" | "project_save" | "project_get" | "project_split"
-            | "project_render" | "read_audio" | "export_wav" => {
+            "project_from_stems" | "project_create" | "project_save" | "project_get"
+            | "project_split" | "project_render" | "read_audio" | "export_wav" => {
                 let method = m.to_owned();
                 tokio::task::spawn_blocking(move || editor::edit(&dir, &method, p))
                     .await
@@ -306,6 +309,10 @@ impl Engine for Lab {
             id: "lab".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: vec![
+                MethodSpec {
+                    allowed: vec![OriginKind::LocalUi, OriginKind::Engine],
+                    ..MethodSpec::local("filters")
+                },
                 MethodSpec::local("record_start"),
                 MethodSpec::local("push_pcm"),
                 MethodSpec::local("record_stop"),
@@ -315,6 +322,7 @@ impl Engine for Lab {
                     timeout_ms: 60000,
                     ..MethodSpec::local("timeline")
                 },
+                MethodSpec::local("project_from_stems"),
                 MethodSpec::local("project_create"),
                 MethodSpec::local("project_get"),
                 MethodSpec::local("project_save"),
@@ -331,13 +339,30 @@ impl Engine for Lab {
                 MethodSpec::local("ab_test_results"),
             ],
             topics: vec![],
-            depends_on: vec![],
+            depends_on: vec!["lab.filters".parse().unwrap()],
         }
     }
     async fn start(&mut self, _ctx: Ctx) -> Result<(), ApiError> {
         Ok(())
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
+        if r.method == "filters" {
+            if !matches!(r.origin, Origin::LocalUi)
+                && !matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="dj")
+            {
+                return Outcome::error(ErrorCode::Denied, "Only DJ may request Lab filters.");
+            }
+            return ctx.ask("lab.filters", "list", json!({})).await;
+        }
+        if r.method == "project_render" {
+            return ctx
+                .ask(
+                    "lab.filters",
+                    "render",
+                    json!({"dir":ctx.data_dir(),"render":r.params}),
+                )
+                .await;
+        }
         match self.run(&r.method, r.params, ctx).await {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),

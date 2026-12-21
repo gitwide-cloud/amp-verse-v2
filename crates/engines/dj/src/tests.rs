@@ -9,8 +9,10 @@ fn tone(channel: usize) -> Audio {
         })
         .collect();
     Audio {
+        parts: None,
         song: channel.to_string(),
         samples,
+        key: Some("8A".into()),
         bpm: Some(120.),
         cues: vec![(0, 0.)],
     }
@@ -212,8 +214,8 @@ async fn controls_takeover_preview_sampler_and_live_notifications() {
 #[tokio::test]
 async fn robot_is_deck_local_and_keeps_output_frequency_at_double_tempo() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
-    let mut dj = Dj::default();
+    let ctx = with_lab(dir.path());
+    let mut dj = Dj::with_filters("lab", amp_lab_dsp::deck_filters);
     let set = |hz, mix| request(false, "set_robot", json!({"deck":"a","hz":hz,"mix":mix}));
     dj.run(set(1000, 1.0), &ctx).await.unwrap();
     for (hz, mix) in [(19, 1.), (2001, 1.), (1000, -0.1), (1000, 1.1)] {
@@ -252,8 +254,8 @@ async fn robot_is_deck_local_and_keeps_output_frequency_at_double_tempo() {
 #[tokio::test]
 async fn lofi_is_stereo_and_never_holds_a_fader_or_pre_seek_sample() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
-    let mut dj = Dj::default();
+    let ctx = with_lab(dir.path());
+    let mut dj = Dj::with_filters("lab", amp_lab_dsp::deck_filters);
     {
         let mut mixer = dj.mixer.lock().unwrap();
         let mut audio = tone(0);
@@ -303,8 +305,8 @@ async fn lofi_is_stereo_and_never_holds_a_fader_or_pre_seek_sample() {
 #[tokio::test]
 async fn echo_uses_output_frames_and_discards_history_on_seek() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
-    let mut dj = Dj::default();
+    let ctx = with_lab(dir.path());
+    let mut dj = Dj::with_filters("lab", amp_lab_dsp::deck_filters);
     {
         let mut mixer = dj.mixer.lock().unwrap();
         let mut audio = tone(0);
@@ -358,8 +360,8 @@ async fn echo_uses_output_frames_and_discards_history_on_seek() {
 #[tokio::test]
 async fn flanger_sweeps_in_output_time_and_clears_on_seek() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
-    let mut dj = Dj::default();
+    let ctx = with_lab(dir.path());
+    let mut dj = Dj::with_filters("lab", amp_lab_dsp::deck_filters);
 
     let mut audio = tone(0);
     audio.samples.fill(0.);
@@ -403,8 +405,8 @@ async fn flanger_sweeps_in_output_time_and_clears_on_seek() {
 #[tokio::test]
 async fn brake_slows_to_a_sample_accurate_stop_without_changing_tempo() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
-    let mut dj = Dj::default();
+    let ctx = with_lab(dir.path());
+    let mut dj = Dj::with_filters("lab", amp_lab_dsp::deck_filters);
     let brake = |ms| request(false, "brake", json!({"deck":"a","duration_ms":ms}));
     assert!(dj.run(brake(100), &ctx).await.is_err());
     {
@@ -443,8 +445,8 @@ async fn brake_slows_to_a_sample_accurate_stop_without_changing_tempo() {
 #[tokio::test]
 async fn reverb_preserves_the_tail_across_blocks_and_clears_on_seek_and_bypass() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
-    let mut dj = Dj::default();
+    let ctx = with_lab(dir.path());
+    let mut dj = Dj::with_filters("lab", amp_lab_dsp::deck_filters);
     {
         let mut m = dj.mixer.lock().unwrap();
         m.cross = -1.;
@@ -526,4 +528,182 @@ async fn brake_finishing_between_ticks_announces_the_stopped_deck_once() {
     assert_eq!(events[1].topic, "dj.decks");
     assert_eq!(events[1].data["a"]["playing"], false);
     assert_eq!(events[1].data["a"]["brake_remaining_ms"], 0);
+}
+
+#[tokio::test]
+async fn filters_cover_lab_without_taking_over_the_mix() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = with_lab(dir.path());
+    let mut dj = Dj::with_filters("lab", amp_lab_dsp::deck_filters);
+    dj.mixer.lock().unwrap().manual = false;
+    let filters = dj
+        .run(request(false, "filters", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        filters,
+        json!([
+            "set_eq",
+            "set_filter",
+            "set_auto_tune",
+            "set_robot",
+            "set_lofi",
+            "set_flanger",
+            "set_echo",
+            "set_reverb",
+            "brake"
+        ])
+    );
+    assert!(!dj.mixer.lock().unwrap().manual);
+    {
+        let mut m = dj.mixer.lock().unwrap();
+        m.cross = -1.;
+        m.decks[0].load(tone(0));
+        m.decks[0].playing = true;
+    }
+    dj.run(
+        request(false, "set_auto_tune", json!({"deck":"a","strength":1})),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let state = dj
+        .run(request(false, "state", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(state["a"]["auto_tune_key"], "8A");
+    assert_eq!(state["a"]["auto_tune_strength"], 1.);
+    assert_eq!(state["b"]["auto_tune_strength"], 0.);
+    dj.run(
+        request(false, "set_auto_tune", json!({"deck":"a","strength":0})),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    for (value, hz, max) in [(-1., 80., 0.07), (1., 12000., 0.01), (0., 20000., 0.31)] {
+        dj.run(
+            request(false, "set_filter", json!({"deck":"a","filter":value})),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let state = dj
+            .run(request(false, "state", json!({})), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(state["a"]["filter_hz"], hz);
+        assert_eq!(state["a"]["filter_high_pass"], value > 0.);
+        assert_eq!(state["b"]["filter_hz"], 20000.);
+        let mut buf = [0f32; 9600];
+        dj.mixer.lock().unwrap().render(&mut buf);
+        let peak = buf[4800..].iter().map(|s| s.abs()).fold(0f32, f32::max);
+        assert!(peak < max && peak > 0.001, "{value}: {peak}");
+        if value == 0. {
+            assert!(peak > 0.29);
+        }
+    }
+    for p in [
+        json!({"deck":"a","filter":1.1}),
+        json!({"deck":"a","filter":1,"hz":80}),
+    ] {
+        assert!(dj.run(request(false, "set_filter", p), &ctx).await.is_err());
+    }
+    dj.run(
+        request(false, "set_filter", json!({"deck":"a","hz":500})),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dj.mixer.lock().unwrap().decks[0].hz, 500.);
+}
+
+fn with_lab(dir: &std::path::Path) -> Ctx {
+    let core = Arc::new(FakeCore::default());
+    core.replies.lock().unwrap().insert(
+        "lab.filters".into(),
+        Outcome::Ok(json!([
+            "set_auto_tune",
+            "set_robot",
+            "set_lofi",
+            "set_flanger",
+            "set_reverb"
+        ])),
+    );
+    core.ctx("dj".parse().unwrap(), dir.into())
+}
+#[tokio::test]
+async fn dj_alone_keeps_normal_filters_and_rejects_lab_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    assert_eq!(
+        dj.run(request(false, "filters", json!({})), &ctx)
+            .await
+            .unwrap(),
+        json!(BASIC_FILTERS)
+    );
+    dj.run(
+        request(
+            false,
+            "set_echo",
+            json!({"deck":"a","delay_ms":100,"feedback":0.1,"mix":0.5}),
+        ),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    for method in FILTERS.into_iter().filter(|m| !BASIC_FILTERS.contains(m)) {
+        assert_eq!(
+            dj.run(request(false, method, json!({})), &ctx)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotInstalled
+        );
+    }
+}
+
+#[tokio::test]
+async fn basic_stems_mix_in_dj_without_lab() {
+    let file = amp_pcm::tone();
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
+    for m in ["library.song", "stems.render"] {
+        core.replies
+            .lock()
+            .unwrap()
+            .insert(m.into(), Outcome::Ok(json!({"path":file.path()})));
+    }
+    let mut dj = Dj::default();
+    for three in [false, true] {
+        let mut p = json!({"deck":"a","song":"original"});
+        let mut gains = json!({"deck":"a","vocals":0,"backing":0});
+        if three {
+            p["drums"] = json!("drums");
+            gains["drums"] = json!(1);
+        }
+        dj.run(request(false, "load_stems", p), &ctx).await.unwrap();
+        dj.run(request(false, "set_stem_gains", gains), &ctx)
+            .await
+            .unwrap();
+        let mut mixer = dj.mixer.lock().unwrap();
+        assert_eq!(
+            mixer.decks[0].state().stem_gains.len(),
+            if three { 3 } else { 2 }
+        );
+        mixer.decks[0].playing = true;
+        mixer.cross = -1.;
+        let mut buf = [0.; 4096];
+        mixer.render(&mut buf);
+        assert_eq!(buf.iter().any(|s| s.abs() > 0.001), three);
+    }
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.engine.as_str() != "lab")
+    );
 }

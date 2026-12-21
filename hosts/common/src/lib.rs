@@ -95,6 +95,9 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
         core.install(amp_remote::Remote::default)
             .await
             .map_err(|_| io::Error::other("remote failed to start"))?;
+        core.install(|| amp_lab::Filters)
+            .await
+            .map_err(|_| io::Error::other("Lab filters failed to start"))?;
         core.install(amp_lab::Lab::default)
             .await
             .map_err(|_| io::Error::other("lab failed to start"))?;
@@ -107,7 +110,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
         })
         .await
         .map_err(|_| io::Error::other("downloader failed to start"))?;
-        core.install(amp_dj::Dj::default)
+        core.install(|| amp_dj::Dj::with_filters("lab", amp_lab::deck_filters))
             .await
             .map_err(|_| io::Error::other("DJ failed to start"))?;
         core.install(amp_dj_ai::DjAi::default)
@@ -217,6 +220,7 @@ async fn build_manifest_and_private_calls() {
         ("cast", full),
         ("remote", full),
         ("lab", full),
+        ("lab.filters", full),
         ("downloader", full),
         ("discord", full && local),
         ("quick", local),
@@ -232,6 +236,12 @@ async fn build_manifest_and_private_calls() {
         );
     }
     if full {
+        assert!(
+            matches!(call("lab.filters","list").await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+        assert!(
+            matches!(call("dj","filters").await.outcome,Outcome::Ok(v) if v.as_array().unwrap().contains(&serde_json::json!("set_auto_tune")))
+        );
         for (id, method) in [("dj", "state"), ("dj.ai", "plan"), ("genius", "queue")] {
             assert!(
                 matches!(call(id, method).await.outcome, Outcome::Ok(_)),

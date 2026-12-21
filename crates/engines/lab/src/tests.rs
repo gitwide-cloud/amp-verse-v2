@@ -465,3 +465,67 @@ async fn wav_export_reassembles_an_exact_recording_without_paths() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn project_render_tunes_a_single_voice_to_the_selected_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    lab.run("record_start", json!({}), &ctx).await.unwrap();
+    let samples: Vec<_> = (0..28800)
+        .flat_map(|i| {
+            let x = (12000. * (std::f32::consts::TAU * 460. * i as f32 / 48000.).sin()) as i16;
+            [x, x]
+        })
+        .collect();
+    lab.run("push_pcm", json!({"samples":samples}), &ctx)
+        .await
+        .unwrap();
+    let rec = lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let mut project = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    project["clips"] = json!([{"recording":rec["recording"],"track":0,"start":0,"offset":0,"frames":28800,"gain":1,"fade_in":0,"fade_out":0}]);
+    lab.run("project_save", project.clone(), &ctx)
+        .await
+        .unwrap();
+    let mut p = json!({"project":project["project"],"auto_tune":{"strength":1,"key":"8A"}});
+    let mut rec = lab.run("project_render", p.clone(), &ctx).await.unwrap();
+    rec["offset"] = json!(4800);
+    let data = lab.run("read_audio", rec, &ctx).await.unwrap();
+    let left: Vec<_> = data["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .step_by(2)
+        .map(|x| x.as_i64().unwrap())
+        .collect();
+    assert_eq!(left.len(), 24000);
+    let cycles = left.windows(2).filter(|p| p[0] <= 0 && p[1] > 0).count();
+    assert!((219..=221).contains(&cycles), "{cycles}");
+    p["auto_tune"]["key"] = json!("13A");
+    assert!(lab.run("project_render", p, &ctx).await.is_err());
+}
+
+#[tokio::test]
+async fn four_prepared_tracks_create_an_independent_lab_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    let mut p = json!({});
+    for part in ["vocals", "drums", "bass", "melody"] {
+        lab.run("record_start", json!({}), &ctx).await.unwrap();
+        lab.run("push_pcm", json!({"samples":[10,20,30,40]}), &ctx)
+            .await
+            .unwrap();
+        p[part] = lab.run("record_stop", json!({}), &ctx).await.unwrap()["recording"].clone();
+    }
+    let project = lab
+        .run("project_from_stems", p.clone(), &ctx)
+        .await
+        .unwrap();
+    for (i, part) in ["vocals", "drums", "bass", "melody"].iter().enumerate() {
+        assert_eq!(project["clips"][i]["recording"], p[*part]);
+        assert_eq!(project["clips"][i]["track"], i);
+    }
+    p["bass"] = p["drums"].clone();
+    assert!(lab.run("project_from_stems", p, &ctx).await.is_err());
+}

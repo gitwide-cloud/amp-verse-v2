@@ -16,7 +16,8 @@ All methods below allow LocalUi only. Timeout is 5 seconds unless marked. Audio 
 | project_get | {project} | {project,clips} |
 | project_save | {project,clips} | validated project saved atomically |
 | project_split | {project,index,frame} zero-based clip index and absolute frame | updated project |
-| project_render (60 s) | {project,fx?,robot?,lofi?,echo?,reverb?} | {recording} referencing a new mixdown |
+| project_from_stems | {vocals,drums,bass,melody} as aligned recording IDs | Four-track project |
+| project_render (60 s) | {project,fx?,auto_tune?,robot?,lofi?,echo?,reverb?} | {recording} referencing a new mixdown |
 | ab_test_create | {transitions,settings_a,settings_b} | {test} |
 | ab_test_audio | {test,choice,offset?} | {samples,offset,total} for current blind side |
 | ab_test_vote | {test,choice} | {completed,total,next} |
@@ -39,3 +40,11 @@ Optional project_render echo takes {delay_ms,decay,repeats}. Delay is 1–2000 w
 Optional project_render fx applies three-band EQ and a low-pass or high-pass filter to the stereo mix before final saturation. The processor keeps channel state across blocks. Use the same settings as listening tests below. Omit fx for bypass. The source recordings and saved edit stay unchanged.
 
 For listening tests pass 1–256 existing recording IDs in transitions. Processing settings accept eq_db (three values from −24 to +12) and filter (−1 low-pass through zero bypass to +1 high-pass). Stem changes require separated material and are rejected. Request a and b separately for each trial. The engine randomizes side assignment per trial and applies that mapping to both PCM and votes. Only the final result reveals which settings won. A valid audio read from each side is required before voting. The engine cannot confirm a listener actually played the PCM. To stream successive packets, increment offset by half the number of returned samples until it reaches total.
+
+### Lab effects in DJ Filters
+
+Lab owns the shared 48 kHz processors under crates/engines/lab/dsp. DJ uses those processors with independent per-deck history. Core routes control requests. Audio callbacks do not pass samples through Core. The Lab editor retains finite echo repeats, while the live deck uses feedback. Brake controls DJ playback speed.
+
+Optional project_render auto_tune takes {strength,key?} after EQ and before Robot. Use 0–1 strength and a Camelot key such as 8A. Omit key for chromatic correction. The pitch detector needs 2048 frames of history and targets a single stable pitched source around 75–1000 Hz. It does not separate vocals. Use an isolated vocal track for vocal correction.
+
+The DJ Filters panel can request dj.filters and use the generated FilterMethod in @amp/api/dj. Both low-pass and high-pass are available through set_filter. The shared controls include EQ, Auto-Tune, Robot, Lo-Fi, Echo and Reverb. Flanger and Brake are also available to DJ.

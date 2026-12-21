@@ -6,6 +6,7 @@ export type Timeline = { frames: number, rate: number, channels: number, peaks: 
 export type Create = { transitions: Array<string>, settings_a: unknown, settings_b: unknown, };
 export type Clip = { recording: string, track: number, start: number, offset: number, frames: number, gain: number, fade_in: number, fade_out: number, };
 export type Project = { project: string, clips: Array<Clip>, };
+export type StemTracks = { vocals: string, drums: string, bass: string, melody: string, };
 export type ProjectId = { project: string, };
 export type Processing = {
 /**
@@ -18,9 +19,10 @@ stems: [number, number, number], eq_db: [number, number, number],
 filter: number, };
 export type Echo = { delay_ms: number, decay: number, repeats: number, };
 export type LoFi = { bits: number, hold_frames: number, };
+export type AutoTune = { key?: string, strength: number, };
 export type Robot = { hz: number, mix: number, };
 export type Reverb = { decay_ms: number, mix: number, };
-export type Render = { reverb?: Reverb, robot?: Robot, lofi?: LoFi, echo?: Echo, project: string, fx?: Processing, };
+export type Render = { auto_tune?: AutoTune, reverb?: Reverb, robot?: Robot, lofi?: LoFi, echo?: Echo, project: string, fx?: Processing, };
 export type Split = { project: string, index: number, frame: number, };
 export type Audition = { test: string, choice: string, offset: number, };
 export type ReadAudio = { recording: string, offset: number, };

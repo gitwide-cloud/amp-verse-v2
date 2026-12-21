@@ -65,14 +65,17 @@ async fn load(ctx: &Ctx, song: String) -> Result<Audio, ApiError> {
         }
     }
     Ok(Audio {
+        parts: None,
         song,
         samples,
+        key: prep["key"].as_str().map(str::to_owned),
         bpm: prep["bpm"].as_f64(),
         cues,
     })
 }
 #[derive(Default)]
 pub struct Dj {
+    filters: Option<(&'static str, amp_filter_api::Factory)>,
     mixer: Arc<Mutex<Mixer>>,
     preview: Arc<Mutex<Voice>>,
     main: Option<output::Output>,
@@ -90,6 +93,12 @@ impl Drop for Dj {
     }
 }
 impl Dj {
+    pub fn with_filters(provider: &'static str, factory: amp_filter_api::Factory) -> Self {
+        let mut dj = Self::default();
+        dj.filters = Some((provider, factory));
+        dj
+    }
+
     fn open(&mut self, id: String, preview: bool) -> Result<(), ApiError> {
         if preview {
             if id != "null" && self.main_id.as_deref().unwrap_or("default") == id {
@@ -141,6 +150,30 @@ impl Dj {
         {
             return Err(denied());
         }
+        if method == "filters" || (FILTERS.contains(&method) && !BASIC_FILTERS.contains(&method)) {
+            let advanced = if let Some((provider, _)) = self.filters {
+                match ctx.ask(provider, "filters", json!({})).await {
+                    Outcome::Ok(v) => parse::<Vec<String>>(v)?,
+                    Outcome::Error(e) if e.code == ErrorCode::NotInstalled => vec![],
+                    Outcome::Error(e) => return Err(e),
+                }
+            } else {
+                vec![]
+            };
+            let available =
+                |name: &&str| BASIC_FILTERS.contains(name) || advanced.iter().any(|s| s == *name);
+            if method == "filters" {
+                return Ok(json!(
+                    FILTERS.into_iter().filter(available).collect::<Vec<_>>()
+                ));
+            }
+            if !available(&method) {
+                return Err(ApiError::new(
+                    ErrorCode::NotInstalled,
+                    "This filter requires an installed provider.",
+                ));
+            }
+        }
         if method == "state" {
             return Ok(json!(self.mixer.lock().unwrap().state()));
         }
@@ -175,6 +208,45 @@ impl Dj {
             _ => {}
         }
         let audio = match method {
+            "load_stems" => {
+                let spec: LoadStems = parse(p.clone())?;
+                let vocals = if let Some(id) = spec.vocals {
+                    load(ctx, id).await?.samples
+                } else {
+                    let result = match ctx
+                        .ask("stems", "render", json!({"id":spec.song,"part":"vocals"}))
+                        .await
+                    {
+                        Outcome::Ok(v) => v,
+                        Outcome::Error(e) => return Err(e),
+                    };
+                    let path = result["path"].as_str().ok_or_else(failed)?.to_owned();
+                    tokio::task::spawn_blocking(move || {
+                        amp_pcm::decode(std::path::Path::new(&path))
+                    })
+                    .await
+                    .map_err(|_| failed())?
+                    .map_err(|_| failed())?
+                };
+                let mut source = load(ctx, spec.song).await?;
+                let drums = match spec.drums {
+                    Some(id) => Some(load(ctx, id).await?.samples),
+                    None => None,
+                };
+                if vocals.len() != source.samples.len()
+                    || drums
+                        .as_ref()
+                        .is_some_and(|v| v.len() != source.samples.len())
+                {
+                    return Err(bad());
+                }
+                source.parts = Some(mixer::Parts {
+                    vocals,
+                    drums,
+                    gains: [1.; 3],
+                });
+                Some(source)
+            }
             "load" => Some(load(ctx, parse::<Load>(p.clone())?.song).await?),
             "sample_load" => Some(load(ctx, parse::<Sample>(p.clone())?.song).await?),
             _ => None,
@@ -209,7 +281,22 @@ impl Dj {
                 }
                 m.cancel();
             }
-            "load" => {
+            "set_stem_gains" => {
+                let f: StemGains = parse(p)?;
+                let gains = [f.vocals, f.backing, f.drums.unwrap_or(1.)];
+                let parts = m.decks[f.deck as usize]
+                    .audio
+                    .as_mut()
+                    .and_then(|a| a.parts.as_mut())
+                    .ok_or_else(bad)?;
+                if f.drums.is_some() != parts.drums.is_some()
+                    || !gains.iter().all(|v| (0.0..=1.).contains(v))
+                {
+                    return Err(bad());
+                }
+                parts.gains = gains;
+            }
+            "load" | "load_stems" => {
                 let i = parse::<SelectDeck>(p)?.deck as usize;
                 if ai && m.decks[i].playing {
                     return Err(ApiError::new(ErrorCode::Busy, "That deck is playing."));
@@ -308,39 +395,54 @@ impl Dj {
                 m.decks[deck as usize].eq = eq;
             }
             "set_filter" => {
-                let Filter { deck, hz } = parse(p)?;
-                if !(20.0..=20000.).contains(&hz) {
-                    return Err(bad());
-                }
-                m.decks[deck as usize].hz = hz;
-            }
-            "set_flanger" => {
-                let fx: Flanger = parse(p)?;
-                m.decks[fx.deck as usize].set_flanger(fx)?;
-            }
-            "set_reverb" => {
-                let fx: Reverb = parse(p)?;
-                m.decks[fx.deck as usize]
-                    .room
-                    .configure(fx.decay_ms, fx.mix)
-                    .map_err(|_| bad())?;
+                let (deck, hz, high_pass) = match parse(p)? {
+                    Filter::Cutoff { deck, hz } if (20.0..=20000.).contains(&hz) => {
+                        (deck, hz, false)
+                    }
+                    Filter::Sweep { deck, filter } if (-1.0..=1.).contains(&filter) => {
+                        (deck, amp_pcm::filter_hz(filter), filter > 0.)
+                    }
+                    _ => return Err(bad()),
+                };
+                let voice = &mut m.decks[deck as usize];
+                voice.hz = hz;
+                voice.high_pass = high_pass;
             }
             "set_echo" => {
                 let fx: Echo = parse(p)?;
                 m.decks[fx.deck as usize].set_echo(fx)?;
             }
-            "set_lofi" => {
-                let fx: LoFi = parse(p)?;
-                m.decks[fx.deck as usize].set_lofi(fx)?;
-            }
-            "set_robot" => {
-                let Robot { deck, hz, mix } = parse(p)?;
-                if !(20..=2000).contains(&hz) || !(0.0..=1.).contains(&mix) {
-                    return Err(bad());
-                }
-                let voice = &mut m.decks[deck as usize];
-                voice.robot_hz = hz;
-                voice.robot_mix = mix;
+            "set_auto_tune" | "set_robot" | "set_lofi" | "set_flanger" | "set_reverb" => {
+                use amp_filter_api::Change;
+                let deck = parse::<SelectDeck>(p.clone())?.deck;
+                let d = &mut m.decks[deck as usize];
+                let change = match method {
+                    "set_auto_tune" => Change::Tune(
+                        d.audio.as_ref().and_then(|a| a.key.as_deref()),
+                        parse::<AutoTune>(p)?.strength,
+                    ),
+                    "set_robot" => {
+                        let f: Robot = parse(p)?;
+                        Change::Robot(f.hz, f.mix)
+                    }
+                    "set_lofi" => {
+                        let f: LoFi = parse(p)?;
+                        Change::LoFi(f.bits, f.hold_frames, f.mix)
+                    }
+                    "set_flanger" => {
+                        let f: Flanger = parse(p)?;
+                        Change::Flanger(f.rate_hz, f.depth_ms, f.mix)
+                    }
+                    _ => {
+                        let f: Reverb = parse(p)?;
+                        Change::Reverb(f.decay_ms, f.mix)
+                    }
+                };
+                let (_, factory) = self.filters.ok_or_else(bad)?;
+                d.effects
+                    .get_or_insert_with(factory)
+                    .configure(change)
+                    .map_err(|_| bad())?;
             }
             "set_fader" => {
                 let Fader { deck, value } = parse(p)?;
@@ -399,20 +501,15 @@ impl Engine for Dj {
     fn manifest(&self) -> Manifest {
         let methods = [
             "load",
+            "load_stems",
+            "set_stem_gains",
             "play",
             "pause",
             "cue",
             "sync",
-            "brake",
+            "filters",
             "set_tempo",
             "set_key_lock",
-            "set_eq",
-            "set_filter",
-            "set_robot",
-            "set_lofi",
-            "set_flanger",
-            "set_reverb",
-            "set_echo",
             "set_fader",
             "set_crossfader",
             "outputs",
@@ -429,6 +526,7 @@ impl Engine for Dj {
             "set_auto",
         ]
         .into_iter()
+        .chain(FILTERS)
         .map(|name| {
             let mut s = MethodSpec::local(name);
             if matches!(name, "load" | "play" | "pause" | "state") {
@@ -440,7 +538,7 @@ impl Engine for Dj {
             if matches!(name, "set_auto" | "transition" | "cancel_transition") {
                 s.allowed = vec![OriginKind::Engine];
             }
-            if matches!(name, "load" | "sample_load" | "preview") {
+            if matches!(name, "load" | "load_stems" | "sample_load" | "preview") {
                 s.timeout_ms = 120000;
             }
             s

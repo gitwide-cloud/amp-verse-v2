@@ -248,7 +248,11 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | brake | deck, duration_ms (integer 10–5000). Slows a playing deck linearly to a stop with descending pitch and a final 5 ms fade. Repeated triggers during braking leave the original stop time intact. Pause or seek cancels braking. Play after stopping resumes at the saved tempo and key lock. |
 | set_key_lock | deck, on |
 | set_eq | deck, low, mid, high in dB from −24 to 12 |
-| set_filter | deck, hz from 20 to 20000 |
+| load_stems | deck, song, vocals?, drums? (Library IDs). LocalUi, 120 s. Uses prepared vocals from stems.render if vocals is omitted. Supply an aligned drums track for three channels. Replaces the deck only after all parts load and match the original length. |
+| set_stem_gains | deck, vocals, backing, drums? (0–1). Include drums exactly when loaded. The deck reports stem_gains in that order, empty for an ordinary track. Backing is the original minus the supplied parts. |
+| filters | {} returns the ordered method names for the DJ Filters panel. Read-only, leaves automatic mode active. Use this response for availability. The generated filters and FilterMethod exports in ui/api/dj.ts describe all supported controls. EQ, bipolar filter, Echo and Brake are native. Installing Lab adds Auto-Tune, Robot, Lo-Fi, Flanger and Reverb. |
+| set_auto_tune | deck, strength (0 bypasses through 1 for full correction). Uses the Camelot key of the loaded song, or nearest chromatic note without a key. The deck reports auto_tune_strength and auto_tune_key. Designed for a single pitched voice. |
+| set_filter | deck and either filter (Lab knob from −1 to 1) or hz (existing low-pass cutoff 20–20000). Negative sweeps low-pass down to 80 Hz, positive sweeps high-pass up to 12000 Hz, zero bypasses. Read filter_hz and filter_high_pass on each deck. |
 | set_robot | deck, hz (whole 20–2000), mix (0–1). Sets stereo ring modulation after filtering. Mix 0 bypasses it. |
 | set_lofi | deck, bits (whole 2–16), hold_frames (whole 1–48), mix (0–1). Quantizes and holds stereo frames after robot and before the fader. Mix 0 bypasses it. |
 | set_flanger | deck, rate_hz (0.05–5), depth_ms (0–9), mix (0–1). Sweeps a stereo delay from 1 ms to 1 + depth_ms after lo-fi. Mix 0 clears and bypasses it. |
@@ -371,3 +375,20 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | cancel | {job} | null |
 
 No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.
+
+### Lab filter management and add-on boundaries
+
+Lab owns lab.filters. Lab must be installed with that sub-engine. DJ can start without either one. The current local Full host includes both for testing.
+
+| Method | Input and result | Allowed | Timeout |
+| --- | --- | --- | --- |
+| lab.filters (engine lab, method filters) | {} returns the available specialty controls | LocalUi or DJ through Core | 5 s |
+| lab.filters.list | {} returns the control names | Lab only | 5 s |
+| lab.filters.render | Lab supplies its own project directory and render settings. Returns a new recording ID. | Lab only | 60 s |
+| lab.project_from_stems | vocals, drums, bass, melody as four distinct Lab recording IDs of equal duration. Returns a project with four aligned tracks in that order. | LocalUi | 5 s |
+
+The official live processor uses the host-provided amp-filter-api interface. The DJ engine asks the provider through Core for availability. A standalone DJ has no required effects provider. Local playback uses independent per-deck state and makes no network or engine calls in the audio callback. Prepared stem mixing does not perform three- or four-way source separation.
+
+### Add-on manager handoff for issue #17
+
+An add-on must run with the base package alone. Package its own sub-engines alongside it. Other add-ons can supply optional capabilities. Disabling a provider must remove its controls without disabling a consumer. A third-party filter pack should work independently of Lab and DJ. The manager should generate a self-contained guide and prompt from the installed host capabilities, usable with Gemini or another AI. The output is an importable .ampaddon with source. Keep external code isolated from the realtime audio callback. The current trusted processor interface is internal. Third-party transport, installation, removal and permission checks are pending manager work.

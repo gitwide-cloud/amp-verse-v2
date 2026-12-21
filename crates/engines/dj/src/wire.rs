@@ -8,6 +8,23 @@ pub enum Deck {
     B,
 }
 #[derive(Deserialize, TS)]
+pub struct LoadStems {
+    pub deck: Deck,
+    pub song: String,
+    #[ts(optional)]
+    pub vocals: Option<String>,
+    #[ts(optional)]
+    pub drums: Option<String>,
+}
+#[derive(Deserialize, TS)]
+pub struct StemGains {
+    pub deck: Deck,
+    pub vocals: f32,
+    pub backing: f32,
+    #[ts(optional)]
+    pub drums: Option<f32>,
+}
+#[derive(Deserialize, TS)]
 pub struct Load {
     pub deck: Deck,
     pub song: String,
@@ -81,10 +98,29 @@ pub struct Sample {
     pub song: String,
 }
 #[derive(Deserialize, TS)]
-pub struct Filter {
-    pub deck: Deck,
-    pub hz: f32,
+#[serde(untagged)]
+#[serde(deny_unknown_fields)]
+pub enum Filter {
+    Cutoff { deck: Deck, hz: f32 },
+    Sweep { deck: Deck, filter: f32 },
 }
+#[derive(Deserialize, TS)]
+pub struct AutoTune {
+    pub deck: Deck,
+    pub strength: f32,
+}
+pub const BASIC_FILTERS: [&str; 4] = ["set_eq", "set_filter", "set_echo", "brake"];
+pub const FILTERS: [&str; 9] = [
+    "set_eq",
+    "set_filter",
+    "set_auto_tune",
+    "set_robot",
+    "set_lofi",
+    "set_flanger",
+    "set_echo",
+    "set_reverb",
+    "brake",
+];
 #[derive(Deserialize, TS)]
 pub struct Flanger {
     pub deck: Deck,
@@ -121,6 +157,7 @@ pub struct Robot {
 #[derive(Serialize, TS)]
 pub struct DeckState {
     pub song: Option<String>,
+    pub stem_gains: Vec<f32>,
     pub playing: bool,
     pub brake_remaining_ms: u32,
     pub seconds: f64,
@@ -131,6 +168,9 @@ pub struct DeckState {
     pub eq: [f32; 3],
     pub fader: f32,
     pub filter_hz: f32,
+    pub filter_high_pass: bool,
+    pub auto_tune_strength: f32,
+    pub auto_tune_key: Option<String>,
     pub robot_hz: u32,
     pub robot_mix: f32,
     pub flanger_rate_hz: f32,
