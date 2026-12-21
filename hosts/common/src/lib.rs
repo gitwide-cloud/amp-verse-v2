@@ -26,6 +26,9 @@ pub async fn start(host: Host) -> io::Result<Core> {
 async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     #[cfg(any(not(any(feature = "full", feature = "server")), target_os = "android"))]
     let _ = host;
+    #[cfg(any(feature = "server", feature = "full"))]
+    amp_server_engine::apply_pending(&profile)
+        .map_err(|_| io::Error::other("Could not restore profile"))?;
     let core = Core::new(profile)?;
     #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
     core.install(amp_demo::Demo::default)
@@ -86,6 +89,10 @@ async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
             .await
             .map_err(|_| io::Error::other("Automatic DJ failed to start"))?;
     }
+    #[cfg(any(feature = "server", feature = "full"))]
+    core.install(move || amp_server_engine::Server::new(matches!(host, Host::Server)))
+        .await
+        .map_err(|_| io::Error::other("Server engine failed to start"))?;
     Ok(core)
 }
 
@@ -178,6 +185,7 @@ async fn build_manifest_and_private_calls() {
     let local = full && !cfg!(target_os = "android");
     for (id, expected) in [
         ("stems", true),
+        ("server", full),
         ("dj", full),
         ("dj.ai", full),
         ("genius", full),

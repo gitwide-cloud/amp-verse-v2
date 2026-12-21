@@ -1,0 +1,76 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+#[derive(Deserialize, TS)]
+pub struct PairFinish {
+    pub code: String,
+    pub device_key: String,
+}
+#[derive(Serialize, Deserialize, Clone, TS)]
+pub struct Peer {
+    #[ts(type = "string")]
+    pub address: std::net::SocketAddr,
+    pub certificate: String,
+    pub device: String,
+}
+#[derive(Deserialize, TS)]
+pub struct Connect {
+    #[ts(type = "string")]
+    pub address: std::net::SocketAddr,
+    pub certificate: String,
+    pub code: String,
+}
+#[derive(Serialize, TS)]
+pub struct Invite {
+    pub code: String,
+    pub certificate: String,
+    pub fingerprint: String,
+    pub address: String,
+    pub qr_svg: String,
+}
+#[derive(Deserialize, TS)]
+pub struct DeviceId {
+    pub device: String,
+}
+#[derive(Deserialize, TS)]
+pub struct Sync {
+    pub since: u64,
+}
+#[derive(Deserialize, TS)]
+pub struct Restore {
+    pub backup: String,
+}
+#[derive(Deserialize, TS)]
+pub struct Log {
+    pub limit: u32,
+}
+#[derive(Deserialize, TS)]
+pub struct Remote {
+    pub mode: String,
+    #[ts(type = "Record<string, unknown>")]
+    pub settings: Value,
+}
+#[derive(Deserialize, TS)]
+pub struct Admin {
+    pub password: String,
+}
+#[derive(Serialize, Deserialize, Clone, Default, TS)]
+pub struct Connection {
+    pub time: u64,
+    pub peer: String,
+    pub allowed: bool,
+    pub operation: String,
+}
+#[derive(Serialize, TS)]
+pub struct Device {
+    pub id: String,
+    pub paired_at: u64,
+    pub last_sync: u64,
+    pub revoked: bool,
+}
+#[derive(Serialize, TS)]
+pub struct Backup {
+    pub backup: String,
+    pub created: u64,
+    pub bytes: u64,
+}

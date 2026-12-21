@@ -1,0 +1,377 @@
+//! Device pairing and authenticated requests. The server never receives signing keys.
+use amp_engine_sdk::{ApiError, ErrorCode};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use rand::{Rng, RngCore, rngs::OsRng};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const MAX_SKEW_SECONDS: u64 = 300;
+const WEEK: u64 = 7 * 24 * 3600;
+const INVITE_SECONDS: u64 = 300;
+type Result<T> = std::result::Result<T, ApiError>;
+
+fn denied() -> ApiError {
+    ApiError::new(
+        ErrorCode::Denied,
+        "The device or pairing request was not accepted.",
+    )
+}
+fn unavailable(_: impl std::fmt::Display) -> ApiError {
+    ApiError::new(ErrorCode::Failed, "The device registry is unavailable.")
+}
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::BadParams, "Provide a valid device public key.")
+}
+
+fn public(raw: &[u8]) -> Result<VerifyingKey> {
+    let key = VerifyingKey::from_bytes(raw.try_into().map_err(|_| bad())?).map_err(|_| bad())?;
+    if key.is_weak() {
+        return Err(bad());
+    }
+    Ok(key)
+}
+
+fn message(device: &str, method: &str, params: &Value, time: u64, nonce: &str) -> Vec<u8> {
+    // Domain-separated array with fixed field order. Sort nested maps as well,
+    // since serde_json's preserve_order feature can differ by host.
+    let mut body = json!(["AMP-DEVICE-2", device, time, nonce, method, params]);
+    body.sort_all_objects();
+    body.to_string().into_bytes()
+}
+
+pub fn sign(key: &SigningKey, device: &str, method: &str, params: Value, now: u64) -> Value {
+    let mut random = [0; 24];
+    OsRng.fill_bytes(&mut random);
+    let nonce = STANDARD.encode(random);
+    let signature = key.sign(&message(device, method, &params, now, &nonce));
+    json!({"device":device,"time":now,"nonce":nonce,"method":method,"params":params,
+        "signature":STANDARD.encode(signature.to_bytes())})
+}
+
+struct Invite {
+    code: String,
+    issued: u64,
+    attempts: u8,
+}
+pub struct Auth {
+    path: PathBuf,
+    invite: Option<Invite>,
+}
+impl Auth {
+    pub fn open(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir).map_err(unavailable)?;
+        let auth = Self {
+            path: dir.join("devices.sqlite3"),
+            invite: None,
+        };
+        auth.connect()?
+            .execute_batch(
+                "
+            CREATE TABLE IF NOT EXISTS devices(
+                id TEXT PRIMARY KEY, public BLOB NOT NULL UNIQUE,
+                paired_at INTEGER NOT NULL, last_sync INTEGER NOT NULL,
+                last_seen INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS used(
+                device TEXT NOT NULL,nonce TEXT NOT NULL,expires INTEGER NOT NULL,
+                PRIMARY KEY(device,nonce));
+            CREATE INDEX IF NOT EXISTS used_expiration ON used(device,expires);
+        ",
+            )
+            .map_err(unavailable)?;
+        Ok(auth)
+    }
+
+    fn connect(&self) -> Result<Connection> {
+        let db = Connection::open(&self.path).map_err(unavailable)?;
+        db.busy_timeout(Duration::from_secs(2))
+            .map_err(unavailable)?;
+        Ok(db)
+    }
+
+    pub fn pair_start(&mut self, now: u64) -> Result<String> {
+        let code = format!("{:08}", OsRng.gen_range(0..100_000_000u32));
+        self.invite = Some(Invite {
+            code: code.clone(),
+            issued: now,
+            attempts: 5,
+        });
+        Ok(code)
+    }
+
+    pub fn pair_finish(&mut self, code: &str, device_key: &str, now: u64) -> Result<String> {
+        let mut invite = self.invite.take().ok_or_else(denied)?;
+        if now < invite.issued || now - invite.issued >= INVITE_SECONDS {
+            return Err(denied());
+        }
+        if invite.code != code {
+            invite.attempts -= 1;
+            if invite.attempts > 0 {
+                self.invite = Some(invite);
+            }
+            return Err(denied());
+        }
+        if device_key.len() != 44 {
+            return Err(bad());
+        }
+        let raw = STANDARD.decode(device_key).map_err(|_| bad())?;
+        let key = public(&raw)?;
+        let id = format!("{:x}", Sha256::digest(key.as_bytes()));
+        // Retain revoked rows so a new invitation cannot resurrect a lost device.
+        let inserted=self.connect()?.execute(
+            "INSERT OR IGNORE INTO devices(id,public,paired_at,last_sync,last_seen) VALUES(?1,?2,?3,?3,?3)",
+            params![&id,&raw,now]
+        ).map_err(unavailable)?;
+        if inserted != 1 {
+            return Err(denied());
+        }
+        Ok(id)
+    }
+
+    fn list(&self) -> Result<Vec<Value>> {
+        let db = self.connect()?;
+        let mut stmt = db
+            .prepare("SELECT id,paired_at,last_sync,revoked FROM devices ORDER BY paired_at,id")
+            .map_err(unavailable)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let paired: u64 = row.get(1)?;
+                let sync: u64 = row.get(2)?;
+                let revoked: bool = row.get(3)?;
+                Ok(json!({"id":id,"paired_at":paired,"last_sync":sync,"revoked":revoked}))
+            })
+            .map_err(unavailable)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(unavailable)
+    }
+
+    pub fn devices(&self) -> Value {
+        self.list().map(Value::Array).unwrap_or(Value::Null)
+    }
+
+    pub fn revoke(&mut self, id: &str) -> Result<()> {
+        let updated = self
+            .connect()?
+            .execute("UPDATE devices SET revoked=1 WHERE id=?1", [id])
+            .map_err(unavailable)?;
+        if updated == 0 {
+            return Err(ApiError::new(ErrorCode::NotFound, "Unknown device."));
+        }
+        Ok(())
+    }
+
+    pub fn verify(&mut self, packet: &Value, lan: bool, now: u64) -> Result<String> {
+        if packet.as_object().is_none_or(|o| o.len() != 6) {
+            return Err(denied());
+        }
+        let device = packet["device"].as_str().ok_or_else(denied)?;
+        let time = packet["time"].as_u64().ok_or_else(denied)?;
+        let nonce = packet["nonce"].as_str().ok_or_else(denied)?;
+        let method = packet["method"].as_str().ok_or_else(denied)?;
+        let body = packet.get("params").ok_or_else(denied)?;
+        let encoded = packet["signature"].as_str().ok_or_else(denied)?;
+        if time.abs_diff(now) > MAX_SKEW_SECONDS
+            || device.len() != 64
+            || encoded.len() != 88
+            || nonce.len() != 32
+            || STANDARD.decode(nonce).is_err()
+            || method.is_empty()
+            || method.len() > 128
+        {
+            return Err(denied());
+        }
+        let signature = Signature::from_slice(&STANDARD.decode(encoded).map_err(|_| denied())?)
+            .map_err(|_| denied())?;
+        // Serialize nonce insertion, revocation checks and sync renewal even across processes.
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(unavailable)?;
+        let (raw, sync, last): (Vec<u8>, u64, u64) = tx
+            .query_row(
+                "SELECT public,last_sync,last_seen FROM devices WHERE id=?1 AND revoked=0",
+                [device],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(unavailable)?
+            .ok_or_else(denied)?;
+        // Don't resurrect expired nonces or extend away access through clock rollback.
+        if now < last || (!lan && now.saturating_sub(sync) >= WEEK) {
+            return Err(denied());
+        }
+        public(&raw)?
+            .verify_strict(&message(device, method, body, time, nonce), &signature)
+            .map_err(|_| denied())?;
+        tx.execute(
+            "DELETE FROM used WHERE device=?1 AND expires<?2",
+            params![device, now],
+        )
+        .map_err(unavailable)?;
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO used(device,nonce,expires) VALUES(?1,?2,?3)",
+                params![device, nonce, time.saturating_add(MAX_SKEW_SECONDS)],
+            )
+            .map_err(unavailable)?;
+        if inserted != 1 {
+            return Err(denied());
+        }
+        let renewal = if method == "sync" { now } else { sync };
+        tx.execute(
+            "UPDATE devices SET last_sync=?1,last_seen=?2 WHERE id=?3",
+            params![renewal, now, device],
+        )
+        .map_err(unavailable)?;
+        tx.commit().map_err(unavailable)?;
+        Ok(device.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const START: u64 = 1_000_000;
+    // Deterministic test-only identities. No private material is persisted.
+    fn dummy(n: u8) -> SigningKey {
+        SigningKey::from_bytes(&[n; 32])
+    }
+    fn encoded(key: &SigningKey) -> String {
+        STANDARD.encode(key.verifying_key().as_bytes())
+    }
+    fn pair(auth: &mut Auth, key: &SigningKey) -> String {
+        let invite = auth.pair_start(START).unwrap();
+        auth.pair_finish(&invite, &encoded(key), START).unwrap()
+    }
+    #[test]
+    fn one_use_invite_expires_and_limits_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = Auth::open(dir.path()).unwrap();
+        let key = encoded(&dummy(1));
+        let invite = auth.pair_start(START).unwrap();
+        assert!(
+            auth.pair_finish(&invite, &key, START + INVITE_SECONDS)
+                .is_err()
+        );
+        let invite = auth.pair_start(START).unwrap();
+        for _ in 0..5 {
+            assert!(auth.pair_finish("invalid", &key, START).is_err());
+        }
+        assert!(auth.pair_finish(&invite, &key, START).is_err());
+        let invite = auth.pair_start(START).unwrap();
+        assert!(auth.pair_finish(&invite, "invalid", START).is_err());
+        let invite = auth.pair_start(START).unwrap();
+        assert!(
+            auth.pair_finish(&invite, &STANDARD.encode([0; 32]), START)
+                .is_err()
+        );
+        let invite = auth.pair_start(START).unwrap();
+        auth.pair_finish(&invite, &key, START).unwrap();
+        assert!(
+            auth.pair_finish(&invite, &encoded(&dummy(2)), START)
+                .is_err()
+        );
+        assert_eq!(auth.devices().as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn signed_requests_verify_and_tampering_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = Auth::open(dir.path()).unwrap();
+        let key = dummy(1);
+        let id = pair(&mut auth, &key);
+        let payload = json!({"since":12,"nested":{"z":true,"a":"song"}});
+        let packet = sign(&key, &id, "sync", payload.clone(), START);
+        for (field, replacement) in [
+            ("time", json!(START + 1)),
+            ("nonce", json!(STANDARD.encode([0; 24]))),
+            ("method", json!("backup_now")),
+            ("params", json!({"since":13})),
+            ("extra", json!(true)),
+        ] {
+            let mut altered = packet.clone();
+            altered[field] = replacement;
+            assert!(auth.verify(&altered, true, START).is_err());
+        }
+        assert!(
+            auth.verify(&sign(&dummy(2), &id, "sync", payload, START), true, START)
+                .is_err()
+        );
+        assert_eq!(auth.verify(&packet, true, START).unwrap(), id);
+        let mut reopened = Auth::open(dir.path()).unwrap();
+        assert!(reopened.verify(&packet, true, START).is_err());
+        assert!(
+            reopened
+                .verify(&packet, true, START + MAX_SKEW_SECONDS + 1)
+                .is_err()
+        );
+        reopened.revoke(&id).unwrap();
+        assert!(
+            auth.verify(
+                &sign(&key, &id, "sync", json!({}), START + 1),
+                true,
+                START + 1
+            )
+            .is_err()
+        );
+        let invite = auth.pair_start(START + 1).unwrap();
+        assert!(
+            auth.pair_finish(&invite, &encoded(&key), START + 1)
+                .is_err()
+        );
+        assert_eq!(auth.devices()[0]["revoked"], true);
+    }
+    #[test]
+    fn only_lan_sync_restores_expired_remote_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = Auth::open(dir.path()).unwrap();
+        let key = dummy(1);
+        let id = pair(&mut auth, &key);
+        let packet = |method: &str, time| sign(&key, &id, method, json!({}), time);
+        let expiry = START + WEEK;
+        assert!(
+            auth.verify(&packet("read", expiry - 1), false, expiry - 1)
+                .is_ok()
+        );
+        assert!(auth.verify(&packet("sync", expiry), false, expiry).is_err());
+        assert!(auth.verify(&packet("read", expiry), true, expiry).is_ok());
+        assert!(
+            auth.verify(&packet("sync", expiry + 1), false, expiry + 1)
+                .is_err()
+        );
+        assert!(
+            auth.verify(&packet("sync", expiry + 1), true, expiry + 1)
+                .is_ok()
+        );
+        assert!(
+            auth.verify(&packet("sync", expiry + 2), false, expiry + 2)
+                .is_ok()
+        );
+        assert_eq!(auth.devices()[0]["last_sync"], expiry + 2);
+        assert!(
+            auth.verify(&packet("read", expiry + 1), false, expiry + 1)
+                .is_err()
+        );
+    }
+    #[test]
+    fn future_dated_nonce_survives_full_acceptance_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = Auth::open(dir.path()).unwrap();
+        let key = dummy(1);
+        let id = pair(&mut auth, &key);
+        let future = sign(&key, &id, "read", json!({}), START + MAX_SKEW_SECONDS);
+        auth.verify(&future, true, START).unwrap();
+        let boundary = START + 2 * MAX_SKEW_SECONDS;
+        auth.verify(
+            &sign(&key, &id, "read", json!({}), boundary),
+            true,
+            boundary,
+        )
+        .unwrap();
+        assert!(auth.verify(&future, true, boundary).is_err());
+    }
+}

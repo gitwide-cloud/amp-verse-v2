@@ -74,3 +74,12 @@ test('DJ decks and automatic DJ expose separate state', async ({page}) => {
     await expect(page.getByTestId('reply')).toContainText('"' + field + '"')
   }
 })
+
+test('Server starts without paired devices', async ({page}) => {
+  await page.goto('http://127.0.0.1:18790/dev/engines')
+  await page.getByRole('combobox', {name:'Engine'}).selectOption('server')
+  await page.getByRole('combobox', {name:'Method'}).selectOption('devices')
+  await page.getByLabel('JSON params').fill('{}')
+  await page.getByRole('button', {name:'Send'}).click()
+  await expect(page.getByTestId('reply')).toHaveText('[]')
+})

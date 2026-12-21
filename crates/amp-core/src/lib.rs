@@ -274,8 +274,8 @@ impl Core {
                 if req.method == "settings.get" {
                     return Outcome::Ok(self.get(&id));
                 }
-                if id.as_str() == "genius" {
-                    return Outcome::error(ErrorCode::Denied, "Use Genius setup.");
+                if matches!(id.as_str(), "genius" | "server") {
+                    return Outcome::error(ErrorCode::Denied, "Use engine setup.");
                 }
                 if !p["value"].is_object() {
                     return Outcome::error(ErrorCode::BadParams, "Settings must be an object.");
@@ -343,6 +343,14 @@ impl Backend for Core {
         )
         .await
         .outcome
+    }
+    async fn paired(&self, from: &EngineId, device: String, request: Request) -> Outcome {
+        if from.as_str() != "server" || device.is_empty() {
+            return Outcome::error(ErrorCode::Denied, "Device authentication required.");
+        }
+        self.request(request, Origin::PairedDevice { device })
+            .await
+            .outcome
     }
     fn get(&self, id: &EngineId) -> Value {
         self.0

@@ -21,3 +21,5 @@ for engine in dj dj-ai; do
   cargo run --quiet -p "amp-$engine" --bin "gen-$engine" > "ui/api/$engine.ts.tmp"
   mv "ui/api/$engine.ts.tmp" "ui/api/$engine.ts"
 done
+cargo run --quiet -p amp-server-engine --bin gen-server > ui/api/server.ts.tmp
+mv ui/api/server.ts.tmp ui/api/server.ts

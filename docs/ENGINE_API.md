@@ -273,3 +273,27 @@ dj.ai methods allow LocalUi and authorized engine callers, with a 120 s timeout.
 | tick | {} internal timer, only dj.ai |
 
 dj.ai.plan and dj.ai.requests mirror plan and requests. Request history is local to the profile. Manual takeover stops automatic scheduling. Missing Deep data calls for a shorter safe mix. A future song with unknown duration uses 180 seconds until loaded. See ui/api/dj.ts and ui/api/dj-ai.ts for generated payloads.
+
+## Phase J — Server
+
+Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi only. Only server can call incoming, and only genius can call genius_request and has_song. The browser console remains loopback HTTP on port 18790. Device requests use a separate TLS 1.3 JSON Lines channel on 127.0.0.1:18791 unless AMP_PAIR_BIND selects a private interface and port. This protocol is not a public web endpoint. No router settings are changed.
+
+| Server method | Input | Result |
+| --- | --- | --- |
+| pair_start | {} | code, address, certificate, fingerprint and qr_svg for a five-minute invitation |
+| pair_finish | code, device_key (Base64 public key) | device ID. LAN-only over the pairing channel. |
+| connect | address, pinned certificate and code from a trusted invitation | device ID. Desktop client. |
+| devices | {} | id, paired_at, last_sync, revoked per device |
+| revoke | device | null |
+| sync | since (Unix seconds) | time and remote address settings |
+| backup_now | {} | backup digest, created, bytes |
+| backups | {} | backup entries |
+| restore | backup digest in backup | restart_required and backup |
+| remote_status | {} | host, paired, remote, address |
+| set_remote | mode (off, direct, manual, tailscale, tunnel), settings with optional address | null. Publishes the address on sync. Routing must already exist. |
+| connection_log | limit (up to 500) | newest entries first from this run, with peer IP, operation, allowed and time |
+| set_admin | password (12 to 256 bytes) | null. Store Argon2id hash. |
+
+A device signs each packet. Replay state and revocation survive restart. After seven days without sync only LAN access remains, and a LAN sync renews access. Network admin calls require an authenticated device on a private interface and an admin password. Five failed attempts lock that address for 15 minutes. Do not put a forwarding proxy in front of this endpoint. The server uses the actual TCP peer address for the LAN check.
+
+Internal incoming takes peer and packet. has_song takes id and returns a boolean. genius_request takes method and params and routes with the authenticated device origin. A signed stream request takes id and offset and reads at most 256 KiB, returning Base64 data, offset and length. Local-only desktop analysis uploads are staged separately from server-owned results.
