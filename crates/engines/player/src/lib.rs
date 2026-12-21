@@ -1,5 +1,6 @@
 mod decode;
 pub mod dsp;
+mod episode;
 mod output;
 pub mod wire;
 use amp_engine_sdk::*;
@@ -61,6 +62,7 @@ struct Mixer {
     status: Status,
     frame: usize,
     current: Option<Clip>,
+    episode: Option<episode::Stream>,
     next: Option<Clip>,
     retired: Option<Clip>,
     settings: Settings,
@@ -76,6 +78,7 @@ impl Default for Mixer {
             status: Status::Stopped,
             frame: 0,
             current: None,
+            episode: None,
             next: None,
             retired: None,
             settings: Settings::default(),
@@ -89,8 +92,12 @@ impl Mixer {
     fn state(&self) -> State {
         State {
             state: self.status,
-            song: self.ids.get(self.index).cloned(),
-            queue_index: (!self.ids.is_empty()).then_some(self.index),
+            song: self
+                .episode
+                .as_ref()
+                .map(|s| s.request.episode.clone())
+                .or_else(|| self.ids.get(self.index).cloned()),
+            queue_index: (self.episode.is_none() && !self.ids.is_empty()).then_some(self.index),
         }
     }
     fn queue(&self) -> Queue {
@@ -102,11 +109,15 @@ impl Mixer {
     fn position(&self) -> Position {
         Position {
             seconds: self.frame as f64 / RATE as f64,
-            duration: self.current.as_ref().map_or(0, Clip::frames) as f64 / RATE as f64,
+            duration: self.episode.as_ref().map_or_else(
+                || self.current.as_ref().map_or(0, Clip::frames) as f64 / RATE as f64,
+                |s| s.duration,
+            ),
         }
     }
     fn reset(&mut self) {
         self.current = None;
+        self.episode = None;
         self.next = None;
         self.status = Status::Stopped;
         self.rewind(0);
@@ -125,6 +136,32 @@ impl Mixer {
         let next_gain = self.next.as_ref().map_or(1., |c| c.gain(&self.settings));
         let fade = (self.settings.crossfade * RATE as f64).round() as usize;
         for frame in out.as_chunks_mut::<2>().0 {
+            if let Some(stream) = &mut self.episode {
+                use tokio::sync::mpsc::error::TryRecvError;
+                let pair = match stream.pull() {
+                    Ok(pair) => {
+                        self.frame += 1;
+                        pair
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        if self.drain == self.limiter.latency() {
+                            self.status = Status::Stopped;
+                            self.dirty = true;
+                            break;
+                        }
+                        self.drain += 1;
+                        [0.; 2]
+                    }
+                };
+                frame.copy_from_slice(
+                    &self
+                        .limiter
+                        .process(pair.map(|s| s * self.settings.volume))
+                        .map(dsp::limit),
+                );
+                continue;
+            }
             let Some(c) = &self.current else { break };
             if self.frame >= c.frames() {
                 if self.drain == self.limiter.latency() {
@@ -233,6 +270,9 @@ impl Player {
                     continue;
                 }
                 ctx.announce("player.position", m.position());
+                if m.episode.is_some() {
+                    continue;
+                }
                 let want = m.ids.get(m.index + 1).cloned();
                 if let Some(id) = want.as_ref()
                     && m.next.is_none()
@@ -258,6 +298,14 @@ impl Player {
         }));
     }
     async fn play(&mut self, ctx: &Ctx, p: Play) -> Result<Value, ApiError> {
+        if p.song.is_none() && p.queue_index.is_none() {
+            let mut m = self.mixer.lock().unwrap();
+            if m.episode.is_some() && m.status != Status::Stopped {
+                m.status = Status::Playing;
+                m.changed(ctx, false);
+                return Ok(Value::Null);
+            }
+        }
         if p.song.is_some() && p.queue_index.is_some() {
             return Err(bad());
         }
@@ -314,6 +362,53 @@ impl Player {
         let p = req.params;
         let name = req.method.as_str();
         match name {
+            "play_episode" => {
+                if !matches!(req.origin, Origin::Engine { engine } if engine.as_str() == "podcasts")
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Podcasts may start an episode.",
+                    ));
+                }
+                let stream = episode::Stream::open(ctx, parse(p)?).await?;
+                if self
+                    .output
+                    .as_ref()
+                    .is_none_or(|d| d.lock().unwrap().failed())
+                {
+                    let device = self.mixer.lock().unwrap().settings.device_id.clone();
+                    self.open(&device)?;
+                }
+                {
+                    let mut m = self.mixer.lock().unwrap();
+                    m.reset();
+                    m.frame = (stream.request.seconds * RATE as f64).round() as usize;
+                    m.episode = Some(stream);
+                    m.status = Status::Playing;
+                    m.changed(ctx, false);
+                }
+                self.watch(ctx.clone());
+                return Ok(Value::Null);
+            }
+            "seek" => {
+                let episode = self
+                    .mixer
+                    .lock()
+                    .unwrap()
+                    .episode
+                    .as_ref()
+                    .map(|s| s.request.clone());
+                if let Some(mut request) = episode {
+                    let seconds = parse::<Seconds>(p)?.seconds;
+                    request.seconds = seconds;
+                    let stream = episode::Stream::open(ctx, request).await?;
+                    let mut m = self.mixer.lock().unwrap();
+                    m.rewind((seconds * RATE as f64).round() as usize);
+                    m.episode = Some(stream);
+                    ctx.announce("player.position", m.position());
+                    return Ok(Value::Null);
+                }
+            }
             "play" => return self.play(ctx, parse(p)?).await,
             "next" | "previous" => {
                 let i = self.mixer.lock().unwrap().index;
@@ -460,6 +555,7 @@ impl Engine for Player {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
                 "play",
+                "play_episode",
                 "pause",
                 "stop",
                 "seek",
@@ -482,6 +578,10 @@ impl Engine for Player {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if name == "play_episode" {
+                    spec.allowed = vec![OriginKind::Engine];
+                    spec.timeout_ms = 60000;
+                }
                 if matches!(name, "play" | "next" | "previous") {
                     spec.timeout_ms = 60000
                 }

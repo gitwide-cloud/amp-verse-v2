@@ -11,6 +11,25 @@ const MAX_FRAMES: u64 = 256 * 1024 * 1024 / 8;
 const INVALID: &str = "Cannot decode this audio file.";
 
 pub fn decode(path: &Path) -> Result<Vec<f32>, String> {
+    let mut song = Vec::new();
+    blocks(path, 0., |samples, _| {
+        if song.len() + samples.len() > MAX_FRAMES as usize * 2 {
+            return Err("This song is too long for the player buffer.".into());
+        }
+        song.try_reserve(samples.len())
+            .map_err(|_| "Insufficient audio memory.")?;
+        song.extend(samples);
+        Ok(())
+    })?;
+    Ok(song)
+}
+
+pub fn blocks(
+    path: &Path,
+    seconds: f64,
+    mut emit: impl FnMut(Vec<f32>, f64) -> Result<(), String>,
+) -> Result<(), String> {
+    use symphonia::core::formats::{SeekMode, SeekTo};
     let file = File::open(path).map_err(|_| "Cannot open this song.")?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -34,7 +53,30 @@ pub fn decode(path: &Path) -> Result<Vec<f32>, String> {
     let mut decoder = get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|_| "Unsupported audio codec.")?;
-    let mut out = Vec::new();
+    let params = &track.codec_params;
+    let duration = match (params.n_frames, params.sample_rate) {
+        (Some(n), Some(rate)) if rate > 0 => n as f64 / f64::from(rate),
+        _ => 0.,
+    };
+    let time_base = params.time_base;
+    let mut skip = 0;
+    if seconds > 0. {
+        let seek = format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: seconds.into(),
+                    track_id: Some(id),
+                },
+            )
+            .map_err(|_| INVALID)?;
+        let delta = time_base
+            .ok_or(INVALID)?
+            .calc_time(seek.required_ts.saturating_sub(seek.actual_ts));
+        skip = ((delta.seconds as f64 + delta.frac) * RATE as f64).round() as u64;
+    }
+    let mut out = Vec::with_capacity(8192);
+    let mut produced = 0u64;
     let mut previous = [0.; 2];
     let mut frames = 0;
     let mut rate = 0;
@@ -58,24 +100,25 @@ pub fn decode(path: &Path) -> Result<Vec<f32>, String> {
         rate = spec.rate as u64;
         let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
         samples.copy_interleaved_ref(decoded);
-        let end = frames + samples.len() as u64 / channels as u64;
-        let count = (end * RATE).div_ceil(rate);
-        if count > MAX_FRAMES {
-            return Err("This song is too long for the player buffer.".into());
-        }
-        out.try_reserve((count * 2) as usize - out.len())
-            .map_err(|_| "Insufficient audio memory.")?;
         for frame in samples.samples().chunks_exact(channels) {
             if frame.iter().any(|v| !v.is_finite()) {
                 return Err(INVALID.into());
             }
             let current = [frame[0].clamp(-1., 1.), frame[channels - 1].clamp(-1., 1.)];
             // Keep the fractional phase across packets and interpolate adjacent source frames.
-            while out.len() as u64 / 2 * rate <= frames * RATE {
-                let delta = frames * RATE - out.len() as u64 / 2 * rate;
+            while produced * rate <= frames * RATE {
+                let delta = frames * RATE - produced * rate;
+                produced += 1;
+                if produced <= skip {
+                    continue;
+                }
                 let weight = delta as f32 / RATE as f32;
                 for c in 0..2 {
                     out.push(current[c] + weight * (previous[c] - current[c]))
+                }
+                if out.len() == 8192 {
+                    emit(out, duration)?;
+                    out = Vec::with_capacity(8192);
                 }
             }
             previous = current;
@@ -85,10 +128,16 @@ pub fn decode(path: &Path) -> Result<Vec<f32>, String> {
     if frames == 0 {
         return Err(INVALID.into());
     }
-    while out.len() as u64 / 2 * rate < frames * RATE {
-        out.extend(previous)
+    while produced * rate < frames * RATE {
+        produced += 1;
+        if produced > skip {
+            out.extend(previous)
+        }
     }
-    Ok(out)
+    if !out.is_empty() {
+        emit(out, duration)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -121,6 +170,25 @@ pub(crate) fn tone() -> tempfile::NamedTempFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn seek_past_song_buffer_limit_decodes_only_tail() {
+        let file = tone();
+        let mut header = std::fs::read(file.path()).unwrap();
+        let size = 16_000u32 * 901;
+        header[4..8].copy_from_slice(&(size + 36).to_le_bytes());
+        header[40..44].copy_from_slice(&size.to_le_bytes());
+        std::fs::write(file.path(), header).unwrap();
+        file.as_file().set_len(u64::from(size + 44)).unwrap();
+        let mut frames = 0;
+        blocks(file.path(), 900., |samples, duration| {
+            assert_eq!(duration, 901.);
+            assert!(samples.len() <= 8192);
+            frames += samples.len() / 2;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(frames, 48_000);
+    }
     #[test]
     fn resamples_mono_across_packets() {
         let file = super::tone();

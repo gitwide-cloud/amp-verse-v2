@@ -65,14 +65,26 @@ jobs:
           pnpm e2e
       - if: runner.os == 'Windows'
         run: cargo build --release -p amp-server
-      - if: runner.os == 'Windows'
+      - name: Stage Full and Lite Windows installers
+        if: runner.os == 'Windows'
         working-directory: hosts/desktop
-        run: pnpm dlx @tauri-apps/cli@2.13.1 build --bundles nsis
+        shell: pwsh
+        run: |
+          $release = '../../target/release'
+          $stage = '../../target/windows'
+          New-Item -ItemType Directory -Force "$stage/bundle/nsis", "$stage/lite" | Out-Null
+          Copy-Item "$release/amp-server.exe" $stage
+          foreach ($edition in 'full', 'lite') {
+            pnpm dlx @tauri-apps/cli@2.13.1 build --bundles nsis --features $edition -- --no-default-features
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $installer = @(Get-ChildItem "$release/bundle/nsis/*_x64-setup.exe")
+            if ($installer.Count -ne 1 -or $installer[0].Length -eq 0) { throw "Invalid $edition installer" }
+            $destination = if ($edition -eq 'full') { "$stage/bundle/nsis" } else { "$stage/lite" }
+            Move-Item -LiteralPath $installer[0].FullName -Destination $destination
+          }
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: windows
           if-no-files-found: error
-          path: |
-            target/release/bundle/nsis/*.exe
-            target/release/amp-server.exe
+          path: target/windows/
