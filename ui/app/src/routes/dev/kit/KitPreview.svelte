@@ -1,6 +1,6 @@
 <script lang="ts">
   // Dev-only preview of screens and kit pieces with made-up data. Not linked from the app.
-  import { HoldButton, Pager, ProgressButton } from '@amp/kit'
+  import { HoldButton, Pager, ProgressButton, Stage } from '@amp/kit'
   import Library from '../../../screens/Library.svelte'
   import { fixture } from './fixtures'
 
@@ -24,7 +24,7 @@
   let page = $state(0)
 </script>
 
-<div class="row"><Library source={fixture} /></div>
+<div class="row"><Stage scene="music"><Library source={fixture} /></Stage></div>
 
 <section class="kit" aria-label="Kit pieces">
   <h2 class="amp-display">Kit pieces</h2>

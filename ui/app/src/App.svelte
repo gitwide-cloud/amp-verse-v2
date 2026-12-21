@@ -3,6 +3,7 @@
   // Phone and TV layouts come later and use the same screens.
   import Library from './screens/Library.svelte'
   import Placeholder from './screens/Placeholder.svelte'
+  import { Stage } from '@amp/kit'
 
   type Route = 'music' | 'playlists' | 'devices' | 'analyze'
   const nav: { id: Route, name: string }[] = [
@@ -36,11 +37,13 @@
     {#each tools as tool}<a class="tool" href="#/{route}" aria-disabled="true">{tool}</a>{/each}
   </nav>
 
-  {#if route === 'music'}
-    <Library onstats={s => (waiting = s.waiting || null)} />
-  {:else}
-    <Placeholder title={nav.find(n => n.id === route)!.name} />
-  {/if}
+  <Stage scene={route}>
+    {#if route === 'music'}
+      <Library onstats={s => (waiting = s.waiting || null)} />
+    {:else}
+      <Placeholder title={nav.find(n => n.id === route)!.name} />
+    {/if}
+  </Stage>
 </div>
 
 <style>

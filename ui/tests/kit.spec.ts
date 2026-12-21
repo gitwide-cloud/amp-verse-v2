@@ -46,3 +46,21 @@ test('button turns into a progress bar, then shows the result', async ({ page })
   await expect(page.getByRole('progressbar', { name: 'Preparing stems' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stems ready ✓' })).toBeVisible({ timeout: 4000 })
 })
+
+test('switching modules hands over through the stage', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/')
+  await expect(page.getByText(/No music yet|songs across/).first()).toBeVisible()
+  await page.getByRole('link', { name: 'Playlists' }).click()
+  // Mid-handover both modules share the stage; afterwards only the new one is left.
+  await expect(page.locator('.scene')).toHaveCount(1)
+  await expect(page.getByRole('heading', { name: 'Playlists' })).toBeVisible()
+  await expect(page.getByText('No music yet')).toHaveCount(0)
+})
+
+test('an open menu puts the stage in the background until it closes', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/#/dev/kit')
+  await page.getByRole('button', { name: 'Options for Song title 4' }).first().click()
+  await expect(page.locator('html')).toHaveAttribute('data-amp-focus', '')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('html')).not.toHaveAttribute('data-amp-focus', /.*/)
+})

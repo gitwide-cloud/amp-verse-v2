@@ -31,3 +31,39 @@ describe('motion rules', () => {
     expect(settlePage(2, -300, -2, 390, 3)).toBe(2)
   })
 })
+
+import { vi } from 'vitest'
+import { focusStage, revealOrigin } from './motion'
+
+describe('stage', () => {
+  const box = { left: 200, top: 0, width: 800, height: 600 }
+
+  it('opens the mask from the tap, reaching the farthest corner', () => {
+    const o = revealOrigin(box, { x: 200, y: 0 })        // tap on the stage's top-left corner
+    expect([o.x, o.y]).toEqual([0, 0])
+    expect(o.radius).toBeCloseTo(1000)                   // to the bottom-right corner
+  })
+
+  it('opens from a nav button outside the stage', () => {
+    const o = revealOrigin(box, { x: 100, y: 300 })
+    expect(o.x).toBe(-100)
+    expect(o.radius).toBeCloseTo(Math.hypot(900, 300))
+  })
+
+  it('opens from the center after keyboard navigation', () => {
+    const o = revealOrigin(box, null)
+    expect([o.x, o.y]).toEqual([400, 300])
+    expect(o.radius).toBeCloseTo(500)
+  })
+
+  it('stage focus holds while any layer is open and releases once', () => {
+    vi.stubGlobal('document', { documentElement: { dataset: {} as Record<string, string> } })
+    const a = focusStage(), b = focusStage()
+    expect('ampFocus' in document.documentElement.dataset).toBe(true)
+    a(); a()                                             // a second release is ignored
+    expect('ampFocus' in document.documentElement.dataset).toBe(true)
+    b()
+    expect('ampFocus' in document.documentElement.dataset).toBe(false)
+    vi.unstubAllGlobals()
+  })
+})

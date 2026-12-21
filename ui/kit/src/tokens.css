@@ -64,7 +64,7 @@
   --amp-dur-fast: 140ms;
   --amp-dur: 220ms;
   --amp-dur-slow: 320ms;
-  --amp-pop-scale: .95;
+  --amp-pop-scale: .95; --amp-focus-scale: .985; --amp-focus-blur: 3px;
   --amp-hold-ms: 900ms;
   --amp-shadow-menu: 0 24px 60px #000c;
   --amp-scrim: rgba(5, 7, 10, .45);

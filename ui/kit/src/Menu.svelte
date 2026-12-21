@@ -12,7 +12,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { place, type Placement } from './anchor'
-  import { DUR, POP_SCALE, easeOut, reducedMotion } from './motion'
+  import { DUR, POP_SCALE, easeOut, focusStage, reducedMotion } from './motion'
 
   // Closing mirrors opening: shrink back toward the ☰ to 0.95 and fade.
   function shrink(_node: Element) {
@@ -85,7 +85,9 @@
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onclose(); anchor.focus() } }
     addEventListener('keydown', escape)
     anchor.setAttribute('aria-expanded', 'true')
+    const release = focusStage()
     return () => {
+      release()
       cancelAnimationFrame(frame)
       observer.disconnect()
       removeEventListener('scroll', follow, true)

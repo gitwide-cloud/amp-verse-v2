@@ -50,3 +50,69 @@ export function dragOffset(current: number, raw: number, width: number, count: n
 
 export const reducedMotion = () =>
   typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+
+// ── Stage: how modules (Music, DJ, Lab, Cast…) hand over to each other ──────────────
+
+export const STAGE = { blur: 10, outScale: 0.96, inScale: 1.02, focusScale: 0.985, focusBlur: 3 }
+
+/** Where the last tap or click landed, so a module can open out of the thing that opened it. */
+let lastPointer: { x: number, y: number } | null = null
+if (typeof addEventListener === 'function') {
+  addEventListener('pointerdown', e => { lastPointer = { x: e.clientX, y: e.clientY } }, true)
+  addEventListener('keydown', () => { lastPointer = null }, true)
+}
+
+/** Origin of a reveal inside a box: the last tap (even outside the box), else the box's center. */
+export function revealOrigin(box: { left: number, top: number, width: number, height: number },
+                             pointer: { x: number, y: number } | null = lastPointer) {
+  const x = pointer ? pointer.x - box.left : box.width / 2
+  const y = pointer ? pointer.y - box.top : box.height / 2
+  // Radius that reaches the farthest corner, so the mask fully opens.
+  const radius = Math.max(...[[0, 0], [box.width, 0], [0, box.height], [box.width, box.height]]
+    .map(([cx, cy]) => Math.hypot(cx - x, cy - y)))
+  return { x, y, radius }
+}
+
+/** Incoming module: a circular mask opens from the tap while it comes into focus. */
+export function stageIn(node: Element) {
+  if (reducedMotion()) return { duration: DUR.fast, css: (t: number) => `opacity:${t}` }
+  const o = revealOrigin(node.getBoundingClientRect())
+  return {
+    duration: DUR.slow + 100, easing: easeInOut,
+    css: (t: number, u: number) =>
+      `clip-path:circle(${(t * o.radius).toFixed(1)}px at ${o.x}px ${o.y}px);` +
+      `filter:blur(${(u * STAGE.blur).toFixed(2)}px);` +
+      `transform:scale(${STAGE.inScale - (STAGE.inScale - 1) * t});transform-origin:${o.x}px ${o.y}px`,
+  }
+}
+
+/** Outgoing module: steps back, blurs and fades, easing in so it leaves gently then quickly. */
+export function stageOut(node: Element) {
+  if (reducedMotion()) return { duration: DUR.fast, css: (t: number) => `opacity:${t}` }
+  const o = revealOrigin(node.getBoundingClientRect())
+  return {
+    duration: DUR.slow, easing: easeIn,
+    css: (t: number, u: number) =>
+      `opacity:${t};filter:blur(${(u * STAGE.blur).toFixed(2)}px);pointer-events:none;` +
+      `transform:scale(${1 - (1 - STAGE.outScale) * u});transform-origin:${o.x}px ${o.y}px`,
+  }
+}
+
+export const easeIn = (t: number) => t * t * t
+
+/**
+ * Stage focus: while a menu, sheet or dialog is open, the module behind it steps back
+ * (slight scale, blur, dim). Returns a function that releases the focus.
+ */
+let focusCount = 0
+export function focusStage(): () => void {
+  if (typeof document === 'undefined') return () => {}
+  focusCount++
+  document.documentElement.dataset.ampFocus = ''
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (--focusCount === 0) delete document.documentElement.dataset.ampFocus
+  }
+}
