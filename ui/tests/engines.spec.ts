@@ -14,3 +14,12 @@ test('echo, clock and method console', async ({ page }) => {
   await page.getByRole('button', { name: 'Send' }).click()
   await expect(reply).toHaveText('"pong"')
 })
+
+test('playlists start empty on a fresh profile', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/dev/engines')
+  await page.getByRole('combobox', { name: 'Engine' }).selectOption('playlists')
+  await page.getByRole('combobox', { name: 'Method' }).selectOption('list')
+  await page.getByLabel('JSON params').fill('{}')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect(page.getByTestId('reply')).toHaveText('[]')
+})

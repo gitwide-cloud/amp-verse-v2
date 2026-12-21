@@ -1,0 +1,94 @@
+use super::*;
+use std::{fs, sync::Arc};
+#[ctor::ctor]
+fn isolate() {
+    data::test_profile::isolate();
+    coordination::set_profile(std::env::var_os("AMP_DEVICE_CONFIG_DIR").unwrap().into()).unwrap();
+}
+async fn call(ctx: &Ctx, method: &str, params: Value) -> Value {
+    let req = Request {
+        id: 1,
+        engine: "playlists".parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::LocalUi,
+    };
+    match Playlists::default().handle(req, ctx).await {
+        Outcome::Ok(v) => v,
+        Outcome::Error(e) => panic!("{method}: {e:?}"),
+    }
+}
+fn fixture() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for file in ["a.wav", "b.wav"] {
+        fs::write(root.join(file), b"audio").unwrap()
+    }
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("playlists".parse().unwrap(), root.clone());
+    let mut r = core.replies.lock().unwrap();
+    r.insert("library.folders".into(), Outcome::Ok(json!([root])));
+    for key in ["player.set_queue", "player.play"] {
+        r.insert(key.into(), Outcome::Ok(json!({})));
+    }
+    drop(r);
+    (dir, core, ctx)
+}
+#[tokio::test]
+async fn edit_play_and_learn() {
+    let (dir, core, c) = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let id = call(&c, "create", json!({"name":"First"})).await["id"].clone();
+    let key = json!({"id":id});
+    call(&c, "rename", json!({"id":id,"name":"New"})).await;
+    let ids: Vec<_> = scan(&root)
+        .unwrap()
+        .tracks
+        .iter()
+        .map(|t| track_id(&root, t).unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    call(&c, "add", json!({"id":id,"song_ids":ids})).await;
+    call(&c, "move", json!({"id":id,"from":0,"to":1})).await;
+    call(&c, "remove", json!({"id":id,"positions":[1]})).await;
+    let result = call(&c, "get", key.clone()).await;
+    assert_eq!(result["playlist"]["name"], "New");
+    assert_eq!(result["song_ids"], json!([ids[1]]));
+    call(&c, "play", key.clone()).await;
+    {
+        let calls = core.calls.lock().unwrap();
+        let q = &calls[calls.len() - 2];
+        assert_eq!(q.method, "set_queue");
+        assert_eq!(q.params, json!({"ids":[ids[1]],"start":0}));
+        assert!(matches!(q.origin, Origin::Engine { .. }));
+    }
+    call(&c, "record_play", json!({"id":id,"song":ids[1],"minute":3})).await;
+    let raw = id.as_str().unwrap().rsplit(':').next().unwrap();
+    assert_eq!(Learning::load(&root, raw).songs[&ids[1]].played, 1);
+    let path = root.join("out.m3u8");
+    call(&c, "export", json!({"id":id,"format":"m3u8","path":path})).await;
+    let copy = call(&c, "import", json!({"path":path})).await;
+    assert_eq!(call(&c, "get", copy).await["song_ids"], result["song_ids"]);
+    call(&c, "delete", key).await;
+    assert!(!core.events.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn v1_smart_reads_and_preview() {
+    let (dir, _core, c) = fixture();
+    let root = dir.path();
+    fs::create_dir_all(root.join("ampdj")).unwrap();
+    let file = root.join("ampdj/smart-playlists.json");
+    let bytes = br#"{"version":1,"playlists":[{"id":"original","name":"V1","style":"steady"}]}"#;
+    fs::write(&file, bytes).unwrap();
+    let list = call(&c, "list", json!({})).await;
+    assert_eq!(list[0]["name"], "V1");
+    let p = call(&c, "get", json!({"id":list[0]["id"]})).await;
+    assert_eq!(p["song_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read(file).unwrap(), bytes);
+    let p = call(&c, "smart_preview", json!({"filters":[],"limit":1})).await;
+    assert_eq!(p["song_ids"].as_array().unwrap().len(), 1);
+    let key = call(&c, "create_smart", json!({"name":"Second","filters":[]})).await;
+    assert_eq!(Settings::load(root).unwrap().playlists.len(), 2);
+    call(&c, "delete", key).await;
+    assert_eq!(Settings::load(root).unwrap().playlists.len(), 1);
+}

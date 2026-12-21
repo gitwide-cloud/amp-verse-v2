@@ -1,0 +1,19 @@
+[package]
+name = "amp-playlists"
+version = "2.0.0-alpha.4"
+edition = "2024"
+publish = false
+
+[dependencies]
+amp-library-data = { path="../library/data" }
+amp-engine-sdk = { path="../../amp-engine-sdk" }
+async-trait = "0.1"
+serde = { version="1", features=["derive"] }
+serde_json = "1"
+tokio = { version="1", features=["rt"] }
+ts-rs = { version="12", features=["serde-json-impl"] }
+
+[dev-dependencies]
+ctor = "0.4"
+tempfile = "3"
+tokio = { version="1", features=["macros","rt-multi-thread"] }
