@@ -114,9 +114,9 @@ test('guest polling follows the live policy and stops with the session', async (
   const {url, qr} = JSON.parse(await reply.innerText())
   expect(new URL(url).hostname).toBe('127.0.0.1')
   const poll = () => fetch(url, {signal: AbortSignal.timeout(3000), redirect: 'error'})
-  const search = () => fetch(url + '/command', {
+  const search = (guest = 'fixture-browser-01') => fetch(url + '/command', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({guest:'fixture-browser-01', command:'search', item:'levles'}),
+    body: JSON.stringify({guest, command:'search', item:'levles'}),
     signal: AbortSignal.timeout(5000), redirect: 'error'
   })
   try {
@@ -134,6 +134,19 @@ test('guest polling follows the live policy and stops with the session', async (
     expect((await search()).status).toBe(403)
     await send('guests')
     await expect(reply).toContainText('"pending"')
+    const {guests} = JSON.parse(await reply.innerText())
+    expect(guests).toHaveLength(1)
+    expect(guests[0]).not.toBe('fixture-browser-01')
+    await send('block', {guest:guests[0]})
+    await expect(reply).toHaveText('null')
+    await send('guests')
+    await expect(reply).toContainText('"blocked"')
+    expect(JSON.parse(await reply.innerText()).blocked).toEqual(guests)
+    await send('session_set', {switches:{request:true}})
+    await expect(reply).toHaveText('null')
+    expect((await (await poll()).json()).request).toBe(true)
+    expect((await search()).status).toBe(403)
+    expect((await search('fixture-browser-02')).status).toBe(200)
   } finally {
     await send('session_stop')
     await expect(reply).toHaveText('null')
