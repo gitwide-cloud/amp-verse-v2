@@ -14,6 +14,22 @@ test('DJ effects affect only the selected deck', async ({ page }) => {
     }
     await expect(reply).toContainText('"crossfader"')
   }
+  await page.getByRole('combobox', { name: 'Method' }).selectOption('filters')
+  await page.getByLabel('JSON params').fill('{}')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect(reply).toContainText('"set_auto_tune"')
+  expect(JSON.parse(await reply.innerText())).toEqual(expect.arrayContaining([
+    'set_eq', 'set_filter', 'set_echo', 'brake', 'set_auto_tune',
+    'set_robot', 'set_lofi', 'set_reverb', 'set_flanger',
+  ]))
+  await send('set_filter', { deck: 'b', filter: 1 })
+  await send('set_auto_tune', { deck: 'a', strength: 0.75 })
+  await send('set_reverb', { deck: 'b', decay_ms: 900, mix: 0.5 })
+  expect(JSON.parse(await reply.innerText())).toMatchObject({
+    a: { auto_tune_strength: 0.75, filter_high_pass: false, reverb_mix: 0 },
+    b: { auto_tune_strength: 0, filter_high_pass: true, filter_hz: 12000,
+      reverb_decay_ms: 900, reverb_mix: 0.5 },
+  })
   await send('set_robot', { deck: 'a', hz: 240, mix: 0.5 })
   expect(JSON.parse(await reply.innerText())).toMatchObject({
     a: { robot_hz: 240, robot_mix: 0.5 }, b: { robot_mix: 0 },

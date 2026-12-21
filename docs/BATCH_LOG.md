@@ -251,3 +251,9 @@ Pending independence work includes Remote guest request handling without DJ AI (
 When DJ AI is absent, Remote now validates guest song IDs through Library and keeps an ordered queue for the session. Host controls support play next, play now and removal. Approvals, limits and blocks still apply. Failed dispatch leaves requests available for retry. The Player regression reproduced play now replacing the existing queue. Remote requests now insert after the current entry and preserve the other songs. Only Remote among engines may call player.next.
 
 Passed 12 Player and 7 Remote tests, strict Clippy for both and strict TypeScript for regenerated remote.ts. The tests used FakeCore, temporary profiles and null output. No live gateway, real devices or refreshed packages. Third-party installation and the add-on manager remain deferred.
+
+### Local Full packages at 90570c9
+
+Staged the Windows desktop, unsigned NSIS installer and server under Build/artifacts/Windows-alpha14-90570c9. Matching server binaries are under Build/artifacts/Servers-alpha14-90570c9. The Windows server started all 20 engines including lab.filters. All 18 browser checks passed. Desktop WebView and browser tests verified the DJ filter catalog, high-pass, Auto-Tune, Reverb and isolated deck settings. Tested with temporary profiles. Verified 395 Linux imports and 394 symbol versions against the Debian sysroot. SHA256 manifests generated. Gitleaks reported no findings in scanned content and skipped binaries.
+
+Local only. The Full test packages still include the optional engines together. The manager, native Linux launch, installer execution and hardware listening remain unverified.
