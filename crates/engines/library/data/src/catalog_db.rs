@@ -125,7 +125,9 @@ pub(crate) fn replace_snapshot(source: &Path, target: &Path) -> Result<(), Strin
         )
     })
 }
-fn retry_replace(mut operation: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn retry_replace(
+    mut operation: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     for attempt in 0..8 {
         match operation() {
             Ok(()) => return Ok(()),

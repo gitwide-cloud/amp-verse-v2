@@ -208,3 +208,6 @@ Added LocalUi set_lofi and deck state fields with generated TypeScript. The new 
 
 ### DJ deck effects packaging f3d1537
 Staged unsigned Windows Full and Server under Windows-alpha14-f3d1537 and both servers under Servers-alpha14-f3d1537. Desktop WebView2 and browser console confirmed separate robot and lo-fi settings and bypass. All 18 Playwright checks passed on a fresh retry. The first run during the Linux build had 17 passes and one playlist failure. Core logged playlists.add failed after 758 ms, so the missing second announcement was not just a UI timeout. Cause unresolved. Linux ELF and archive checks passed, including 393 versioned imports. Hardware audio, Linux startup and installer execution remain untested.
+
+### Windows playlist publication follow-up
+The failed temporary playlist session retained an outbox document and the original empty playlist. The exact OS error was not recorded. A controlled Windows reader holding a generated record without delete sharing reproduced error 5 at atomic rename. Loose records now close the synced temporary file and reuse the catalog writer’s bounded rename retries on Windows. This does not repeat playlist edits or bypass revision checks. All four targeted publication tests, six Playlists tests and formatting passed. The original intermittent cause remains unconfirmed. Staged builds predate the change.
