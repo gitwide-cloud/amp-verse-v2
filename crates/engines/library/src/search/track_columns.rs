@@ -1,28 +1,3 @@
-pub const FIELDS: &[(&str, &str, f32, bool)] = &[
-    ("title", "Track", 280., true),
-    ("artist", "Artist", 160., true),
-    ("album", "Album", 160., false),
-    ("genre", "Genre", 110., false),
-    ("year", "Year", 70., false),
-    ("track", "Track number", 85., false),
-    ("bpm", "BPM", 65., true),
-    ("key", "Key", 60., true),
-    ("length", "Length", 75., true),
-    ("energy", "Energy", 75., false),
-    ("analysis", "Analysis", 120., true),
-    ("grid", "Beat grid", 100., false),
-    ("stems", "Stems", 110., true),
-    ("rating", "Rating", 70., false),
-    ("bitrate", "Bitrate", 80., false),
-    ("sample_rate", "Sample rate", 100., false),
-    ("channels", "Channels", 75., false),
-    ("cues", "Cues", 65., false),
-    ("beat_offset", "Beat offset", 100., false),
-    ("tempo_confidence", "BPM confidence", 110., false),
-    ("key_confidence", "Key confidence", 110., false),
-    ("engine", "Genius version", 160., false),
-    ("path", "File path", 300., false),
-];
 fn tag(t: &amp_library_data::Track, manual: &str, embedded: &str) -> String {
     let p = &t.preparation;
     let value = p
