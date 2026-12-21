@@ -12,7 +12,6 @@ use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
     io::Write,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
@@ -75,7 +74,6 @@ pub struct Server {
     auth: Option<auth::Auth>,
     listener: Option<Listener>,
     admin: access::Guard,
-    log: VecDeque<Connection>,
     peer: Option<Peer>,
     key: Option<SigningKey>,
     profile: PathBuf,
@@ -315,13 +313,19 @@ impl Server {
                     )
                 })
                 .unwrap_or("unknown");
-            self.log.push_front(Connection {
-                time: now(),
-                peer: addr.ip().to_string(),
-                allowed: reply.is_ok(),
-                operation: operation.into(),
-            });
-            self.log.truncate(500);
+            if self
+                .registry()?
+                .record(Connection {
+                    time: now(),
+                    peer: addr.ip().to_string(),
+                    allowed: reply.is_ok(),
+                    operation: operation.into(),
+                })
+                .is_err()
+            {
+                // The command already ran. Reporting failure could cause a duplicate retry.
+                eprintln!("Could not save the server connection record.");
+            }
             return reply;
         }
         if !self.host && caller == "genius" && matches!(m, "genius_request" | "has_song") {
@@ -382,12 +386,13 @@ impl Server {
                 Ok(Value::Null)
             }
             "sync" => Ok(json!({"time":now(),"remote":ctx.settings().get()["remote"]})),
-            "connection_log" => Ok(json!(
-                self.log
-                    .iter()
-                    .take(parse::<Log>(p)?.limit.min(500) as usize)
-                    .collect::<Vec<_>>()
-            )),
+            "connection_log" => {
+                let limit = parse::<Log>(p)?.limit;
+                Ok(json!(match &self.auth {
+                    Some(auth) => auth.history(limit)?,
+                    None => Vec::new(),
+                }))
+            }
             _ => self.manage(m, p),
         }
     }

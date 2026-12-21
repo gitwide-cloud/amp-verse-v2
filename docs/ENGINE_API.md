@@ -291,7 +291,7 @@ Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi o
 | restore | backup digest in backup | restart_required and backup |
 | remote_status | {} | host, paired, remote, address |
 | set_remote | mode (off, direct, manual, tailscale, tunnel), settings with optional address | null. Publishes the address on sync. Routing must already exist. |
-| connection_log | limit (up to 500) | newest entries first from this run, with peer IP, operation, allowed and time |
+| connection_log | limit (up to 500) | last 500 entries persisted across restarts, newest first, with peer IP, operation, allowed and time |
 | set_admin | password (12 to 256 bytes) | null. Store Argon2id hash. |
 
 A device signs each packet. Replay state and revocation survive restart. After seven days without sync only LAN access remains, and a LAN sync renews access. Network admin calls require an authenticated device on a private interface and an admin password. Five failed attempts lock that address for 15 minutes. Do not put a forwarding proxy in front of this endpoint. The server uses the actual TCP peer address for the LAN check.

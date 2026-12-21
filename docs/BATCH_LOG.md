@@ -117,3 +117,7 @@ Added a shared Tauri command/event bridge, Android app data directory, phone/TV 
 
 The V drive rejected pnpm project symlinks. Used a disposable UI copy with npm dependencies resolved from the package manifests. Vite built and both Vitest API tests passed. Frozen pnpm verification still needs CI. No release or merge.
 Windows debug server built with cargo build --locked -p amp-server. All 10 Playwright console tests passed in Edge against that server using a disposable profile, including Genius, Stems, DJ, DJ AI and Server. These checks cover the browser transport only.
+
+### Local Windows follow-up — server connection history
+
+The device registry now retains the latest 500 connection records across server restarts. Only timestamp, peer IP, allowlisted operation and outcome are stored. A logging failure is reported separately so callers do not retry completed commands. Server engine tests passed (17 regular and 1 optional Node Companion integration). The earlier in-memory limit in Phase J is superseded. No change to the API shape.

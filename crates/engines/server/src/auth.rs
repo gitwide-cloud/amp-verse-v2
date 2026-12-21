@@ -73,6 +73,11 @@ impl Auth {
         auth.connect()?
             .execute_batch(
                 "
+            CREATE TABLE IF NOT EXISTS connections(
+                id INTEGER PRIMARY KEY, time INTEGER NOT NULL, peer TEXT NOT NULL,
+                allowed INTEGER NOT NULL, operation TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS trim_connections AFTER INSERT ON connections
+            BEGIN DELETE FROM connections WHERE id <= NEW.id - 500; END;
             CREATE TABLE IF NOT EXISTS devices(
                 id TEXT PRIMARY KEY, public BLOB NOT NULL UNIQUE,
                 paired_at INTEGER NOT NULL, last_sync INTEGER NOT NULL,
@@ -85,6 +90,34 @@ impl Auth {
             )
             .map_err(unavailable)?;
         Ok(auth)
+    }
+
+    pub fn record(&self, entry: super::wire::Connection) -> Result<()> {
+        self.connect()?
+            .execute(
+                "INSERT INTO connections(time,peer,allowed,operation) VALUES(?,?,?,?)",
+                params![entry.time, entry.peer, entry.allowed, entry.operation],
+            )
+            .map_err(unavailable)?;
+        Ok(())
+    }
+
+    pub fn history(&self, limit: u32) -> Result<Vec<super::wire::Connection>> {
+        let db = self.connect()?;
+        let mut stmt = db
+            .prepare("SELECT time,peer,allowed,operation FROM connections ORDER BY id DESC LIMIT ?")
+            .map_err(unavailable)?;
+        stmt.query_map([limit.min(500)], |row| {
+            Ok(super::wire::Connection {
+                time: row.get(0)?,
+                peer: row.get(1)?,
+                allowed: row.get(2)?,
+                operation: row.get(3)?,
+            })
+        })
+        .map_err(unavailable)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(unavailable)
     }
 
     fn connect(&self) -> Result<Connection> {

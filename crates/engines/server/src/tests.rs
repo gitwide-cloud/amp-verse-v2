@@ -30,6 +30,39 @@ async fn client_process() {
     assert_eq!(v["remote"]["address"], "192.0.2.100:18791");
     core.stop().await;
 }
+
+#[test]
+fn connection_history_survives_restart_and_is_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = auth::Auth::open(dir.path()).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("devices.sqlite3")).unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+        INSERT INTO connections(time,peer,allowed,operation) SELECT i,'127.0.0.1',1,'sync' FROM n;",
+    )
+    .unwrap();
+    drop(conn);
+    db.record(Connection {
+        time: 501,
+        peer: "127.0.0.1".into(),
+        allowed: false,
+        operation: "unknown".into(),
+    })
+    .unwrap();
+    drop(db);
+    let reopened = auth::Auth::open(dir.path()).unwrap();
+    let rows = reopened.history(999).unwrap();
+    assert_eq!(rows.len(), 500);
+    assert_eq!(rows[499].time, 2);
+    assert!(!rows[0].allowed);
+    assert_eq!(reopened.history(1).unwrap()[0].time, 501);
+    assert!(reopened.history(0).unwrap().is_empty());
+    let count: i64 = rusqlite::Connection::open(dir.path().join("devices.sqlite3"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM connections", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 500);
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_process_sync_and_revocation() {
     let d = tempfile::tempdir().unwrap();
