@@ -74,6 +74,37 @@ impl Stretch {
         std::array::from_fn(|ch| a[ch] + (b[ch] - a[ch]) * blend)
     }
 }
+#[derive(Default)]
+struct Delay {
+    frames: Vec<[f32; 2]>,
+    pos: usize,
+    ready: bool,
+    ms: u32,
+    feedback: f32,
+    mix: f32,
+}
+impl Delay {
+    fn clear(&mut self) {
+        self.pos = 0;
+        self.ready = false;
+    }
+    fn process(&mut self, pair: &mut [f32; 2]) {
+        if self.mix == 0. {
+            return;
+        }
+        let slot = &mut self.frames[self.pos];
+        for ch in 0..2 {
+            let delayed = if self.ready { slot[ch] } else { 0. };
+            slot[ch] = pair[ch] + delayed * self.feedback;
+            pair[ch] += delayed * self.mix;
+        }
+        self.pos += 1;
+        if self.pos == self.frames.len() {
+            self.pos = 0;
+            self.ready = true;
+        }
+    }
+}
 pub struct Voice {
     pub audio: Option<Audio>,
     pub playing: bool,
@@ -86,6 +117,7 @@ pub struct Voice {
     pub robot_hz: u32,
     pub robot_mix: f32,
     robot_phase: u32,
+    echo: Delay,
     lofi_bits: u8,
     lofi_hold: u8,
     lofi_mix: f32,
@@ -110,6 +142,10 @@ impl Default for Voice {
             robot_hz: 100,
             robot_mix: 0.,
             robot_phase: 0,
+            echo: Delay {
+                ms: 250,
+                ..Default::default()
+            },
             lofi_bits: 8,
             lofi_hold: 3,
             lofi_mix: 0.,
@@ -135,6 +171,7 @@ impl Voice {
         self.high = [0.; 2];
         self.filter = [0.; 2];
         self.robot_phase = 0;
+        self.echo.clear();
         self.remaining = 0;
         self.stretch = Stretch::default();
     }
@@ -152,6 +189,9 @@ impl Voice {
             filter_hz: self.hz,
             robot_hz: self.robot_hz,
             robot_mix: self.robot_mix,
+            echo_delay_ms: self.echo.ms,
+            echo_feedback: self.echo.feedback,
+            echo_mix: self.echo.mix,
             lofi_bits: self.lofi_bits,
             lofi_hold_frames: self.lofi_hold,
             lofi_mix: self.lofi_mix,
@@ -192,6 +232,27 @@ impl Voice {
             eq: self.eq.map(|db| 10f32.powf(db.clamp(-24., 12.) / 20.)),
             cutoff: alpha(self.hz),
         }
+    }
+    pub fn set_echo(&mut self, fx: Echo) -> Result<(), ApiError> {
+        if !(1..=2000).contains(&fx.delay_ms)
+            || !(0.0..=0.95).contains(&fx.feedback)
+            || !(0.0..=1.).contains(&fx.mix)
+        {
+            return Err(bad());
+        }
+        let delay = &mut self.echo;
+        if delay.ms != fx.delay_ms || fx.mix == 0. {
+            delay.clear();
+        }
+        if fx.mix > 0. {
+            delay
+                .frames
+                .resize(fx.delay_ms as usize * (RATE as usize / 1000), [0.; 2]);
+        }
+        delay.ms = fx.delay_ms;
+        delay.feedback = fx.feedback;
+        delay.mix = fx.mix;
+        Ok(())
     }
     pub fn set_lofi(&mut self, fx: LoFi) -> Result<(), ApiError> {
         if !(2..=16).contains(&fx.bits)
@@ -242,6 +303,7 @@ impl Voice {
                 *s = *s * (1. - self.lofi_mix) + wet * self.lofi_mix;
             }
         }
+        self.echo.process(&mut pair);
         pair.map(|s| s * self.fader)
     }
 }

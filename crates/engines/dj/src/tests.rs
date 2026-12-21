@@ -299,3 +299,58 @@ async fn lofi_is_stereo_and_never_holds_a_fader_or_pre_seek_sample() {
     mixer.decks[0].load(tone(0));
     assert_eq!(json!(mixer.state())["a"]["lofi_mix"], 0.);
 }
+
+#[tokio::test]
+async fn echo_uses_output_frames_and_discards_history_on_seek() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    {
+        let mut mixer = dj.mixer.lock().unwrap();
+        let mut audio = tone(0);
+        audio.samples.fill(0.);
+        audio.samples[..2].copy_from_slice(&[0.5, -0.25]);
+        mixer.decks[0].load(audio);
+        mixer.decks[0].playing = true;
+        mixer.decks[0].rate = 2.;
+        mixer.cross = -1.;
+    }
+    let set = |ms, feedback, mix| {
+        request(
+            false,
+            "set_echo",
+            json!({"deck":"a","delay_ms":ms,"feedback":feedback,"mix":mix}),
+        )
+    };
+    dj.run(set(10, 0.5, 0.5), &ctx).await.unwrap();
+    for (ms, feedback, mix) in [(0, 0., 1.), (2001, 0., 1.), (10, 1., 1.), (10, 0., -1.)] {
+        assert!(dj.run(set(ms, feedback, mix), &ctx).await.is_err());
+    }
+    let state = dj
+        .run(request(false, "state", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(state["a"]["echo_delay_ms"], 10);
+    assert_eq!(state["a"]["echo_feedback"], 0.5);
+    assert_eq!(state["b"]["echo_mix"], 0.0);
+    let mut mixer = dj.mixer.lock().unwrap();
+    let mut buf = [0.; 1922];
+    for part in buf.chunks_mut(74) {
+        mixer.render(part);
+    }
+    for (i, frame) in buf.as_chunks::<2>().0.iter().enumerate() {
+        let gain = match i {
+            0 => 1.,
+            480 => 0.5,
+            960 => 0.25,
+            _ => 0.,
+        };
+        assert!(
+            (frame[0] - 0.5 * gain).abs() < 1e-5 && (frame[1] + 0.25 * gain).abs() < 1e-5,
+            "frame {i}"
+        );
+    }
+    mixer.decks[0].seek(5000.);
+    mixer.render(&mut buf);
+    assert!(buf.iter().all(|x| *x == 0.));
+}

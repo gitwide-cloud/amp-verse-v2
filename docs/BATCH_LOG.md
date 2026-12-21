@@ -214,3 +214,6 @@ The failed temporary playlist session retained an outbox document and the origin
 
 ### Windows playlist contention verification 8c4e4b4
 A loopback harness held a generated playlist open without delete sharing for 650 ms during playlists.add. Server f3d1537 failed with zero tracks on disk. Rebuilt Windows Server 8c4e4b4 passed three fresh-profile runs (858, 784 and 825 ms), each with exactly one track through the API and on disk. This confirms the controlled conflict fix, not the original incident cause. Added an exact membership assertion to Playwright. All 18 browser tests and desktop WebView2 smoke passed. Staged Windows-alpha14-8c4e4b4 with portable hosts, unsigned NSIS and verified checksums. Gitleaks reported no findings in scanned content. Installer execution remains untested.
+
+### Live DJ echo
+Added LocalUi set_echo with independent per-deck stereo delays, generated TypeScript and deck state fields. The regression first reproduced the missing command. It now checks exact repeats across irregular audio callback boundaries at double playback rate, stereo feedback, deck isolation, seek clearing and rejected settings. All 13 DJ and 10 DJ⚡Ai tests passed plus strict DJ Clippy. Hardware listening and packaging remain pending.

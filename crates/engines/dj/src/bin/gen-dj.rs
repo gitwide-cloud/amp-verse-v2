@@ -22,6 +22,7 @@ fn main() {
         Filter::decl(&cfg),
         Robot::decl(&cfg),
         LoFi::decl(&cfg),
+        Echo::decl(&cfg),
         DeckState::decl(&cfg),
         State::decl(&cfg),
     ] {
