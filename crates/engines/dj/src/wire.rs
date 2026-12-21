@@ -22,6 +22,11 @@ pub struct Cue {
     pub index: u16,
 }
 #[derive(Deserialize, TS)]
+pub struct Brake {
+    pub deck: Deck,
+    pub duration_ms: u32,
+}
+#[derive(Deserialize, TS)]
 pub struct Tempo {
     pub deck: Deck,
     pub rate: f64,
@@ -111,6 +116,7 @@ pub struct Robot {
 pub struct DeckState {
     pub song: Option<String>,
     pub playing: bool,
+    pub brake_remaining_ms: u32,
     pub seconds: f64,
     pub duration: f64,
     pub bpm: Option<f64>,

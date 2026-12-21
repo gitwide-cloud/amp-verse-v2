@@ -8,6 +8,7 @@ fn main() {
         Load::decl(&cfg),
         SelectDeck::decl(&cfg),
         Cue::decl(&cfg),
+        Brake::decl(&cfg),
         Tempo::decl(&cfg),
         KeyLock::decl(&cfg),
         Eq::decl(&cfg),

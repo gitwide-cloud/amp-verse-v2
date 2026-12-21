@@ -193,7 +193,7 @@ impl Dj {
                 let Auto { on } = parse(p)?;
                 if on || !m.manual {
                     for deck in &mut m.decks {
-                        deck.playing = false;
+                        deck.pause();
                     }
                 }
                 m.cancel();
@@ -226,7 +226,11 @@ impl Dj {
                         d.seek(0.);
                     }
                 }
-                d.playing = method == "play";
+                if method == "pause" {
+                    d.pause();
+                } else {
+                    d.playing = true;
+                }
                 if ai && method == "play" && !m.decks[1 - i].playing {
                     m.cross = if i == 0 { -1. } else { 1. };
                 }
@@ -270,6 +274,10 @@ impl Dj {
                 }
                 d.rate = matched.rate;
                 d.seek(aligned);
+            }
+            "brake" => {
+                let Brake { deck, duration_ms } = parse(p)?;
+                m.decks[deck as usize].brake(duration_ms)?;
             }
             "set_tempo" => {
                 let Tempo { deck, rate } = parse(p)?;
@@ -388,6 +396,7 @@ impl Engine for Dj {
             "pause",
             "cue",
             "sync",
+            "brake",
             "set_tempo",
             "set_key_lock",
             "set_eq",

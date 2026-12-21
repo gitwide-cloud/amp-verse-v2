@@ -399,3 +399,43 @@ async fn flanger_sweeps_in_output_time_and_clears_on_seek() {
     mixer.render(&mut buf[..1000]);
     assert!(buf[..1000].iter().all(|x| *x == 0.));
 }
+
+#[tokio::test]
+async fn brake_slows_to_a_sample_accurate_stop_without_changing_tempo() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    let brake = |ms| request(false, "brake", json!({"deck":"a","duration_ms":ms}));
+    assert!(dj.run(brake(100), &ctx).await.is_err());
+    {
+        let mut m = dj.mixer.lock().unwrap();
+        m.cross = -1.;
+        let d = &mut m.decks[0];
+        d.load(tone(0));
+        d.playing = true;
+        d.locked = true;
+        d.rate = 1.5;
+    }
+    for ms in [0, 5001] {
+        assert!(dj.run(brake(ms), &ctx).await.is_err());
+    }
+    dj.run(brake(100), &ctx).await.unwrap();
+    let mut m = dj.mixer.lock().unwrap();
+    let mut buf = vec![0.; 9600];
+    for part in buf[..4800].chunks_mut(74) {
+        m.render(part);
+    }
+    assert!((m.decks[0].pos - 2700.).abs() < 1e-6);
+    assert_eq!(m.decks[0].state().brake_remaining_ms, 50);
+    assert_eq!(m.decks[1].state().brake_remaining_ms, 0);
+    m.render(&mut buf[4800..9598]);
+    assert!(m.decks[0].playing);
+    m.render(&mut buf[9598..]);
+    let d = &m.decks[0];
+    assert!(!d.playing && d.locked);
+    assert_eq!(d.rate, 1.5);
+    assert!((d.pos - 3600.).abs() < 1e-6);
+    assert!(buf[0] > 0.2 && buf[9598].abs() < 1e-6);
+    m.render(&mut buf);
+    assert!(buf.iter().all(|x| *x == 0.));
+}

@@ -142,6 +142,8 @@ impl Delay {
 pub struct Voice {
     pub audio: Option<Audio>,
     pub playing: bool,
+    brake_left: u32,
+    brake_total: u32,
     pub pos: f64,
     pub rate: f64,
     pub locked: bool,
@@ -168,6 +170,8 @@ impl Default for Voice {
         Self {
             audio: None,
             playing: false,
+            brake_left: 0,
+            brake_total: 0,
             pos: 0.,
             rate: 1.,
             locked: false,
@@ -205,7 +209,23 @@ impl Voice {
             ..Default::default()
         };
     }
+    pub fn brake(&mut self, ms: u32) -> Result<(), ApiError> {
+        if !self.playing || !(10..=5000).contains(&ms) {
+            return Err(bad());
+        }
+        if self.brake_left == 0 {
+            self.brake_total = ms * (RATE as u32 / 1000);
+            self.brake_left = self.brake_total;
+            self.stretch = Stretch::default();
+        }
+        Ok(())
+    }
+    pub fn pause(&mut self) {
+        self.playing = false;
+        self.brake_left = 0;
+    }
     pub fn seek(&mut self, pos: f64) {
+        self.brake_left = 0;
         self.pos = pos;
         self.low = [0.; 2];
         self.high = [0.; 2];
@@ -220,6 +240,7 @@ impl Voice {
         DeckState {
             song: self.audio.as_ref().map(|a| a.song.clone()),
             playing: self.playing,
+            brake_remaining_ms: self.brake_left.div_ceil(RATE as u32 / 1000),
             seconds: self.pos / RATE,
             duration: self.audio.as_ref().map_or(0, Audio::frames) as f64 / RATE,
             bpm: self.audio.as_ref().and_then(|a| a.bpm),
@@ -248,15 +269,26 @@ impl Voice {
         let Some(audio) = self.audio.as_ref() else {
             return [0.; 2];
         };
-        let pair = if self.locked && self.rate != 1. {
+        let end = audio.frames() as f64;
+        let pair = if self.brake_left == 0 && self.locked && self.rate != 1. {
             self.stretch.read(audio, self.pos)
         } else {
             audio.read(self.pos)
         };
-        self.pos += self.rate;
-        if self.pos >= audio.frames() as f64 {
-            self.playing = false;
-            self.pos = audio.frames() as f64;
+        if self.brake_left > 0 {
+            // Integrate the linear slowdown at each frame midpoint.
+            self.pos +=
+                self.rate * (f64::from(self.brake_left) - 0.5) / f64::from(self.brake_total);
+            self.brake_left -= 1;
+            if self.brake_left == 0 {
+                self.pause();
+            }
+        } else {
+            self.pos += self.rate;
+        }
+        if self.pos >= end {
+            self.pause();
+            self.pos = end;
         }
         pair
     }
@@ -334,6 +366,12 @@ impl Voice {
         if !self.playing {
             return [0.; 2];
         }
+        // Fade the last 5 ms including delay tails.
+        let brake_gain = if self.brake_left == 0 {
+            1.
+        } else {
+            ((self.brake_left - 1) as f32 / (RATE as f32 * 0.005)).min(1.)
+        };
         let frame = self.frame();
         let mut gain = 1.;
         if self.robot_mix > 0. {
@@ -368,7 +406,7 @@ impl Voice {
         }
         self.flanger.process(&mut pair);
         self.echo.process(&mut pair);
-        pair.map(|s| s * self.fader)
+        pair.map(|s| s * self.fader * brake_gain)
     }
 }
 struct Fade {
@@ -459,7 +497,7 @@ impl Mixer {
         let sign = if incoming == 1 { 1. } else { -1. };
         self.cross = sign * (2. * f.elapsed as f32 / f.frames as f32 - 1.);
         if f.elapsed == f.frames {
-            self.decks[from].playing = false;
+            self.decks[from].pause();
             self.fade = None;
         }
     }

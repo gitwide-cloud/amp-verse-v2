@@ -225,3 +225,7 @@ Added per-deck stereo flanging before echo, generated TypeScript and documented 
 ### Local Windows and Linux packages at 4aae641
 
 Built the unsigned Windows x64 desktop installer and server in Build/artifacts/Windows-alpha14-4aae641 and the matching server pair in Build/artifacts/Servers-alpha14-4aae641. Windows server reported 19 engines running. All 18 Playwright checks passed including independent DJ echo and flanger settings. The desktop WebView passed those controls plus clock, ping, echo and Lab checks with a disposable profile. Linux x86_64 passed static Debian checks for 394 required symbols and 393 versioned imports. Native Linux execution, installer execution and listening remain unverified. SHA256 manifests generated. Gitleaks reported no findings on scanned files and skipped binary content. No publishing.
+
+### DJ brake
+
+Added LocalUi brake and generated its TypeScript request and countdown field. Chose a 10–5000 ms range with a final 5 ms fade. A generated tone at 1.5x with key lock enabled stopped on output frame 4800 for a 100 ms brake across uneven callback sizes. The test checks midpoint, final position, silence, deck isolation, preserved settings and rejected parameters. Passed 15 DJ tests, 10 DJ AI tests and strict DJ Clippy. Local source only. Hardware listening and refreshed packages remain pending.
