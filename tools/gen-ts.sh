@@ -15,3 +15,5 @@ cargo run --quiet -p amp-ui --bin gen-ui > ui/api/ui.ts.tmp
 mv ui/api/ui.ts.tmp ui/api/ui.ts
 cargo run --quiet -p amp-genius --bin gen-genius > ui/api/genius.ts.tmp
 mv ui/api/genius.ts.tmp ui/api/genius.ts
+cargo run --quiet -p amp-stems --bin gen-stems > ui/api/stems.ts.tmp
+mv ui/api/stems.ts.tmp ui/api/stems.ts

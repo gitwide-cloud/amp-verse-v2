@@ -41,6 +41,10 @@ pub async fn start(host: Host) -> io::Result<Core> {
         .await
         .map_err(|_| io::Error::other("Playlists failed to start"))?;
     #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    core.install(|| amp_stems::Stems::new(!cfg!(any(feature = "server", feature = "full"))))
+        .await
+        .map_err(|_| io::Error::other("Stems failed to start"))?;
+    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
     core.install(amp_podcasts::Podcasts::default)
         .await
         .map_err(|_| io::Error::other("Podcasts failed to start"))?;

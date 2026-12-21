@@ -1,4 +1,4 @@
-mod decode;
+use amp_pcm as decode;
 pub mod dsp;
 mod episode;
 mod output;
@@ -40,13 +40,39 @@ impl Clip {
     }
 }
 async fn load(ctx: &Ctx, id: &str) -> Result<Clip, ApiError> {
-    let result = match ctx.ask("library", "song", json!({"id":id})).await {
+    load_part(ctx, id, StemPart::Original).await
+}
+async fn load_part(ctx: &Ctx, id: &str, part: StemPart) -> Result<Clip, ApiError> {
+    let response = if part == StemPart::Original {
+        ctx.ask("library", "song", json!({"id":id})).await
+    } else {
+        ctx.ask("stems", "render", json!({"id":id,"part":part}))
+            .await
+    };
+    let result = match response {
         Outcome::Ok(song) => song,
         Outcome::Error(e) => return Err(e),
     };
-    let path = result["path"].as_str().ok_or_else(failed)?.to_owned();
+    let mut path = std::path::PathBuf::from(result["path"].as_str().ok_or_else(failed)?);
+    let player_dir = ctx.data_dir();
     tokio::task::spawn_blocking(move || {
-        let samples = decode::decode(std::path::Path::new(&path)).map_err(|_| failed())?;
+        if part != StemPart::Original {
+            let root = player_dir
+                .parent()
+                .ok_or_else(failed)?
+                .canonicalize()
+                .map_err(|_| failed())?
+                .join("stems")
+                .join("render");
+            path = path.canonicalize().map_err(|_| failed())?;
+            if path.parent() != Some(root.as_path())
+                || path.extension().is_none_or(|ext| ext != "wav")
+                || !path.is_file()
+            {
+                return Err(failed());
+            }
+        }
+        let samples = decode::decode(&path).map_err(|_| failed())?;
         if samples.len() < 2 {
             return Err(failed());
         }
@@ -62,6 +88,7 @@ struct Mixer {
     status: Status,
     frame: usize,
     current: Option<Clip>,
+    part: StemPart,
     episode: Option<episode::Stream>,
     next: Option<Clip>,
     retired: Option<Clip>,
@@ -78,6 +105,7 @@ impl Default for Mixer {
             status: Status::Stopped,
             frame: 0,
             current: None,
+            part: StemPart::Original,
             episode: None,
             next: None,
             retired: None,
@@ -92,6 +120,7 @@ impl Mixer {
     fn state(&self) -> State {
         State {
             state: self.status,
+            part: self.part,
             song: self
                 .episode
                 .as_ref()
@@ -117,6 +146,7 @@ impl Mixer {
     }
     fn reset(&mut self) {
         self.current = None;
+        self.part = StemPart::Original;
         self.episode = None;
         self.next = None;
         self.status = Status::Stopped;
@@ -200,6 +230,7 @@ impl Mixer {
             if remaining == 1 && self.next.is_some() {
                 self.retired = self.current.take();
                 self.current = self.next.take();
+                self.part = StemPart::Original;
                 self.index += 1;
                 self.frame = overlap;
                 gain = next_gain;
@@ -358,10 +389,43 @@ impl Player {
         self.watch(ctx.clone());
         Ok(Value::Null)
     }
+    async fn set_stem(&mut self, ctx: &Ctx, part: StemPart) -> Result<Value, ApiError> {
+        let (index, id) = {
+            let m = self.mixer.lock().unwrap();
+            if m.current.is_none() || m.status == Status::Stopped {
+                return Err(bad());
+            }
+            if m.part == part {
+                return Ok(Value::Null);
+            }
+            (m.index, m.ids.get(m.index).ok_or_else(bad)?.clone())
+        };
+        // Keep the current audio flowing during render. A crossfade may advance the queue.
+        let clip = load_part(ctx, &id, part).await?;
+        let mut m = self.mixer.lock().unwrap();
+        if m.status == Status::Stopped || m.index != index || m.ids.get(index) != Some(&id) {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "The song changed while loading the stem.",
+            ));
+        }
+        let frame = m.frame;
+        if frame >= clip.frames() {
+            return Err(failed());
+        }
+        let previous = m.current.replace(clip);
+        m.part = part;
+        m.rewind(frame);
+        m.changed(ctx, false);
+        drop(m);
+        drop(previous);
+        Ok(Value::Null)
+    }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         let p = req.params;
         let name = req.method.as_str();
         match name {
+            "set_stem" => return self.set_stem(ctx, parse::<SetStem>(p)?.part).await,
             "play_episode" => {
                 if !matches!(req.origin, Origin::Engine { engine } if engine.as_str() == "podcasts")
                 {
@@ -556,6 +620,7 @@ impl Engine for Player {
             methods: [
                 "play",
                 "play_episode",
+                "set_stem",
                 "pause",
                 "stop",
                 "seek",
@@ -578,6 +643,9 @@ impl Engine for Player {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if name == "set_stem" {
+                    spec.timeout_ms = 120000;
+                }
                 if name == "play_episode" {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 60000;

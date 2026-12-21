@@ -140,8 +140,8 @@ pub fn blocks(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn tone() -> tempfile::NamedTempFile {
+#[cfg(any(test, feature = "fixture"))]
+pub fn tone() -> tempfile::NamedTempFile {
     let file = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
     let mut bytes = b"RIFF".to_vec();
     bytes.extend(16036u32.to_le_bytes());

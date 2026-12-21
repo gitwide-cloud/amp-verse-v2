@@ -54,3 +54,12 @@ test('Genius manages both private analysis engines', async ({page}) => {
     await expect(page.getByTestId('reply')).toHaveText(engine === 'genius' ? '[]' : /denied|allowed|permission/i)
   }
 })
+
+test('Stems waits for explicit requests', async ({page}) => {
+  await page.goto('http://127.0.0.1:18790/dev/engines')
+  await page.getByRole('combobox', {name:'Engine'}).selectOption('stems')
+  await page.getByRole('combobox', {name:'Method'}).selectOption('status')
+  await page.getByLabel('JSON params').fill('{}')
+  await page.getByRole('button', {name:'Send'}).click()
+  await expect(page.getByTestId('reply')).toHaveText(/"running":false/)
+})

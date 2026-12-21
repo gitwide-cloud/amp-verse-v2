@@ -79,3 +79,11 @@ Pending integration: the first-run screen and installer destination need Claude'
 PR #16 CI blocker: GitHub refused both push and PR jobs on Windows and Ubuntu before startup, citing account billing or a spending limit. The repository exposes zero self-hosted runners. Local Windows checks continue on V. WSL is unavailable. Merge and alpha.9 remain gated on green CI.
 
 Local verification for #16 on Windows: strict Clippy passed for all four changed engine crates. Quick passed 9 tests, Deep 18, Library 13 across the initial run and corrected scan fixture, manager 5. The sixth manager test could not store a mock key on V. A separate icacls probe reported unsupported owner-only ACLs. Storage fails closed and the test remains enabled on CI. No real key used. Four-minute release benchmarks on V measured Deep 1.907 s. Quick with other builds active measured 1.514, 1.070, 1.600 and 1.200 s. With builds stopped it passed three consecutive runs at 1.062, 0.986 and 0.919 s. The 1.5 s limit can be missed under NAS contention.
+
+## Phase H — Light stems (local branch phase-h)
+
+Branched from the unmerged Phase G work per Pedro. CI, PRs, merges and release packaging remain pending while GitHub Actions is unavailable. Add-on manager #17 deferred at Pedro's request, including after its five comments.
+
+Benchmarked three CPU model variants before implementation. See STEMS_MODELS.md. Added opt-in single-worker preparation, Lite delay, FIFO Opus cache, generated API, explicit playback switching and the shared amp-pcm decoder. Local Windows tests passed 7 Stems including verified FP16 inference and prepare/play, 11 Player and 2 PCM. Reconstruction noise power was below one millionth of input power for every quality. No real songs used.
+
+Limitations: the external runtime and verified model must be installed separately. No Pixel or laptop test. The Lite delay throttles starting songs, without changing OS thread priority. V1 three-part prepared archives are not modified or converted. Fresh preparations use the two-part cache. The new console scenario still needs a host run.

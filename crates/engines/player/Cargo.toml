@@ -13,8 +13,9 @@ tokio = { version="1", features=["rt","time","sync"] }
 ts-rs = { version="12", features=["serde-json-impl"] }
 ebur128 = "0.1"
 cpal = "=0.18.2"
-symphonia = { version = "0.5.5", features = ["all"] }
+amp-pcm={path="../../amp-pcm"}
 
 [dev-dependencies]
+amp-pcm={path="../../amp-pcm",features=["fixture"]}
 tempfile = "3"
 tokio = { version="1", features=["macros","rt-multi-thread"] }

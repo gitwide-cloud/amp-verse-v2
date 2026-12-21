@@ -2,7 +2,7 @@
   "name": "@amp/api",
   "private": true,
   "type": "module",
-  "exports": {".": "./client.ts", "./types": "./types.ts", "./library": "./library.ts", "./player": "./player.ts", "./playlists": "./playlists.ts", "./podcasts": "./podcasts.ts", "./ui": "./ui.ts", "./genius": "./genius.ts"},
+  "exports": {".": "./client.ts", "./types": "./types.ts", "./library": "./library.ts", "./player": "./player.ts", "./playlists": "./playlists.ts", "./podcasts": "./podcasts.ts", "./ui": "./ui.ts", "./genius": "./genius.ts", "./stems": "./stems.ts"},
   "dependencies": {"@tauri-apps/api": "^2.9.0"},
   "scripts": {"test": "vitest run"},
   "devDependencies": {"vitest": "^4.0.0"}

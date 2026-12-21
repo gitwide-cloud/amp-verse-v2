@@ -1,16 +1,17 @@
 [package]
 publish = false
 name = "amp-common"
-version = "2.0.0-alpha.9"
+version = "2.0.0-alpha.10"
 edition = "2024"
 
 [features]
 default = ["full"]
-lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui"]
-full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
-server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
+lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems"]
+full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
+server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
 
 [dependencies]
+amp-stems = { path = "../../crates/engines/stems", optional = true }
 amp-api = { path = "../../crates/amp-api" }
 amp-core = { path = "../../crates/amp-core" }
 tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "signal"] }
