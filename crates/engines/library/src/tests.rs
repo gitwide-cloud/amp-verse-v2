@@ -73,6 +73,13 @@ async fn folder_scan_search_edit_and_reopen() {
         ErrorCode::Denied
     );
     let shared = e.run(share("server"), &c).await.unwrap();
+    let continuation = || {
+        let mut req = share("server");
+        req.params["revision"] = shared["revision"].clone();
+        req
+    };
+    assert!(shared["revision"].is_string());
+    assert_eq!(e.run(continuation(), &c).await.unwrap(), shared);
     assert_eq!(shared["total"], 20);
     assert_eq!(shared["next_offset"], Value::Null);
     assert_eq!(shared["songs"].as_array().unwrap().len(), 1);
@@ -97,6 +104,10 @@ async fn folder_scan_search_edit_and_reopen() {
         json!({"id":id,"tags":{"artist":"Synth","rating":4}}),
     )
     .await;
+    assert_eq!(
+        e.run(continuation(), &c).await.unwrap_err().code,
+        ErrorCode::Busy
+    );
     call(
         &mut e,
         &c,

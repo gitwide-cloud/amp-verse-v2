@@ -276,3 +276,6 @@ Paired LAN Remote now routes client commands to the paired server via Core. DJ 2
 
 ### Library catalog sharing
 Library now prepares public rows and pagination for paired sync. Server retains the transport and a second field allowlist. The existing sync request and response stay compatible. Library passed 13 tests and Server passed 21 with one ignored. Checks cover a generated tone page, caller restrictions and local field exclusion. Generated Library TypeScript passed strict checking. Persistent imports, deltas and stable snapshots remain pending.
+
+### Catalog revision checks
+Library reuses one sorted index across pages. Paired clients can supply catalog_revision to detect changes and restart pagination without mixing two versions. Tests cover reuse, a tag edit invalidating the revision and Server forwarding the guard. Library passed 13 tests and Server passed 21 with one ignored. Both generated TypeScript files passed strict checking. Older clients omitting the revision retain unguarded pagination. Persistent client import and deltas remain pending.

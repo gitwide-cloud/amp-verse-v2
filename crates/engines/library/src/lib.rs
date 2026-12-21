@@ -214,6 +214,7 @@ fn scan(folder: &Path) -> Result<Vec<(data::Track, Location)>, ApiError> {
 }
 #[derive(Default)]
 pub struct LibraryEngine {
+    shared_order: Option<(String, Vec<usize>)>,
     folders: BTreeMap<PathBuf, String>,
     index: Index,
     last_scan: Option<u64>,
@@ -273,6 +274,7 @@ impl LibraryEngine {
             let tracks = tokio::task::spawn_blocking(move || scan(&root))
                 .await
                 .map_err(|_| failed())??;
+            self.shared_order = None;
             ctx.announce("library.changed", self.index.replace(&folder, tracks));
             ctx.announce(
                 "library.scan",
@@ -330,6 +332,7 @@ impl LibraryEngine {
                     self.folders.insert(folder, previous);
                     return Err(e);
                 }
+                self.shared_order = None;
                 ctx.announce("library.changed", self.index.replace(&folder, vec![]));
                 Ok(Value::Null)
             }
@@ -348,12 +351,27 @@ impl LibraryEngine {
                         "Only Server can request shared tracks.",
                     ));
                 }
-                let ShareCatalog { offset } = parse(p)?;
-                let (rows, _) = search::indices(&self.index.library, &self.index.docs, "", "");
+                let ShareCatalog {
+                    offset,
+                    revision: expected,
+                } = parse(p)?;
+                let (revision, rows) = self.shared_order.get_or_insert_with(|| {
+                    use std::hash::{BuildHasher, RandomState};
+                    let (order, _) = search::indices(&self.index.library, &self.index.docs, "", "");
+                    // Opaque generation identifier, never used for authorization.
+                    let generation = RandomState::new().hash_one(0_u64).to_string();
+                    (generation, order.into_iter().map(|(i, _)| i).collect())
+                });
+                if expected.as_ref().is_some_and(|value| value != revision) {
+                    return Err(ApiError::new(
+                        ErrorCode::Busy,
+                        "The library changed. Restart catalog sync from the first page.",
+                    ));
+                }
                 let total = rows.len();
                 let mut songs = Vec::new();
                 let mut bytes = 0;
-                for (i, _) in rows.into_iter().skip(offset).take(100) {
+                for &i in rows.iter().skip(offset).take(100) {
                     let row = self.index.row(i);
                     let track = CatalogTrack {
                         id: row.id,
@@ -375,6 +393,7 @@ impl LibraryEngine {
                 }
                 let next = offset + songs.len();
                 Ok(json!(CatalogPage {
+                    revision: revision.clone(),
                     total,
                     songs,
                     next_offset: (next < total).then_some(next)
@@ -480,6 +499,7 @@ impl LibraryEngine {
                             .into_owned()
                     });
                 self.index.docs[i] = search::document(track);
+                self.shared_order = None;
                 ctx.announce(
                     "library.changed",
                     Changed {

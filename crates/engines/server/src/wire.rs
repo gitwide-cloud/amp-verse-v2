@@ -44,6 +44,8 @@ pub struct Sync {
     pub since: u64,
     #[ts(optional)]
     pub catalog_offset: Option<usize>,
+    #[ts(optional)]
+    pub catalog_revision: Option<String>,
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
@@ -57,6 +59,7 @@ pub struct CatalogTrack {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct CatalogPage {
+    pub revision: String,
     pub total: usize,
     pub songs: Vec<CatalogTrack>,
     #[serde(default)]

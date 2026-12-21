@@ -146,6 +146,8 @@ pub struct Scan {
 }
 #[derive(Deserialize, TS)]
 pub struct ShareCatalog {
+    #[ts(optional)]
+    pub revision: Option<String>,
     pub offset: usize,
 }
 #[derive(Serialize, TS)]
@@ -160,6 +162,7 @@ pub struct CatalogTrack {
 }
 #[derive(Serialize, TS)]
 pub struct CatalogPage {
+    pub revision: String,
     pub total: usize,
     pub songs: Vec<CatalogTrack>,
     pub next_offset: Option<usize>,

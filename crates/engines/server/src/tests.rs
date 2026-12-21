@@ -274,18 +274,22 @@ async fn catalog_sync_uses_core_and_drops_local_paths() {
     assert!(p.get("catalog").is_none());
     assert!(fake.calls.lock().unwrap().is_empty());
     fake.replies.lock().unwrap().insert("library.share_catalog".into(),Outcome::Ok(json!({
-        "total":102,"next_offset":101,"songs":[{"id":"track","title":"Tone","size":80,"path":"private-folder","art":"private-art"}]
+        "revision":"v1","total":102,"next_offset":101,"songs":[{"id":"track","title":"Tone","size":80,"path":"private-folder","art":"private-art"}]
     })));
     let page = sync_page(
         &ctx,
-        parse(json!({"since":1,"catalog_offset":100})).unwrap(),
+        parse(json!({"since":1,"catalog_offset":100,"catalog_revision":"v1"})).unwrap(),
     )
     .await
     .unwrap();
     assert_eq!(page["catalog"]["next_offset"], 101);
     assert_eq!(page["catalog"]["songs"][0]["title"], "Tone");
     assert!(!page.to_string().contains("private"));
-    assert_eq!(fake.calls.lock().unwrap()[0].params, json!({"offset":100}));
+    assert_eq!(page["catalog"]["revision"], "v1");
+    assert_eq!(
+        fake.calls.lock().unwrap()[0].params,
+        json!({"offset":100,"revision":"v1"})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

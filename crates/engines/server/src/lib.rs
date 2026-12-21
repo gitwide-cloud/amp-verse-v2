@@ -430,7 +430,11 @@ async fn sync_page(ctx: &Ctx, params: Sync) -> Result<Value> {
     if let Some(offset) = params.catalog_offset {
         // Keep a typed allowlist at the network boundary too.
         let rows = ok(ctx
-            .ask("library", "share_catalog", json!({"offset":offset}))
+            .ask(
+                "library",
+                "share_catalog",
+                json!({"offset":offset,"revision":params.catalog_revision}),
+            )
             .await)?;
         let page: CatalogPage = serde_json::from_value(rows).map_err(|_| failed())?;
         result["catalog"] = json!(page);
