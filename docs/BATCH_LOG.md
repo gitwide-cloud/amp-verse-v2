@@ -205,3 +205,6 @@ Added LocalUi set_robot and per-deck robot_hz and robot_mix, including generated
 
 ### DJ deck lo-fi
 Added LocalUi set_lofi and deck state fields with generated TypeScript. The new regression reproduced the missing control before implementation. It verifies channel isolation, immediate fader response during sample hold, release on seek and reload, and invalid ranges. All 12 DJ and 10 DJ⚡Ai tests passed plus strict DJ Clippy. The portable builds still predate DJ robot and lo-fi.
+
+### DJ deck effects packaging f3d1537
+Staged unsigned Windows Full and Server under Windows-alpha14-f3d1537 and both servers under Servers-alpha14-f3d1537. Desktop WebView2 and browser console confirmed separate robot and lo-fi settings and bypass. All 18 Playwright checks passed on a fresh retry. The first run during the Linux build had 17 passes and one playlist failure. Core logged playlists.add failed after 758 ms, so the missing second announcement was not just a UI timeout. Cause unresolved. Linux ELF and archive checks passed, including 393 versioned imports. Hardware audio, Linux startup and installer execution remain untested.
