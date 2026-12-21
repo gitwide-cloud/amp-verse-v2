@@ -20,6 +20,7 @@ fn main() {
         Pad::decl(&cfg),
         Sample::decl(&cfg),
         Filter::decl(&cfg),
+        Robot::decl(&cfg),
         DeckState::decl(&cfg),
         State::decl(&cfg),
     ] {

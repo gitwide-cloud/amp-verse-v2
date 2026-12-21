@@ -306,6 +306,15 @@ impl Dj {
                 }
                 m.decks[deck as usize].hz = hz;
             }
+            "set_robot" => {
+                let Robot { deck, hz, mix } = parse(p)?;
+                if !(20..=2000).contains(&hz) || !(0.0..=1.).contains(&mix) {
+                    return Err(bad());
+                }
+                let voice = &mut m.decks[deck as usize];
+                voice.robot_hz = hz;
+                voice.robot_mix = mix;
+            }
             "set_fader" => {
                 let Fader { deck, value } = parse(p)?;
                 if !(0.0..=1.).contains(&value) {
@@ -371,6 +380,7 @@ impl Engine for Dj {
             "set_key_lock",
             "set_eq",
             "set_filter",
+            "set_robot",
             "set_fader",
             "set_crossfader",
             "outputs",

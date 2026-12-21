@@ -83,6 +83,9 @@ pub struct Voice {
     pub fader: f32,
     pub eq: [f32; 3],
     pub hz: f32,
+    pub robot_hz: u32,
+    pub robot_mix: f32,
+    robot_phase: u32,
     low: [f32; 2],
     high: [f32; 2],
     filter: [f32; 2],
@@ -99,6 +102,9 @@ impl Default for Voice {
             fader: 1.,
             eq: [0.; 3],
             hz: 20000.,
+            robot_hz: 100,
+            robot_mix: 0.,
+            robot_phase: 0,
             low: [0.; 2],
             high: [0.; 2],
             filter: [0.; 2],
@@ -118,6 +124,7 @@ impl Voice {
         self.low = [0.; 2];
         self.high = [0.; 2];
         self.filter = [0.; 2];
+        self.robot_phase = 0;
         self.stretch = Stretch::default();
     }
     pub fn state(&self) -> DeckState {
@@ -132,6 +139,8 @@ impl Voice {
             eq: self.eq,
             fader: self.fader,
             filter_hz: self.hz,
+            robot_hz: self.robot_hz,
+            robot_mix: self.robot_mix,
         }
     }
     fn frame(&mut self) -> [f32; 2] {
@@ -175,6 +184,13 @@ impl Voice {
             return [0.; 2];
         }
         let frame = self.frame();
+        let mut gain = self.fader;
+        if self.robot_mix > 0. {
+            // Advance once per output frame, independent of the source playback rate.
+            let carrier = (TAU * self.robot_phase as f32 / RATE as f32).cos();
+            self.robot_phase = (self.robot_phase + self.robot_hz) % RATE as u32;
+            gain *= 1. - self.robot_mix + self.robot_mix * carrier;
+        }
         std::array::from_fn(|ch| {
             self.low[ch] += alpha(200.) * (frame[ch] - self.low[ch]);
             self.high[ch] += alpha(2000.) * (frame[ch] - self.high[ch]);
@@ -182,12 +198,11 @@ impl Voice {
                 + (self.high[ch] - self.low[ch]) * g.eq[1]
                 + (frame[ch] - self.high[ch]) * g.eq[2];
             self.filter[ch] += g.cutoff * (value - self.filter[ch]);
-            self.fader
-                * if self.hz >= 20000. {
-                    value
-                } else {
-                    self.filter[ch]
-                }
+            gain * if self.hz >= 20000. {
+                value
+            } else {
+                self.filter[ch]
+            }
         })
     }
 }

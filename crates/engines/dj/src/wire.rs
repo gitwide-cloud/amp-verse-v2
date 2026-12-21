@@ -80,6 +80,12 @@ pub struct Filter {
     pub deck: Deck,
     pub hz: f32,
 }
+#[derive(Deserialize, TS)]
+pub struct Robot {
+    pub deck: Deck,
+    pub hz: u32,
+    pub mix: f32,
+}
 #[derive(Serialize, TS)]
 pub struct DeckState {
     pub song: Option<String>,
@@ -92,6 +98,8 @@ pub struct DeckState {
     pub eq: [f32; 3],
     pub fader: f32,
     pub filter_hz: f32,
+    pub robot_hz: u32,
+    pub robot_mix: f32,
 }
 #[derive(Serialize, TS)]
 pub struct State {

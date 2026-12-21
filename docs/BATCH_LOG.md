@@ -199,3 +199,6 @@ Fixed silent topic loss after a socket disconnect. The next request or subscript
 
 ### Browser recovery package refresh beb02b1
 Added a Playwright socket disconnect test. The old console stopped updating its clock after reconnecting. The rebuilt console restored the clock on the next Echo request. Svelte checks passed with zero warnings and errors, all 17 browser tests passed, and desktop WebView2 and Windows server smoke checks passed. Staged Windows-alpha14-beb02b1 and Servers-alpha14-beb02b1 under Build/artifacts. Verified the new asset name in both server binaries plus Linux archive, ELF, and Debian import checks. Linux startup and the unsigned installer remain untested.
+
+### DJ deck robot
+Added LocalUi set_robot and per-deck robot_hz and robot_mix, including generated types and API docs. The initial test reproduced an unknown command. All 11 DJ and 10 DJ⚡Ai tests now pass, including deck isolation, invalid settings, stereo phase across callback boundaries, double tempo and bypass. Strict DJ Clippy passed. Local source only. Hardware listening and packaged console checks remain pending.

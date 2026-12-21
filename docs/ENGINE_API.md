@@ -248,6 +248,7 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | set_key_lock | deck, on |
 | set_eq | deck, low, mid, high in dB from −24 to 12 |
 | set_filter | deck, hz from 20 to 20000 |
+| set_robot | deck, hz (whole 20–2000), mix (0–1). Sets stereo ring modulation after filtering. Mix 0 bypasses it. |
 | set_fader | deck, value from 0 to 1 |
 | set_crossfader | value from −1 to 1 |
 | outputs | {} returns output names |
@@ -257,7 +258,7 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | sample_trigger, sample_stop | pad |
 | state | {} returns a, b, manual, crossfader, scheduled, transitioning |
 
-dj.decks carries both decks at 10 Hz during playback. dj.ai may call load, play, pause and state. Only dj.ai can call set_auto {on}, transition {deck, at_seconds, duration, cue_seconds} and cancel_transition {}. Transition timing uses the outgoing track position and the incoming cue in seconds.
+dj.decks carries both decks at 10 Hz during playback. Each deck reports robot_hz and robot_mix. Loading a track resets these to 100 Hz and zero mix. Seeking restarts oscillator phase. Tempo changes leave the modulation frequency unchanged. dj.ai may call load, play, pause and state. Only dj.ai can call set_auto {on}, transition {deck, at_seconds, duration, cue_seconds} and cancel_transition {}. Transition timing uses the outgoing track position and the incoming cue in seconds.
 
 dj.ai methods allow LocalUi and authorized engine callers, with a 120 s timeout. External guest sessions require Remote. Actions return null unless noted.
 

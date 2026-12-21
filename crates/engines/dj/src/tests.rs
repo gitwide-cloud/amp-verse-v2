@@ -208,3 +208,43 @@ async fn controls_takeover_preview_sampler_and_live_notifications() {
     );
     dj.stop().await;
 }
+
+#[tokio::test]
+async fn robot_is_deck_local_and_keeps_output_frequency_at_double_tempo() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    let set = |hz, mix| request(false, "set_robot", json!({"deck":"a","hz":hz,"mix":mix}));
+    dj.run(set(1000, 1.0), &ctx).await.unwrap();
+    for (hz, mix) in [(19, 1.), (2001, 1.), (1000, -0.1), (1000, 1.1)] {
+        assert!(dj.run(set(hz, mix), &ctx).await.is_err());
+    }
+    let state = dj
+        .run(request(false, "state", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(state["a"]["robot_hz"], 1000);
+    assert_eq!(state["a"]["robot_mix"], 1.0);
+    assert_eq!(state["b"]["robot_mix"], 0.0);
+    {
+        let mut mixer = dj.mixer.lock().unwrap();
+        let mut audio = tone(0);
+        audio.samples = [0.4, -0.2].repeat(256);
+        mixer.decks[0].audio = Some(audio);
+        mixer.decks[0].rate = 2.;
+        mixer.decks[0].playing = true;
+        mixer.cross = -1.;
+        let mut buf = [0.; 98];
+        for part in buf.chunks_mut(14) {
+            mixer.render(part);
+        }
+        for (i, scale) in [(0, 1.), (12, 0.), (24, -1.), (36, 0.), (48, 1.)] {
+            assert!((buf[i * 2] - 0.4 * scale).abs() < 1e-5);
+            assert!((buf[i * 2 + 1] + 0.2 * scale).abs() < 1e-5);
+        }
+    }
+    dj.run(set(1000, 0.), &ctx).await.unwrap();
+    let mut buf = [0.; 8];
+    dj.mixer.lock().unwrap().render(&mut buf);
+    assert!((buf[6] - 0.4).abs() < 1e-5);
+}
