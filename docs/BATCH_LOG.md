@@ -29,3 +29,11 @@ Alpha.3 adds playback, a queue, output selection, crossfade and loudness in Lite
 Ten Player tests passed, including a paced null output, seek within 20 ms, four seconds of measured stereo overlap within 50 ms and normalized −8 and −20 LUFS tones within one LU of −14. Three browser tests passed. A temporary two-second WAV played through the server. Core logged the engine-origin lookup and the paused seek returned 1.22 s. Clippy and cargo deny passed.
 
 Hardware was not exercised. This decoder accepts mono and stereo and limits each decoded buffer to 256 MiB (about 11 minutes 39 seconds). Long podcasts need streaming playback. Handoff to DJ and station receivers belongs with those engines. Windows signing and GitHub plan limits remain open.
+
+[Alpha 3](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.3) followed [PR #5](https://github.com/gitwide-cloud/amp-verse-v2/pull/5). Pedro approved unsigned Windows installers for testing. Alpha 1 through 3 now include the matching unsigned CI installers with SHA-256 hashes. Future alphas follow this practice until signing is available.
+
+## Phase D · Playlists
+
+[Alpha 4](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.4) adds normal and smart playlists, learning, four import and export formats and playback via Core in every host. The engine shares the v1 data crate with Library and obtains configured roots via library.folders. See [sources](../crates/engines/playlists/SOURCES.md). Each playlist uses one library root. Reading members currently scans that root, so large network libraries may be slow. Learning updates are explicit via record_play.
+
+Five playlist tests passed on Windows. The shared suite passed 433 of 434 on V. The remaining queue fixture passed separately after fixing the fixture timestamp to avoid network filesystem timestamp changes. No queue behavior changed. The browser scenario checks the engine-origin player.set_queue log entry using a generated tone and the null device.

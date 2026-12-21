@@ -12,6 +12,7 @@ default = []
 knowledge-order-check = ["serde_json/preserve_order"]
 
 [dependencies]
+ts-rs = "12"
 amp-dj-policy = { path = "../../../amp-dj-policy" }
 url = "2"
 lofty = "0.25.5"

@@ -413,7 +413,7 @@ impl Engine for LibraryEngine {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if name == "song" {
+                if matches!(name, "song" | "folders") {
                     spec.allowed.push(OriginKind::Engine);
                 }
                 if name == "rescan" {

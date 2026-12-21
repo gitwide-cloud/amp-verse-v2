@@ -65,13 +65,14 @@ dependencies = [
 
 [[package]]
 name = "amp-common"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 dependencies = [
  "amp-api",
  "amp-core",
  "amp-demo",
  "amp-library",
  "amp-player",
+ "amp-playlists",
  "dirs 6.0.0",
  "tokio",
 ]
@@ -101,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -159,6 +160,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "ts-rs",
  "url",
  "uuid",
 ]
@@ -180,8 +182,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-playlists"
+version = "2.0.0-alpha.4"
+dependencies = [
+ "amp-engine-sdk",
+ "amp-library-data",
+ "async-trait",
+ "ctor 0.4.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ts-rs",
+]
+
+[[package]]
 name = "amp-server"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 dependencies = [
  "amp-api",
  "amp-common",

@@ -7,3 +7,5 @@ cargo run --quiet -p amp-library --bin gen-library > ui/api/library.ts.tmp
 mv ui/api/library.ts.tmp ui/api/library.ts
 cargo run --quiet -p amp-player --bin gen-player > ui/api/player.ts.tmp
 mv ui/api/player.ts.tmp ui/api/player.ts
+cargo run --quiet -p amp-playlists --bin gen-playlists > ui/api/playlists.ts.tmp
+mv ui/api/playlists.ts.tmp ui/api/playlists.ts

@@ -709,5 +709,6 @@ pub mod memory;
 pub mod mix_schedule;
 pub mod playlist_learning;
 pub mod smart;
+pub mod smart_cycle;
 pub mod stem_mix;
 pub mod transition_plan;

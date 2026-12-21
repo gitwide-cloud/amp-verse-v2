@@ -873,6 +873,13 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         for name in ["a.wav", "b.wav", "c.wav"] {
             std::fs::write(root.join(name), b"audio").unwrap();
+            // Pin the fixture timestamp so delayed SMB write times cannot simulate an edit.
+            std::fs::File::options()
+                .write(true)
+                .open(root.join(name))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+                .unwrap();
         }
         let file = dir.path().join("queue.ampdb");
         let q = Queue::open(&file, &root).unwrap();

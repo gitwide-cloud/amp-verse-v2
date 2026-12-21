@@ -101,3 +101,28 @@ All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Cal
 | settings | {} | Volume, device ID, crossfade and loudness settings |
 
 The player emits player.state with State on transport changes, player.position with Position at 4 Hz during playback and on seek, and player.queue with Queue on edits. Device and DSP preferences persist in Core settings.
+
+## Playlists · alpha.4
+
+All methods use a 120,000 ms timeout because the v1 reader can scan network folders. LocalUi can call every method. Engine callers can also use list, get, play and record_play. Library now allows Engine calls to folders. The generated [wire types](../ui/api/playlists.ts) include the filter fields and shapes.
+
+A playlist belongs to one registered Library root. IDs are opaque and include the root identity and playlist kind. Use the optional folder from library.folders for creation, import and preview. If omitted, those methods use the first available root in Library order. List includes all available roots unless filtered. Positions are zero-based. Smart playlists use v1 eligibility rules and saved membership. Their positions cannot be edited directly.
+
+| Method | Parameters | Result |
+|---|---|---|
+| list | {folder?} | Summary[] with id, name, smart and folder |
+| get | {id} | Details with playlist summary, song_ids and filters |
+| create | {name, folder?} | {id} for an empty playlist |
+| rename | {id, name} | {id} |
+| delete | {id} | {id} of removed playlist |
+| add | {id, song_ids, position?} | {id}, appending by default |
+| remove | {id, positions} | {id}, removing each selected position once |
+| move | {id, from, to} | {id}, using the final index for to |
+| create_smart | {name, filters, folder?} | {id} of saved rules |
+| smart_preview | {filters, limit, folder?} | {song_ids} in library order |
+| import | {path, folder?} | {id} of matched songs from an absolute UTF-8 M3U, M3U8, PLS or TXT file up to 4 MiB. Unmatched entries are skipped. |
+| export | {id, format, path} | {ok: true} for a new absolute path matching m3u, m3u8, pls or txt. Existing files are refused. |
+| play | {id, shuffle?} | {song_ids} after player.set_queue and player.play succeed through Core |
+| record_play | {id, song, minute, energy?, skipped?} | {id} after updating the v1 learning file unless learning is frozen. Song is a member ID and energy ranges from 1 to 10. |
+
+The playlists.changed announcement carries {id} after each saved edit or learning change. Refresh list after deletion. Filters are combined with AND. For example, a numeric tempo filter is {"type":"Number","field":"Bpm","min":110,"max":130}.
