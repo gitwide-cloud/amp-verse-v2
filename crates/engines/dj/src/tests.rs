@@ -354,3 +354,48 @@ async fn echo_uses_output_frames_and_discards_history_on_seek() {
     mixer.render(&mut buf);
     assert!(buf.iter().all(|x| *x == 0.));
 }
+
+#[tokio::test]
+async fn flanger_sweeps_in_output_time_and_clears_on_seek() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+
+    let mut audio = tone(0);
+    audio.samples.fill(0.);
+    audio.samples[8640..8642].copy_from_slice(&[0.5, -0.25]);
+    dj.mixer.lock().unwrap().decks[0].load(audio);
+    let set = |rate, depth, mix| {
+        request(
+            false,
+            "set_flanger",
+            json!({"deck":"a","rate_hz":rate,"depth_ms":depth,"mix":mix}),
+        )
+    };
+    dj.run(set(5., 9., 0.5), &ctx).await.unwrap();
+    for (rate, depth, mix) in [(0., 9., 1.), (5., 10., 1.), (1., 1., 1.1)] {
+        assert!(dj.run(set(rate, depth, mix), &ctx).await.is_err());
+    }
+    let state = dj
+        .run(request(false, "state", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(state["a"]["flanger_mix"], 0.5);
+    assert_eq!(state["b"]["flanger_mix"], 0.);
+    let mut mixer = dj.mixer.lock().unwrap();
+    mixer.decks[0].playing = true;
+    mixer.cross = -1.;
+    let mut buf = vec![0.; 9602];
+    for chunk in buf.chunks_mut(74) {
+        mixer.render(chunk);
+    }
+    // Half a 5 Hz cycle reaches the full 10 ms delay.
+    for i in [8640, 9600] {
+        assert!((buf[i] - 0.25).abs() < 1e-5 && (buf[i + 1] + 0.125).abs() < 1e-5);
+    }
+    mixer.decks[0].seek(4320.);
+    mixer.render(&mut buf[..2]);
+    mixer.decks[0].seek(6000.);
+    mixer.render(&mut buf[..1000]);
+    assert!(buf[..1000].iter().all(|x| *x == 0.));
+}

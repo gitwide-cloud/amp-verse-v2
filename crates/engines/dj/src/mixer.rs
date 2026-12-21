@@ -75,6 +75,40 @@ impl Stretch {
     }
 }
 #[derive(Default)]
+struct Sweep {
+    frames: Vec<[f32; 2]>,
+    pos: usize,
+    phase: f64,
+    rate: f32,
+    depth: f32,
+    mix: f32,
+}
+impl Sweep {
+    fn clear(&mut self) {
+        self.frames.fill([0.; 2]);
+        self.pos = 0;
+        self.phase = 0.;
+    }
+    fn process(&mut self, pair: &mut [f32; 2]) {
+        if self.mix == 0. {
+            return;
+        }
+        let sweep = 0.5 * (1. - (std::f64::consts::TAU * self.phase).cos());
+        let delay = (1. + sweep * f64::from(self.depth)) * RATE / 1000.;
+        let n = self.frames.len();
+        let near = (self.pos + n - delay as usize) % n;
+        let far = (near + n - 1) % n;
+        self.frames[self.pos] = *pair;
+        for (ch, sample) in pair.iter_mut().enumerate() {
+            let a = self.frames[near][ch];
+            let wet = a + (self.frames[far][ch] - a) * delay.fract() as f32;
+            *sample += (wet - *sample) * self.mix;
+        }
+        self.pos = (self.pos + 1) % n;
+        self.phase = (self.phase + f64::from(self.rate) / RATE).fract();
+    }
+}
+#[derive(Default)]
 struct Delay {
     frames: Vec<[f32; 2]>,
     pos: usize,
@@ -117,6 +151,7 @@ pub struct Voice {
     pub robot_hz: u32,
     pub robot_mix: f32,
     robot_phase: u32,
+    flanger: Sweep,
     echo: Delay,
     lofi_bits: u8,
     lofi_hold: u8,
@@ -142,6 +177,11 @@ impl Default for Voice {
             robot_hz: 100,
             robot_mix: 0.,
             robot_phase: 0,
+            flanger: Sweep {
+                rate: 0.5,
+                depth: 4.,
+                ..Default::default()
+            },
             echo: Delay {
                 ms: 250,
                 ..Default::default()
@@ -171,6 +211,7 @@ impl Voice {
         self.high = [0.; 2];
         self.filter = [0.; 2];
         self.robot_phase = 0;
+        self.flanger.clear();
         self.echo.clear();
         self.remaining = 0;
         self.stretch = Stretch::default();
@@ -189,6 +230,9 @@ impl Voice {
             filter_hz: self.hz,
             robot_hz: self.robot_hz,
             robot_mix: self.robot_mix,
+            flanger_rate_hz: self.flanger.rate,
+            flanger_depth_ms: self.flanger.depth,
+            flanger_mix: self.flanger.mix,
             echo_delay_ms: self.echo.ms,
             echo_feedback: self.echo.feedback,
             echo_mix: self.echo.mix,
@@ -232,6 +276,25 @@ impl Voice {
             eq: self.eq.map(|db| 10f32.powf(db.clamp(-24., 12.) / 20.)),
             cutoff: alpha(self.hz),
         }
+    }
+    pub fn set_flanger(&mut self, fx: Flanger) -> Result<(), ApiError> {
+        if !(0.05..=5.).contains(&fx.rate_hz)
+            || !(0.0..=9.).contains(&fx.depth_ms)
+            || !(0.0..=1.).contains(&fx.mix)
+        {
+            return Err(bad());
+        }
+        let f = &mut self.flanger;
+        if fx.mix == 0. {
+            f.clear();
+        } else {
+            // Maximum 10 ms delay plus one interpolation frame.
+            f.frames.resize(RATE as usize / 100 + 1, [0.; 2]);
+        }
+        f.rate = fx.rate_hz;
+        f.depth = fx.depth_ms;
+        f.mix = fx.mix;
+        Ok(())
     }
     pub fn set_echo(&mut self, fx: Echo) -> Result<(), ApiError> {
         if !(1..=2000).contains(&fx.delay_ms)
@@ -303,6 +366,7 @@ impl Voice {
                 *s = *s * (1. - self.lofi_mix) + wet * self.lofi_mix;
             }
         }
+        self.flanger.process(&mut pair);
         self.echo.process(&mut pair);
         pair.map(|s| s * self.fader)
     }

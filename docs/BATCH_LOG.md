@@ -217,3 +217,7 @@ A loopback harness held a generated playlist open without delete sharing for 650
 
 ### Live DJ echo
 Added LocalUi set_echo with independent per-deck stereo delays, generated TypeScript and deck state fields. The regression first reproduced the missing command. It now checks exact repeats across irregular audio callback boundaries at double playback rate, stereo feedback, deck isolation, seek clearing and rejected settings. All 13 DJ and 10 DJ⚡Ai tests passed plus strict DJ Clippy. Hardware listening and packaging remain pending.
+
+### Live DJ flanger
+
+Added per-deck stereo flanging before echo, generated TypeScript and documented the API. A synthetic impulse test first failed on the missing control and now checks both channels at the sweep peak across callback boundaries, invalid parameters, independent deck settings and seek reset. Passed 14 DJ and 10 DJ AI tests plus strict DJ Clippy across all targets. Local source only. Packaging and listening tests remain pending.

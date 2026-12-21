@@ -306,6 +306,10 @@ impl Dj {
                 }
                 m.decks[deck as usize].hz = hz;
             }
+            "set_flanger" => {
+                let fx: Flanger = parse(p)?;
+                m.decks[fx.deck as usize].set_flanger(fx)?;
+            }
             "set_echo" => {
                 let fx: Echo = parse(p)?;
                 m.decks[fx.deck as usize].set_echo(fx)?;
@@ -390,6 +394,7 @@ impl Engine for Dj {
             "set_filter",
             "set_robot",
             "set_lofi",
+            "set_flanger",
             "set_echo",
             "set_fader",
             "set_crossfader",
