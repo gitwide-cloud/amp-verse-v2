@@ -59,6 +59,26 @@ async fn folder_scan_search_edit_and_reopen() {
         call(&mut e, &c, "stats", json!({})).await["total_size"],
         32880
     );
+    let share = |caller: &str| Request {
+        id: 2,
+        engine: "library".parse().unwrap(),
+        method: "share_catalog".into(),
+        params: json!({"offset":19}),
+        origin: Origin::Engine {
+            engine: caller.parse().unwrap(),
+        },
+    };
+    assert_eq!(
+        e.run(share("remote"), &c).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    let shared = e.run(share("server"), &c).await.unwrap();
+    assert_eq!(shared["total"], 20);
+    assert_eq!(shared["next_offset"], Value::Null);
+    assert_eq!(shared["songs"].as_array().unwrap().len(), 1);
+    for field in ["path", "art", "on", "cues"] {
+        assert!(shared["songs"][0].get(field).is_none());
+    }
     let page = call(
         &mut e,
         &c,

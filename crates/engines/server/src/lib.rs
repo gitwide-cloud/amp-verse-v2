@@ -428,24 +428,11 @@ async fn sync_page(ctx: &Ctx, params: Sync) -> Result<Value> {
     let mut result =
         json!({"since":params.since,"time":now(),"remote":ctx.settings().get()["remote"]});
     if let Some(offset) = params.catalog_offset {
-        // Project only public fields. Library rows also contain local paths and artwork.
+        // Keep a typed allowlist at the network boundary too.
         let rows = ok(ctx
-            .ask("library", "songs", json!({"offset":offset,"limit":100}))
+            .ask("library", "share_catalog", json!({"offset":offset}))
             .await)?;
-        let mut page: CatalogPage = serde_json::from_value(rows).map_err(|_| failed())?;
-        let mut bytes = 0;
-        for (i, track) in page.songs.iter().enumerate() {
-            bytes += serde_json::to_vec(track).map_err(|_| failed())?.len();
-            if bytes > 512 * 1024 {
-                page.songs.truncate(i);
-                break;
-            }
-        }
-        if page.songs.is_empty() && offset < page.total {
-            return Err(failed());
-        }
-        let next = offset.checked_add(page.songs.len()).ok_or_else(bad)?;
-        page.next_offset = (next < page.total).then_some(next);
+        let page: CatalogPage = serde_json::from_value(rows).map_err(|_| failed())?;
         result["catalog"] = json!(page);
     }
     Ok(result)

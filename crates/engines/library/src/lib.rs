@@ -341,6 +341,45 @@ impl LibraryEngine {
                 };
                 self.rescan(roots, ctx).await
             }
+            "share_catalog" => {
+                if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Server can request shared tracks.",
+                    ));
+                }
+                let ShareCatalog { offset } = parse(p)?;
+                let (rows, _) = search::indices(&self.index.library, &self.index.docs, "", "");
+                let total = rows.len();
+                let mut songs = Vec::new();
+                let mut bytes = 0;
+                for (i, _) in rows.into_iter().skip(offset).take(100) {
+                    let row = self.index.row(i);
+                    let track = CatalogTrack {
+                        id: row.id,
+                        title: row.title,
+                        artist: row.artist,
+                        size: row.size,
+                        bpm: row.bpm,
+                        key: row.key,
+                        energy: row.energy,
+                    };
+                    bytes += serde_json::to_vec(&track).map_err(|_| failed())?.len();
+                    if bytes > 512 * 1024 {
+                        break;
+                    }
+                    songs.push(track);
+                }
+                if songs.is_empty() && offset < total {
+                    return Err(failed());
+                }
+                let next = offset + songs.len();
+                Ok(json!(CatalogPage {
+                    total,
+                    songs,
+                    next_offset: (next < total).then_some(next)
+                }))
+            }
             "songs" => {
                 let Songs {
                     query,
@@ -492,6 +531,7 @@ impl Engine for LibraryEngine {
                 "folders",
                 "rescan",
                 "songs",
+                "share_catalog",
                 "song",
                 "set_tags",
                 "set_cues",
@@ -509,6 +549,9 @@ impl Engine for LibraryEngine {
                 if matches!(name, "apply_analysis" | "undo_analysis") {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 120_000;
+                }
+                if name == "share_catalog" {
+                    spec.allowed = vec![OriginKind::Engine];
                 }
                 if name == "rescan" {
                     spec.timeout_ms = 300_000
