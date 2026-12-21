@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "amp-common"
-version = "2.0.0-alpha.6"
+version = "2.0.0-alpha.7"
 dependencies = [
  "amp-api",
  "amp-core",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.6"
+version = "2.0.0-alpha.7"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -218,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.6"
+version = "2.0.0-alpha.7"
 dependencies = [
  "amp-api",
  "amp-common",

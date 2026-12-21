@@ -35,7 +35,13 @@ test('library scans a temporary tone and finds it by title', async ({ page }) =>
   await expect(reply).toContainText('"songs":1')
   await send('songs', {query:'Fixture Tone', offset:0, limit:5})
   await expect(reply).toContainText('"title":"Fixture Tone"')
-  const song = JSON.parse(await reply.innerText()).songs[0].id
+  const pageResult = JSON.parse(await reply.innerText())
+  expect(pageResult.did_you_mean).toBeNull()
+  expect(pageResult.songs[0]).toMatchObject({
+    artist:null, bpm:null, key:null, energy:null, cues:0, cues_yours:false,
+    analysis:'waiting', on:['This PC'], art:null, match:'exact'
+  })
+  const song = pageResult.songs[0].id
   const engine = page.getByRole('combobox', { name: 'Engine' })
   await engine.selectOption('player')
   await send('set_output', {device_id:'null'})

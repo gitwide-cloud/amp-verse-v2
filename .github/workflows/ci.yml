@@ -48,6 +48,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Release library page latency
+        if: runner.os == 'Linux'
+        run: cargo test --release -p amp-library --lib first_page -- --nocapture
       - shell: bash
         run: |
           bash tools/gen-ts.sh

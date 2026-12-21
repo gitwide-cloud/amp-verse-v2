@@ -163,3 +163,9 @@ LocalUi only. Every method has a 5000 ms timeout. See [generated types](../ui/ap
 Layout uses positive dimensions in logical pixels and input touch, pointer, remote or keyboard. Core settings for ui can supply layouts keyed by client ID, then a global layout. The value auto selects device detection. A TV flag or remote input gives tv. Touch with a shorter side below 720 gives phone. Otherwise the web flag gives web and the default is desktop.
 
 Client IDs, theme names and state keys are nonblank, at most 128 UTF-8 bytes and free of control characters. The complete serialized JSON state must fit in 65,536 bytes per client. A rejected update leaves previous values intact. A saved theme change emits ui.theme with {name}.
+
+## Library row fields · alpha.7
+
+The library.songs page adds did_you_mean, null until a correction is available. Each SongRow adds nullable artist, bpm, Camelot key, energy on a 1–10 scale and art. Art is a PNG data URL generated at scan time, bounded to 48 pixels per side. Identical artwork in a scan shares one thumbnail. Cues is a count on the row, while library.song keeps its cues array. cues_yours indicates manual cues. Match is exact until the shared matcher finds fuzzy hits.
+
+Until Genius is installed, analysis is waiting, stats.analysed is null and stats.waiting equals the song count. The analysis type also accepts running, done, yours, new_cues and failed. Until Server is installed, on contains This PC and stats.devices is 1. Existing origins and timeouts are unchanged.

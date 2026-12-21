@@ -41,7 +41,34 @@ pub struct SetCues {
     pub cues: Value,
 }
 #[derive(Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Analysis {
+    Done,
+    Yours,
+    NewCues,
+    Waiting,
+    Running,
+    Failed,
+}
+#[derive(Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Match {
+    Exact,
+    Fuzzy,
+}
+#[derive(Serialize, TS)]
 pub struct SongRow {
+    pub artist: Option<String>,
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    pub energy: Option<f64>,
+    pub cues: usize,
+    pub cues_yours: bool,
+    pub analysis: Analysis,
+    pub on: Vec<String>,
+    pub art: Option<String>,
+    #[serde(rename = "match")]
+    pub matched: Match,
     pub id: String,
     pub title: String,
     pub path: String,
@@ -49,6 +76,7 @@ pub struct SongRow {
 }
 #[derive(Serialize, TS)]
 pub struct Page {
+    pub did_you_mean: Option<String>,
     pub total: usize,
     pub songs: Vec<SongRow>,
 }
@@ -87,14 +115,19 @@ pub struct Preparation {
 }
 #[derive(Serialize, TS)]
 pub struct Song {
-    #[serde(flatten)]
-    pub row: SongRow,
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub size: u64,
     pub tags: Tags,
     pub cues: Vec<Cue>,
     pub preparation: Preparation,
 }
 #[derive(Serialize, TS)]
 pub struct Stats {
+    pub devices: usize,
+    pub analysed: Option<usize>,
+    pub waiting: usize,
     pub folders: usize,
     pub songs: usize,
     pub total_size: u64,

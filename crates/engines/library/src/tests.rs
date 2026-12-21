@@ -93,10 +93,41 @@ async fn folder_scan_search_edit_and_reopen() {
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     let key = data::artwork::save(&root, &png.into_inner()).unwrap();
+    saved.bpm = Some(128.);
+    saved.harmonic_key = Some("8A".into());
+    saved.extensions.insert("energy".into(), json!(0.5));
     saved.extensions.insert("artwork_id".into(), json!(key));
     data::preparation::save(&root, Path::new("Tone 09.wav"), &saved).unwrap();
     let mut e = LibraryEngine::default();
     e.start(c.clone()).await.unwrap();
+    let page = call(
+        &mut e,
+        &c,
+        "songs",
+        json!({"query":"tone 09","offset":0,"limit":5}),
+    )
+    .await;
+    let row = &page["songs"][0];
+    assert_eq!(row["artist"], "Synth");
+    assert_eq!(row["key"], "8A");
+    assert_eq!(row["bpm"], 128.);
+    assert_eq!(row["energy"], 5.5);
+    assert_eq!(row["cues"], 1);
+    assert_eq!(row["cues_yours"], true);
+    assert_eq!(row["analysis"], "waiting");
+    assert_eq!(row["on"], json!(["This PC"]));
+    assert_eq!(row["match"], "exact");
+    assert!(
+        row["art"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert_eq!(page.get("did_you_mean"), Some(&Value::Null));
+    let stats = call(&mut e, &c, "stats", json!({})).await;
+    assert_eq!(stats["devices"], 1);
+    assert_eq!(stats["waiting"], 20);
+    assert_eq!(stats.get("analysed"), Some(&Value::Null));
     let song = call(&mut e, &c, "song", params).await;
     assert_eq!(song["tags"]["rating"], 4);
     assert_eq!(song["cues"][0]["id"], "intro");
@@ -141,6 +172,7 @@ async fn first_page_through_engine() {
                 preparation: Default::default(),
             },
             Location {
+                art: None,
                 folder: PathBuf::new(),
                 root: PathBuf::new(),
                 relative: path,
