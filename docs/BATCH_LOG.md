@@ -221,3 +221,7 @@ Added LocalUi set_echo with independent per-deck stereo delays, generated TypeSc
 ### Live DJ flanger
 
 Added per-deck stereo flanging before echo, generated TypeScript and documented the API. A synthetic impulse test first failed on the missing control and now checks both channels at the sweep peak across callback boundaries, invalid parameters, independent deck settings and seek reset. Passed 14 DJ and 10 DJ AI tests plus strict DJ Clippy across all targets. Local source only. Packaging and listening tests remain pending.
+
+### Local Windows and Linux packages at 4aae641
+
+Built the unsigned Windows x64 desktop installer and server in Build/artifacts/Windows-alpha14-4aae641 and the matching server pair in Build/artifacts/Servers-alpha14-4aae641. Windows server reported 19 engines running. All 18 Playwright checks passed including independent DJ echo and flanger settings. The desktop WebView passed those controls plus clock, ping, echo and Lab checks with a disposable profile. Linux x86_64 passed static Debian checks for 394 required symbols and 393 versioned imports. Native Linux execution, installer execution and listening remain unverified. SHA256 manifests generated. Gitleaks reported no findings on scanned files and skipped binary content. No publishing.
