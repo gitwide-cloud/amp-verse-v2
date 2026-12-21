@@ -181,3 +181,6 @@ Optional project_render robot applies stereo ring modulation after the master fi
 
 ### Lab effects package refresh 23ecd33
 Staged Windows Full, unsigned NSIS and Windows Server under Build/artifacts/Windows-alpha14-23ecd33 and both x64 servers under Servers-alpha14-23ecd33. The combined robot, lo-fi and echo console regression failed against the older build and passed with exact stereo samples on Windows Server and desktop WebView2. All 16 browser tests and the packaged server smoke test passed. Checksums verified and Gitleaks found no leaks in scanned content. Linux archive, permissions, 394 symbol names and 393 versioned imports checked. No Linux launch or installer execution.
+
+### Lab stereo reverb
+Added optional project_render reverb after echo and regenerated TypeScript. The impulse regression first reproduced the missing tail. It now checks stereo decay, exact bypass duration and samples, and invalid settings. All 12 Lab tests and strict all-target Clippy passed. Local source only. Listening quality and packaged builds with reverb remain unverified.

@@ -16,6 +16,7 @@ fn main() {
         Echo::decl(&c),
         LoFi::decl(&c),
         Robot::decl(&c),
+        Reverb::decl(&c),
         Render::decl(&c),
         Split::decl(&c),
         Audition::decl(&c),

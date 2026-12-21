@@ -135,7 +135,47 @@ pub struct Robot {
     pub mix: f32,
 }
 #[derive(Deserialize, TS)]
+pub struct Reverb {
+    pub decay_ms: u32,
+    pub mix: f32,
+}
+
+struct Room {
+    lines: [Vec<f32>; 4],
+    feedback: [f32; 4],
+    mix: f32,
+}
+impl Room {
+    fn new(r: Reverb) -> Self {
+        // Unequal delay lengths at 48 kHz. Each line loses 60 dB over decay_ms.
+        let lengths = [1187, 1429, 1699, 1999];
+        Self {
+            lines: lengths.map(|n| vec![0.; n]),
+            feedback: lengths.map(|n| 0.001_f32.powf(n as f32 / (48. * r.decay_ms as f32))),
+            mix: r.mix,
+        }
+    }
+    fn apply(&mut self, frame: usize, [left, right]: [f32; 2]) -> [f32; 2] {
+        let delayed = self.lines.each_ref().map(|line| line[frame % line.len()]);
+        // A Householder reflection spreads energy without amplifying feedback.
+        let half_sum = delayed.iter().sum::<f32>() * 0.5;
+        let input = [left, right, left, -right];
+        for (i, line) in self.lines.iter_mut().enumerate() {
+            let slot = frame % line.len();
+            line[slot] = input[i] + self.feedback[i] * (delayed[i] - half_sum);
+        }
+        let [a, b, c, d] = delayed;
+        [
+            left * (1. - self.mix) + (a + c) * 0.5 * self.mix,
+            right * (1. - self.mix) + (b - d) * 0.5 * self.mix,
+        ]
+    }
+}
+
+#[derive(Deserialize, TS)]
 pub struct Render {
+    #[ts(optional)]
+    pub reverb: Option<Reverb>,
     #[ts(optional)]
     pub robot: Option<Robot>,
     #[ts(optional)]
@@ -226,7 +266,19 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
             .map_err(|_| failed())?;
     let mut block = [0f32; 8192];
     let dry_end = end;
-    let end = end + tail;
+    let (mut room, ring_out) = match params.reverb {
+        Some(r) if (100..=5000).contains(&r.decay_ms) && (0.0..=1.0).contains(&r.mix) => {
+            if r.mix == 0. {
+                (None, 0)
+            } else {
+                let frames = r.decay_ms * 48;
+                (Some(Room::new(r)), frames)
+            }
+        }
+        Some(_) => return Err(bad()),
+        None => (None, 0),
+    };
+    let end = end + tail + ring_out;
     for from in (0..end).step_by(4096) {
         let to = end.min(from + 4096);
         block.fill(0.);
@@ -242,6 +294,7 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
             }
         }
         let mut modulation = 1.0;
+        let mut stereo = [0.; 2];
         for (i, &s) in block[..(to - from) as usize * 2].iter().enumerate() {
             let ch = i % 2;
             let frame = from + (i / 2) as u32;
@@ -273,8 +326,16 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
                 }
                 cursor = (cursor + 1) % pending.len();
             }
-            out.write_sample(mixed.round() as i16)
-                .map_err(|_| failed())?
+            stereo[ch] = mixed;
+            if ch == 1 {
+                if let Some(room) = &mut room {
+                    stereo = room.apply(frame as usize, stereo);
+                }
+                for sample in stereo {
+                    out.write_sample(sample.round() as i16)
+                        .map_err(|_| failed())?;
+                }
+            }
         }
     }
     out.finalize().map_err(|_| failed())?;

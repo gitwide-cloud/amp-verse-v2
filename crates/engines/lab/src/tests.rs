@@ -374,3 +374,50 @@ async fn robot_modulation_shares_phase_across_channels_and_blocks() {
         assert!(lab.run("project_render", invalid, &ctx).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn reverb_has_a_decaying_stereo_tail_and_a_true_bypass() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    lab.run("record_start", json!({}), &ctx).await.unwrap();
+    lab.run("push_pcm", json!({"samples":[24000,0]}), &ctx)
+        .await
+        .unwrap();
+    let rec = lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let mut project = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    project["clips"] = json!([{"recording":rec["recording"],"track":0,"start":0,"offset":0,"frames":1,"gain":1,"fade_in":0,"fade_out":0}]);
+    lab.run("project_save", project.clone(), &ctx)
+        .await
+        .unwrap();
+    let mut p = json!({"project":project["project"],"reverb":{"decay_ms":500,"mix":0.5}});
+    let rec = lab.run("project_render", p.clone(), &ctx).await.unwrap();
+    let data = lab.run("read_audio", rec, &ctx).await.unwrap();
+    let samples = data["samples"].as_array().unwrap();
+    assert_eq!(samples.len(), 48002);
+    assert_eq!(&samples[..2], &[12000, 0]);
+    let energy = |slice: &[Value], ch| {
+        slice
+            .iter()
+            .skip(ch)
+            .step_by(2)
+            .map(|s| s.as_i64().unwrap().pow(2))
+            .sum::<i64>()
+    };
+    for ch in 0..2 {
+        let early = energy(&samples[2..16002], ch);
+        let late = energy(&samples[32002..], ch);
+        assert!(late > 0 && early > late * 100);
+    }
+    p["reverb"]["mix"] = json!(0);
+    let rec = lab.run("project_render", p.clone(), &ctx).await.unwrap();
+    assert_eq!(
+        lab.run("read_audio", rec, &ctx).await.unwrap()["samples"],
+        json!([24000, 0])
+    );
+    for (key, value) in [("decay_ms", 99), ("decay_ms", 5001), ("mix", 2)] {
+        let mut invalid = p.clone();
+        invalid["reverb"][key] = json!(value);
+        assert!(lab.run("project_render", invalid, &ctx).await.is_err());
+    }
+}
