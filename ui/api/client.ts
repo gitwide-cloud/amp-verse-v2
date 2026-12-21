@@ -1,5 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import type { ExportWav, WavChunk } from './lab'
 import type { Envelope, Announcement, Reply, Request } from './types'
 
 type Send = (message: Envelope) => Promise<void>
@@ -80,4 +81,25 @@ export async function subscribe(topics: string[], cb: Listener) {
     const removed = topics.filter(topic => !remaining.has(topic))
     if (removed.length) await send({ kind: 'unsubscribe', topics: removed })
   }
+}
+
+/** Pull one WAV chunk at a time. Break the loop to stop, or resume at the next unwritten byte. */
+export async function* exportWav({ recording, byte_offset = 0 }: ExportWav) {
+  let total: number | undefined
+  do {
+    const reply = await request('lab', 'export_wav', { recording, byte_offset })
+    if ('error' in reply) throw new Error(reply.error.message)
+    const chunk = reply.ok as WavChunk
+    if (!chunk || chunk.byte_offset !== byte_offset ||
+        !Number.isSafeInteger(chunk.total_bytes) || chunk.total_bytes > 0xffffffff ||
+        (total !== undefined && total !== chunk.total_bytes) ||
+        !Array.isArray(chunk.bytes) || !chunk.bytes.length || chunk.bytes.length > 65536 ||
+        byte_offset + chunk.bytes.length > chunk.total_bytes ||
+        !chunk.bytes.every(x => Number.isInteger(x) && x >= 0 && x <= 255)) {
+      throw new Error('Invalid WAV chunk')
+    }
+    total = chunk.total_bytes
+    yield { byte_offset, total_bytes: total, bytes: Uint8Array.from(chunk.bytes) }
+    byte_offset += chunk.bytes.length
+  } while (byte_offset < total)
 }

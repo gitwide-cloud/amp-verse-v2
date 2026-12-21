@@ -190,3 +190,6 @@ LocalUi export_wav returns original file bytes in resumable chunks up to 64 KiB.
 
 ### WAV and reverb package refresh 8a1086f
 Staged portable Windows Full, unsigned NSIS and server in Build/artifacts/Windows-alpha14-8a1086f and both servers in Servers-alpha14-8a1086f. Desktop WebView2 and all 16 packaged Windows server browser tests passed, including Lab reverb and WAV byte checks. Server smoke, checksums, Linux archive, 394 symbol names and 393 versioned imports passed. Gitleaks found nothing in the content it scanned. Linux execution and installer execution remain untested. The console returns WAV chunks and has no file-save dialog.
+
+### Streaming WAV client
+Added exportWav to @amp/api so a screen can pull validated WAV chunks, stop and resume without buffering a whole recording. Seven client tests and strict TypeScript passed. A local Node harness against packaged Windows Server 8a1086f stopped after 65,536 bytes, resumed over the WebSocket client and verified all 34,000 generated samples. No screens changed. File selection and writing remain with the caller.

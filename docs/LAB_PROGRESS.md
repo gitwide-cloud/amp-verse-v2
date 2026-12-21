@@ -26,6 +26,8 @@ For WAV export, use the recording ID from record_stop or project_render. Start a
 
 Each clip holds recording, track (0–31), start on the timeline, offset into the recording, frames, linear gain (0–4), fade_in and fade_out lengths. Adjust offset and frames to trim, change start to move and reuse a recording for repeated samples. Both fade lengths default conceptually to zero and must be sent explicitly. Split outside fade regions to preserve the existing envelope. A project supports 256 clips and one hour. Overlaps mix additively with final saturation to 16 bits. Save accepts the entire clip list. Keep the project ID in client state.
 
+The shared client exports exportWav from @amp/api. Pass {recording, byte_offset?} and iterate with for await. Each result has bytes as Uint8Array, byte_offset and total_bytes. Await the destination write before requesting the next chunk. Save byte_offset + bytes.length after each successful write to resume. Breaking the loop stops further reads.
+
 Optional project_render reverb takes {decay_ms,mix}. A stereo room effect follows echo. Choose 100–5000 whole milliseconds for the nominal 60 dB decay and a wet mix from 0 to 1. The render adds decay_ms after the last echo. Omission or mix 0 bypasses the effect without adding frames.
 
 Optional project_render robot takes {hz,mix}. It applies ring modulation after EQ and filtering. Both channels use the same cosine oscillator at 20–2000 whole Hz, aligned to project frame zero. Set mix from 0 (dry) to 1 (fully modulated). Omit robot to bypass it.
