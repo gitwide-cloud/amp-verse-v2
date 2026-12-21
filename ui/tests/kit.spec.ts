@@ -22,7 +22,27 @@ test('☰ menu is anchored to its button', async ({ page }) => {
   await expect(button).toBeFocused()
 })
 
-test('library shows a calm message when its engine is missing', async ({ page }) => {
+test('music screen loads from the Library engine and explains an empty library', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/')
-  await expect(page.getByText(/Library engine isn't in this build yet|No music yet|songs across/)).toBeVisible()
+  await expect(page.getByText(/No music yet|songs across/).first()).toBeVisible()
+})
+
+test('hold to confirm: a quick tap does nothing, holding confirms', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/#/dev/kit')
+  const button = page.getByRole('button', { name: /Hold to delete/ })
+  await button.click()
+  await page.waitForTimeout(400)
+  await expect(page.getByTestId('deleted')).toHaveText('Nothing removed yet')
+  await button.hover()
+  await page.mouse.down()
+  await page.waitForTimeout(1100)
+  await page.mouse.up()
+  await expect(page.getByTestId('deleted')).toHaveText('Song removed')
+})
+
+test('button turns into a progress bar, then shows the result', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/#/dev/kit')
+  await page.getByRole('button', { name: 'Prepare stems' }).click()
+  await expect(page.getByRole('progressbar', { name: 'Preparing stems' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Stems ready ✓' })).toBeVisible({ timeout: 4000 })
 })

@@ -12,6 +12,16 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { place, type Placement } from './anchor'
+  import { DUR, POP_SCALE, easeOut, reducedMotion } from './motion'
+
+  // Closing mirrors opening: shrink back toward the ☰ to 0.95 and fade.
+  function shrink(_node: Element) {
+    return { duration: reducedMotion() ? 0 : DUR.fast, easing: easeOut,
+      css: (t: number) => `opacity:${t};transform:scale(${POP_SCALE + (1 - POP_SCALE) * t})` }
+  }
+  function fade(_node: Element) {
+    return { duration: reducedMotion() ? 0 : DUR.fast, css: (t: number) => `opacity:${t}` }
+  }
 
   interface Props {
     anchor: HTMLElement      // the ☰ button the menu belongs to
@@ -87,10 +97,11 @@
 </script>
 
 <div class="layer" {@attach portal}>
-  <button class="scrim" aria-label="Close menu" tabindex="-1" onclick={onclose}></button>
+  <button class="scrim" aria-label="Close menu" tabindex="-1" onclick={onclose} out:fade|global></button>
   <div
     bind:this={sheet}
     class={['sheet', { above: p?.side === 'above', ready: !!p }]}
+    out:shrink|global
     role="dialog"
     aria-modal="true"
     aria-label="{title} options"
@@ -130,7 +141,7 @@
   .layer { position: fixed; inset: 0; z-index: 1000; }
   .scrim {
     position: absolute; inset: 0; width: 100%; border: 0; cursor: default;
-    background: var(--amp-scrim); animation: fade .18s ease-out;
+    background: var(--amp-scrim); animation: fade-in var(--amp-dur-fast) var(--amp-ease-out);
   }
   .sheet {
     position: fixed; display: flex; flex-direction: column;
@@ -138,7 +149,7 @@
     border-radius: var(--amp-radius-xl); box-shadow: var(--amp-shadow-menu);
     visibility: hidden;
   }
-  .sheet.ready { visibility: visible; animation: grow .22s var(--amp-ease-pop); }
+  .sheet.ready { visibility: visible; animation: grow var(--amp-dur) var(--amp-ease-out); }
   .notch {
     position: absolute; left: calc(var(--notch) - 8px); top: -8px;
     width: 16px; height: 16px; transform: rotate(45deg);
@@ -170,6 +181,7 @@
   .items button:disabled { color: var(--amp-text-dim); cursor: default; }
   .hint { color: var(--amp-text-dim); font-size: 13px; }
   .divider { height: 1px; background: var(--amp-line); margin: 6px 8px; }
-  @keyframes grow { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: none; } }
-  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  /* Origin aware: grows out of the ☰ (transform-origin is set to its center) from 0.95. */
+  @keyframes grow { from { opacity: 0; transform: scale(var(--amp-pop-scale)); } to { opacity: 1; transform: none; } }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 </style>

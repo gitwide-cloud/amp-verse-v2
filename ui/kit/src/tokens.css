@@ -57,9 +57,15 @@
   --amp-label: 700 11px/1.2 var(--amp-font);
   --amp-label-spacing: 1px;
 
-  /* Motion */
-  --amp-ease-pop: cubic-bezier(.2, .9, .3, 1.15);
-  --amp-ease-out: cubic-bezier(.2, .9, .3, 1);
+  /* Motion: movement eases in and out; things appearing ease out; popovers start at 0.95 */
+  --amp-ease-in-out: cubic-bezier(.65, 0, .35, 1);
+  --amp-ease-out: cubic-bezier(.22, 1, .36, 1);
+  --amp-ease-in: cubic-bezier(.64, 0, .78, 0);
+  --amp-dur-fast: 140ms;
+  --amp-dur: 220ms;
+  --amp-dur-slow: 320ms;
+  --amp-pop-scale: .95;
+  --amp-hold-ms: 900ms;
   --amp-shadow-menu: 0 24px 60px #000c;
   --amp-scrim: rgba(5, 7, 10, .45);
 }

@@ -16,8 +16,32 @@ export interface SongRow {
   art?: string | null         // artwork URL, or null for a color tile
 }
 
-export interface SongPage { songs: SongRow[], total: number }
-export interface LibraryStats { songs: number, devices: number, analysed: number, waiting: number }
+export interface SongPage { songs: SongRow[], total: number, did_you_mean?: string | null }
+export interface LibraryStats { songs: number, devices: number, analysed: number | null, waiting: number }
+
+/**
+ * The Library engine returns fewer fields than the screen can show (issue #7 asks for the rest).
+ * Fill what's missing so the screen works with today's engine and lights up as fields arrive.
+ */
+export function toRow(r: Record<string, unknown>): SongRow {
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null)
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const path = str(r.path) ?? ''
+  return {
+    id: String(r.id),
+    title: str(r.title) ?? (path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || 'Untitled'),
+    artist: str(r.artist) ?? 'Unknown artist',
+    bpm: num(r.bpm), key: str(r.key), energy: num(r.energy),
+    cues: num(r.cues) ?? 0, cues_yours: r.cues_yours === true,
+    analysis: (str(r.analysis) as Analysis | null) ?? 'waiting',
+    on: Array.isArray(r.on) ? r.on.map(String) : [],
+    art: str(r.art),
+  }
+}
+export function toStats(s: Record<string, unknown>): LibraryStats {
+  const n = (v: unknown) => (typeof v === 'number' ? v : null)
+  return { songs: n(s.songs) ?? 0, devices: n(s.devices) ?? 1, analysed: n(s.analysed), waiting: n(s.waiting) ?? 0 }
+}
 
 export const analysisLabel: Record<Analysis, string> = {
   done: 'Analysed', yours: 'Your cues', new_cues: 'New cues found', waiting: 'Waiting',

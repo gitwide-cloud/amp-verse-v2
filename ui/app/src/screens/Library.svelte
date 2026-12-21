@@ -3,7 +3,7 @@
   import { Chip, EnergyBars, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import {
-    analysisLabel, analysisTone, deviceShort, tileColor,
+    analysisLabel, analysisTone, deviceShort, tileColor, toRow, toStats,
     type LibraryStats, type SongPage, type SongRow,
   } from '../lib/library'
 
@@ -12,8 +12,11 @@
     stats: () => Promise<LibraryStats>
   }
   const engine: Source = {
-    songs: q => call<SongPage>('library', 'songs', q),
-    stats: () => call<LibraryStats>('library', 'stats'),
+    songs: async q => {
+      const page = await call<{ songs: Record<string, unknown>[], total: number, did_you_mean?: string | null }>('library', 'songs', q)
+      return { songs: page.songs.map(toRow), total: page.total, did_you_mean: page.did_you_mean ?? null }
+    },
+    stats: async () => toStats(await call<Record<string, unknown>>('library', 'stats')),
   }
   interface Props { source?: Source, onstats?: (s: LibraryStats) => void }
   let { source = engine, onstats }: Props = $props()
@@ -23,6 +26,7 @@
   let device = $state('All devices')
   let songs: SongRow[] = $state([])
   let total = $state(0)
+  let didYouMean: string | null = $state(null)
   let stats: LibraryStats | null = $state(null)
   let selectedId: string | null = $state(null)
   let status: 'loading' | 'ready' | 'missing' | 'error' = $state('loading')
@@ -38,7 +42,7 @@
     try {
       const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: PAGE }), source.stats()])
       if (mine !== ticket) return
-      songs = page.songs; total = page.total; stats = s; status = 'ready'
+      songs = page.songs; total = page.total; didYouMean = page.did_you_mean ?? null; stats = s; status = 'ready'
       onstats?.(s)
     } catch (e) {
       if (mine !== ticket) return
@@ -95,9 +99,13 @@
   {#if stats}
     <div class="summary">
       {stats.songs.toLocaleString()} songs across {stats.devices} {stats.devices === 1 ? 'device' : 'devices'}
-      · {stats.analysed.toLocaleString()} analysed
+      {#if stats.analysed !== null}· {stats.analysed.toLocaleString()} analysed{/if}
       {#if stats.waiting}· <span class="accent">{stats.waiting} waiting for analysis</span>{/if}
     </div>
+  {/if}
+
+  {#if didYouMean && query}
+    <div class="summary">Showing results for <b class="accent">{didYouMean}</b></div>
   {/if}
 
   {#if status === 'missing'}
