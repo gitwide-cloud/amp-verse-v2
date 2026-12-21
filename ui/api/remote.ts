@@ -4,4 +4,6 @@ export type Start = { switches: Switches, };
 export type Control = { password: string, };
 export type Block = { guest: string, };
 export type Action = { guest: string, command: string, item: string | null, };
+export type Waiting = { id: string, song: string, from: string, };
+export type SelectRequest = { request: string, };
 export type Link = { url: string, qr: string, };

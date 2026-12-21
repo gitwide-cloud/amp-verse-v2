@@ -77,7 +77,18 @@ pub struct Link {
     pub url: String,
     pub qr: String,
 }
+#[derive(Serialize, TS)]
+pub struct Waiting {
+    pub id: String,
+    pub song: String,
+    pub from: String,
+}
+#[derive(Deserialize, TS)]
+pub struct SelectRequest {
+    pub request: String,
+}
 struct Session {
+    waiting: Vec<Waiting>,
     switches: Switches,
     guests: BTreeSet<String>,
     blocked: BTreeSet<String>,
@@ -94,6 +105,30 @@ fn valid(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
 }
 impl Session {
+    async fn dispatch(&mut self, ctx: &Ctx, method: &str, id: &str) -> Result<Value> {
+        let index = self
+            .waiting
+            .iter()
+            .position(|w| w.id == id)
+            .ok_or_else(|| {
+                ApiError::new(ErrorCode::NotFound, "This request is no longer waiting.")
+            })?;
+        let song = &self.waiting[index].song;
+        match method {
+            "play_next" => {
+                ok(ctx
+                    .ask("player", "enqueue", json!({"ids":[song],"position":"next"}))
+                    .await)?;
+            }
+            "play_now" => {
+                ok(ctx.ask("player", "play", json!({"song":song})).await)?;
+            }
+            "remove_request" => {}
+            _ => return Err(bad()),
+        }
+        self.waiting.remove(index);
+        Ok(json!({"accepted":true}))
+    }
     async fn command(&mut self, a: Action, ctx: &Ctx, approved: bool) -> Result<Value> {
         let s = &self.switches;
         let allowed = match a.command.as_str() {
@@ -136,14 +171,22 @@ impl Session {
                 json!({"songs":songs,"did_you_mean":page["did_you_mean"],"total":page["total"]}),
             );
         }
+        let mut standalone = false;
         if a.command == "request" {
-            let queue = ok(ctx.ask("dj.ai", "requests", json!({})).await)?;
-            let waiting = queue
-                .as_array()
-                .ok_or_else(failed)?
-                .iter()
-                .filter(|r| r["from"] == a.guest)
-                .count();
+            let queue = match ctx.ask("dj.ai", "requests", json!({})).await {
+                Outcome::Error(e) if e.code == ErrorCode::NotInstalled => {
+                    standalone = true;
+                    json!([])
+                }
+                other => ok(other)?,
+            };
+            let waiting = self.waiting.iter().filter(|w| w.from == a.guest).count()
+                + queue
+                    .as_array()
+                    .ok_or_else(failed)?
+                    .iter()
+                    .filter(|r| r["from"] == a.guest)
+                    .count();
             let pending = if approved {
                 0
             } else {
@@ -164,6 +207,33 @@ impl Session {
             self.pending.insert(id.clone(), a);
             return Ok(json!({"pending":id}));
         }
+        if standalone {
+            let song = a.item.ok_or_else(bad)?;
+            ok(ctx.ask("library", "song", json!({"id":song})).await)?;
+            let id = format!("{:032x}", rand::random::<u128>());
+            self.waiting.push(Waiting {
+                id: id.clone(),
+                song,
+                from: a.guest,
+            });
+            return Ok(json!({"accepted":true,"request":id}));
+        }
+        if matches!(a.command.as_str(), "next" | "playnow")
+            && let Some(id) = a.item.as_deref()
+            && self.waiting.iter().any(|w| w.id == id)
+        {
+            return self
+                .dispatch(
+                    ctx,
+                    if a.command == "next" {
+                        "play_next"
+                    } else {
+                        "play_now"
+                    },
+                    id,
+                )
+                .await;
+        }
         let (engine, m, p) = match a.command.as_str() {
             "request" => (
                 "dj.ai",
@@ -177,7 +247,12 @@ impl Session {
             "skip" => ("dj.ai", "skip", json!({})),
             _ => return Err(denied()),
         };
-        let v = ok(ctx.ask(engine, m, p).await)?;
+        let v = match ctx.ask(engine, m, p).await {
+            Outcome::Error(e) if m == "skip" && e.code == ErrorCode::NotInstalled => {
+                ok(ctx.ask("player", "next", json!({})).await)?
+            }
+            other => ok(other)?,
+        };
         if m == "list" {
             let items = v.as_array().ok_or_else(failed)?;
             return Ok(Value::Array(
@@ -236,6 +311,7 @@ impl Remote {
                     web,
                     guests: BTreeSet::new(),
                     blocked: BTreeSet::new(),
+                    waiting: Vec::new(),
                     pending: BTreeMap::new(),
                 });
                 Ok(link)
@@ -253,14 +329,20 @@ impl Remote {
                         Ok(Value::Null)
                     }
                     "guests" => Ok(
-                        json!({"guests":session.guests,"pending":session.pending,"blocked":session.blocked}),
+                        json!({"guests":session.guests,"waiting":session.waiting,"pending":session.pending,"blocked":session.blocked}),
                     ),
+                    "play_next" | "play_now" | "remove_request" => {
+                        session
+                            .dispatch(ctx, m, &parse::<SelectRequest>(p)?.request)
+                            .await
+                    }
                     "block" => {
                         let name = parse::<Block>(p)?.guest;
                         if !session.guests.contains(&name) {
                             return Err(bad());
                         }
                         session.pending.retain(|_, a| a.guest != name);
+                        session.waiting.retain(|w| w.from != name);
                         session.blocked.insert(name);
                         Ok(Value::Null)
                     }
@@ -304,12 +386,18 @@ impl Engine for Remote {
                 "session_link",
                 "guests",
                 "approve",
+                "play_next",
+                "play_now",
+                "remove_request",
                 "block",
                 "discord_command",
                 "guest_command",
             ]
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if matches!(name, "play_now" | "guest_command" | "discord_command") {
+                    spec.timeout_ms = 65000;
+                }
                 if name == "session_start" {
                     spec.timeout_ms = 20000;
                 }

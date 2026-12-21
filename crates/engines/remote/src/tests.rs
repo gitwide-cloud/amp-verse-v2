@@ -141,3 +141,81 @@ async fn lan_control_defaults_off_and_disables_immediately() {
         .unwrap();
     assert!(remote.authenticate(&ctx, ip, &password).is_err());
 }
+
+#[tokio::test]
+async fn standalone_queue_keeps_limits_and_retries_failed_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("remote".parse().unwrap(), dir.path().into());
+    let mut remote = Remote::default();
+    let local = |m: &str, p: Value| Request {
+        engine: "remote".parse().unwrap(),
+        origin: Origin::LocalUi,
+        id: 1,
+        method: m.into(),
+        params: p,
+    };
+    let guest = |cmd: &str, item: &str| Request {
+        origin: Origin::Engine {
+            engine: "discord".parse().unwrap(),
+        },
+        ..local(
+            "discord_command",
+            json!({"guest":"sam","command":cmd,"item":item}),
+        )
+    };
+    remote
+        .run(
+            local("session_start", json!({"switches":{"approve_first":true}})),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.song".into(), Outcome::Ok(json!({"id":"tone"})));
+    let mut ids = vec![];
+    for _ in 0..3 {
+        let pending = remote.run(guest("request", "tone"), &ctx).await.unwrap();
+        let reply = remote
+            .run(local("approve", json!({"id":pending["pending"]})), &ctx)
+            .await
+            .unwrap();
+        ids.push(reply["request"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        remote
+            .run(guest("request", "tone"), &ctx)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Busy
+    );
+    assert!(remote.run(guest("playnow", &ids[0]), &ctx).await.is_err());
+    let play = || local("play_now", json!({"request":ids[0]}));
+    assert!(remote.run(play(), &ctx).await.is_err());
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("player.play".into(), Outcome::Ok(Value::Null));
+    remote.run(play(), &ctx).await.unwrap();
+    assert!(remote.run(play(), &ctx).await.is_err());
+    let view = remote.run(local("guests", json!({})), &ctx).await.unwrap();
+    assert_eq!(view["waiting"].as_array().unwrap().len(), 2);
+    remote
+        .run(local("block", json!({"guest":"sam"})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        remote.run(local("guests", json!({})), &ctx).await.unwrap()["waiting"],
+        json!([])
+    );
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.method != "add_request")
+    );
+}

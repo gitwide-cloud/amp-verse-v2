@@ -262,3 +262,47 @@ fn four_seconds_of_audible_overlap() {
     assert!((3950..=4050).contains(&mixed), "overlap {mixed} ms");
     assert_eq!(m.index, 1);
 }
+
+#[tokio::test]
+async fn remote_play_now_preserves_the_existing_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    let wav = decode::tone();
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":wav.path()})),
+    );
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    call(&mut player, &ctx, "set_output", json!({"device_id":"null"})).await;
+    call(
+        &mut player,
+        &ctx,
+        "set_queue",
+        json!({"ids":["one","two"],"start":0}),
+    )
+    .await;
+    let req = |engine: &str, method: &str| Request {
+        engine: "player".parse().unwrap(),
+        origin: Origin::Engine {
+            engine: engine.parse().unwrap(),
+        },
+        id: 1,
+        method: method.into(),
+        params: json!({"song":"guest"}),
+    };
+    player.run(req("remote", "play"), &ctx).await.unwrap();
+    assert_eq!(player.mixer.lock().unwrap().ids, ["one", "guest", "two"]);
+    assert_eq!(
+        player
+            .run(req("demo", "next"), &ctx)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    player.run(req("remote", "next"), &ctx).await.unwrap();
+    assert_eq!(player.mixer.lock().unwrap().index, 2);
+    player.stop().await;
+}

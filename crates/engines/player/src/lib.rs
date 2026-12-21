@@ -328,7 +328,7 @@ impl Player {
             }
         }));
     }
-    async fn play(&mut self, ctx: &Ctx, p: Play) -> Result<Value, ApiError> {
+    async fn play(&mut self, ctx: &Ctx, p: Play, insert_request: bool) -> Result<Value, ApiError> {
         if p.song.is_none() && p.queue_index.is_none() {
             let mut m = self.mixer.lock().unwrap();
             if m.episode.is_some() && m.status != Status::Stopped {
@@ -375,7 +375,11 @@ impl Player {
             let mut m = self.mixer.lock().unwrap();
             if let Some(clip) = clip {
                 m.reset();
-                if replace {
+                if replace && insert_request {
+                    let at = (m.index + 1).min(m.ids.len());
+                    m.ids.insert(at, id);
+                    m.index = at;
+                } else if replace {
                     m.ids = vec![id];
                     m.index = 0
                 } else {
@@ -473,8 +477,24 @@ impl Player {
                     return Ok(Value::Null);
                 }
             }
-            "play" => return self.play(ctx, parse(p)?).await,
+            "play" => {
+                return self
+                    .play(
+                        ctx,
+                        parse(p)?,
+                        matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="remote"),
+                    )
+                    .await;
+            }
             "next" | "previous" => {
+                if let Origin::Engine { engine } = &req.origin
+                    && engine.as_str() != "remote"
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Remote may skip a song.",
+                    ));
+                }
                 let i = self.mixer.lock().unwrap().index;
                 let index = if name == "next" {
                     i + 1
@@ -488,6 +508,7 @@ impl Player {
                             song: None,
                             queue_index: Some(index),
                         },
+                        false,
                     )
                     .await;
             }
@@ -656,7 +677,7 @@ impl Engine for Player {
                 if matches!(name, "play" | "next" | "previous") {
                     spec.timeout_ms = 60000
                 }
-                if matches!(name, "play" | "set_queue" | "enqueue") {
+                if matches!(name, "play" | "set_queue" | "enqueue" | "next") {
                     spec.allowed.push(OriginKind::Engine)
                 }
                 spec

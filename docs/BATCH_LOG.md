@@ -245,3 +245,9 @@ Local host registers lab.filters with Lab. The DJ production dependency tree use
 Passed 50 library tests (2 common host, 20 DJ, 10 DJ AI, 15 Lab, 1 Lab DSP and 2 PCM), strict Clippy for DJ, Lab, Lab DSP and the filter API, and strict TypeScript checks on both regenerated modules. ts-rs ignores deny_unknown_fields when generating the filter union. Rust rejects ambiguous requests. No fresh installer or hardware listening check.
 
 Pending independence work includes Remote guest request handling without DJ AI (remote/src/lib.rs currently asks dj.ai for the queue), real third-party filter transport and manager installation under #17, and automatic three- and four-part source separation. The local Full host still bundles the official engines for testing. Keep the add-on manager deferred pending Claude.
+
+### Remote without DJ
+
+When DJ AI is absent, Remote now validates guest song IDs through Library and keeps an ordered queue for the session. Host controls support play next, play now and removal. Approvals, limits and blocks still apply. Failed dispatch leaves requests available for retry. The Player regression reproduced play now replacing the existing queue. Remote requests now insert after the current entry and preserve the other songs. Only Remote among engines may call player.next.
+
+Passed 12 Player and 7 Remote tests, strict Clippy for both and strict TypeScript for regenerated remote.ts. The tests used FakeCore, temporary profiles and null output. No live gateway, real devices or refreshed packages. Third-party installation and the add-on manager remain deferred.

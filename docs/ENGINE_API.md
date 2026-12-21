@@ -76,7 +76,7 @@ Search matches all query words without case sensitivity across v1 columns. See [
 
 ## Player
 
-All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
+All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
 
 | Method | Parameters | Effect or result |
 | --- | --- | --- |
@@ -352,13 +352,16 @@ See [gateway integration](DISCORD_PROGRESS.md). No LocalUi endpoint accepts a Di
 | session_stop | {} | null. LocalUi or Companion. Stops the listener and tunnel. |
 | session_link | {} | {url,qr} |
 | session_set | {switches} | null. Replaces the entire policy. |
-| guests | {} | {guests,pending,blocked} |
+| guests | {} | {guests,pending,waiting,blocked}. Waiting lists standalone requests in arrival order as {id,song,from}. |
+| play_next | {request} | LocalUi. Queue a standalone request immediately after the current Player entry. Returns {accepted:true}. |
+| play_now | {request} | LocalUi, 65 s. Start a standalone request in Player. Returns {accepted:true}. |
+| remove_request | {request} | LocalUi. Drop a standalone request. Returns {accepted:true}. |
 | approve | {id} | {accepted} on successful queue insertion |
 | block | {guest} | null, denies future commands and removes pending approvals |
-| guest_command | {session,command,guest,item?} | Remote engine only. Poll returns switches. Other commands use the shared policy below. |
-| discord_command | {command,guest,item?} | Discord engine only. Same policy. |
+| guest_command | {session,command,guest,item?} | Remote engine only, 65 s. Poll returns switches. Other commands use the shared policy below. |
+| discord_command | {command,guest,item?} | Discord engine only, 65 s. Same policy. |
 
-Switches are request (default true), see_playlists, switch_playlist, play_next, play_now, skip and approve_first (default false). Commands request and search require request permission. Results are an acceptance, a pending ID, a filtered playlist list or a path-free song page. Each guest can have three outstanding requests. The session HTTP API supports polling with GET on the returned URL, POST on its /command suffix and an SVG at the QR URL. No SSE. By default this is loopback only. Configure AMP_CLOUDFLARED with an absolute trusted executable path to launch a Quick Tunnel when starting sessions. The guest screen is pending.
+Switches are request (default true), see_playlists, switch_playlist, play_next, play_now, skip and approve_first (default false). Commands request and search require request permission. Results are an acceptance, a pending ID, a filtered playlist list or a path-free song page. Each guest can have three outstanding requests. When DJ AI is absent, Remote validates song IDs with Library and holds approved requests in the current session. Acceptance includes a request ID for next and playnow. Skip goes to Player. Blocking a guest clears their standalone requests. Failed Player calls leave requests waiting. Ending the session clears the list. A busy or failed DJ does not trigger fallback. The session HTTP API supports polling with GET on the returned URL, POST on its /command suffix and an SVG at the QR URL. No SSE. By default this is loopback only. Configure AMP_CLOUDFLARED with an absolute trusted executable path to launch a Quick Tunnel when starting sessions. The guest screen is pending.
 
 ### Lab
 
