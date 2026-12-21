@@ -25,3 +25,19 @@ for (const engine of ['playlists', 'podcasts']) {
     await expect(page.getByTestId('reply')).toHaveText('[]')
   })
 }
+
+test('UI engine chooses TV and remembers screen state per client', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/dev/engines')
+  await page.getByRole('combobox', { name: 'Engine' }).selectOption('ui')
+  const reply = page.getByTestId('reply')
+  async function send(method: string, params: object, expected: object | string | null) {
+    await page.getByRole('combobox', { name: 'Method' }).selectOption(method)
+    await page.getByLabel('JSON params').fill(JSON.stringify(params))
+    await page.getByRole('button', { name: 'Send' }).click()
+    await expect(reply).toHaveText(JSON.stringify(expected))
+  }
+  await send('layout', {client:{id:'tv',width:1280,height:720,input:'remote'}}, 'tv')
+  await send('set_screen_state', {client:'tv',key:'tab',value:'podcasts'}, null)
+  await send('screen_state', {client:'tv'}, {tab:'podcasts'})
+  await send('screen_state', {client:'phone'}, {})
+})

@@ -147,3 +147,19 @@ All podcasts methods require LocalUi. The [generated types](../ui/api/podcasts.t
 The podcasts.changed topic carries {ids} for affected feed or episode IDs. The podcasts.download topic carries {episode, bytes, total}, with null total for unknown lengths. Repeating download resumes a partial file when the server confirms the same entity and byte range. The client reports progress through set_progress.
 
 Player adds play_episode {episode, path, seconds} returning null, with a 60000 ms timeout. Only the podcasts Engine origin may use it. Player requires a file under the profile podcast download directory and streams it in bounded blocks. The music queue is retained. During an episode, player.state has the episode ID in song and a null queue_index. Unknown duration reports zero.
+
+## UI engine · alpha.6
+
+LocalUi only. Every method has a 5000 ms timeout. See [generated types](../ui/api/ui.ts). This engine contains no screens.
+
+| Method | Params | Result |
+|---|---|---|
+| layout | {client: {id, width, height, input, tv?, web?}} | desktop, phone, tv or web |
+| theme | {} | {name}, initially system |
+| set_theme | {name} | null after saving the selected theme in the ui section |
+| screen_state | {client} | JSON object for this client ID, initially empty |
+| set_screen_state | {client, key, value} | null after atomically replacing one key |
+
+Layout uses positive dimensions in logical pixels and input touch, pointer, remote or keyboard. Core settings for ui can supply layouts keyed by client ID, then a global layout. The value auto selects device detection. A TV flag or remote input gives tv. Touch with a shorter side below 720 gives phone. Otherwise the web flag gives web and the default is desktop.
+
+Client IDs, theme names and state keys are nonblank, at most 128 UTF-8 bytes and free of control characters. The complete serialized JSON state must fit in 65,536 bytes per client. A rejected update leaves previous values intact. A saved theme change emits ui.theme with {name}.
