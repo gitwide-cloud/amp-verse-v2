@@ -87,21 +87,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-cast"
+version = "2.0.0-alpha.14"
+dependencies = [
+ "amp-engine-sdk",
+ "async-trait",
+ "rand 0.8.8",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "ts-rs",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "amp-common"
-version = "2.0.0-alpha.13"
+version = "2.0.0-alpha.14"
 dependencies = [
  "amp-api",
+ "amp-cast",
  "amp-core",
  "amp-demo",
+ "amp-discord",
  "amp-dj",
  "amp-dj-ai",
+ "amp-downloader",
  "amp-genius",
  "amp-genius-deep",
  "amp-genius-quick",
+ "amp-lab",
  "amp-library",
  "amp-player",
  "amp-playlists",
  "amp-podcasts",
+ "amp-remote",
  "amp-server-engine",
  "amp-stems",
  "amp-ui",
@@ -136,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.13"
+version = "2.0.0-alpha.14"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -144,6 +168,21 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+]
+
+[[package]]
+name = "amp-discord"
+version = "2.0.0-alpha.14"
+dependencies = [
+ "amp-engine-sdk",
+ "async-trait",
+ "keyring",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ts-rs",
 ]
 
 [[package]]
@@ -182,6 +221,21 @@ version = "1.0.22"
 dependencies = [
  "jni 0.22.4",
  "serde",
+]
+
+[[package]]
+name = "amp-downloader"
+version = "2.0.0-alpha.14"
+dependencies = [
+ "amp-engine-sdk",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "ts-rs",
+ "url",
 ]
 
 [[package]]
@@ -245,6 +299,21 @@ dependencies = [
  "symphonia",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "amp-lab"
+version = "2.0.0-alpha.14"
+dependencies = [
+ "amp-engine-sdk",
+ "async-trait",
+ "hound",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ts-rs",
 ]
 
 [[package]]
@@ -346,6 +415,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-remote"
+version = "2.0.0-alpha.14"
+dependencies = [
+ "amp-engine-sdk",
+ "argon2",
+ "async-trait",
+ "axum",
+ "qrcode",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "ts-rs",
+ "ureq",
+]
+
+[[package]]
 name = "amp-search"
 version = "2.0.0-alpha.8"
 dependencies = [
@@ -355,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.13"
+version = "2.0.0-alpha.14"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -5732,6 +5820,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "ureq"
+version = "3.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
+dependencies = [
+ "base64 0.23.1",
+ "log",
+ "percent-encoding",
+ "ureq-proto",
+ "utf8-zero",
+]
+
+[[package]]
+name = "ureq-proto"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
+dependencies = [
+ "base64 0.23.1",
+ "http",
+ "httparse",
+ "log",
+]
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5755,6 +5868,12 @@ dependencies = [
  "serde",
  "url",
 ]
+
+[[package]]
+name = "utf8-zero"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"

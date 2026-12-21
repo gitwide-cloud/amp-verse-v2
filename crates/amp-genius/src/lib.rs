@@ -353,6 +353,12 @@ impl Genius {
             m,
             "feedback" | "set_grid" | "set_key" | "set_tags" | "accept_id" | "reject_id"
         ) {
+            // Invalid edits must never block later corrections in the durable FIFO.
+            if m == "feedback" {
+                learning::Db::validate_feedback(&parse(p.clone())?)?;
+            } else {
+                Self::validate_manual(m, &p)?;
+            }
             self.db()?.enqueue(m, &p)?;
             return match self.flush(ctx).await {
                 Ok(v) => Ok(v),

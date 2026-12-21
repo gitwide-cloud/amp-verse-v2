@@ -148,7 +148,10 @@ impl Db {
         }
         Ok(ids)
     }
-    pub fn record(&self, f: &wire::Feedback) -> Result<Vec<String>> {
+    pub fn validate_feedback(f: &wire::Feedback) -> Result<(&'static str, Option<[f64; 4]>)> {
+        if f.id.trim().is_empty() {
+            return Err(bad());
+        }
         let kind = f.kind.as_str();
         let field = match kind {
             "tempo_double" | "tempo_half" => "bpm",
@@ -166,6 +169,14 @@ impl Db {
             if features.iter().any(|x| !(-1.0..=1.0).contains(x)) {
                 return Err(bad());
             }
+            return Ok((field, Some(features)));
+        }
+        Ok((field, None))
+    }
+    pub fn record(&self, f: &wire::Feedback) -> Result<Vec<String>> {
+        let kind = f.kind.as_str();
+        let (field, mix) = Self::validate_feedback(f)?;
+        if let Some(features) = mix {
             let mut weights = self.weights()?;
             let z: f64 = weights.iter().zip(features).map(|(w, x)| w * x).sum();
             let error = if kind == "mix_kept" { 1. } else { 0. } - 1. / (1. + (-z).exp());

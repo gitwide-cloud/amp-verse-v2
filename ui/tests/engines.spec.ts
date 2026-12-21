@@ -83,3 +83,30 @@ test('Server starts without paired devices', async ({page}) => {
   await page.getByRole('button', {name:'Send'}).click()
   await expect(page.getByTestId('reply')).toHaveText('[]')
 })
+
+for (const [engine, method, text] of [
+  ['cast', 'outputs', '"obs"'],
+  ['discord', 'status', '"paired":false'],
+  ['lab', 'recordings', '[]'],
+  ['downloader', 'providers', '[]'],
+]) {
+  test(engine + ' is available through Core', async ({ page }) => {
+    await page.goto('http://127.0.0.1:18790/dev/engines')
+    await page.getByRole('combobox', { name: 'Engine' }).selectOption(engine)
+    await page.getByRole('combobox', { name: 'Method' }).selectOption(method)
+    await page.getByLabel('JSON params').fill('{}')
+    await page.getByRole('button', { name: 'Send' }).click()
+    await expect(page.getByTestId('reply')).toContainText(text)
+  })
+}
+
+test('remote guest session starts and stops', async ({page}) => {
+  await page.goto('http://127.0.0.1:18790/dev/engines')
+  await page.getByRole('combobox', {name:'Engine'}).selectOption('remote')
+  for (const [method, expected] of [['session_start','/qr.svg'],['guests','"pending"'],['session_stop','null']]) {
+    await page.getByRole('combobox', {name:'Method'}).selectOption(method)
+    await page.getByLabel('JSON params').fill('{}')
+    await page.getByRole('button', {name:'Send'}).click()
+    await expect(page.getByTestId('reply')).toContainText(expected)
+  }
+})

@@ -1,0 +1,140 @@
+use super::*;
+use std::sync::Arc;
+fn context(dir: &std::path::Path) -> Ctx {
+    Arc::new(FakeCore::default()).ctx("lab".parse().unwrap(), dir.to_path_buf())
+}
+#[tokio::test]
+async fn tone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    let samples: Vec<_> = (0..4800)
+        .flat_map(|i| [(f32::sin(i as f32 * 0.05) * 15000.) as i16; 2])
+        .collect();
+    let id = lab.run("record_start", json!({}), &ctx).await.unwrap();
+    lab.run("push_pcm", json!({"samples":samples}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(lab.run("record_stop", json!({}), &ctx).await.unwrap(), id);
+    let list = lab.run("recordings", json!({}), &ctx).await.unwrap();
+    assert_eq!(list[0], id["recording"]);
+    let data = hound::WavReader::open(
+        dir.path()
+            .join(format!("{}.wav", list[0].as_str().unwrap())),
+    )
+    .unwrap()
+    .into_samples::<i16>()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+    assert_eq!(samples, data);
+    assert_eq!(lab.run("timeline", id, &ctx).await.unwrap()["frames"], 4800);
+    assert!(
+        lab.run("timeline", json!({"recording":"../private"}), &ctx)
+            .await
+            .is_err()
+    )
+}
+async fn sample(lab: &mut Lab, ctx: &Ctx) -> Value {
+    lab.run("record_start", json!({}), ctx).await.unwrap();
+    lab.run(
+        "push_pcm",
+        json!({"samples":[1000,1000,2000,2000,3000,3000,4000,4000,5000,5000]}),
+        ctx,
+    )
+    .await
+    .unwrap();
+    lab.run("record_stop", json!({}), ctx).await.unwrap()["recording"].clone()
+}
+#[tokio::test]
+async fn edit_mix_and_split_without_modifying_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    let rec = sample(&mut lab, &ctx).await;
+    let mut p = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    p["clips"] = json!([
+        {"recording":rec,"track":0,"start":1,"offset":1,"frames":4,"gain":1.,"fade_in":2,"fade_out":2},
+        {"recording":rec,"track":1,"start":2,"offset":0,"frames":2,"gain":0.5,"fade_in":0,"fade_out":0}
+    ]);
+    lab.run("project_save", p.clone(), &ctx).await.unwrap();
+    let split = lab
+        .run(
+            "project_split",
+            json!({"project":p["project"],"index":0,"frame":3}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(split["clips"][1]["offset"], 3);
+    let mut lab = Lab::default();
+    assert_eq!(
+        lab.run("project_get", p.clone(), &ctx).await.unwrap(),
+        split
+    );
+    let out = lab.run("project_render", p.clone(), &ctx).await.unwrap();
+    let data = lab.run("read_audio", out, &ctx).await.unwrap();
+    assert_eq!(
+        data["samples"],
+        json!([0, 0, 0, 0, 3500, 3500, 5000, 5000, 0, 0])
+    );
+    p["clips"][0]["frames"] = json!(1000);
+    assert!(lab.run("project_save", p.clone(), &ctx).await.is_err());
+    assert_eq!(lab.run("project_get", p, &ctx).await.unwrap(), split);
+    assert_eq!(
+        lab.run("read_audio", json!({"recording":rec,"offset":4}), &ctx)
+            .await
+            .unwrap()["samples"],
+        json!([5000, 5000])
+    );
+}
+#[tokio::test]
+async fn blind() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    let rec = sample(&mut lab, &ctx).await;
+    assert!(
+        lab.run(
+            "ab_test_create",
+            json!({"transitions":["1"],"settings_a":{},"settings_b":{}}),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
+    let mut p = lab
+        .run(
+            "ab_test_create",
+            json!({"transitions":[rec,rec],"settings_a":{},"settings_b":{"filter":0.3}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    p["choice"] = json!("a");
+    for _ in 0..2 {
+        let v = lab.run("ab_test_results", p.clone(), &ctx).await.unwrap();
+        assert!(v.get("votes").is_none() && v.get("settings_b").is_none());
+        assert!(lab.run("ab_test_vote", p.clone(), &ctx).await.is_err());
+        let a = lab.run("ab_test_audio", p.clone(), &ctx).await.unwrap();
+        assert!(lab.run("ab_test_vote", p.clone(), &ctx).await.is_err());
+        let b = lab
+            .run(
+                "ab_test_audio",
+                json!({"test":p["test"],"choice":"b"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_ne!(a["samples"], b["samples"]);
+        assert!(a.get("settings").is_none());
+        p["choice"] = json!(if a["samples"][0] == 1000 { "a" } else { "b" });
+        lab.run("ab_test_vote", p.clone(), &ctx).await.unwrap();
+        p["choice"] = json!("a");
+    }
+    let mut lab = Lab::default();
+    assert_eq!(
+        lab.run("ab_test_results", p.clone(), &ctx).await.unwrap()["votes"],
+        json!(["a", "a"])
+    );
+    assert!(lab.run("ab_test_vote", p, &ctx).await.is_err())
+}

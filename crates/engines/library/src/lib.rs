@@ -503,7 +503,7 @@ impl Engine for LibraryEngine {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if matches!(name, "song" | "folders") {
+                if matches!(name, "song" | "folders" | "songs") {
                     spec.allowed.push(OriginKind::Engine);
                 }
                 if matches!(name, "apply_analysis" | "undo_analysis") {

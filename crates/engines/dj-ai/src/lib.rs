@@ -84,6 +84,7 @@ pub struct DjAi {
     timer: Option<JoinHandle<()>>,
     requested: std::collections::HashSet<String>,
     check_deep: Option<tokio::time::Instant>,
+    retry_at: Option<tokio::time::Instant>,
 }
 impl Drop for DjAi {
     fn drop(&mut self) {
@@ -122,6 +123,7 @@ impl DjAi {
         self.manual = manual;
         self.requested.clear();
         self.check_deep = None;
+        self.retry_at = None;
         self.announce(ctx);
     }
     fn monitor(&mut self, ctx: Ctx) {
@@ -264,6 +266,7 @@ impl DjAi {
                 .await;
         }
         self.next = next;
+        self.retry_at = None;
         self.announce(ctx);
         Ok(())
     }
@@ -310,15 +313,27 @@ impl DjAi {
             self.current = Some(done.song.clone());
             self.on_b = !self.on_b;
             self.next.clear();
-            return self.schedule(ctx, false).await;
+            return self.prepare_following(ctx).await;
         }
         if state[self.deck()]["playing"] == false {
             return self.end(ctx).await;
         }
-        if !self.next.is_empty() {
-            self.schedule(ctx, false).await?;
+        if self
+            .retry_at
+            .is_none_or(|retry| tokio::time::Instant::now() >= retry)
+            && (!self.next.is_empty() || self.retry_at.is_some())
+        {
+            self.prepare_following(ctx).await?;
         }
         Ok(())
+    }
+    async fn prepare_following(&mut self, ctx: &Ctx) -> Result<()> {
+        // A transient load failure after a handoff must not strand the new deck.
+        let result = self.schedule(ctx, false).await;
+        if result.is_err() && self.current.is_some() {
+            self.retry_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
+        }
+        result
     }
     async fn queue_action(&mut self, ctx: &Ctx, method: &str, params: Value) -> Result<Value> {
         let mut queue = self.queue.clone();

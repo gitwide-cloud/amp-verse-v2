@@ -84,7 +84,10 @@ fn transition(from: &Value, to: &Value) -> Value {
     } else {
         candidate(to, "mix_in", 0., in_end - requested).unwrap_or(cue)
     };
-    let fade = requested.min((in_end - entry).max(0.)).min(exit - position);
+    // Reserve the second half of a short clip for its own outgoing fade.
+    let fade = requested
+        .min((in_end - entry).max(0.) * 0.5)
+        .min(exit - position);
     // v1 launch_before_exit leaves 150 ms of decoder tail, and avoids late launches.
     let latest = (exit - fade - 0.15).max(position);
     let earliest = position + 0.02;
@@ -216,6 +219,16 @@ mod tests {
         assert_eq!(result[0]["safe_mode"], true);
         assert_eq!(result[0]["duration"], 2.);
         assert_eq!(result[0]["decision"]["handoff"], "Fade");
+    }
+
+    #[test]
+    fn short_intro_leaves_time_for_the_following_transition() {
+        let mut clip = song("short");
+        clip["duration"] = json!(3.);
+        clip["cue_in"] = json!(1.);
+        let t = transition(&song("long"), &clip);
+        assert_eq!(t["duration"], 1.);
+        assert_eq!(t["cue_seconds"], 1.);
     }
 
     #[test]

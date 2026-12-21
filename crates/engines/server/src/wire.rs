@@ -35,6 +35,25 @@ pub struct DeviceId {
 #[derive(Deserialize, TS)]
 pub struct Sync {
     pub since: u64,
+    #[ts(optional)]
+    pub catalog_offset: Option<usize>,
+}
+#[derive(Deserialize, Serialize, TS)]
+pub struct CatalogTrack {
+    pub id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub size: u64,
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    pub energy: Option<f64>,
+}
+#[derive(Deserialize, Serialize, TS)]
+pub struct CatalogPage {
+    pub total: usize,
+    pub songs: Vec<CatalogTrack>,
+    #[serde(default)]
+    pub next_offset: Option<usize>,
 }
 #[derive(Deserialize, TS)]
 pub struct Restore {

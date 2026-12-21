@@ -55,7 +55,7 @@ Edit [amp-api](../crates/amp-api/src/lib.rs) for wire changes. Run `bash tools/g
 
 ## Library
 
-All methods allow LocalUi. The song method also allows Engine for playback lookup. The timeout is 5,000 ms except `rescan` at 300,000 ms. See [the generated types](../ui/api/library.ts). Pass an empty object when no fields are required.
+All methods allow LocalUi. The song, songs and folders methods also allow Engine for playback and sync. The timeout is 5,000 ms except `rescan` at 300,000 ms. See [the generated types](../ui/api/library.ts). Pass an empty object when no fields are required.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
@@ -178,7 +178,7 @@ playlists.list, podcasts.list, podcasts.episodes and podcasts.downloads accept a
 
 ## Genius (alpha.9, issue #10)
 
-Full desktop and server load genius, quick and deep. Full Android uses only genius. Lite omits the three engines. See ui/api/genius.ts for generated types. All calls below have a 125 s timeout unless stated otherwise. Genius handles local UI and engine requests. The on-device manager owns the queue, the active server owns learning when paired.
+Desktop Lite, desktop Full and server load genius, quick and deep. Both Android editions load the basic genius manager only. See ui/api/genius.ts for generated types. All calls below have a 125 s timeout unless stated otherwise. Genius handles local UI and engine requests. The on-device manager owns the queue, the active server owns learning when paired.
 
 | genius method | Input | Result |
 | --- | --- | --- |
@@ -301,3 +301,67 @@ Internal incoming takes peer and packet. has_song takes id and returns a boolean
 ## Phase P — Companion
 
 See COMPANION.md for the action table. The signed companion packet wraps an API request for the server or server.command {device, engine, method, params} for a client. Companion never selects its origin. LocalUi grants with server.allow_companion {device,on} on the server and enables polling with server.accept_commands {on} on a paired desktop. Both return null and have 130 s timeouts. server.command announces {id,ok} at the recipient. Controller requests use the existing engine timeouts. Companion is an additional allowed origin for player.play, player.seek, player.pause, player.next, playlists.play, dj.load, dj.play and dj.cue.
+
+## Local Full builds with independent engines
+
+The Windows Full and server test builds register Cast, Discord, Remote, Lab and Downloader through Core without requiring the installer manager. Android Full omits Discord. Companion remains external. Lite includes slow background stems. Desktop Lite includes Quick and Deep. Android Lite and Full have the manager only. See [server catalog and fallback](SERVER_PROGRESS.md), [DJ timing](DJ_PROGRESS.md), [Genius](GENIUS_PROGRESS.md) and [local model setup](STEMS_MODELS.md).
+
+The following methods take LocalUi requests with 5,000 ms timeouts unless noted. Empty inputs use {}. The only topics in these five manifests are cast.outputs and cast.state. Both carry output lists.
+
+### Cast
+
+| Method | Input | Result |
+| --- | --- | --- |
+| outputs | {discover?} | List with id, name, active and ms. Set discover to true for LAN DLNA discovery. 12 s. |
+| start | {outputs} list of IDs | Output list. 10 s. A failed output does not stop successful ones. |
+| stop | {output?} | Output list. Omit the ID to stop all. |
+| set_delay | {output,ms} | Saved offset from −5000 to +5000 ms and updated list. Negative offsets delay the other feeds. |
+| obs_feed_url, amp_feed_url | {} | Current local WAV stream URL for the corresponding active output. Treat it as private. |
+| push_pcm | {samples} | null. Feed interleaved signed 16-bit stereo at 48 kHz in blocks up to one second. |
+
+The streams need a PCM producer. The local AMP feed is a pull endpoint. It does not enroll another server. See [Google Cast configuration and transport limitations](CAST_PROGRESS.md).
+
+### Discord
+
+| Method | Input | Result |
+| --- | --- | --- |
+| pair_code | {} | {code,expires_in} for a five-minute single-use pairing challenge |
+| status | {} | {paired,guild} |
+| unpair | {} | null, removes the credential and guild roles |
+| set_roles | {command,roles} | null, stores the allowed role IDs for one command. An empty list permits all roles. |
+
+See [gateway integration](DISCORD_PROGRESS.md). No LocalUi endpoint accepts a Discord identity or token.
+
+### Remote
+
+| Method | Input | Result |
+| --- | --- | --- |
+| enable_control | {password} | null, sets an Argon2id verifier. The LAN command listener is pending. |
+| disable_control | {} | null, removes the verifier |
+| session_start | {switches?} | {url,qr}. 20 s. LocalUi or Companion. A new session invalidates the old one. |
+| session_stop | {} | null. LocalUi or Companion. Stops the listener and tunnel. |
+| session_link | {} | {url,qr} |
+| session_set | {switches} | null. Replaces the entire policy. |
+| guests | {} | {guests,pending,blocked} |
+| approve | {id} | {accepted} on successful queue insertion |
+| block | {guest} | null, denies future commands and removes pending approvals |
+| guest_command | {session,command,guest,item?} | Remote engine only. Poll returns switches. Other commands use the shared policy below. |
+| discord_command | {command,guest,item?} | Discord engine only. Same policy. |
+
+Switches are request (default true), see_playlists, switch_playlist, play_next, play_now, skip and approve_first (default false). Commands request and search require request permission. Results are an acceptance, a pending ID, a filtered playlist list or a path-free song page. Each guest can have three outstanding requests. The session HTTP API supports polling with GET on the returned URL, POST on its /command suffix and an SVG at the QR URL. No SSE. By default this is loopback only. Configure AMP_CLOUDFLARED with an absolute trusted executable path to launch a Quick Tunnel when starting sessions. The guest screen is pending.
+
+### Lab
+
+See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md). Feed the recorder through push_pcm. Recording does not open a microphone automatically.
+
+### Downloader
+
+| Method | Input | Result |
+| --- | --- | --- |
+| providers | {} | Available provider names |
+| search | {provider,query} | Up to 100 accepted HTTPS items from the provider, or a direct matching URL. 30 s. |
+| download | {provider,item,format?} | {job}. Original by default, MP3 or M4A with an installed converter. |
+| queue | {} | List with job, phase, done, total and failed. No local paths. |
+| cancel | {job} | null |
+
+No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.

@@ -169,16 +169,18 @@ impl Server {
             .map_err(|_| failed())?;
         let mut s = ctx.settings().get();
         s["peer"] = json!(peer);
+        // Pairing a different server invalidates the previous server's fallback.
+        s["remote"] = Value::Null;
         ctx.settings().set(s)?;
         self.peer = Some(peer);
         self.key = Some(key);
         Ok(v)
     }
-    async fn send(&self, m: &str, p: Value) -> Result<Value> {
+    async fn send(&self, ctx: &Ctx, m: &str, p: Value) -> Result<Value> {
         let peer = self.peer.as_ref().ok_or_else(denied)?;
         let key = self.key.as_ref().ok_or_else(denied)?;
         let packet = auth::sign(key, &peer.device, m, p, now());
-        transport::send(peer.address, &peer.certificate, packet).await
+        transport::send_paired(ctx, peer, packet).await
     }
     async fn incoming(&mut self, ctx: &Ctx, peer: SocketAddr, packet: &Value) -> Result<Value> {
         let local = lan(peer.ip());
@@ -212,10 +214,7 @@ impl Server {
             return Ok(self.commands.next(&device));
         }
         match method {
-            "sync" => {
-                let params: Sync = parse(p)?;
-                Ok(json!({"since":params.since,"time":now(),"remote":config["remote"]}))
-            }
+            "sync" => sync_page(ctx, parse(p)?).await,
             "has_song" => match ctx.ask("library", "song", json!({"id":p["id"]})).await {
                 Outcome::Ok(_) => Ok(json!(true)),
                 Outcome::Error(e) if e.code == ErrorCode::NotFound => Ok(json!(false)),
@@ -329,7 +328,7 @@ impl Server {
             return reply;
         }
         if !self.host && caller == "genius" && matches!(m, "genius_request" | "has_song") {
-            return self.send(m, p).await;
+            return self.send(ctx, m, p).await;
         }
         if !matches!(r.origin, Origin::LocalUi) {
             return Err(denied());
@@ -350,7 +349,12 @@ impl Server {
             }
             "allow_companion" if self.host => self.allow(ctx, p),
             "sync" if !self.host => {
-                let result = self.send(m, p).await?;
+                let result = self.send(ctx, m, p).await?;
+                let mut config = ctx.settings().get();
+                if config["remote"] != result["remote"] {
+                    config["remote"] = result["remote"].clone();
+                    ctx.settings().set(config)?;
+                }
                 relay(ctx);
                 Ok(result)
             }
@@ -385,7 +389,7 @@ impl Server {
                 ctx.settings().set(config)?;
                 Ok(Value::Null)
             }
-            "sync" => Ok(json!({"time":now(),"remote":ctx.settings().get()["remote"]})),
+            "sync" => sync_page(ctx, parse(p)?).await,
             "connection_log" => {
                 let limit = parse::<Log>(p)?.limit;
                 Ok(json!(match &self.auth {
@@ -397,6 +401,33 @@ impl Server {
         }
     }
 }
+async fn sync_page(ctx: &Ctx, params: Sync) -> Result<Value> {
+    let mut result =
+        json!({"since":params.since,"time":now(),"remote":ctx.settings().get()["remote"]});
+    if let Some(offset) = params.catalog_offset {
+        // Project only public fields. Library rows also contain local paths and artwork.
+        let rows = ok(ctx
+            .ask("library", "songs", json!({"offset":offset,"limit":100}))
+            .await)?;
+        let mut page: CatalogPage = serde_json::from_value(rows).map_err(|_| failed())?;
+        let mut bytes = 0;
+        for (i, track) in page.songs.iter().enumerate() {
+            bytes += serde_json::to_vec(track).map_err(|_| failed())?.len();
+            if bytes > 512 * 1024 {
+                page.songs.truncate(i);
+                break;
+            }
+        }
+        if page.songs.is_empty() && offset < page.total {
+            return Err(failed());
+        }
+        let next = offset.checked_add(page.songs.len()).ok_or_else(bad)?;
+        page.next_offset = (next < page.total).then_some(next);
+        result["catalog"] = json!(page);
+    }
+    Ok(result)
+}
+
 fn relay(ctx: &Ctx) {
     let ctx = ctx.clone();
     tokio::spawn(async move {

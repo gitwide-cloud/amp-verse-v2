@@ -198,3 +198,32 @@ async fn deep_data_replaces_safe_plan_before_crossover() {
     assert!(!ai.next[0].safe_mode);
     assert_eq!(ai.next[0].at_seconds, 112.);
 }
+
+#[tokio::test]
+async fn retries_failed_preload_after_handoff_without_consuming_another_song() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.start(ctx.clone()).await.unwrap();
+    ai.run(&ctx, start()).await.unwrap();
+    ai.cancel_timer();
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"a":{"song":"a1","playing":false},"b":{"song":"b1","playing":true,"seconds":2.,"duration":90.}}),
+    );
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("dj.load".into(), Outcome::Error(busy()));
+    assert!(ai.advance(&ctx).await.is_err());
+    assert_eq!(ai.current.as_deref(), Some("b1"));
+    assert!(ai.retry_at.is_some());
+    reply(&core, "dj.load", Value::Null);
+    ai.advance(&ctx).await.unwrap();
+    assert!(ai.next.is_empty());
+    ai.retry_at = Some(tokio::time::Instant::now());
+    ai.advance(&ctx).await.unwrap();
+    assert_eq!(ai.next[0].song, "a2");
+    assert_eq!(ai.remaining.len(), 2);
+    assert!(ai.retry_at.is_none());
+}

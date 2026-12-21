@@ -121,3 +121,19 @@ Windows debug server built with cargo build --locked -p amp-server. All 10 Playw
 ### Local Windows follow-up — server connection history
 
 The device registry now retains the latest 500 connection records across server restarts. Only timestamp, peer IP, allowlisted operation and outcome are stored. A logging failure is reported separately so callers do not retry completed commands. Server engine tests passed (17 regular and 1 optional Node Companion integration). The earlier in-memory limit in Phase J is superseded. No change to the API shape.
+
+## Local Windows alpha.14 — independent engines
+
+Pedro clarified that engines must be usable before installer management. For local testing the Full and Server hosts register Cast, Discord, Remote, Lab and Downloader directly. Companion remains separate. This supersedes the earlier K–O hold. Add-on installation, third-party integration and updates are still deferred. Desktop Lite includes Genius analysis under the current plan. Android gets the manager without the local analysis workers.
+
+- K. Cast passed six tests, including fake DLNA, Google control and relative PCM delays. Google receiver enrollment is manual. The OBS and AMP endpoints need a PCM producer. Automatic mix routing, a paired remote Cast receiver, live hardware and radio remain outstanding.
+- L. Discord passed two fake gateway tests. The authenticated command adapter, role gating and pairing are present. Socket and REST hosting, slash command registration and voice are pending.
+- M. Remote supports session switches, guest search, approval, blocking, a local polling API and QR, and optional Quick Tunnel process support. No production LAN control listener, custom-domain provisioning, HTTPS fallback or finished guest screen. Real tunnels were not opened.
+- N. Lab passed five tests including a tone round trip, split and mix, and blind audio. Live input, independent four-stem separation, all effects and compressed exports are incomplete.
+- O. Downloader passed eight tests with fake providers and matching fixtures. Trusted provider programs and a converter are external dependencies. No provider is bundled. Installer management, account integration and the v1 station queue bridge are pending.
+- Stems passed six tests plus two real model tests. Local x64 portable builds can load pinned model/runtime files from an adjacent stems folder. The installer omits these pending redistribution review.
+- DJ and DJ AI passed 20 tests. Genius passed six tests. The positive server key-storage test still fails on network storage lacking owner-only ACL support. No fallback to plaintext without owner protection was introduced.
+- Windows Full and server compiled with optimizations. The unsigned NSIS package built. Two common-host tests and all 15 Playwright console tests passed. The desktop executable passed WebView2 Echo, clock and ping with 19 manifest entries including Demo. UI dependencies used the temporary npm copy described under Phase Q. No installed-package test or CI release.
+- Android Lite and Full dependency checks passed. JDK 17 and Rust ARM64/x86_64 targets were verified. Using an extended UNC path for the Tauri process cleared the earlier path check. SDK and NDK installation awaits license acceptance. No APK or emulator test.
+Server passed 21 tests including paired catalog sync, the 256-bit TLS 1.3 suite check and Node Companion. See SERVER_PROGRESS.md for remaining connectivity gaps.
+Remote passed five tests including a fake tunnel process, QR fetching, role and switch enforcement, request limits, path filtering, password lockout and disabling. Strict Clippy passed for all five new engines and the common host. Android SDK licensing is still pending.

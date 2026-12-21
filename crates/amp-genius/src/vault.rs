@@ -13,28 +13,29 @@ fn secrets(dir: &Path) -> Result<PathBuf> {
 fn restrict(dir: &Path) -> Result<()> {
     use std::{os::windows::process::CommandExt, process::Command};
     let bin = PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(failed)?).join("System32");
-    let who = Command::new(bin.join("whoami.exe"))
+    // /grant:r alone preserves explicit ACEs for other principals. Replace the DACL,
+    // then re-read it before writing even a temporary credential.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$folder = [System.IO.DirectoryInfo]::new($env:AMP_KEY_DIRECTORY)
+$acl = [System.Security.AccessControl.DirectorySecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+    $sid, 'FullControl', 'ObjectInherit, ContainerInherit', 'None', 'Allow'))
+$folder.SetAccessControl($acl)
+$actual = $folder.GetAccessControl()
+$rules = $actual.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+if (!$actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+    $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or
+    [int]$rules[0].InheritanceFlags -ne 3 -or [int]$rules[0].PropagationFlags -ne 0 -or
+    $rules[0].FileSystemRights -ne 'FullControl') { exit 1 }
+"#;
+    let status = Command::new(bin.join(r"WindowsPowerShell\v1.0\powershell.exe"))
         .creation_flags(0x08000000)
-        .args(["/user", "/fo", "csv", "/nh"])
-        .output()
-        .map_err(|_| failed())?;
-    let output = String::from_utf8_lossy(&who.stdout);
-    let sid = output
-        .trim()
-        .rsplit(',')
-        .next()
-        .ok_or_else(failed)?
-        .trim_matches('"');
-    if !who.status.success()
-        || !sid.starts_with("S-1-")
-        || !sid[2..].chars().all(|c| c == '-' || c.is_ascii_digit())
-    {
-        return Err(failed());
-    }
-    let status = Command::new(bin.join("icacls.exe"))
-        .creation_flags(0x08000000)
-        .arg(dir)
-        .args(["/inheritance:r", "/grant:r", &format!("*{sid}:(OI)(CI)F")])
+        .env_remove("AMP_ACOUSTID_KEY")
+        .env("AMP_KEY_DIRECTORY", dir)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
         .map_err(|_| failed())?;
     if !status.status.success() {
@@ -54,6 +55,25 @@ fn restrict(dir: &Path) -> Result<()> {
 fn entry() -> Result<keyring::Entry> {
     keyring::Entry::new("cloud.gitwide.ampverse.v2", "acoustid").map_err(|_| failed())
 }
+fn read_server(dir: &Path) -> Option<String> {
+    let folder = secrets(dir).ok()?;
+    let path = folder.join("acoustid.key");
+    let parent = fs::symlink_metadata(&folder).ok()?;
+    let file = fs::symlink_metadata(&path).ok()?;
+    if !parent.is_dir() || !file.is_file() || !(1..=512).contains(&file.len()) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (parent.permissions().mode() | file.permissions().mode()) & 0o077 != 0 {
+            return None;
+        }
+    }
+    fs::read_to_string(path)
+        .ok()
+        .filter(|s| !s.chars().any(char::is_whitespace))
+}
 pub fn read(dir: &Path, role: Role) -> Option<String> {
     if role == Role::Phone {
         return None;
@@ -64,7 +84,7 @@ pub fn read(dir: &Path, role: Role) -> Option<String> {
         return Some(v);
     }
     if role == Role::Server {
-        return fs::read_to_string(secrets(dir).ok()?.join("acoustid.key")).ok();
+        return read_server(dir);
     }
     #[cfg(not(target_os = "android"))]
     return entry().ok()?.get_password().ok();
@@ -144,4 +164,17 @@ pub async fn configure(ctx: &Ctx, role: Role, p: Value) -> Result<Value> {
     }
     ctx.settings().set(s)?;
     Ok(status(ctx, role))
+}
+
+#[test]
+fn reject_malformed_key_files() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("engines/genius");
+    let folder = secrets(&dir).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("acoustid.key");
+    for invalid in [String::new(), " ".into(), "x".repeat(513)] {
+        fs::write(&file, invalid).unwrap();
+        assert!(read_server(&dir).is_none());
+    }
 }

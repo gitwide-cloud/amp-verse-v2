@@ -48,6 +48,29 @@ fn transition_hits_planned_downbeat_even_across_callback_boundaries() {
     assert!(!m.state().transitioning);
 }
 #[test]
+fn short_incoming_track_survives_an_overlong_fade_at_double_speed() {
+    let mut m = Mixer::default();
+    m.decks[0].load(tone(0));
+    m.decks[1].load(tone(1));
+    m.decks[0].playing = true;
+    m.decks[1].rate = 2.;
+    m.cross = -1.;
+    m.schedule(Transition {
+        deck: Deck::B,
+        at_seconds: 0.,
+        duration: 2.,
+        cue_seconds: 1.,
+    })
+    .unwrap();
+    let mut out = vec![0.; 2 * 12000];
+    m.render(&mut out);
+    assert_eq!(m.cross, 1.);
+    assert!(!m.decks[0].playing);
+    assert!(m.decks[1].playing);
+    assert_eq!(m.decks[1].pos, 72000.);
+    assert!(out.last().unwrap().abs() > 0.1);
+}
+#[test]
 fn key_lock_preserves_tone_during_tempo_change() {
     let mut m = Mixer::default();
     m.decks[0].load(tone(0));

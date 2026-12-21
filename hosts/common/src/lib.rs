@@ -58,7 +58,10 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     core.install(|| amp_ui::Ui)
         .await
         .map_err(|_| io::Error::other("UI engine failed to start"))?;
-    #[cfg(all(any(feature = "full", feature = "server"), not(target_os = "android")))]
+    #[cfg(all(
+        any(feature = "lite", feature = "full", feature = "server"),
+        not(target_os = "android")
+    ))]
     {
         core.install(amp_genius_quick::Quick::default)
             .await
@@ -67,7 +70,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
             .await
             .map_err(|_| io::Error::other("Deep analysis failed to start"))?;
     }
-    #[cfg(any(feature = "full", feature = "server"))]
+    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
     core.install(move || {
         #[cfg(target_os = "android")]
         let role = amp_genius::Role::Phone;
@@ -82,6 +85,28 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     .map_err(|_| io::Error::other("Genius failed to start"))?;
     #[cfg(any(feature = "full", feature = "server"))]
     {
+        core.install(amp_cast::Cast::default)
+            .await
+            .map_err(|_| io::Error::other("cast failed to start"))?;
+        #[cfg(not(target_os = "android"))]
+        core.install(amp_discord::Discord::default)
+            .await
+            .map_err(|_| io::Error::other("discord failed to start"))?;
+        core.install(amp_remote::Remote::default)
+            .await
+            .map_err(|_| io::Error::other("remote failed to start"))?;
+        core.install(amp_lab::Lab::default)
+            .await
+            .map_err(|_| io::Error::other("lab failed to start"))?;
+        core.install(|| {
+            std::env::var_os("AMP_TRUSTED_PROVIDERS")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(amp_downloader::Downloader::trusted)
+                .unwrap_or_default()
+        })
+        .await
+        .map_err(|_| io::Error::other("downloader failed to start"))?;
         core.install(amp_dj::Dj::default)
             .await
             .map_err(|_| io::Error::other("DJ failed to start"))?;
@@ -182,13 +207,18 @@ async fn build_manifest_and_private_calls() {
         panic!("missing manifest")
     };
     let full = cfg!(any(feature = "full", feature = "server"));
-    let local = full && !cfg!(target_os = "android");
+    let local = !cfg!(target_os = "android");
     for (id, expected) in [
         ("stems", true),
         ("server", full),
         ("dj", full),
         ("dj.ai", full),
-        ("genius", full),
+        ("genius", true),
+        ("cast", full),
+        ("remote", full),
+        ("lab", full),
+        ("downloader", full),
+        ("discord", full && local),
         ("quick", local),
         ("deep", local),
     ] {

@@ -28,6 +28,10 @@ async fn client_process() {
         .unwrap();
     let v = call(&core, "sync", json!({"since":0})).await.unwrap();
     assert_eq!(v["remote"]["address"], "192.0.2.100:18791");
+    assert_eq!(
+        call(&core, "remote_status", json!({})).await.unwrap()["remote"],
+        v["remote"]
+    );
     core.stop().await;
 }
 
@@ -257,4 +261,32 @@ async fn node_companion_end_to_end() {
             .any(|s| s.contains("companion") && s.contains("seek") && s.contains("ok"))
     );
     c.stop().await;
+}
+
+#[tokio::test]
+async fn catalog_sync_uses_core_and_drops_local_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), dir.path().join("engines/server"));
+    let p = sync_page(&ctx, parse(json!({"since":1})).unwrap())
+        .await
+        .unwrap();
+    assert!(p.get("catalog").is_none());
+    assert!(fake.calls.lock().unwrap().is_empty());
+    fake.replies.lock().unwrap().insert("library.songs".into(),Outcome::Ok(json!({
+        "total":102,"songs":[{"id":"track","title":"Tone","size":80,"path":"private-folder","art":"private-art"}]
+    })));
+    let page = sync_page(
+        &ctx,
+        parse(json!({"since":1,"catalog_offset":100})).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page["catalog"]["next_offset"], 101);
+    assert_eq!(page["catalog"]["songs"][0]["title"], "Tone");
+    assert!(!page.to_string().contains("private"));
+    assert_eq!(
+        fake.calls.lock().unwrap()[0].params,
+        json!({"offset":100,"limit":100})
+    );
 }

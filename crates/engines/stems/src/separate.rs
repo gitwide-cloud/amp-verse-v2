@@ -26,10 +26,43 @@ fn check(cancel: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
+fn asset(variable: &str, name: &str) -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os(variable) {
+        return Ok(path.into());
+    }
+    if !cfg!(all(windows, target_arch = "x86_64")) {
+        return Err(format!("Set {variable} for stem separation."));
+    }
+    let exe = std::env::current_exe().map_err(|_| "Cannot locate the application.")?;
+    Ok(exe.with_file_name("stems").join(name))
+}
+
+#[cfg(windows)]
+fn verified_runtime(path: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Only permit concurrent readers while ORT loads the verified library.
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(path)
+        .map_err(|_| "Cannot open ONNX Runtime.")?;
+    let mut hash = Sha256::new();
+    let size = std::io::copy(
+        &mut std::io::Read::by_ref(&mut file).take(14_854_689),
+        &mut hash,
+    )
+    .map_err(|_| "Cannot verify ONNX Runtime.")?;
+    if size != 14_854_688
+        || format!("{:x}", hash.finalize())
+            != "c7151fd9844ad7c7d18525f1177e9ef62d91e4a6ac3583d0be700554a2b2b1d6"
+    {
+        return Err("Expected the verified Windows x64 ONNX Runtime 1.22.1 library.".into());
+    }
+    Ok(file)
+}
+
 fn session() -> Result<Session, String> {
-    let path = std::env::var_os("AMP_STEMS_MODEL")
-        .map(PathBuf::from)
-        .ok_or("Set AMP_STEMS_MODEL to the verified Spleeter vocals FP16 model.")?;
+    let path = asset("AMP_STEMS_MODEL", "vocals.fp16.onnx")?;
     let mut file = std::fs::File::open(path).map_err(|_| "Cannot open the vocals model.")?;
     let meta = file
         .metadata()
@@ -43,12 +76,16 @@ fn session() -> Result<Session, String> {
     if format!("{:x}", Sha256::digest(&model)) != SHA {
         return Err("Vocals model checksum mismatch.".into());
     }
-    let runtime = std::env::var("ORT_DYLIB_PATH")
-        .map_err(|_| "Set ORT_DYLIB_PATH to the ONNX Runtime library.")?;
-    let path = std::path::Path::new(&runtime);
+    let path = asset("ORT_DYLIB_PATH", "onnxruntime.dll")?;
     if !path.is_absolute() || !path.is_file() {
         return Err("An absolute ONNX Runtime library path is required.".into());
     }
+    #[cfg(windows)]
+    let _guard = verified_runtime(&path)?;
+    let runtime = path
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "Invalid ONNX Runtime path.")?;
     // Dynamic ORT initialization can panic on a missing symbol or incompatible API.
     std::panic::catch_unwind(|| {
         ort::init_from(runtime).commit()?;
@@ -269,7 +306,18 @@ mod tests {
         assert!((error / pcm.len() as f32).sqrt() < 0.0003);
     }
     #[test]
-    #[ignore = "requires AMP_STEMS_MODEL and ORT_DYLIB_PATH"]
+    #[cfg(windows)]
+    fn rejects_unverified_runtime_before_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("onnxruntime.dll");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(14_854_688)
+            .unwrap();
+        assert!(verified_runtime(&path).is_err());
+    }
+    #[test]
+    #[ignore = "requires staged assets or AMP_STEMS_MODEL and ORT_DYLIB_PATH"]
     fn verified_spleeter_inference() {
         let pcm = tones(48000 * 12);
         let out = separate(&pcm, &AtomicBool::new(false)).unwrap();

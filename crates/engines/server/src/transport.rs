@@ -35,7 +35,15 @@ use tokio_tungstenite::{
     reason = "This build explicitly selects Ring for TLS 1.3. Hybrid post-quantum groups are unavailable with Ring."
 )]
 fn provider() -> Arc<tokio_rustls::rustls::crypto::CryptoProvider> {
-    Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
+    use tokio_rustls::rustls::CipherSuite;
+    let mut provider = tokio_rustls::rustls::crypto::ring::default_provider();
+    provider.cipher_suites.retain(|suite| {
+        matches!(
+            suite.suite(),
+            CipherSuite::TLS13_AES_256_GCM_SHA384 | CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
+        )
+    });
+    Arc::new(provider)
 }
 
 const NAME: &str = "ampverse.local";
@@ -397,8 +405,48 @@ async fn connect(
     Ok(tls)
 }
 pub async fn send(addr: SocketAddr, certificate: &str, packet: Value) -> Result<Value, ApiError> {
+    send_routed(addr, certificate, None, packet).await
+}
+
+// Accept only explicitly configured socket addresses. Tunnel URLs need a separate transport.
+fn fallback(remote: &Value) -> Option<SocketAddr> {
+    match remote["mode"].as_str()? {
+        "manual" | "direct" | "tailscale" => (),
+        _ => return None,
+    }
+    let addr: SocketAddr = remote["address"].as_str()?.parse().ok()?;
+    let ip = addr.ip().to_canonical();
+    if addr.port() == 0 || ip.is_unspecified() || ip.is_multicast() || ip.is_loopback() {
+        return None;
+    }
+    Some(addr)
+}
+
+pub(super) async fn send_paired(
+    ctx: &Ctx,
+    peer: &super::Peer,
+    packet: Value,
+) -> Result<Value, ApiError> {
+    let alternate = fallback(&ctx.settings().get()["remote"]).filter(|a| *a != peer.address);
+    send_routed(peer.address, &peer.certificate, alternate, packet).await
+}
+
+async fn send_routed(
+    addr: SocketAddr,
+    certificate: &str,
+    alternate: Option<SocketAddr>,
+    packet: Value,
+) -> Result<Value, ApiError> {
     timeout(ROUNDTRIP, async {
-        let mut tls = connect(addr, certificate).await?;
+        // A signed command is transmitted only once, never retried on an ambiguous reply.
+        let mut tls = if let Some(other) = alternate {
+            match timeout(Duration::from_secs(2), connect(addr, certificate)).await {
+                Ok(Ok(tls)) => tls,
+                _ => connect(other, certificate).await?,
+            }
+        } else {
+            connect(addr, certificate).await?
+        };
         transmit(&mut tls, &packet).await?;
         match receive::<Outcome>(&mut tls).await? {
             Outcome::Ok(value) => Ok(value),
@@ -413,6 +461,26 @@ pub async fn send(addr: SocketAddr, certificate: &str, packet: Value) -> Result<
 mod tests {
     use super::*;
     use amp_engine_sdk::FakeCore;
+    #[test]
+    fn fallback_accepts_only_configured_remote_sockets() {
+        for mode in ["direct", "manual", "tailscale"] {
+            let a = "192.0.2.1:18791";
+            assert_eq!(fallback(&json!({"mode":mode,"address":a})), a.parse().ok());
+        }
+        for address in [
+            "127.0.0.1:30",
+            "[::ffff:127.0.0.1]:33",
+            "0.0.0.0:1",
+            "192.0.2.2:0",
+            "not-an-ip:99",
+        ] {
+            assert!(fallback(&json!({"mode":"manual","address":address})).is_none());
+        }
+        for mode in ["off", "tunnel", "unknown"] {
+            assert!(fallback(&json!({"mode":mode,"address":"192.0.2.3:9876"})).is_none());
+        }
+    }
+
     #[tokio::test]
     async fn pinned_loopback_rejects_wrong_identity_before_dispatch() {
         let temp = tempfile::tempdir().unwrap();
@@ -426,7 +494,24 @@ mod tests {
             temp.path().join("engines/server"),
         );
         let (handle, cert, addr) = listen(ctx, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let missing = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unavailable = missing.local_addr().unwrap();
+        drop(missing);
+        let request = json!({"method":"sync","since":123});
+        assert_eq!(
+            send_routed(unavailable, &cert, Some(addr), request.clone())
+                .await
+                .unwrap(),
+            json!({"ok":true})
+        );
+        assert_eq!(core.calls.lock().unwrap().len(), 1);
+        core.calls.lock().unwrap().clear();
         let other = STANDARD.encode(Identity::fresh().unwrap().cert);
+        assert!(
+            send_routed(unavailable, &other, Some(addr), request)
+                .await
+                .is_err()
+        );
         assert_ne!(fingerprint(&cert).unwrap(), fingerprint(&other).unwrap());
         let packet = json!({"method":"sync","since":123});
         assert!(send(addr, &other, packet.clone()).await.is_err());
@@ -533,4 +618,18 @@ mod tests {
                 .is_err()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn device_transport_requires_256_bit_tls13() {
+    use tokio_rustls::rustls::CipherSuite;
+    let suites = provider()
+        .cipher_suites
+        .iter()
+        .map(|suite| suite.suite())
+        .collect::<Vec<_>>();
+    assert_eq!(suites.len(), 2);
+    assert!(suites.contains(&CipherSuite::TLS13_AES_256_GCM_SHA384));
+    assert!(suites.contains(&CipherSuite::TLS13_CHACHA20_POLY1305_SHA256));
 }

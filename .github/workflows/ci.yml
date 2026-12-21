@@ -43,8 +43,11 @@ jobs:
         run: |
           node tools/check-android.mjs
           cargo tree --locked -p amp-desktop --no-default-features --features lite -e normal,build --prefix none > "$RUNNER_TEMP/lite.txt"
-          if grep -E '^amp-(genius(-quick|-deep)?|dj(-ai)?) ' "$RUNNER_TEMP/lite.txt"; then
-            echo "Lite must exclude Genius and DJ engines"
+          for analysis in genius genius-quick genius-deep; do
+            grep -q "^amp-$analysis " "$RUNNER_TEMP/lite.txt" || exit 1
+          done
+          if grep -E '^amp-(cast|discord|remote|lab|downloader|dj(-ai)?) ' "$RUNNER_TEMP/lite.txt"; then
+            echo "Lite must exclude bundled add-ons"
             exit 1
           fi
       - uses: Swatinem/rust-cache@v2

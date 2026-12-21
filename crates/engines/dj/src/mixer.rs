@@ -250,6 +250,11 @@ impl Mixer {
         let frames = (t.duration * RATE).round() as usize;
         let remaining =
             ((a.audio.as_ref().unwrap().frames() as f64 - at.max(a.pos)) / a.rate).ceil() as usize;
+        // Metadata can overstate the decoded duration. Keep the incoming deck
+        // playing long enough to prepare its own exit after the handoff.
+        let incoming_frames =
+            ((b.audio.as_ref().unwrap().frames() as f64 - cue) / b.rate).ceil() as usize;
+        let frames = frames.min(incoming_frames / 2);
         self.fade = Some(Fade {
             incoming,
             at: at.round(),

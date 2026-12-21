@@ -12,6 +12,8 @@ fn main() {
         Invite::decl(&c),
         DeviceId::decl(&c),
         Sync::decl(&c),
+        CatalogTrack::decl(&c),
+        CatalogPage::decl(&c),
         Restore::decl(&c),
         Log::decl(&c),
         Remote::decl(&c),
