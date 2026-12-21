@@ -196,3 +196,6 @@ Added exportWav to @amp/api so a screen can pull validated WAV chunks, stop and 
 
 ### Browser subscription recovery
 Fixed silent topic loss after a socket disconnect. The next request or subscription restores remaining listeners without repeating interrupted commands. The regression failed first, then all eight client tests and strict TypeScript passed. A loopback client against Windows Server 8a1086f recovered live clock announcements after a forced disconnect and ping. WAV resume still matched all 34,000 samples. Local client source only. Existing embedded consoles predate this fix.
+
+### Browser recovery package refresh beb02b1
+Added a Playwright socket disconnect test. The old console stopped updating its clock after reconnecting. The rebuilt console restored the clock on the next Echo request. Svelte checks passed with zero warnings and errors, all 17 browser tests passed, and desktop WebView2 and Windows server smoke checks passed. Staged Windows-alpha14-beb02b1 and Servers-alpha14-beb02b1 under Build/artifacts. Verified the new asset name in both server binaries plus Linux archive, ELF, and Debian import checks. Linux startup and the unsigned installer remain untested.
