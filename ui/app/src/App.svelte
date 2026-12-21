@@ -3,7 +3,7 @@
   // Phone and TV layouts come later and use the same screens.
   import Library from './screens/Library.svelte'
   import Placeholder from './screens/Placeholder.svelte'
-  import { Stage } from '@amp/kit'
+  import { Logo, Stage } from '@amp/kit'
 
   type Route = 'music' | 'playlists' | 'devices' | 'analyze'
   const nav: { id: Route, name: string }[] = [
@@ -26,7 +26,7 @@
 
 <div class="shell">
   <nav aria-label="Library">
-    <div class="brand amp-display">ϟ AMP LIBRARY</div>
+    <div class="brand"><Logo title="LIBRARY" /></div>
     {#each nav as item}
       <a href="#/{item.id}" class={{ current: route === item.id }} aria-current={route === item.id ? 'page' : undefined}>
         <span>{item.name}</span>
@@ -52,7 +52,7 @@
     flex: 1 1 200px; max-width: 230px; background: var(--amp-panel); padding: 20px 14px;
     display: flex; flex-direction: column; gap: 4px;
   }
-  .brand { font-size: 18px; letter-spacing: 1.5px; color: var(--amp-accent); padding: 0 10px 18px; }
+  .brand { padding: 0 10px 18px; }
   nav a {
     display: flex; justify-content: space-between; align-items: center; padding: 11px 12px;
     border-radius: var(--amp-radius); text-decoration: none; font-weight: 600; font-size: 15px;

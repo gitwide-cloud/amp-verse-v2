@@ -21,7 +21,7 @@
                 filter var(--amp-dur-slow) var(--amp-ease-in-out);
   }
   /* Both scenes share one cell during the handover, so nothing jumps. */
-  .scene { grid-area: 1 / 1; min-width: 0; display: flex; flex-direction: column; }
+  .scene { grid-area: 1 / 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: stretch; }
   :global(html[data-amp-focus]) .stage {
     transform: scale(var(--amp-focus-scale)); filter: blur(var(--amp-focus-blur)) brightness(.75);
   }

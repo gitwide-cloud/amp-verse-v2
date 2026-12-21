@@ -134,7 +134,7 @@
               <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
               <td class="soft">{s.bpm ? Math.round(s.bpm) : '—'}</td>
               <td class="soft">{s.key ?? '—'}</td>
-              <td><EnergyBars value={s.energy} /></td>
+              <td>{#if s.energy == null}<span class="dim">—</span>{:else}<EnergyBars value={s.energy} />{/if}</td>
               <td class="soft">{s.cues ? `${s.cues}${s.cues_yours ? ' · yours' : ''}` : '—'}</td>
               <td><Pill tone={analysisTone[s.analysis]}>{analysisLabel[s.analysis]}</Pill></td>
               <td class="menu-col" onclick={e => e.stopPropagation()}>
@@ -214,4 +214,5 @@
   .pads span { width: 30px; height: 30px; border-radius: var(--amp-radius-sm); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; color: var(--amp-bg); }
   .where { margin-bottom: 8px; }
   .places { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+  .dim { color: var(--amp-text-dim); }
 </style>
