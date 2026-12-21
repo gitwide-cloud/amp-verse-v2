@@ -148,3 +148,6 @@ Remote now sends Cache-Control no-store across the guest router, including comma
 
 ### Server refresh at 89529ea
 Both optimized server builds now include guest no-store handling in Build/artifacts/Servers-alpha14-89529ea with SHA-256 checksums. Windows passed all 15 Playwright checks including 200 and 403 command response headers. Linux passed archive, ELF and 394 symbol checks, with no Linux runtime available. Desktop installer and original packages remain unchanged.
+
+### Standalone server package check
+Added tools/check-server.mjs beside the refreshed server packages. With Node 22.15 or later run node check-server.mjs ./amp-server after extracting on Linux, or node check-server.mjs ./amp-server.exe on Windows. The Windows release served the embedded console, answered ping and echo, reported all 19 registry entries running and wrote an isolated Core log. The check refused an occupied port. Linux runtime remains untested.
