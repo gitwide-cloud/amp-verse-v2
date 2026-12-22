@@ -76,9 +76,18 @@ struct Inner {
 }
 #[derive(Clone, Default)]
 pub struct Queue {
+    pub(super) ctx: Option<amp_engine_sdk::Ctx>,
     inner: Arc<Mutex<Inner>>,
 }
 impl Queue {
+    fn announce(&self, job: u64, phase: &str) {
+        if let Some(ctx) = &self.ctx {
+            ctx.announce(
+                "downloader.queue",
+                serde_json::json!({"job":job,"phase":phase}),
+            );
+        }
+    }
     pub fn restore(value: &Value) -> Self {
         let queue = Self::default();
         if let Ok(records) = serde_json::from_value::<Vec<Record>>(value.clone()) {
@@ -102,6 +111,39 @@ impl Queue {
             }
         }
         queue
+    }
+    pub(super) fn jobs(&self) -> Vec<crate::Job> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .items
+            .iter()
+            .map(|item| {
+                let r = &item.record;
+                let mut title = r.spec.title.clone();
+                if let Some(mut link) = r.spec.urls.first().and_then(|u| url::Url::parse(u).ok()) {
+                    link.set_query(None);
+                    link.set_fragment(None);
+                    if link.username().is_empty() && link.password().is_none() {
+                        title = format!("{title} — {link}");
+                    }
+                }
+                crate::Job {
+                    job: r.id as u32,
+                    title,
+                    phase: r.phase.clone(),
+                    // Provider errors may include local paths or signed URLs.
+                    detail: if r.failed > 0 {
+                        format!("{} song(s) failed", r.failed)
+                    } else {
+                        r.detail.clone()
+                    },
+                    files: r.files.len(),
+                    done: r.done,
+                    total: r.total,
+                    failed: r.failed,
+                }
+            })
+            .collect()
     }
     pub fn snapshot(&self) -> Value {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -216,6 +258,7 @@ impl Queue {
                 abort: Mutex::new(None),
             }),
         });
+        self.announce(id, "Queued");
         let start = !inner.running;
         if start {
             inner.running = true;
@@ -239,7 +282,9 @@ impl Queue {
                     "Queued" | "Downloading" | "Converting" | "Canceling"
                 )
         }) {
-            item.control.cancelled.store(true, Ordering::Release);
+            if item.control.cancelled.swap(true, Ordering::AcqRel) {
+                return;
+            }
             if let Ok(handle) = item.control.abort.lock()
                 && let Some(handle) = handle.as_ref()
             {
@@ -252,6 +297,7 @@ impl Queue {
             }
             .into();
             item.record.detail = "Completed files kept.".into();
+            self.announce(id, &item.record.phase);
         }
         drop(inner);
     }
@@ -325,7 +371,11 @@ impl Queue {
         if let Ok(mut inner) = self.inner.lock()
             && let Some(item) = inner.items.iter_mut().find(|i| i.record.id == id)
         {
+            let old = item.record.phase.clone();
             change(&mut item.record);
+            if old != item.record.phase {
+                self.announce(id, &item.record.phase);
+            }
         }
     }
     async fn run(self) {
@@ -343,6 +393,7 @@ impl Queue {
                             "Downloading"
                         }
                         .into();
+                        self.announce(i.record.id, &i.record.phase);
                         (i.record.clone(), i.control.clone())
                     });
                 if next.is_none() {

@@ -379,8 +379,10 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | providers | {} | Available provider names |
 | search | {provider,query} | Up to 100 accepted HTTPS items from the provider, or a direct matching URL. 30 s. |
 | download | {provider,item,format?} | {job}. Original by default, MP3 or M4A with an installed converter. |
-| queue | {} | List with job, phase, done, total and failed. No local paths. |
+| queue | {} | List with job, phase, done, total, failed, title (provider and link without query or fragment), detail and files (count). Provider errors show a failure count. No local paths. |
 | cancel | {job} | null |
+
+The `downloader.queue` event sends `{job, phase}` on every job phase change. Refresh `queue` for details.
 
 No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.
 
