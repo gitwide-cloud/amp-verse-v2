@@ -309,3 +309,6 @@ Added a bounded addon.json parser with community namespace, version syntax, perm
 
 ### Issue 17 ZIP verification and CLI
 Implemented community package pack and check in amp-addon-cli. Both paths use the same archive validator and never start package code. The packer fills in hashes and size in the archived manifest only. The files map and size_bytes cover all uncompressed payload files except addon.json itself, which cannot hash itself. The expanded archive cap includes addon.json. Validation checks the 256 by 256 PNG, declared file set and hashes, paths, links, duplicate names, overlaps and size limits. Tests passed for seven library cases and one CLI round trip, including failed overwrite and invalid ZIP exit status. Both crates passed strict Clippy. Official verification, compatibility and grant checks, installation and runtime are pending. The existing public PR 16 is separate from this local work.
+
+### PR 20 CI recovery
+Both hosted runners failed while configuring audiopus_sys with CMake 4 before Clippy could run. Ubuntu now installs libopus-dev for pkg-config. The job sets CMAKE_POLICY_VERSION_MINIMUM to 3.5 for bundled Opus builds, following the diagnostic on both runners. Hosted verification pending.
