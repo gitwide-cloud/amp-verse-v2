@@ -60,6 +60,7 @@ jobs:
         shell: bash
         run: |
           pnpm install --frozen-lockfile
+          pnpm --filter @amp/kit skin-docs --check
           pnpm -r lint
           pnpm -r test
           pnpm -r build

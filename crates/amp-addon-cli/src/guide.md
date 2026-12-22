@@ -31,6 +31,8 @@ Package a ZIP with addon.json at its root, README.md, a 256×256 icon.png, bin/<
 
 ### Match the user's skin
 
+See the companion [skin builder guide](SKIN_BUILDER.md) for the meaning of each theme variable.
+
 For a web screen, list each layout part in the manifest. For example, use `"skin_parts":[{"name":"clock","about":"The clock in the corner"}]` and label that element `data-part="community.example.counter:clock"`. Replace the prefix with your own ID. Names must be unique and match `^[a-z][a-z0-9-]{0,30}$`.
 
 The screen host is in development. When available, link `/_amp/kit.css` and `/_amp/skin.css`. Use the listed theme variables and kit classes for all surfaces, text and accents. Avoid fixed colours. Reserve `--amp-ok`, `--amp-warn`, `--amp-danger` and `--amp-info` for status messages. Test with Modern black, Light and Classic.

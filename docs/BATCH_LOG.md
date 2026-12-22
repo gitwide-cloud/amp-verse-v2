@@ -385,3 +385,7 @@ Added amp-addon serve-index on loopback port 18791. Five Windows CLI tests and s
 ### 2026-12-22 · #17 and #28 · Add-on skin parts
 
 Packages may declare named skin parts with a description. The manager exposes them through AddonInfo. Added generated TypeScript and builder instructions. All 14 add-on unit tests and strict Clippy passed on Windows. Skin token mapping, CSS delivery and iframe integration remain pending.
+
+### 2026-12-22 · #28 · Skin contract integration
+
+Refreshed the add-on guide against all 56 theme variables from the merged skins UI. CI now checks the companion skin guide. The Node check passed directly on Windows. Local pnpm could not create a workspace symlink on the network share.
