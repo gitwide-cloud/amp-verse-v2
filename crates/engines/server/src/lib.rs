@@ -340,7 +340,16 @@ impl Server {
             }
             return reply;
         }
-        if !self.host && caller == "library" && m == "fetch_catalog" {
+        if !self.host && caller == "library" && matches!(m, "catalog_source" | "fetch_catalog") {
+            use sha2::{Digest, Sha256};
+            let peer = self.peer.as_ref().ok_or_else(denied)?;
+            let source = format!("{:x}", Sha256::digest(peer.certificate.as_bytes()));
+            if m == "catalog_source" {
+                return Ok(json!(source));
+            }
+            if p["source"] != source {
+                return Err(denied());
+            }
             let params: Sync = parse(p)?;
             let offset = params.catalog_offset.ok_or_else(bad)?;
             let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision})).await?;
@@ -499,6 +508,7 @@ impl Engine for Server {
                 "allow_companion",
                 "accept_commands",
                 "incoming",
+                "catalog_source",
                 "fetch_catalog",
                 "genius_request",
                 "has_song",
@@ -508,7 +518,7 @@ impl Engine for Server {
                 s.timeout_ms = 130000;
                 if matches!(
                     m,
-                    "incoming" | "fetch_catalog" | "genius_request" | "has_song"
+                    "incoming" | "catalog_source" | "fetch_catalog" | "genius_request" | "has_song"
                 ) {
                     s.allowed = vec![OriginKind::Engine]
                 }

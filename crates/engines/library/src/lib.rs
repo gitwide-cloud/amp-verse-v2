@@ -303,7 +303,7 @@ impl LibraryEngine {
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" => Ok(self.stats()),
             "sync_catalog" => catalog::sync(ctx).await,
-            "cached_catalog" => catalog::read(ctx, parse(p)?),
+            "cached_catalog" => catalog::read(ctx, parse(p)?).await,
             "add_folder" => {
                 let FolderParams { path } = parse(p)?;
                 if !Path::new(&path).is_absolute() {

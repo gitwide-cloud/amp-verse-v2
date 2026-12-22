@@ -345,6 +345,13 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
     let fake = Arc::new(FakeCore::default());
     let c = fake.ctx("library".parse().unwrap(), temp.path().to_owned());
     let mut e = LibraryEngine::default();
+    let select = |id: &str| {
+        fake.replies.lock().unwrap().insert(
+            "server.catalog_source".into(),
+            Outcome::Ok(json!(id.repeat(64))),
+        );
+    };
+    select("a");
     let reply = |total: usize, next: Option<usize>| {
         fake.replies.lock().unwrap().insert("server.fetch_catalog".into(),Outcome::Ok(json!({"revision":"a","total":total,"next_offset":next,"songs":[{"id":"song","title":"Tone","size":1,"path":"excluded"}]})));
     };
@@ -361,6 +368,21 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
     );
     let mut fresh = LibraryEngine::default();
     fresh.start(c.clone()).await.unwrap();
+    select("b");
+    assert_eq!(
+        catalog::read(
+            &c,
+            ShareCatalog {
+                offset: 0,
+                revision: None
+            }
+        )
+        .await
+        .unwrap_err()
+        .code,
+        ErrorCode::NotFound
+    );
+    select("a");
     let page = call(&mut fresh, &c, "cached_catalog", json!({"offset":0})).await;
     assert_eq!(page["songs"][0]["title"], "Tone");
     assert!(!page.to_string().contains("excluded"));

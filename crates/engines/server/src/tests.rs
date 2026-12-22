@@ -411,3 +411,51 @@ async fn paired_lan_controls_require_target_consent_and_keep_dj_optional() {
     client.stop().await;
     host.stop().await;
 }
+
+#[tokio::test]
+async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = std::sync::Arc::new(FakeCore::default())
+        .ctx("server".parse().unwrap(), dir.path().to_owned());
+    let mut server = Server::new(false);
+    server.peer = Some(Peer {
+        address: "127.0.0.1:1".parse().unwrap(),
+        certificate: "first".into(),
+        device: "client".into(),
+    });
+    let request = |caller: &str, method: &str, params: Value| Request {
+        id: 1,
+        engine: "server".parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::Engine {
+            engine: caller.parse().unwrap(),
+        },
+    };
+    let source = || request("library", "catalog_source", json!({}));
+    assert_eq!(
+        server
+            .run(&ctx, request("remote", "catalog_source", json!({})))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    let first = server.run(&ctx, source()).await.unwrap();
+    assert_eq!(first.as_str().unwrap().len(), 64);
+    server.peer.as_mut().unwrap().address.set_port(2);
+    assert_eq!(first, server.run(&ctx, source()).await.unwrap());
+    server.peer.as_mut().unwrap().certificate = "second".into();
+    assert_ne!(first, server.run(&ctx, source()).await.unwrap());
+    assert_eq!(
+        server
+            .run(
+                &ctx,
+                request("library", "fetch_catalog", json!({"source":first}))
+            )
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+}

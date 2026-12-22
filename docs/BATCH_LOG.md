@@ -282,3 +282,6 @@ Library reuses one sorted index across pages. Paired clients can supply catalog_
 
 ### Paired catalog cache
 Library fetches signed pages through Server via Core and atomically publishes a metadata-only snapshot. The last successful import remains separate from local songs and readable after restart. FakeCore covered restart and invalid continuation rollback. Library 14 and Server 21 passed serially, one ignored. The parallel run had a profile write failure at backup.rs line 406. Five extra isolated restore runs passed, cause unresolved. Rust formatting and strict generated Library TypeScript passed. No physical device tests. Full refresh only, one snapshot per profile, no per-server partition or deltas yet.
+
+### Per-server offline catalogs
+Library now stores separate snapshots by the paired certificate. The client Server engine resolves that identity locally, checks it before each page request and rejects a switched pairing. The old development snapshot has no verified source and remains untouched and unread. A first refresh populates the new cache. Library passed 14 tests, Server passed 22 with one ignored, and both passed Clippy. Tests covered changed addresses, changed certificates, stale requests and offline cache isolation with temporary profiles. No physical device tests or incremental sync yet.
