@@ -433,3 +433,7 @@ Added addons.install using the verified download and the existing staged registr
 ### 2026-12-22 · #17 · Official package updates
 
 The previous registry entry stays active until the replacement passes validation and, when enabled, its startup handshake. Disabled packages stay disabled. Added permissions require explicit version-specific approval and are initially ungranted. The existing data directory is shared across versions. Rollback restores the program and registry, but cannot undo data edits by a running native add-on. All 22 unit tests and the Windows process harness passed. The staged fixture covers abandoning and publishing an update and retaining data. A live signed swap and process restart remain unverified.
+
+### 2026-12-22 · #17 · Install progress and available updates
+
+The manager reports download, verification and unpacking progress. Manual and daily catalog checks announce newer official versions for the current platform. The list reads verified cached updates offline. All 23 Windows unit tests passed along with the process harness and Clippy. The live signed feed remains untested.
