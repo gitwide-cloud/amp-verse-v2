@@ -417,3 +417,7 @@ Five Windows updater tests and one profile isolation test passed. A separate liv
 ### 2026-12-22 · #17 · Official catalog preview
 
 Added the catalog endpoint, signed-byte verification, an atomic last-good cache, URL and permission checks and generated types. All 18 add-on tests passed on Windows. The placeholder in addons/index.pub deliberately disables remote trust until Pedro supplies his public key. Live signed-index verification, daily refresh, package installation and updates remain pending. No signing key was created.
+
+### 2026-12-22 · #17 · Daily catalog checks
+
+The manager checks a verified cache's age at startup and refreshes in the background after 24 hours. Missing keys disable automatic requests. Failures wait a day before retrying. All 19 add-on unit tests passed on Windows, including the refresh cutoff. Live signed downloads and official installation remain pending.

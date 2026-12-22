@@ -20,6 +20,7 @@ pub struct Manager {
     edition: Edition,
     live: BTreeMap<EngineId, watch::Sender<BTreeSet<String>>>,
     failed: BTreeSet<EngineId>,
+    background: tokio::task::JoinSet<()>,
 }
 
 fn bad() -> ApiError {
@@ -45,6 +46,7 @@ impl Manager {
             edition,
             live: Default::default(),
             failed: Default::default(),
+            background: Default::default(),
         }
     }
     fn needs(core: &Core, p: &Package) -> Vec<EngineId> {
@@ -307,6 +309,8 @@ impl Engine for Manager {
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        self.background
+            .spawn(crate::catalog::daily(self.profile.clone()));
         // A damaged registry must not prevent the rest of the host from starting.
         // The list method reports the read error and imports never overwrite it.
         let Ok(records) = registry::load(&self.profile) else {
@@ -326,6 +330,7 @@ impl Engine for Manager {
         }
     }
     async fn stop(&mut self) {
+        self.background.shutdown().await;
         self.live.clear();
     }
 }
