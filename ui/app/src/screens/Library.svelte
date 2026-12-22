@@ -6,6 +6,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Chip, EnergyBars, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
+  import Visibility from '../components/partners/Visibility.svelte'
+  import PartnerDiff from '../components/partners/PartnerDiff.svelte'
+  import { LEVELS, type Visibility as Level } from '../lib/partners'
   import { Dialog, FIRST_ROWS, afterStage } from '@amp/kit'
   import { scans } from '../lib/scans.svelte'
   import { call, listen, EngineError } from '../lib/engine'
@@ -92,12 +95,27 @@
     try { const r = await call<{ id: string }>('playlists', 'create', { name }); await addTo(r.id, name) } catch (e) { say((e as Error).message) }
   }
 
+  // Who can see songs (spec #57). Rows gain `visibility` when the library engine adds it.
+  const levelOf = (s: SongRow) => (s as SongRow & { visibility?: Level | null }).visibility ?? null
+  let defaultLevel: Level = $state('unlisted')
+  let bulk = $state(false)
+  let bulkLevel: Level = $state('public')
+  async function setLevel(ids: string[], visibility: Level) {
+    try {
+      await call('library', 'set_visibility', { ids, visibility })
+      for (const s of songs) if (ids.includes(s.id)) (s as SongRow & { visibility?: Level }).visibility = visibility
+      songs = [...songs]
+      say(ids.length === 1 ? `Now ${LEVELS.find(l => l.id === visibility)?.name}` : `${ids.length.toLocaleString()} songs are now ${LEVELS.find(l => l.id === visibility)?.name}`)
+    } catch (e) { say(e instanceof EngineError && e.missing ? 'Choosing who can see songs comes with the next library update.' : (e as Error).message) }
+  }
+
   const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
   const addItems: MenuItem[] = [
     { label: 'Add music folder', onselect: () => (addingFolder = true) },
     { label: 'Scan sources now', hint: 'Runs in the background', onselect: () => void scans.rescan() },
     soon('Import playlist', 'the Playlists screen', true),
     soon('Download with the Downloader add-on', 'the Downloader add-on'),
+    { label: 'Who can see these songs…', hint: 'Public, Unlisted or Private', divider: true, onselect: () => (bulk = true) },
   ]
   const songItems = (s: SongRow): MenuItem[] => [
     { label: 'Play now', onselect: () => { const ids = shown.map(x => x.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
@@ -199,6 +217,15 @@
   </div>
 </Dialog>
 
+<Dialog open={bulk} title="Who can see these songs?" onclose={() => (bulk = false)}>
+  <p class="amp-help">Sets {shown.length.toLocaleString()} {shown.length === 1 ? 'song' : 'songs'}{query || device !== 'All devices' ? ' shown by your search and filter' : ''}.{total > songs.length ? ' Only the songs loaded on screen change; search to narrow it down first.' : ''}</p>
+  <Visibility value={bulkLevel} label="Visibility for these songs" onchange={v => (bulkLevel = v)} />
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (bulk = false)}>Cancel</button>
+    <button class="amp-btn primary" disabled={!shown.length} onclick={() => { bulk = false; setLevel(shown.map(s => s.id), bulkLevel) }}>Make {shown.length.toLocaleString()} {LEVELS.find(l => l.id === bulkLevel)?.name}</button>
+  {/snippet}
+</Dialog>
+
 {#if selected && status === 'ready'}
   <aside data-part="detail" aria-label="Selected song">
     <div class="head">
@@ -215,6 +242,11 @@
         {#each { length: Math.min(8, selected.cues) } as _, i}<span style:background={padColors[i]}>{i + 1}</span>{/each}
       </div>
     {/if}
+    <div>
+      <div class="amp-label where">Who can see it</div>
+      <Visibility value={levelOf(selected)} inherited={defaultLevel} label="Who can see {selected.title}" onchange={v => setLevel([selected.id], v)} />
+    </div>
+    <PartnerDiff song={selected.id} onimported={() => load()} {say} />
     <div>
       <div class="amp-label where">Where it is</div>
       <div class="places">{#each selected.on as d}<div><span>{d}</span></div>{/each}</div>
