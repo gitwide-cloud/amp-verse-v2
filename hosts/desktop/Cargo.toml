@@ -16,6 +16,7 @@ full = ["amp-common/full"]
 server = ["amp-common/server"]
 
 [dependencies]
+image = { version="0.25", default-features=false, features=["png"] }
 amp-api = { path = "../../crates/amp-api" }
 amp-core = { path = "../../crates/amp-core" }
 tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "signal"] }

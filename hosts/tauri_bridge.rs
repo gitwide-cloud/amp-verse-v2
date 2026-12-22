@@ -24,7 +24,18 @@ async fn api_send(
 
 #[cfg_attr(target_os = "android", tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "android"))]
+    let builder =
+        builder
+            .manage(taskbar::Frames::default())
+            .invoke_handler(tauri::generate_handler![
+                api_send,
+                taskbar::set_taskbar_icon
+            ]);
+    #[cfg(target_os = "android")]
+    let builder = builder.invoke_handler(tauri::generate_handler![api_send]);
+    builder
         .manage(Topics::default())
         .setup(|app| {
             #[cfg(target_os = "android")]
@@ -71,7 +82,6 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![api_send])
         .build(tauri::generate_context!())
         .expect("Failed to start AMP Verse v2")
         .run(|app, event| {

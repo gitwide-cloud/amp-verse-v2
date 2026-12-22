@@ -223,6 +223,7 @@ dependencies = [
  "amp-core",
  "amp-updater",
  "axum",
+ "image",
  "serde_json",
  "tauri",
  "tauri-build",

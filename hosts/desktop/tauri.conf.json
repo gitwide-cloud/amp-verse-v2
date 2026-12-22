@@ -21,6 +21,7 @@
             "main"
           ],
           "permissions": [
+            "allow-main-commands",
             "core:event:allow-listen",
             "core:event:allow-unlisten"
           ]

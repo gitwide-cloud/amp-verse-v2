@@ -2,6 +2,7 @@
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod updates;
+mod taskbar;
 
 include!("../../tauri_bridge.rs");
 
