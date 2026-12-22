@@ -204,6 +204,21 @@ Fonts and images come from your `assets/` folder:
 | `--amp-dur` | Normal animations. |
 | `--amp-dur-slow` | Long animations: the menu, screen changes. |
 
+## Colours AMP Verse fills in for you
+
+Leave any of these out and AMP Verse works them out from the colours you did set, so add-on screens your skin never mentions (the DJ decks, a third-party add-on) still match it, and text on coloured buttons stays readable. Set one yourself to override it.
+
+| Token | Made from |
+|---|---|
+| `--amp-on-accent` | Dark or light, whichever reads better on --amp-accent. |
+| `--amp-on-text` | Dark or light, whichever reads better on --amp-text. |
+| `--amp-deck-b` | --amp-accent. |
+| `--amp-deck-a` | The first of --amp-gold, --amp-text, --amp-accent-yellow, --amp-accent-violet, --amp-accent-green that looks clearly different from deck B and stands out on --amp-panel. |
+| `--amp-on-deck-a` | Dark or light, whichever reads better on --amp-deck-a. |
+| `--amp-on-deck-b` | Dark or light, whichever reads better on --amp-deck-b. |
+
+So a skin can be as small as `--amp-bg`, `--amp-panel`, `--amp-text` and `--amp-accent`, and every screen, including ones added later, picks it up.
+
 ## Parts you can style
 
 Use them as `[data-part="<name>"]`.

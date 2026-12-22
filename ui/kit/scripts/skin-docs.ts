@@ -4,6 +4,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DERIVED } from '../src/derive.ts'
 import { ACTIONS, BINDINGS, BUILT_IN, CONDITIONS, KIT_CLASSES, LIMITS, PARTS, SLOTS, TOKENS, type Entry } from '../src/skin-contract.ts'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -28,6 +29,14 @@ const out = [
   '## Tokens you can set',
   '',
   table(['Token', 'What it colours or controls'], TOKENS),
+  '',
+  '## Colours AMP Verse fills in for you',
+  '',
+  'Leave any of these out and AMP Verse works them out from the colours you did set, so add-on screens your skin never mentions (the DJ decks, a third-party add-on) still match it, and text on coloured buttons stays readable. Set one yourself to override it.',
+  '',
+  table(['Token', 'Made from'], DERIVED.map(d => ({ name: d.name, about: d.from }))),
+  '',
+  'So a skin can be as small as `--amp-bg`, `--amp-panel`, `--amp-text` and `--amp-accent`, and every screen, including ones added later, picks it up.',
   '',
   '## Parts you can style',
   '',

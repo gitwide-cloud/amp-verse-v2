@@ -1,7 +1,9 @@
 // Applies the active skin to <html>: data-amp-skin (a built-in id, or the third-party skin's base),
 // data-amp-mode (dark | light), and a <link> to the skin's sanitised theme.css. Issue #28.
 // Until the skins engine exists, built-ins are saved with ui.set_theme, as Settings did before.
-import { BUILT_IN, DEFAULT_SKIN } from '@amp/kit/skin-contract'
+import { BUILT_IN, DEFAULT_SKIN, TOKENS } from '@amp/kit/skin-contract'
+import { declaredIn, deriveTokens } from '@amp/kit/derive'
+import skinsCss from '@amp/kit/skins.css?raw'
 import { call, listen } from './engine'
 
 export interface SkinInfo {
@@ -13,6 +15,15 @@ interface Active { id: string, kind: 'amp' | 'classic', base?: string, mode?: 'd
 export const SYSTEM = 'system'
 const builtIn = (id: string) => BUILT_IN.find(s => s.id === id)
 const LINK_ID = 'amp-skin-css'
+const DERIVED_ID = 'amp-skin-derived'
+
+/** Tokens a built-in skin sets itself: its own block in skins.css. modern-black is tokens.css, which sets them all. */
+function builtInDeclares(id: string): Set<string> | null {
+  if (id === DEFAULT_SKIN) return null
+  const start = skinsCss.indexOf(`:root[data-amp-skin='${id}']`)
+  if (start < 0) return new Set()
+  return declaredIn(skinsCss.slice(start, skinsCss.indexOf('}', start)))
+}
 
 class Skin {
   /** What the user picked: 'system', a built-in id, or an installed skin's id. */
@@ -20,6 +31,8 @@ class Skin {
   /** What's drawn now: a built-in id, or a third-party skin's id. */
   active: Active = $state({ id: DEFAULT_SKIN, kind: 'amp' })
   installed: SkinInfo[] = $state([])
+  /** Every contract token's value right now, after the skin and the filled-in colours. Add-on screens get this. */
+  resolved: Record<string, string> = $state({})
   /** False until the skins engine (#28) answers; the screen then offers import and browse. */
   engine = $state(false)
   private started = false
@@ -77,9 +90,50 @@ class Skin {
     else delete root.dataset.ampSkinId
     let link = document.getElementById(LINK_ID) as HTMLLinkElement | null
     const css = own ? null : this.active.css_url ?? null
-    if (!css) { link?.remove(); return }
+    if (!css) { link?.remove(); this.fillIn(builtInDeclares(base) ?? new Set(TOKENS.map(t => t.name))); return }
     if (!link) { link = document.createElement('link'); link.id = LINK_ID; link.rel = 'stylesheet'; document.head.appendChild(link) }
-    if (link.getAttribute('href') !== css) link.href = css
+    if (link.getAttribute('href') !== css) {
+      link.href = css
+      link.onload = () => void fetch(css).then(r => r.text()).then(text => this.fillIn(declaredIn(text))).catch(() => this.fillIn(new Set()))
+    }
+  }
+
+  /** Works out the colours the skin didn't set (deck colours, text on coloured fills) from the ones it did. */
+  fillIn(declared: Set<string>) {
+    document.getElementById(DERIVED_ID)?.remove()
+    const style = getComputedStyle(document.documentElement)
+    const values = deriveTokens(n => style.getPropertyValue(n), declared)
+    const body = Object.entries(values).map(([k, v]) => `${k}: ${v};`).join(' ')
+    if (body) {
+      const el = document.createElement('style')
+      el.id = DERIVED_ID
+      el.textContent = `:root { ${body} }`
+      document.head.appendChild(el)
+    }
+    this.share()
+  }
+
+  /** The resolved colours as a stylesheet, for pages outside this document (add-on screens, guest page, OBS). */
+  cssText() { return `:root { ${Object.entries(this.resolved).map(([k, v]) => `${k}: ${v};`).join(' ')} }` }
+
+  /**
+   * Hands the resolved skin to everything that draws outside this document, so add-on screens match it:
+   * each add-on screen frame gets a postMessage, and the skins engine keeps a copy for pages the
+   * server renders (issue #17 web screens, #28 /_amp/skin.css).
+   */
+  private share() {
+    const style = getComputedStyle(document.documentElement)
+    this.resolved = Object.fromEntries(TOKENS.map(t => [t.name, style.getPropertyValue(t.name).trim()]).filter(([, v]) => v))
+    const message = { type: 'amp:skin', skin: this.active.id, mode: document.documentElement.dataset.ampMode, tokens: this.resolved, css: this.cssText() }
+    for (const frame of document.querySelectorAll<HTMLIFrameElement>('iframe[data-amp-addon-screen]')) {
+      const origin = frame.dataset.ampAddonOrigin
+      if (origin) frame.contentWindow?.postMessage(message, origin)
+    }
+    if (this.engine) void call('skins', 'set_resolved', { device: 'this', mode: message.mode, tokens: this.resolved }).catch(() => {})
+  }
+  /** Sends the current skin to one add-on screen frame when it finishes loading. */
+  sendTo(frame: HTMLIFrameElement, origin: string) {
+    frame.contentWindow?.postMessage({ type: 'amp:skin', skin: this.active.id, mode: document.documentElement.dataset.ampMode, tokens: this.resolved, css: this.cssText() }, origin)
   }
 }
 
