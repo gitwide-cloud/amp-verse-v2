@@ -2,6 +2,8 @@
 
 Use a separate staging folder for each platform. Put the package manifest, README, icon, licenses and runtime files there. Include only the current platform in `entry` and place its built executable under `bin/<platform>/`. Keep source files, build caches and credentials out of staging.
 
+Run `node tools/addon-stage.mjs addons lab linux-x64 target/release/lab stage` with a fresh destination. The tool takes the platform binary from the build output and copies only addon.json, README.md, icon.png, LICENSES, web and assets from the add-on source. Everything inside those runtime folders is public package content. The source manifest keeps the full platform list.
+
 For example, to check a Linux x64 Lab build, run these commands with the output outside staging.
 
 ```sh

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { stage as stagePackage } from './addon-stage.mjs'
 import { assemble, discover } from './addon-index.mjs'
 
 test('catalog is assembled from complete checked platform packages', async t => {
@@ -26,14 +27,24 @@ test('catalog is assembled from complete checked platform packages', async t => 
   const [platform, exe] = Object.entries(data.entry)[0]
   writeFileSync(join(stage, exe), 'inert test fixture')
   writeFileSync(manifest, JSON.stringify(data))
-  mkdirSync(join(src, 'lab'))
+  cpSync(stage, join(src, 'lab'), { recursive: true })
+  writeFileSync(join(src, 'lab', 'Cargo.toml'), 'source only')
   const source = join(src, 'lab', 'addon.json')
   writeFileSync(source, JSON.stringify(data))
   const [job] = discover(src)
   assert.equal(job.platform, platform)
   await assert.rejects(assemble(src, output, cli), /missing package/)
   const archive = join(output, job.name)
-  run('pack', stage, '--out', archive, '--catalog-id', 'lab')
+  const dest = join(root, 'package')
+  const build = () => stagePackage(src, 'lab', platform, join(stage, exe), dest)
+  writeFileSync(source, JSON.stringify({ ...data, entry: { [platform]: 'bin/' + platform + '/../../escape' } }))
+  assert.throws(build, /Invalid binary path/)
+  assert(!existsSync(dest))
+  writeFileSync(source, JSON.stringify(data))
+  build()
+  assert(!existsSync(join(dest, 'Cargo.toml')))
+  assert.throws(build, /EEXIST/)
+  run('pack', dest, '--out', archive, '--catalog-id', 'lab')
   const { addons: [entry] } = await assemble(src, output, cli)
   assert.equal(entry.size, readFileSync(archive).length)
   assert.equal(entry.platforms[platform].sha256, createHash('sha256').update(readFileSync(archive)).digest('hex'))
