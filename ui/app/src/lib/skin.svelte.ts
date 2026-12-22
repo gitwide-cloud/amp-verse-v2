@@ -2,7 +2,7 @@
 // data-amp-mode (dark | light), and a <link> to the skin's sanitised theme.css. Issue #28.
 // Until the skins engine exists, built-ins are saved with ui.set_theme, as Settings did before.
 import { BUILT_IN, DEFAULT_SKIN, TOKENS } from '@amp/kit/skin-contract'
-import { declaredIn, deriveTokens } from '@amp/kit/derive'
+import { declaredIn, deriveTokens, serverSafe } from '@amp/kit/derive'
 import skinsCss from '@amp/kit/skins.css?raw'
 import { call, listen } from './engine'
 
@@ -128,7 +128,7 @@ class Skin {
       const origin = frame.dataset.ampAddonOrigin
       if (origin) this.sendTo(frame, origin)
     }
-    if (this.engine) void call('skins', 'set_resolved', { device: 'this', mode: document.documentElement.dataset.ampMode, tokens: this.resolved }).catch(() => {})
+    if (this.engine) void call('skins', 'set_resolved', { device: 'this', mode: document.documentElement.dataset.ampMode, tokens: serverSafe(this.resolved) }).catch(() => {})
   }
   /** Sends the current skin to one add-on screen frame when it finishes loading. */
   // Colours go to every add-on screen. Layout (moving, resizing) goes only when the skin has a file
