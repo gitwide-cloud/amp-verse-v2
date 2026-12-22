@@ -4,8 +4,10 @@
   import type { SongRow } from '@amp/api/library'
   import { call } from '../../lib/engine'
   import { dj } from '../../lib/dj.svelte'
-  interface Props { open: boolean, deck: 'a' | 'b', onclose: () => void }
-  let { open, deck = $bindable(), onclose }: Props = $props()
+  interface Props { open: boolean, deck: 'a' | 'b', onclose: () => void, pad?: number | null }
+  let { open, deck = $bindable(), onclose, pad = null }: Props = $props()
+  // With `pad`, this picks a sound for a sampler pad (30 s or less) instead of a deck.
+  const forPad = $derived(pad !== null && pad !== undefined)
   let query = $state('')
   let rows: SongRow[] = $state([])
   let total = $state(0)
@@ -27,19 +29,21 @@
     if (await dj.act('dj', 'preview', { song: id }, 'Couldn\'t play that on the headphones output.')) listening = id
   }
   async function load(id: string) {
+    if (forPad) { const r = rows.find(x => x.id === id); if (await dj.loadPad(pad!, id, r?.title ?? 'Sound')) onclose(); return }
     if (await dj.load_(deck, id)) onclose()
   }
 </script>
 
-<Dialog {open} title="Load a song" {onclose} width={620}>
+<Dialog {open} title={forPad ? `Sound for pad ${pad! + 1}` : 'Load a song'} {onclose} width={620}>
   <div class="top">
     <SearchField bind:value={query} placeholder="Search songs or artists" label="Search songs to load" />
-    <div class="which" role="radiogroup" aria-label="Load onto">
+    {#if !forPad}<div class="which" role="radiogroup" aria-label="Load onto">
       {#each ['a', 'b'] as const as d}
         <button role="radio" aria-checked={deck === d} class:on={deck === d} style:--deck="var(--amp-deck-{d})" onclick={() => (deck = d)}>Deck {d.toUpperCase()}</button>
       {/each}
-    </div>
+    </div>{/if}
   </div>
+  {#if forPad}<p class="hint">Pick a short sound, 30 seconds or less. Make one in Lab, or pick a short song.</p>{/if}
   {#if phase === 'error'}<p class="empty">Couldn't search the library. <button class="link" onclick={() => search(query)}>Try again</button></p>
   {:else if phase === 'ready' && !rows.length}<p class="empty">{query ? `No songs match “${query}”.` : 'Your library is empty. Add music in Library first.'}</p>
   {:else}
@@ -49,7 +53,7 @@
           <div class="info"><b>{r.title}</b><span>{r.artist ?? 'Unknown artist'}</span></div>
           <span class="facts">{r.bpm ? Math.round(r.bpm) : '–'} · {r.key ?? '–'}{r.energy != null ? ` · E${r.energy}` : ''}</span>
           <button class="ghost" class:on={listening === r.id} onclick={() => listen(r.id)} aria-label="{listening === r.id ? 'Stop' : 'Listen to'} {r.title} on headphones">{listening === r.id ? 'Stop' : 'Listen'}</button>
-          <button class="go" style:--deck="var(--amp-deck-{deck})" style:--on-deck="var(--amp-on-deck-{deck})" onclick={() => load(r.id)} aria-label="Load {r.title} onto deck {deck.toUpperCase()}">Load {deck.toUpperCase()}</button>
+          <button class="go" style:--deck="var(--amp-deck-{deck})" style:--on-deck="var(--amp-on-deck-{deck})" onclick={() => load(r.id)} aria-label={forPad ? `Use ${r.title} on pad ${pad! + 1}` : `Load ${r.title} onto deck ${deck.toUpperCase()}`}>{forPad ? 'Use' : `Load ${deck.toUpperCase()}`}</button>
         </li>
       {/each}
     </ul>
@@ -74,4 +78,5 @@
   .go { background: var(--deck); color: var(--on-deck); border-color: var(--deck); }
   .link { background: none; border: 0; padding: 0; color: var(--amp-accent); text-decoration: underline; }
   .empty { padding: 24px 4px; }
+  .hint { margin: 0 0 8px; font-size: 12px; color: var(--amp-text-dim); }
 </style>
