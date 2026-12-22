@@ -158,9 +158,23 @@ async fn stereo_crossfade_straddles_render_blocks() {
     lab.run("project_save", project.clone(), &ctx)
         .await
         .unwrap();
+    let before = lab.run("recordings", json!({}), &ctx).await.unwrap();
+    let preview = lab
+        .run(
+            "project_read",
+            json!({"project":project["project"],"offset":4093}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        before,
+        lab.run("recordings", json!({}), &ctx).await.unwrap()
+    );
     let mut out = lab.run("project_render", project, &ctx).await.unwrap();
     out["offset"] = json!(4093);
     let audio = lab.run("read_audio", out, &ctx).await.unwrap();
+    assert_eq!(preview, audio);
     // Frame 4096 starts the second block at exactly half gain on both tracks.
     assert_eq!(
         audio["samples"],
@@ -219,6 +233,24 @@ async fn project_render_applies_master_fx_across_blocks_without_changing_the_edi
     let data = lab.run("read_audio", out, &ctx).await.unwrap();
     let audio = data["samples"].as_array().unwrap();
     assert_eq!(audio.len(), 8400);
+    let preview = lab
+        .run(
+            "project_read",
+            json!({"project":project["project"],"offset":4096,"fx":params["fx"]}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview["samples"].as_array().unwrap(), &audio[8192..]);
+    assert!(
+        lab.run(
+            "project_read",
+            json!({"project":project["project"],"offset":4200}),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
     assert!(audio[0].as_i64().unwrap() < 200);
     for frame in [4095, 4096, 4199] {
         assert!((5009..=5015).contains(&audio[frame * 2].as_i64().unwrap()));
@@ -528,4 +560,26 @@ async fn four_prepared_tracks_create_an_independent_lab_project() {
     }
     p["bass"] = p["drums"].clone();
     assert!(lab.run("project_from_stems", p, &ctx).await.is_err());
+}
+
+#[tokio::test]
+async fn project_preview_paginates_across_silence_and_clip_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    let recording = sample(&mut lab, &ctx).await;
+    let mut project = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    project["clips"] = json!([{"recording":recording,"track":0,"start":47999,"offset":1,"frames":4,"gain":1,"fade_in":0,"fade_out":0}]);
+    lab.run("project_save", project.clone(), &ctx)
+        .await
+        .unwrap();
+    let read = |offset| json!({"project":project["project"],"offset":offset});
+    let first = lab.run("project_read", read(0), &ctx).await.unwrap();
+    assert_eq!(first["samples"].as_array().unwrap().len(), 96000);
+    assert_eq!(first["samples"][95999], 2000);
+    let last = lab.run("project_read", read(48000), &ctx).await.unwrap();
+    assert_eq!(
+        last,
+        json!({"total":48003,"offset":48000,"samples":[3000,3000,4000,4000,5000,5000]})
+    );
 }

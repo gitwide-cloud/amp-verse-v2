@@ -187,7 +187,7 @@ impl Lab {
                 .map_err(|_| failed())?
             }
             "project_from_stems" | "project_create" | "project_save" | "project_get"
-            | "project_split" | "project_render" | "read_audio" | "export_wav" => {
+            | "project_split" | "project_render" | "project_read" | "read_audio" | "export_wav" => {
                 let method = m.to_owned();
                 tokio::task::spawn_blocking(move || editor::edit(&dir, &method, p))
                     .await
@@ -331,6 +331,7 @@ impl Engine for Lab {
                     timeout_ms: 60000,
                     ..MethodSpec::local("project_render")
                 },
+                MethodSpec::local("project_read"),
                 MethodSpec::local("read_audio"),
                 MethodSpec::local("export_wav"),
                 MethodSpec::local("ab_test_audio"),
@@ -356,11 +357,15 @@ impl Engine for Lab {
             }
             return ctx.ask("lab.filters", "list", json!({})).await;
         }
-        if r.method == "project_render" {
+        if matches!(r.method.as_str(), "project_render" | "project_read") {
             return ctx
                 .ask(
                     "lab.filters",
-                    "render",
+                    if r.method == "project_read" {
+                        "preview"
+                    } else {
+                        "render"
+                    },
                     json!({"dir":ctx.data_dir(),"render":r.params}),
                 )
                 .await;

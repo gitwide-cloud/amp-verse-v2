@@ -25,6 +25,7 @@ fn main() {
         ReadAudio::decl(&c),
         ExportWav::decl(&c),
         WavChunk::decl(&c),
+        ProjectRead::decl(&c),
         Pcm::decl(&c),
         Test::decl(&c),
         Vote::decl(&c),
