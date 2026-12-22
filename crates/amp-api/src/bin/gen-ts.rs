@@ -24,6 +24,7 @@ fn main() {
         ModuleMenu::decl(&cfg),
         MenuGroup::decl(&cfg),
         Manifest::decl(&cfg),
+        AddonDoc::decl(&cfg),
         MethodSpec::decl(&cfg),
         Request::decl(&cfg),
         Reply::decl(&cfg),

@@ -12,8 +12,12 @@ use std::{
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
+mod access;
+pub use access::AddonAccess;
+
 type Job = (Request, oneshot::Sender<Outcome>);
 struct Entry {
+    access: Option<access::Access>,
     manifest: Manifest,
     state: &'static str,
     removal: Option<watch::Sender<bool>>,
@@ -65,12 +69,14 @@ impl Core {
             .into(),
             topics: vec!["core.engines".into()],
             module: None,
+            topic_permissions: Default::default(),
             depends_on: vec![],
         };
         let registry = BTreeMap::from([(
             core_id(),
             Entry {
                 manifest,
+                access: None,
                 state: "running",
                 removal: None,
                 tx: None,
@@ -89,9 +95,28 @@ impl Core {
     pub fn subscribe(&self) -> broadcast::Receiver<Announcement> {
         self.0.bus.subscribe()
     }
+    pub fn addon_unavailable(&self, id: &EngineId) {
+        let mut registry = self.0.registry.lock().unwrap();
+        if let Some(entry) = registry.get_mut(id)
+            && entry.access.is_some()
+            && entry.state == "running"
+            && entry.removal.as_ref().is_some_and(|s| !*s.borrow())
+        {
+            entry.state = "unavailable";
+            entry.tx = None;
+            self.announce(
+                &core_id(),
+                "core.engines",
+                json!({"id":id,"state":"unavailable"}),
+            );
+        }
+    }
     fn state(&self, id: &EngineId, state: &'static str) {
         let mut registry = self.0.registry.lock().unwrap();
         let entry = registry.get_mut(id).unwrap();
+        if entry.state == "unavailable" && state == "stopped" {
+            return;
+        }
         entry.state = state;
         if state == "failed" {
             entry.tx = None
@@ -102,11 +127,41 @@ impl Core {
         &self,
         make: impl Fn() -> E + Send + 'static,
     ) -> Result<(), ApiError> {
-        self.spawn(Box::new(make()), Some(Box::new(move || Box::new(make()))))
-            .await
+        self.spawn(
+            Box::new(make()),
+            Some(Box::new(move || Box::new(make()))),
+            None,
+        )
+        .await
     }
     pub async fn install_dyn(&self, engine: Box<dyn DynEngine>) -> Result<(), ApiError> {
-        self.spawn(engine, None).await
+        self.spawn(engine, None, None).await
+    }
+    pub async fn install_addon(
+        &self,
+        engine: Box<dyn DynEngine>,
+        access: AddonAccess,
+    ) -> Result<(), ApiError> {
+        if !access.grants.is_subset(&access.requested) {
+            return Err(ApiError::new(ErrorCode::Denied, "Undeclared add-on grant"));
+        }
+        self.spawn(engine, None, Some(access)).await
+    }
+    pub fn grant(&self, id: &EngineId, permission: &str, on: bool) -> Result<(), ApiError> {
+        let mut registry = self.0.registry.lock().unwrap();
+        let access = registry
+            .get_mut(id)
+            .and_then(|e| e.access.as_mut())
+            .ok_or_else(|| ApiError::new(ErrorCode::NotInstalled, "Add-on is not installed."))?;
+        if on {
+            if !access.policy.requested.contains(permission) {
+                return Err(ApiError::new(ErrorCode::Denied, "Undeclared add-on grant"));
+            }
+            access.policy.grants.insert(permission.into());
+        } else {
+            access.policy.grants.remove(permission);
+        }
+        Ok(())
     }
     pub async fn remove(&self, id: &EngineId) -> Result<(), ApiError> {
         let signal = {
@@ -135,6 +190,7 @@ impl Core {
         &self,
         engine: Box<dyn Engine>,
         restart: Option<Box<dyn Fn() -> Box<dyn Engine> + Send>>,
+        access: Option<AddonAccess>,
     ) -> Result<(), ApiError> {
         let (signal, mut removed) = watch::channel(false);
         let manifest = engine.manifest();
@@ -158,6 +214,7 @@ impl Core {
                 Entry {
                     manifest,
                     state: "starting",
+                    access: access.map(access::Access::new),
                     removal: restart.is_none().then_some(signal),
                     tx: Some(tx),
                 },
@@ -236,14 +293,9 @@ impl Core {
                 e.tx = None
             }
         }
-        while self
-            .0
-            .registry
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(id, e)| id.as_str() != "core" && !matches!(e.state, "stopped" | "failed"))
-        {
+        while self.0.registry.lock().unwrap().iter().any(|(id, e)| {
+            id.as_str() != "core" && !matches!(e.state, "stopped" | "failed" | "unavailable")
+        }) {
             let _ = events.recv().await;
         }
     }
@@ -265,7 +317,12 @@ impl Core {
     }
     async fn route(&self, req: Request, record: &mut Value) -> Outcome {
         let (tx, ms, removal) = {
-            let reg = self.0.registry.lock().unwrap();
+            let mut reg = self.0.registry.lock().unwrap();
+            if let Origin::Addon { id } = &req.origin
+                && let Err(outcome) = access::authorize(&mut reg, id, &req)
+            {
+                return outcome;
+            }
             let Some(entry) = reg.get(&req.engine) else {
                 return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed.");
             };
@@ -443,8 +500,15 @@ impl Backend for Core {
         });
     }
     async fn ask(&self, from: &EngineId, engine: EngineId, method: &str, params: Value) -> Outcome {
-        let origin = Origin::Engine {
-            engine: from.clone(),
+        let origin = {
+            let registry = self.0.registry.lock().unwrap();
+            match registry.get(from) {
+                Some(entry) if entry.removal.is_some() => Origin::Addon { id: from.clone() },
+                Some(_) => Origin::Engine {
+                    engine: from.clone(),
+                },
+                None => return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed."),
+            }
         };
         self.request(
             Request {

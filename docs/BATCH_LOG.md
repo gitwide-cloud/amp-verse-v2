@@ -333,3 +333,23 @@ Added core.modules, manifest membership and generated TypeScript. Applied the la
 ### #21 community contribution checks
 
 All six module discovery host checks passed across Full, Server and Lite. The package checker now validates nine extension points, including music.views. It rejects cross-engine targets, missing owner access, malformed controls and incomplete service contracts. The API generator exports the contribution shapes. Ten add-on tests, two CLI tests and strict Clippy passed locally. Activation, grants, manifest schema generation and live updates remain pending.
+
+### #17 community ZIP staging
+
+Added temporary extraction on the install filesystem. The checker hashes the bytes written, checks the staged icon and saves the original manifest. It never launches the payload. Failed checks discard the temporary directory. Eleven add-on tests and strict all-target Clippy passed on Windows. Registry activation and process launch are still pending.
+
+### #17 community registry storage
+
+Verified imports install disabled with no new grants. The registry is locked during version checks and atomic replacement. Reimports require a newer version and keep data and still-requested grants. Twelve tests and strict Clippy passed on Windows, including duplicate import, rejected staging and successful upgrade. Engine routing and launch remain pending.
+
+### #17 desktop add-on process protocol
+
+Added a bounded JSON Lines reader and writer, plus an explicit community launch path on non-Android hosts. It checks the approved manifest and executable hash, clears inherited environment variables, requires a matching hello within five seconds and kills unresponsive children after two seconds on stop. Windows passed 13 unit tests, a real child-process integration executable and strict Clippy. The child test covered mismatch, timeout, retry, normal and forced stop, and executable tampering. Core routing, grant enforcement and sanitized stderr logging are pending. The process host is not exposed to the UI yet.
+
+### #17 Core add-on permissions and Player access
+
+Core checks uses, version, method exposure, permissions and live grants for add-on origins. Added rate limiting, event authorization, Player schemas and generated wire types. Local Windows verification passed 4 API, 9 Core and 12 Player tests plus strict Clippy for those crates and workspace formatting. Other engines remain closed to add-ons pending explicit method documentation. The process bridge and persisted live-grant updates are still pending.
+
+### #17 Core process bridge
+
+After a verified community handshake the host can register a proxy with Core. The proxy checks export callers, stamps inbound child requests, filters event delivery, bounds in-flight work and marks broken connections unavailable. A real Windows child test verified spoofed-origin denial, caller checks, a late reply after timeout, malformed output, explicit retry and removal. Twelve add-on and nine Core tests and strict Clippy passed. The manager screen API, official packages and persistent runtime controls are still pending.

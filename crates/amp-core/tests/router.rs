@@ -179,3 +179,104 @@ async fn removing_proxy_cancels_active_and_queued_calls_and_allows_reinstall() {
     assert!(matches!(call(&c, "demo", "echo").await, Outcome::Ok(_)));
     c.stop().await;
 }
+
+#[derive(Default)]
+struct Fixture;
+#[async_trait::async_trait]
+impl Engine for Fixture {
+    fn manifest(&self) -> Manifest {
+        let mut manifest = Demo::default().manifest();
+        manifest.id = "player".parse().unwrap();
+        manifest.topics = vec!["player.position".into()];
+        manifest
+            .topic_permissions
+            .insert("player.position".into(), "player.read".into());
+        manifest.version = "2.0.0-alpha.3".into();
+        let mut play = MethodSpec::local("play");
+        play.permission = Some("player.control".into());
+        play.allowed.push(OriginKind::Addon);
+        play.addon_doc = Some(AddonDoc {
+            params: json!({}),
+            reply: json!({}),
+            params_example: json!({}),
+            reply_example: json!(null),
+        });
+        manifest.methods.push(play);
+        manifest
+    }
+    async fn start(&mut self, _: Ctx) -> Result<(), ApiError> {
+        Ok(())
+    }
+    async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+        Outcome::Ok(json!(r.origin))
+    }
+    async fn stop(&mut self) {}
+}
+
+#[tokio::test]
+async fn addon_access_tracks_grants_uses_and_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::new(dir.path().into()).unwrap();
+    core.install(Fixture::default).await.unwrap();
+    let id = EngineId::new("demo").unwrap();
+    let origin = Origin::Addon { id: id.clone() };
+    let call = |target: &str, method: &str| core.request(req(target, method), origin.clone());
+    assert_eq!(
+        error(call("player", "play").await.outcome),
+        ErrorCode::Denied
+    );
+    core.install_addon(
+        Box::new(Demo::default()),
+        amp_core::AddonAccess {
+            uses: [("player".parse().unwrap(), ">=1".parse().unwrap())].into(),
+            requested: ["player.control", "player.read", "events.subscribe:player.*"]
+                .map(String::from)
+                .into(),
+            grants: Default::default(),
+        },
+    )
+    .await
+    .unwrap();
+    let denied = call("player", "play").await.outcome;
+    assert_eq!(
+        denied,
+        Outcome::error(
+            ErrorCode::Denied,
+            "This add-on doesn't have permission: player.control"
+        )
+    );
+    assert!(core.grant(&id, "library.read", true).is_err());
+    let event = Announcement {
+        engine: "player".parse().unwrap(),
+        topic: "player.position".into(),
+        seq: 1,
+        data: json!({}),
+    };
+    core.grant(&id, "events.subscribe:player.*", true).unwrap();
+    assert!(!core.addon_event_allowed(&id, &event));
+    core.grant(&id, "player.read", true).unwrap();
+    assert!(core.addon_event_allowed(&id, &event));
+    core.grant(&id, "player.read", false).unwrap();
+    assert!(!core.addon_event_allowed(&id, &event));
+    core.grant(&id, "player.control", true).unwrap();
+    assert_eq!(
+        call("player", "play").await.outcome,
+        Outcome::Ok(json!(origin))
+    );
+    assert_eq!(
+        error(call("player", "echo").await.outcome),
+        ErrorCode::Denied
+    );
+    assert_eq!(
+        error(call("missing", "play").await.outcome),
+        ErrorCode::Denied
+    );
+    core.grant(&id, "player.control", false).unwrap();
+    assert_eq!(call("player", "play").await.outcome, denied);
+    core.remove(&id).await.unwrap();
+    assert_eq!(
+        error(call("player", "play").await.outcome),
+        ErrorCode::Denied
+    );
+    core.stop().await;
+}

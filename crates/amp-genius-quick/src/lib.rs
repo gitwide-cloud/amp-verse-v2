@@ -25,13 +25,14 @@ impl Engine for Quick {
             methods: ["scan", "identify", "validate_key"]
                 .into_iter()
                 .map(|name| MethodSpec {
-                    name: name.into(),
                     allowed: vec![OriginKind::Engine],
                     timeout_ms: 120000,
+                    ..MethodSpec::local(name)
                 })
                 .collect(),
             topics: vec![],
             module: Some("library".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: vec!["library".parse().unwrap()],
         }
     }

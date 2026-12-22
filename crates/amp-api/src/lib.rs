@@ -121,6 +121,7 @@ pub enum ErrorCode {
     NotInstalled,
     NotImplemented,
     Busy,
+    RateLimited,
     Denied,
     Timeout,
     Failed,
@@ -148,6 +149,9 @@ pub enum Origin {
     Discord {
         session: Option<String>,
     },
+    Addon {
+        id: EngineId,
+    },
     Engine {
         engine: EngineId,
     },
@@ -161,6 +165,7 @@ pub enum OriginKind {
     Companion,
     Discord,
     Engine,
+    Addon,
 }
 impl Origin {
     pub fn kind(&self) -> OriginKind {
@@ -170,6 +175,7 @@ impl Origin {
             Self::Guest { .. } => OriginKind::Guest,
             Self::Companion => OriginKind::Companion,
             Self::Discord { .. } => OriginKind::Discord,
+            Self::Addon { .. } => OriginKind::Addon,
             Self::Engine { .. } => OriginKind::Engine,
         }
     }
@@ -220,10 +226,25 @@ pub struct Manifest {
     pub version: String,
     pub methods: Vec<MethodSpec>,
     pub topics: Vec<String>,
+    #[serde(default)]
+    pub topic_permissions: std::collections::BTreeMap<String, String>,
     pub depends_on: Vec<EngineId>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct AddonDoc {
+    #[ts(type = "unknown")]
+    pub params: Value,
+    #[ts(type = "unknown")]
+    pub reply: Value,
+    #[ts(type = "unknown")]
+    pub params_example: Value,
+    #[ts(type = "unknown")]
+    pub reply_example: Value,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct MethodSpec {
+    pub permission: Option<String>,
+    pub addon_doc: Option<AddonDoc>,
     pub name: String,
     pub allowed: Vec<OriginKind>,
     #[serde(default = "timeout")]
@@ -236,6 +257,8 @@ impl MethodSpec {
     pub fn local(name: &str) -> Self {
         Self {
             name: name.into(),
+            permission: None,
+            addon_doc: None,
             allowed: vec![OriginKind::LocalUi],
             timeout_ms: timeout(),
         }
