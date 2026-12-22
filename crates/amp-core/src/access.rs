@@ -99,7 +99,7 @@ pub(super) fn authorize(
     }
 }
 
-fn compatible(range: &VersionReq, version: &str) -> bool {
+pub fn compatible(range: &VersionReq, version: &str) -> bool {
     let Ok(mut version) = Version::parse(version) else {
         return false;
     };

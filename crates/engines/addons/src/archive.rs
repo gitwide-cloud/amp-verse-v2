@@ -344,4 +344,89 @@ mod tests {
         bytes[end + 8..end + 12].copy_from_slice(&[1, 16, 1, 16]);
         assert_eq!(verify(Cursor::new(bytes)).unwrap_err(), LARGE);
     }
+
+    #[cfg(not(target_os = "android"))]
+    #[tokio::test]
+    async fn manager_routes_import_grants_and_removal() {
+        use crate::manager::Manager;
+        use amp_api::*;
+        use amp_core::Core;
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().to_owned();
+        let file = profile.join("test.ampaddon");
+        std::fs::write(&file, fixture(None, false, 256)).unwrap();
+        let c = Core::with_edition(profile.clone(), Edition::Full).unwrap();
+        let core = c.clone();
+        let root = profile.clone();
+        c.install(move || Manager::new(core.clone(), root.clone(), Edition::Full))
+            .await
+            .unwrap();
+        let call = |method: &str, params| {
+            c.request(
+                Request {
+                    id: 1,
+                    engine: "addons".parse().unwrap(),
+                    method: method.into(),
+                    params,
+                    origin: Origin::LocalUi,
+                },
+                Origin::LocalUi,
+            )
+        };
+        let Outcome::Ok(info) = call("inspect", json!({"path":file})).await.outcome else {
+            panic!()
+        };
+        assert_eq!(info["needs"], json!(["player"]));
+        assert_eq!(info["permissions"][0]["label"], "See what's playing");
+        assert!(matches!(
+            call("import", json!({"path":file})).await.outcome,
+            Outcome::Error(_)
+        ));
+        assert_eq!(
+            call("list", json!({})).await.outcome,
+            Outcome::Ok(json!([]))
+        );
+        for method in ["disable", "remove", "update"] {
+            assert_eq!(
+                call(method, json!({"id":"music"})).await.outcome,
+                Outcome::error(
+                    ErrorCode::Denied,
+                    "Part of AMP Verse Full; can't be removed"
+                )
+            );
+        }
+        let id = "community.acme.test";
+        let saved = profile.join("addons").join(id).join("data/saved");
+        for keep in [true, false] {
+            // The fixture depends on Player. Seed the verified package without a running host.
+            crate::registry::import(&profile, &file, |_| Ok(())).unwrap();
+            std::fs::write(&saved, b"saved").unwrap();
+            assert_eq!(
+                call(
+                    "grant",
+                    json!({"id":id,"permission":"player.read","on":true})
+                )
+                .await
+                .outcome,
+                Outcome::Ok(json!(null))
+            );
+            let Outcome::Ok(items) = call("list", json!({})).await.outcome else {
+                panic!()
+            };
+            assert_eq!(items[0]["permissions"][0]["granted"], true);
+            assert_eq!(items[0]["enabled"], false);
+            assert_eq!(
+                call("remove", json!({"id":id,"keep_data":keep}))
+                    .await
+                    .outcome,
+                Outcome::Ok(json!(null))
+            );
+            assert_eq!(saved.exists(), keep);
+            assert_eq!(
+                call("list", json!({})).await.outcome,
+                Outcome::Ok(json!([]))
+            );
+        }
+        c.stop().await;
+    }
 }

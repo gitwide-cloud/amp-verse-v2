@@ -13,7 +13,7 @@ use amp_core::{AddonAccess, Core};
 use amp_engine_sdk::*;
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path, time::Duration};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 type Call = (Request, oneshot::Sender<Outcome>);
 
@@ -90,7 +90,7 @@ pub async fn connect(
     data: &Path,
     approved: &Value,
     grants: BTreeSet<String>,
-) -> Result<(), &'static str> {
+) -> Result<watch::Sender<BTreeSet<String>>, &'static str> {
     let package = parse_community(&serde_json::to_vec(approved).map_err(|_| "Invalid manifest")?)?;
     let uses = package
         .uses
@@ -105,6 +105,7 @@ pub async fn connect(
     let requested = package.permissions.iter().map(|p| p.name.clone()).collect();
     let id = package.id.clone();
     let mut process = Process::start(install, data, approved, &grants).await?;
+    let (updates, changes) = watch::channel(grants.clone());
     let (tx, rx) = mpsc::channel(1);
     let (shutdown, stop) = oneshot::channel();
     let (done, finished) = oneshot::channel();
@@ -129,11 +130,11 @@ pub async fn connect(
         tokio::select! {
             biased;
             _=stop=>{let _=process.stop().await;}
-            _=serve(&core,&id,&mut process,rx)=>{core.addon_unavailable(&id);}
+            _=serve(&core,&id,&mut process,rx,changes)=>{core.addon_unavailable(&id);}
         }
         let _ = done.send(());
     });
-    Ok(())
+    Ok(updates)
 }
 
 async fn serve(
@@ -141,7 +142,10 @@ async fn serve(
     id: &EngineId,
     process: &mut Process,
     mut calls: mpsc::Receiver<Call>,
+    mut changes: watch::Receiver<BTreeSet<String>>,
 ) -> std::io::Result<()> {
+    let mut listening = true;
+    let mut sequence = 0;
     let mut serial = 0u64;
     let mut pending: Option<oneshot::Sender<Outcome>> = None;
     let mut incoming = tokio::task::JoinSet::new();
@@ -151,6 +155,13 @@ async fn serve(
     tokio::pin!(deadline);
     loop {
         tokio::select! {
+            change=changes.changed(),if listening=>{
+                if change.is_err(){listening=false;continue;}
+                sequence+=1;
+                let data=serde_json::json!({"grants":*changes.borrow_and_update()});
+                let event=Announcement{engine:"addons".parse().unwrap(),topic:"addons.grants".into(),seq:sequence,data};
+                send(&mut process.input,&Envelope::Announcement(event)).await?;
+            }
             call=calls.recv(),if pending.is_none()=>{
                 let Some((mut req,reply))=call else{break};
                 serial+=1;

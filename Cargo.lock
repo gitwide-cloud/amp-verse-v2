@@ -148,6 +148,7 @@ dependencies = [
 name = "amp-common"
 version = "2.0.0-alpha.14"
 dependencies = [
+ "amp-addons",
  "amp-api",
  "amp-cast",
  "amp-core",

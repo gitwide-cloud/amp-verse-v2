@@ -13,7 +13,7 @@ use std::{
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 mod access;
-pub use access::AddonAccess;
+pub use access::{AddonAccess, compatible};
 
 type Job = (Request, oneshot::Sender<Outcome>);
 struct Entry {
@@ -364,6 +364,14 @@ impl Core {
             return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed.");
         }
         outcome
+    }
+    pub fn engine_status(&self, id: &EngineId) -> Option<(String, &'static str)> {
+        self.0
+            .registry
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|e| (e.manifest.version.clone(), e.state))
     }
     fn modules(&self) -> Vec<ModuleInfo> {
         let registry = self.0.registry.lock().unwrap();

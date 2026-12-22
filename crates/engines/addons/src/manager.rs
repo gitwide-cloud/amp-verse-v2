@@ -1,0 +1,281 @@
+use crate::{
+    archive, bridge,
+    package::{Package, parse_community},
+    permissions,
+    registry::{self, Installed},
+};
+use amp_core::Core;
+use amp_engine_sdk::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+use tokio::sync::watch;
+
+pub struct Manager {
+    core: Core,
+    profile: PathBuf,
+    edition: Edition,
+    live: BTreeMap<EngineId, watch::Sender<BTreeSet<String>>>,
+    failed: BTreeSet<EngineId>,
+}
+
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::BadParams, "Check the add-on parameters.")
+}
+fn failed(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::Failed, message)
+}
+fn approved(item: &Installed, id: &EngineId) -> Result<Package, ApiError> {
+    let package =
+        parse_community(&serde_json::to_vec(&item.approved).map_err(|_| bad())?).map_err(failed)?;
+    if package.id != *id || package.version != item.version || item.source != "community" {
+        return Err(failed("Invalid add-on registry"));
+    }
+    Ok(package)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    id: EngineId,
+    permission: String,
+    on: bool,
+}
+
+impl Manager {
+    pub fn new(core: Core, profile: PathBuf, edition: Edition) -> Self {
+        Self {
+            core,
+            profile,
+            edition,
+            live: Default::default(),
+            failed: Default::default(),
+        }
+    }
+    fn needs(core: &Core, p: &Package) -> Vec<EngineId> {
+        p.uses
+            .iter()
+            .filter(|(id, range)| {
+                !core.engine_status(id).is_some_and(|(v, state)| {
+                    state == "running" && range.parse().is_ok_and(|r| amp_core::compatible(&r, &v))
+                })
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+    fn info(&self, p: &Package, installed: Option<&Installed>) -> Value {
+        let status = self.core.engine_status(&p.id);
+        let state = if self.failed.contains(&p.id) {
+            "unavailable"
+        } else {
+            status.map_or("stopped", |(_, s)| s)
+        };
+        let permissions:Vec<_>=p.permissions.iter().map(|r|{
+            let granted=installed.is_some_and(|i|i.grants.contains(&r.name));
+            let new=installed.is_none_or(|i| !i.approved["permissions"].as_array().is_some_and(|old|old.iter().any(|a|a["name"]==r.name)));
+            json!({"name":r.name,"why":r.why,"label":permissions::label(&r.name),"granted":granted,"new":new})
+        }).collect();
+        json!({"id":p.id,"name":p.name,"version":p.version,"publisher":p.publisher,"description":p.description,
+            "official":false,"enabled":installed.is_some_and(|i|i.enabled),"state":state,"permissions":permissions,
+            "size_bytes":p.size_bytes,"runs_on":"local","uses":p.uses,"needs":Self::needs(&self.core,p),
+            "provides":p.provides,"trust":permissions::TRUST_NOTICE})
+    }
+    async fn enable(&mut self, id: &EngineId, item: &Installed, ctx: &Ctx) -> Result<(), ApiError> {
+        let p = approved(item, id)?;
+        if !Self::needs(&self.core, &p).is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::NotInstalled,
+                "Install the required engines first.",
+            ));
+        }
+        if let Some((_, state)) = self.core.engine_status(id) {
+            if state == "running" {
+                return Ok(());
+            }
+            self.core.remove(id).await?;
+        }
+        let home = self.profile.join("addons").join(id.as_str());
+        match bridge::connect(
+            &self.core,
+            &home.join(&p.version),
+            &home.join("data"),
+            &item.approved,
+            item.grants.clone(),
+        )
+        .await
+        {
+            Ok(sender) => {
+                if !item.enabled
+                    && let Err(e) =
+                        registry::change(&self.profile, id, &p.version, |r| r.enabled = true)
+                {
+                    self.core.remove(id).await?;
+                    return Err(failed(e));
+                }
+                self.failed.remove(id);
+                self.live.insert(id.clone(), sender);
+                Ok(())
+            }
+            Err(message) => {
+                self.failed.insert(id.clone());
+                ctx.announce("addons.unavailable", json!({"id":id,"reason":message}));
+                Err(failed(message))
+            }
+        }
+    }
+    async fn handle_local(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        let records = registry::load(&self.profile).map_err(failed)?;
+        if req.method == "list" {
+            return records
+                .iter()
+                .map(|(id, r)| Ok(self.info(&approved(r, id)?, Some(r))))
+                .collect::<Result<Vec<_>, ApiError>>()
+                .map(Value::Array);
+        }
+        if matches!(req.method.as_str(), "inspect" | "import")
+            && let Some(file) = req.params.get("path")
+        {
+            let path = PathBuf::from(file.as_str().ok_or_else(bad)?);
+            let profile = self.profile.clone();
+            let core = self.core.clone();
+            let importing = req.method == "import";
+            let p = tokio::task::spawn_blocking(move || {
+                if !importing {
+                    return archive::inspect(&path);
+                }
+                registry::import(&profile, &path, |p| {
+                    if !Self::needs(&core, p).is_empty() {
+                        return Err("Install the required engines first.");
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .map_err(|_| failed("Package check failed"))?
+            .map_err(failed)?;
+            if importing {
+                self.failed.remove(&p.id);
+                ctx.announce("addons.changed", json!({"id":p.id}));
+            }
+            return Ok(self.info(&p, records.get(&p.id)));
+        }
+        let id = EngineId::new(req.params["id"].as_str().ok_or_else(bad)?)?;
+        if !id.is_community() {
+            let name = match self.edition {
+                Edition::Lite => "Lite",
+                Edition::Server => "Server",
+                Edition::Full => "Full",
+            };
+            if self.core.engine_status(&id).is_some() || matches!(id.as_str(), "music" | "settings")
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    format!("Part of AMP Verse {name}; can't be removed"),
+                ));
+            }
+        }
+        let item = records
+            .get(&id)
+            .ok_or_else(|| ApiError::new(ErrorCode::NotInstalled, "Add-on is not installed."))?;
+        let p = approved(item, &id)?;
+        match req.method.as_str() {
+            "update" => {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Import a newer community package to update this add-on.",
+                ));
+            }
+            "inspect" => return Ok(self.info(&p, Some(item))),
+            "enable" | "retry" => self.enable(&id, item, ctx).await?,
+            "disable" | "remove" => {
+                let keep_data = if req.method == "remove" {
+                    Some(req.params["keep_data"].as_bool().ok_or_else(bad)?)
+                } else {
+                    None
+                };
+                registry::change(&self.profile, &id, &item.version, |r| r.enabled = false)
+                    .map_err(failed)?;
+                if self.core.engine_status(&id).is_some() {
+                    self.core.remove(&id).await?;
+                }
+                self.live.remove(&id);
+                if let Some(keep) = keep_data {
+                    registry::uninstall(&self.profile, &id, &item.version, keep).map_err(failed)?;
+                }
+                self.failed.remove(&id);
+            }
+            "grant" => {
+                let g: Grant = serde_json::from_value(req.params).map_err(|_| bad())?;
+                if g.id != id || !p.permissions.iter().any(|r| r.name == g.permission) {
+                    return Err(bad());
+                }
+                let updated = registry::change(&self.profile, &id, &item.version, |r| {
+                    if g.on {
+                        r.grants.insert(g.permission.clone());
+                    } else {
+                        r.grants.remove(&g.permission);
+                    }
+                })
+                .map_err(failed)?;
+                if let Some(sender) = self.live.get(&id) {
+                    self.core.grant(&id, &g.permission, g.on)?;
+                    sender.send_replace(updated.grants);
+                }
+            }
+            _ => return Err(bad()),
+        }
+        ctx.announce("addons.changed", json!({"id":id}));
+        Ok(Value::Null)
+    }
+}
+
+#[async_trait::async_trait]
+impl Engine for Manager {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "addons".parse().unwrap(),
+            module: None,
+            version: env!("CARGO_PKG_VERSION").into(),
+            methods: [
+                "list", "inspect", "import", "enable", "disable", "retry", "grant", "remove",
+                "update",
+            ]
+            .into_iter()
+            .map(|name| {
+                let mut m = MethodSpec::local(name);
+                if matches!(name, "enable" | "retry" | "inspect" | "import") {
+                    m.timeout_ms = 120000;
+                }
+                m
+            })
+            .collect(),
+            topics: vec!["addons.changed".into(), "addons.unavailable".into()],
+            topic_permissions: Default::default(),
+            depends_on: vec![],
+        }
+    }
+    async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        // A damaged registry must not prevent the rest of the host from starting.
+        // The list method reports the read error and imports never overwrite it.
+        let Ok(records) = registry::load(&self.profile) else {
+            return Ok(());
+        };
+        for (id, item) in records {
+            if item.enabled && self.enable(&id, &item, &ctx).await.is_err() {
+                self.failed.insert(id);
+            }
+        }
+        Ok(())
+    }
+    async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        match self.handle_local(req, ctx).await {
+            Ok(v) => Outcome::Ok(v),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+    async fn stop(&mut self) {
+        self.live.clear();
+    }
+}
