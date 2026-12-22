@@ -95,9 +95,28 @@ impl Core {
     pub fn subscribe(&self) -> broadcast::Receiver<Announcement> {
         self.0.bus.subscribe()
     }
+    pub fn addon_unavailable(&self, id: &EngineId) {
+        let mut registry = self.0.registry.lock().unwrap();
+        if let Some(entry) = registry.get_mut(id)
+            && entry.access.is_some()
+            && entry.state == "running"
+            && entry.removal.as_ref().is_some_and(|s| !*s.borrow())
+        {
+            entry.state = "unavailable";
+            entry.tx = None;
+            self.announce(
+                &core_id(),
+                "core.engines",
+                json!({"id":id,"state":"unavailable"}),
+            );
+        }
+    }
     fn state(&self, id: &EngineId, state: &'static str) {
         let mut registry = self.0.registry.lock().unwrap();
         let entry = registry.get_mut(id).unwrap();
+        if entry.state == "unavailable" && state == "stopped" {
+            return;
+        }
         entry.state = state;
         if state == "failed" {
             entry.tx = None
@@ -274,14 +293,9 @@ impl Core {
                 e.tx = None
             }
         }
-        while self
-            .0
-            .registry
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(id, e)| id.as_str() != "core" && !matches!(e.state, "stopped" | "failed"))
-        {
+        while self.0.registry.lock().unwrap().iter().any(|(id, e)| {
+            id.as_str() != "core" && !matches!(e.state, "stopped" | "failed" | "unavailable")
+        }) {
             let _ = events.recv().await;
         }
     }

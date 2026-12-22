@@ -349,3 +349,7 @@ Added a bounded JSON Lines reader and writer, plus an explicit community launch 
 ### #17 Core add-on permissions and Player access
 
 Core checks uses, version, method exposure, permissions and live grants for add-on origins. Added rate limiting, event authorization, Player schemas and generated wire types. Local Windows verification passed 4 API, 9 Core and 12 Player tests plus strict Clippy for those crates and workspace formatting. Other engines remain closed to add-ons pending explicit method documentation. The process bridge and persisted live-grant updates are still pending.
+
+### #17 Core process bridge
+
+After a verified community handshake the host can register a proxy with Core. The proxy checks export callers, stamps inbound child requests, filters event delivery, bounds in-flight work and marks broken connections unavailable. A real Windows child test verified spoofed-origin denial, caller checks, a late reply after timeout, malformed output, explicit retry and removal. Twelve add-on and nine Core tests and strict Clippy passed. The manager screen API, official packages and persistent runtime controls are still pending.

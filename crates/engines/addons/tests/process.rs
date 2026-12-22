@@ -21,13 +21,39 @@ async fn main() {
         assert!(env::var_os("PATH").is_none());
         let data = std::path::PathBuf::from(env::var_os("AMP_ADDON_DATA").unwrap());
         let manifest: Value = serde_json::from_slice(&fs::read("addon.json").unwrap()).unwrap();
-        for line in io::stdin().lock().lines() {
+        let mut lines = io::stdin().lock().lines();
+        while let Some(line) = lines.next() {
             let frame: Value = serde_json::from_str(&line.unwrap()).unwrap();
             if frame["method"] == "stop" {
                 if data.join("ignore_stop").exists() {
                     std::thread::sleep(Duration::from_secs(30));
                 }
                 fs::write(data.join("stopped"), b"yes").unwrap();
+                return;
+            }
+            if frame["method"] == "probe" {
+                println!(
+                    "{}",
+                    json!({"kind":"request","id":41,"engine":"core","method":"ping","params":{},"origin":"local_ui"})
+                );
+                io::stdout().flush().unwrap();
+                let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                assert_eq!(reply["id"], 41);
+                println!(
+                    "{}",
+                    json!({"kind":"reply","id":frame["id"],"ok":reply["error"]["code"]})
+                );
+                io::stdout().flush().unwrap();
+                continue;
+            }
+            if frame["method"] == "late" {
+                std::thread::sleep(Duration::from_millis(5300));
+                println!("{}", json!({"kind":"reply","id":frame["id"],"ok":"stale"}));
+                io::stdout().flush().unwrap();
+                continue;
+            }
+            if frame["method"] == "crash" {
+                println!("not JSON");
                 return;
             }
             assert_eq!(frame["method"], "hello");
@@ -60,7 +86,7 @@ async fn main() {
     let mut digest = Sha256::new();
     io::copy(&mut fs::File::open(&exe).unwrap(), &mut digest).unwrap();
     let hash = format!("sha256:{:x}", digest.finalize());
-    let manifest = json!({"api":1,"id":"community.example.fixture","name":"Fixture","title":"FIXTURE","version":"1.0.0","publisher":{"name":"Example"},"description":"Test","provides":["engine"],"entry":{(platform):entry},"uses":{},"permissions":[],"exports":[],"min_app":"2.0.0-alpha.14","size_bytes":size,"files":{(entry):hash,"README.md":hash,"icon.png":hash}});
+    let manifest = json!({"api":1,"id":"community.example.fixture","name":"Fixture","title":"FIXTURE","version":"1.0.0","publisher":{"name":"Example"},"description":"Test","provides":["engine"],"entry":{(platform):entry},"uses":{},"permissions":[],"exports":[{"name":"probe","callers":["dj"],"params":{},"reply":{}},{"name":"late","callers":[],"params":{},"reply":{}},{"name":"crash","callers":[],"params":{},"reply":{}}],"min_app":"2.0.0-alpha.14","size_bytes":size,"files":{(entry):hash,"README.md":hash,"icon.png":hash}});
     fs::write(
         root.join("addon.json"),
         serde_json::to_vec(&manifest).unwrap(),
@@ -89,6 +115,65 @@ async fn main() {
     process.stop().await.unwrap();
     assert_eq!(fs::read(data.join("stopped")).unwrap(), b"yes");
 
+    use amp_api::{ErrorCode, Origin, Outcome, Request};
+    let core = amp_core::Core::new(root.join("profile")).unwrap();
+    let id = amp_api::EngineId::new("community.example.fixture").unwrap();
+    let call = |method: &str, origin: Origin| {
+        core.request(
+            Request {
+                id: 99,
+                method: method.into(),
+                engine: id.clone(),
+                params: json!({}),
+                origin: Origin::LocalUi,
+            },
+            origin,
+        )
+    };
+    let connect = || amp_addons::bridge::connect(&core, root, &data, &manifest, Default::default());
+    connect().await.unwrap();
+    let denied = call(
+        "probe",
+        Origin::Engine {
+            engine: "remote".parse().unwrap(),
+        },
+    )
+    .await;
+    assert!(matches!(denied.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied));
+    let reply = call(
+        "probe",
+        Origin::Engine {
+            engine: "dj".parse().unwrap(),
+        },
+    )
+    .await;
+    assert_eq!(reply.id, 99);
+    assert_eq!(reply.outcome, Outcome::Ok(json!("denied")));
+    assert!(
+        matches!(call("late",Origin::LocalUi).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Timeout)
+    );
+    assert_eq!(
+        call("probe", Origin::LocalUi).await.outcome,
+        Outcome::Ok(json!("denied"))
+    );
+    let mut events = core.subscribe();
+    assert!(matches!(
+        call("crash", Origin::LocalUi).await.outcome,
+        Outcome::Error(_)
+    ));
+    let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.data["state"], "unavailable");
+    core.remove(&id).await.unwrap();
+    connect().await.unwrap();
+    assert_eq!(
+        call("probe", Origin::LocalUi).await.outcome,
+        Outcome::Ok(json!("denied"))
+    );
+    core.remove(&id).await.unwrap();
+    core.stop().await;
     fs::write(data.join("ignore_stop"), b"").unwrap();
     let hung = Process::start(root, &data, &manifest, &grants)
         .await
