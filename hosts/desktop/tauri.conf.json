@@ -31,6 +31,7 @@
   },
   "bundle": {
     "active": true,
+    "windows": { "nsis": { "installerHooks": "uninstall.nsh" } },
     "targets": [
       "nsis"
     ],

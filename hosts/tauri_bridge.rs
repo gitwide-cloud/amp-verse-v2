@@ -13,7 +13,10 @@ async fn api_send(
 ) -> Result<(), &'static str> {
     if let Some(req) = topics.receive(envelope)? {
         window
-            .emit("api", local_request(&core, req).await)
+            .emit(
+                "api",
+                local_request(&core, req, amp_common::Host::Desktop).await,
+            )
             .map_err(|_| "Failed to deliver reply")?;
     }
     Ok(())
@@ -34,6 +37,22 @@ pub fn run() {
                 tauri::async_runtime::block_on(amp_common::start(amp_common::Host::Desktop))?;
             #[cfg(all(windows, target_arch = "x86_64"))]
             tauri::async_runtime::block_on(updates::register(app.handle(), &core))?;
+
+            #[cfg(not(target_os = "android"))]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:18791").await
+                        && let Ok((router, mut stop)) =
+                            amp_common::removal::shutdown(amp_common::Host::Desktop)
+                    {
+                        tokio::select! {
+                          _=axum::serve(listener,router).into_future()=>{},
+                          Ok(())=stop.changed()=>handle.exit(0),
+                        }
+                    }
+                });
+            }
             let mut events = core.subscribe();
             app.manage(core);
             let handle = app.handle().clone();
