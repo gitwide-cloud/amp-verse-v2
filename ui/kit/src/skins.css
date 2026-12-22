@@ -1,0 +1,100 @@
+/* Built-in skins. Token blocks use :where() (zero specificity) so an installed skin's :root rules win.
+   Built-in skins. Each is applied as <html data-amp-skin="…" data-amp-mode="dark|light">.
+   They follow the same rules a third-party skin follows (skin-contract.ts): tokens on :root,
+   part rules under [data-part]. modern-black is tokens.css itself. */
+
+/* ---------- Light ---------- */
+:where(:root[data-amp-skin='light']) {
+  color-scheme: light;
+  --amp-bg-deep: #e8ebf0; --amp-bg: #f4f5f7; --amp-panel: #ffffff; --amp-field: #eef1f5;
+  --amp-selected: #e2f3f8; --amp-raised-low: #eceff3; --amp-raised: #e1e5eb; --amp-line: #e4e8ee; --amp-border: #d2d8e0;
+  --amp-text: #10151c; --amp-text-soft: #2e3946; --amp-text-muted: #4f5b6b; --amp-text-dim: #667283;
+  --amp-on-text: #ffffff; --amp-gold: #e0a400; --amp-wave: #a9b2bf;
+  --amp-accent: #0784a3; --amp-on-accent: #ffffff;
+  --amp-accent-cyan: #0784a3; --amp-accent-yellow: #a67c00; --amp-accent-violet: #7046e0; --amp-accent-green: #15803d;
+  --amp-ok: #16a34a; --amp-ok-soft: #166534; --amp-warn: #d97706; --amp-warn-soft: #92400e;
+  --amp-danger: #dc2626; --amp-danger-soft: #991b1b; --amp-info: #2563eb; --amp-info-soft: #1e40af;
+  --amp-shadow-menu: 0 18px 48px #10151c2e; --amp-shadow-art: 0 14px 36px #10151c33; --amp-scrim: rgba(16, 21, 28, .22);
+}
+:where(:root[data-amp-skin='light'][data-accent='yellow']) { --amp-accent: var(--amp-accent-yellow); }
+:where(:root[data-amp-skin='light'][data-accent='violet']) { --amp-accent: var(--amp-accent-violet); }
+:where(:root[data-amp-skin='light'][data-accent='green']) { --amp-accent: var(--amp-accent-green); }
+
+/* ---------- Material 3, baseline dark ---------- */
+:where(:root[data-amp-skin='material-dark']) {
+  --amp-bg-deep: #0f0d13; --amp-bg: #141218; --amp-panel: #1d1b20; --amp-field: #26232b;
+  --amp-selected: #4a4458; --amp-raised-low: #2b2930; --amp-raised: #36343b; --amp-line: #2f2c35; --amp-border: #49454f;
+  --amp-text: #e6e0e9; --amp-text-soft: #d6d0dc; --amp-text-muted: #cac4d0; --amp-text-dim: #938f99;
+  --amp-on-text: #1d1b20; --amp-gold: #ffd8e4; --amp-wave: #625b71;
+  --amp-accent: #d0bcff; --amp-on-accent: #381e72;
+  --amp-accent-cyan: #8fd0e8; --amp-accent-yellow: #e9c46a; --amp-accent-violet: #ccc2dc; --amp-accent-green: #9ed39a;
+  --amp-danger: #f2b8b5; --amp-danger-soft: #f9dedc; --amp-info: #a8c7fa; --amp-info-soft: #d3e3fd;
+  --amp-radius-sm: 8px; --amp-radius: 20px; --amp-radius-md: 16px; --amp-radius-lg: 24px; --amp-radius-xl: 28px;
+  --amp-font: Roboto, 'Google Sans', system-ui, sans-serif; --amp-font-display: 'Google Sans', Roboto, Inter, sans-serif;
+  --amp-ease-in-out: cubic-bezier(.2, 0, 0, 1); --amp-ease-out: cubic-bezier(.05, .7, .1, 1); --amp-ease-in: cubic-bezier(.3, 0, .8, .15);
+  --amp-shadow-menu: 0 8px 24px #0009; --amp-scrim: rgba(0, 0, 0, .32);
+}
+
+/* ---------- Material 3, baseline light ---------- */
+:where(:root[data-amp-skin='material-light']) {
+  color-scheme: light;
+  --amp-bg-deep: #f3edf7; --amp-bg: #fef7ff; --amp-panel: #f7f2fa; --amp-field: #ece6f0;
+  --amp-selected: #e8def8; --amp-raised-low: #ece6f0; --amp-raised: #e6e0e9; --amp-line: #e7e0ec; --amp-border: #cac4d0;
+  --amp-text: #1d1b20; --amp-text-soft: #36343b; --amp-text-muted: #49454f; --amp-text-dim: #6d6874;
+  --amp-on-text: #ffffff; --amp-gold: #b58300; --amp-wave: #b8b2c2;
+  --amp-accent: #6750a4; --amp-on-accent: #ffffff;
+  --amp-accent-cyan: #006a6a; --amp-accent-yellow: #7c5800; --amp-accent-violet: #7d5260; --amp-accent-green: #386a20;
+  --amp-ok: #386a20; --amp-ok-soft: #1f4a0e; --amp-warn: #8a5100; --amp-warn-soft: #5f3700;
+  --amp-danger: #b3261e; --amp-danger-soft: #8c1d18; --amp-info: #0b57d0; --amp-info-soft: #0842a0;
+  --amp-radius-sm: 8px; --amp-radius: 20px; --amp-radius-md: 16px; --amp-radius-lg: 24px; --amp-radius-xl: 28px;
+  --amp-font: Roboto, 'Google Sans', system-ui, sans-serif; --amp-font-display: 'Google Sans', Roboto, Inter, sans-serif;
+  --amp-ease-in-out: cubic-bezier(.2, 0, 0, 1); --amp-ease-out: cubic-bezier(.05, .7, .1, 1); --amp-ease-in: cubic-bezier(.3, 0, .8, .15);
+  --amp-shadow-menu: 0 8px 24px #1d1b2033; --amp-shadow-art: 0 10px 28px #1d1b2033; --amp-scrim: rgba(29, 27, 32, .32);
+}
+
+/* ---------- Classic: a late-90s desktop player. Our own art, no third-party skin assets. ---------- */
+:where(:root[data-amp-skin='classic']) {
+  --amp-bg-deep: #14141c; --amp-bg: #1f1f2b; --amp-panel: #2a2a3a; --amp-field: #08090c;
+  --amp-selected: #0a246a; --amp-raised-low: #343448; --amp-raised: #3d3d54; --amp-line: #39394d; --amp-border: #4c4c66;
+  --amp-text: #e9e9f2; --amp-text-soft: #cfd0de; --amp-text-muted: #a9abc0; --amp-text-dim: #8587a0;
+  --amp-on-text: #14141c; --amp-gold: #f6c400; --amp-wave: #2f6b2f;
+  --amp-accent: #34e034; --amp-on-accent: #04140a;
+  --amp-accent-cyan: #34e0e0; --amp-accent-yellow: #f6c400; --amp-accent-violet: #8a7cff; --amp-accent-green: #34e034;
+  --amp-radius-xs: 0; --amp-radius-sm: 1px; --amp-radius: 2px; --amp-radius-md: 2px; --amp-radius-lg: 3px; --amp-radius-xl: 3px; --amp-radius-pill: 2px;
+  --amp-font: Tahoma, Verdana, 'Segoe UI', sans-serif; --amp-font-display: Tahoma, Verdana, sans-serif;
+  --amp-label: 700 10px/1.2 Tahoma, Verdana, sans-serif; --amp-label-spacing: 1.5px;
+  --amp-focus-blur: 0px; --amp-focus-scale: 1;
+  --amp-shadow-menu: 3px 3px 0 #000a; --amp-shadow-art: 3px 3px 0 #000a; --amp-scrim: rgba(0, 0, 0, .35);
+  --classic-lcd: #00e000; --classic-lcd-bg: #000000;
+  --classic-bevel: inset 1px 1px 0 #6a6a88, inset -1px -1px 0 #0c0c12;
+  --classic-chrome: linear-gradient(#3a3a52, #23232f 60%, #1b1b25);
+}
+:root[data-amp-skin='classic'] [data-part='player-bar'],
+:root[data-amp-skin='classic'] [data-part='now-playing'],
+:root[data-amp-skin='classic'] [data-part='nav'],
+:root[data-amp-skin='classic'] [data-part='topbar'] { background: var(--classic-chrome); box-shadow: var(--classic-bevel); }
+:root[data-amp-skin='classic'] [data-part='player-bar'] [data-part='seek'],
+:root[data-amp-skin='classic'] [data-part='now-playing'] [data-part='seek'] {
+  background: var(--classic-lcd-bg); box-shadow: inset 1px 1px 0 #000, inset -1px -1px 0 #55557a; padding: 4px 8px;
+  color: var(--classic-lcd); font-family: ui-monospace, 'Lucida Console', Consolas, monospace; text-shadow: 0 0 6px #00e00088;
+}
+:root[data-amp-skin='classic'] [data-part='player-bar'] [data-amp-bind='title'],
+:root[data-amp-skin='classic'] [data-part='now-playing'] h1 {
+  color: var(--classic-lcd); font-family: ui-monospace, 'Lucida Console', Consolas, monospace; text-shadow: 0 0 6px #00e00088;
+}
+:root[data-amp-skin='classic'] [data-part='transport'] button,
+:root[data-amp-skin='classic'] .amp-btn {
+  background: linear-gradient(#4a4a66, #2b2b3c) !important; color: var(--amp-text) !important; box-shadow: var(--classic-bevel); border: 0;
+}
+:root[data-amp-skin='classic'] [data-part='transport'] button { border-radius: 2px !important; }
+:root[data-amp-skin='classic'] [data-part='transport'] button:active,
+:root[data-amp-skin='classic'] .amp-btn:active { box-shadow: inset -1px -1px 0 #6a6a88, inset 1px 1px 0 #0c0c12; }
+:root[data-amp-skin='classic'] .amp-btn.primary { background: linear-gradient(#2f7a2f, #175017) !important; color: #e9ffe9 !important; }
+:root[data-amp-skin='classic'] [data-part='nav-link'][aria-current='page'] { background: var(--amp-selected); color: #fff; box-shadow: var(--classic-bevel); }
+:root[data-amp-skin='classic'] [data-part='card'],
+:root[data-amp-skin='classic'] [data-part='list'],
+:root[data-amp-skin='classic'] [data-part='song-table'],
+:root[data-amp-skin='classic'] [data-part='dialog'],
+:root[data-amp-skin='classic'] [data-part='menu'] { box-shadow: var(--classic-bevel); }
+:root[data-amp-skin='classic'] [data-part='song-table'] tr[aria-selected='true'],
+:root[data-amp-skin='classic'] [data-part='list'] .now .title { color: var(--classic-lcd); }

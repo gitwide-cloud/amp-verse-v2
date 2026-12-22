@@ -24,25 +24,25 @@
   const idle = $derived(!player.now)
 </script>
 
-{#if skipped}<div class="skipped" role="status">Skipped ad · {clock(skipped.end - skipped.start)} <button onclick={undoSkip}>Undo</button></div>{/if}
-<section class="bar" aria-label="Player" class:idle>
+{#if skipped}<div class="skipped" data-part="toast" role="status">Skipped ad · {clock(skipped.end - skipped.start)} <button onclick={undoSkip}>Undo</button></div>{/if}
+<section class="bar" data-part="player-bar" aria-label="Player" class:idle>
   <div class="now">
-    {#if player.now?.art}<img src={player.now.art} alt="" />{:else}<span class="tile" aria-hidden="true">♪</span>{/if}
+    <span class="art-slot" data-part="art">{#if player.now?.art}<img src={player.now.art} alt="" data-amp-bind="art" />{:else}<span class="tile" aria-hidden="true">♪</span>{/if}</span>
     <div class="text">
-      <div class="title" data-testid="now-title">{player.now?.title ?? 'Nothing playing'}</div>
+      <div class="title" data-testid="now-title" data-amp-bind="title">{player.now?.title ?? 'Nothing playing'}</div>
       <div class="artist">{player.now ? player.now.artist : 'Pick a song or playlist to start'}</div>
     </div>
   </div>
 
   <div class="middle">
-    <div class="transport">
+    <div class="transport" data-part="transport">
       <button aria-label="Previous" onclick={() => player.previous().catch(() => {})} disabled={idle}><Icon name="previous" size={18} /></button>
       <button class="main" aria-label={playing ? 'Pause' : 'Play'} onclick={() => player.toggle().catch(() => {})} disabled={idle}>
         <Icon name={playing ? 'pause' : 'play'} size={22} />
       </button>
       <button aria-label="Next" onclick={() => player.next().catch(() => {})} disabled={idle}><Icon name="next" size={18} /></button>
     </div>
-    <div class="seek">
+    <div class="seek" data-part="seek">
       <span class="time">{clock(shown)}</span>
       <input type="range" aria-label="Seek" min="0" max={Math.max(1, player.duration)} step="0.1" value={shown}
         style:--pct="{pct}%" disabled={idle || player.duration <= 0}
@@ -52,7 +52,7 @@
     </div>
   </div>
 
-  <label class="volume">
+  <label class="volume" data-part="volume">
     <span class="sr">Volume</span>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z" /><path class="wave" d="M16 8.5a5 5 0 0 1 0 7" /></svg>
     <input type="range" min="0" max="1" step="0.01" value={player.volume} style:--pct="{player.volume * 100}%"
@@ -75,6 +75,7 @@
     align-items: center; gap: 16px; padding: 10px 18px; background: var(--amp-panel); border-top: 1px solid var(--amp-line);
   }
   .now { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .art-slot { display: flex; flex: none; }
   img, .tile { width: 48px; height: 48px; border-radius: 8px; flex: none; object-fit: cover; }
   .tile { display: grid; place-items: center; background: var(--amp-raised); color: var(--amp-text-dim); font-size: 20px; }
   .text { min-width: 0; }
@@ -86,7 +87,7 @@
     width: 36px; height: 36px; border: 0; border-radius: 18px; background: none; color: var(--amp-text);
     display: grid; place-items: center; cursor: pointer;
   }
-  .transport button.main { width: 44px; height: 44px; border-radius: 22px; background: var(--amp-text); color: var(--amp-bg-deep); }
+  .transport button.main { width: 44px; height: 44px; border-radius: 22px; background: var(--amp-text); color: var(--amp-on-text); }
   .transport button:disabled { opacity: .35; cursor: default; }
   .seek { display: flex; align-items: center; gap: 10px; width: 100%; }
   .time { font-size: 12px; color: var(--amp-text-muted); width: 44px; text-align: center; font-variant-numeric: tabular-nums; }

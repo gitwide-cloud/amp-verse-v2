@@ -15,7 +15,7 @@
     font-family: Saira, var(--amp-font-display), sans-serif; font-style: italic; font-weight: 900;
     letter-spacing: .04em; color: var(--amp-text);
   }
-  svg { width: .62em; height: 1.04em; flex: none; margin-left: .08em; fill: var(--amp-gold, #ffd229); }
+  svg { width: .62em; height: 1.04em; flex: none; margin-left: .08em; fill: var(--amp-gold); }
   .title { font-weight: 800; font-size: .6em; letter-spacing: .13em; color: var(--amp-text-soft); margin-left: .3em; }
   .title.long { font-size: .5em; letter-spacing: .06em; }
 </style>

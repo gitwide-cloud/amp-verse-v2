@@ -7,7 +7,8 @@
 @import '@fontsource/space-grotesk/600.css';
 @import '@fontsource/space-grotesk/700.css';
 
-:root {
+/* :where() keeps these at zero specificity, so built-in and installed skins always win. */
+:where(:root) {
   /* Surfaces, darkest to lightest */
   --amp-bg-deep: #090b0f;
   --amp-bg: #0b0e13;
@@ -26,6 +27,8 @@
   --amp-text-muted: #aab3c0;
   --amp-text-dim: #8a94a3;
   --amp-wave: #5b6577;
+  --amp-on-accent: #090b0f; /* text and icons on an accent fill */
+  --amp-on-text: #090b0f;   /* text on a fill of --amp-text (selected tabs, the big play button) */
 
   /* Accent: Pedro picks one in Settings; cyan is the default */
   --amp-accent: #22d3ee;
@@ -33,6 +36,12 @@
   --amp-accent-yellow: #ffd229;
   --amp-accent-violet: #a78bfa;
   --amp-accent-green: #3ddc84;
+
+  /* DJ decks */
+  --amp-deck-a: #ffd229;
+  --amp-deck-b: #22d3ee;
+  --amp-on-deck-a: #090b0f;
+  --amp-on-deck-b: #090b0f;
 
   /* Status */
   --amp-ok: #3ddc84;
@@ -42,6 +51,7 @@
   --amp-danger: #ef4444;
   --amp-danger-soft: #fca5a5;
   --amp-info: #3b82f6;
+  --amp-info-soft: #93c5fd;
 
   /* Shape */
   --amp-radius-xs: 4px;
@@ -68,12 +78,13 @@
   --amp-pop-scale: .95; --amp-focus-scale: .985; --amp-focus-blur: 3px;
   --amp-hold-ms: 900ms;
   --amp-shadow-menu: 0 24px 60px #000c;
+  --amp-shadow-art: 0 18px 50px #0008;
   --amp-scrim: rgba(5, 7, 10, .45);
 }
 
-:root[data-accent='yellow'] { --amp-accent: var(--amp-accent-yellow); }
-:root[data-accent='violet'] { --amp-accent: var(--amp-accent-violet); }
-:root[data-accent='green'] { --amp-accent: var(--amp-accent-green); }
+:where(:root[data-accent='yellow']) { --amp-accent: var(--amp-accent-yellow); }
+:where(:root[data-accent='violet']) { --amp-accent: var(--amp-accent-violet); }
+:where(:root[data-accent='green']) { --amp-accent: var(--amp-accent-green); }
 
 html, body {
   margin: 0;

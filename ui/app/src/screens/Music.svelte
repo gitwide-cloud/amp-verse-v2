@@ -77,7 +77,7 @@
 
     {#if view === 'songs'}
       {#if !songs.length}<p class="calm">{query ? `Nothing matches “${query}”.` : 'No music yet. Add a folder in Library → Folders.'}</p>{/if}
-      <ul class="rows">
+      <ul class="rows" data-part="list">
         {#each songs as s, i (s.id)}
           <li><button class="row" class:now={player.song === s.id} onclick={() => playSong(i)}>
             <span class="tile" style:background={s.art ? `center/cover url("${s.art}")` : tileColor(s.id)}></span>
@@ -92,7 +92,7 @@
       {#if openList}
         <div class="sub-head"><button class="amp-btn small" onclick={() => (openList = null)}>‹ Playlists</button><h2>{openList.name}</h2>
           <button class="amp-btn primary small" disabled={!openList.ids.length} onclick={() => call('playlists', 'play', { id: openList!.id }).catch(fail)}>Play</button></div>
-        <ul class="rows">
+        <ul class="rows" data-part="list">
           {#each openList.rows as r, i (i + r.id)}
             <li><button class="row" class:now={player.song === r.id} onclick={() => player.playSongs(openList!.ids, i).catch(fail)}>
               <span class="n">{i + 1}</span><span class="t"><span class="title">{r.title}</span><span class="sub">{r.artist}</span></span></button></li>
@@ -100,7 +100,7 @@
         </ul>
       {:else}
         {#if !lists.length}<p class="calm">No playlists yet. Make one in Library → Playlists.</p>{/if}
-        <ul class="tiles">
+        <ul class="tiles" data-part="card">
           {#each lists as l (l.id)}<li><button onclick={() => showList(l)}><span class="cover">{l.name.slice(0, 1).toUpperCase()}</span><span class="title">{l.name}</span>{#if l.smart}<span class="sub">Smart</span>{/if}</button></li>{/each}
         </ul>
       {/if}
@@ -108,7 +108,7 @@
     {:else if view === 'podcasts'}
       {#if openShow}
         <div class="sub-head"><button class="amp-btn small" onclick={() => (openShow = null)}>‹ Podcasts</button><h2>{openShow.title}</h2></div>
-        <ul class="rows">
+        <ul class="rows" data-part="list">
           {#each openShow.items as it (it.episode.id)}
             <li><button class="row" class:now={player.song === it.episode.id} onclick={() => playEpisode(it.episode)}>
               <span class="n">▶</span><span class="t"><span class="title">{it.episode.title}</span><span class="sub">{it.episode.duration}{it.seconds > 0 ? ' · resumes' : ''}</span></span></button></li>
@@ -116,7 +116,7 @@
         </ul>
       {:else}
         {#if !shows.length}<p class="calm">No podcasts yet. Subscribe in Library → Podcasts.</p>{/if}
-        <ul class="tiles">
+        <ul class="tiles" data-part="card">
           {#each shows as s (s.id)}<li><button onclick={() => showShow(s)}>{#if s.artwork}<img src={s.artwork} alt="" />{:else}<span class="cover">{s.title.slice(0, 1)}</span>{/if}<span class="title">{s.title}</span><span class="sub">{s.author}</span></button></li>{/each}
         </ul>
       {/if}
@@ -155,7 +155,7 @@
   .tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
   .tiles button { width: 100%; display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 0; border-radius: var(--amp-radius); background: var(--amp-raised-low); color: var(--amp-text); text-align: left; cursor: pointer; font: 14px var(--amp-font); }
   .tiles button:hover { background: var(--amp-raised); }
-  .cover, .tiles img { width: 100%; aspect-ratio: 1; border-radius: 10px; object-fit: cover; display: grid; place-items: center; font: 800 32px var(--amp-font-display); color: var(--amp-bg-deep); background: linear-gradient(135deg, var(--amp-accent), var(--amp-accent-violet)); }
+  .cover, .tiles img { width: 100%; aspect-ratio: 1; border-radius: 10px; object-fit: cover; display: grid; place-items: center; font: 800 32px var(--amp-font-display); color: var(--amp-on-accent); background: linear-gradient(135deg, var(--amp-accent), var(--amp-accent-violet)); }
   .sub-head { display: flex; align-items: center; gap: 12px; }
   .sub-head h2 { flex: 1; margin: 0; font-size: 18px; }
   .calm { color: var(--amp-text-muted); margin: 6px 4px; }
