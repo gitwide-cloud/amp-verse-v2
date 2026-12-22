@@ -1,7 +1,12 @@
+<script lang="ts" module>
+  // The last list shown, so opening Library again shows it at once while it refreshes.
+  let remembered: { songs: unknown[], total: number, stats: unknown } | null = null
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Chip, EnergyBars, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
-  import { Dialog } from '@amp/kit'
+  import { Dialog, FIRST_ROWS, afterStage } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { player } from '../lib/player.svelte'
   import AddFolderDialog from '../components/AddFolderDialog.svelte'
@@ -27,12 +32,15 @@
   const PAGE = 200
   let query = $state('')
   let device = $state('All devices')
-  let songs: SongRow[] = $state([])
-  let total = $state(0)
+  let songs: SongRow[] = $state((remembered?.songs as SongRow[]) ?? [])
+  let total = $state(remembered?.total ?? 0)
   let didYouMean: string | null = $state(null)
-  let stats: LibraryStats | null = $state(null)
+  let stats: LibraryStats | null = $state((remembered?.stats as LibraryStats) ?? null)
   let selectedId: string | null = $state(null)
-  let status: 'loading' | 'ready' | 'missing' | 'error' = $state('loading')
+  let status: 'loading' | 'ready' | 'missing' | 'error' = $state(remembered ? 'ready' : 'loading')
+  // Draw the first rows while the screen opens, the rest right after.
+  let opened = $state(false)
+  onMount(() => afterStage(() => (opened = true)))
   let problem = $state('')
 
   const devices = $derived(['All devices', ...new Set(songs.flatMap(s => s.on))])
@@ -46,6 +54,7 @@
       const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: PAGE }), source.stats()])
       if (mine !== ticket) return
       songs = page.songs; total = page.total; didYouMean = page.did_you_mean ?? null; stats = s; status = 'ready'
+      if (!query) remembered = { songs: page.songs, total: page.total, stats: s }
       onstats?.(s)
     } catch (e) {
       if (mine !== ticket) return
@@ -55,7 +64,9 @@
   }
 
   let typing: ReturnType<typeof setTimeout>
-  $effect(() => { query; clearTimeout(typing); typing = setTimeout(load, 180) })
+  let first = true
+  // Load straight away when the screen opens; wait for a pause while typing.
+  $effect(() => { query; clearTimeout(typing); if (first) { first = false; void load() } else typing = setTimeout(load, 180) })
   onMount(() => listen(['library.changed'], () => load()))
 
   let addingFolder = $state(false)
@@ -144,7 +155,7 @@
           <th class="menu-col"><span class="sr">Options</span></th>
         </tr></thead>
         <tbody>
-          {#each shown as s (s.id)}
+          {#each opened ? shown : shown.slice(0, FIRST_ROWS) as s (s.id)}
             <tr class={{ selected: s.id === selected?.id }} onclick={() => (selectedId = s.id)}>
               <td class="first">
                 <div class="song">
