@@ -1,0 +1,305 @@
+use super::*;
+use std::sync::Arc;
+fn fixture() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("genius".parse().unwrap(), dir.path().join("engines/genius"));
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.apply_analysis".into(), Outcome::Ok(json!({})));
+    (dir, core, ctx)
+}
+fn req(m: &str, p: Value) -> Request {
+    Request {
+        id: 1,
+        engine: "genius".parse().unwrap(),
+        method: m.into(),
+        params: p,
+        origin: Origin::LocalUi,
+    }
+}
+#[tokio::test]
+async fn learning_is_scoped_and_manual_wins() {
+    let (_dir, _core, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    for (id, genre, confidence) in [
+        ("weak", "DnB", 0.3),
+        ("ok", "DnB", 0.9),
+        ("other", "Rock", 0.2),
+    ] {
+        g.db()
+            .unwrap()
+            .save(
+                id,
+                &json!({"bpm":{"confidence":confidence,"value":87}}),
+                &json!({"genre":genre}),
+            )
+            .unwrap();
+    }
+    for _ in 0..3 {
+        g.dispatch(req("feedback",json!({"id":"x","kind":"tempo_double","before":87,"after":174,"features":{"genre":"DnB"}})),&c).await.unwrap();
+    }
+    assert_eq!(g.jobs.len(), 1);
+    assert_eq!(g.jobs[0].id, "weak");
+    assert_eq!(
+        g.db().unwrap().priors(&json!({"genre":"DnB"})).unwrap()["bpm"],
+        174
+    );
+    g.dispatch(
+        req(
+            "feedback",
+            json!({"id":"x","kind":"mix_skipped","before":null,"after":null,"features":[1,0,0,0]}),
+        ),
+        &c,
+    )
+    .await
+    .unwrap();
+    assert!(g.db().unwrap().weights().unwrap()[0] < 1.);
+    let uuid = "b25378ee-41cb-4c23-95b7-499a38661a0c";
+    for (m, p) in [
+        (
+            "accept_id",
+            json!({"id":"x","candidate":format!("https://musicbrainz.org/recording/{uuid}")}),
+        ),
+        (
+            "set_grid",
+            json!({"id":"x","grid":{"bpm":174,"beat_offset":0.12}}),
+        ),
+        ("set_key", json!({"id":"x","key":"8A"})),
+    ] {
+        g.dispatch(req(m, p), &c).await.unwrap();
+    }
+    g.merge(&c, "x", "deep", json!({"bpm":87,"key":"5B"}))
+        .await
+        .unwrap();
+    g.merge(
+        &c,
+        "x",
+        "identified",
+        json!({"identify":"matched","candidates":[{"score":1,"mbid":"other"}]}),
+    )
+    .await
+    .unwrap();
+    let r = g.db().unwrap().read("x").unwrap();
+    assert_eq!(r["identity"]["value"]["mbid"], uuid);
+    assert_eq!(r["bpm"]["value"], 174);
+    assert_eq!(r["key"]["value"], "8A");
+}
+#[tokio::test]
+async fn phone_cache_and_outbox_survive_restart() {
+    let (_dir, f, c) = fixture();
+    let mut g = Genius::new(Role::Phone);
+    g.start(c.clone()).await.unwrap();
+    let result = json!({"content_hash":{"value":"hash","source":"quick","confidence":1.0}});
+    let reply = "server.genius_request".to_string();
+    f.replies
+        .lock()
+        .unwrap()
+        .insert(reply.clone(), Outcome::Ok(result.clone()));
+    let p = json!({"id":"track","content_hash":"hash"});
+    assert_eq!(
+        g.dispatch(req("result", p.clone()), &c).await.unwrap(),
+        result
+    );
+    g.dispatch(
+        req("analyze", json!({"ids":["track"],"priority":"deck"})),
+        &c,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        f.calls.lock().unwrap().last().unwrap().params["method"],
+        "analyze"
+    );
+    f.replies.lock().unwrap().clear();
+    for key in ["8A", "9B"] {
+        g.dispatch(req("set_key", json!({"id":"track","key":key})), &c)
+            .await
+            .unwrap();
+    }
+    g.stop().await;
+    g.start(c.clone()).await.unwrap();
+    assert_eq!(g.dispatch(req("result", p), &c).await.unwrap(), result);
+    assert_eq!(g.db().unwrap().status().unwrap()["outbox"], 2);
+    f.calls.lock().unwrap().clear();
+    f.replies
+        .lock()
+        .unwrap()
+        .insert(reply, Outcome::Ok(json!(true)));
+    assert_eq!(g.flush(&c).await.unwrap()["outbox"], 0);
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls[0].params["params"]["key"], "8A");
+    assert_eq!(calls[1].params["params"]["key"], "9B");
+}
+#[tokio::test]
+async fn connected_desktop_only_runs_local_songs() {
+    let (_dir, f, c) = fixture();
+    let mut g = Genius::new(Role::Desktop);
+    g.start(c.clone()).await.unwrap();
+    g.paired = true;
+    f.replies
+        .lock()
+        .unwrap()
+        .insert("server.genius_request".into(), Outcome::Ok(json!(true)));
+    for present in [true, false] {
+        f.replies
+            .lock()
+            .unwrap()
+            .insert("server.has_song".into(), Outcome::Ok(json!(present)));
+        g.dispatch(req("need", json!({"ids":["track"],"within_s":5})), &c)
+            .await
+            .unwrap();
+        assert_eq!(g.jobs.is_empty(), present);
+    }
+    g.merge(&c, "track", "deep", json!({"bpm":123}))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.calls.lock().unwrap().last().unwrap().params["method"],
+        "upload"
+    );
+}
+#[tokio::test]
+async fn setup_never_exposes_key() {
+    let (dir, f, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    let secret = format!("fixture-{}", std::process::id());
+    let path = dir.path().join("secrets/acoustid.key");
+    g.dispatch(req("setup", json!({"online":false})), &c)
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    for valid in [false, true] {
+        f.replies.lock().unwrap().insert(
+            "quick.validate_key".into(),
+            Outcome::Ok(json!({"valid":valid})),
+        );
+        let v = g
+            .dispatch(req("setup", json!({"online":true,"key":secret})), &c)
+            .await;
+        assert_eq!(v.is_ok(), valid);
+        assert_eq!(path.exists(), valid);
+        if valid {
+            assert_eq!(v.unwrap()["key"], "set");
+            assert_eq!(fs::read_to_string(&path).unwrap(), secret)
+        }
+        assert!(
+            !vault::status(&c, Role::Server)
+                .to_string()
+                .contains(&secret)
+        );
+        assert!(!c.settings().get().to_string().contains(&secret));
+    }
+}
+
+struct Stub(&'static str);
+#[async_trait::async_trait]
+impl Engine for Stub {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: self.0.parse().unwrap(),
+            version: "1.0.0".into(),
+            topics: vec![],
+            depends_on: vec![],
+            methods: [
+                "song",
+                "apply_analysis",
+                "scan",
+                "identify",
+                "analyze",
+                "validate_key",
+            ]
+            .map(|m| {
+                let mut s = MethodSpec::local(m);
+                s.allowed = vec![OriginKind::Engine];
+                s
+            })
+            .into(),
+        }
+    }
+    async fn start(&mut self, _: Ctx) -> Result<()> {
+        Ok(())
+    }
+    async fn stop(&mut self) {}
+    async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+        Outcome::Ok(match r.method.as_str() {
+            "scan" => json!({"bpm":90,"fingerprint":"synthetic"}),
+            "analyze" => json!({"bpm":180}),
+            "identify" => json!({"identify":"offline"}),
+            "validate_key" => json!({"valid":false}),
+            _ => json!({}),
+        })
+    }
+}
+#[tokio::test]
+async fn routed_pipeline_and_redaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = amp_core::Core::new(dir.path().into()).unwrap();
+    for name in ["library", "quick", "deep"] {
+        core.install(move || Stub(name)).await.unwrap();
+    }
+    core.install(|| Genius::new(Role::Server)).await.unwrap();
+    let secret = format!("invalid-{}", std::process::id());
+    let setup = core
+        .request(
+            req("setup", json!({"online":true,"key":secret})),
+            Origin::LocalUi,
+        )
+        .await;
+    assert!(matches!(setup.outcome, Outcome::Error(_)));
+    let mut settings = req("settings.get", json!({"engine":"genius"}));
+    settings.engine = "core".parse().unwrap();
+    let response = core.request(settings, Origin::LocalUi).await;
+    assert!(!json!(response).to_string().contains(&secret));
+    let mut bus = core.subscribe();
+    core.request(
+        req("analyze", json!({"ids":["x"],"priority":"deck"})),
+        Origin::LocalUi,
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let event = bus.recv().await.unwrap();
+            if event.topic == "genius.done" && event.data["stage"] == "deep" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let response = core
+        .request(req("result", json!({"id":"x"})), Origin::LocalUi)
+        .await;
+    assert_eq!(json!(response)["ok"]["bpm"]["value"], 180);
+    core.stop().await;
+    let log = fs::read_to_string(dir.path().join("logs/core.log")).unwrap();
+    assert!(log.contains("validate_key") && !log.contains(&secret));
+}
+
+#[tokio::test]
+async fn priorities_and_live_pause() {
+    let (_dir, _f, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    g.enqueue(vec!["x".into(), "y".into(), "x".into()], Priority::Normal)
+        .unwrap();
+    g.enqueue(vec!["y".into()], Priority::Deck).unwrap();
+    assert_eq!(g.jobs.len(), 2);
+    assert_eq!(g.jobs[0].id, "y");
+    g.jobs.remove(0);
+    g.jobs[0].stage = "deep".into();
+    let mut live = req("set_live", json!({"live":true}));
+    live.origin = Origin::Engine {
+        engine: "dj".parse().unwrap(),
+    };
+    g.dispatch(live, &c).await.unwrap();
+    g.schedule(&c);
+    assert!(g.task.is_none());
+    g.dispatch(req("cancel", json!({"id":"x"})), &c)
+        .await
+        .unwrap();
+    assert!(g.jobs.is_empty());
+}

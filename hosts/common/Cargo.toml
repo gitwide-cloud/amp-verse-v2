@@ -1,14 +1,14 @@
 [package]
 publish = false
 name = "amp-common"
-version = "2.0.0-alpha.8"
+version = "2.0.0-alpha.9"
 edition = "2024"
 
 [features]
 default = ["full"]
 lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui"]
-full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui"]
-server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui"]
+full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
+server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
 
 [dependencies]
 amp-api = { path = "../../crates/amp-api" }
@@ -21,3 +21,8 @@ amp-player = { path = "../../crates/engines/player", optional = true }
 amp-playlists = { path = "../../crates/engines/playlists", optional = true }
 amp-podcasts = { path = "../../crates/engines/podcasts", optional = true }
 amp-ui = { path = "../../crates/engines/ui", optional = true }
+amp-genius = { path = "../../crates/amp-genius", optional = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+amp-genius-quick = { path = "../../crates/amp-genius-quick", optional = true }
+amp-genius-deep = { path = "../../crates/amp-genius-deep", optional = true }

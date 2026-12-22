@@ -109,7 +109,7 @@ async fn serve(mut socket: WebSocket, core: Core) {
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:18790").await?;
-    let core = amp_common::start().await?;
+    let core = amp_common::start(amp_common::Host::Server).await?;
     let app = Router::new()
         .route("/api", get(api))
         .fallback(get(asset))

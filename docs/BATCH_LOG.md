@@ -65,3 +65,17 @@ Issue 7 [PR #14](https://github.com/gitwide-cloud/amp-verse-v2/pull/14) passed 5
 ## Issue 6 · Shared search
 
 [Alpha 8](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.8) adds amp-search to Library, Playlists, smart text filters, podcast subscriptions, episodes and downloads. The same matcher is intended for DJ, Remote and Discord when those engines land. Normalized Library fields are indexed at scan and refreshed after metadata edits. Damerau distance is bounded to words of at most 128 characters to limit the cost of pathological inputs. Longer terms still support exact and substring matching. Exact smart filters retain their explicit equality semantics.
+
+## Shared search verification
+
+PR #15, alpha.8. Ubuntu passed 516 workspace tests and three release repeats. Windows passed 514 workspace tests. Each ran two Vitest and six Playwright tests. The 10,000-song indexed typo query took 2.22 ms on the Linux release runner.
+
+## Phase G — Genius (issue #10)
+
+The revised brief replaces the original ONNX and Python workflow. Added the manager, Quick and Deep, file journal, Library preparation updates, generated types and console coverage. Local Windows tests passed 9 Quick and 18 Deep cases. One legacy throughput microbenchmark was ignored. Dedicated four-minute benchmarks run in CI.
+
+Pending integration: the first-run screen and installer destination need Claude's route. The Server transport arrives in J and Android in Q. Until then the client contract uses a fake Server and the Android check covers the common dependency tree. Identification tests use synthetic HTTP responses, without live keys. The journal refuses file operations on registry-enrolled tracks to protect v1 identity. Undo retains preparation sidecars, which can prevent reusing a destination. Deep currently uses 4/4, heuristic vocals and a one-hour input cap.
+
+PR #16 CI blocker: GitHub refused both push and PR jobs on Windows and Ubuntu before startup, citing account billing or a spending limit. The repository exposes zero self-hosted runners. Local Windows checks continue on V. WSL is unavailable. Merge and alpha.9 remain gated on green CI.
+
+Local verification for #16 on Windows: strict Clippy passed for all four changed engine crates. Quick passed 9 tests, Deep 18, Library 13 across the initial run and corrected scan fixture, manager 5. The sixth manager test could not store a mock key on V. A separate icacls probe reported unsupported owner-only ACLs. Storage fails closed and the test remains enabled on CI. No real key used. Four-minute release benchmarks on V measured Deep 1.907 s. Quick with other builds active measured 1.514, 1.070, 1.600 and 1.200 s. With builds stopped it passed three consecutive runs at 1.062, 0.986 and 0.919 s. The 1.5 s limit can be missed under NAS contention.

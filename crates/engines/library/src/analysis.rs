@@ -1,0 +1,295 @@
+use super::*;
+use data::{Preparation, preparation};
+
+#[derive(serde::Deserialize)]
+struct Apply {
+    id: String,
+    state: Analysis,
+    #[serde(default)]
+    fields: Value,
+    #[serde(default)]
+    tags: Value,
+    #[serde(default)]
+    write_tags: bool,
+    #[serde(default)]
+    organize: bool,
+}
+
+pub(super) fn state(p: &Preparation) -> Analysis {
+    p.extensions
+        .get("genius_state")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or(Analysis::Waiting)
+}
+
+pub(super) fn moved_id(p: &Preparation) -> Option<String> {
+    let id = p.extensions.get("genius_song_id")?.as_str()?;
+    let hash = id.strip_prefix("song_")?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_owned())
+}
+
+fn protected(p: &Preparation) -> bool {
+    p.manual_override
+        || p.analysis.as_ref().is_some_and(|a| a.reviewed)
+        || p.extensions.get("grid_reviewed") == Some(&Value::Bool(true))
+        || p.extensions
+            .get(data::beat_timeline::FIELD)
+            .is_some_and(|v| v["reviewed"] == true)
+}
+
+const TAGS: &[(&str, &str)] = &[
+    ("artist", "artist"),
+    ("title", "title"),
+    ("album", "album"),
+    ("album_artist", "album_artist"),
+    ("track", "track_number"),
+    ("version", "version"),
+    ("genre", "genre"),
+    ("year", "year"),
+    ("mbid", "mbid"),
+    ("artist_mbid", "artist_mbid"),
+    ("release_mbid", "release_mbid"),
+];
+
+pub(super) fn snapshot(p: &Preparation) -> Value {
+    Value::Object(
+        TAGS.iter()
+            .map(|(_, key)| {
+                (
+                    (*key).to_owned(),
+                    p.extensions.get(*key).cloned().unwrap_or(Value::Null),
+                )
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn restore_tags(
+    source: &Path,
+    root: &Path,
+    relative: &Path,
+    prior: &Value,
+) -> Result<(), ApiError> {
+    let (mut p, revision) = preparation::load_with_revision(source).map_err(|_| failed())?;
+    for (_, key) in TAGS {
+        if prior[*key].is_null() {
+            p.extensions.remove(*key);
+        } else {
+            p.extensions.insert((*key).into(), prior[*key].clone());
+        }
+    }
+    if p.source_sha256.is_some() {
+        p.source_sha256 = Some(preparation::fingerprint(source).map_err(|_| failed())?);
+    }
+    preparation::save_if_unchanged(root, relative, &p, revision.as_deref()).map_err(|_| failed())
+}
+
+fn merge(p: &mut Preparation, request: &Apply) -> Result<(), ApiError> {
+    let mut saved = p
+        .extensions
+        .remove("genius")
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let lock = protected(p);
+    if let Some(fields) = request.fields.as_object() {
+        for (name, field) in fields {
+            let manual = field["source"] == "manual";
+            if !manual
+                && (saved[name]["source"] == "manual"
+                    || (lock
+                        && matches!(
+                            name.as_str(),
+                            "grid" | "beat_offset" | "beats" | "bpm" | "key"
+                        ))
+                    || p.extensions
+                        .get(&format!("{name}_source"))
+                        .is_some_and(|s| s == "manual"))
+            {
+                continue;
+            }
+            let value = &field["value"];
+            if value.is_null() {
+                continue;
+            }
+            match name.as_str() {
+                "grid" => {
+                    if let Some(n) = value["bpm"].as_f64() {
+                        p.bpm = Some(n);
+                    }
+                    if let Some(t) = value["beat_offset"].as_f64() {
+                        p.beat_offset = Some(t);
+                    }
+                    if manual {
+                        p.manual_override = true;
+                    }
+                }
+                "bpm" if manual || saved["grid"]["source"] != "manual" => {
+                    p.bpm = Some(value.as_f64().ok_or_else(bad)?)
+                }
+                "beat_offset" => p.beat_offset = Some(value.as_f64().ok_or_else(bad)?),
+                "beats" if p.beat_offset.is_none() => p.beat_offset = value[0].as_f64(),
+                "key" => {
+                    p.harmonic_key = Some(value.as_str().ok_or_else(bad)?.to_owned());
+                    if camelot(p).is_none() {
+                        return Err(bad());
+                    }
+                }
+                "energy" => {
+                    let normalized = ((value.as_f64().ok_or_else(bad)? - 1.) / 9.).clamp(0., 1.);
+                    p.extensions.insert("energy".into(), json!(normalized));
+                    p.extensions
+                        .insert("perceptual_energy".into(), json!(normalized));
+                    p.extensions
+                        .insert("energy_source".into(), field["source"].clone());
+                }
+                _ => (),
+            }
+            saved[name] = field.clone();
+        }
+    }
+    for (name, key) in TAGS {
+        let value = &request.tags[*name];
+        if let Some(s) = value.as_str().filter(|s| !s.is_empty()) {
+            if s.len() > 4096 || s.chars().any(char::is_control) {
+                return Err(bad());
+            }
+            p.extensions.insert((*key).into(), json!(s));
+        } else if let Some(n) = value.as_u64() {
+            p.extensions.insert((*key).into(), json!(n.to_string()));
+        }
+    }
+    p.schema_version = Some(1);
+    p.extensions.insert("genius".into(), saved);
+    p.extensions
+        .insert("genius_state".into(), json!(request.state));
+    p.validate().map_err(|_| bad())
+}
+
+fn apply(
+    profile: &Path,
+    root: &Path,
+    relative: &Path,
+    request: Apply,
+) -> Result<PathBuf, ApiError> {
+    data::storage::register(root);
+    let original = root.join(relative);
+    let (mut p, revision) = preparation::load_with_revision(&original).map_err(|_| failed())?;
+    merge(&mut p, &request)?;
+    let has_tags = request
+        .tags
+        .as_object()
+        .is_some_and(|tags| !tags.is_empty());
+    let write = request.write_tags && has_tags;
+    let organize = request.organize && has_tags;
+    if (write || organize) && data::song_registry::registered_id(&p).is_some() {
+        return Err(bad());
+    }
+    if write
+        && let Some(hash) = &p.source_sha256
+        && &preparation::fingerprint(&original).map_err(|_| failed())? != hash
+    {
+        return Err(failed());
+    }
+    let new = if write || organize {
+        journal::apply(profile, root, relative, &request.tags, write, organize)?
+    } else {
+        relative.to_owned()
+    };
+    let moved = new != relative;
+    let mut save = || {
+        let path = root.join(&new);
+        if moved {
+            if preparation::revision(&path).is_some() {
+                return Err(failed());
+            }
+            p.extensions.remove("_amp_sync");
+            p.extensions
+                .insert("genius_song_id".into(), json!(request.id));
+        }
+        if write && p.source_sha256.is_some() {
+            p.source_sha256 = Some(preparation::fingerprint(&path).map_err(|_| failed())?);
+        }
+        preparation::save_if_unchanged(
+            root,
+            &new,
+            &p,
+            if moved { None } else { revision.as_deref() },
+        )
+        .map_err(|_| failed())
+    };
+    if let Err(err) = save() {
+        if moved || write {
+            journal::undo(profile)?;
+        }
+        return Err(err);
+    }
+    Ok(new)
+}
+
+impl LibraryEngine {
+    pub(super) async fn analysis_request(
+        &mut self,
+        method: &str,
+        params: Value,
+        ctx: &Ctx,
+    ) -> Result<Value, ApiError> {
+        let profile = ctx.data_dir();
+        let (i, new) = if method == "apply_analysis" {
+            let request: Apply = parse(params)?;
+            let i = self.index.lookup(&request.id)?;
+            let loc = &self.index.locations[i];
+            let (root, rel) = (loc.root.clone(), loc.relative.clone());
+            let new = tokio::task::spawn_blocking(move || apply(&profile, &root, &rel, request))
+                .await
+                .map_err(|_| failed())??;
+            (i, new)
+        } else {
+            let (root, from, to) = tokio::task::spawn_blocking(move || journal::undo(&profile))
+                .await
+                .map_err(|_| failed())??;
+            let i = self
+                .index
+                .locations
+                .iter()
+                .position(|l| l.root == root && l.relative == from)
+                .ok_or_else(missing)?;
+            (i, to)
+        };
+        let loc = &mut self.index.locations[i];
+        let path = loc.root.join(&new);
+        let info = path.metadata().map_err(|_| missing())?;
+        let track = &mut self.index.library.tracks[i];
+        track.path = if loc.root == loc.folder {
+            new.clone()
+        } else {
+            data::music_sources::relative(&loc.folder, &path).ok_or_else(failed)?
+        };
+        loc.relative = new;
+        loc.size = info.len();
+        loc.modified = info.modified().ok();
+        track.preparation = preparation::load(&path).map_err(|_| failed())?;
+        data::genres::read_embedded(&path, &mut track.preparation);
+        track.title = track
+            .preparation
+            .extensions
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        self.index.docs[i] = search::document(track);
+        ctx.announce(
+            "library.changed",
+            Changed {
+                added: vec![],
+                removed: vec![],
+                changed: vec![loc.id.clone()],
+            },
+        );
+        Ok(json!({"id":loc.id,"path":path,"state":state(&track.preparation)}))
+    }
+}
