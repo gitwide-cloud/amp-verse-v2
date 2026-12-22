@@ -1,4 +1,4 @@
-use crate::package::{API, MAX_MANIFEST, parse_community};
+use crate::package::{API, MAX_MANIFEST, parse_manifest};
 use amp_addon_runtime::{Reader, send};
 use amp_api::{EngineId, Envelope, Origin, Outcome, Reply, Request};
 use serde_json::{Value, json};
@@ -82,7 +82,7 @@ impl Process {
         approved: &Value,
         grants: &BTreeSet<String>,
     ) -> Result<Self, &'static str> {
-        Self::launch(install, data, approved, grants, None).await
+        Self::launch(install, data, approved, grants, None, None).await
     }
 
     pub(crate) async fn launch(
@@ -91,6 +91,7 @@ impl Process {
         approved: &Value,
         grants: &BTreeSet<String>,
         core: Option<amp_core::Core>,
+        official: Option<amp_api::EngineId>,
     ) -> Result<Self, &'static str> {
         let capture = core.is_some();
         let platform = platform()?;
@@ -107,7 +108,7 @@ impl Process {
                 .take(MAX_MANIFEST as u64 + 1)
                 .read_to_end(&mut raw)
                 .map_err(|_| INVALID)?;
-            let package = parse_community(&raw)?;
+            let package = parse_manifest(&raw, official.as_ref().map(|id| id.as_str()))?;
             if serde_json::from_slice::<Value>(&raw).map_err(|_| INVALID)? != approved_copy {
                 return Err(INVALID);
             }

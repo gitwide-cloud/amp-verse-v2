@@ -426,11 +426,12 @@ Player exposes state, position and queue under player.read. It exposes play, pau
 
 ### Community add-on manager
 
-Desktop and server hosts register `addons` for LocalUi only. The manager is available in Lite because issue #21 adds optional desktop packages to Lite. Installed modules remain protected. Default timeout is 5000 ms. Import, enable and retry allow 120000 ms. Inspect allows 180000 ms for catalog and package downloads.
+Desktop and server hosts register `addons` for LocalUi only. The manager is available in Lite because issue #21 adds optional desktop packages to Lite. Installed modules remain protected. Default timeout is 5000 ms. Import, enable and retry allow 120000 ms. Inspect and install allow 180000 ms for catalog and package downloads.
 
 | Method | Parameters | Result |
 |---|---|---|
 | list | {} | Installed package details as an array |
+| install | {id} | Official catalog ID only. Returns stopped AddonInfo with no grants or {needs: EngineId[]} without installing when dependencies are missing. |
 | inspect | {path} or {id} | Package details with missing dependencies, permission changes and trust notice. A catalog ID requires a verified index, platform asset digest and matching manifest. A local file is always Community. |
 | import | {path} | Verified community package details. Starts disabled |
 | enable, retry | {id} | null after process handshake and registration |
