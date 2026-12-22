@@ -1,4 +1,5 @@
 mod analysis;
+mod catalog;
 mod journal;
 mod metadata;
 mod search;
@@ -301,6 +302,8 @@ impl LibraryEngine {
         match req.method.as_str() {
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" => Ok(self.stats()),
+            "sync_catalog" => catalog::sync(ctx).await,
+            "cached_catalog" => catalog::read(ctx, parse(p)?),
             "add_folder" => {
                 let FolderParams { path } = parse(p)?;
                 if !Path::new(&path).is_absolute() {
@@ -557,6 +560,8 @@ impl Engine for LibraryEngine {
                 "set_cues",
                 "artwork",
                 "stats",
+                "sync_catalog",
+                "cached_catalog",
                 "apply_analysis",
                 "undo_analysis",
             ]
@@ -573,13 +578,17 @@ impl Engine for LibraryEngine {
                 if name == "share_catalog" {
                     spec.allowed = vec![OriginKind::Engine];
                 }
-                if name == "rescan" {
+                if matches!(name, "rescan" | "sync_catalog") {
                     spec.timeout_ms = 300_000
                 }
                 spec
             })
             .collect(),
-            topics: vec!["library.scan".into(), "library.changed".into()],
+            topics: vec![
+                "library.scan".into(),
+                "library.changed".into(),
+                "library.catalog".into(),
+            ],
             depends_on: vec![],
         }
     }

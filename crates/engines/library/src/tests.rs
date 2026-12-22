@@ -338,3 +338,31 @@ async fn genius_publication_preserves_manual_fields_and_survives_a_move() {
     assert_eq!(result["id"], id);
     assert_eq!(fs::read(audio).unwrap(), bytes);
 }
+
+#[tokio::test]
+async fn cached_catalog_survives_restart_and_incomplete_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), temp.path().to_owned());
+    let mut e = LibraryEngine::default();
+    let reply = |total: usize, next: Option<usize>| {
+        fake.replies.lock().unwrap().insert("server.fetch_catalog".into(),Outcome::Ok(json!({"revision":"a","total":total,"next_offset":next,"songs":[{"id":"song","title":"Tone","size":1,"path":"excluded"}]})));
+    };
+    reply(1, None);
+    assert_eq!(
+        call(&mut e, &c, "sync_catalog", json!({})).await["total"],
+        1
+    );
+    reply(2, Some(1));
+    assert!(catalog::sync(&c).await.is_err());
+    assert_eq!(
+        fake.calls.lock().unwrap().last().unwrap().params["catalog_revision"],
+        "a"
+    );
+    let mut fresh = LibraryEngine::default();
+    fresh.start(c.clone()).await.unwrap();
+    let page = call(&mut fresh, &c, "cached_catalog", json!({"offset":0})).await;
+    assert_eq!(page["songs"][0]["title"], "Tone");
+    assert!(!page.to_string().contains("excluded"));
+    assert_eq!(call(&mut fresh, &c, "stats", json!({})).await["songs"], 0);
+}

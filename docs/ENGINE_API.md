@@ -403,3 +403,8 @@ An add-on must run with the base package alone. Package its own sub-engines alon
 
 ### Library catalog sharing
 `library.share_catalog { offset, revision? }` accepts only the Server engine through Core (5 s). Library returns `CatalogPage { revision, total, songs, next_offset }` in default song order with at most 100 tracks and a 512 KiB serialized track budget. Only id, title, artist, size, BPM, key and energy leave Library. A null next offset ends pagination. Pass the returned revision to `server.sync` as `catalog_revision` with each subsequent `catalog_offset`. On `busy` discard partial results and restart at offset zero without a revision. Omitting the revision retains legacy pagination.
+
+### Client catalog cache
+- `library.sync_catalog {}` (LocalUi, 300 s) requests a complete snapshot from the paired server. It returns `CatalogSummary { revision, total }` and announces `library.catalog` with the same fields after a successful atomic replacement. Failed imports leave the previous snapshot available.
+- `library.cached_catalog { offset, revision? }` (LocalUi, 5 s) returns a cached `CatalogPage` without network access. Start at zero and use the exact next_offset returned. A missing cache returns not_found. A stale revision returns busy. These are remote metadata rows, separate from local files.
+- `server.fetch_catalog { since: 0, catalog_offset, catalog_revision? }` (Library engine only on a paired client, 130 s) carries one signed sync request and returns the catalog page. Library checks each revision, count, continuation and track identity before committing. One profile retains its last complete snapshot across restarts and pairing changes until replaced. The cache is limited to 500,000 tracks and 128 MiB.

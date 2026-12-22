@@ -279,3 +279,6 @@ Library now prepares public rows and pagination for paired sync. Server retains 
 
 ### Catalog revision checks
 Library reuses one sorted index across pages. Paired clients can supply catalog_revision to detect changes and restart pagination without mixing two versions. Tests cover reuse, a tag edit invalidating the revision and Server forwarding the guard. Library passed 13 tests and Server passed 21 with one ignored. Both generated TypeScript files passed strict checking. Older clients omitting the revision retain unguarded pagination. Persistent client import and deltas remain pending.
+
+### Paired catalog cache
+Library fetches signed pages through Server via Core and atomically publishes a metadata-only snapshot. The last successful import remains separate from local songs and readable after restart. FakeCore covered restart and invalid continuation rollback. Library 14 and Server 21 passed serially, one ignored. The parallel run had a profile write failure at backup.rs line 406. Five extra isolated restore runs passed, cause unresolved. Rust formatting and strict generated Library TypeScript passed. No physical device tests. Full refresh only, one snapshot per profile, no per-server partition or deltas yet.

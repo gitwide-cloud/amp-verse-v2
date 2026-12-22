@@ -150,7 +150,7 @@ pub struct ShareCatalog {
     pub revision: Option<String>,
     pub offset: usize,
 }
-#[derive(Serialize, TS)]
+#[derive(Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
     pub id: String,
     pub title: String,
@@ -160,10 +160,15 @@ pub struct CatalogTrack {
     pub key: Option<String>,
     pub energy: Option<f64>,
 }
-#[derive(Serialize, TS)]
+#[derive(Deserialize, Serialize, TS)]
 pub struct CatalogPage {
     pub revision: String,
     pub total: usize,
     pub songs: Vec<CatalogTrack>,
     pub next_offset: Option<usize>,
+}
+#[derive(Serialize, TS)]
+pub struct CatalogSummary {
+    pub revision: String,
+    pub total: usize,
 }

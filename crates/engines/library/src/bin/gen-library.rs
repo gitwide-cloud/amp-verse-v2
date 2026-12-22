@@ -10,6 +10,7 @@ fn main() {
         ShareCatalog::decl(&cfg),
         CatalogTrack::decl(&cfg),
         CatalogPage::decl(&cfg),
+        CatalogSummary::decl(&cfg),
         SongParams::decl(&cfg),
         Artwork::decl(&cfg),
         SetTags::decl(&cfg),

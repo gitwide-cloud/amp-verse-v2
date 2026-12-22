@@ -340,6 +340,12 @@ impl Server {
             }
             return reply;
         }
+        if !self.host && caller == "library" && m == "fetch_catalog" {
+            let params: Sync = parse(p)?;
+            let offset = params.catalog_offset.ok_or_else(bad)?;
+            let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision})).await?;
+            return Ok(reply["catalog"].take());
+        }
         if !self.host && caller == "genius" && matches!(m, "genius_request" | "has_song") {
             return self.send(ctx, m, p).await;
         }
@@ -493,13 +499,17 @@ impl Engine for Server {
                 "allow_companion",
                 "accept_commands",
                 "incoming",
+                "fetch_catalog",
                 "genius_request",
                 "has_song",
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
                 s.timeout_ms = 130000;
-                if matches!(m, "incoming" | "genius_request" | "has_song") {
+                if matches!(
+                    m,
+                    "incoming" | "fetch_catalog" | "genius_request" | "has_song"
+                ) {
                     s.allowed = vec![OriginKind::Engine]
                 }
                 s
