@@ -1,0 +1,91 @@
+name: Add-on packages
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['addons/**', 'tools/addon-*.mjs', '.github/workflows/addons.yml', 'crates/amp-addon*/**', 'crates/engines/addons/**']
+  pull_request:
+    paths: ['addons/**', 'tools/addon-*.mjs', '.github/workflows/addons.yml', 'crates/amp-addon*/**', 'crates/engines/addons/**']
+permissions:
+  contents: read
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.jobs.outputs.matrix }}
+      count: ${{ steps.jobs.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: jobs
+        run: |
+          node tools/addon-index.mjs matrix addons > "$RUNNER_TEMP/jobs.json"
+          echo "matrix=$(cat "$RUNNER_TEMP/jobs.json")" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq '.include | length' "$RUNNER_TEMP/jobs.json")" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: discover
+    if: needs.discover.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libopus-dev
+      - name: Build and validate platform package
+        shell: bash
+        env:
+          ID: ${{ matrix.id }}
+          PLATFORM: ${{ matrix.platform }}
+          PACKAGE: ${{ matrix.name }}
+        run: |
+          cargo build --locked -p amp-addon-cli
+          cargo build --locked --release --manifest-path "addons/$ID/Cargo.toml" --target-dir target/catalog
+          ext=''
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
+          cli="target/debug/amp-addon$ext"
+          node tools/addon-stage.mjs addons "$ID" "$PLATFORM" "target/catalog/release/$ID$ext" target/stage
+          "$cli" pack target/stage --out "$PACKAGE" --catalog-id "$ID"
+          "$cli" check "$PACKAGE" --catalog-id "$ID"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.id }}-${{ matrix.platform }}
+          path: ${{ matrix.name }}
+          if-no-files-found: error
+
+  catalog:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libopus-dev
+      - run: cargo build --locked -p amp-addon-cli
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: packages
+      - run: node tools/addon-index.mjs index addons packages target/debug/amp-addon > index.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-catalog
+          path: index.json
+          if-no-files-found: error

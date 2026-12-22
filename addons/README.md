@@ -22,3 +22,7 @@ Run `node tools/addon-index.mjs matrix addons` with Node 24 to list one job per 
 Collect only those packages into one directory. Run `node tools/addon-index.mjs index addons <directory> <path-to-amp-addon>` to produce the unsigned JSON on stdout. The tool checks every package against its source manifest, computes each SHA-256 over the complete ZIP and records the largest platform download as the catalog size. Empty catalogs, missing platforms, extra files and inconsistent metadata stop generation.
 
 The tool does not publish anything. Only the release process may sign the exact output bytes with Pedro's configured signing key.
+
+### CI build inputs
+
+Each source directory uses an independent Rust workspace (an empty `[workspace]` in its Cargo.toml), a committed Cargo.lock, and one binary named after its ID. CI builds the native binary on a runner for each manifest platform. The entry path in the ZIP may rename it. An empty source list skips packaging. CI uploads checked packages and an unsigned catalog for inspection. No signing key or release write access is available to these jobs.
