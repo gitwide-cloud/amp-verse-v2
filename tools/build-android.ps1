@@ -32,6 +32,9 @@ try {
         $xml=$xml.Replace("<application",'<uses-feature android:name="android.hardware.touchscreen" android:required="false" />'+"`n    <application")
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
+    # Pedro's A⚡V launcher icon over Tauri's default one (Android 12+ also uses it on the splash screen).
+    Copy-Item -Path res/* -Destination gen/android/app/src/main/res -Recurse -Force
+    if (!(Test-Path -LiteralPath gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png)) { throw "Launcher icon wasn't copied" }
     [xml]$parsed=Get-Content -LiteralPath $manifest -Raw
     if (!$parsed.manifest.application) { throw "Invalid Android application manifest" }
     $config = Get-Content tauri.conf.json -Raw | ConvertFrom-Json
