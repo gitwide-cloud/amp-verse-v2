@@ -405,3 +405,7 @@ Added a Settings engine for resolved skin values and two loopback CSS endpoints.
 ### 2026-12-22 · #17 · Add-on colour warnings
 
 The archive reader now counts hex and common functional colour literals in web CSS files during hashing. More than ten triggers a nonblocking warning in amp-addon check, inspect, import and the installed list. The check is advisory and excludes inline HTML styles and named colours. All 16 add-on tests, five CLI tests and strict add-on Clippy passed. Packed inert fixtures confirmed exactly ten colours passed silently and eleven warned without rejection.
+
+### 2026-12-22 · #17 · Official catalog preview
+
+Added the catalog endpoint, signed-byte verification, an atomic last-good cache, URL and permission checks and generated types. All 18 add-on tests passed on Windows. The placeholder in addons/index.pub deliberately disables remote trust until Pedro supplies his public key. Live signed-index verification, daily refresh, package installation and updates remain pending. No signing key was created.

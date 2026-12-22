@@ -467,3 +467,9 @@ The skins engine belongs to Settings in every edition. Both methods accept Local
 - `skins.css {device}` returns a CSS string with the stored declarations or Modern black defaults. The loopback server exposes it at `/_amp/skin.css?device=this`. The companion `/_amp/kit.css` includes default tokens and button styles without external font imports.
 
 This first slice leaves the existing UI theme fallback active. Package import, selection and forwarding from the UI still need the rest of the skins API.
+
+### Official catalog preview
+
+`addons.catalog {}` accepts LocalUi only with a 25,000 ms timeout. It returns `{addons, cached, warning}`. Entries include the published ID, name, version, minimum app version, providers, permissions, package size and per-platform release assets. This endpoint never starts or installs a program.
+
+The desktop and server fetch the official GitHub release index and its detached minisign signature on demand. The host verifies the raw bytes before reading the JSON. Offline fallback rechecks the signed cache using the current embedded public key. Invalid responses leave the cache untouched. Without a public key the result is empty with a warning. Replace the placeholder in addons/index.pub with Pedro's complete minisign public file before building a trusted catalog client. The private key stays outside the repository.

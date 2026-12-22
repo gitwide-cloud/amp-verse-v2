@@ -1,0 +1,240 @@
+use crate::{
+    package::{MAX_PACKAGE, PLATFORMS},
+    permissions,
+};
+use minisign_verify::{PublicKey, Signature};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::{Read, Write},
+    path::Path,
+    time::Duration,
+};
+use ts_rs::TS;
+
+const URL: &str = "https://github.com/gitwide-cloud/amp-verse-v2/releases/download";
+const INDEX: &str = "addon-index/index.json";
+const KEY: &str = include_str!("../../../../addons/index.pub");
+const MAX_INDEX: usize = 2 * 1024 * 1024;
+const MAX_SIG: usize = 4096;
+const BAD: &str = "The add-on catalog could not be verified.";
+const OFFLINE: &str = "The official add-on catalog is unreachable.";
+const UNCONFIGURED: &str = "The official add-on signing key is not configured.";
+
+#[derive(Serialize, Deserialize, TS)]
+pub struct Asset {
+    url: String,
+    sha256: String,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct Entry {
+    id: String,
+    name: String,
+    version: String,
+    min_app: String,
+    provides: Vec<String>,
+    permissions: Vec<String>,
+    size: u64,
+    platforms: BTreeMap<String, Asset>,
+}
+#[derive(Deserialize)]
+struct Index {
+    schema: u32,
+    generated: String,
+    addons: Vec<Entry>,
+}
+#[derive(Serialize, TS)]
+pub struct Catalog {
+    addons: Vec<Entry>,
+    cached: bool,
+    warning: Option<String>,
+}
+
+fn validate(bytes: &[u8]) -> Result<Vec<Entry>, &'static str> {
+    let index: Index = serde_json::from_slice(bytes).map_err(|_| BAD)?;
+    if index.schema != 1 || index.generated.trim().is_empty() {
+        return Err(BAD);
+    }
+    let mut ids = HashSet::new();
+    for item in &index.addons {
+        let id = &item.id;
+        let version = &item.version;
+        if !ids.insert(id)
+            || !matches!(
+                id.as_str(),
+                "podcasts"
+                    | "lab"
+                    | "downloader"
+                    | "server"
+                    | "companion"
+                    | "video"
+                    | "signage"
+                    | "dj"
+                    | "cast"
+                    | "remote"
+                    | "discord"
+            )
+            || item.name.trim().is_empty()
+            || item.size == 0
+            || item.size > MAX_PACKAGE
+            || item.platforms.is_empty()
+            || semver::Version::parse(version).is_err()
+            || semver::Version::parse(&item.min_app).is_err()
+            || item
+                .permissions
+                .iter()
+                .any(|p| permissions::label(p).is_none())
+        {
+            return Err(BAD);
+        }
+        for (platform, asset) in &item.platforms {
+            let expected =
+                format!("{URL}/addon-{id}-v{version}/{id}-{version}-{platform}.ampaddon");
+            if !PLATFORMS.contains(&platform.as_str())
+                || asset.url != expected
+                || asset.sha256.len() != 64
+                || !asset.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(BAD);
+            }
+        }
+    }
+    Ok(index.addons)
+}
+
+fn verified(key: &PublicKey, signature: &str, bytes: &[u8]) -> Result<Vec<Entry>, &'static str> {
+    if bytes.len() > MAX_INDEX || signature.len() > MAX_SIG {
+        return Err(BAD);
+    }
+    let sig = Signature::decode(signature).map_err(|_| BAD)?;
+    key.verify(bytes, &sig, false).map_err(|_| BAD)?;
+    validate(bytes)
+}
+
+async fn fetch(
+    client: &reqwest::Client,
+    suffix: &str,
+    max: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let mut r = client
+        .get(format!("{URL}/{INDEX}{suffix}"))
+        .send()
+        .await
+        .map_err(|_| OFFLINE)?;
+    if !r.status().is_success() {
+        return Err(OFFLINE);
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|_| OFFLINE)? {
+        if chunk.len() > max - data.len() {
+            return Err(BAD);
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+async fn refresh(key: &PublicKey, path: &Path) -> Result<Catalog, &'static str> {
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .timeout(Duration::from_secs(10))
+        .user_agent("AMP-Verse-v2")
+        .build()
+        .map_err(|_| OFFLINE)?;
+    let bytes = fetch(&client, "", MAX_INDEX).await?;
+    let signature =
+        String::from_utf8(fetch(&client, ".minisig", MAX_SIG).await?).map_err(|_| BAD)?;
+    let addons = verified(key, &signature, &bytes)?;
+    // Keep signature and payload in one atomic replacement. Preserve the exact signed bytes.
+    let save = || -> std::io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        file.write_all(signature.as_bytes())?;
+        file.write_all(&[0])?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    };
+    let warning = save()
+        .err()
+        .map(|_| "Could not save the verified catalog for offline use.".into());
+    Ok(Catalog {
+        addons,
+        cached: false,
+        warning,
+    })
+}
+
+fn cached(key: &PublicKey, path: &Path) -> Option<Vec<Entry>> {
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take((MAX_INDEX + MAX_SIG + 2) as u64)
+        .read_to_end(&mut data)
+        .ok()?;
+    let i = data.iter().position(|b| *b == 0)?;
+    verified(key, std::str::from_utf8(&data[..i]).ok()?, &data[i + 1..]).ok()
+}
+
+pub async fn load(profile: &Path) -> Catalog {
+    load_with_key(profile, KEY).await
+}
+
+async fn load_with_key(profile: &Path, public_key: &str) -> Catalog {
+    let path = profile.join("addon-index.cache");
+    let Ok(key) = PublicKey::decode(public_key) else {
+        return Catalog {
+            addons: vec![],
+            cached: false,
+            warning: Some(UNCONFIGURED.into()),
+        };
+    };
+    match refresh(&key, &path).await {
+        Ok(c) => c,
+        Err(reason) => {
+            let old = cached(&key, &path);
+            Catalog {
+                cached: old.is_some(),
+                addons: old.unwrap_or_default(),
+                warning: Some(reason.into()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[tokio::test]
+    async fn missing_key_never_trusts_local_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("addon-index.cache");
+        let data = b"unverified";
+        std::fs::write(&path, data).unwrap();
+        let result = load_with_key(dir.path(), "").await;
+        assert_eq!(result.warning.as_deref(), Some(UNCONFIGURED));
+        assert!(!result.cached && result.addons.is_empty());
+        assert_eq!(std::fs::read(path).unwrap(), data);
+    }
+
+    #[test]
+    fn restrict_catalog_assets() {
+        let mut sample = json!({"schema":1,"generated":"2026-12-22T00:00:00Z","addons":[{"id":"lab","name":"Lab","version":"2.0.0","min_app":"2.0.0","permissions":["player.read"],"provides":["engine"],"size":100,"platforms":{"windows-x64":{"url":format!("{URL}/addon-lab-v2.0.0/lab-2.0.0-windows-x64.ampaddon"),"sha256":"a".repeat(64)}}}]});
+        assert!(validate(sample.to_string().as_bytes()).is_ok());
+        for path in [
+            "/addons/0/platforms/windows-x64/url",
+            "/addons/0/platforms/windows-x64/sha256",
+            "/addons/0/id",
+            "/addons/0/permissions/0",
+            "/addons/0/version",
+        ] {
+            let mut bad = sample.clone();
+            *bad.pointer_mut(path).unwrap() = json!("invalid");
+            assert!(validate(bad.to_string().as_bytes()).is_err());
+        }
+        let duplicate = sample["addons"][0].clone();
+        sample["addons"].as_array_mut().unwrap().push(duplicate);
+        assert!(validate(sample.to_string().as_bytes()).is_err());
+    }
+}
