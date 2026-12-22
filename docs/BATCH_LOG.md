@@ -389,3 +389,7 @@ Packages may declare named skin parts with a description. The manager exposes th
 ### 2026-12-22 · #28 · Skin contract integration
 
 Refreshed the add-on guide against all 56 theme variables from the merged skins UI. CI now checks the companion skin guide. The Node check passed directly on Windows. Local pnpm could not create a workspace symlink on the network share.
+
+### 2026-12-22 · Linux release packaging
+
+CI now builds a release server on both platforms, archives the x86-64 Linux executable, extracts it outside the checkout and checks the embedded web UI with a fresh profile. The shell syntax check passed locally. The Linux run must pass before publication.
