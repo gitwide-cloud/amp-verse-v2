@@ -1,6 +1,6 @@
 # AMP Verse engine API v1
 
-Each message is one JSON object. The sender chooses a unique unsigned 64-bit request ID per connection. JavaScript callers should stay within the safe integer range. Engine IDs match `[a-z][a-z0-9.]{0,31}` including `dj.ai`. Keep the engine and method fields separate, including for methods such as `settings.get`.
+Each message is one JSON object. The sender chooses a unique unsigned 64-bit request ID per connection. JavaScript callers should stay within the safe integer range. Built-in engine IDs match `[a-z][a-z0-9.]{0,31}` including `dj.ai`. The reserved `community.<publisher>.<name>` namespace permits up to 64 ASCII characters. Both components must be nonempty and use lowercase letters or digits. Keep the engine and method fields separate, including for methods such as `settings.get`.
 
 ```json
 {"kind":"request","id":1,"engine":"demo","method":"echo","params":{"hello":"v2"}}

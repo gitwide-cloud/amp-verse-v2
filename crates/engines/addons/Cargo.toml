@@ -1,0 +1,9 @@
+[package]
+name = "amp-addons"
+version = "2.0.0-alpha.14"
+edition = "2024"
+publish = false
+
+[dependencies]
+amp-api = { path = "../../amp-api" }
+serde = { version = "1", features = ["derive"] }
