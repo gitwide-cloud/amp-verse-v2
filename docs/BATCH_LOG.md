@@ -455,3 +455,7 @@ Per-user x64 NSIS package with Start menu shortcuts for launching the console an
 ### 2026-12-22 · #17 · Catalog package builds
 
 Added explicit catalog ID checks to amp-addon pack and check for release builders. The CLI emits package metadata for index generation. The ordinary checker and local importer still reject plain IDs. Windows passed 23 manager tests, five CLI tests and the process harness. Signing and publication are separate steps.
+
+### 2026-12-22 · #17 · Catalog assembly
+
+Added job discovery and unsigned index generation using the actual package checker. One local Node integration test passed with a temporary package, digest validation, metadata mismatch, missing assets and three-platform discovery. No official source folders are present yet. Packaging jobs, signing and publication remain pending.

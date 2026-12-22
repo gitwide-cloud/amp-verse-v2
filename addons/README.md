@@ -12,3 +12,11 @@ amp-addon check lab-2.0.0-linux-x64.ampaddon --catalog-id lab
 The expected ID must match the package and be recognized by the host. Check prints JSON metadata to standard output and warnings to standard error. These commands never run the package. The catalog flag authorizes no installation. The host must verify the signed index, the release artifact digest, the manifest and the files before treating a package as official.
 
 Community builders use ordinary `pack` and `check`. Local imports reject catalog IDs even if the package was built with the catalog flag.
+
+## Preparing the index
+
+Run `node tools/addon-index.mjs matrix addons` with Node 24 to list one job per platform in each `addons/<id>/addon.json`. The output includes the expected asset filename and runner. Use that filename when packing each single-platform build.
+
+Collect only those packages into one directory. Run `node tools/addon-index.mjs index addons <directory> <path-to-amp-addon>` to produce the unsigned JSON on stdout. The tool checks every package against its source manifest, computes each SHA-256 over the complete ZIP and records the largest platform download as the catalog size. Empty catalogs, missing platforms, extra files and inconsistent metadata stop generation.
+
+The tool does not publish anything. Only the release process may sign the exact output bytes with Pedro's configured signing key.
