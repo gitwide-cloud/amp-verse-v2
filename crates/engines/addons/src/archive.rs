@@ -63,7 +63,7 @@ pub fn inspect(path: &Path) -> Check<Package> {
 }
 
 fn verify<R: Read + Seek>(input: R) -> Check<Package> {
-    process(input, None)
+    process(input, None, None)
 }
 
 const STAGE: &str = "Could not stage the add-on in the profile";
@@ -79,7 +79,7 @@ pub fn stage(path: &Path, parent: &Path) -> Check<(Package, tempfile::TempDir)> 
         .suffix(".staging")
         .tempdir_in(parent)
         .map_err(|_| STAGE)?;
-    let package = process(BufReader::new(input), Some(dir.path()))?;
+    let package = process(BufReader::new(input), Some(dir.path()), None)?;
     Ok((package, dir))
 }
 
@@ -89,7 +89,16 @@ fn create(root: &Path, name: &str) -> Check<File> {
     File::create_new(path).map_err(|_| STAGE)
 }
 
-fn process<R: Read + Seek>(mut input: R, staging: Option<&Path>) -> Check<Package> {
+#[cfg(not(target_os = "android"))]
+pub(crate) fn inspect_verified(file: File, id: &str) -> Check<Package> {
+    process(BufReader::new(file), None, Some(id))
+}
+
+fn process<R: Read + Seek>(
+    mut input: R,
+    staging: Option<&Path>,
+    official: Option<&str>,
+) -> Check<Package> {
     let entries = count(&mut input)?;
     let mut zip = ZipArchive::new(input).map_err(|_| INVALID)?;
     if entries != zip.len() {
@@ -129,7 +138,10 @@ fn process<R: Read + Seek>(mut input: R, staging: Option<&Path>) -> Check<Packag
         .take(MAX_MANIFEST as u64 + 1)
         .read_to_end(&mut manifest)
         .map_err(|_| INVALID)?;
-    let mut package = parse_community(&manifest)?;
+    let mut package = match official {
+        Some(id) => crate::package::parse_manifest(&manifest, Some(id))?,
+        None => parse_community(&manifest)?,
+    };
     let mut colours = 0;
     if total != package.size_bytes + manifest.len() as u64 {
         return Err(MISMATCH);

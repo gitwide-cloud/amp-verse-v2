@@ -421,3 +421,7 @@ Added the catalog endpoint, signed-byte verification, an atomic last-good cache,
 ### 2026-12-22 · #17 · Daily catalog checks
 
 The manager checks a verified cache's age at startup and refreshes in the background after 24 hours. Missing keys disable automatic requests. Failures wait a day before retrying. All 19 add-on unit tests passed on Windows, including the refresh cutoff. Live signed downloads and official installation remain pending.
+
+### 2026-12-22 · #17 · Official package inspection
+
+Catalog inspection downloads to a bounded temporary file and verifies the platform digest, ZIP contents and manifest against the index before returning the official trust notice. Local imports still reject plain IDs. All 21 add-on unit tests passed on Windows. The placeholder key prevents a live catalog test. Installation and rollback remain separate work.

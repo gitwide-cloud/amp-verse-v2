@@ -170,9 +170,48 @@ impl Download {
     }
 }
 
+impl Entry {
+    fn matches(&self, p: &crate::package::Package, platform: &str) -> bool {
+        self.id == p.id.as_str()
+            && self.name == p.name
+            && self.version == p.version
+            && self.min_app == p.min_app
+            && p.entry.contains_key(platform)
+            && self.provides.len() == p.provides.len()
+            && p.provides.iter().all(|kind| self.provides.contains(kind))
+            && self.permissions.len() == p.permissions.len()
+            && p.permissions
+                .iter()
+                .all(|permission| self.permissions.contains(&permission.name))
+    }
+}
+
 impl Catalog {
+    pub(crate) async fn inspect(&self, id: &str) -> Result<crate::package::Package, &'static str> {
+        let entry = self
+            .addons
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or(if self.warning.is_some() {
+                BAD
+            } else {
+                "This add-on is not in the catalog."
+            })?;
+        let platform = crate::process::platform()?;
+        let file = self.download(id, platform).await?;
+        let expected = entry.id.clone();
+        let package =
+            tokio::task::spawn_blocking(move || crate::archive::inspect_verified(file, &expected))
+                .await
+                .map_err(|_| BAD)??;
+        if !entry.matches(&package, platform) {
+            return Err(MISMATCH);
+        }
+        Ok(package)
+    }
+
     /// Only select URLs from the verified index. Keep the same open file for ZIP validation.
-    pub async fn download(&self, id: &str, platform: &str) -> Result<std::fs::File, &'static str> {
+    async fn download(&self, id: &str, platform: &str) -> Result<std::fs::File, &'static str> {
         let asset = self
             .addons
             .iter()
@@ -342,6 +381,21 @@ mod tests {
         let mut d = Download::new().unwrap();
         d.size = MAX_PACKAGE;
         assert_eq!(d.append(b"x"), Err(MISMATCH));
+    }
+
+    #[test]
+    fn signed_identity_is_required_and_permissions_must_match() {
+        let mut fixture = crate::package::tests::fixture();
+        fixture["id"] = json!("lab");
+        let bytes = serde_json::to_vec(&fixture).unwrap();
+        assert!(crate::package::parse_community(&bytes).is_err());
+        assert!(crate::package::parse_manifest(&bytes, Some("cast")).is_err());
+        let mut p = crate::package::parse_manifest(&bytes, Some("lab")).unwrap();
+        let entry: Entry = serde_json::from_value(json!({"id":"lab","name":"Sample","version":"1.0.0","min_app":"2.0.0","provides":["engine","screen.web"],"size":100,"platforms":{},"permissions":["player.read"]})).unwrap();
+        assert!(entry.matches(&p, "linux-x64"));
+        assert!(!entry.matches(&p, "windows-x64"));
+        p.permissions[0].name = "player.control".into();
+        assert!(!entry.matches(&p, "linux-x64"));
     }
 
     #[test]
