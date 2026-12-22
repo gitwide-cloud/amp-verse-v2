@@ -406,6 +406,14 @@ Added a Settings engine for resolved skin values and two loopback CSS endpoints.
 
 The archive reader now counts hex and common functional colour literals in web CSS files during hashing. More than ten triggers a nonblocking warning in amp-addon check, inspect, import and the installed list. The check is advisory and excludes inline HTML styles and named colours. All 16 add-on tests, five CLI tests and strict add-on Clippy passed. Packed inert fixtures confirmed exactly ten colours passed silently and eleven warned without rejection.
 
+### 2026-12-22 · Windows updater and host profiles
+
+Windows x64 Lite and Full use the v2 GitHub feed and the installer for their own edition. The app checks at launch and asks before download and restart. Stable and alpha channels are supported. The updater rejects downgrades and validates the asset size and SHA-256 before offering to install and again on exit. Unsigned installers rely on the publisher's GitHub account and HTTPS. No key was created. Alpha 14 needs one manual upgrade to receive the updater.
+
+The standalone server defaults to a separate sibling profile. Desktop keeps the old location. No library, pairing or profile data is automatically copied or moved.
+
+Five Windows updater tests and one profile isolation test passed. A separate live test downloaded both public installers into a temporary profile, checked the asset digests and discarded the files without launching them. End-to-end replacement and relaunch on Windows remain unverified.
+
 ### 2026-12-22 · #17 · Official catalog preview
 
 Added the catalog endpoint, signed-byte verification, an atomic last-good cache, URL and permission checks and generated types. All 18 add-on tests passed on Windows. The placeholder in addons/index.pub deliberately disables remote trust until Pedro supplies his public key. Live signed-index verification, daily refresh, package installation and updates remain pending. No signing key was created.

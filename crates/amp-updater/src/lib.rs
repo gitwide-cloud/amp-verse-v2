@@ -1,0 +1,321 @@
+mod release;
+use amp_engine_sdk::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use ts_rs::TS;
+
+const FEED: &str = "https://api.github.com/repos/gitwide-cloud/amp-verse-v2/releases?per_page=100";
+const BASE: &str = "https://github.com/gitwide-cloud/amp-verse-v2/releases/download";
+const MAX_INSTALLER: u64 = 150 * 1024 * 1024;
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct Update {
+    pub tag: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+    pub notes: String,
+}
+
+fn fail(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::Failed, message)
+}
+fn bad() -> ApiError {
+    ApiError::new(
+        ErrorCode::BadParams,
+        "Check the update channel or release tag.",
+    )
+}
+fn network(_: reqwest::Error) -> ApiError {
+    fail("Cannot reach GitHub releases. Try again later.")
+}
+fn disk(_: std::io::Error) -> ApiError {
+    fail("Cannot store the installer. Check free space and permissions.")
+}
+fn mismatch() -> ApiError {
+    fail("The installer did not match the release. Nothing was installed.")
+}
+async fn get(url: &str, seconds: u64) -> Result<reqwest::Response, ApiError> {
+    let response = reqwest::Client::builder()
+        .https_only(true)
+        .user_agent("AMP-Verse-v2-Updater")
+        .timeout(Duration::from_secs(seconds))
+        .build()
+        .map_err(network)?
+        .get(url)
+        .send()
+        .await
+        .map_err(network)?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(fail("GitHub did not return the requested update."));
+    }
+    Ok(response)
+}
+async fn check(installed: &str, lite: bool, alpha: bool) -> Result<Option<Update>, ApiError> {
+    let mut response = get(FEED, 20).await?;
+    let mut data = Vec::new();
+    while let Some(bytes) = response.chunk().await.map_err(network)? {
+        if bytes.len() > 4 * 1024 * 1024 - data.len() {
+            return Err(fail("Release list too large."));
+        }
+        data.extend_from_slice(&bytes);
+    }
+    let releases: Vec<release::Release> =
+        serde_json::from_slice(&data).map_err(|_| fail("Invalid release list."))?;
+    release::select(&releases, installed, lite, alpha)
+        .map_err(|_| fail("Unknown installed version."))
+}
+
+pub struct Installer {
+    file: tempfile::TempPath,
+    update: Update,
+}
+impl Installer {
+    pub fn tag(&self) -> &str {
+        &self.update.tag
+    }
+    fn verify(&self) -> Result<(), ApiError> {
+        let mut file = std::fs::File::open(&self.file).map_err(disk)?;
+        if file.metadata().map_err(disk)?.len() != self.update.size {
+            return Err(mismatch());
+        }
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash).map_err(disk)?;
+        if format!("{:x}", hash.finalize()) != self.update.sha256 {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub fn launch(self) -> Result<(), ApiError> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _guard = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&self.file)
+            .map_err(disk)?;
+        self.verify()?;
+        let path: &std::path::Path = self.file.as_ref();
+        std::process::Command::new(path)
+            .args(["/UPDATE", "/P", "/R"])
+            .spawn()
+            .map_err(|_| fail("Windows could not launch the installer."))?;
+        Ok(())
+    }
+}
+async fn download(ctx: &Ctx, update: Update) -> Result<Installer, ApiError> {
+    let mut response = get(&format!("{BASE}/{}/{}", update.tag, update.name), 300).await?;
+    let dir = ctx.data_dir().join("downloads");
+    tokio::fs::create_dir_all(&dir).await.map_err(disk)?;
+    let (file, path) = tempfile::Builder::new()
+        .prefix("amp-update-")
+        .suffix(".exe")
+        .tempfile_in(dir)
+        .map_err(disk)?
+        .into_parts();
+    let mut file = tokio::fs::File::from_std(file);
+    let mut received = 0;
+    let mut previous = 0;
+    while let Some(bytes) = response.chunk().await.map_err(network)? {
+        received += bytes.len() as u64;
+        if received > update.size {
+            return Err(mismatch());
+        }
+        file.write_all(&bytes).await.map_err(disk)?;
+        let pct = 100 * received / update.size;
+        if pct != previous {
+            ctx.announce("updater.progress", json!({"tag":update.tag,"pct":pct}));
+            previous = pct;
+        }
+    }
+    file.flush().await.map_err(disk)?;
+    drop(file);
+    let installer = Installer { file: path, update };
+    installer.verify()?;
+    Ok(installer)
+}
+
+pub struct Updater {
+    installed: &'static str,
+    lite: bool,
+    available: Option<Update>,
+    handoff: Box<dyn Fn(Installer) -> Result<(), ApiError> + Send + Sync>,
+}
+impl Updater {
+    pub fn new(
+        installed: &'static str,
+        lite: bool,
+        handoff: impl Fn(Installer) -> Result<(), ApiError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            installed,
+            lite,
+            available: None,
+            handoff: Box::new(handoff),
+        }
+    }
+    async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        let mut settings = ctx.settings().get();
+        let default = if self.installed.contains('-') {
+            "alpha"
+        } else {
+            "stable"
+        };
+        let channel = settings["channel"].as_str().unwrap_or(default);
+        match req.method.as_str() {
+            "status" => Ok(
+                json!({"installed":self.installed,"channel":channel,"available":self.available,"edition":if self.lite{"lite"}else{"full"}}),
+            ),
+            "set_channel" => {
+                if !matches!(req.params["channel"].as_str(), Some("alpha" | "stable"))
+                    || !settings.is_object()
+                {
+                    return Err(bad());
+                }
+                settings["channel"] = req.params["channel"].clone();
+                ctx.settings().set(settings)?;
+                self.available = None;
+                Ok(Value::Null)
+            }
+            "check" => {
+                self.available = None;
+                self.available = check(self.installed, self.lite, channel == "alpha").await?;
+                if let Some(update) = &self.available {
+                    ctx.announce("updater.available", update);
+                }
+                Ok(json!(self.available))
+            }
+            "install" => {
+                let update = self
+                    .available
+                    .as_ref()
+                    .filter(|u| Some(u.tag.as_str()) == req.params["tag"].as_str())
+                    .ok_or_else(bad)?
+                    .clone();
+                let installer = download(ctx, update).await?;
+                (self.handoff)(installer)?;
+                self.available = None;
+                Ok(Value::Null)
+            }
+            _ => Err(bad()),
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Engine for Updater {
+    fn manifest(&self) -> Manifest {
+        let methods = ["status", "set_channel", "check", "install"]
+            .into_iter()
+            .map(|name| {
+                let mut m = MethodSpec::local(name);
+                m.timeout_ms = match name {
+                    "install" => 330000,
+                    "check" => 25000,
+                    _ => 5000,
+                };
+                m
+            })
+            .collect();
+        Manifest {
+            id: "updater".parse().unwrap(),
+            module: Some("settings".parse().unwrap()),
+            version: env!("CARGO_PKG_VERSION").into(),
+            methods,
+            topics: vec!["updater.available".into(), "updater.progress".into()],
+            topic_permissions: Default::default(),
+            depends_on: vec![],
+        }
+    }
+    async fn start(&mut self, _: Ctx) -> Result<(), ApiError> {
+        Ok(())
+    }
+    async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        match self.run(req, ctx).await {
+            Ok(v) => Outcome::Ok(v),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+    async fn stop(&mut self) {}
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn channel_and_install_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = std::sync::Arc::new(FakeCore::default());
+        let ctx = core.ctx("updater".parse().unwrap(), dir.path().into());
+        let mut updater = Updater::new("2.0.0-alpha.15", true, |_| panic!("unexpected installer"));
+        assert!(
+            updater
+                .manifest()
+                .methods
+                .iter()
+                .all(|m| m.allowed == [OriginKind::LocalUi])
+        );
+        let req = |method: &str, params| Request {
+            id: 1,
+            engine: "updater".parse().unwrap(),
+            origin: Origin::LocalUi,
+            method: method.into(),
+            params,
+        };
+        updater
+            .run(req("set_channel", json!({"channel":"stable"})), &ctx)
+            .await
+            .unwrap();
+        let status = updater.run(req("status", json!({})), &ctx).await.unwrap();
+        assert_eq!(status["channel"], "stable");
+        assert_eq!(status["edition"], "lite");
+        assert!(
+            updater
+                .run(
+                    req(
+                        "install",
+                        json!({"tag":"v2.0.0-alpha.16","url":"file:///invalid"})
+                    ),
+                    &ctx
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "downloads both public release assets without executing them"]
+    async fn published_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = std::sync::Arc::new(FakeCore::default());
+        let ctx = core.ctx("updater".parse().unwrap(), dir.path().into());
+        for lite in [false, true] {
+            let update = check("2.0.0-alpha.1", lite, true).await.unwrap().unwrap();
+            assert_eq!(update.name.contains("-Lite-"), lite);
+            let installer = download(&ctx, update).await.unwrap();
+            installer.verify().unwrap();
+            let path = installer.file.to_path_buf();
+            drop(installer);
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn reject_tampered_and_truncated_files() {
+        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let installer = Installer {
+            file,
+            update: Update {
+                size: 4,
+                sha256: format!("{:x}", Sha256::digest(b"test")),
+                tag: String::new(),
+                name: String::new(),
+                notes: String::new(),
+            },
+        };
+        for data in ["test", "best", "tes"] {
+            std::fs::write(&installer.file, data).unwrap();
+            assert_eq!(installer.verify().is_ok(), data == "test");
+        }
+    }
+}

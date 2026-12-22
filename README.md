@@ -8,7 +8,13 @@ Install Rust via rustup, Node 24, pnpm 11.25.0 and the [Tauri prerequisites](htt
 - For desktop run `cargo run -p amp-desktop`. On Windows build the NSIS installer from hosts/desktop with `pnpm dlx @tauri-apps/cli@2.13.1 build --bundles nsis`.
 - See [Android](docs/ANDROID.md) for unsigned Lite and Full builds and manual signing.
 
-Set AMP_TEST_PROFILE to an empty temporary directory for manual checks. Run `cargo test --workspace` at the root and `pnpm e2e` in ui with Chromium installed and the server running. See [the API](docs/ENGINE_API.md) and [batch log](docs/BATCH_LOG.md).
+### Running desktop and server together
+
+The desktop keeps its existing profile. The standalone server now starts with a separate profile under the same user data directory. On Windows the folders are `%APPDATA%\AMP Verse v2` and `%APPDATA%\AMP Verse v2 Server`. On Linux the defaults are `~/.local/share/amp-verse-v2` and `~/.local/share/amp-verse-v2-server`.
+
+**Upgrading from alpha.14 or earlier** — Those builds used one folder for both hosts. No files are moved or copied automatically. The standalone server starts fresh, so plan to set up server folders and pairing again. Keep the old profile intact. A separate profile does not isolate changes to shared music files.
+
+Set AMP_TEST_PROFILE to a different empty temporary directory per process for manual checks. This override bypasses automatic profile separation. Run `cargo test --workspace` at the root and `pnpm e2e` in ui with Chromium installed and the server running. See [the API](docs/ENGINE_API.md) and [batch log](docs/BATCH_LOG.md).
 
 See [build notes](docs/BUILD_NOTES.md) for Cast, optional extensions, Remote, guest sessions, the web UI, Discord and DJ integration in the latest local test packages.
 

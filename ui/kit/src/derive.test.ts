@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contrast, declaredIn, deriveTokens, parseColor } from './derive'
+import { contrast, declaredIn, deriveTokens, parseColor, serverSafe } from './derive'
 
 const skin = (tokens: Record<string, string>) => (n: string) => tokens[n] ?? ''
 const ratio = (a: string, b: string) => contrast(parseColor(a)!, parseColor(b)!)
@@ -36,5 +36,14 @@ describe('derived skin colours', () => {
   })
   it('finds the tokens a stylesheet sets', () => {
     expect([...declaredIn(':root { --amp-accent: red; --x: 1 } :root [data-part="nav"] { --amp-text:#fff }')]).toEqual(['--amp-accent', '--amp-text'])
+  })
+  it('sends the server only values its filter accepts', () => {
+    const safe = serverSafe({
+      '--amp-accent': '#1e90ff', '--amp-scrim': 'rgba(5, 7, 10, .45)', '--amp-ease-out': 'cubic-bezier(.22, 1, .36, 1)',
+      '--amp-shadow-menu': '0 24px 60px #000c', '--amp-dur': '220ms',
+      '--amp-font': "Inter, system-ui, sans-serif", '--amp-font-display': "'Space Grotesk', Inter, sans-serif",
+      '--amp-label': '700 11px/1.2 var(--amp-font)', '--amp-x': 'url(a.png)', '--amp-long': 'a'.repeat(65),
+    })
+    expect(Object.keys(safe).sort()).toEqual(['--amp-accent', '--amp-dur', '--amp-ease-out', '--amp-font', '--amp-scrim', '--amp-shadow-menu'])
   })
 })

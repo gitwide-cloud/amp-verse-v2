@@ -8,21 +8,53 @@ pub enum Host {
     Server,
 }
 
+impl Host {
+    fn profile_name(self) -> &'static str {
+        match (self, cfg!(target_os = "linux")) {
+            (Self::Desktop, true) => "amp-verse-v2",
+            (Self::Desktop, false) => "AMP Verse v2",
+            (Self::Server, true) => "amp-verse-v2-server",
+            (Self::Server, false) => "AMP Verse v2 Server",
+        }
+    }
+}
+
 pub async fn start(host: Host) -> io::Result<Core> {
     let profile = std::env::var_os("AMP_TEST_PROFILE")
         .map(PathBuf::from)
-        .or_else(|| {
-            dirs::data_dir().map(|p| {
-                p.join(if cfg!(target_os = "linux") {
-                    "amp-verse-v2"
-                } else {
-                    "AMP Verse v2"
-                })
-            })
-        })
+        .or_else(|| dirs::data_dir().map(|root| root.join(host.profile_name())))
         .ok_or_else(|| io::Error::other("Profile directory unavailable"))?;
     start_at(host, profile).await
 }
+
+#[test]
+fn server_and_desktop_use_separate_sibling_profiles() {
+    let root = tempfile::tempdir().unwrap();
+    let desktop = root.path().join(Host::Desktop.profile_name());
+    let server = root.path().join(Host::Server.profile_name());
+    assert_eq!(
+        desktop,
+        root.path().join(if cfg!(target_os = "linux") {
+            "amp-verse-v2"
+        } else {
+            "AMP Verse v2"
+        })
+    );
+    assert_eq!(server.parent(), desktop.parent());
+    for (dir, value) in [(&desktop, "desktop"), (&server, "server")] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("settings.json"), value).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(desktop.join("settings.json")).unwrap(),
+        "desktop"
+    );
+    assert_eq!(
+        std::fs::read_to_string(server.join("settings.json")).unwrap(),
+        "server"
+    );
+}
+
 pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     #[cfg(any(not(feature = "server"), target_os = "android"))]
     let _ = host;
