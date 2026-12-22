@@ -30,6 +30,7 @@ impl Engine for Demo {
                 MethodSpec::local("panic"),
             ],
             topics: vec!["demo.clock".into()],
+            module: None,
             depends_on: vec![],
         }
     }

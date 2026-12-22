@@ -31,6 +31,7 @@ impl Engine for Quick {
                 })
                 .collect(),
             topics: vec![],
+            module: Some("library".parse().unwrap()),
             depends_on: vec!["library".parse().unwrap()],
         }
     }

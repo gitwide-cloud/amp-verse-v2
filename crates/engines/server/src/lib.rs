@@ -488,6 +488,7 @@ impl Engine for Server {
         Manifest {
             id: "server".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
+            module: None,
             depends_on: vec![],
             topics: vec!["server.command".into()],
             methods: [

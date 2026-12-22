@@ -194,6 +194,7 @@ impl Engine for Downloader {
                 MethodSpec::local("cancel"),
             ],
             topics: vec![],
+            module: Some("downloader".parse().unwrap()),
             depends_on: vec![],
         }
     }

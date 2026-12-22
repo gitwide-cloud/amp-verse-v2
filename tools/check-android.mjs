@@ -11,13 +11,13 @@ for (const edition of ['lite', 'full']) {
     '--no-default-features', '--features', edition, '-e', 'normal,build', '--prefix', 'none'
   ], { encoding: 'utf8' })
   const packages = new Set(tree.split(/\r?\n/).map(line => line.split(' ')[0]))
-  for (const dep of ['tauri','amp-common','amp-player','amp-ui','amp-library','amp-podcasts','amp-playlists','amp-genius','amp-stems']) {
+  for (const dep of ['tauri','amp-common','amp-player','amp-ui','amp-library','amp-playlists','amp-stems']) {
     assert(packages.has(dep), edition + ' missing ' + dep)
   }
-  for (const name of ['amp-cast','amp-remote','amp-downloader','amp-lab','amp-server-engine','amp-dj','amp-dj-ai']) {
+  for (const name of ['amp-cast','amp-remote','amp-genius','amp-server-engine','amp-dj','amp-dj-ai']) {
     assert.equal(packages.has(name), edition === 'full', edition + ' ' + name)
   }
-  for (const name of ['amp-genius-quick','amp-genius-deep','rusty-chromaprint','amp-discord','amp-addons','amp-companion']) {
+  for (const name of ['amp-downloader','amp-lab','amp-podcasts','amp-genius-quick','amp-genius-deep','rusty-chromaprint','amp-discord','amp-addons','amp-companion']) {
     assert(!packages.has(name), edition + ' must omit ' + name)
   }
   console.log(edition, 'Android dependency checks passed')

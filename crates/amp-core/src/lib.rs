@@ -20,6 +20,7 @@ struct Entry {
     tx: Option<mpsc::Sender<Job>>,
 }
 struct Inner {
+    edition: Edition,
     profile: PathBuf,
     settings: Mutex<Value>,
     registry: Mutex<BTreeMap<EngineId, Entry>>,
@@ -37,6 +38,9 @@ fn failed() -> ApiError {
 }
 impl Core {
     pub fn new(profile: PathBuf) -> io::Result<Self> {
+        Self::with_edition(profile, Edition::Lite)
+    }
+    pub fn with_edition(profile: PathBuf, edition: Edition) -> io::Result<Self> {
         fs::create_dir_all(profile.join("logs"))?;
         let settings = match fs::read(profile.join("settings.json")) {
             Ok(bytes) => serde_json::from_slice::<Value>(&bytes)?,
@@ -51,6 +55,7 @@ impl Core {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
                 "manifest",
+                "modules",
                 "ping",
                 "settings.get",
                 "settings.set",
@@ -59,6 +64,7 @@ impl Core {
             .map(MethodSpec::local)
             .into(),
             topics: vec!["core.engines".into()],
+            module: None,
             depends_on: vec![],
         };
         let registry = BTreeMap::from([(
@@ -72,6 +78,7 @@ impl Core {
         )]);
         Ok(Self(Arc::new(Inner {
             profile,
+            edition,
             settings: Mutex::new(settings),
             registry: Mutex::new(registry),
             bus: broadcast::channel(1024).0,
@@ -301,9 +308,53 @@ impl Core {
         }
         outcome
     }
+    fn modules(&self) -> Vec<ModuleInfo> {
+        let registry = self.0.registry.lock().unwrap();
+        let mut modules = Vec::new();
+        for entry in registry.values() {
+            let Some(id) = &entry.manifest.module else {
+                continue;
+            };
+            let (owner, name, group, order) = match id.as_str() {
+                "music" => ("player", "Music", MenuGroup::Main, 0),
+                "library" => ("library", "Library", MenuGroup::Main, 1),
+                "dj" => ("dj", "DJ", MenuGroup::Main, 2),
+                "settings" => ("ui", "Settings", MenuGroup::Bottom, 1000),
+                "cast" if entry.removal.is_none() => ("cast", "Cast", MenuGroup::Main, 3),
+                "remote" if entry.removal.is_none() => ("remote", "Remote", MenuGroup::Main, 4),
+                other => (other, other, MenuGroup::Addons, 100),
+            };
+            if entry.manifest.id.as_str() != owner {
+                continue;
+            }
+            let engines = registry
+                .values()
+                .filter(|e| e.manifest.module.as_ref() == Some(id) && e.state == "running")
+                .map(|e| e.manifest.id.clone())
+                .collect();
+            modules.push(ModuleInfo {
+                edition: self.0.edition.clone(),
+                id: id.clone(),
+                name: name.into(),
+                title: name.to_uppercase(),
+                kind: if group == MenuGroup::Addons {
+                    ModuleKind::Addon
+                } else {
+                    ModuleKind::BuiltIn
+                },
+                state: entry.state.into(),
+                engines,
+                menu: ModuleMenu { group, order },
+                contributions_in: Vec::new(),
+            });
+        }
+        modules.sort_by_key(|m| m.menu.order);
+        modules
+    }
     fn builtin(&self, req: Request) -> Outcome {
         let p = req.params;
         match req.method.as_str() {
+            "modules" => Outcome::Ok(json!(self.modules())),
             "ping" => Outcome::Ok(json!("pong")),
             "manifest" => Outcome::Ok(Value::Array(
                 self.0

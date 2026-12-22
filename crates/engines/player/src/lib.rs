@@ -703,6 +703,7 @@ impl Engine for Player {
                 "player.position".into(),
                 "player.queue".into(),
             ],
+            module: Some("music".parse().unwrap()),
             depends_on: vec!["library".parse().unwrap()],
         }
     }

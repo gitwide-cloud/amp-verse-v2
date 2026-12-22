@@ -216,6 +216,7 @@ impl Engine for Stub {
             id: self.0.parse().unwrap(),
             version: "1.0.0".into(),
             topics: vec![],
+            module: None,
             depends_on: vec![],
             methods: [
                 "song",

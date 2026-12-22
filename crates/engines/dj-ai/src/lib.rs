@@ -452,6 +452,7 @@ impl Engine for DjAi {
             })
             .collect(),
             topics: vec!["dj.ai.plan".into(), "dj.ai.requests".into()],
+            module: Some("dj".parse().unwrap()),
             depends_on: ["dj", "library", "playlists"]
                 .into_iter()
                 .map(|s| s.parse().unwrap())

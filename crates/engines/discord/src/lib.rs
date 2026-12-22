@@ -200,6 +200,7 @@ impl Engine for Discord {
                 MethodSpec::local("set_roles"),
             ],
             topics: vec![],
+            module: Some("remote".parse().unwrap()),
             depends_on: vec![],
         }
     }

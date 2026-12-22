@@ -46,13 +46,15 @@ jobs:
         run: |
           node tools/check-android.mjs
           cargo tree --locked -p amp-desktop --no-default-features --features lite -e normal,build --prefix none > "$RUNNER_TEMP/lite.txt"
-          for analysis in genius genius-quick genius-deep; do
-            grep -q "^amp-$analysis " "$RUNNER_TEMP/lite.txt" || exit 1
-          done
-          if grep -E '^amp-(cast|discord|remote|lab|downloader|dj(-ai)?) ' "$RUNNER_TEMP/lite.txt"; then
-            echo "Lite must exclude bundled add-ons"
+          if grep -E '^amp-(genius(-quick|-deep)?|cast|discord|remote|lab|downloader|podcasts|dj(-ai)?) ' "$RUNNER_TEMP/lite.txt"; then
             exit 1
           fi
+          for host in amp-desktop amp-server; do
+            cargo tree --locked -p "$host" -e normal,build --prefix none > "$RUNNER_TEMP/$host.txt"
+            if grep -E '^amp-(lab|downloader|podcasts) ' "$RUNNER_TEMP/$host.txt"; then
+              exit 1
+            fi
+          done
       - uses: Swatinem/rust-cache@v2
       - working-directory: ui
         shell: bash
@@ -77,7 +79,7 @@ jobs:
           bash tools/gen-ts.sh
           git diff --exit-code -- ui/api
       - run: cargo deny check licenses advisories
-      - run: cargo build -p amp-server
+      - run: cargo build -p amp-server --features dj,lab,downloader,podcasts
       - working-directory: ui
         shell: bash
         run: |

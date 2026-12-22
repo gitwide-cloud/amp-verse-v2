@@ -15,6 +15,7 @@ impl Engine for Filters {
                 })
                 .into(),
             topics: vec![],
+            module: Some("lab".parse().unwrap()),
             depends_on: vec![],
         }
     }

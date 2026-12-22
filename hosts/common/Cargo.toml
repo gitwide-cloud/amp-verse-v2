@@ -6,14 +6,15 @@ edition = "2024"
 
 [features]
 default = ["full"]
-lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
+lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-ui", "dep:amp-stems"]
 dj = ["lite", "dep:amp-dj", "dep:amp-dj-ai"]
 lab = ["lite", "dep:amp-lab"]
 cast = ["lite", "dep:amp-cast", "dep:amp-discord"]
 remote = ["lite", "dep:amp-remote", "dep:amp-discord"]
 downloader = ["lite", "dep:amp-downloader"]
-full = ["dj", "lab", "cast", "remote", "downloader", "dep:amp-server-engine"]
-server = ["full"]
+podcasts = ["lite", "dep:amp-podcasts"]
+server = ["cast", "remote", "dep:amp-server-engine", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
+full = ["server", "dj"]
 
 [dependencies]
 amp-server-engine={path="../../crates/engines/server",optional=true}

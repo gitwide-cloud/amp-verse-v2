@@ -570,6 +570,7 @@ impl Engine for Dj {
             version: env!("CARGO_PKG_VERSION").into(),
             methods,
             topics: vec!["dj.decks".into()],
+            module: Some("dj".parse().unwrap()),
             depends_on: vec!["library".parse().unwrap()],
         }
     }

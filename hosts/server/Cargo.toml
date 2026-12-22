@@ -8,6 +8,7 @@ edition = "2024"
 default = ["server"]
 lite = ["amp-common/lite"]
 dj = ["lite", "amp-common/dj"]
+podcasts = ["lite", "amp-common/podcasts"]
 lab = ["lite", "amp-common/lab"]
 cast = ["lite", "amp-common/cast"]
 remote = ["lite", "amp-common/remote"]
