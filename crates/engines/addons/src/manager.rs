@@ -1,7 +1,7 @@
 use crate::wire::*;
 use crate::{
     archive, bridge,
-    package::{Package, parse_community},
+    package::{Package, parse_manifest},
     permissions,
     registry::{self, Installed},
 };
@@ -30,9 +30,21 @@ fn failed(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::Failed, message)
 }
 fn approved(item: &Installed, id: &EngineId) -> Result<Package, ApiError> {
-    let mut package =
-        parse_community(&serde_json::to_vec(&item.approved).map_err(|_| bad())?).map_err(failed)?;
-    if package.id != *id || package.version != item.version || item.source != "community" {
+    let mut package = parse_manifest(
+        &serde_json::to_vec(&item.approved).map_err(|_| bad())?,
+        (!id.is_community()).then_some(id.as_str()),
+    )
+    .map_err(failed)?;
+    if package.id != *id
+        || package.version != item.version
+        || item.source
+            != if id.is_community() {
+                "community"
+            } else {
+                "official"
+            }
+        || (!id.is_community() && !crate::catalog::official_id(id.as_str()))
+    {
         return Err(failed("Invalid add-on registry"));
     }
     package.warnings.clone_from(&item.warnings);
@@ -93,7 +105,7 @@ impl Manager {
             version: p.version.clone(),
             publisher: p.publisher.clone(),
             description: p.description.clone(),
-            official: false,
+            official: !p.id.is_community(),
             enabled: installed.is_some_and(|i| i.enabled),
             state,
             permissions,
@@ -104,7 +116,11 @@ impl Manager {
             skin_tokens: p.skin_tokens.clone(),
             skin_parts: p.skin_parts.clone(),
             provides: p.provides.clone(),
-            trust: permissions::TRUST_NOTICE.into()
+            trust: if p.id.is_community() {
+                permissions::TRUST_NOTICE.into()
+            } else {
+                format!("{} Signed by AMP Verse.", permissions::TRUST_NOTICE)
+            }
         })
     }
     async fn enable(&mut self, id: &EngineId, item: &Installed, ctx: &Ctx) -> Result<(), ApiError> {
@@ -116,25 +132,30 @@ impl Manager {
             ));
         }
         if let Some((_, state)) = self.core.engine_status(id) {
+            if !self.live.contains_key(id) && !id.is_community() {
+                return Err(failed("This engine is already provided by the host."));
+            }
             if state == "running" {
                 return Ok(());
             }
             self.core.remove(id).await?;
         }
         let home = self.profile.join("addons").join(id.as_str());
-        match bridge::connect(
+        let version = p.version.clone();
+        match bridge::connect_package(
             &self.core,
             &home.join(&p.version),
             &home.join("data"),
             &item.approved,
             item.grants.clone(),
+            p,
         )
         .await
         {
             Ok(sender) => {
                 if !item.enabled
                     && let Err(e) =
-                        registry::change(&self.profile, id, &p.version, |r| r.enabled = true)
+                        registry::change(&self.profile, id, &version, |r| r.enabled = true)
                 {
                     self.core.remove(id).await?;
                     return Err(failed(e));
@@ -200,7 +221,36 @@ impl Manager {
             return Ok(self.info(&p, records.get(&p.id)));
         }
         let id = EngineId::new(req.params["id"].as_str().ok_or_else(bad)?)?;
-        if !id.is_community() {
+        if req.method == "install" {
+            let _: AddonId = serde_json::from_value(req.params).map_err(|_| bad())?;
+            if !crate::catalog::official_id(id.as_str())
+                || records.contains_key(&id)
+                || self.core.engine_status(&id).is_some()
+            {
+                return Err(bad());
+            }
+            let catalog = crate::catalog::load(&self.profile).await;
+            let (p, dir) = catalog
+                .stage(id.as_str(), &self.profile)
+                .await
+                .map_err(failed)?;
+            let needs = Self::needs(&self.core, &p);
+            if !needs.is_empty() {
+                return Ok(json!({"needs":needs}));
+            }
+            let p = registry::commit(&self.profile, p, dir).map_err(failed)?;
+            ctx.announce("addons.changed", json!({"id":id}));
+            return Ok(self.info(&p, None));
+        }
+        if !id.is_community() && !self.live.contains_key(&id) {
+            if req.method == "inspect"
+                && !records.contains_key(&id)
+                && self.core.engine_status(&id).is_none()
+            {
+                let catalog = crate::catalog::load(&self.profile).await;
+                let package = catalog.inspect(id.as_str()).await.map_err(failed)?;
+                return Ok(self.info(&package, records.get(&id)));
+            }
             let name = match self.edition {
                 Edition::Lite => "Lite",
                 Edition::Server => "Server",
@@ -226,6 +276,58 @@ impl Manager {
                     .map_err(|_| failed("Cannot read add-on log"))?
                     .map_err(|_| failed("Cannot read add-on log"))?;
                 return Ok(json!(calls));
+            }
+            "update" if item.source == "official" => {
+                let request: UpdateRequest =
+                    serde_json::from_value(req.params).map_err(|_| bad())?;
+                let catalog = crate::catalog::load(&self.profile).await;
+                let (next, dir) = catalog
+                    .stage(id.as_str(), &self.profile)
+                    .await
+                    .map_err(failed)?;
+                let needs = Self::needs(&self.core, &next);
+                if !needs.is_empty() {
+                    return Ok(json!({"needs":needs}));
+                }
+                let added: Vec<_> = next
+                    .permissions
+                    .iter()
+                    .filter(|r| !p.permissions.iter().any(|old| old.name == r.name))
+                    .map(|r| r.name.clone())
+                    .collect();
+                if !added.is_empty() {
+                    let approval = UpdateApproval {
+                        version: next.version.clone(),
+                        permissions: added,
+                    };
+                    if request.approve.as_ref() != Some(&approval) {
+                        return Ok(json!({"approval_required":self.info(&next,Some(item))}));
+                    }
+                }
+                let mut update =
+                    registry::Update::prepare(&self.profile, item, &next, dir).map_err(failed)?;
+                if self.live.contains_key(&id) {
+                    self.core.remove(&id).await?;
+                    self.live.remove(&id);
+                }
+                let result = if item.enabled {
+                    self.enable(&id, &update.item, ctx).await
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = result.and_then(|_| update.publish().map_err(failed)) {
+                    if self.live.contains_key(&id) {
+                        self.core.remove(&id).await?;
+                        self.live.remove(&id);
+                    }
+                    drop(update);
+                    if item.enabled {
+                        self.enable(&id, item, ctx).await?;
+                    }
+                    return Err(error);
+                }
+                ctx.announce("addons.changed", json!({"id":id}));
+                return Ok(self.info(&next, Some(&update.item)));
             }
             "update" => {
                 return Err(ApiError::new(
@@ -289,15 +391,17 @@ impl Engine for Manager {
             module: None,
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
-                "list", "catalog", "inspect", "import", "enable", "disable", "retry", "grant",
-                "remove", "log", "update",
+                "list", "catalog", "install", "inspect", "import", "enable", "disable", "retry",
+                "grant", "remove", "log", "update",
             ]
             .into_iter()
             .map(|name| {
                 let mut m = MethodSpec::local(name);
                 if name == "catalog" {
                     m.timeout_ms = 25000;
-                } else if matches!(name, "enable" | "retry" | "inspect" | "import") {
+                } else if matches!(name, "inspect" | "install" | "update") {
+                    m.timeout_ms = 180000;
+                } else if matches!(name, "enable" | "retry" | "import") {
                     m.timeout_ms = 120000;
                 }
                 m

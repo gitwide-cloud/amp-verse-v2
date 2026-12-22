@@ -421,3 +421,15 @@ Added the catalog endpoint, signed-byte verification, an atomic last-good cache,
 ### 2026-12-22 · #17 · Daily catalog checks
 
 The manager checks a verified cache's age at startup and refreshes in the background after 24 hours. Missing keys disable automatic requests. Failures wait a day before retrying. All 19 add-on unit tests passed on Windows, including the refresh cutoff. Live signed downloads and official installation remain pending.
+
+### 2026-12-22 · #17 · Official package inspection
+
+Catalog inspection downloads to a bounded temporary file and verifies the platform digest, ZIP contents and manifest against the index before returning the official trust notice. Local imports still reject plain IDs. All 21 add-on unit tests passed on Windows. The placeholder key prevents a live catalog test. Installation and rollback remain separate work.
+
+### 2026-12-22 · #17 · Initial official installation
+
+Added addons.install using the verified download and the existing staged registry transaction. Missing dependencies return needs. Successful installs start disabled with zero grants. Community imports cannot claim official IDs. All 22 Windows unit tests passed including identity mismatch, duplicate installation and removal with retained data. Live signed catalog installation and update rollback remain pending.
+
+### 2026-12-22 · #17 · Official package updates
+
+The previous registry entry stays active until the replacement passes validation and, when enabled, its startup handshake. Disabled packages stay disabled. Added permissions require explicit version-specific approval and are initially ungranted. The existing data directory is shared across versions. Rollback restores the program and registry, but cannot undo data edits by a running native add-on. All 22 unit tests and the Windows process harness passed. The staged fixture covers abandoning and publishing an update and retaining data. A live signed swap and process restart remain unverified.

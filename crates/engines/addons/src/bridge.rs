@@ -92,6 +92,17 @@ pub async fn connect(
     grants: BTreeSet<String>,
 ) -> Result<watch::Sender<BTreeSet<String>>, &'static str> {
     let package = parse_community(&serde_json::to_vec(approved).map_err(|_| "Invalid manifest")?)?;
+    connect_package(core, install, data, approved, grants, package).await
+}
+
+pub(crate) async fn connect_package(
+    core: &Core,
+    install: &Path,
+    data: &Path,
+    approved: &Value,
+    grants: BTreeSet<String>,
+    package: Package,
+) -> Result<watch::Sender<BTreeSet<String>>, &'static str> {
     let uses = package
         .uses
         .iter()
@@ -104,7 +115,15 @@ pub async fn connect(
         .collect::<Result<_, &str>>()?;
     let requested = package.permissions.iter().map(|p| p.name.clone()).collect();
     let id = package.id.clone();
-    let mut process = Process::launch(install, data, approved, &grants, Some(core.clone())).await?;
+    let mut process = Process::launch(
+        install,
+        data,
+        approved,
+        &grants,
+        Some(core.clone()),
+        (!id.is_community()).then(|| id.clone()),
+    )
+    .await?;
     let (updates, changes) = watch::channel(grants.clone());
     let (tx, rx) = mpsc::channel(1);
     let (shutdown, stop) = oneshot::channel();

@@ -115,12 +115,23 @@ pub fn relative(path: &str) -> bool {
 }
 
 pub fn parse_community(bytes: &[u8]) -> Result<Package, &'static str> {
+    parse_manifest(bytes, None)
+}
+
+pub(crate) fn parse_manifest(
+    bytes: &[u8],
+    official: Option<&str>,
+) -> Result<Package, &'static str> {
     if bytes.len() > MAX_MANIFEST {
         return Err("Manifest exceeds 64 KiB");
     }
     let package: Package =
         serde_json::from_slice(bytes).map_err(|_| "Check the fields in addon.json")?;
-    if !package.id.is_community() {
+    if let Some(expected) = official {
+        if package.id.is_community() || package.id.as_str() != expected {
+            return Err("This add-on's files don't match");
+        }
+    } else if !package.id.is_community() {
         return Err("Community add-ons need a community.publisher.name ID");
     }
     package.validate()?;
