@@ -1,3 +1,4 @@
+use crate::wire::*;
 use crate::{
     archive, bridge,
     package::{Package, parse_community},
@@ -6,7 +7,6 @@ use crate::{
 };
 use amp_core::Core;
 use amp_engine_sdk::*;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,14 +36,6 @@ fn approved(item: &Installed, id: &EngineId) -> Result<Package, ApiError> {
     }
     Ok(package)
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Grant {
-    id: EngineId,
-    permission: String,
-    on: bool,
-}
-
 impl Manager {
     pub fn new(core: Core, profile: PathBuf, edition: Edition) -> Self {
         Self {
@@ -67,20 +59,47 @@ impl Manager {
     }
     fn info(&self, p: &Package, installed: Option<&Installed>) -> Value {
         let status = self.core.engine_status(&p.id);
-        let state = if self.failed.contains(&p.id) {
-            "unavailable"
-        } else {
-            status.map_or("stopped", |(_, s)| s)
+        let state = match status {
+            Some((_, "running")) => AddonState::Running,
+            None if !self.failed.contains(&p.id) => AddonState::Stopped,
+            _ => AddonState::Unavailable,
         };
-        let permissions:Vec<_>=p.permissions.iter().map(|r|{
-            let granted=installed.is_some_and(|i|i.grants.contains(&r.name));
-            let new=installed.is_none_or(|i| !i.approved["permissions"].as_array().is_some_and(|old|old.iter().any(|a|a["name"]==r.name)));
-            json!({"name":r.name,"why":r.why,"label":permissions::label(&r.name),"granted":granted,"new":new})
-        }).collect();
-        json!({"id":p.id,"name":p.name,"version":p.version,"publisher":p.publisher,"description":p.description,
-            "official":false,"enabled":installed.is_some_and(|i|i.enabled),"state":state,"permissions":permissions,
-            "size_bytes":p.size_bytes,"runs_on":"local","uses":p.uses,"needs":Self::needs(&self.core,p),
-            "provides":p.provides,"trust":permissions::TRUST_NOTICE})
+        let permissions = p
+            .permissions
+            .iter()
+            .map(|r| {
+                let granted = installed.is_some_and(|i| i.grants.contains(&r.name));
+                let new = installed.is_none_or(|i| {
+                    !i.approved["permissions"]
+                        .as_array()
+                        .is_some_and(|old| old.iter().any(|a| a["name"] == r.name))
+                });
+                PermissionInfo {
+                    name: r.name.clone(),
+                    why: r.why.clone(),
+                    label: permissions::label(&r.name).unwrap_or_else(|| r.name.clone()),
+                    granted,
+                    new,
+                }
+            })
+            .collect();
+        json!(AddonInfo {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            version: p.version.clone(),
+            publisher: p.publisher.clone(),
+            description: p.description.clone(),
+            official: false,
+            enabled: installed.is_some_and(|i| i.enabled),
+            state,
+            permissions,
+            size_bytes: p.size_bytes,
+            runs_on: "local".into(),
+            uses: p.uses.clone(),
+            needs: Self::needs(&self.core, p),
+            provides: p.provides.clone(),
+            trust: permissions::TRUST_NOTICE.into()
+        })
     }
     async fn enable(&mut self, id: &EngineId, item: &Installed, ctx: &Ctx) -> Result<(), ApiError> {
         let p = approved(item, id)?;
@@ -134,10 +153,20 @@ impl Manager {
                 .collect::<Result<Vec<_>, ApiError>>()
                 .map(Value::Array);
         }
-        if matches!(req.method.as_str(), "inspect" | "import")
-            && let Some(file) = req.params.get("path")
-        {
-            let path = PathBuf::from(file.as_str().ok_or_else(bad)?);
+        let file = match req.method.as_str() {
+            "import" => {
+                Some(serde_json::from_value::<Import>(req.params.clone()).map_err(|_| bad())?)
+            }
+            "inspect" => {
+                match serde_json::from_value::<Inspect>(req.params.clone()).map_err(|_| bad())? {
+                    Inspect::File(file) => Some(file),
+                    Inspect::Installed(_) => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(file) = file {
+            let path = PathBuf::from(file.path);
             let profile = self.profile.clone();
             let core = self.core.clone();
             let importing = req.method == "import";
@@ -191,7 +220,11 @@ impl Manager {
             "enable" | "retry" => self.enable(&id, item, ctx).await?,
             "disable" | "remove" => {
                 let keep_data = if req.method == "remove" {
-                    Some(req.params["keep_data"].as_bool().ok_or_else(bad)?)
+                    Some(
+                        serde_json::from_value::<Remove>(req.params)
+                            .map_err(|_| bad())?
+                            .keep_data,
+                    )
                 } else {
                     None
                 };

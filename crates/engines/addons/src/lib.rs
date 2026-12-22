@@ -9,3 +9,4 @@ pub mod permissions;
 #[cfg(not(target_os = "android"))]
 pub mod process;
 pub mod registry;
+pub mod wire;
