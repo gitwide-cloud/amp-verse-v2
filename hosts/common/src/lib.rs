@@ -24,12 +24,19 @@ pub async fn start(host: Host) -> io::Result<Core> {
     start_at(host, profile).await
 }
 pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
-    #[cfg(any(not(feature = "full"), target_os = "android"))]
+    #[cfg(any(not(feature = "server"), target_os = "android"))]
     let _ = host;
-    #[cfg(feature = "full")]
+    #[cfg(feature = "server")]
     amp_server_engine::apply_pending(&profile)
         .map_err(|_| io::Error::other("Could not restore profile"))?;
-    let core = Core::new(profile)?;
+    let edition = if cfg!(feature = "full") {
+        amp_api::Edition::Full
+    } else if cfg!(feature = "server") {
+        amp_api::Edition::Server
+    } else {
+        amp_api::Edition::Lite
+    };
+    let core = Core::with_edition(profile, edition)?;
     #[cfg(feature = "lite")]
     core.install(amp_demo::Demo::default)
         .await
@@ -47,10 +54,10 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
         .await
         .map_err(|_| io::Error::other("Playlists failed to start"))?;
     #[cfg(feature = "lite")]
-    core.install(|| amp_stems::Stems::new(!cfg!(feature = "full")))
+    core.install(|| amp_stems::Stems::new(!cfg!(feature = "server")))
         .await
         .map_err(|_| io::Error::other("Stems failed to start"))?;
-    #[cfg(feature = "lite")]
+    #[cfg(feature = "podcasts")]
     core.install(amp_podcasts::Podcasts::default)
         .await
         .map_err(|_| io::Error::other("Podcasts failed to start"))?;
@@ -58,7 +65,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     core.install(|| amp_ui::Ui)
         .await
         .map_err(|_| io::Error::other("UI engine failed to start"))?;
-    #[cfg(all(feature = "lite", not(target_os = "android")))]
+    #[cfg(all(feature = "server", not(target_os = "android")))]
     {
         core.install(amp_genius_quick::Quick::default)
             .await
@@ -67,7 +74,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
             .await
             .map_err(|_| io::Error::other("Deep analysis failed to start"))?;
     }
-    #[cfg(feature = "lite")]
+    #[cfg(feature = "server")]
     core.install(move || {
         #[cfg(target_os = "android")]
         let role = amp_genius::Role::Phone;
@@ -124,7 +131,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
             .await
             .map_err(|_| io::Error::other("Automatic DJ failed to start"))?;
     }
-    #[cfg(feature = "full")]
+    #[cfg(feature = "server")]
     core.install(move || amp_server_engine::Server::new(matches!(host, Host::Server)))
         .await
         .map_err(|_| io::Error::other("Server engine failed to start"))?;
@@ -195,7 +202,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, any(feature = "full", feature = "server", feature = "lite")))]
+#[cfg(all(test, any(feature = "server", feature = "lite")))]
 #[tokio::test]
 async fn build_manifest_and_private_calls() {
     use amp_api::{ErrorCode, Outcome, Request};
@@ -216,14 +223,15 @@ async fn build_manifest_and_private_calls() {
     let Outcome::Ok(rows) = call("core", "manifest").await.outcome else {
         panic!("missing manifest")
     };
-    let full = cfg!(feature = "full");
+    let hosting = cfg!(feature = "server");
     let local = !cfg!(target_os = "android");
     for (id, expected) in [
         ("stems", true),
-        ("server", full),
+        ("server", hosting),
+        ("podcasts", cfg!(feature = "podcasts")),
         ("dj", cfg!(feature = "dj")),
         ("dj.ai", cfg!(feature = "dj")),
-        ("genius", true),
+        ("genius", hosting),
         ("cast", cfg!(feature = "cast")),
         ("remote", cfg!(feature = "remote")),
         ("lab", cfg!(feature = "lab")),
@@ -233,8 +241,8 @@ async fn build_manifest_and_private_calls() {
             "discord",
             cfg!(any(feature = "cast", feature = "remote")) && local,
         ),
-        ("quick", local),
-        ("deep", local),
+        ("quick", hosting && local),
+        ("deep", hosting && local),
     ] {
         assert_eq!(
             rows.as_array()
@@ -264,7 +272,7 @@ async fn build_manifest_and_private_calls() {
             filters.contains(&serde_json::json!("set_auto_tune")),
             cfg!(feature = "lab")
         );
-        for (id, method) in [("dj", "state"), ("dj.ai", "plan"), ("genius", "queue")] {
+        for (id, method) in [("dj", "state"), ("dj.ai", "plan")] {
             assert!(
                 matches!(call(id, method).await.outcome, Outcome::Ok(_)),
                 "{id}"
@@ -274,7 +282,46 @@ async fn build_manifest_and_private_calls() {
             matches!(call("dj","transition").await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
         );
     }
-    if local {
+    let Outcome::Ok(modules) = call("core", "modules").await.outcome else {
+        panic!("missing modules")
+    };
+    let modules = modules.as_array().unwrap();
+    let expected = if cfg!(feature = "full") {
+        "full"
+    } else if hosting {
+        "server"
+    } else {
+        "lite"
+    };
+    assert!(modules.iter().all(|m| m["edition"] == expected));
+    if hosting {
+        for id in ["cast", "remote"] {
+            assert!(
+                modules
+                    .iter()
+                    .any(|m| m["id"] == id && m["kind"] == "built_in")
+            );
+        }
+    }
+    assert_eq!(modules[0]["id"], "music");
+    assert_eq!(modules[1]["id"], "library");
+    assert_eq!(modules.last().unwrap()["id"], "settings");
+    assert_eq!(
+        modules.iter().any(|m| m["id"] == "dj"),
+        cfg!(feature = "dj")
+    );
+    let engines = modules[1]["engines"].as_array().unwrap();
+    for id in ["library", "playlists"] {
+        assert!(engines.iter().any(|e| e == id));
+    }
+    assert_eq!(engines.iter().any(|e| e == "genius"), hosting);
+    if hosting {
+        assert!(matches!(
+            call("genius", "queue").await.outcome,
+            Outcome::Ok(_)
+        ));
+    }
+    if hosting && local {
         for (id, m) in [("quick", "scan"), ("deep", "analyze")] {
             assert!(
                 matches!(call(id,m).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)

@@ -339,6 +339,7 @@ impl Engine for Lab {
                 MethodSpec::local("ab_test_results"),
             ],
             topics: vec![],
+            module: Some("lab".parse().unwrap()),
             depends_on: vec!["lab.filters".parse().unwrap()],
         }
     }

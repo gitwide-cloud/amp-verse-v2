@@ -604,6 +604,7 @@ impl Engine for LibraryEngine {
                 "library.changed".into(),
                 "library.catalog".into(),
             ],
+            module: Some("library".parse().unwrap()),
             depends_on: vec![],
         }
     }

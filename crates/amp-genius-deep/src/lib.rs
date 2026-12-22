@@ -52,6 +52,7 @@ impl Engine for Deep {
                     s
                 })
                 .collect(),
+            module: Some("library".parse().unwrap()),
             depends_on: vec!["library".parse().unwrap()],
             topics: vec![],
         }

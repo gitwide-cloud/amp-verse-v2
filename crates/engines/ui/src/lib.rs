@@ -187,6 +187,7 @@ impl Engine for Ui {
             .map(MethodSpec::local)
             .into(),
             topics: vec!["ui.theme".into()],
+            module: Some("settings".parse().unwrap()),
             depends_on: vec![],
         }
     }

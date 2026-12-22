@@ -174,7 +174,47 @@ impl Origin {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Edition {
+    Lite,
+    Server,
+    Full,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct ModuleInfo {
+    pub edition: Edition,
+    pub id: ModuleId,
+    pub name: String,
+    pub title: String,
+    pub kind: ModuleKind,
+    pub state: String,
+    pub engines: Vec<EngineId>,
+    pub menu: ModuleMenu,
+    pub contributions_in: Vec<String>,
+}
+pub type ModuleId = EngineId;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleKind {
+    BuiltIn,
+    Addon,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct ModuleMenu {
+    pub order: u16,
+    pub group: MenuGroup,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuGroup {
+    Main,
+    Addons,
+    Bottom,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct Manifest {
+    #[serde(default)]
+    pub module: Option<ModuleId>,
     pub id: EngineId,
     pub version: String,
     pub methods: Vec<MethodSpec>,

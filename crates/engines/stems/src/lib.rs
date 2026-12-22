@@ -287,6 +287,7 @@ impl Engine for Stems {
             id: "stems".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             topics: vec!["stems.progress".into()],
+            module: None,
             depends_on: ["library", "playlists"].map(|s| s.parse().unwrap()).into(),
             methods: [
                 "prepare",

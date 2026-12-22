@@ -178,7 +178,7 @@ playlists.list, podcasts.list, podcasts.episodes and podcasts.downloads accept a
 
 ## Genius (alpha.9, issue #10)
 
-Desktop Lite, desktop Full and server load genius, quick and deep. Both Android editions load the basic genius manager only. See ui/api/genius.ts for generated types. All calls below have a 125 s timeout unless stated otherwise. Genius handles local UI and engine requests. The on-device manager owns the queue, the active server owns learning when paired.
+Desktop Full and server load genius, quick and deep. Android Full loads the basic genius manager only. Lite omits Genius under issue #21. See ui/api/genius.ts for generated types. All calls below have a 125 s timeout unless stated otherwise. Genius handles local UI and engine requests. The on-device manager owns the queue, the active server owns learning when paired.
 
 | genius method | Input | Result |
 | --- | --- | --- |
@@ -314,7 +314,7 @@ See COMPANION.md for the action table. The signed companion packet wraps an API 
 
 ## Local Full builds with independent engines
 
-The Windows Full and server test builds register Cast, Discord, Remote, Lab and Downloader through Core without requiring the installer manager. Android Full omits Discord. Companion remains external. Lite includes slow background stems. Desktop Lite includes Quick and Deep. Android Lite and Full have the manager only. See [server catalog and fallback](SERVER_PROGRESS.md), [DJ timing](DJ_PROGRESS.md), [Genius](GENIUS_PROGRESS.md) and [local model setup](STEMS_MODELS.md).
+Full and Server include Cast, Discord and Remote. Full also includes DJ. The browser test host explicitly enables DJ, Lab, Downloader and Podcasts for integration coverage. Lab, Downloader and Podcasts are excluded from default editions. Android Full omits Discord. Companion remains external. Lite includes slow background stems. Lite omits Genius. Android Full has the Genius manager only. See [server catalog and fallback](SERVER_PROGRESS.md), [DJ timing](DJ_PROGRESS.md), [Genius](GENIUS_PROGRESS.md) and [local model setup](STEMS_MODELS.md).
 
 The following methods take LocalUi requests with 5,000 ms timeouts unless noted. Empty inputs use {}. The only topics in these five manifests are cast.outputs and cast.state. Both carry output lists.
 
@@ -412,3 +412,8 @@ An add-on must run with the base package alone. Package its own sub-engines alon
 
 ### Incremental catalog transfers
 Library supplies the SHA-256 digest of the previous page’s ordered public tracks (lowercase hex over compact serde_json serialization of the CatalogTrack array) as `catalog_digest` through Server. The serving Library compares it with the current page. A match returns `reused_digest`, an empty songs array and the current revision, total and next_offset. The client restores that page from the matching local rows before validation and atomic publication. A mismatched reuse response fails the refresh. Omitting a digest always requests the full page. Normal cached reads always return materialized tracks.
+
+
+### Module discovery (issue #21)
+
+`core.modules {}` accepts LocalUi requests with a 5000 ms timeout. It returns an ordered array of `ModuleInfo` from ui/api/types.ts. Each row identifies the host edition (lite, server or full). Cast and Remote are built in on Server and Full. Discord belongs to Remote. The owning engine supplies the module state. A running owner keeps the module available when a sub-engine is missing. The engines array contains running member IDs. Refresh after `core.engines`. Music belongs to Player, Library groups library management, playlists and installed analysis engines, DJ groups its decks and automation, and Settings belongs to UI. The contributions_in list stays empty until extension registration lands.

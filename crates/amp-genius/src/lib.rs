@@ -60,6 +60,7 @@ impl Engine for Genius {
         Manifest {
             id: "genius".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
+            module: Some("library".parse().unwrap()),
             depends_on: deps,
             topics: ["progress", "done", "relearned", "needs_check"]
                 .map(|s| format!("genius.{s}"))

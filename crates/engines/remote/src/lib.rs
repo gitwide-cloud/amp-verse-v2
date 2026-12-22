@@ -426,6 +426,7 @@ impl Engine for Remote {
             id: "remote".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             topics: vec![],
+            module: Some("remote".parse().unwrap()),
             depends_on: vec![],
             methods: [
                 "apply_control",

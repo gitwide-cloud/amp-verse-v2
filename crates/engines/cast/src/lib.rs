@@ -327,6 +327,7 @@ impl Engine for Cast {
                 MethodSpec::local("push_pcm"),
             ],
             topics: vec!["cast.state".into(), "cast.outputs".into()],
+            module: Some("cast".parse().unwrap()),
             depends_on: vec![],
         }
     }

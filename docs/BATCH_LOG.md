@@ -325,3 +325,7 @@ The PR 20 dependency update passed 22 Server tests, the separate Node Companion 
 ### #17 dynamic Core registration
 
 Core accepts boxed proxy engines and cancels active and queued calls with NotInstalled on removal. Static engines keep their restart policy and cannot be removed. Seven Core routing tests and strict all-target Core Clippy passed on Windows. Process hosting and grant enforcement remain separate work.
+
+### #21 edition modules and LocalUi discovery
+
+Added core.modules, manifest membership and generated TypeScript. Applied the latest #17 and #21 corrections. Server includes Cast, Remote, Discord and Genius. Full adds DJ. Lite omits Genius. Lab, Downloader and Podcasts are excluded from shipping configurations. The Playwright test server explicitly enables the test engines. Full passed two Windows host tests. Extension registration, downloadable packages and the Lite Server add-on remain pending. Existing profile files are unchanged.
