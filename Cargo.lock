@@ -69,9 +69,11 @@ dependencies = [
 name = "amp-addon-cli"
 version = "2.0.0-alpha.14"
 dependencies = [
+ "amp-addon-runtime",
  "amp-addons",
  "amp-api",
  "amp-core",
+ "amp-engine-sdk",
  "amp-library",
  "amp-pcm",
  "amp-player",

@@ -1,5 +1,7 @@
 #[cfg(not(target_os = "android"))]
 mod fake;
+#[cfg(not(target_os = "android"))]
+mod guide;
 mod starter;
 use amp_addons::{archive::inspect, pack::pack};
 use std::{env, path::Path, process::ExitCode};
@@ -7,6 +9,8 @@ use std::{env, path::Path, process::ExitCode};
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        #[cfg(not(target_os="android"))]
+        [cmd,flag] if cmd=="guide" && flag=="--access"=>guide::write(),
         #[cfg(not(target_os="android"))]
         [cmd,file,flag] if cmd=="run" && flag=="--fake-core"=>fake::run(Path::new(file),None),
         #[cfg(not(target_os="android"))]
@@ -29,7 +33,7 @@ fn run() -> Result<(), String> {
             pack(Path::new(dir), Path::new(file))
         }
         _ => Err(
-            "Use amp-addon new <id> --kind engine,screen.web, amp-addon check <file.ampaddon> amp-addon pack <folder> --out <file.ampaddon> or amp-addon run <file.ampaddon> --fake-core [--call <method> <json>]"
+            "Use amp-addon guide --access, amp-addon new <id> --kind engine,screen.web, amp-addon check <file.ampaddon> amp-addon pack <folder> --out <file.ampaddon> or amp-addon run <file.ampaddon> --fake-core [--call <method> <json>]"
                 .into(),
         ),
     }

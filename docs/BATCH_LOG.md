@@ -373,3 +373,7 @@ Added per-add-on call history and generated AddonCall types. Child stderr is dra
 ### 2026-12-22 · #17 · Add-on CLI fixture
 
 Added a temporary Core profile with a generated WAV, null Player output and a one-song queue. The CLI imports and enables a community package, optionally calls an export, then disables it. Library exposes four read methods with generated JSON schemas. All 19 Library and CLI tests passed on Windows. This exercises native programs with the current account's privileges. The fixture isolates AMP Verse data only. The official catalog and media bridge remain pending.
+
+### 2026-12-22 · #17 · Builder guide preview
+
+Added amp-addon guide --access and a CI regeneration check. The native-engine preview lists 14 methods from Library and Player, three events, 22 permission definitions and 48 theme variables. All four Windows CLI tests passed, strict Clippy passed and a second generation was byte-identical. The preview excludes unimplemented host abilities from the callable API. The three complete worked examples, screen and broker support, and release attachments are pending.
