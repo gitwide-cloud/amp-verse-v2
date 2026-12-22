@@ -129,6 +129,8 @@ jobs:
           $stage = '../../windows-package'
           New-Item -ItemType Directory $stage | Out-Null
           Copy-Item "$release/amp-server.exe", "$release/amp-uninstall.exe" $stage
+          python ../../tools/check-windows-icons.py "$stage/amp-server.exe" "$stage/amp-uninstall.exe"
+          if ($LASTEXITCODE) { throw "Windows icon validation failed" }
           & "$stage/amp-uninstall.exe" --server --dry-run --json
           if ($LASTEXITCODE) { throw "Server uninstall preview failed" }
           '{"bundle":{"resources":{"../../windows-package/amp-uninstall.exe":"amp-uninstall.exe"}}}' | Set-Content bundle.json
