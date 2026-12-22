@@ -4,12 +4,19 @@
   // server's web page and from a phone, because the engine lists the folders, not the browser.
   import { Dialog } from '@amp/kit'
   import { call, EngineError } from '../lib/engine'
+  import { scans } from '../lib/scans.svelte'
 
   interface Place { name: string, path: string, kind: string }
   interface Dir { name: string, path: string, songs: number | null, added: boolean }
   interface Listing { path: string | null, parent: string | null, places: Place[], dirs: Dir[], audio_here: number, truncated: boolean }
 
-  let { open, onclose, onadded }: { open: boolean, onclose: () => void, onadded?: () => void } = $props()
+  interface Props {
+    open: boolean, onclose: () => void, onadded?: () => void
+    /** Pick mode: choose a folder for something else (the library home) instead of adding music. */
+    onpick?: (path: string) => Promise<void>
+    title?: string, label?: string, confirm?: string, note?: string
+  }
+  let { open, onclose, onadded, onpick, title = 'Add a music folder', label = 'Folder on this computer or server', confirm, note }: Props = $props()
   let path = $state('')
   let busy = $state(false)
   let error = $state('')
@@ -19,12 +26,13 @@
   let loading = $state(false)
   let browseNote = $state('')
 
+  // Adds the folder and closes straight away; the scan carries on in the background (see the chip).
   async function add() {
     const p = path.trim(); if (!p) return
     busy = true; error = ''
     try {
-      await call('library', 'add_folder', { path: p })
-      await call('library', 'rescan', { folder: p })
+      if (onpick) { await onpick(p); path = ''; browsing = false; listing = null; onclose(); return }
+      await scans.add(p)
       path = ''; browsing = false; listing = null; onadded?.(); onclose()
     } catch (e) { error = (e as Error).message } finally { busy = false }
   }
@@ -58,8 +66,8 @@
   })
 </script>
 
-<Dialog {open} title="Add a music folder" onclose={() => { browsing = false; onclose() }}>
-  <label class="amp-help" for="folder-path">Folder on this computer or server</label>
+<Dialog {open} {title} onclose={() => { browsing = false; onclose() }}>
+  <label class="amp-help" for="folder-path">{label}</label>
   <div class="row">
     <input id="folder-path" class="amp-field" placeholder="D:\Music  or  /home/me/Music" bind:value={path}
       onkeydown={e => e.key === 'Enter' && add()} />
@@ -95,11 +103,11 @@
   {/if}
   {#if browseNote}<p class="amp-help" role="status">{browseNote}</p>{/if}
 
-  <p class="amp-help">AMP Verse reads the songs where they are. Nothing is copied or moved.</p>
+  <p class="amp-help">{note ?? 'AMP Verse reads the songs where they are. Nothing is copied or moved. The scan runs in the background, so you can add more folders straight away.'}</p>
   {#if error}<p class="amp-error">{error}</p>{/if}
   {#snippet actions()}
     <button class="amp-btn" onclick={() => { browsing = false; onclose() }}>Cancel</button>
-    <button class="amp-btn primary" disabled={busy || !path.trim()} onclick={add}>{busy ? 'Scanning…' : browsing && listing?.path ? 'Add this folder and scan' : 'Add and scan'}</button>
+    <button class="amp-btn primary" disabled={busy || !path.trim()} onclick={add}>{busy ? (onpick ? 'Saving…' : 'Adding…') : confirm ?? (browsing && listing?.path ? 'Add this folder and scan' : 'Add and scan')}</button>
   {/snippet}
 </Dialog>
 

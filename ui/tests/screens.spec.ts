@@ -115,7 +115,7 @@ test('the menu shows only what this install has', async ({ page }) => {
 })
 
 test('Add a music folder has a Browse button that explains itself until the engine can list folders', async ({ page }) => {
-  await page.goto('/#/library/folders')
+  await page.goto('http://127.0.0.1:18790/#/library/folders')
   await page.getByRole('button', { name: /Add a folder|Add folder|Add music folder/ }).first().click()
   await page.getByRole('button', { name: 'Browse…' }).click()
   // library.browse (#49) lists folders on the machine AMP Verse runs on; until then the dialog says to type the path.

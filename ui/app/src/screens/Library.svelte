@@ -7,6 +7,7 @@
   import { onMount } from 'svelte'
   import { Chip, EnergyBars, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import { Dialog, FIRST_ROWS, afterStage } from '@amp/kit'
+  import { scans } from '../lib/scans.svelte'
   import { call, listen, EngineError } from '../lib/engine'
   import { player } from '../lib/player.svelte'
   import AddFolderDialog from '../components/AddFolderDialog.svelte'
@@ -94,7 +95,7 @@
   const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
   const addItems: MenuItem[] = [
     { label: 'Add music folder', onselect: () => (addingFolder = true) },
-    { label: 'Scan sources now', onselect: () => run(call('library', 'rescan'), 'Scan finished') },
+    { label: 'Scan sources now', hint: 'Runs in the background', onselect: () => void scans.rescan() },
     soon('Import playlist', 'the Playlists screen', true),
     soon('Download with the Downloader add-on', 'the Downloader add-on'),
   ]

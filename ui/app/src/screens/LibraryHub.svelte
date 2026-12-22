@@ -12,6 +12,7 @@
   import Library from './Library.svelte'
   import Playlists from './Playlists.svelte'
   import Analysis from './Analysis.svelte'
+  import LibrarySetup from '../components/LibrarySetup.svelte'
   import Folders from './Folders.svelte'
   import Tools from './Tools.svelte'
 
@@ -24,6 +25,7 @@
     {#each shown as t}<a href="#/library/{t.id}" class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
   </nav>
   <div class="body">
+    {#if tab === 'songs' || tab === 'folders'}<LibrarySetup />{/if}
     {#if tab === 'songs'}<Library {onstats} />
     {:else if tab === 'playlists'}<Playlists />
     {:else if tab === 'analysis'}<div class="pad"><Analysis /></div>
@@ -38,7 +40,7 @@
   .tabs a { padding: 9px 14px; border-radius: var(--amp-radius-pill); text-decoration: none; color: var(--amp-text-soft); font-weight: 700; font-size: 14px; white-space: nowrap; }
   .tabs a:hover { background: var(--amp-raised-low); color: var(--amp-text); }
   .tabs a.on { background: var(--amp-text); color: var(--amp-on-text); }
-  .body { flex: 1; display: flex; min-width: 0; }
+  .body { flex: 1; display: flex; flex-wrap: wrap; align-content: flex-start; min-width: 0; }
   .body > :global(*) { flex: 1; min-width: 0; }
   .pad { padding: 20px; }
   @media (max-width: 720px) { .tabs { padding: 10px 12px 0; } .pad { padding: 12px; } }
