@@ -140,6 +140,21 @@ jobs:
             $destination = if ($edition -eq 'full') { "$stage/bundle/nsis" } else { "$stage/lite" }
             Move-Item -LiteralPath $installer[0].FullName -Destination $destination
           }
+      - name: Package and verify Windows server installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nsis = Get-ChildItem "$env:LOCALAPPDATA\tauri\NSIS-*\makensis.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$nsis) { throw 'Missing Tauri NSIS compiler' }
+          $stage = (Resolve-Path target/windows).Path
+          $version = (Select-String -Path hosts/server/Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $setup = "$stage\AMP-Verse-Server-v$version-x64-setup.exe"
+          & $nsis.FullName /V2 "/DVERSION=$version" "/DBINARY=$stage\amp-server.exe" "/DOUTPUT=$setup" hosts/server/windows.nsi
+          if ($LASTEXITCODE) { throw 'Server packaging failed' }
+          7z e $setup amp-server.exe "-o$env:RUNNER_TEMP\server-check" -y
+          if ($LASTEXITCODE -or (Get-FileHash "$stage\amp-server.exe").Hash -ne (Get-FileHash "$env:RUNNER_TEMP\server-check\amp-server.exe").Hash) {
+            throw 'Server installer payload mismatch'
+          }
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:

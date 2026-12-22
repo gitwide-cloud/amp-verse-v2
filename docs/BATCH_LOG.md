@@ -448,6 +448,10 @@ Windows reported a hang after a five-minute rescan timeout. Saved folders now sc
 
 Local checks passed for 19 Library tests (large catalog benchmark excluded) and the production UI build. Svelte reported 20 warnings and zero errors. The original music collection was not used to reproduce the hang. Windows installers remain unsigned.
 
+### Windows server installer
+
+Per-user x64 NSIS package with Start menu shortcuts for launching the console and opening http://127.0.0.1:18790/. Stop with Ctrl+C before updating. Uninstall is designed to keep the server profile. CI compares the extracted executable with the staged server. Live install and removal still need verification.
+
 ### 2026-12-22 · #17 · Catalog package builds
 
 Added explicit catalog ID checks to amp-addon pack and check for release builders. The CLI emits package metadata for index generation. The ordinary checker and local importer still reject plain IDs. Windows passed 23 manager tests, five CLI tests and the process harness. Signing and publication are separate steps.
