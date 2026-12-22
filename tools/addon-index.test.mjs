@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import test from 'node:test'
+import { assemble, discover } from './addon-index.mjs'
+
+test('catalog is assembled from complete checked platform packages', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'amp-index-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const cli = resolve(process.env.AMP_ADDON_CLI)
+  const run = (...args) => execFileSync(cli, args, { cwd: root })
+  const src = join(root, 'sources')
+  const output = join(root, 'output')
+  mkdirSync(src)
+  mkdirSync(output)
+  assert.deepEqual(discover(src), [])
+  await assert.rejects(assemble(src, output, cli), /empty catalog/)
+  run('new', 'community.demo.sample', '--kind', 'engine')
+  const stage = join(root, 'community.demo.sample', 'package')
+  const manifest = join(stage, 'addon.json')
+  const data = JSON.parse(readFileSync(manifest))
+  data.id = 'lab'
+  const [platform, exe] = Object.entries(data.entry)[0]
+  writeFileSync(join(stage, exe), 'inert test fixture')
+  writeFileSync(manifest, JSON.stringify(data))
+  mkdirSync(join(src, 'lab'))
+  const source = join(src, 'lab', 'addon.json')
+  writeFileSync(source, JSON.stringify(data))
+  const [job] = discover(src)
+  assert.equal(job.platform, platform)
+  await assert.rejects(assemble(src, output, cli), /missing package/)
+  const archive = join(output, job.name)
+  run('pack', stage, '--out', archive, '--catalog-id', 'lab')
+  const { addons: [entry] } = await assemble(src, output, cli)
+  assert.equal(entry.size, readFileSync(archive).length)
+  assert.equal(entry.platforms[platform].sha256, createHash('sha256').update(readFileSync(archive)).digest('hex'))
+  assert(entry.platforms[platform].url.endsWith('/addon-lab-v' + data.version + '/' + job.name))
+  data.permissions = [{ name: 'player.read', why: 'Test' }]
+  writeFileSync(source, JSON.stringify(data))
+  await assert.rejects(assemble(src, output, cli), /differs/)
+  data.entry = { 'linux-arm64': 'bin/linux-arm64/test', 'windows-x64': 'bin/windows-x64/test.exe', 'linux-x64': 'bin/linux-x64/test' }
+  writeFileSync(source, JSON.stringify(data))
+  assert.equal(discover(src).length, 3)
+})

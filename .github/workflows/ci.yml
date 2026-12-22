@@ -67,6 +67,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Verify catalog assembly with a temporary package
+        shell: bash
+        run: |
+          cargo build --locked -p amp-addon-cli
+          cli=target/debug/amp-addon
+          if [[ "$RUNNER_OS" == Windows ]]; then cli="$cli.exe"; fi
+          AMP_ADDON_CLI="$cli" node --test tools/addon-index.test.mjs
       - name: Release library page latency
         if: runner.os == 'Linux'
         run: cargo test --release -p amp-search -p amp-library --lib first_page -- --nocapture
