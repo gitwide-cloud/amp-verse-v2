@@ -1,10 +1,10 @@
 <script lang="ts">
-  let { title }: { title: string } = $props()
+  let { title, message = 'This screen is built once its engine lands.' }: { title: string, message?: string } = $props()
 </script>
 
 <main>
   <h1 class="amp-display">{title}</h1>
-  <p>This screen is built once its engine lands.</p>
+  <p>{message}</p>
 </main>
 
 <style>

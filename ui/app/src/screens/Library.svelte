@@ -1,7 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Chip, EnergyBars, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
+  import { Dialog } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
+  import { player } from '../lib/player.svelte'
+  import AddFolderDialog from '../components/AddFolderDialog.svelte'
   import {
     analysisLabel, analysisTone, deviceShort, tileColor, toRow, toStats,
     type LibraryStats, type SongPage, type SongRow,
@@ -55,26 +58,43 @@
   $effect(() => { query; clearTimeout(typing); typing = setTimeout(load, 180) })
   onMount(() => listen(['library.changed'], () => load()))
 
+  let addingFolder = $state(false)
+  let pickFor: SongRow | null = $state(null)
+  let lists: { id: string, name: string, smart: boolean }[] = $state([])
+  let newList = $state('')
+  let toast = $state('')
+  let toastTimer: ReturnType<typeof setTimeout>
+  function say(text: string) { toast = text; clearTimeout(toastTimer); toastTimer = setTimeout(() => (toast = ''), 2600) }
+  const run = (p: Promise<unknown>, done?: string) => p.then(() => done && say(done)).catch(e => say((e as Error).message))
+
+  async function openPicker(s: SongRow) {
+    pickFor = s; newList = ''
+    try { lists = (await call<typeof lists>('playlists', 'list')).filter(l => !l.smart) } catch { lists = [] }
+  }
+  async function addTo(id: string, name: string) {
+    const s = pickFor; pickFor = null
+    if (s) await run(call('playlists', 'add', { id, song_ids: [s.id] }), `Added to ${name}`)
+  }
+  async function addToNew() {
+    const name = newList.trim(); if (!name || !pickFor) return
+    try { const r = await call<{ id: string }>('playlists', 'create', { name }); await addTo(r.id, name) } catch (e) { say((e as Error).message) }
+  }
+
+  const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
   const addItems: MenuItem[] = [
-    { label: 'Add music folder' },
-    { label: 'Add files' },
-    { label: 'Import playlist', hint: 'Spotify CSV, M3U, text' },
-    { label: 'Scan sources now', divider: true, onselect: () => call('library', 'rescan').catch(() => {}) },
-    { label: 'Download with the Downloader add-on' },
+    { label: 'Add music folder', onselect: () => (addingFolder = true) },
+    { label: 'Scan sources now', onselect: () => run(call('library', 'rescan'), 'Scan finished') },
+    soon('Import playlist', 'the Playlists screen', true),
+    soon('Download with the Downloader add-on', 'the Downloader add-on'),
   ]
   const songItems = (s: SongRow): MenuItem[] => [
-    { label: 'Play now', onselect: () => call('player', 'play', { song: s.id }).catch(() => {}) },
-    { label: 'Play next', hint: 'After the current song', onselect: () => call('player', 'enqueue', { ids: [s.id], position: 'next' }).catch(() => {}) },
-    { label: 'Add to queue', onselect: () => call('player', 'enqueue', { ids: [s.id], position: 'end' }).catch(() => {}) },
-    { label: 'Send to DJ⚡Ai' },
-    { label: 'Add to playlist…', divider: true },
-    { label: 'Edit cues & energy' },
-    { label: 'Re-analyze', hint: 'Uses the analysis engine', onselect: () => call('genius', 'analyze', { ids: [s.id], priority: 'now' }).catch(() => {}) },
-    { label: 'Find tags & artwork' },
-    { label: 'Save offline on…', divider: true },
-    { label: 'Send to another device' },
-    { label: 'Show where the file is' },
-    { label: 'Remove from library', divider: true, danger: true },
+    { label: 'Play now', onselect: () => { const ids = shown.map(x => x.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
+    { label: 'Play next', hint: 'After the current song', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'next' }), 'Plays next') },
+    { label: 'Add to queue', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'end' }), 'Added to the queue') },
+    { label: 'Add to playlist…', divider: true, onselect: () => openPicker(s) },
+    soon('Send to DJ⚡Ai', 'the DJ engine'),
+    soon('Re-analyze', 'Genius'),
+    soon('Edit cues & energy', 'Genius'),
   ]
   const subtitle = (s: SongRow) => [s.artist, s.bpm && `${Math.round(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')
   const art = (s: SongRow) => s.art ? `center/cover url("${s.art}")` : tileColor(s.id)
@@ -114,7 +134,8 @@
     <div class="empty error"><b>Couldn't load the library.</b><span>{problem}</span><button onclick={load}>Try again</button></div>
   {:else if status === 'ready' && !shown.length}
     <div class="empty"><b>{query ? `Nothing matches “${query}”.` : 'No music yet.'}</b>
-      <span>{query ? 'Try a shorter search.' : 'Use ☰ to add a music folder.'}</span></div>
+      <span>{query ? 'Try a shorter search.' : 'Point AMP Verse at the folder where your music lives.'}</span>
+      {#if !query}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
   {:else}
     <div class="table-wrap" aria-busy={status === 'loading'}>
       <table>
@@ -148,7 +169,23 @@
       {#if total > songs.length}<div class="more">Showing {songs.length.toLocaleString()} of {total.toLocaleString()}. Search to narrow it down.</div>{/if}
     </div>
   {/if}
+  {#if toast}<div class="toast" role="status">{toast}</div>{/if}
 </main>
+
+<AddFolderDialog open={addingFolder} onclose={() => (addingFolder = false)} onadded={() => { void load(); say('Folder added and scanned') }} />
+
+<Dialog open={pickFor !== null} title="Add to playlist" onclose={() => (pickFor = null)}>
+  <p class="amp-help">{pickFor?.title}</p>
+  {#if lists.length}
+    <ul class="pick">
+      {#each lists as l (l.id)}<li><button onclick={() => addTo(l.id, l.name)}>{l.name}</button></li>{/each}
+    </ul>
+  {:else}<p class="amp-help">No playlists yet. Make one here.</p>{/if}
+  <div class="newrow">
+    <input class="amp-field" placeholder="New playlist name" bind:value={newList} onkeydown={e => e.key === 'Enter' && addToNew()} />
+    <button class="amp-btn primary" disabled={!newList.trim()} onclick={addToNew}>Create and add</button>
+  </div>
+</Dialog>
 
 {#if selected && status === 'ready'}
   <aside aria-label="Selected song">
@@ -215,4 +252,19 @@
   .where { margin-bottom: 8px; }
   .places { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
   .dim { color: var(--amp-text-dim); }
+  .toast {
+    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 40; padding: 10px 16px;
+    border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text); box-shadow: var(--amp-shadow-menu);
+    font-size: 14px; animation: rise var(--amp-dur) var(--amp-ease-out);
+  }
+  @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px) } }
+  .pick { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
+  .pick button { width: 100%; text-align: left; padding: 10px 12px; border: 0; border-radius: var(--amp-radius); background: none; color: var(--amp-text); font: 600 15px var(--amp-font); cursor: pointer; }
+  .pick button:hover { background: var(--amp-raised-low); }
+  .newrow { display: flex; gap: 8px; }
+  /* Phones: title and ☰ only; the details panel shows the rest. */
+  @media (max-width: 720px) {
+    table { min-width: 0; }
+    th:nth-child(n+2):nth-child(-n+7), td:nth-child(n+2):nth-child(-n+7) { display: none; }
+  }
 </style>
