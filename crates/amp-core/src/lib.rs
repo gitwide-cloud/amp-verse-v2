@@ -1,4 +1,6 @@
+pub use amp_engine_sdk::Engine as DynEngine;
 use amp_engine_sdk::*;
+use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -8,12 +10,13 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 type Job = (Request, oneshot::Sender<Outcome>);
 struct Entry {
     manifest: Manifest,
     state: &'static str,
+    removal: Option<watch::Sender<bool>>,
     tx: Option<mpsc::Sender<Job>>,
 }
 struct Inner {
@@ -63,6 +66,7 @@ impl Core {
             Entry {
                 manifest,
                 state: "running",
+                removal: None,
                 tx: None,
             },
         )]);
@@ -91,7 +95,41 @@ impl Core {
         &self,
         make: impl Fn() -> E + Send + 'static,
     ) -> Result<(), ApiError> {
-        let engine = make();
+        self.spawn(Box::new(make()), Some(Box::new(move || Box::new(make()))))
+            .await
+    }
+    pub async fn install_dyn(&self, engine: Box<dyn DynEngine>) -> Result<(), ApiError> {
+        self.spawn(engine, None).await
+    }
+    pub async fn remove(&self, id: &EngineId) -> Result<(), ApiError> {
+        let signal = {
+            let reg = self.0.registry.lock().unwrap();
+            let entry = reg.get(id).ok_or_else(|| {
+                ApiError::new(ErrorCode::NotInstalled, "Engine is not installed.")
+            })?;
+            let signal = entry.removal.clone().ok_or_else(|| {
+                ApiError::new(ErrorCode::Denied, "Built-in engines cannot be removed.")
+            })?;
+            signal.send_replace(true);
+            signal
+        };
+        signal.closed().await;
+        let mut reg = self.0.registry.lock().unwrap();
+        if reg
+            .get(id)
+            .and_then(|e| e.removal.as_ref())
+            .is_some_and(|s| s.same_channel(&signal))
+        {
+            reg.remove(id);
+        }
+        Ok(())
+    }
+    async fn spawn(
+        &self,
+        engine: Box<dyn Engine>,
+        restart: Option<Box<dyn Fn() -> Box<dyn Engine> + Send>>,
+    ) -> Result<(), ApiError> {
+        let (signal, mut removed) = watch::channel(false);
         let manifest = engine.manifest();
         let id = manifest.id.clone();
         let dir = self.0.profile.join("engines").join(id.as_str());
@@ -113,6 +151,7 @@ impl Core {
                 Entry {
                     manifest,
                     state: "starting",
+                    removal: restart.is_none().then_some(signal),
                     tx: Some(tx),
                 },
             );
@@ -121,40 +160,58 @@ impl Core {
         let (ready, wait) = oneshot::channel();
         tokio::spawn(async move {
             let mut ready = Some(ready);
+            let dynamic = restart.is_none();
             let mut previous = None;
             let mut engine = engine;
             loop {
                 let mut job = None;
-                let run = async {
-                    engine.start(ctx.clone()).await?;
-                    core.state(&id, "running");
-                    if let Some(signal) = ready.take() {
-                        let _ = signal.send(Ok(()));
-                    }
-                    while let Some((req, reply)) = rx.recv().await {
-                        if reply.is_closed() {
-                            continue;
+                let supervised = async {
+                    let run = async {
+                        engine.start(ctx.clone()).await?;
+                        core.state(&id, "running");
+                        if let Some(signal) = ready.take() {
+                            let _ = signal.send(Ok(()));
                         }
-                        job = Some(reply);
-                        let result = engine.handle(req, &ctx).await;
-                        let _ = job.take().unwrap().send(result);
+                        while let Some((req, reply)) = rx.recv().await {
+                            if reply.is_closed() {
+                                continue;
+                            }
+                            job = Some(reply);
+                            let result = engine.handle(req, &ctx).await;
+                            let _ = job.take().unwrap().send(result);
+                        }
+
+                        Ok::<(), ApiError>(())
+                    };
+
+                    tokio::select! {
+                        biased;
+                        _ = removed.changed(), if dynamic => (),
+                        status = run => status?,
                     }
+                    rx.close();
+                    while rx.try_recv().is_ok() {}
+                    drop(job.take());
                     engine.stop().await;
                     Ok::<(), ApiError>(())
                 };
-                use futures_util::FutureExt;
-                match std::panic::AssertUnwindSafe(run).catch_unwind().await {
+                match std::panic::AssertUnwindSafe(supervised)
+                    .catch_unwind()
+                    .await
+                {
                     Ok(Ok(())) => {
                         core.state(&id, "stopped");
                         break;
                     }
                     Err(_)
-                        if previous
-                            .is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(60)) =>
+                        if restart.is_some()
+                            && previous.is_none_or(|t: Instant| {
+                                t.elapsed() >= Duration::from_secs(60)
+                            }) =>
                     {
                         previous = Some(Instant::now());
                         core.state(&id, "restarting");
-                        engine = make();
+                        engine = restart.as_ref().unwrap()();
                     }
                     _ => {
                         core.state(&id, "failed");
@@ -200,11 +257,14 @@ impl Core {
         Reply { id, outcome }
     }
     async fn route(&self, req: Request, record: &mut Value) -> Outcome {
-        let (tx, ms) = {
+        let (tx, ms, removal) = {
             let reg = self.0.registry.lock().unwrap();
             let Some(entry) = reg.get(&req.engine) else {
                 return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed.");
             };
+            if entry.removal.as_ref().is_some_and(|s| *s.borrow()) {
+                return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed.");
+            }
             let Some(spec) = entry.manifest.methods.iter().find(|m| m.name == req.method) else {
                 return Outcome::error(ErrorCode::NotImplemented, "Method is not implemented.");
             };
@@ -215,7 +275,7 @@ impl Core {
             if !matches!(entry.state, "running" | "restarting") {
                 return Outcome::Error(failed());
             }
-            (entry.tx.clone(), spec.timeout_ms)
+            (entry.tx.clone(), spec.timeout_ms, entry.removal.clone())
         };
         let work = async {
             if req.engine.as_str() == "core" {
@@ -233,9 +293,13 @@ impl Core {
                 Err(_) => Outcome::Error(failed()),
             }
         };
-        tokio::time::timeout(Duration::from_millis(ms), work)
+        let outcome = tokio::time::timeout(Duration::from_millis(ms), work)
             .await
-            .unwrap_or_else(|_| Outcome::error(ErrorCode::Timeout, "Request timed out."))
+            .unwrap_or_else(|_| Outcome::error(ErrorCode::Timeout, "Request timed out."));
+        if removal.is_some_and(|s| *s.borrow()) {
+            return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed.");
+        }
+        outcome
     }
     fn builtin(&self, req: Request) -> Outcome {
         let p = req.params;
