@@ -10,13 +10,14 @@ use std::{
 };
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Installed {
-    version: String,
-    grants: BTreeSet<String>,
-    enabled: bool,
-    source: String,
+pub(crate) struct Installed {
+    pub approved: serde_json::Value,
+    pub version: String,
+    pub grants: BTreeSet<String>,
+    pub enabled: bool,
+    pub source: String,
 }
-type Registry = BTreeMap<EngineId, Installed>;
+pub(crate) type Registry = BTreeMap<EngineId, Installed>;
 const IO: &str = "Cannot update the add-on registry";
 
 fn directory(path: &Path) -> Result<(), &'static str> {
@@ -48,6 +49,52 @@ fn read(path: &Path) -> Result<Registry, &'static str> {
     }
 }
 
+fn lock(root: &Path) -> Result<File, &'static str> {
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("registry.lock"))
+        .map_err(|_| IO)?;
+    lock.try_lock()
+        .map_err(|_| "Another add-on change is in progress")?;
+    Ok(lock)
+}
+
+pub(crate) fn load(profile: &Path) -> Result<Registry, &'static str> {
+    read(&profile.join("addons/registry.json"))
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn change(
+    profile: &Path,
+    id: &EngineId,
+    version: &str,
+    edit: impl FnOnce(&mut Installed),
+) -> Result<Installed, &'static str> {
+    let root = profile.join("addons");
+    let _lock = lock(&root)?;
+    let mut registry = load(profile)?;
+    let installed = registry
+        .get_mut(id)
+        .filter(|r| r.version == version)
+        .ok_or("The installed version changed")?;
+    edit(installed);
+    let result = installed.clone();
+    save(&root, &registry)?
+        .persist(root.join("registry.json"))
+        .map_err(|_| IO)?;
+    Ok(result)
+}
+
+fn save(root: &Path, registry: &Registry) -> Result<tempfile::NamedTempFile, &'static str> {
+    let mut temp = tempfile::NamedTempFile::new_in(root).map_err(|_| IO)?;
+    serde_json::to_writer(&mut temp, registry).map_err(|_| IO)?;
+    temp.as_file().sync_all().map_err(|_| IO)?;
+    Ok(temp)
+}
+
 /// The manager checks dependencies before committing the same verified package.
 pub fn import(
     profile: &Path,
@@ -58,15 +105,7 @@ pub fn import(
     directory(&root)?;
     let (package, staged) = archive::stage(archive_path, &root)?;
     check(&package)?;
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join("registry.lock"))
-        .map_err(|_| IO)?;
-    lock.try_lock()
-        .map_err(|_| "Another add-on change is in progress")?;
+    let _lock = lock(&root)?;
     let path = root.join("registry.json");
     let mut registry = read(&path)?;
     let mut grants = BTreeSet::new();
@@ -97,15 +136,17 @@ pub fn import(
     registry.insert(
         package.id.clone(),
         Installed {
+            approved: serde_json::from_reader(
+                File::open(staged.path().join("addon.json")).map_err(|_| IO)?,
+            )
+            .map_err(|_| IO)?,
             version: package.version.clone(),
             enabled: false,
             source: "community".into(),
             grants,
         },
     );
-    let mut temp = tempfile::NamedTempFile::new_in(&root).map_err(|_| IO)?;
-    serde_json::to_writer(&mut temp, &registry).map_err(|_| IO)?;
-    temp.as_file().sync_all().map_err(|_| IO)?;
+    let temp = save(&root, &registry)?;
     fs::rename(staged.path(), &target).map_err(|_| IO)?;
     if temp.persist(path).is_err() {
         fs::rename(target, staged.path())
@@ -113,4 +154,63 @@ pub fn import(
         return Err(IO);
     }
     Ok(package)
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn uninstall(
+    profile: &Path,
+    id: &EngineId,
+    version: &str,
+    keep_data: bool,
+) -> Result<(), &'static str> {
+    if !id.is_community() {
+        return Err("Built-in engines cannot be removed");
+    }
+    let root = profile.join("addons");
+    directory(&root)?;
+    let _lock = lock(&root)?;
+    let mut registry = load(profile)?;
+    let old = registry.remove(id).ok_or("Add-on is not installed")?;
+    if old.version != version || old.source != "community" || old.enabled {
+        return Err("Disable this version before removal");
+    }
+    let home = root.join(id.as_str());
+    directory(&home)?;
+    if keep_data {
+        directory(&home.join("data"))?;
+    }
+    let temp = save(&root, &registry)?;
+    let bin = tempfile::Builder::new()
+        .suffix(".removing")
+        .tempdir_in(&root)
+        .map_err(|_| IO)?;
+    let retired = bin.path().join("versions");
+    fs::rename(&home, &retired).map_err(|_| IO)?;
+    let preserve = keep_data;
+    let commit = || -> std::io::Result<()> {
+        if preserve {
+            fs::create_dir(&home)?;
+            fs::rename(retired.join("data"), home.join("data"))?;
+        }
+        temp.persist(root.join("registry.json"))?;
+        Ok(())
+    };
+    if commit().is_err() {
+        let rollback = || -> std::io::Result<()> {
+            if preserve && home.exists() {
+                if home.join("data").exists() {
+                    fs::rename(home.join("data"), retired.join("data"))?;
+                }
+                fs::remove_dir(&home)?;
+            }
+            fs::rename(&retired, &home)
+        };
+        if rollback().is_err() {
+            let _ = bin.keep();
+            return Err("Removal failed. The add-on is retained in a recovery directory.");
+        }
+        return Err(IO);
+    }
+    bin.close()
+        .map_err(|_| "Uninstalled, but some files could not be cleaned up")
 }

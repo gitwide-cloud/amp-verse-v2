@@ -25,6 +25,7 @@ pub fn platform() -> Result<&'static str, &'static str> {
 
 pub struct Process {
     child: Child,
+    diagnostics: Option<tokio::task::JoinHandle<()>>,
     id: EngineId,
     pub input: ChildStdin,
     pub output: Reader<BufReader<ChildStdout>>,
@@ -42,6 +43,37 @@ fn request(id: &EngineId, number: u64, method: &str, params: Value) -> Envelope 
     })
 }
 
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Some(task) = self.diagnostics.take() {
+            task.abort();
+        }
+    }
+}
+
+async fn drain(mut pipe: tokio::process::ChildStderr, core: amp_core::Core, id: EngineId) {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = [0; 8192];
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut bytes = 0u64;
+    loop {
+        tokio::select! {
+            n=pipe.read(&mut buffer)=>match n{
+                Ok(0)|Err(_)=>break,
+                Ok(n)=>bytes=bytes.saturating_add(n as u64),
+            },
+            _=interval.tick(),if bytes>0=>{
+                core.addon_stderr(&id,bytes);
+                bytes=0;
+            }
+        }
+    }
+    if bytes > 0 {
+        core.addon_stderr(&id, bytes);
+    }
+}
+
 impl Process {
     /// Called only on explicit enable, with the manifest approved at installation.
     pub async fn start(
@@ -50,6 +82,17 @@ impl Process {
         approved: &Value,
         grants: &BTreeSet<String>,
     ) -> Result<Self, &'static str> {
+        Self::launch(install, data, approved, grants, None).await
+    }
+
+    pub(crate) async fn launch(
+        install: &Path,
+        data: &Path,
+        approved: &Value,
+        grants: &BTreeSet<String>,
+        core: Option<amp_core::Core>,
+    ) -> Result<Self, &'static str> {
+        let capture = core.is_some();
         let platform = platform()?;
         let install = install.to_owned();
         let data = data.to_owned();
@@ -108,24 +151,42 @@ impl Process {
                 .env("AMP_ADDON_API", API.to_string())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(if capture {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
                 .kill_on_drop(true);
             Ok((command, package.id))
         })
         .await
         .map_err(|_| START)??;
         let mut child = command.spawn().map_err(|_| START)?;
-        let mut input = child.stdin.take().ok_or(START)?;
-        let mut output = Reader::new(BufReader::new(child.stdout.take().ok_or(START)?));
+        let diagnostics = child
+            .stderr
+            .take()
+            .zip(core)
+            .map(|(pipe, core)| tokio::spawn(drain(pipe, core, id.clone())));
+        let input = child.stdin.take().ok_or(START)?;
+        let output = Reader::new(BufReader::new(child.stdout.take().ok_or(START)?));
         let hello = request(
             &id,
             0,
             "hello",
             json!({"api":API,"app_version":env!("CARGO_PKG_VERSION"),"platform":platform,"grants":grants}),
         );
+        let mut process = Self {
+            child,
+            diagnostics,
+            id,
+            input,
+            output,
+        };
         let handshake = async {
-            send(&mut input, &hello).await.map_err(|_| PROTOCOL)?;
-            match output.receive().await.map_err(|_| PROTOCOL)? {
+            send(&mut process.input, &hello)
+                .await
+                .map_err(|_| PROTOCOL)?;
+            match process.output.receive().await.map_err(|_| PROTOCOL)? {
                 Envelope::Reply(Reply {
                     id: 0,
                     outcome: Outcome::Ok(result),
@@ -136,12 +197,7 @@ impl Process {
         timeout(Duration::from_secs(5), handshake)
             .await
             .map_err(|_| "Add-on handshake timed out")??;
-        Ok(Self {
-            child,
-            id,
-            input,
-            output,
-        })
+        Ok(process)
     }
 
     pub async fn stop(mut self) -> std::io::Result<()> {

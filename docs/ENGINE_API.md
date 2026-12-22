@@ -423,3 +423,26 @@ Library supplies the SHA-256 digest of the previous page’s ordered public trac
 Hosts install a proxy with its declared engine version ranges, requested permissions and approved grants. Core stamps dynamic proxy calls as Addon, checks the target in uses, checks the method permission and documentation, then checks the current grant. An unlisted method is denied. The limit is 50 requests per second with a burst of 200. Exhaustion returns rate_limited. Ranges without an explicit prerelease compare AMP alpha engines by their base version.
 
 Player exposes state, position and queue under player.read. It exposes play, pause, stop, next, previous, seek and set_queue under player.control. Each exposed method includes JSON Schemas and examples in addon_doc. Event delivery requires player.read plus events.subscribe:player.* or a grant for the individual topic. A grant change applies to the next authorization check. The external process bridge is still pending.
+
+### Community add-on manager
+
+Desktop and server hosts register `addons` for LocalUi only. The manager is available in Lite because issue #21 adds optional desktop packages to Lite. Installed modules remain protected. Default timeout is 5000 ms. Inspect, import, enable and retry allow 120000 ms.
+
+| Method | Parameters | Result |
+|---|---|---|
+| list | {} | Installed package details as an array |
+| inspect | {path} or {id} | Package details with missing dependencies, permission changes and trust notice |
+| import | {path} | Verified community package details. Starts disabled |
+| enable, retry | {id} | null after process handshake and registration |
+| disable | {id} | null after removal from Core. Keeps the package and data |
+| grant | {id, permission, on} | null. Persists a declared permission and updates the running process |
+| remove | {id, keep_data} | null after uninstall. Set keep_data to retain its data directory |
+| update | {id} | Denied for bundled modules and community packages. Import a newer community package instead |
+
+Package details include id, name, version, publisher, description, official, enabled, state, permissions, size_bytes, runs_on, uses, needs, provides and trust. Each permission includes name, why, label, granted and new. Show the trust notice and permission explanations before approval. Imported packages start without any newly requested grants.
+
+The manager announces `addons.changed` with the affected id and `addons.unavailable` with id and reason on startup failure. Running processes receive `addons.grants` with their current list of grants. Refresh list on `core.engines` to see a proxy go unavailable after a protocol failure.
+
+#### Add-on call history
+
+`addons.log {id}` is LocalUi only with a 5000 ms deadline. It returns at most 500 retained calls for the installed add-on, newest first. Each AddonCall has unix_ms, method, outcome and elapsed_ms. Only registered built-in method names are recorded. Unrecognized targets appear as unlisted. The host counts stderr bytes and discards the text to keep private diagnostics out of logs. The shared logs/addons.log rotates at 5 MB with two older files.

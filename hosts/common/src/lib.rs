@@ -36,7 +36,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     } else {
         amp_api::Edition::Lite
     };
-    let core = Core::with_edition(profile, edition)?;
+    let core = Core::with_edition(profile.clone(), edition.clone())?;
     #[cfg(feature = "lite")]
     core.install(amp_demo::Demo::default)
         .await
@@ -135,6 +135,15 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     core.install(move || amp_server_engine::Server::new(matches!(host, Host::Server)))
         .await
         .map_err(|_| io::Error::other("Server engine failed to start"))?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let router = core.clone();
+        core.install(move || {
+            amp_addons::manager::Manager::new(router.clone(), profile.clone(), edition.clone())
+        })
+        .await
+        .map_err(|_| io::Error::other("Add-on manager failed to start"))?;
+    }
     Ok(core)
 }
 
@@ -227,6 +236,7 @@ async fn build_manifest_and_private_calls() {
     let local = !cfg!(target_os = "android");
     for (id, expected) in [
         ("stems", true),
+        ("addons", local),
         ("server", hosting),
         ("podcasts", cfg!(feature = "podcasts")),
         ("dj", cfg!(feature = "dj")),
@@ -251,6 +261,12 @@ async fn build_manifest_and_private_calls() {
                 .any(|v| v["id"] == id && v["state"] == "running"),
             expected,
             "{id}"
+        );
+    }
+    if local {
+        assert_eq!(
+            call("addons", "list").await.outcome,
+            Outcome::Ok(serde_json::json!([]))
         );
     }
     if cfg!(feature = "lab") {
