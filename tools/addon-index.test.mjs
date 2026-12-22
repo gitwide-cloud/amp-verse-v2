@@ -1,3 +1,4 @@
+import { signAndUpload } from './addon-sign.mjs'
 import { upload } from './addon-publish.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -83,4 +84,23 @@ test('release creation pins the source and later uploads never clobber assets', 
   assert.equal(command[1], 'upload')
   assert(!command.includes('--clobber'))
   assert.throws(() => upload(job, 'different.ampaddon', 'fixture', gh))
+})
+
+test('catalog publication requires a verified signature before any GitHub operation', () => {
+  const calls = []
+  const run = (...args) => { calls.push(args); return '[]' }
+  const publish = fn => signAndUpload('index.json', 'key-path', 'index.pub', fn)
+  assert.throws(() => publish((...args) => {
+    if (args[1] === '-V') throw Error('verification failed')
+    return run(...args)
+  }), /verification failed/)
+  assert.equal(calls.length, 1)
+  calls.length = 0
+  publish(run)
+  assert.deepEqual(calls.map(args => args[0] === 'gh' ? args[2] : args[1]), ['-S', '-V', 'list', 'create'])
+  assert(calls[3].includes('index.json.minisig'))
+  calls.length = 0
+  publish((...args) => { run(...args); return '[{"tagName":"addon-index"}]' })
+  assert.equal(calls[3][2], 'upload')
+  assert(calls[3].includes('addon-capabilities.json'))
 })
