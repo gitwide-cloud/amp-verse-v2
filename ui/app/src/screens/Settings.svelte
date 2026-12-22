@@ -3,6 +3,7 @@
   import { Dialog, HoldButton } from '@amp/kit'
   import { BUILT_IN } from '@amp/kit/skin-contract'
   import { call } from '../lib/engine'
+  import PartnersPanel from '../components/partners/PartnersPanel.svelte'
   import { skin, SYSTEM, type SkinInfo } from '../lib/skin.svelte'
 
   const looks = [{ id: SYSTEM, name: 'Follow the system', about: 'Modern black at night, Light by day.' }, ...BUILT_IN]
@@ -79,6 +80,8 @@
     <h2 id="s-music">Music folders</h2>
     <p class="amp-help">Folders, scanning and song analysis are in <a href="#/library/folders">Library → Folders</a> and <a href="#/library/analysis">Analysis</a>.</p>
   </section>
+
+  <PartnersPanel />
 
   <section aria-labelledby="s-play">
     <h2 id="s-play">Playback</h2>
