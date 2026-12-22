@@ -1,12 +1,18 @@
 [package]
 publish = false
 name = "amp-server"
-version = "2.0.0-alpha.9"
+version = "2.0.0-alpha.14"
 edition = "2024"
 
 [features]
 default = ["server"]
 lite = ["amp-common/lite"]
+dj = ["lite", "amp-common/dj"]
+podcasts = ["lite", "amp-common/podcasts"]
+lab = ["lite", "amp-common/lab"]
+cast = ["lite", "amp-common/cast"]
+remote = ["lite", "amp-common/remote"]
+downloader = ["lite", "amp-common/downloader"]
 full = ["amp-common/full"]
 server = ["amp-common/server"]
 

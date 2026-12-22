@@ -1,0 +1,186 @@
+{
+  "library": [
+    {
+      "artist": "Beyoncé",
+      "title": "Crazy in Love",
+      "filename": "crazy.mp3"
+    },
+    {
+      "artist": "Artist",
+      "title": "Song (Radio Edit)",
+      "filename": "song-radio.mp3"
+    },
+    {
+      "artist": "Artist feat. Guest",
+      "title": "Another Song",
+      "filename": "another.mp3"
+    },
+    {
+      "filename": "Artist - File Song (Extended).mp3"
+    },
+    {
+      "artist": "Earth, Wind & Fire",
+      "title": "September",
+      "filename": "september.mp3"
+    },
+    {
+      "artist": "Artist",
+      "title": "Beautiful Song",
+      "filename": "beautiful.mp3"
+    },
+    {
+      "artist": "Artist",
+      "title": "Explicit Song (Dirty)",
+      "filename": "dirty.mp3"
+    },
+    {
+      "artist": "AC/DC",
+      "title": "Thunderstruck",
+      "filename": "thunder.mp3"
+    },
+    {
+      "artist": "Artist",
+      "title": "Shared Name (Radio Edit)",
+      "filename": "shared-radio.mp3"
+    },
+    {
+      "artist": "Artist",
+      "title": "Shared Name (Extended)",
+      "filename": "shared-extended.mp3"
+    },
+    {
+      "artist": "Artist",
+      "title": "Beautiful - Song",
+      "filename": "dash.mp3"
+    }
+  ],
+  "cases": [
+    {
+      "name": {
+        "artist": "BeyonceVEVO",
+        "title": "Beyoncé - Crazy in Love (Official Video) [HD]"
+      },
+      "status": "have"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Song (Extended)"
+      },
+      "status": "maybe"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Another Song"
+      },
+      "status": "maybe"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Another Song (featuring Guest)"
+      },
+      "status": "have"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "File Song (Extended)"
+      },
+      "status": "have"
+    },
+    {
+      "name": {
+        "artist": "Earth Wind and Fire",
+        "title": "September (Official Audio)"
+      },
+      "status": "have"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Beautifull Song"
+      },
+      "status": "maybe"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Song"
+      },
+      "status": "maybe"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Explicit Song [Explicit]"
+      },
+      "status": "have"
+    },
+    {
+      "name": {
+        "artist": "Other",
+        "title": "Missing Song"
+      },
+      "status": "missing"
+    },
+    {
+      "name": {
+        "artist": "Stranger",
+        "title": "September"
+      },
+      "status": "missing"
+    },
+    {
+      "name": {
+        "artist": "ACDC",
+        "title": "Thunderstruck"
+      },
+      "status": "maybe"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Shared Name (Extended)"
+      },
+      "status": "have"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Shared Name - Clean"
+      },
+      "status": "maybe"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Song",
+        "version": "Radio Edit"
+      },
+      "status": "have"
+    },
+    {
+      "name": {
+        "artist": "ArtistMusic",
+        "title": "Beautiful Song"
+      },
+      "status": "maybe"
+    },
+    {
+      "name": {
+        "artist": "Artist",
+        "title": "Beautiful - Song"
+      },
+      "status": "have"
+    },
+    {
+      "name": {
+        "artist": "Upload Channel",
+        "title": "Artist - Beautiful Song"
+      },
+      "status": "maybe"
+    }
+  ]
+}

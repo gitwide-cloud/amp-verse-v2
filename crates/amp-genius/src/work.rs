@@ -299,11 +299,11 @@ impl Genius {
         let features = self.db()?.features(id)?;
         self.db()?.save(id, fields, &features)
     }
-    pub(super) async fn manual(&mut self, ctx: &Ctx, m: &str, p: Value) -> Result<Value> {
-        let id = p["id"].as_str().filter(|s| !s.is_empty()).ok_or_else(bad)?;
-        let mut fields = self.db()?.read(id)?;
-        let mut tags = Value::Null;
-        let (name, kind, v) = match m {
+    pub(super) fn validate_manual(m: &str, p: &Value) -> Result<()> {
+        if p["id"].as_str().is_none_or(|id| id.trim().is_empty()) {
+            return Err(bad());
+        }
+        match m {
             "set_key" => {
                 let key = p["key"].as_str().ok_or_else(bad)?;
                 if !key
@@ -313,7 +313,6 @@ impl Genius {
                 {
                     return Err(bad());
                 }
-                ("key", "key_fix", p["key"].clone())
             }
             "set_grid" => {
                 let g = &p["grid"];
@@ -324,6 +323,26 @@ impl Genius {
                 {
                     return Err(bad());
                 }
+            }
+            "set_tags" if p["tags"].is_object() => {}
+            "accept_id" if p["candidate"].is_object() => {}
+            "accept_id" => {
+                mbid(p["candidate"].as_str().ok_or_else(bad)?)?;
+            }
+            "reject_id" => {}
+            _ => return Err(bad()),
+        }
+        Ok(())
+    }
+    pub(super) async fn manual(&mut self, ctx: &Ctx, m: &str, p: Value) -> Result<Value> {
+        Self::validate_manual(m, &p)?;
+        let id = p["id"].as_str().ok_or_else(bad)?;
+        let mut fields = self.db()?.read(id)?;
+        let mut tags = Value::Null;
+        let (name, kind, v) = match m {
+            "set_key" => ("key", "key_fix", p["key"].clone()),
+            "set_grid" => {
+                let g = &p["grid"];
                 for k in ["bpm", "beat_offset", "beats", "downbeats"] {
                     put(&mut fields, k, &g[k], "manual", 1.)
                 }

@@ -6,6 +6,8 @@ fn main() {
     for ty in [
         Play::decl(&cfg),
         PlayEpisode::decl(&cfg),
+        StemPart::decl(&cfg),
+        SetStem::decl(&cfg),
         Seconds::decl(&cfg),
         SetQueue::decl(&cfg),
         Placement::decl(&cfg),

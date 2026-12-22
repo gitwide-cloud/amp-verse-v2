@@ -1,6 +1,6 @@
 # AMP Verse engine API v1
 
-Each message is one JSON object. The sender chooses a unique unsigned 64-bit request ID per connection. JavaScript callers should stay within the safe integer range. Engine IDs match `[a-z][a-z0-9.]{0,31}` including `dj.ai`. Keep the engine and method fields separate, including for methods such as `settings.get`.
+Each message is one JSON object. The sender chooses a unique unsigned 64-bit request ID per connection. JavaScript callers should stay within the safe integer range. Built-in engine IDs match `[a-z][a-z0-9.]{0,31}` including `dj.ai`. The reserved `community.<publisher>.<name>` namespace permits up to 64 ASCII characters. Both components must be nonempty and use lowercase letters or digits. Keep the engine and method fields separate, including for methods such as `settings.get`.
 
 ```json
 {"kind":"request","id":1,"engine":"demo","method":"echo","params":{"hello":"v2"}}
@@ -49,13 +49,13 @@ Core writes `<profile>/settings.json` by atomic replacement and preserves unknow
 
 ## Transports and bindings
 
-The TypeScript client in `ui/api/client.ts` chooses the transport for `request(engine, method, params)` and `subscribe(topics, cb)`. Tauri uses the command `api_send(envelope)` and event `api` for replies and announcements on desktop and, from Phase Q, Android. Browsers open a WebSocket at `GET /api` and send one envelope per text frame. Until Phase J the server binds only to `127.0.0.1:18790`.
+The TypeScript client in `ui/api/client.ts` chooses the transport for `request(engine, method, params)` and `subscribe(topics, cb)`. Tauri uses the command `api_send(envelope)` and event `api` for replies and announcements on desktop and, from Phase Q, Android. Browsers open a WebSocket at `GET /api` and send one envelope per text frame. After a disconnect, the next request or nonempty subscription reconnects and restores active topics. Interrupted commands reject and are never replayed. Missed announcements are not buffered. Until Phase J the server binds only to `127.0.0.1:18790`.
 
 Edit [amp-api](../crates/amp-api/src/lib.rs) for wire changes. Run `bash tools/gen-ts.sh` to regenerate `ui/api/types.ts` with ts-rs and commit the result. CI checks for drift.
 
 ## Library
 
-All methods allow LocalUi. The song method also allows Engine for playback lookup. The timeout is 5,000 ms except `rescan` at 300,000 ms. See [the generated types](../ui/api/library.ts). Pass an empty object when no fields are required.
+All methods allow LocalUi. The song, songs and folders methods also allow Engine for playback and sync. The timeout is 5,000 ms except `rescan` at 300,000 ms. See [the generated types](../ui/api/library.ts). Pass an empty object when no fields are required.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ Search matches all query words without case sensitivity across v1 columns. See [
 
 ## Player
 
-All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
+All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
 
 | Method | Parameters | Effect or result |
 | --- | --- | --- |
@@ -178,7 +178,7 @@ playlists.list, podcasts.list, podcasts.episodes and podcasts.downloads accept a
 
 ## Genius (alpha.9, issue #10)
 
-Full desktop and server load genius, quick and deep. Full Android uses only genius. Lite omits the three engines. See ui/api/genius.ts for generated types. All calls below have a 125 s timeout unless stated otherwise. Genius handles local UI and engine requests. The on-device manager owns the queue, the active server owns learning when paired.
+Desktop Full and server load genius, quick and deep. Android Full loads the basic genius manager only. Lite omits Genius under issue #21. See ui/api/genius.ts for generated types. All calls below have a 125 s timeout unless stated otherwise. Genius handles local UI and engine requests. The on-device manager owns the queue, the active server owns learning when paired.
 
 | genius method | Input | Result |
 | --- | --- | --- |
@@ -212,3 +212,208 @@ Internal only, routed through Core:
 - Deep accepts only Genius. analyze(id, priors, weights, quick) returns pending until the grid, sections, vocal map and mix points are ready. cancel(id) requests cancellation. Timeout 5 s per poll.
 - Library accepts apply_analysis(id, state, fields?, tags?, write_tags?, organize?) and undo_analysis({}) only from Genius. Both return id, path, state and announce library.changed. Timeout 120 s.
 - genius.set_live(live) is restricted to dj and dj.ai. It suspends non-deck Deep jobs. genius.complete(serial, stage, data, features?) acknowledges only manager callbacks. genius.relay(paired?, id?, fields?, stage?) accepts Server only and flushes queued corrections. Phase J must implement server.has_song(id) and server.genius_request(method, params), binding the authenticated device identity at transport level.
+
+## Phase H — Stems
+
+Local UI methods have a 5 s request timeout. Preparation runs after the reply, one song at a time. Lite waits two seconds before starting each song. Nothing schedules a library scan or prepares songs on startup.
+
+| Method | Params | Reply |
+| --- | --- | --- |
+| stems.prepare | song_ids, 1 to 1,000 unique Library IDs | Progress |
+| stems.prepare_playlist | playlist_id | Progress after Core resolves playlists.get |
+| stems.status | {} | Progress |
+| stems.cancel | {} | null, cancellation requested |
+| stems.cache | {} | size and cap in bytes, quality |
+| stems.set_cache_cap | gb, 0.001 to 10,000 decimal GB | null, oldest entries evicted first |
+| stems.clear_cache | {} | null, only managed entries removed |
+| stems.set_quality | quality, compact or standard or high | null, applies to future preparations |
+| stems.render | id, part (vocals or instrumental) | temporary WAV path, Player and DJ engines only, 120 s |
+| player.set_stem | part, original or vocals or instrumental | null, current library track only, LocalUi, 120 s |
+
+stems.progress includes running, cancelled, total, completed, failed and the current song ID or null. player.state includes part. Compact (default) and standard store vocals at 48 and 96 kbps respectively. Instrumental is computed from the source at playback. High stores both at 128 kbps per part. The cache defaults to 10 GB. The temporary playback WAV is separate from the compressed cache.
+
+Use a trusted installed ONNX Runtime 1.22 library at the absolute path in ORT_DYLIB_PATH and the verified FP16 vocals file from STEMS_MODELS.md at AMP_STEMS_MODEL. The model loads only during preparation. CMake is required to build libopus.
+
+## Phase I — DJ and DJ⚡Ai
+
+Full desktop, server and Android register dj and dj.ai separately. The deck ID is a or b. Local UI actions return null unless noted. The timeout is 5 seconds except load, preview and sample_load which allow 120 seconds.
+
+| DJ method | Input and result |
+| --- | --- |
+| load | deck, song ID |
+| play, pause | deck |
+| cue | deck, index (0 for cue-in, positive for hot cues) |
+| sync | deck to match the other deck |
+| set_tempo | deck, rate from 0.5 to 2 |
+| brake | deck, duration_ms (integer 10–5000). Slows a playing deck linearly to a stop with descending pitch and a final 5 ms fade. Repeated triggers during braking leave the original stop time intact. Pause or seek cancels braking. Play after stopping resumes at the saved tempo and key lock. |
+| set_key_lock | deck, on |
+| set_eq | deck, low, mid, high in dB from −24 to 12 |
+| load_stems | deck, song, vocals?, drums? (Library IDs). LocalUi, 120 s. Uses prepared vocals from stems.render if vocals is omitted. Supply an aligned drums track for three channels. Replaces the deck only after all parts load and match the original length. |
+| set_stem_gains | deck, vocals, backing, drums? (0–1). Include drums exactly when loaded. The deck reports stem_gains in that order, empty for an ordinary track. Backing is the original minus the supplied parts. |
+| filters | {} returns the ordered method names for the DJ Filters panel. Read-only, leaves automatic mode active. Use this response for availability. The generated filters and FilterMethod exports in ui/api/dj.ts describe all supported controls. EQ, bipolar filter, Echo and Brake are native. Installing Lab adds Auto-Tune, Robot, Lo-Fi, Flanger and Reverb. |
+| set_auto_tune | deck, strength (0 bypasses through 1 for full correction). Uses the Camelot key of the loaded song, or nearest chromatic note without a key. The deck reports auto_tune_strength and auto_tune_key. Designed for a single pitched voice. |
+| set_filter | deck and either filter (Lab knob from −1 to 1) or hz (existing low-pass cutoff 20–20000). Negative sweeps low-pass down to 80 Hz, positive sweeps high-pass up to 12000 Hz, zero bypasses. Read filter_hz and filter_high_pass on each deck. |
+| set_robot | deck, hz (whole 20–2000), mix (0–1). Sets stereo ring modulation after filtering. Mix 0 bypasses it. |
+| set_lofi | deck, bits (whole 2–16), hold_frames (whole 1–48), mix (0–1). Quantizes and holds stereo frames after robot and before the fader. Mix 0 bypasses it. |
+| set_flanger | deck, rate_hz (0.05–5), depth_ms (0–9), mix (0–1). Sweeps a stereo delay from 1 ms to 1 + depth_ms after lo-fi. Mix 0 clears and bypasses it. |
+| set_reverb | deck, decay_ms (whole 100–5000), mix (0–1). Uses the Lab stereo reverb after echo and before the fader. Mix 0 clears and bypasses the effect. A seek clears its tail. |
+| set_echo | deck, delay_ms (whole 1–2000), feedback (0–0.95), mix (0–1). Adds delayed stereo after flanger and before the fader. Mix 0 clears and bypasses echo. |
+| set_fader | deck, value from 0 to 1 |
+| set_crossfader | value from −1 to 1 |
+| outputs | {} returns output names |
+| set_output, set_preview_output | device_id |
+| preview, stop_preview | song ID to preview, {} to stop |
+| sample_load | pad from 0 to 8, song ID |
+| sample_trigger, sample_stop | pad |
+| state | {} returns a, b, manual, crossfader, scheduled, transitioning |
+
+dj.decks carries both decks at 10 Hz during playback. Each deck reports brake_remaining_ms rounded up to whole milliseconds (0 when inactive). Each deck reports robot_hz and robot_mix. Loading a track resets these to 100 Hz and zero mix. Seeking restarts oscillator phase. Tempo changes leave the modulation frequency unchanged. The deck fields lofi_bits, lofi_hold_frames and lofi_mix default to 8, 3 and 0 on load. A seek or a new lo-fi setting releases any held sample. The deck reports flanger_rate_hz, flanger_depth_ms and flanger_mix (defaults 0.5, 4 and 0). Seeking clears its history and resets the sweep. The deck reports reverb_decay_ms and reverb_mix (defaults 1000 and 0). The deck reports echo_delay_ms, echo_feedback and echo_mix (defaults 250, 0 and 0). Echo keeps the dry signal and adds the delayed signal at the selected mix. Each repeat is multiplied by feedback. Timing follows output frames regardless of tempo. Seeking, changing delay or loading a new track clears delay history. Pausing freezes the buffer and playback ending silences it. dj.ai may call load, play, pause and state. Only dj.ai can call set_auto {on}, transition {deck, at_seconds, duration, cue_seconds} and cancel_transition {}. Transition timing uses the outgoing track position and the incoming cue in seconds.
+
+dj.ai methods allow LocalUi and authorized engine callers, with a 120 s timeout. External guest sessions require Remote. Actions return null unless noted.
+
+| Automatic DJ method | Input and result |
+| --- | --- |
+| start | playlist_id, energy_style (steady, chill or hype), returns Plan |
+| stop, skip | {} |
+| plan | {} returns running, manual, current, next (up to three transitions, including safe_mode) |
+| requests | {} returns pending SongRequest entries |
+| add_request | song, from, optional replay ID id, returns SongRequest |
+| play_next, mix_now, remove_request | request ID in request |
+| block | guest |
+| tick | {} internal timer, only dj.ai |
+
+dj.ai.plan and dj.ai.requests mirror plan and requests. Request history is local to the profile. Manual takeover stops automatic scheduling. Missing Deep data calls for a shorter safe mix. A future song with unknown duration uses 180 seconds until loaded. See ui/api/dj.ts and ui/api/dj-ai.ts for generated payloads.
+
+## Phase J — Server
+
+Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi only. Only server can call incoming, and only genius can call genius_request and has_song. The browser console remains loopback HTTP on port 18790. Device requests use a separate TLS 1.3 JSON Lines channel on 127.0.0.1:18791 unless AMP_PAIR_BIND selects a private interface and port. This protocol is not a public web endpoint. No router settings are changed.
+
+| Server method | Input | Result |
+| --- | --- | --- |
+| pair_start | {} | code, address, certificate, fingerprint and qr_svg for a five-minute invitation |
+| pair_finish | code, device_key (Base64 public key) | device ID. LAN-only over the pairing channel. |
+| connect | address, pinned certificate and code from a trusted invitation | device ID. Desktop client. |
+| devices | {} | id, paired_at, last_sync, revoked per device |
+| revoke | device | null |
+| sync | since (Unix seconds) | time and remote address settings |
+| backup_now | {} | backup digest, created, bytes |
+| backups | {} | backup entries |
+| restore | backup digest in backup | restart_required and backup |
+| remote_status | {} | host, paired, remote, address |
+| set_remote | mode (off, direct, manual, tailscale, tunnel), settings with optional address | null. Publishes the address on sync. Routing must already exist. |
+| connection_log | limit (up to 500) | last 500 entries persisted across restarts, newest first, with peer IP, operation, allowed and time |
+| set_admin | password (12 to 256 bytes) | null. Store Argon2id hash. |
+
+A device signs each packet. Replay state and revocation survive restart. After seven days without sync only LAN access remains, and a LAN sync renews access. Network admin calls require an authenticated device on a private interface and an admin password. Five failed attempts lock that address for 15 minutes. Do not put a forwarding proxy in front of this endpoint. The server uses the actual TCP peer address for the LAN check.
+
+Internal incoming takes peer and packet. has_song takes id and returns a boolean. genius_request takes method and params and routes with the authenticated device origin. A signed stream request takes id and offset and reads at most 256 KiB, returning Base64 data, offset and length. Local-only desktop analysis uploads are staged separately from server-owned results.
+
+## Phase P — Companion
+
+See COMPANION.md for the action table. The signed companion packet wraps an API request for the server or server.command {device, engine, method, params} for a client. Companion never selects its origin. LocalUi grants with server.allow_companion {device,on} on the server and enables polling with server.accept_commands {on} on a paired desktop. Both return null and have 130 s timeouts. server.command announces {id,ok} at the recipient. Controller requests use the existing engine timeouts. Companion is an additional allowed origin for player.play, player.seek, player.pause, player.next, playlists.play, dj.load, dj.play and dj.cue.
+
+## Local Full builds with independent engines
+
+Full and Server include Cast, Discord and Remote. Full also includes DJ. The browser test host explicitly enables DJ, Lab, Downloader and Podcasts for integration coverage. Lab, Downloader and Podcasts are excluded from default editions. Android Full omits Discord. Companion remains external. Lite includes slow background stems. Lite omits Genius. Android Full has the Genius manager only. See [server catalog and fallback](SERVER_PROGRESS.md), [DJ timing](DJ_PROGRESS.md), [Genius](GENIUS_PROGRESS.md) and [local model setup](STEMS_MODELS.md).
+
+The following methods take LocalUi requests with 5,000 ms timeouts unless noted. Empty inputs use {}. The only topics in these five manifests are cast.outputs and cast.state. Both carry output lists.
+
+### Cast
+
+| Method | Input | Result |
+| --- | --- | --- |
+| outputs | {discover?} | List with id, name, active and ms. Set discover to true for LAN DLNA discovery. 12 s. |
+| start | {outputs} list of IDs | Output list. 10 s. A failed output does not stop successful ones. |
+| stop | {output?} | Output list. Omit the ID to stop all. |
+| set_delay | {output,ms} | Saved offset from −5000 to +5000 ms and updated list. Negative offsets delay the other feeds. |
+| obs_feed_url, amp_feed_url | {} | Current local WAV stream URL for the corresponding active output. Treat it as private. |
+| push_pcm | {samples} | null. Feed interleaved signed 16-bit stereo at 48 kHz in blocks up to one second. |
+
+The streams need a PCM producer. The local AMP feed is a pull endpoint. It does not enroll another server. See [Google Cast configuration and transport limitations](CAST_PROGRESS.md).
+
+### Discord
+
+| Method | Input | Result |
+| --- | --- | --- |
+| pair_code | {} | {code,expires_in} for a five-minute single-use pairing challenge |
+| status | {} | {paired,guild} |
+| unpair | {} | null, removes the credential and guild roles |
+| set_roles | {command,roles} | null, stores the allowed role IDs for one command. An empty list permits all roles. |
+
+See [gateway integration](DISCORD_PROGRESS.md). No LocalUi endpoint accepts a Discord identity or token.
+
+### Remote
+
+| Method | Input | Result |
+| --- | --- | --- |
+| enable_control | {password} | null, sets an Argon2id verifier. The LAN command listener is pending. |
+| disable_control | {} | null, removes the verifier |
+| session_start | {switches?} | {url,qr}. 20 s. LocalUi or Companion. A new session invalidates the old one. |
+| session_stop | {} | null. LocalUi or Companion. Stops the listener and tunnel. |
+| session_link | {} | {url,qr} |
+| session_set | {switches} | null. Replaces the entire policy. |
+| guests | {} | {guests,pending,waiting,blocked}. Waiting lists standalone requests in arrival order as {id,song,from}. |
+| play_next | {request} | LocalUi. Queue a standalone request immediately after the current Player entry. Returns {accepted:true}. |
+| play_now | {request} | LocalUi, 65 s. Start a standalone request in Player. Returns {accepted:true}. |
+| remove_request | {request} | LocalUi. Drop a standalone request. Returns {accepted:true}. |
+| approve | {id} | {accepted} on successful queue insertion |
+| block | {guest} | null, denies future commands and removes pending approvals |
+| guest_command | {session,command,guest,item?} | Remote engine only, 65 s. Poll returns switches. Other commands use the shared policy below. |
+| discord_command | {command,guest,item?} | Discord engine only, 65 s. Same policy. |
+
+Switches are request (default true), see_playlists, switch_playlist, play_next, play_now, skip and approve_first (default false). Commands request and search require request permission. Results are an acceptance, a pending ID, a filtered playlist list or a path-free song page. Each guest can have three outstanding requests. When DJ AI is absent, Remote validates song IDs with Library and holds approved requests in the current session. Acceptance includes a request ID for next and playnow. Skip goes to Player. Blocking a guest clears their standalone requests. Failed Player calls leave requests waiting. Ending the session clears the list. A busy or failed DJ does not trigger fallback. The session HTTP API supports polling with GET on the returned URL, POST on its /command suffix and an SVG at the QR URL. No SSE. By default this is loopback only. Configure AMP_CLOUDFLARED with an absolute trusted executable path to launch a Quick Tunnel when starting sessions. The guest screen is pending.
+
+### Lab
+
+See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md). Feed the recorder through push_pcm. Recording does not open a microphone automatically.
+
+### Downloader
+
+| Method | Input | Result |
+| --- | --- | --- |
+| providers | {} | Available provider names |
+| search | {provider,query} | Up to 100 accepted HTTPS items from the provider, or a direct matching URL. 30 s. |
+| download | {provider,item,format?} | {job}. Original by default, MP3 or M4A with an installed converter. |
+| queue | {} | List with job, phase, done, total and failed. No local paths. |
+| cancel | {job} | null |
+
+No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.
+
+### Lab filter management and add-on boundaries
+
+Lab owns lab.filters. Lab must be installed with that sub-engine. DJ can start without either one. The current local Full host includes both for testing.
+
+| Method | Input and result | Allowed | Timeout |
+| --- | --- | --- | --- |
+| lab.filters (engine lab, method filters) | {} returns the available specialty controls | LocalUi or DJ through Core | 5 s |
+| lab.filters.list | {} returns the control names | Lab only | 5 s |
+| lab.filters.render | Lab supplies its own project directory and render settings. Returns a new recording ID. | Lab only | 60 s |
+| lab.project_from_stems | vocals, drums, bass, melody as four distinct Lab recording IDs of equal duration. Returns a project with four aligned tracks in that order. | LocalUi | 5 s |
+
+The official live processor uses the host-provided amp-filter-api interface. The DJ engine asks the provider through Core for availability. A standalone DJ has no required effects provider. Local playback uses independent per-deck state and makes no network or engine calls in the audio callback. Prepared stem mixing does not perform three- or four-way source separation.
+
+### Add-on manager handoff for issue #17
+
+An add-on must run with the base package alone. Package its own sub-engines alongside it. Other add-ons can supply optional capabilities. Disabling a provider must remove its controls without disabling a consumer. A third-party filter pack should work independently of Lab and DJ. The manager should generate a self-contained guide and prompt from the installed host capabilities, usable with Gemini or another AI. The output is an importable .ampaddon with source. Keep external code isolated from the realtime audio callback. The current trusted processor interface is internal. Third-party transport, installation, removal and permission checks are pending manager work.
+
+### Paired LAN control (development)
+- `server.control` accepts `ControlCommand { engine, method, params, password }` from LocalUi on a paired client (130 s). It sends a signed request over pinned TLS to the paired LAN address only. Never save the password with presets or history.
+- `remote.apply_control` accepts `{ ip, command }` only from the server engine (123 s). The transport supplies the address. The target must enable Remote and authenticate the password. Both methods return the selected action's result or error. An absent optional engine returns `not_installed`.
+- Player supports state, position, queue, play, pause, stop, next, previous, seek, enqueue and set_volume. Playlists supports list and play. DJ supports state, load, play, pause, cue, sync, set_tempo, set_fader, set_crossfader, set_eq and set_filter. DJ AI supports requests, plan, skip, play_next, mix_now and remove_request. Guest and Discord commands remain separate.
+
+### Library catalog sharing
+`library.share_catalog { offset, revision?, digest? }` accepts only the Server engine through Core (5 s). Library returns `CatalogPage { revision, total, songs, next_offset }` in default song order with at most 100 tracks and a 512 KiB serialized track budget. Only id, title, artist, size, BPM, key and energy leave Library. A null next offset ends pagination. Pass the returned revision to `server.sync` as `catalog_revision` with each subsequent `catalog_offset`. On `busy` discard partial results and restart at offset zero without a revision. Omitting the revision retains legacy pagination.
+
+### Client catalog cache
+- `library.sync_catalog {}` (LocalUi, 300 s) requests a complete snapshot from the paired server. It returns `CatalogSummary { revision, total }` and announces `library.catalog` with the same fields after a successful atomic replacement. Failed imports leave the previous snapshot available.
+- `library.cached_catalog { offset, revision? }` (LocalUi, 5 s) returns a cached `CatalogPage` without network access. Start at zero and use the exact next_offset returned. A missing cache returns not_found. A stale revision returns busy. These are remote metadata rows, separate from local files.
+- `server.fetch_catalog { source, since: 0, catalog_offset, catalog_revision?, catalog_digest? }` (Library engine only on a paired client, 130 s) carries one signed sync request and returns the catalog page. Library checks each revision, count, continuation and track identity before committing. Each paired server has its own snapshot limited to 500,000 tracks and 128 MiB. A different certificate selects a separate cache. The earlier unscoped development cache is ignored because its source cannot be verified.
+- `server.catalog_source {}` (Library engine only on a paired client, 130 s) returns a local identifier derived from the pinned certificate without contacting the host. Library supplies it to each fetch. Server rejects mismatched sources before sending a request.
+
+### Incremental catalog transfers
+Library supplies the SHA-256 digest of the previous page’s ordered public tracks (lowercase hex over compact serde_json serialization of the CatalogTrack array) as `catalog_digest` through Server. The serving Library compares it with the current page. A match returns `reused_digest`, an empty songs array and the current revision, total and next_offset. The client restores that page from the matching local rows before validation and atomic publication. A mismatched reuse response fails the refresh. Omitting a digest always requests the full page. Normal cached reads always return materialized tracks.
+
+
+### Module discovery (issue #21)
+
+`core.modules {}` accepts LocalUi requests with a 5000 ms timeout. It returns an ordered array of `ModuleInfo` from ui/api/types.ts. Each row identifies the host edition (lite, server or full). Cast and Remote are built in on Server and Full. Discord belongs to Remote. The owning engine supplies the module state. A running owner keeps the module available when a sub-engine is missing. The engines array contains running member IDs. Refresh after `core.engines`. Music belongs to Player, Library groups library management, playlists and installed analysis engines, DJ groups its decks and automation, and Settings belongs to UI. The contributions_in list stays empty until extension registration lands.

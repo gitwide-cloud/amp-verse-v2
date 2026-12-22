@@ -1,0 +1,475 @@
+mod planner;
+mod queue;
+#[cfg(test)]
+mod tests;
+pub mod wire;
+
+use amp_engine_sdk::*;
+use async_trait::async_trait;
+use queue::Queue;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::{collections::VecDeque, time::Duration};
+use tokio::task::JoinHandle;
+use wire::*;
+
+type Result<T> = std::result::Result<T, ApiError>;
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::BadParams, "Check the automatic DJ parameters.")
+}
+fn denied() -> ApiError {
+    ApiError::new(ErrorCode::Denied, "This DJ action is not available.")
+}
+fn failed() -> ApiError {
+    ApiError::new(
+        ErrorCode::Failed,
+        "Automatic DJ could not complete this action.",
+    )
+}
+fn busy() -> ApiError {
+    ApiError::new(ErrorCode::Busy, "Wait for the current mix to finish.")
+}
+fn valid(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
+}
+fn parse<T: DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|_| bad())
+}
+async fn ask(ctx: &Ctx, engine: &str, method: &str, p: Value) -> Result<Value> {
+    match ctx.ask(engine, method, p).await {
+        Outcome::Ok(v) => Ok(v),
+        Outcome::Error(e) => Err(e),
+    }
+}
+async fn dj(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
+    ask(ctx, "dj", method, p).await
+}
+async fn track(ctx: &Ctx, song: &str) -> Result<Value> {
+    let row = ask(ctx, "library", "song", json!({"id":song})).await?;
+    let mut t = json!({"id":song,"cue_in":row["preparation"]["cue_in"],"cue_out":row["preparation"]["cue_out"],"key":row["preparation"]["key"],"bpm":row["preparation"]["bpm"]});
+    if let Ok(fields) = ask(ctx, "genius", "result", json!({"id":song})).await {
+        t["confidence"] = fields["bpm"]["confidence"].clone();
+        t["manual_override"] = json!(fields["grid"]["source"] == "manual");
+        for field in [
+            "phrases",
+            "bpm",
+            "key",
+            "energy",
+            "beats",
+            "downbeats",
+            "mix_in",
+            "mix_out",
+            "sections",
+            "duration",
+            "grid",
+            "beat_offset",
+        ] {
+            if let Some(value) = fields[field].get("value").filter(|v| !v.is_null()) {
+                t[field] = value.clone();
+            }
+        }
+    }
+    Ok(t)
+}
+
+#[derive(Default)]
+pub struct DjAi {
+    queue: Queue,
+    style: String,
+    current: Option<String>,
+    remaining: VecDeque<String>,
+    on_b: bool,
+    manual: bool,
+    next: Vec<Transition>,
+    timer: Option<JoinHandle<()>>,
+    requested: std::collections::HashSet<String>,
+    check_deep: Option<tokio::time::Instant>,
+    retry_at: Option<tokio::time::Instant>,
+}
+impl Drop for DjAi {
+    fn drop(&mut self) {
+        self.cancel_timer();
+    }
+}
+impl DjAi {
+    fn deck(&self) -> &'static str {
+        if self.on_b { "b" } else { "a" }
+    }
+    fn incoming(&self) -> &'static str {
+        if self.on_b { "a" } else { "b" }
+    }
+    fn plan(&self) -> Value {
+        json!(Plan {
+            running: self.current.is_some(),
+            manual: self.manual,
+            safe_mode: self.next.first().is_some_and(|t| t.safe_mode),
+            current: self.current.clone(),
+            next: self.next.clone()
+        })
+    }
+    fn announce(&self, ctx: &Ctx) {
+        ctx.announce("dj.ai.plan", self.plan());
+    }
+    fn cancel_timer(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.abort();
+        }
+    }
+    fn halt(&mut self, ctx: &Ctx, manual: bool) {
+        self.cancel_timer();
+        self.current = None;
+        self.remaining.clear();
+        self.next.clear();
+        self.manual = manual;
+        self.requested.clear();
+        self.check_deep = None;
+        self.retry_at = None;
+        self.announce(ctx);
+    }
+    fn monitor(&mut self, ctx: Ctx) {
+        self.cancel_timer();
+        self.timer = Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if let Outcome::Error(e) = ctx.ask("dj.ai", "tick", json!({})).await
+                    && matches!(e.code, ErrorCode::NotInstalled | ErrorCode::Denied)
+                {
+                    break;
+                }
+            }
+        }));
+    }
+    async fn begin(&mut self, ctx: &Ctx, p: Start) -> Result<Value> {
+        if p.playlist_id.is_empty() || !valid(&p.energy_style) {
+            return Err(bad());
+        }
+        let list = ask(ctx, "playlists", "get", json!({"id":p.playlist_id})).await?;
+        let mut songs: VecDeque<String> = parse(list["song_ids"].clone())?;
+        let first = songs.pop_front().ok_or_else(bad)?;
+        if self.current.is_some() {
+            self.end(ctx).await?;
+        }
+        dj(ctx, "set_auto", json!({"on":true})).await?;
+        self.on_b = false;
+        self.current = Some(first.clone());
+        self.remaining = songs;
+        self.manual = false;
+        self.style = p.energy_style;
+        let result = async {
+            dj(ctx, "load", json!({"deck":"a","song":first})).await?;
+            dj(ctx, "play", json!({"deck":"a"})).await?;
+            self.schedule(ctx, false).await
+        }
+        .await;
+        if let Err(e) = result {
+            let _ = dj(ctx, "set_auto", json!({"on":false})).await;
+            self.halt(ctx, false);
+            return Err(e);
+        }
+        if self.current.is_some() {
+            self.monitor(ctx.clone());
+        }
+        Ok(self.plan())
+    }
+    async fn end(&mut self, ctx: &Ctx) -> Result<()> {
+        if self.current.is_some() {
+            dj(ctx, "set_auto", json!({"on":false})).await?;
+        }
+        self.halt(ctx, false);
+        Ok(())
+    }
+    async fn state(&mut self, ctx: &Ctx) -> Result<Value> {
+        let state = dj(ctx, "state", json!({})).await?;
+        if state["manual"] != false {
+            self.halt(ctx, true);
+            return Err(denied());
+        }
+        Ok(state)
+    }
+    async fn schedule(&mut self, ctx: &Ctx, immediate: bool) -> Result<()> {
+        let state = self.state(ctx).await?;
+        if state["transitioning"] == true {
+            return Err(busy());
+        }
+        let current = self.current.as_deref().ok_or_else(bad)?;
+        let mut track_now = track(ctx, current).await?;
+        track_now["position"] = state[self.deck()]["seconds"].clone();
+        for k in ["duration", "bpm"] {
+            if state[self.deck()][k].as_f64().is_some_and(|n| n > 0.) {
+                track_now[k] = state[self.deck()][k].clone();
+            }
+        }
+        let mut upcoming = vec![];
+        let mut requests = vec![];
+        for id in self.remaining.iter().take(3) {
+            if let Ok(t) = track(ctx, id).await {
+                upcoming.push(t);
+            }
+        }
+        for r in &self.queue.pending {
+            if let Ok(mut t) = track(ctx, &r.song).await {
+                t["request"] = json!(r.id);
+                t["play_next"] = json!(Some(&r.id) == self.queue.next.as_ref());
+                requests.push(t);
+            }
+        }
+        let mut next: Vec<Transition> =
+            planner::plan(&track_now, &upcoming, &requests, &self.style)
+                .into_iter()
+                .take(3)
+                .map(parse)
+                .collect::<Result<_>>()?;
+        if let Some(t) = next.first_mut() {
+            if immediate {
+                t.at_seconds = 0.;
+            }
+            if state[self.incoming()]["song"] != t.song {
+                dj(ctx, "load", json!({"deck":self.incoming(),"song":t.song})).await?;
+            }
+            dj(
+                ctx,
+                "transition",
+                json!({"deck":self.incoming(),"at_seconds":t.at_seconds,
+                "duration":t.duration,"cue_seconds":t.cue_seconds}),
+            )
+            .await?;
+        } else if state["scheduled"] == true {
+            dj(ctx, "cancel_transition", json!({})).await?;
+        }
+        let mut missing = Vec::new();
+        for t in std::iter::once(&track_now)
+            .chain(upcoming.iter())
+            .chain(requests.iter())
+        {
+            if let Some(song) = t["id"].as_str()
+                && (song == current || next.iter().any(|entry| entry.song == song))
+                && !t["downbeats"][0].is_number()
+                && self.requested.insert(song.to_owned())
+            {
+                missing.push(song);
+            }
+        }
+        self.check_deep = next
+            .first()
+            .filter(|t| t.safe_mode && !immediate)
+            .map(|_| tokio::time::Instant::now() + Duration::from_secs(5));
+        if !missing.is_empty() {
+            let left = next.first().map_or(30., |t| {
+                t.at_seconds - track_now["position"].as_f64().unwrap_or_default()
+            });
+            let _ = ctx
+                .ask(
+                    "genius",
+                    "need",
+                    json!({"ids":missing,"within_s":left.max(1.).floor() as u32}),
+                )
+                .await;
+        }
+        self.next = next;
+        self.retry_at = None;
+        self.announce(ctx);
+        Ok(())
+    }
+    async fn advance(&mut self, ctx: &Ctx) -> Result<()> {
+        if self.current.is_none() {
+            return Ok(());
+        }
+        let state = self.state(ctx).await?;
+        if state["scheduled"] == true
+            && state["transitioning"] != true
+            && self
+                .check_deep
+                .is_some_and(|time| tokio::time::Instant::now() >= time)
+            && let Some(t) = self.next.first()
+            && t.at_seconds - state[self.deck()]["seconds"].as_f64().unwrap_or_default() > 10.
+        {
+            self.check_deep = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+            let mut ready = true;
+            for id in [self.current.as_deref().ok_or_else(bad)?, &t.song] {
+                if !matches!(ctx.ask("genius","result",json!({"id":id})).await, Outcome::Ok(v) if v["downbeats"]["value"][0].is_number())
+                {
+                    ready = false;
+                    break;
+                }
+            }
+            if ready {
+                return self.schedule(ctx, false).await;
+            }
+        }
+        if state["transitioning"] == true || state["scheduled"] == true {
+            return Ok(());
+        }
+        if let Some(done) = self.next.first().filter(|t| {
+            state[self.incoming()]["song"] == t.song && state[self.incoming()]["playing"] == true
+        }) {
+            if let Some(id) = &done.request {
+                let mut q = self.queue.clone();
+                q.remove(id);
+                q.save(ctx)?;
+                self.queue = q;
+            } else if let Some(i) = self.remaining.iter().position(|s| *s == done.song) {
+                self.remaining.remove(i);
+            }
+            self.current = Some(done.song.clone());
+            self.on_b = !self.on_b;
+            self.next.clear();
+            return self.prepare_following(ctx).await;
+        }
+        if state[self.deck()]["playing"] == false {
+            return self.end(ctx).await;
+        }
+        if self
+            .retry_at
+            .is_none_or(|retry| tokio::time::Instant::now() >= retry)
+            && (!self.next.is_empty() || self.retry_at.is_some())
+        {
+            self.prepare_following(ctx).await?;
+        }
+        Ok(())
+    }
+    async fn prepare_following(&mut self, ctx: &Ctx) -> Result<()> {
+        // A transient load failure after a handoff must not strand the new deck.
+        let result = self.schedule(ctx, false).await;
+        if result.is_err() && self.current.is_some() {
+            self.retry_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
+        }
+        result
+    }
+    async fn queue_action(&mut self, ctx: &Ctx, method: &str, params: Value) -> Result<Value> {
+        let mut queue = self.queue.clone();
+        let mut result = Value::Null;
+        match method {
+            "add_request" => {
+                let request: AddRequest = parse(params)?;
+                if !valid(&request.song) || !valid(&request.from) {
+                    return Err(bad());
+                }
+                ask(ctx, "library", "song", json!({"id":request.song})).await?;
+                result = json!(queue.add(request)?);
+            }
+            "block" => {
+                let Block { guest } = parse(params)?;
+                if !valid(&guest) {
+                    return Err(bad());
+                }
+                queue.block(guest);
+            }
+            "play_next" | "mix_now" | "remove_request" => {
+                let SelectRequest { request } = parse(params)?;
+                if !queue.pending.iter().any(|r| r.id == request) {
+                    return Err(ApiError::new(
+                        ErrorCode::NotFound,
+                        "This request is no longer waiting.",
+                    ));
+                }
+                if method == "remove_request" {
+                    queue.remove(&request);
+                } else {
+                    queue.next = Some(request);
+                }
+            }
+            _ => {
+                return Err(ApiError::new(
+                    ErrorCode::NotImplemented,
+                    "Unknown automatic DJ method.",
+                ));
+            }
+        }
+        queue.save(ctx)?;
+        self.queue = queue;
+        if self.current.is_some() {
+            match self.schedule(ctx, method == "mix_now").await {
+                Err(e) if !self.manual && e.code != ErrorCode::Busy => return Err(e),
+                _ => (),
+            }
+        }
+        Ok(result)
+    }
+    async fn run(&mut self, ctx: &Ctx, req: Request) -> Result<Value> {
+        if req.method == "tick" {
+            if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="dj.ai") {
+                return Err(denied());
+            }
+            self.advance(ctx).await?;
+            return Ok(Value::Null);
+        }
+        if !matches!(&req.origin, Origin::LocalUi)
+            && !matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"|"companion"))
+        {
+            return Err(denied());
+        }
+        match req.method.as_str() {
+            "start" => self.begin(ctx, parse(req.params)?).await,
+            "stop" => {
+                self.end(ctx).await?;
+                Ok(Value::Null)
+            }
+            "skip" => {
+                if self.current.is_none() {
+                    return Err(bad());
+                }
+                if self.next.is_empty() {
+                    self.end(ctx).await?;
+                } else {
+                    self.schedule(ctx, true).await?;
+                }
+                Ok(Value::Null)
+            }
+            "plan" => Ok(self.plan()),
+            "requests" => Ok(json!(self.queue.pending)),
+            m => self.queue_action(ctx, m, req.params).await,
+        }
+    }
+}
+#[async_trait]
+impl Engine for DjAi {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "dj.ai".parse().unwrap(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            methods: [
+                "start",
+                "stop",
+                "skip",
+                "plan",
+                "requests",
+                "add_request",
+                "play_next",
+                "mix_now",
+                "remove_request",
+                "block",
+                "tick",
+            ]
+            .into_iter()
+            .map(|name| MethodSpec {
+                name: name.into(),
+                allowed: if name == "tick" {
+                    vec![OriginKind::Engine]
+                } else {
+                    vec![OriginKind::LocalUi, OriginKind::Engine]
+                },
+                timeout_ms: 120000,
+            })
+            .collect(),
+            topics: vec!["dj.ai.plan".into(), "dj.ai.requests".into()],
+            module: Some("dj".parse().unwrap()),
+            depends_on: ["dj", "library", "playlists"]
+                .into_iter()
+                .map(|s| s.parse().unwrap())
+                .collect(),
+        }
+    }
+    async fn start(&mut self, ctx: Ctx) -> Result<()> {
+        self.queue = Queue::load(&ctx.data_dir())?;
+        Ok(())
+    }
+    async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        match self.run(ctx, req).await {
+            Ok(v) => Outcome::Ok(v),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+    async fn stop(&mut self) {
+        self.cancel_timer();
+    }
+}

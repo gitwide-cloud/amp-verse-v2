@@ -1,4 +1,6 @@
+pub use amp_engine_sdk::Engine as DynEngine;
 use amp_engine_sdk::*;
+use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -8,15 +10,17 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 type Job = (Request, oneshot::Sender<Outcome>);
 struct Entry {
     manifest: Manifest,
     state: &'static str,
+    removal: Option<watch::Sender<bool>>,
     tx: Option<mpsc::Sender<Job>>,
 }
 struct Inner {
+    edition: Edition,
     profile: PathBuf,
     settings: Mutex<Value>,
     registry: Mutex<BTreeMap<EngineId, Entry>>,
@@ -34,6 +38,9 @@ fn failed() -> ApiError {
 }
 impl Core {
     pub fn new(profile: PathBuf) -> io::Result<Self> {
+        Self::with_edition(profile, Edition::Lite)
+    }
+    pub fn with_edition(profile: PathBuf, edition: Edition) -> io::Result<Self> {
         fs::create_dir_all(profile.join("logs"))?;
         let settings = match fs::read(profile.join("settings.json")) {
             Ok(bytes) => serde_json::from_slice::<Value>(&bytes)?,
@@ -48,6 +55,7 @@ impl Core {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
                 "manifest",
+                "modules",
                 "ping",
                 "settings.get",
                 "settings.set",
@@ -56,6 +64,7 @@ impl Core {
             .map(MethodSpec::local)
             .into(),
             topics: vec!["core.engines".into()],
+            module: None,
             depends_on: vec![],
         };
         let registry = BTreeMap::from([(
@@ -63,11 +72,13 @@ impl Core {
             Entry {
                 manifest,
                 state: "running",
+                removal: None,
                 tx: None,
             },
         )]);
         Ok(Self(Arc::new(Inner {
             profile,
+            edition,
             settings: Mutex::new(settings),
             registry: Mutex::new(registry),
             bus: broadcast::channel(1024).0,
@@ -91,7 +102,41 @@ impl Core {
         &self,
         make: impl Fn() -> E + Send + 'static,
     ) -> Result<(), ApiError> {
-        let engine = make();
+        self.spawn(Box::new(make()), Some(Box::new(move || Box::new(make()))))
+            .await
+    }
+    pub async fn install_dyn(&self, engine: Box<dyn DynEngine>) -> Result<(), ApiError> {
+        self.spawn(engine, None).await
+    }
+    pub async fn remove(&self, id: &EngineId) -> Result<(), ApiError> {
+        let signal = {
+            let reg = self.0.registry.lock().unwrap();
+            let entry = reg.get(id).ok_or_else(|| {
+                ApiError::new(ErrorCode::NotInstalled, "Engine is not installed.")
+            })?;
+            let signal = entry.removal.clone().ok_or_else(|| {
+                ApiError::new(ErrorCode::Denied, "Built-in engines cannot be removed.")
+            })?;
+            signal.send_replace(true);
+            signal
+        };
+        signal.closed().await;
+        let mut reg = self.0.registry.lock().unwrap();
+        if reg
+            .get(id)
+            .and_then(|e| e.removal.as_ref())
+            .is_some_and(|s| s.same_channel(&signal))
+        {
+            reg.remove(id);
+        }
+        Ok(())
+    }
+    async fn spawn(
+        &self,
+        engine: Box<dyn Engine>,
+        restart: Option<Box<dyn Fn() -> Box<dyn Engine> + Send>>,
+    ) -> Result<(), ApiError> {
+        let (signal, mut removed) = watch::channel(false);
         let manifest = engine.manifest();
         let id = manifest.id.clone();
         let dir = self.0.profile.join("engines").join(id.as_str());
@@ -113,6 +158,7 @@ impl Core {
                 Entry {
                     manifest,
                     state: "starting",
+                    removal: restart.is_none().then_some(signal),
                     tx: Some(tx),
                 },
             );
@@ -121,40 +167,58 @@ impl Core {
         let (ready, wait) = oneshot::channel();
         tokio::spawn(async move {
             let mut ready = Some(ready);
+            let dynamic = restart.is_none();
             let mut previous = None;
             let mut engine = engine;
             loop {
                 let mut job = None;
-                let run = async {
-                    engine.start(ctx.clone()).await?;
-                    core.state(&id, "running");
-                    if let Some(signal) = ready.take() {
-                        let _ = signal.send(Ok(()));
-                    }
-                    while let Some((req, reply)) = rx.recv().await {
-                        if reply.is_closed() {
-                            continue;
+                let supervised = async {
+                    let run = async {
+                        engine.start(ctx.clone()).await?;
+                        core.state(&id, "running");
+                        if let Some(signal) = ready.take() {
+                            let _ = signal.send(Ok(()));
                         }
-                        job = Some(reply);
-                        let result = engine.handle(req, &ctx).await;
-                        let _ = job.take().unwrap().send(result);
+                        while let Some((req, reply)) = rx.recv().await {
+                            if reply.is_closed() {
+                                continue;
+                            }
+                            job = Some(reply);
+                            let result = engine.handle(req, &ctx).await;
+                            let _ = job.take().unwrap().send(result);
+                        }
+
+                        Ok::<(), ApiError>(())
+                    };
+
+                    tokio::select! {
+                        biased;
+                        _ = removed.changed(), if dynamic => (),
+                        status = run => status?,
                     }
+                    rx.close();
+                    while rx.try_recv().is_ok() {}
+                    drop(job.take());
                     engine.stop().await;
                     Ok::<(), ApiError>(())
                 };
-                use futures_util::FutureExt;
-                match std::panic::AssertUnwindSafe(run).catch_unwind().await {
+                match std::panic::AssertUnwindSafe(supervised)
+                    .catch_unwind()
+                    .await
+                {
                     Ok(Ok(())) => {
                         core.state(&id, "stopped");
                         break;
                     }
                     Err(_)
-                        if previous
-                            .is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(60)) =>
+                        if restart.is_some()
+                            && previous.is_none_or(|t: Instant| {
+                                t.elapsed() >= Duration::from_secs(60)
+                            }) =>
                     {
                         previous = Some(Instant::now());
                         core.state(&id, "restarting");
-                        engine = make();
+                        engine = restart.as_ref().unwrap()();
                     }
                     _ => {
                         core.state(&id, "failed");
@@ -200,11 +264,14 @@ impl Core {
         Reply { id, outcome }
     }
     async fn route(&self, req: Request, record: &mut Value) -> Outcome {
-        let (tx, ms) = {
+        let (tx, ms, removal) = {
             let reg = self.0.registry.lock().unwrap();
             let Some(entry) = reg.get(&req.engine) else {
                 return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed.");
             };
+            if entry.removal.as_ref().is_some_and(|s| *s.borrow()) {
+                return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed.");
+            }
             let Some(spec) = entry.manifest.methods.iter().find(|m| m.name == req.method) else {
                 return Outcome::error(ErrorCode::NotImplemented, "Method is not implemented.");
             };
@@ -215,7 +282,7 @@ impl Core {
             if !matches!(entry.state, "running" | "restarting") {
                 return Outcome::Error(failed());
             }
-            (entry.tx.clone(), spec.timeout_ms)
+            (entry.tx.clone(), spec.timeout_ms, entry.removal.clone())
         };
         let work = async {
             if req.engine.as_str() == "core" {
@@ -233,13 +300,61 @@ impl Core {
                 Err(_) => Outcome::Error(failed()),
             }
         };
-        tokio::time::timeout(Duration::from_millis(ms), work)
+        let outcome = tokio::time::timeout(Duration::from_millis(ms), work)
             .await
-            .unwrap_or_else(|_| Outcome::error(ErrorCode::Timeout, "Request timed out."))
+            .unwrap_or_else(|_| Outcome::error(ErrorCode::Timeout, "Request timed out."));
+        if removal.is_some_and(|s| *s.borrow()) {
+            return Outcome::error(ErrorCode::NotInstalled, "Engine is not installed.");
+        }
+        outcome
+    }
+    fn modules(&self) -> Vec<ModuleInfo> {
+        let registry = self.0.registry.lock().unwrap();
+        let mut modules = Vec::new();
+        for entry in registry.values() {
+            let Some(id) = &entry.manifest.module else {
+                continue;
+            };
+            let (owner, name, group, order) = match id.as_str() {
+                "music" => ("player", "Music", MenuGroup::Main, 0),
+                "library" => ("library", "Library", MenuGroup::Main, 1),
+                "dj" => ("dj", "DJ", MenuGroup::Main, 2),
+                "settings" => ("ui", "Settings", MenuGroup::Bottom, 1000),
+                "cast" if entry.removal.is_none() => ("cast", "Cast", MenuGroup::Main, 3),
+                "remote" if entry.removal.is_none() => ("remote", "Remote", MenuGroup::Main, 4),
+                other => (other, other, MenuGroup::Addons, 100),
+            };
+            if entry.manifest.id.as_str() != owner {
+                continue;
+            }
+            let engines = registry
+                .values()
+                .filter(|e| e.manifest.module.as_ref() == Some(id) && e.state == "running")
+                .map(|e| e.manifest.id.clone())
+                .collect();
+            modules.push(ModuleInfo {
+                edition: self.0.edition.clone(),
+                id: id.clone(),
+                name: name.into(),
+                title: name.to_uppercase(),
+                kind: if group == MenuGroup::Addons {
+                    ModuleKind::Addon
+                } else {
+                    ModuleKind::BuiltIn
+                },
+                state: entry.state.into(),
+                engines,
+                menu: ModuleMenu { group, order },
+                contributions_in: Vec::new(),
+            });
+        }
+        modules.sort_by_key(|m| m.menu.order);
+        modules
     }
     fn builtin(&self, req: Request) -> Outcome {
         let p = req.params;
         match req.method.as_str() {
+            "modules" => Outcome::Ok(json!(self.modules())),
             "ping" => Outcome::Ok(json!("pong")),
             "manifest" => Outcome::Ok(Value::Array(
                 self.0
@@ -274,8 +389,8 @@ impl Core {
                 if req.method == "settings.get" {
                     return Outcome::Ok(self.get(&id));
                 }
-                if id.as_str() == "genius" {
-                    return Outcome::error(ErrorCode::Denied, "Use Genius setup.");
+                if matches!(id.as_str(), "genius" | "server") {
+                    return Outcome::error(ErrorCode::Denied, "Use engine setup.");
                 }
                 if !p["value"].is_object() {
                     return Outcome::error(ErrorCode::BadParams, "Settings must be an object.");
@@ -313,9 +428,7 @@ impl Core {
 #[async_trait::async_trait]
 impl Backend for Core {
     fn announce(&self, id: &EngineId, topic: &str, data: Value) {
-        if !topic
-            .strip_prefix(id.as_str())
-            .is_some_and(|s| s.starts_with('.'))
+        if !matches!(topic.rsplit_once('.'),Some((owner,name)) if owner==id.as_str() && !name.is_empty())
         {
             return;
         }
@@ -345,6 +458,20 @@ impl Backend for Core {
         )
         .await
         .outcome
+    }
+    async fn companion(&self, from: &EngineId, request: Request) -> Outcome {
+        if from.as_str() != "server" {
+            return Outcome::error(ErrorCode::Denied, "Companion authorization required.");
+        }
+        self.request(request, Origin::Companion).await.outcome
+    }
+    async fn paired(&self, from: &EngineId, device: String, request: Request) -> Outcome {
+        if from.as_str() != "server" || device.is_empty() {
+            return Outcome::error(ErrorCode::Denied, "Device authentication required.");
+        }
+        self.request(request, Origin::PairedDevice { device })
+            .await
+            .outcome
     }
     fn get(&self, id: &EngineId) -> Value {
         self.0

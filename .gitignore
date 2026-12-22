@@ -11,3 +11,8 @@ AUDIT_REVIEW_REPORT.md
 *.pem
 .env*
 /hosts/desktop/gen/
+/hosts/android/gen/
+*.keystore
+*.jks
+*.apk
+*.aab

@@ -1,4 +1,4 @@
-use amp_api::*;
+use amp_api::{contributions::*, *};
 use ts_rs::{Config, TS};
 fn main() {
     let cfg = Config::default().with_large_int("number");
@@ -10,6 +10,19 @@ fn main() {
         ErrorCode::decl(&cfg),
         ApiError::decl(&cfg),
         Outcome::decl(&cfg),
+        FilterGroup::decl(&cfg),
+        ActionTarget::decl(&cfg),
+        FilterParam::decl(&cfg),
+        FilterContribution::decl(&cfg),
+        StemContribution::decl(&cfg),
+        LibraryAction::decl(&cfg),
+        ViewContribution::decl(&cfg),
+        ServiceContribution::decl(&cfg),
+        Edition::decl(&cfg),
+        ModuleInfo::decl(&cfg),
+        ModuleKind::decl(&cfg),
+        ModuleMenu::decl(&cfg),
+        MenuGroup::decl(&cfg),
         Manifest::decl(&cfg),
         MethodSpec::decl(&cfg),
         Request::decl(&cfg),

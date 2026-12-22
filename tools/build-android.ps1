@@ -1,0 +1,40 @@
+#requires -Version 7.3
+[CmdletBinding()]
+param([ValidateSet("lite","full")][string]$Edition="lite")
+$ErrorActionPreference="Stop"
+$PSNativeCommandUseErrorActionPreference=$true
+foreach ($name in "ANDROID_HOME","NDK_HOME","JAVA_HOME") {
+    $path=[Environment]::GetEnvironmentVariable($name)
+    if (!$path -or !(Test-Path -LiteralPath $path -PathType Container)) { throw "Missing $name" }
+}
+$root=Split-Path $PSScriptRoot
+Push-Location $root
+try {
+    node tools/check-android.mjs
+    pnpm --dir ui install --frozen-lockfile
+    pnpm --dir ui -r build
+    Set-Location hosts/android
+    $manifest="gen/android/app/src/main/AndroidManifest.xml"
+    if (!(Test-Path -LiteralPath $manifest)) {
+        pnpm dlx @tauri-apps/cli@2.13.1 android init --ci --skip-targets-install
+    }
+    $xml=Get-Content -LiteralPath $manifest -Raw
+    if (!$xml.Contains("android.intent.category.LEANBACK_LAUNCHER") -or !$xml.Contains("android.intent.category.LAUNCHER")) {
+        throw "Generated project lacks the TV or phone launcher"
+    }
+    if (!$xml.Contains("android.hardware.touchscreen")) {
+        $xml=$xml.Replace("<application",'<uses-feature android:name="android.hardware.touchscreen" android:required="false" />'+"`n    <application")
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
+    [xml]$parsed=Get-Content -LiteralPath $manifest -Raw
+    if (!$parsed.manifest.application) { throw "Invalid Android application manifest" }
+    $started=[DateTime]::UtcNow.AddSeconds(-2)
+    pnpm dlx @tauri-apps/cli@2.13.1 android build --apk --target aarch64 x86_64 --features $Edition
+    $outputs=@(Get-ChildItem gen/android/app/build/outputs/apk -Recurse -Filter "*-release-unsigned.apk" -File | Where-Object LastWriteTimeUtc -ge $started)
+    if ($outputs.Count -ne 1) { throw "Expected a single fresh unsigned universal APK" }
+    $destination=Join-Path $root "target/android"
+    New-Item -ItemType Directory -Force $destination | Out-Null
+    Copy-Item -LiteralPath $outputs[0].FullName -Destination (Join-Path $destination "amp-verse-$Edition-unsigned.apk") -PassThru
+} finally {
+    Pop-Location
+}

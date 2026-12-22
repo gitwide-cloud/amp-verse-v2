@@ -10,6 +10,15 @@ const RATE: u64 = 48_000;
 const MAX_FRAMES: u64 = 256 * 1024 * 1024 / 8;
 const INVALID: &str = "Cannot decode this audio file.";
 
+/// Lab and DJ bipolar filter knob. Zero is bypass at 20 kHz.
+pub fn filter_hz(filter: f32) -> f32 {
+    if filter <= 0. {
+        20000. * (80f32 / 20000.).powf(-filter)
+    } else {
+        20. * 600f32.powf(filter)
+    }
+}
+
 pub fn decode(path: &Path) -> Result<Vec<f32>, String> {
     let mut song = Vec::new();
     blocks(path, 0., |samples, _| {
@@ -140,8 +149,8 @@ pub fn blocks(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn tone() -> tempfile::NamedTempFile {
+#[cfg(any(test, feature = "fixture"))]
+pub fn tone() -> tempfile::NamedTempFile {
     let file = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
     let mut bytes = b"RIFF".to_vec();
     bytes.extend(16036u32.to_le_bytes());

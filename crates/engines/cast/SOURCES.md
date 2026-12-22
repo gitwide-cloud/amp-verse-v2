@@ -1,0 +1,3 @@
+Ported crates/amp-core/src/dlna.rs from gitwide-cloud/amp-verse at 0312c7751c4af41de83697e278581619bbdf7c0e. Changed the advertised media type to WAV to match the live PCM stream.
+
+Adapted Google Cast V2 namespaces, default media receiver, framing, launch/load sequence, heartbeat and fake receiver expectations from apps/amp-cast/src/google_cast.rs at 0312c7751c4af41de83697e278581619bbdf7c0e. The v2 controller uses the existing tokio-rustls stack with explicit receiver fingerprints and a bounded CastMessage codec. It does not include v1's HTTP routes, browser state, mDNS library or diagnostic UI.

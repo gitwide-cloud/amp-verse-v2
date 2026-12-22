@@ -114,6 +114,19 @@ async fn phone_cache_and_outbox_survive_restart() {
         "analyze"
     );
     f.replies.lock().unwrap().clear();
+    for (method, params) in [
+        ("set_key", json!({"id":"track","key":"99X"})),
+        ("set_grid", json!({"id":"track","grid":{"bpm":-1}})),
+        (
+            "feedback",
+            json!({"id":"track","kind":"unknown","features":{},"before":0,"after":1}),
+        ),
+        ("accept_id", json!({"id":"track","candidate":"not-an-id"})),
+        ("set_tags", json!({"id":"track","tags":null})),
+    ] {
+        assert!(g.dispatch(req(method, params), &c).await.is_err());
+    }
+    assert_eq!(g.db().unwrap().status().unwrap()["outbox"], 0);
     for key in ["8A", "9B"] {
         g.dispatch(req("set_key", json!({"id":"track","key":key})), &c)
             .await
@@ -203,6 +216,7 @@ impl Engine for Stub {
             id: self.0.parse().unwrap(),
             version: "1.0.0".into(),
             topics: vec![],
+            module: None,
             depends_on: vec![],
             methods: [
                 "song",

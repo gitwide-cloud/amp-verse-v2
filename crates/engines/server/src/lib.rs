@@ -1,0 +1,575 @@
+mod access;
+mod auth;
+mod backup;
+mod commands;
+mod companion;
+pub mod transport;
+pub mod wire;
+use amp_engine_sdk::*;
+pub use backup::apply_pending;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::SigningKey;
+use rand::rngs::OsRng;
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use wire::*;
+type Result<T> = std::result::Result<T, ApiError>;
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::BadParams, "Check the server parameters.")
+}
+fn denied() -> ApiError {
+    ApiError::new(ErrorCode::Denied, "Access was denied.")
+}
+fn failed() -> ApiError {
+    ApiError::new(ErrorCode::Failed, "Server operation failed.")
+}
+fn atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| failed())?;
+    temp.write_all(data).map_err(|_| failed())?;
+    temp.as_file().sync_all().map_err(|_| failed())?;
+    temp.persist(dir.join(name)).map_err(|_| failed())?;
+    Ok(())
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn lan(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(a) => a.is_loopback() || a.is_private(),
+        IpAddr::V6(a) => a.is_loopback() || a.is_unique_local(),
+    }
+}
+fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|_| bad())
+}
+fn ok(o: Outcome) -> Result<Value> {
+    match o {
+        Outcome::Ok(v) => Ok(v),
+        Outcome::Error(e) => Err(e),
+    }
+}
+struct Listener {
+    task: tokio::task::JoinHandle<()>,
+    certificate: String,
+    address: SocketAddr,
+}
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.task.abort()
+    }
+}
+#[derive(Default)]
+pub struct Server {
+    commands: commands::Commands,
+    poller: Option<companion::Poll>,
+    host: bool,
+    auth: Option<auth::Auth>,
+    listener: Option<Listener>,
+    admin: access::Guard,
+    peer: Option<Peer>,
+    key: Option<SigningKey>,
+    profile: PathBuf,
+}
+#[cfg(all(not(test), not(target_os = "android")))]
+fn vault(peer: &Peer) -> Result<keyring::Entry> {
+    keyring::Entry::new("cloud.gitwide.ampverse.device", &peer.device).map_err(|_| failed())
+}
+impl Server {
+    pub fn new(host: bool) -> Self {
+        Self {
+            host,
+            ..Self::default()
+        }
+    }
+    fn registry(&mut self) -> Result<&mut auth::Auth> {
+        self.auth.as_mut().ok_or_else(denied)
+    }
+    async fn listen(&mut self, ctx: &Ctx) -> Result<&Listener> {
+        if !self.host {
+            return Err(denied());
+        }
+        if self.listener.is_none() {
+            #[cfg(test)]
+            let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+            #[cfg(not(test))]
+            let bind: SocketAddr = std::env::var("AMP_PAIR_BIND")
+                .unwrap_or_else(|_| "127.0.0.1:18791".into())
+                .parse()
+                .map_err(|_| bad())?;
+            if !lan(bind.ip()) {
+                return Err(denied());
+            }
+            let (task, certificate, address) = transport::listen(ctx.clone(), bind).await?;
+            self.listener = Some(Listener {
+                task,
+                certificate,
+                address,
+            });
+        }
+        self.listener.as_ref().ok_or_else(failed)
+    }
+    async fn invite(&mut self, ctx: &Ctx) -> Result<Value> {
+        let l = self.listen(ctx).await?;
+        let address = l.address.to_string();
+        let certificate = l.certificate.clone();
+        let fingerprint = transport::fingerprint(&certificate)?;
+        let code = self.registry()?.pair_start(now())?;
+        let payload = json!({"address":address,"certificate":certificate,"code":code}).to_string();
+        let qr_svg = qrcode::QrCode::new(payload)
+            .map_err(|_| failed())?
+            .render::<qrcode::render::svg::Color>()
+            .build();
+        Ok(json!(Invite {
+            code,
+            address,
+            certificate,
+            fingerprint,
+            qr_svg
+        }))
+    }
+    fn finish(&mut self, p: Value) -> Result<Value> {
+        let p: PairFinish = parse(p)?;
+        let device = self
+            .registry()?
+            .pair_finish(&p.code, &p.device_key, now())?;
+        Ok(json!({"device":device}))
+    }
+    async fn connect(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
+        if self.host || cfg!(target_os = "android") {
+            return Err(denied());
+        }
+        let Connect {
+            address,
+            certificate,
+            code,
+        } = parse(p)?;
+        if !lan(address.ip()) || certificate.len() > 8192 {
+            return Err(bad());
+        }
+        let key = auth::device_key()?;
+        let packet = json!({"method":"pair_finish","params":{"code":code,"device_key":STANDARD.encode(key.verifying_key().to_bytes())}});
+        let v = transport::send(address, &certificate, packet).await?;
+        let device = v["device"].as_str().ok_or_else(failed)?.to_owned();
+        let peer = Peer {
+            address,
+            certificate,
+            device,
+        };
+        #[cfg(all(not(test), not(target_os = "android")))]
+        vault(&peer)?
+            .set_secret(&key.to_bytes())
+            .map_err(|_| failed())?;
+        let mut s = ctx.settings().get();
+        s["peer"] = json!(peer);
+        // Pairing a different server invalidates the previous server's fallback.
+        s["remote"] = Value::Null;
+        ctx.settings().set(s)?;
+        self.peer = Some(peer);
+        self.key = Some(key);
+        Ok(v)
+    }
+    async fn send(&self, ctx: &Ctx, m: &str, p: Value) -> Result<Value> {
+        let peer = self.peer.as_ref().ok_or_else(denied)?;
+        let key = self.key.as_ref().ok_or_else(denied)?;
+        let packet = auth::sign(key, &peer.device, m, p, now());
+        transport::send_paired(ctx, peer, packet).await
+    }
+    async fn incoming(&mut self, ctx: &Ctx, peer: SocketAddr, packet: &Value) -> Result<Value> {
+        let local = lan(peer.ip());
+        let method = packet["method"].as_str().ok_or_else(bad)?;
+        let p = packet["params"].clone();
+        if method == "pair_finish" {
+            if !local {
+                return Err(denied());
+            }
+            return self.finish(p);
+        }
+        let config = ctx.settings().get();
+        if !local && config["remote"]["mode"].as_str().unwrap_or("off") == "off" {
+            return Err(denied());
+        }
+        let device = self.registry()?.verify(packet, local, now())?;
+        let grant = config["companion"].get(&device);
+        if method == "companion" {
+            if !local || grant != Some(&Value::Bool(true)) {
+                return Err(denied());
+            }
+            return self.action(ctx, p).await;
+        }
+        if grant.is_some() {
+            return Err(denied());
+        }
+        if method == "control" {
+            if !local {
+                return Err(denied());
+            }
+            return ok(ctx
+                .ask(
+                    "remote",
+                    "apply_control",
+                    json!({"ip":peer.ip(),"command":p}),
+                )
+                .await);
+        }
+        if method == "command_next" {
+            if !local {
+                return Err(denied());
+            }
+            return Ok(self.commands.next(&device));
+        }
+        match method {
+            "sync" => sync_page(ctx, parse(p)?).await,
+            "has_song" => match ctx.ask("library", "song", json!({"id":p["id"]})).await {
+                Outcome::Ok(_) => Ok(json!(true)),
+                Outcome::Error(e) if e.code == ErrorCode::NotFound => Ok(json!(false)),
+                Outcome::Error(e) => Err(e),
+            },
+            "stream" => stream(ctx, p).await,
+            "genius_request" => {
+                let method = p["method"].as_str().ok_or_else(bad)?;
+                if method == "upload" {
+                    return self.upload(ctx, &device, &p["params"]);
+                }
+                let req = Request {
+                    id: 0,
+                    engine: "genius".parse().unwrap(),
+                    method: method.into(),
+                    params: p["params"].clone(),
+                    origin: Origin::LocalUi,
+                };
+                ok(ctx.paired(device, req).await)
+            }
+            "devices" | "revoke" | "backups" | "backup_now" => {
+                self.admin.check(
+                    &ctx.data_dir(),
+                    peer.ip(),
+                    p["password"].as_str().ok_or_else(denied)?,
+                    now(),
+                )?;
+                self.manage(method, p)
+            }
+            _ => Err(denied()),
+        }
+    }
+    fn upload(&self, ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {
+        use sha2::{Digest, Sha256};
+        let id = p["id"].as_str().ok_or_else(bad)?;
+        let hash = p["fields"]["content_hash"]["value"]
+            .as_str()
+            .ok_or_else(bad)?;
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(bad());
+        }
+        let name = format!("{:x}.json", Sha256::digest(format!("{device}/{id}/{hash}")));
+        let dir = ctx.data_dir().join("uploads");
+        std::fs::create_dir_all(&dir).map_err(|_| failed())?;
+        atomic(&dir, &name, &serde_json::to_vec(p).map_err(|_| bad())?)?;
+        Ok(json!(true))
+    }
+    fn manage(&mut self, m: &str, p: Value) -> Result<Value> {
+        match m {
+            "devices" => {
+                let d = self.registry()?.devices();
+                if d.is_null() {
+                    return Err(failed());
+                }
+                Ok(d)
+            }
+            "revoke" => {
+                let device = parse::<DeviceId>(p)?.device;
+                self.registry()?.revoke(&device)?;
+                self.commands.revoke(&device);
+                Ok(Value::Null)
+            }
+            "backups" => backup::list(&self.profile),
+            "backup_now" => backup::create(&self.profile),
+            "restore" => backup::restore(&self.profile, &parse::<Restore>(p)?.backup),
+            _ => Err(denied()),
+        }
+    }
+    async fn run(&mut self, ctx: &Ctx, r: Request) -> Result<Value> {
+        let m = r.method.as_str();
+        let p = r.params;
+        let caller = match &r.origin {
+            Origin::Engine { engine } => engine.as_str(),
+            _ => "",
+        };
+        if m == "incoming" && caller == "server" && self.host {
+            let addr: SocketAddr = parse(p["peer"].clone())?;
+            let reply = self.incoming(ctx, addr, &p["packet"]).await;
+            let operation = p["packet"]["method"]
+                .as_str()
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "sync"
+                            | "companion"
+                            | "control"
+                            | "command_next"
+                            | "pair_finish"
+                            | "stream"
+                            | "genius_request"
+                            | "has_song"
+                            | "revoke"
+                            | "devices"
+                            | "backup_now"
+                            | "backups"
+                    )
+                })
+                .unwrap_or("unknown");
+            if self
+                .registry()?
+                .record(Connection {
+                    time: now(),
+                    peer: addr.ip().to_string(),
+                    allowed: reply.is_ok(),
+                    operation: operation.into(),
+                })
+                .is_err()
+            {
+                // The command already ran. Reporting failure could cause a duplicate retry.
+                eprintln!("Could not save the server connection record.");
+            }
+            return reply;
+        }
+        if !self.host && caller == "library" && matches!(m, "catalog_source" | "fetch_catalog") {
+            use sha2::{Digest, Sha256};
+            let peer = self.peer.as_ref().ok_or_else(denied)?;
+            let source = format!("{:x}", Sha256::digest(peer.certificate.as_bytes()));
+            if m == "catalog_source" {
+                return Ok(json!(source));
+            }
+            if p["source"] != source {
+                return Err(denied());
+            }
+            let params: Sync = parse(p)?;
+            let offset = params.catalog_offset.ok_or_else(bad)?;
+            let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
+            return Ok(reply["catalog"].take());
+        }
+        if !self.host && caller == "genius" && matches!(m, "genius_request" | "has_song") {
+            return self.send(ctx, m, p).await;
+        }
+        if !matches!(r.origin, Origin::LocalUi) {
+            return Err(denied());
+        }
+        match m {
+            "control" if !self.host => {
+                let peer = self.peer.as_ref().ok_or_else(denied)?;
+                if !lan(peer.address.ip()) {
+                    return Err(denied());
+                }
+                let key = self.key.as_ref().ok_or_else(denied)?;
+                // Control credentials must never travel to an away-from-home fallback.
+                let packet = auth::sign(key, &peer.device, "control", p, now());
+                transport::send(peer.address, &peer.certificate, packet).await
+            }
+            "connect" => {
+                let result = self.connect(ctx, p).await?;
+                self.poll(ctx)?;
+                relay(ctx);
+                Ok(result)
+            }
+            "accept_commands" if !self.host => {
+                let mut s = ctx.settings().get();
+                s["accept_commands"] = json!(p["on"].as_bool().ok_or_else(bad)?);
+                ctx.settings().set(s)?;
+                self.poll(ctx)?;
+                Ok(Value::Null)
+            }
+            "allow_companion" if self.host => self.allow(ctx, p),
+            "sync" if !self.host => {
+                let result = self.send(ctx, m, p).await?;
+                let mut config = ctx.settings().get();
+                if config["remote"] != result["remote"] {
+                    config["remote"] = result["remote"].clone();
+                    ctx.settings().set(config)?;
+                }
+                relay(ctx);
+                Ok(result)
+            }
+            "remote_status" => Ok(
+                json!({"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
+            ),
+            _ if !self.host => Err(denied()),
+            "pair_start" => self.invite(ctx).await,
+            "pair_finish" => self.finish(p),
+            "set_admin" => {
+                access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
+                Ok(Value::Null)
+            }
+            "set_remote" => {
+                let mode = parse::<Remote>(p)?;
+                if !matches!(
+                    mode.mode.as_str(),
+                    "off" | "direct" | "manual" | "tailscale" | "tunnel"
+                ) {
+                    return Err(bad());
+                }
+                let address = mode.settings["address"].as_str().unwrap_or("");
+                if address.len() > 255
+                    || !address
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+                {
+                    return Err(bad());
+                }
+                let mut config = ctx.settings().get();
+                config["remote"] = json!({"mode":mode.mode,"address":address});
+                ctx.settings().set(config)?;
+                Ok(Value::Null)
+            }
+            "sync" => sync_page(ctx, parse(p)?).await,
+            "connection_log" => {
+                let limit = parse::<Log>(p)?.limit;
+                Ok(json!(match &self.auth {
+                    Some(auth) => auth.history(limit)?,
+                    None => Vec::new(),
+                }))
+            }
+            _ => self.manage(m, p),
+        }
+    }
+}
+async fn sync_page(ctx: &Ctx, params: Sync) -> Result<Value> {
+    let mut result =
+        json!({"since":params.since,"time":now(),"remote":ctx.settings().get()["remote"]});
+    if let Some(offset) = params.catalog_offset {
+        // Keep a typed allowlist at the network boundary too.
+        let rows = ok(ctx
+            .ask(
+                "library",
+                "share_catalog",
+                json!({"offset":offset,"revision":params.catalog_revision,"digest":params.catalog_digest}),
+            )
+            .await)?;
+        let page: CatalogPage = serde_json::from_value(rows).map_err(|_| failed())?;
+        result["catalog"] = json!(page);
+    }
+    Ok(result)
+}
+
+fn relay(ctx: &Ctx) {
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        ctx.ask("genius", "relay", json!({"paired":true})).await;
+    });
+}
+async fn stream(ctx: &Ctx, p: Value) -> Result<Value> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let id = p["id"].as_str().ok_or_else(bad)?;
+    let song = ok(ctx.ask("library", "song", json!({"id":id})).await)?;
+    let mut file = tokio::fs::File::open(song["path"].as_str().ok_or_else(failed)?)
+        .await
+        .map_err(|_| failed())?;
+    let offset = p["offset"].as_u64().ok_or_else(bad)?;
+    let len = file.metadata().await.map_err(|_| failed())?.len();
+    if offset > len {
+        return Err(bad());
+    }
+    file.seek(std::io::SeekFrom::Start(offset))
+        .await
+        .map_err(|_| failed())?;
+    let mut data = vec![0; ((len - offset).min(256 * 1024)) as usize];
+    file.read_exact(&mut data).await.map_err(|_| failed())?;
+    Ok(json!({"data":STANDARD.encode(data),"offset":offset,"length":len}))
+}
+#[async_trait::async_trait]
+impl Engine for Server {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "server".parse().unwrap(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            module: None,
+            depends_on: vec![],
+            topics: vec!["server.command".into()],
+            methods: [
+                "pair_start",
+                "pair_finish",
+                "connect",
+                "control",
+                "devices",
+                "revoke",
+                "sync",
+                "backup_now",
+                "backups",
+                "restore",
+                "remote_status",
+                "set_remote",
+                "connection_log",
+                "set_admin",
+                "allow_companion",
+                "accept_commands",
+                "incoming",
+                "catalog_source",
+                "fetch_catalog",
+                "genius_request",
+                "has_song",
+            ]
+            .map(|m| {
+                let mut s = MethodSpec::local(m);
+                s.timeout_ms = 130000;
+                if matches!(
+                    m,
+                    "incoming" | "catalog_source" | "fetch_catalog" | "genius_request" | "has_song"
+                ) {
+                    s.allowed = vec![OriginKind::Engine]
+                }
+                s
+            })
+            .into(),
+        }
+    }
+    async fn start(&mut self, ctx: Ctx) -> Result<()> {
+        let dir = ctx.data_dir();
+        std::fs::create_dir_all(&dir).map_err(|_| failed())?;
+        self.profile = dir
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(failed)?
+            .to_owned();
+        if self.host {
+            self.auth = Some(auth::Auth::open(&dir)?);
+            if dir.join("devices.sqlite3").exists()
+                && !self
+                    .registry()?
+                    .devices()
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+            {
+                self.listen(&ctx).await?;
+            }
+        } else if !ctx.settings().get()["peer"].is_null() {
+            let peer: Peer = parse(ctx.settings().get()["peer"].clone())?;
+            #[cfg(all(not(test), not(target_os = "android")))]
+            if let Ok(bytes) = vault(&peer)?.get_secret() {
+                self.key = Some(SigningKey::from_bytes(
+                    &bytes.try_into().map_err(|_| failed())?,
+                ));
+            }
+            self.peer = Some(peer);
+        }
+        self.poll(&ctx)
+    }
+    async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
+        match self.run(ctx, r).await {
+            Ok(v) => Outcome::Ok(v),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+    async fn stop(&mut self) {
+        self.poller = None;
+        self.listener = None;
+        self.key = None
+    }
+}
+#[cfg(test)]
+mod tests;

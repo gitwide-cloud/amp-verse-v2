@@ -1,0 +1,24 @@
+{
+  "$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+  "type": "connection",
+  "id": "ampverse-core",
+  "name": "AMP Verse",
+  "shortname": "AMPVerse",
+  "description": "Control AMP Verse playback, DJ decks and guest sessions.",
+  "version": "2.0.0-alpha.13",
+  "license": "MIT",
+  "repository": "https://github.com/gitwide-cloud/amp-verse-v2",
+  "bugs": "https://github.com/gitwide-cloud/amp-verse-v2/issues",
+  "maintainers": [{ "name": "AMP Verse", "github": "gitwide-cloud" }],
+  "runtime": {
+    "type": "node22",
+    "api": "nodejs-ipc",
+    "apiVersion": "2.0.4",
+    "entrypoint": "../main.js",
+    "permissions": { "filesystem": true }
+  },
+  "legacyIds": [],
+  "manufacturer": "AMP Verse",
+  "products": ["AMP Verse v2"],
+  "keywords": ["audio", "music", "dj"]
+}

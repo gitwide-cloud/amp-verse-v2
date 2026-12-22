@@ -1,5 +1,76 @@
 use super::*;
 #[tokio::test]
+async fn stem_switch_uses_core_for_current_song_and_preserves_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("stems/render");
+    std::fs::create_dir_all(&cache).unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().join("player"));
+    let wav = decode::tone();
+    let stem = cache.join("part.wav");
+    let mut bytes = std::fs::read(wav.path()).unwrap();
+    bytes[44..].fill(0);
+    std::fs::write(&stem, bytes).unwrap();
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":wav.path()})),
+    );
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    let spec = player
+        .manifest()
+        .methods
+        .into_iter()
+        .find(|s| s.name == "set_stem")
+        .unwrap();
+    assert_eq!(spec.allowed, vec![OriginKind::LocalUi]);
+    assert!(parse::<SetStem>(json!({"part":"vocals","path":wav.path()})).is_err());
+    call(&mut player, &ctx, "set_output", json!({"device_id":"null"})).await;
+    call(&mut player, &ctx, "play", json!({"song":"one"})).await;
+    call(&mut player, &ctx, "pause", json!({})).await;
+    call(&mut player, &ctx, "seek", json!({"seconds":0.3})).await;
+    assert_eq!(core.calls.lock().unwrap().len(), 1);
+    core.replies.lock().unwrap().insert(
+        "stems.render".into(),
+        Outcome::Ok(json!({"path":wav.path()})),
+    );
+    assert!(player.set_stem(&ctx, StemPart::Vocals).await.is_err());
+    assert_eq!(
+        call(&mut player, &ctx, "state", json!({})).await["part"],
+        "original"
+    );
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("stems.render".into(), Outcome::Ok(json!({"path":stem})));
+    for part in ["vocals", "instrumental", "original"] {
+        call(&mut player, &ctx, "set_stem", json!({"part":part})).await;
+        let state = call(&mut player, &ctx, "state", json!({})).await;
+        assert_eq!(state["state"], "paused");
+        assert_eq!(state["part"], part);
+        assert_eq!(state["song"], "one");
+        assert_eq!(
+            call(&mut player, &ctx, "position", json!({})).await["seconds"],
+            0.3
+        );
+        let mixer = player.mixer.lock().unwrap();
+        assert_eq!(
+            mixer.current.as_ref().unwrap().samples[48020] > 0.1,
+            part == "original"
+        );
+        let calls = core.calls.lock().unwrap();
+        let last = calls.last().unwrap();
+        assert!(matches!(&last.origin,Origin::Engine{engine} if engine.as_str()=="player"));
+        if part == "original" {
+            assert_eq!(last.method, "song");
+        } else {
+            assert_eq!(last.method, "render");
+            assert_eq!(last.params, json!({"id":"one","part":part}));
+        }
+    }
+    player.stop().await;
+}
+#[tokio::test]
 async fn downloaded_episode_requires_podcasts_and_streams_to_null() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("podcasts/downloads");
@@ -190,4 +261,48 @@ fn four_seconds_of_audible_overlap() {
     }
     assert!((3950..=4050).contains(&mixed), "overlap {mixed} ms");
     assert_eq!(m.index, 1);
+}
+
+#[tokio::test]
+async fn remote_play_now_preserves_the_existing_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    let wav = decode::tone();
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":wav.path()})),
+    );
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    call(&mut player, &ctx, "set_output", json!({"device_id":"null"})).await;
+    call(
+        &mut player,
+        &ctx,
+        "set_queue",
+        json!({"ids":["one","two"],"start":0}),
+    )
+    .await;
+    let req = |engine: &str, method: &str| Request {
+        engine: "player".parse().unwrap(),
+        origin: Origin::Engine {
+            engine: engine.parse().unwrap(),
+        },
+        id: 1,
+        method: method.into(),
+        params: json!({"song":"guest"}),
+    };
+    player.run(req("remote", "play"), &ctx).await.unwrap();
+    assert_eq!(player.mixer.lock().unwrap().ids, ["one", "guest", "two"]);
+    assert_eq!(
+        player
+            .run(req("demo", "next"), &ctx)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    player.run(req("remote", "next"), &ctx).await.unwrap();
+    assert_eq!(player.mixer.lock().unwrap().index, 2);
+    player.stop().await;
 }

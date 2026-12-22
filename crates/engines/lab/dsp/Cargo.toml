@@ -1,0 +1,7 @@
+[package]
+name="amp-lab-dsp"
+version="2.0.0-alpha.14"
+edition="2024"
+publish=false
+[dependencies]
+amp-filter-api={path="../../../amp-filter-api"}

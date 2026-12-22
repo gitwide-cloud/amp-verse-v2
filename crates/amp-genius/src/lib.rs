@@ -60,6 +60,7 @@ impl Engine for Genius {
         Manifest {
             id: "genius".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
+            module: Some("library".parse().unwrap()),
             depends_on: deps,
             topics: ["progress", "done", "relearned", "needs_check"]
                 .map(|s| format!("genius.{s}"))
@@ -94,6 +95,24 @@ impl Engine for Genius {
                     "relay" | "set_live" | "complete" => spec.allowed = vec![OriginKind::Engine],
                     "setup" | "setup_status" | "undo" => {}
                     _ => spec.allowed.push(OriginKind::Engine),
+                }
+                if matches!(
+                    m,
+                    "result"
+                        | "analyze"
+                        | "need"
+                        | "queue"
+                        | "cancel"
+                        | "set_key"
+                        | "set_tags"
+                        | "set_grid"
+                        | "accept_id"
+                        | "reject_id"
+                        | "feedback"
+                        | "learning.status"
+                        | "identify_by_sound"
+                ) {
+                    spec.allowed.push(OriginKind::PairedDevice)
                 }
                 spec
             })
@@ -174,6 +193,9 @@ impl Genius {
         Ok(json!({"queued":self.jobs.len()}))
     }
     async fn dispatch(&mut self, r: Request, ctx: &Ctx) -> Result<Value> {
+        if matches!(r.origin, Origin::PairedDevice { .. }) && self.role != Role::Server {
+            return Err(denied());
+        }
         let p = r.params;
         let m = r.method.as_str();
         let caller = match &r.origin {
@@ -332,6 +354,12 @@ impl Genius {
             m,
             "feedback" | "set_grid" | "set_key" | "set_tags" | "accept_id" | "reject_id"
         ) {
+            // Invalid edits must never block later corrections in the durable FIFO.
+            if m == "feedback" {
+                learning::Db::validate_feedback(&parse(p.clone())?)?;
+            } else {
+                Self::validate_manual(m, &p)?;
+            }
             self.db()?.enqueue(m, &p)?;
             return match self.flush(ctx).await {
                 Ok(v) => Ok(v),

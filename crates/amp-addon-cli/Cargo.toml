@@ -1,0 +1,18 @@
+[package]
+name = "amp-addon-cli"
+version = "2.0.0-alpha.14"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "amp-addon"
+path = "src/main.rs"
+
+[dependencies]
+amp-api = { path = "../amp-api" }
+serde_json = "1"
+png = "0.18"
+amp-addons = { path = "../engines/addons" }
+
+[dev-dependencies]
+tempfile = "3"

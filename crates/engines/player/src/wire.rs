@@ -14,6 +14,19 @@ pub struct PlayEpisode {
     pub seconds: f64,
 }
 #[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SetStem {
+    pub part: StemPart,
+}
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum StemPart {
+    #[default]
+    Original,
+    Vocals,
+    Instrumental,
+}
+#[derive(Deserialize, TS)]
 pub struct Seconds {
     pub seconds: f64,
 }
@@ -66,6 +79,7 @@ pub enum Status {
 #[derive(Serialize, TS)]
 pub struct State {
     pub state: Status,
+    pub part: StemPart,
     pub song: Option<String>,
     pub queue_index: Option<usize>,
 }

@@ -330,6 +330,7 @@ impl Engine for Podcasts {
             })
             .collect(),
             topics: vec!["podcasts.changed".into(), "podcasts.download".into()],
+            module: Some("podcasts".parse().unwrap()),
             depends_on: vec!["player".parse().unwrap()],
         }
     }

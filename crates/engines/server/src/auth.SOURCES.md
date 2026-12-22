@@ -1,0 +1,5 @@
+# Server authentication sources
+
+Adapted from gitwide-cloud/amp-verse at 0312c7751c4af41de83697e278581619bbdf7c0e (MIT), crates/amp-core/src/device_auth.rs. The five-minute clock window, request binding, standard Base64 transport and signed_requests_verify_and_tampering_fails test carry forward. The original P-256 key storage, display-name settings and HTTP path parsing do not apply to the v2 protocol.
+
+The new implementation uses ed25519-dalek strict verification. Devices sign a compact UTF-8 JSON array containing "AMP-DEVICE-2", device ID, Unix seconds, Base64 nonce, method and params. Sort object keys recursively before serialization. A nonce is 24 random bytes. Device ID is the lowercase hex SHA-256 digest of the 32-byte Ed25519 public key. Only public keys and authentication state are kept in the registry. Pairing codes stay in memory and expire on use, five failed guesses, five minutes, replacement or restart. Revoked keys remain blocked. SQLite commits accepted nonces and sync renewal in one transaction.
