@@ -39,6 +39,9 @@ jobs:
       - name: Build unsigned phone and TV APK
         shell: pwsh
         run: ./tools/build-android.ps1 -Edition ${{ matrix.edition }}
+      - name: Preview signing paths without credentials
+        shell: pwsh
+        run: ./tools/sign-android.ps1 -Folder ./target/android -WhatIf
       - uses: actions/upload-artifact@v4
         with:
           name: android-${{ matrix.edition }}-unsigned
