@@ -39,6 +39,8 @@ pub struct Package {
     pub version: String,
     pub publisher: Publisher,
     pub description: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub contributes: BTreeMap<String, Vec<serde_json::Value>>,
     pub provides: Vec<String>,
     pub entry: BTreeMap<String, String>,
     pub web: Option<String>,
@@ -159,12 +161,10 @@ impl Package {
             return Err("List an executable under bin for each supported platform");
         }
         if self.provides.is_empty()
-            || self.provides.iter().any(|kind| {
-                !matches!(
-                    kind.as_str(),
-                    "engine" | "screen" | "screen.web" | "downloader.source" | "cast.service"
-                )
-            })
+            || self
+                .provides
+                .iter()
+                .any(|kind| !matches!(kind.as_str(), "engine" | "screen" | "screen.web"))
         {
             return Err("Check the add-on kinds in provides");
         }
@@ -200,6 +200,103 @@ impl Package {
                 || !method.reply.is_object()
             {
                 return Err("Give each export a unique name and schemas");
+            }
+        }
+        self.validate_contributions()
+    }
+
+    fn validate_contributions(&self) -> Result<(), &'static str> {
+        use amp_api::contributions::*;
+        use serde_json::from_value;
+        for (point, items) in &self.contributes {
+            let owner = match point.as_str() {
+                "dj.filters" | "dj.stems" => "dj",
+                "library.actions" | "library.views" => "library",
+                "player.outputs" | "music.views" => "player",
+                "settings.sections" => "ui",
+                "downloader.sources" => "downloader",
+                "cast.services" => "cast",
+                _ => return Err("Unknown extension point in contributes"),
+            };
+            let mut ids = HashSet::new();
+            for item in items {
+                let invalid = "Check contribution fields against the extension point schema";
+                let (id, label, engine, methods) = match point.as_str() {
+                    "dj.filters" => {
+                        let f: FilterContribution =
+                            from_value(item.clone()).map_err(|_| invalid)?;
+                        let mut params = HashSet::new();
+                        for p in &f.params {
+                            if p.id.trim().is_empty()
+                                || p.name.trim().is_empty()
+                                || !params.insert(&p.id)
+                                || !(p.min..=p.max).contains(&p.default)
+                            {
+                                return Err(
+                                    "Use unique filter parameter IDs and defaults within range",
+                                );
+                            }
+                        }
+                        (f.id, f.name, f.engine, vec![f.method])
+                    }
+                    "dj.stems" => {
+                        let s: StemContribution = from_value(item.clone()).map_err(|_| invalid)?;
+                        let parts: HashSet<_> = s.parts.iter().collect();
+                        if parts.len() < 2
+                            || parts.len() != s.parts.len()
+                            || s.parts.iter().any(|p| p.trim().is_empty())
+                        {
+                            return Err("List at least two distinct stem parts");
+                        }
+                        (s.id, s.name, s.engine, vec![s.method])
+                    }
+                    "library.actions" => {
+                        let a: LibraryAction = from_value(item.clone()).map_err(|_| invalid)?;
+                        (a.id, a.label, a.engine, vec![a.method])
+                    }
+                    "downloader.sources" | "cast.services" => {
+                        let s: ServiceContribution =
+                            from_value(item.clone()).map_err(|_| invalid)?;
+                        let required: &[&str] = if owner == "cast" {
+                            &[
+                                "service.discover",
+                                "service.start",
+                                "service.stop",
+                                "service.set_volume",
+                                "service.set_delay",
+                            ]
+                        } else {
+                            &["source.search", "source.resolve", "source.fetch"]
+                        };
+                        (
+                            s.id,
+                            s.name,
+                            s.engine,
+                            required.iter().map(|s| s.to_string()).collect(),
+                        )
+                    }
+                    _ => {
+                        let v: ViewContribution = from_value(item.clone()).map_err(|_| invalid)?;
+                        (v.id, v.name, v.engine, vec![v.method])
+                    }
+                };
+                if id.trim().is_empty() || label.trim().is_empty() || !ids.insert(id) {
+                    return Err("Use a unique contribution ID and a visible name or label");
+                }
+                if engine != self.id {
+                    return Err("Contributions must target this add-on's engine");
+                }
+                for method in methods {
+                    if !self
+                        .exports
+                        .iter()
+                        .any(|e| e.name == method && e.callers.iter().any(|c| c.as_str() == owner))
+                    {
+                        return Err(
+                            "Export each contribution method and allow its owning engine as a caller",
+                        );
+                    }
+                }
             }
         }
         Ok(())
@@ -280,5 +377,96 @@ pub(crate) mod tests {
                 "{path}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod contribution_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn check(p: &Value) -> Result<Package, &'static str> {
+        parse_community(&serde_json::to_vec(p).unwrap())
+    }
+
+    #[test]
+    fn contributions_are_scoped_to_the_provider_and_owner() {
+        let mut p = tests::fixture();
+        p["exports"] = json!([{"name":"apply","params":{},"reply":{},"callers":["dj"]}]);
+        p["contributes"] = json!({"dj.filters":[{"id":"robot","name":"Robot","engine":p["id"],"method":"apply","group":"voice","momentary":true,"params":[{"id":"amount","name":"Amount","min":0,"max":100,"default":25,"unit":"%"}]}]});
+        let valid = check(&p).unwrap();
+        assert_eq!(
+            serde_json::to_value(valid).unwrap()["contributes"],
+            p["contributes"]
+        );
+        for (path, value) in [
+            ("/exports/0/callers", json!(["library"])),
+            ("/contributes/dj.filters/0/engine", json!("player")),
+            ("/contributes/dj.filters/0/method", json!("hidden")),
+            ("/contributes/dj.filters/0/group", json!("other")),
+            ("/contributes/dj.filters/0/params/0/default", json!(101)),
+            ("/contributes", json!({"unknown.actions":[]})),
+        ] {
+            let mut bad = p.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(check(&bad).is_err(), "{path}");
+        }
+        let duplicate = p["contributes"]["dj.filters"][0].clone();
+        p["contributes"]["dj.filters"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert!(check(&p).is_err());
+    }
+
+    #[test]
+    fn services_require_the_complete_owner_contract() {
+        for (point, owner, methods) in [
+            (
+                "cast.services",
+                "cast",
+                &[
+                    "service.discover",
+                    "service.start",
+                    "service.stop",
+                    "service.set_volume",
+                    "service.set_delay",
+                ][..],
+            ),
+            (
+                "downloader.sources",
+                "downloader",
+                &["source.search", "source.resolve", "source.fetch"][..],
+            ),
+        ] {
+            let mut p = tests::fixture();
+            p["contributes"] =
+                json!({(point):[{"id":"service","name":"Fixture","engine":p["id"]}]});
+            p["exports"] = methods
+                .iter()
+                .map(|m| json!({"name":m,"params":{},"reply":{},"callers":[owner]}))
+                .collect();
+            check(&p).unwrap();
+            p["exports"].as_array_mut().unwrap().pop();
+            assert!(check(&p).is_err());
+        }
+    }
+
+    #[test]
+    fn views_actions_outputs_and_stems_use_their_own_shapes() {
+        let mut p = tests::fixture();
+        p["exports"] = json!([{"name":"open","params":{},"reply":{},"callers":["player","library","ui","dj"]}]);
+        let view = json!({"id":"extra","name":"Extra","engine":p["id"],"method":"open"});
+        p["contributes"] = json!({
+            "library.views":[view],"music.views":[view],"settings.sections":[view],"player.outputs":[view],
+            "library.actions":[{"id":"open","label":"Open","engine":p["id"],"method":"open","applies_to":"song"}],
+            "dj.stems":[{"id":"split","name":"Split","parts":["vocals","drums","bass","melody"],"engine":p["id"],"method":"open"}]
+        });
+        check(&p).unwrap();
+        p["contributes"]["library.actions"][0]["applies_to"] = json!("device");
+        assert!(check(&p).is_err());
+        p["contributes"]["library.actions"] = json!([]);
+        p["contributes"]["dj.stems"][0]["parts"] = json!(["vocals", "vocals"]);
+        assert!(check(&p).is_err());
     }
 }
