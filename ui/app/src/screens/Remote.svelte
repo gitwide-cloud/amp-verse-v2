@@ -135,6 +135,7 @@
           <span>or open this address on the same network:</span>
           <div class="url"><code>{link.url}</code><button class="amp-btn small" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button></div>
           <span class="fine">Guests don't need an account. The link stops working when you end the session.</span>
+          {#if (link as Link & { local_only?: boolean }).local_only}<span class="warn">Phones can't reach this address yet: this computer isn't on a home or office network. Connect it to your Wi-Fi or network and start the session again.</span>{/if}
         </div>
       </div>
     {:else}
