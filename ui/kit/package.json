@@ -5,11 +5,14 @@
   "exports": {
     ".": "./src/index.ts",
     "./tokens.css": "./src/tokens.css",
-    "./buttons.css": "./src/buttons.css"
+    "./buttons.css": "./src/buttons.css",
+    "./skins.css": "./src/skins.css",
+    "./skin-contract": "./src/skin-contract.ts"
   },
   "scripts": {
     "test": "vitest run",
-    "lint": "svelte-check --tsconfig ./tsconfig.json"
+    "lint": "svelte-check --tsconfig ./tsconfig.json",
+    "skin-docs": "node --experimental-strip-types --no-warnings scripts/skin-docs.ts"
   },
   "dependencies": {
     "@fontsource/inter": "^5.2.0",

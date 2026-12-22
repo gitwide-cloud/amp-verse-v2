@@ -127,7 +127,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </header>
-    <div class="items" role="menu" aria-label={title}>
+    <div class="items" data-part="menu" role="menu" aria-label={title}>
       {#each items as item (item.label)}
         {#if item.divider}<div class="divider" role="separator"></div>{/if}
         <button role="menuitem" class={{ danger: item.danger }} disabled={item.disabled} onclick={() => choose(item)}>
