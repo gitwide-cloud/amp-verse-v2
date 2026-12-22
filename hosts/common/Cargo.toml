@@ -15,6 +15,8 @@ downloader = ["lite", "dep:amp-downloader"]
 podcasts = ["lite", "dep:amp-podcasts"]
 server = ["cast", "remote", "dep:amp-server-engine", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
 full = ["server", "dj"]
+mobile = ["lite", "dep:amp-genius", "dep:amp-server-engine"]
+mobile-full = ["mobile", "cast", "remote", "podcasts"]
 
 [dependencies]
 amp-server-engine={path="../../crates/engines/server",optional=true}

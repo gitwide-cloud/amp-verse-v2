@@ -61,7 +61,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     #[cfg(feature = "server")]
     amp_server_engine::apply_pending(&profile)
         .map_err(|_| io::Error::other("Could not restore profile"))?;
-    let edition = if cfg!(feature = "full") {
+    let edition = if cfg!(any(feature = "full", feature = "mobile-full")) {
         amp_api::Edition::Full
     } else if cfg!(feature = "server") {
         amp_api::Edition::Server
@@ -110,7 +110,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
             .await
             .map_err(|_| io::Error::other("Deep analysis failed to start"))?;
     }
-    #[cfg(feature = "server")]
+    #[cfg(any(feature = "server", feature = "mobile"))]
     core.install(move || {
         #[cfg(target_os = "android")]
         let role = amp_genius::Role::Phone;
@@ -167,7 +167,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
             .await
             .map_err(|_| io::Error::other("Automatic DJ failed to start"))?;
     }
-    #[cfg(feature = "server")]
+    #[cfg(any(feature = "server", feature = "mobile"))]
     core.install(move || amp_server_engine::Server::new(matches!(host, Host::Server)))
         .await
         .map_err(|_| io::Error::other("Server engine failed to start"))?;
@@ -269,15 +269,16 @@ async fn build_manifest_and_private_calls() {
         panic!("missing manifest")
     };
     let hosting = cfg!(feature = "server");
+    let client = hosting || cfg!(feature = "mobile");
     let local = !cfg!(target_os = "android");
     for (id, expected) in [
         ("stems", true),
         ("addons", local),
-        ("server", hosting),
+        ("server", client),
         ("podcasts", cfg!(feature = "podcasts")),
         ("dj", cfg!(feature = "dj")),
         ("dj.ai", cfg!(feature = "dj")),
-        ("genius", hosting),
+        ("genius", client),
         ("cast", cfg!(feature = "cast")),
         ("remote", cfg!(feature = "remote")),
         ("lab", cfg!(feature = "lab")),
@@ -338,7 +339,7 @@ async fn build_manifest_and_private_calls() {
         panic!("missing modules")
     };
     let modules = modules.as_array().unwrap();
-    let expected = if cfg!(feature = "full") {
+    let expected = if cfg!(any(feature = "full", feature = "mobile-full")) {
         "full"
     } else if hosting {
         "server"
@@ -366,7 +367,7 @@ async fn build_manifest_and_private_calls() {
     for id in ["library", "playlists"] {
         assert!(engines.iter().any(|e| e == id));
     }
-    assert_eq!(engines.iter().any(|e| e == "genius"), hosting);
+    assert_eq!(engines.iter().any(|e| e == "genius"), client);
     if hosting {
         assert!(matches!(
             call("genius", "queue").await.outcome,

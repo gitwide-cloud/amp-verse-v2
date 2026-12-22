@@ -1,6 +1,6 @@
 # Android phone and TV
 
-The same app ID serves phone and TV. The UI engine selects layout from the client report. Lite and Full share an application ID. Neither includes the Quick or Deep analysis workers.
+The same app ID serves phone and TV. The UI engine selects layout from the client report. Lite and Full share an application ID. Both open the main UI and include basic Genius and the server client. Full also bundles Podcasts, Cast and Remote. Neither includes DJ, Lab, Downloader or the Quick and Deep analysis workers. The separate add-on APKs in hosts/android/editions.json are planned and not yet available.
 
 Use PowerShell 7.3+, Node, pnpm, Rust, JDK 17, Android SDK with recent build tools, NDK, CMake, Perl and make. Set JAVA_HOME, ANDROID_HOME and NDK_HOME. Use a working directory supporting symlinks and consistent canonical paths. From the repository root run
 
