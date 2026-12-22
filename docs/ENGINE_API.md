@@ -55,14 +55,18 @@ Edit [amp-api](../crates/amp-api/src/lib.rs) for wire changes. Run `bash tools/g
 
 ## Library
 
-All methods allow LocalUi. The song, songs and folders methods also allow Engine for playback and sync. The timeout is 5,000 ms except `rescan` at 300,000 ms. See [the generated types](../ui/api/library.ts). Pass an empty object when no fields are required.
+The scan_apply and share_catalog methods are engine-only. The song, songs and folders methods also allow Engine for playback and sync. The timeout is 5,000 ms except `sync_catalog` at 300,000 ms. See [the generated types](../ui/api/library.ts). Pass an empty object when no fields are required.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| add_folder | {path} absolute directory | null. Registers the folder. Call rescan to index it. |
+| add_folder | {path, scan?} absolute directory | {folder, job}. Starts scanning by default. Pass scan=false to register only (job is null). |
 | remove_folder | {path} | null. Drops the index and registration without removing files. |
 | folders | {} | Array of registered paths |
-| rescan | {folder?} | Stats after scanning one registered folder or all folders |
+| browse | {path?} | BrowseResult. LocalUi only. Empty path lists places on the host, registered folders first. An absolute path returns its canonical path, parent, up to 2,000 naturally sorted directories, audio_here and truncated. Direct song counts stop at 999 and are null for links or when the 300 ms budget expires. Drive timeout is 3 s. |
+| rescan | {folder?} | {job, folders}. Returns immediately for one or all registered folders. |
+| scans | {} | Active and queued Scan records |
+| scan_cancel | {job} | null. Stops pending work and retains indexed songs. |
+| scan_apply | {} | Internal Library worker notification through Core. Returns null. |
 | songs | {query?, sort?, offset, limit} | Page with total and songs. Offset starts at zero. Limit is 1 to 1,000. |
 | song | {id} | Song with tags, manual cues and preparation summary |
 | set_tags | {id, tags} | null. Partial update. Pass null for an individual field to clear its override. Rating is 0 to 5. |
@@ -72,7 +76,7 @@ All methods allow LocalUi. The song, songs and folders methods also allow Engine
 
 Search matches all query words without case sensitivity across v1 columns. See [sort fields](../crates/engines/library/src/search/SOURCES.md). Prefix a field with a minus sign for descending order. Song IDs use the registered ID when available and a path-derived ID otherwise. Moving an unregistered file changes its ID.
 
-`library.scan` reports completed and total folder counts. `library.changed` carries added, changed and removed ID arrays. Engines receive a separate context for each build profile. Edits use the v1 revision guard so concurrent writes cannot silently replace a newer preparation.
+`library.scan` reports job, folder, state, files_done, files_total (nullable), added, updated, removed, queued and an optional message. Saved folders scan in the background at startup. `library.changed` carries added, changed and removed ID arrays. Engines receive a separate context for each build profile. Edits use the v1 revision guard so concurrent writes cannot silently replace a newer preparation.
 
 ## Player
 

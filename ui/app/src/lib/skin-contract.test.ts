@@ -50,7 +50,7 @@ describe('skin contract', () => {
   })
   it('screens use tokens, not fixed colours', () => {
     const offenders = sources
-      .filter(f => !/tokens\.css$|skins\.css$|Settings\.svelte$|Library\.svelte$/.test(f.p))
+      .filter(f => !/tokens\.css$|skins\.css$|Settings\.svelte$|Library\.svelte$|ConnectionCover\.svelte$/.test(f.p)) // the reconnect cover uses the boot logo's own colours on purpose
       .flatMap(f => [...f.text.matchAll(/#[0-9a-fA-F]{3,8}\b(?![\w-])/g)].map(m => `${f.p.replace(root, '')}: ${m[0]}`))
       .filter(s => !/&#\d|#\/|href|#main-nav|#amp-/.test(s))
     expect(offenders).toEqual([])
