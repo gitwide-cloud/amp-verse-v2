@@ -9,6 +9,8 @@
   import Addons from './screens/Addons.svelte'
   import Cast from './screens/Cast.svelte'
   import Remote from './screens/Remote.svelte'
+  import Downloader from './screens/Downloader.svelte'
+  import Lab from './screens/Lab.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
   import { onMount } from 'svelte'
@@ -31,8 +33,8 @@
     cast: { id: 'cast', name: 'Cast', title: 'CAST' },
     remote: { id: 'remote', name: 'Remote', title: 'REMOTE' },
     podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
-    lab: { id: 'lab', name: 'Lab', title: 'LAB', waiting: 'The Lab screen is being built.' },
-    downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER', waiting: 'The Downloader screen is being built.' },
+    lab: { id: 'lab', name: 'Lab', title: 'LAB' },
+    downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER' },
     addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS' },
     settings: { id: 'settings', name: 'Settings', title: 'SETTINGS' },
     addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON' },
@@ -115,6 +117,10 @@
         <Podcasts />
       {:else if route === 'addons'}
         <Addons />
+      {:else if route === 'lab'}
+        <Lab />
+      {:else if route === 'downloader'}
+        <Downloader />
       {:else if route === 'remote'}
         <Remote />
       {:else if route === 'cast'}
