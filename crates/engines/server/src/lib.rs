@@ -154,7 +154,7 @@ impl Server {
         if !lan(address.ip()) || certificate.len() > 8192 {
             return Err(bad());
         }
-        let key = SigningKey::generate(&mut OsRng);
+        let key = auth::device_key()?;
         let packet = json!({"method":"pair_finish","params":{"code":code,"device_key":STANDARD.encode(key.verifying_key().to_bytes())}});
         let v = transport::send(address, &certificate, packet).await?;
         let device = v["device"].as_str().ok_or_else(failed)?.to_owned();

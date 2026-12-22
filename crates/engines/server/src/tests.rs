@@ -189,7 +189,7 @@ async fn companion_requires_grant_and_cannot_elevate() {
     let c = Core::new(root.path().into()).unwrap();
     c.install(|| Server::new(true)).await.unwrap();
     let invite = call(&c, "pair_start", json!({})).await.unwrap();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = auth::device_key().unwrap();
     let paired = call(
         &c,
         "pair_finish",

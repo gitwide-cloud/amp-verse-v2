@@ -14,7 +14,7 @@ ts-rs={version="12",features=["serde-json-impl"]}
 tokio={version="1",features=["full"]}
 tokio-rustls={version="0.26",default-features=false,features=["ring"]}
 rcgen={version="0.13",default-features=false,features=["ring","crypto"]}
-ed25519-dalek={version="2",features=["rand_core"]}
+ed25519-dalek="3"
 argon2="0.5"
 rand="0.8"
 sha2="0.10"

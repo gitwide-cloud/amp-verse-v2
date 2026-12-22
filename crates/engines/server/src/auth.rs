@@ -16,6 +16,14 @@ const WEEK: u64 = 7 * 24 * 3600;
 const INVITE_SECONDS: u64 = 300;
 type Result<T> = std::result::Result<T, ApiError>;
 
+pub(crate) fn device_key() -> Result<SigningKey> {
+    let mut bytes = ed25519_dalek::SecretKey::default();
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|_| ApiError::new(ErrorCode::Failed, "Device identity creation failed."))?;
+    Ok(SigningKey::from_bytes(&bytes))
+}
+
 fn denied() -> ApiError {
     ApiError::new(
         ErrorCode::Denied,

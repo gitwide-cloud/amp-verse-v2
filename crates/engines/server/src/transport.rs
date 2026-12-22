@@ -558,7 +558,7 @@ mod tests {
         }
         let tls = connect(addr, &cert).await.unwrap();
         let (mut ws, _) = client_async("wss://ampverse.local/api", tls).await.unwrap();
-        let key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key = crate::auth::device_key().unwrap();
         let device = format!("{:x}", Sha256::digest(key.verifying_key().to_bytes()));
         for packet in [
             json!({"method":"pair_finish"}),

@@ -75,10 +75,11 @@ fn verify<R: Read + Seek>(mut input: R) -> Check<Package> {
     let mut total = 0u64;
     for i in 0..entries {
         let file = zip.by_index_raw(i).map_err(|_| INVALID)?;
-        let name = file.name().strip_suffix('/').unwrap_or(file.name());
+        let full = file.name().map_err(|_| INVALID)?;
+        let name = full.strip_suffix('/').unwrap_or(&full);
         let kind = file.unix_mode().unwrap_or(0) & 0o170000;
         if !relative(name)
-            || file.name_raw() != file.name().as_bytes()
+            || file.name_raw() != full.as_bytes()
             || file.is_symlink()
             || (kind != 0 && kind != if file.is_dir() { 0o040000 } else { 0o100000 })
         {
@@ -108,12 +109,12 @@ fn verify<R: Read + Seek>(mut input: R) -> Check<Package> {
     let mut verified = 0;
     for i in 0..entries {
         let mut file = zip.by_index(i).map_err(|_| INVALID)?;
-        if file.is_dir() || file.name() == "addon.json" {
+        if file.is_dir() || file.name().map_err(|_| INVALID)? == "addon.json" {
             continue;
         }
         let expected = package
             .files
-            .get(file.name())
+            .get(file.name().map_err(|_| INVALID)?.as_ref())
             .ok_or("Remove files not listed in addon.json")?;
         let mut hash = Sha256::new();
         let size = file.size();
