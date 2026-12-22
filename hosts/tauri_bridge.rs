@@ -32,6 +32,8 @@ pub fn run() {
             #[cfg(not(target_os = "android"))]
             let core =
                 tauri::async_runtime::block_on(amp_common::start(amp_common::Host::Desktop))?;
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            tauri::async_runtime::block_on(updates::register(app.handle(), &core))?;
             let mut events = core.subscribe();
             app.manage(core);
             let handle = app.handle().clone();
@@ -56,6 +58,8 @@ pub fn run() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 tauri::async_runtime::block_on(app.state::<Core>().stop());
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                updates::on_exit(app);
             }
         });
 }
