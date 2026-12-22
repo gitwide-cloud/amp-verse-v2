@@ -93,7 +93,7 @@ impl Manager {
             version: p.version.clone(),
             publisher: p.publisher.clone(),
             description: p.description.clone(),
-            official: false,
+            official: !p.id.is_community(),
             enabled: installed.is_some_and(|i| i.enabled),
             state,
             permissions,
@@ -104,7 +104,11 @@ impl Manager {
             skin_tokens: p.skin_tokens.clone(),
             skin_parts: p.skin_parts.clone(),
             provides: p.provides.clone(),
-            trust: permissions::TRUST_NOTICE.into()
+            trust: if p.id.is_community() {
+                permissions::TRUST_NOTICE.into()
+            } else {
+                format!("{} Signed by AMP Verse.", permissions::TRUST_NOTICE)
+            }
         })
     }
     async fn enable(&mut self, id: &EngineId, item: &Installed, ctx: &Ctx) -> Result<(), ApiError> {
@@ -201,6 +205,11 @@ impl Manager {
         }
         let id = EngineId::new(req.params["id"].as_str().ok_or_else(bad)?)?;
         if !id.is_community() {
+            if req.method == "inspect" && self.core.engine_status(&id).is_none() {
+                let catalog = crate::catalog::load(&self.profile).await;
+                let package = catalog.inspect(id.as_str()).await.map_err(failed)?;
+                return Ok(self.info(&package, records.get(&id)));
+            }
             let name = match self.edition {
                 Edition::Lite => "Lite",
                 Edition::Server => "Server",
@@ -297,7 +306,9 @@ impl Engine for Manager {
                 let mut m = MethodSpec::local(name);
                 if name == "catalog" {
                     m.timeout_ms = 25000;
-                } else if matches!(name, "enable" | "retry" | "inspect" | "import") {
+                } else if name == "inspect" {
+                    m.timeout_ms = 180000;
+                } else if matches!(name, "enable" | "retry" | "import") {
                     m.timeout_ms = 120000;
                 }
                 m
