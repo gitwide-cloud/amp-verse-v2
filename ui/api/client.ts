@@ -124,3 +124,11 @@ export async function* exportWav({ recording, byte_offset = 0 }: ExportWav) {
     byte_offset += chunk.bytes.length
   } while (byte_offset < total)
 }
+
+/** True inside the desktop app (Tauri), false in a browser. */
+export const inApp = () => isTauri()
+/** Calls a desktop-host command (e.g. set_taskbar_icon). Rejects in a browser or if the host doesn't have it. */
+export function hostCommand<T = unknown>(name: string, args: Record<string, unknown>): Promise<T> {
+  if (!isTauri()) return Promise.reject(new Error('Not in the desktop app'))
+  return invoke<T>(name, args)
+}
