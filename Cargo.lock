@@ -214,12 +214,13 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.15"
+version = "2.0.0-alpha.16"
 dependencies = [
  "amp-api",
  "amp-common",
  "amp-core",
  "amp-updater",
+ "image",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -400,6 +401,7 @@ dependencies = [
  "ctor 0.4.3",
  "dirs 6.0.0",
  "image",
+ "libc",
  "lofty",
  "schemars",
  "serde",
@@ -417,7 +419,6 @@ version = "1.0.22"
 dependencies = [
  "amp-dj-policy",
  "amp-search",
- "ctor 0.4.3",
  "libc",
  "lofty",
  "rusqlite",
@@ -518,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.15"
+version = "2.0.0-alpha.16"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -527,6 +528,7 @@ dependencies = [
  "mime_guess",
  "rust-embed",
  "serde_json",
+ "tauri-winres",
  "tokio",
 ]
 
@@ -609,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "amp-updater"
-version = "2.0.0-alpha.15"
+version = "2.0.0-alpha.16"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",
@@ -4616,8 +4618,6 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
- "foldhash",
- "indexmap",
  "itoa",
  "memchr",
  "serde",

@@ -154,7 +154,7 @@ fn saved_library_id(root: &Path) -> Option<String> {
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|value| value["id"].as_str().map(str::to_owned))
 }
-fn identity_matches(root: &Path, id: &str) -> bool {
+pub fn identity_matches(root: &Path, id: &str) -> bool {
     // Older clients must skip selected-file sources rather than scan the entire parent.
     let id = id.strip_prefix("selected:").unwrap_or(id);
     saved_library_id(root).as_deref() == Some(id)

@@ -31,6 +31,10 @@ fn main() {
         Stats::decl(&cfg),
         Changed::decl(&cfg),
         Scan::decl(&cfg),
+        AddFolder::decl(&cfg),
+        FolderAdded::decl(&cfg),
+        ScanStarted::decl(&cfg),
+        ScanCancel::decl(&cfg),
     ] {
         println!("export {ty}");
     }
