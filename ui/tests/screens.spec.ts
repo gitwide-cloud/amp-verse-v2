@@ -100,8 +100,16 @@ test('the menu shows only what this install has', async ({ page }) => {
   const nav = page.getByRole('navigation', { name: 'AMP Verse' })
   await expect(nav.getByRole('link', { name: 'Music' })).toBeVisible()
   await expect(nav.getByRole('link', { name: 'Library', exact: true })).toBeVisible()
-  // This build has no DJ, Cast, Remote or add-on engines yet, so none of them are listed.
-  for (const name of ['DJ', 'Cast', 'Remote', 'Lab', 'Downloader']) await expect(nav.getByRole('link', { name, exact: true })).toHaveCount(0)
+  // The menu matches core.modules: each edition module and add-on is listed only if this build has it.
+  const modules: { id: string, state: string }[] = await page.evaluate(() => new Promise((resolve, reject) => {
+    const s = new WebSocket('/api')
+    s.onopen = () => s.send(JSON.stringify({ kind: 'request', id: 1, engine: 'core', method: 'modules', params: null }))
+    s.onmessage = e => { const m = JSON.parse(e.data); if (m.id === 1) { s.close(); m.ok ? resolve(m.ok) : reject(new Error(JSON.stringify(m))) } }
+  }))
+  const has = new Set(modules.filter(m => m.state !== 'failed').map(m => m.id))
+  for (const [id, name] of [['dj', 'DJ'], ['cast', 'Cast'], ['remote', 'Remote'], ['podcasts', 'Podcasts'], ['lab', 'Lab'], ['downloader', 'Downloader']]) {
+    await expect(nav.getByRole('link', { name, exact: true })).toHaveCount(has.has(id) ? 1 : 0)
+  }
   await nav.getByRole('link', { name: 'Manage add-ons' }).click()
   await expect(page.getByText(/add-on manager is being built/)).toBeVisible()
 })

@@ -13,8 +13,8 @@
 
   // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
   // them, then add-ons the user installed. Nothing that isn't installed shows up.
-  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'lab' | 'downloader' | 'addons' | 'settings'
-  interface Item { id: Route, name: string, title: string, waiting?: string }
+  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'lab' | 'downloader' | 'addons' | 'settings' | 'addon'
+  interface Item { id: Route, name: string, title: string, waiting?: string, href?: string, key?: string }
   const catalog: Record<Route, Item> = {
     music: { id: 'music', name: 'Music', title: 'PLAYER' },
     library: { id: 'library', name: 'Library', title: 'LIBRARY' },
@@ -26,25 +26,35 @@
     downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER', waiting: 'The Downloader screen is being built.' },
     addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS', waiting: 'The add-on manager is being built (issue #17). Lab and Downloader will install from here.' },
     settings: { id: 'settings', name: 'Settings', title: 'SETTINGS' },
+    addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON' },
   }
   onMount(() => installed.start())
   const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
-  const addons = $derived(installed.addons.map(a => catalog[a]))
+  // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
+  const others: Item[] = $derived(installed.others.map(m => ({
+    id: 'addon', key: m.id, href: `#/addon/${m.id}`, name: m.name, title: m.title.length > 12 ? 'ADD-ON' : m.title,
+    waiting: `${m.name} is installed and running. It doesn't have a screen in this version of AMP Verse yet.`,
+  })))
+  const addons = $derived([...installed.addons.map(a => catalog[a]), ...others])
   const all = Object.values(catalog)
 
   // #/library/playlists → Library on its Playlists tab. Old #/playlists and #/podcasts links still work.
-  function parse(): { route: Route, tab: Tab } {
+  function parse(): { route: Route, tab: Tab, addon: string } {
     const [first, second] = location.hash.replace(/^#\/?/, '').split('/')
-    if (first === 'playlists') return { route: 'library', tab: first }
+    if (first === 'playlists') return { route: 'library', tab: first, addon: '' }
     const route = (all.some(n => n.id === first) ? first : 'music') as Route
     const tab = (tabs.some(t => t.id === second) ? second : 'songs') as Tab
-    return { route, tab }
+    return { route, tab, addon: route === 'addon' ? decodeURIComponent(second ?? '') : '' }
   }
   let route: Route = $state(parse().route)
   let tab: Tab = $state(parse().tab)
+  let addon = $state(parse().addon)
   let waiting: number | null = $state(null)
   let menuOpen = $state(false)
-  const here = $derived(catalog[route])
+  const here = $derived(route === 'addon'
+    ? others.find(o => o.key === addon) ?? { ...catalog.addon, waiting: 'That add-on isn\'t installed.' }
+    : catalog[route])
+  const current = (item: Item) => route === item.id && (item.id !== 'addon' || addon === item.key)
 
   $effect(() => {
     if (!menuOpen) return
@@ -55,12 +65,12 @@
 </script>
 
 <svelte:window
-  onhashchange={() => { const p = parse(); route = p.route; tab = p.tab; menuOpen = false }}
+  onhashchange={() => { const p = parse(); route = p.route; tab = p.tab; addon = p.addon; menuOpen = false }}
   onkeydown={e => { if (e.key === 'Escape' && menuOpen) menuOpen = false }}
 />
 
 {#snippet link(item: Item, small = false)}
-  <a href="#/{item.id}" class:current={route === item.id} class:small aria-current={route === item.id ? 'page' : undefined}>
+  <a href={item.href ?? `#/${item.id}`} class:current={current(item)} class:small aria-current={current(item) ? 'page' : undefined}>
     <span>{item.name}</span>
     {#if item.id === 'library' && waiting}<span class="badge" title="Songs waiting for analysis">{waiting}</span>{/if}
   </a>
@@ -81,13 +91,13 @@
       <div class="brand"><Logo title={here.title} /></div>
       {#each main as item}{@render link(item)}{/each}
       <div class="amp-label group">Add-ons</div>
-      {#each addons as item}{@render link(item)}{/each}
+      {#each addons as item (item.key ?? item.id)}{@render link(item)}{/each}
       {@render link(catalog.addons, true)}
       <span class="spacer"></span>
       {@render link(catalog.settings)}
     </nav>
 
-    <Stage scene={route}>
+    <Stage scene={route === 'addon' ? `addon:${addon}` : route}>
       {#if route === 'music'}
         <Music />
       {:else if route === 'library'}
