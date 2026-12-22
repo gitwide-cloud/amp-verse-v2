@@ -7,7 +7,7 @@ impl Engine for Filters {
         Manifest {
             id: "lab.filters".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
-            methods: ["list", "render"]
+            methods: ["list", "render", "preview"]
                 .map(|name| MethodSpec {
                     allowed: vec![OriginKind::Engine],
                     timeout_ms: if name == "render" { 60000 } else { 5000 },
@@ -35,13 +35,21 @@ impl Engine for Filters {
                 "set_flanger",
                 "set_reverb"
             ])),
-            "render" => {
+            "render" | "preview" => {
                 // Lab supplies its own profile directory, never a client-supplied path.
                 let Some(dir) = r.params["dir"].as_str().map(std::path::PathBuf::from) else {
                     return Outcome::Error(bad());
                 };
                 match tokio::task::spawn_blocking(move || {
-                    editor::edit(&dir, "project_render", r.params["render"].clone())
+                    editor::edit(
+                        &dir,
+                        if r.method == "preview" {
+                            "project_read"
+                        } else {
+                            "project_render"
+                        },
+                        r.params["render"].clone(),
+                    )
                 })
                 .await
                 {
