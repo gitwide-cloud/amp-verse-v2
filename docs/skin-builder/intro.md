@@ -48,7 +48,7 @@ LICENSE.txt          optional: shown in Settings
 
 - `id`: lowercase letters, digits and hyphens, 2 to 41 characters. It can't be the id of a built-in skin.
 - `base`: the built-in skin yours starts from. Anything you don't set comes from it. Pick the one closest to your look so you write less.
-- `modes`: `["dark"]`, `["light"]`, or both. With both, put mode-specific rules under `[data-amp-mode="light"]` and `[data-amp-mode="dark"]`.
+- `modes`: `["dark"]`, `["light"]`, or both. With both, put mode-specific rules under `:root[data-amp-mode="light"]` and `:root[data-amp-mode="dark"]`.
 - `phone`: say `true` only if you checked the skin at phone width (390 px).
 - `layouts`: the slots you replace, if any.
 
@@ -66,25 +66,43 @@ Start with tokens. Most skins only need these:
 }
 ```
 
-Then style parts if you want more than colours. Every rule must start with `:root`, `[data-amp-mode="…"]` or `[data-part="<part>"]`:
+Then style parts if you want more than colours. Every rule starts with `:root`. For a part, write `:root [data-part="<part>"]`; the `:root` makes your rule win over the app's own styles:
 
 ```css
-[data-part="player-bar"] {
+:root [data-part="player-bar"] {
   background: linear-gradient(#1a0b33, #05010d);
   border-top: 1px solid var(--amp-accent);
 }
-[data-part="player-bar"] [data-amp-bind="title"] { text-shadow: 0 0 8px var(--amp-accent); }
-[data-part="nav-link"][aria-current="page"] { color: var(--amp-accent); }
+:root [data-part="player-bar"] [data-amp-bind="title"] { text-shadow: 0 0 8px var(--amp-accent); }
+:root [data-part="nav-link"][aria-current="page"] { color: var(--amp-accent); }
 ```
 
-After a `[data-part]` you may use descendant selectors, the kit classes listed below, `[data-amp-bind="…"]`, `[aria-current]`, `[aria-pressed]`, `[aria-selected]`, `:hover`, `:focus-visible`, `:active`, `::before` and `::after`.
+You can also set tokens inside a part. They then apply only there. This gives a light skin a dark menu, for example:
+
+```css
+:root [data-part="nav"] {
+  background: #0b1b33;
+  --amp-text: #f2f6fc; --amp-text-soft: #cfdcef; --amp-text-muted: #a9bcd8;
+}
+```
+
+A logo or badge of your own goes in `assets/` and is drawn with a background image. The menu logo area and the phone top bar both have room after the AMP Verse logo:
+
+```css
+:root [data-part="logo"]::after {
+  content: ''; display: block; width: 150px; height: 38px;
+  background: url(assets/team-logo.png) left center / contain no-repeat;
+}
+```
+
+After `:root [data-part="…"]` you may use descendant selectors, the kit classes listed below, `[data-amp-bind="…"]`, `[aria-current]`, `[aria-pressed]`, `[aria-selected]`, `:hover`, `:focus-visible`, `:active`, `::before` and `::after`.
 
 Fonts and images come from your `assets/` folder:
 
 ```css
 @font-face { font-family: 'Grid Mono'; src: url(assets/grid-mono.woff2) format('woff2'); }
 :root { --amp-font-display: 'Grid Mono', var(--amp-font); }
-[data-part="app"] { background: url(assets/grid.png) repeat; }
+:root [data-part="app"] { background: url(assets/grid.png) repeat; }
 ```
 
 ## Rules you must keep

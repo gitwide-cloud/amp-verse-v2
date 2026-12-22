@@ -64,7 +64,7 @@ export const TOKENS: Entry[] = [
   { name: '--amp-dur-slow', about: 'Long animations: the menu, screen changes.' },
 ]
 
-/** Named regions of the screen. theme.css selectors start with [data-part="<name>"]. */
+/** Named regions of the screen. theme.css selectors are :root [data-part="<name>"] …. */
 export const PARTS: Entry[] = [
   { name: 'app', about: 'The whole window.' },
   { name: 'nav', about: 'The menu: left column on desktop, drop-down sheet on a phone.' },
@@ -172,7 +172,7 @@ export const LIMITS: Entry[] = [
   { name: 'theme.css', about: '200 KB at most.' },
   { name: 'At-rules', about: '@media (prefers-color-scheme, prefers-reduced-motion, min-width, max-width only), @font-face, @keyframes. No @import, @layer, @supports, @container or others.' },
   { name: 'url()', about: 'Only relative paths into assets/. No http(s), data:, blob:, file: or // links.' },
-  { name: 'Selectors', about: 'Start with :root, [data-amp-mode="…"] or [data-part="<part>"]. No html, body, #ids, * at the top, or .svelte-… classes.' },
+  { name: 'Selectors', about: 'Start with :root. Part rules are :root [data-part="<part>"] …, mode rules :root[data-amp-mode="light"] …. The :root makes your rule beat the app\'s own styles. No html, body, #ids, bare *, or .svelte-… classes.' },
   { name: '--amp- variables', about: 'Only the tokens listed below. Other custom properties are fine if they do not start with --amp-.' },
   { name: 'Banned properties', about: 'behavior, -moz-binding, expression(), and content: url(). cursor: url() only for a png in assets/ up to 128×128.' },
   { name: 'Layouts', about: '64 KB each. Tags: div, span, img, and SVG shapes (svg, g, path, rect, circle, ellipse, line, polyline, polygon, text, defs, linearGradient, radialGradient, stop, clipPath, mask). Attributes: class, aria-label, alt, src (assets only), style, data-amp-bind, data-amp-action, data-amp-show, data-amp-bars, and SVG geometry and paint attributes. Everything else is removed and listed in the import report.' },

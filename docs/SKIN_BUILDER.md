@@ -50,7 +50,7 @@ LICENSE.txt          optional: shown in Settings
 
 - `id`: lowercase letters, digits and hyphens, 2 to 41 characters. It can't be the id of a built-in skin.
 - `base`: the built-in skin yours starts from. Anything you don't set comes from it. Pick the one closest to your look so you write less.
-- `modes`: `["dark"]`, `["light"]`, or both. With both, put mode-specific rules under `[data-amp-mode="light"]` and `[data-amp-mode="dark"]`.
+- `modes`: `["dark"]`, `["light"]`, or both. With both, put mode-specific rules under `:root[data-amp-mode="light"]` and `:root[data-amp-mode="dark"]`.
 - `phone`: say `true` only if you checked the skin at phone width (390 px).
 - `layouts`: the slots you replace, if any.
 
@@ -68,25 +68,43 @@ Start with tokens. Most skins only need these:
 }
 ```
 
-Then style parts if you want more than colours. Every rule must start with `:root`, `[data-amp-mode="…"]` or `[data-part="<part>"]`:
+Then style parts if you want more than colours. Every rule starts with `:root`. For a part, write `:root [data-part="<part>"]`; the `:root` makes your rule win over the app's own styles:
 
 ```css
-[data-part="player-bar"] {
+:root [data-part="player-bar"] {
   background: linear-gradient(#1a0b33, #05010d);
   border-top: 1px solid var(--amp-accent);
 }
-[data-part="player-bar"] [data-amp-bind="title"] { text-shadow: 0 0 8px var(--amp-accent); }
-[data-part="nav-link"][aria-current="page"] { color: var(--amp-accent); }
+:root [data-part="player-bar"] [data-amp-bind="title"] { text-shadow: 0 0 8px var(--amp-accent); }
+:root [data-part="nav-link"][aria-current="page"] { color: var(--amp-accent); }
 ```
 
-After a `[data-part]` you may use descendant selectors, the kit classes listed below, `[data-amp-bind="…"]`, `[aria-current]`, `[aria-pressed]`, `[aria-selected]`, `:hover`, `:focus-visible`, `:active`, `::before` and `::after`.
+You can also set tokens inside a part. They then apply only there. This gives a light skin a dark menu, for example:
+
+```css
+:root [data-part="nav"] {
+  background: #0b1b33;
+  --amp-text: #f2f6fc; --amp-text-soft: #cfdcef; --amp-text-muted: #a9bcd8;
+}
+```
+
+A logo or badge of your own goes in `assets/` and is drawn with a background image. The menu logo area and the phone top bar both have room after the AMP Verse logo:
+
+```css
+:root [data-part="logo"]::after {
+  content: ''; display: block; width: 150px; height: 38px;
+  background: url(assets/team-logo.png) left center / contain no-repeat;
+}
+```
+
+After `:root [data-part="…"]` you may use descendant selectors, the kit classes listed below, `[data-amp-bind="…"]`, `[aria-current]`, `[aria-pressed]`, `[aria-selected]`, `:hover`, `:focus-visible`, `:active`, `::before` and `::after`.
 
 Fonts and images come from your `assets/` folder:
 
 ```css
 @font-face { font-family: 'Grid Mono'; src: url(assets/grid-mono.woff2) format('woff2'); }
 :root { --amp-font-display: 'Grid Mono', var(--amp-font); }
-[data-part="app"] { background: url(assets/grid.png) repeat; }
+:root [data-part="app"] { background: url(assets/grid.png) repeat; }
 ```
 
 ## Rules you must keep
@@ -107,7 +125,7 @@ Fonts and images come from your `assets/` folder:
 | theme.css | 200 KB at most. |
 | At-rules | @media (prefers-color-scheme, prefers-reduced-motion, min-width, max-width only), @font-face, @keyframes. No @import, @layer, @supports, @container or others. |
 | url() | Only relative paths into assets/. No http(s), data:, blob:, file: or // links. |
-| Selectors | Start with :root, [data-amp-mode="…"] or [data-part="<part>"]. No html, body, #ids, * at the top, or .svelte-… classes. |
+| Selectors | Start with :root. Part rules are :root [data-part="<part>"] …, mode rules :root[data-amp-mode="light"] …. The :root makes your rule beat the app's own styles. No html, body, #ids, bare *, or .svelte-… classes. |
 | --amp- variables | Only the tokens listed below. Other custom properties are fine if they do not start with --amp-. |
 | Banned properties | behavior, -moz-binding, expression(), and content: url(). cursor: url() only for a png in assets/ up to 128×128. |
 | Layouts | 64 KB each. Tags: div, span, img, and SVG shapes (svg, g, path, rect, circle, ellipse, line, polyline, polygon, text, defs, linearGradient, radialGradient, stop, clipPath, mask). Attributes: class, aria-label, alt, src (assets only), style, data-amp-bind, data-amp-action, data-amp-show, data-amp-bars, and SVG geometry and paint attributes. Everything else is removed and listed in the import report. |
@@ -305,11 +323,11 @@ Use the name, or `!name` for the opposite.
 And in `theme.css`:
 
 ```css
-[data-part="player-bar"] .lcd { background: #000; color: #00e000; font-family: 'Grid Mono', monospace; padding: 4px 8px; }
-[data-part="player-bar"] .fill { width: calc(var(--amp-progress, 0) * 100%); height: 100%; background: var(--amp-accent); }
-[data-part="player-bar"] .vol .fill { width: calc(var(--amp-volume, 0) * 100%); }
-[data-part="player-bar"] .bars { display: flex; gap: 2px; align-items: flex-end; height: 18px; }
-[data-part="player-bar"] .bars i { flex: 1; height: calc(var(--amp-level, 0) * 100%); background: var(--amp-accent); }
+:root [data-part="player-bar"] .lcd { background: #000; color: #00e000; font-family: 'Grid Mono', monospace; padding: 4px 8px; }
+:root [data-part="player-bar"] .fill { width: calc(var(--amp-progress, 0) * 100%); height: 100%; background: var(--amp-accent); }
+:root [data-part="player-bar"] .vol .fill { width: calc(var(--amp-volume, 0) * 100%); }
+:root [data-part="player-bar"] .bars { display: flex; gap: 2px; align-items: flex-end; height: 18px; }
+:root [data-part="player-bar"] .bars i { flex: 1; height: calc(var(--amp-level, 0) * 100%); background: var(--amp-accent); }
 ```
 
 Every `data-amp-action` element is made focusable and gets keyboard support (Enter and Space; arrow keys on `seek` and `volume`), so give each one an `aria-label`.
@@ -332,7 +350,7 @@ neon-grid/
   --amp-accent: #ff2bd6; --amp-on-accent: #05010d; --amp-gold: #00f0ff;
   --amp-radius: 4px; --amp-radius-lg: 6px; --amp-radius-pill: 4px;
 }
-[data-part="app"] { background-image: linear-gradient(#ff2bd611 1px, transparent 1px), linear-gradient(90deg, #ff2bd611 1px, transparent 1px); background-size: 32px 32px; }
+:root [data-part="app"] { background-image: linear-gradient(#ff2bd611 1px, transparent 1px), linear-gradient(90deg, #ff2bd611 1px, transparent 1px); background-size: 32px 32px; }
 ```
 
 ## Check before you share

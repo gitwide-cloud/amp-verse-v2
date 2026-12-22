@@ -25,11 +25,11 @@
 And in `theme.css`:
 
 ```css
-[data-part="player-bar"] .lcd { background: #000; color: #00e000; font-family: 'Grid Mono', monospace; padding: 4px 8px; }
-[data-part="player-bar"] .fill { width: calc(var(--amp-progress, 0) * 100%); height: 100%; background: var(--amp-accent); }
-[data-part="player-bar"] .vol .fill { width: calc(var(--amp-volume, 0) * 100%); }
-[data-part="player-bar"] .bars { display: flex; gap: 2px; align-items: flex-end; height: 18px; }
-[data-part="player-bar"] .bars i { flex: 1; height: calc(var(--amp-level, 0) * 100%); background: var(--amp-accent); }
+:root [data-part="player-bar"] .lcd { background: #000; color: #00e000; font-family: 'Grid Mono', monospace; padding: 4px 8px; }
+:root [data-part="player-bar"] .fill { width: calc(var(--amp-progress, 0) * 100%); height: 100%; background: var(--amp-accent); }
+:root [data-part="player-bar"] .vol .fill { width: calc(var(--amp-volume, 0) * 100%); }
+:root [data-part="player-bar"] .bars { display: flex; gap: 2px; align-items: flex-end; height: 18px; }
+:root [data-part="player-bar"] .bars i { flex: 1; height: calc(var(--amp-level, 0) * 100%); background: var(--amp-accent); }
 ```
 
 Every `data-amp-action` element is made focusable and gets keyboard support (Enter and Space; arrow keys on `seek` and `volume`), so give each one an `aria-label`.
@@ -52,7 +52,7 @@ neon-grid/
   --amp-accent: #ff2bd6; --amp-on-accent: #05010d; --amp-gold: #00f0ff;
   --amp-radius: 4px; --amp-radius-lg: 6px; --amp-radius-pill: 4px;
 }
-[data-part="app"] { background-image: linear-gradient(#ff2bd611 1px, transparent 1px), linear-gradient(90deg, #ff2bd611 1px, transparent 1px); background-size: 32px 32px; }
+:root [data-part="app"] { background-image: linear-gradient(#ff2bd611 1px, transparent 1px), linear-gradient(90deg, #ff2bd611 1px, transparent 1px); background-size: 32px 32px; }
 ```
 
 ## Check before you share
