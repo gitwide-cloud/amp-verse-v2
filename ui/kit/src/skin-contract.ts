@@ -193,5 +193,7 @@ export const LIMITS: Entry[] = [
   { name: 'Layouts', about: '64 KB each. Tags: div, span, img, and SVG shapes (svg, g, path, rect, circle, ellipse, line, polyline, polygon, text, defs, linearGradient, radialGradient, stop, clipPath, mask). Attributes: class, aria-label, alt, src (assets only), style, data-amp-bind, data-amp-action, data-amp-show, data-amp-bars, and SVG geometry and paint attributes. Everything else is removed and listed in the import report.' },
   { name: 'SVG assets', about: 'Cleaned on import: scripts, event attributes, external links and foreignObject are removed.' },
   { name: 'Visualizer presets', about: 'Not allowed in third-party skins (presets contain code). Name one from the official pack instead.' },
+  { name: 'Layout', about: 'Allowed in part rules: display, grid and flex properties, order, sizes, margin, padding, gap, position (relative, absolute, sticky; not fixed), inset, transform, z-index up to 50.' },
+  { name: 'addons/<id>.css', about: 'One file per add-on, same rules as theme.css, 100 KB each. Selectors use that add-on\'s own parts: :root [data-part="<id>:<part>"]. Sent only to that add-on\'s screens.' },
   { name: 'Code', about: 'None. No JavaScript, WebAssembly or anything that runs.' },
 ]

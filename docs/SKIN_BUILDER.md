@@ -6,7 +6,12 @@ This guide is for a person or an AI making a skin. Give it to the AI together wi
 
 ## What a skin is
 
-A skin changes how AMP Verse looks. It can:
+A skin works in two layers:
+
+1. **Colours, for everything.** The colours you set (and the ones AMP Verse fills in from them) apply to every screen: the built-in ones, add-ons, and add-ons made after your skin. You don't have to do anything per screen.
+2. **Layout, where you want it.** For any screen you care about, you can also move, resize, reorder and restyle its named parts. Screens you leave alone keep their normal layout in your colours.
+
+In detail, a skin can:
 
 - recolour everything (backgrounds, text, accent, status colours),
 - change fonts, corner shapes, shadows and animation speed,
@@ -27,6 +32,7 @@ skin.json            required: name, id, version, base skin, modes
 theme.css            optional: colours and part styles
 assets/              optional: png, jpg, webp, gif, svg, woff2
 layouts/<slot>.html  optional: your own player-bar, now-playing or mini-player
+addons/<add-on>.css  optional: move and resize parts of one add-on's screen
 preview.png          optional: shown in Settings, at most 1280×800
 LICENSE.txt          optional: shown in Settings
 ```
@@ -107,10 +113,30 @@ Fonts and images come from your `assets/` folder:
 :root [data-part="app"] { background: url(assets/grid.png) repeat; }
 ```
 
+## Moving and resizing
+
+Part rules can change layout as well as colour: `display`, `grid-template-*`, `grid-area`, `order`, `flex`, `width`, `height`, `min-*`, `max-*`, `margin`, `padding`, `gap`, `position` (`relative`, `absolute`, `sticky`), `inset`, `transform` and `z-index` are all allowed.
+
+```css
+/* Put the DJ mixer above the decks and make the jogs smaller */
+:root [data-part="mixer"] { order: -1; }
+:root [data-part="jog"] { width: 220px; height: 220px; }
+```
+
+**Add-on screens.** An add-on lists the parts of its screens in its manifest (`skin_parts`). They're named `<add-on id>:<part>`, for example `signage:slide` or `video:controls`. Put rules for one add-on in `addons/<add-on id>.css`, using the same rules as theme.css:
+
+```css
+/* addons/signage.css */
+:root [data-part="signage:clock"] { position: absolute; top: 24px; right: 32px; font-size: 48px; }
+```
+
+AMP Verse sends that file only to that add-on's screen. Without one, the add-on simply uses your colours. The add-on's own page lists its part names (Settings → Add-ons → the add-on → Skin parts).
+
 ## Rules you must keep
 
 - Text must stay readable: at least 4.5:1 contrast for `--amp-text`, `--amp-text-soft` and `--amp-text-muted` on `--amp-bg` and `--amp-panel`, and for `--amp-on-accent` on `--amp-accent`. AMP Verse warns on import when a pair is below that.
-- Don't hide things people need: the seek bar, play/pause, volume, the menu and the focus ring. You may restyle them.
+- Don't hide things people need: the seek bar, play/pause, volume, the menu and the focus ring. You may move, resize and restyle them.
+- Layouts must still work at the widths you claim: check 390 px if `phone` is true.
 - Respect reduced motion: wrap big animations in `@media (prefers-reduced-motion: no-preference)`.
 - Keep `--amp-focus-scale` between 0.95 and 1 and `--amp-focus-blur` between 0 and 6px.
 - Don't use other people's art, logos or fonts unless their licence allows it, and say so in `LICENSE.txt`. That includes Winamp's and Nullsoft's art.
@@ -131,6 +157,8 @@ Fonts and images come from your `assets/` folder:
 | Layouts | 64 KB each. Tags: div, span, img, and SVG shapes (svg, g, path, rect, circle, ellipse, line, polyline, polygon, text, defs, linearGradient, radialGradient, stop, clipPath, mask). Attributes: class, aria-label, alt, src (assets only), style, data-amp-bind, data-amp-action, data-amp-show, data-amp-bars, and SVG geometry and paint attributes. Everything else is removed and listed in the import report. |
 | SVG assets | Cleaned on import: scripts, event attributes, external links and foreignObject are removed. |
 | Visualizer presets | Not allowed in third-party skins (presets contain code). Name one from the official pack instead. |
+| Layout | Allowed in part rules: display, grid and flex properties, order, sizes, margin, padding, gap, position (relative, absolute, sticky; not fixed), inset, transform, z-index up to 50. |
+| addons/<id>.css | One file per add-on, same rules as theme.css, 100 KB each. Selectors use that add-on's own parts: :root [data-part="<id>:<part>"]. Sent only to that add-on's screens. |
 | Code | None. No JavaScript, WebAssembly or anything that runs. |
 
 ## Built-in skins (use one as `base`)

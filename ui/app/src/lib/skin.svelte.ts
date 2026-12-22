@@ -10,7 +10,7 @@ export interface SkinInfo {
   id: string, name: string, author: string, version: string, kind: 'amp' | 'classic', built_in: boolean,
   description: string, preview_url?: string | null, supports?: { light: boolean, dark: boolean, phone: boolean, layouts: string[] }, active_on?: string[]
 }
-interface Active { id: string, kind: 'amp' | 'classic', base?: string, mode?: 'dark' | 'light', css_url?: string | null, asset_base?: string | null, layouts?: Record<string, string> }
+interface Active { id: string, kind: 'amp' | 'classic', base?: string, mode?: 'dark' | 'light', css_url?: string | null, asset_base?: string | null, layouts?: Record<string, string>, addons?: Record<string, string> }
 
 export const SYSTEM = 'system'
 const builtIn = (id: string) => BUILT_IN.find(s => s.id === id)
@@ -124,16 +124,21 @@ class Skin {
   private share() {
     const style = getComputedStyle(document.documentElement)
     this.resolved = Object.fromEntries(TOKENS.map(t => [t.name, style.getPropertyValue(t.name).trim()]).filter(([, v]) => v))
-    const message = { type: 'amp:skin', skin: this.active.id, mode: document.documentElement.dataset.ampMode, tokens: this.resolved, css: this.cssText() }
     for (const frame of document.querySelectorAll<HTMLIFrameElement>('iframe[data-amp-addon-screen]')) {
       const origin = frame.dataset.ampAddonOrigin
-      if (origin) frame.contentWindow?.postMessage(message, origin)
+      if (origin) this.sendTo(frame, origin)
     }
-    if (this.engine) void call('skins', 'set_resolved', { device: 'this', mode: message.mode, tokens: this.resolved }).catch(() => {})
+    if (this.engine) void call('skins', 'set_resolved', { device: 'this', mode: document.documentElement.dataset.ampMode, tokens: this.resolved }).catch(() => {})
   }
   /** Sends the current skin to one add-on screen frame when it finishes loading. */
+  // Colours go to every add-on screen. Layout (moving, resizing) goes only when the skin has a file
+  // for that add-on: layout_url points at the skin's sanitised addons/<id>.css.
   sendTo(frame: HTMLIFrameElement, origin: string) {
-    frame.contentWindow?.postMessage({ type: 'amp:skin', skin: this.active.id, mode: document.documentElement.dataset.ampMode, tokens: this.resolved, css: this.cssText() }, origin)
+    const addon = frame.dataset.ampAddonId ?? ''
+    frame.contentWindow?.postMessage({
+      type: 'amp:skin', skin: this.active.id, mode: document.documentElement.dataset.ampMode,
+      tokens: this.resolved, css: this.cssText(), layout_url: this.active.addons?.[addon] ?? null,
+    }, origin)
   }
 }
 
