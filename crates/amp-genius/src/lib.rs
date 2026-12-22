@@ -61,6 +61,7 @@ impl Engine for Genius {
             id: "genius".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             module: Some("library".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: deps,
             topics: ["progress", "done", "relearned", "needs_check"]
                 .map(|s| format!("genius.{s}"))

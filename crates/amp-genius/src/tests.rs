@@ -217,6 +217,7 @@ impl Engine for Stub {
             version: "1.0.0".into(),
             topics: vec![],
             module: None,
+            topic_permissions: Default::default(),
             depends_on: vec![],
             methods: [
                 "song",

@@ -1,4 +1,9 @@
 pub mod archive;
+#[cfg(not(target_os = "android"))]
+pub mod bridge;
 pub mod pack;
 pub mod package;
 pub mod permissions;
+#[cfg(not(target_os = "android"))]
+pub mod process;
+pub mod registry;

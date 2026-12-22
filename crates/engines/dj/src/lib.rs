@@ -571,6 +571,7 @@ impl Engine for Dj {
             methods,
             topics: vec!["dj.decks".into()],
             module: Some("dj".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: vec!["library".parse().unwrap()],
         }
     }
