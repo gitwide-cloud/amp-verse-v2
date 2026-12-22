@@ -25,6 +25,9 @@ fn run() -> Result<(), String> {
         [cmd,id,flag,kinds] if cmd=="new" && flag=="--kind"=>starter::create(id.to_str().ok_or("Use a valid community ID")?,kinds.to_str().ok_or("Use a valid kind")?),
         [cmd, file] if cmd == "check" => {
             let manifest = inspect(Path::new(file))?;
+            for warning in &manifest.warnings {
+                eprintln!("Warning: {warning}");
+            }
             println!(
                 "Checked {} {} ({} files)",
                 manifest.id,

@@ -11,4 +11,4 @@ export type Remove = { id: EngineId, keep_data: boolean, };
 export type Grant = { id: EngineId, permission: string, on: boolean, };
 export type PermissionInfo = { name: string, why: string, label: string, granted: boolean, new: boolean, };
 export type AddonState = "running" | "stopped" | "unavailable" | "update_ready";
-export type AddonInfo = { id: EngineId, name: string, version: string, publisher: Publisher, description: string, official: boolean, enabled: boolean, state: AddonState, permissions: Array<PermissionInfo>, size_bytes: number, runs_on: string, uses: { [key in EngineId]: string }, needs: Array<EngineId>, skin_tokens: Array<SkinToken>, skin_parts: Array<SkinPart>, provides: Array<string>, trust: string, };
+export type AddonInfo = { warnings: Array<string>, id: EngineId, name: string, version: string, publisher: Publisher, description: string, official: boolean, enabled: boolean, state: AddonState, permissions: Array<PermissionInfo>, size_bytes: number, runs_on: string, uses: { [key in EngineId]: string }, needs: Array<EngineId>, skin_tokens: Array<SkinToken>, skin_parts: Array<SkinPart>, provides: Array<string>, trust: string, };
