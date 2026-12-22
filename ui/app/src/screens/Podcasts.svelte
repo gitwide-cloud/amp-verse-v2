@@ -6,7 +6,7 @@
   import { call, listen, EngineError } from '../lib/engine'
   import { clock, player } from '../lib/player.svelte'
 
-  interface Sub { id: string, url: string, title: string, description: string, author: string, categories: string[], artwork: string, count: number }
+  interface Sub { id: string, url: string, title: string, description: string, author: string, categories: string[], artwork: string, count: number, funding?: { url: string, label: string }[] }
   interface Episode { id: string, title: string, url: string, date: string, mime: string, description: string, duration: string }
   interface Item { episode: Episode, seconds: number, downloaded: boolean, show?: Sub }
   interface Found { title: string, author: string, artwork: string, url: string, reason?: string, category?: string }
@@ -27,7 +27,24 @@
   let note = $state('')
   let busy = $state(false)
   let progress: Record<string, number | null> = $state({})
-  let dialog: 'url' | 'remove' | null = $state(null)
+  let dialog: 'url' | 'remove' | 'settings' | null = $state(null)
+  // Skip ads: off by default, globally and per show (#24). The engine jumps over ads during playback; files aren't changed.
+  type ShowSkip = 'default' | 'on' | 'off'
+  let skipAds = $state(false)
+  let showSkip: ShowSkip = $state('default')
+  let settingsNote = $state('')
+  async function loadSettings() {
+    try { skipAds = (await call<{ skip_ads?: boolean }>('podcasts', 'settings')).skip_ads ?? false; settingsNote = '' }
+    catch (e) { if (notYet(e)) settingsNote = 'Skip ads arrives with the next Podcasts update.' }
+  }
+  async function setSkipAds(on: boolean) {
+    try { await call('podcasts', 'set_settings', { skip_ads: on }); settingsNote = '' }
+    catch (e) { skipAds = !on; settingsNote = notYet(e) ? 'Skip ads arrives with the next Podcasts update.' : (e as Error).message }
+  }
+  async function loadShowSkip(id: string) {
+    showSkip = (await call<{ skip_ads?: ShowSkip }>('podcasts', 'show_settings', { id }).catch(() => ({} as { skip_ads?: ShowSkip }))).skip_ads ?? 'default'
+  }
+  const skipLabel = (v: ShowSkip) => v === 'default' ? `Use default (${skipAds ? 'on' : 'off'})` : v === 'on' ? 'On' : 'Off'
   let url = $state('')
 
   const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'not_found' || e.code === 'bad_params')
@@ -43,7 +60,7 @@
     fresh = lists.flat().filter(it => it.seconds < 5).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)).slice(0, 60)
   }
   async function loadDownloads() { downloads = await call<Item[]>('podcasts', 'downloads').catch(() => []) }
-  async function openShow(s: Sub) { show = s; showItems = await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => []) }
+  async function openShow(s: Sub) { show = s; void loadShowSkip(s.id); showItems = await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => []) }
   async function loadSuggested() {
     try { suggested = await call<Found[]>('podcasts', 'suggested'); discoverNote = '' }
     catch (e) { suggested = []; if (notYet(e)) discoverNote = 'Suggestions and search arrive with the next Podcasts update. Meanwhile, add a show by its RSS link.' }
@@ -56,7 +73,7 @@
   async function refreshAll() { await loadSubs(); await Promise.all([loadFresh(), loadDownloads()]) }
 
   onMount(() => {
-    void refreshAll().then(loadSuggested)
+    void refreshAll().then(loadSuggested); void loadSettings()
     const a = listen(['podcasts.changed', 'podcasts.new'], () => { void refreshAll(); if (show) void openShow(show) })
     const b = listen(['podcasts.download'], ev => { const d = ev.data as { episode: string, bytes: number, total: number | null }; progress[d.episode] = d.total ? d.bytes / d.total : null })
     return () => { a(); b() }
@@ -84,6 +101,10 @@
   ]
   const showMenu = (): MenuItem[] => [
     { label: 'Check for new episodes', onselect: () => act(() => call('podcasts', 'refresh', { id: show!.id }).then(() => openShow(show!)), 'Up to date.') },
+    ...(['default', 'on', 'off'] as ShowSkip[]).map((v, i) => ({
+      label: `Skip ads: ${skipLabel(v)}${showSkip === v ? '  ✓' : ''}`, divider: i === 0,
+      onselect: () => act(async () => { await call('podcasts', 'set_show_settings', { id: show!.id, skip_ads: v }); showSkip = v }, `Skip ads for this show: ${skipLabel(v)}.`),
+    })),
     { label: 'Unsubscribe…', danger: true, divider: true, onselect: () => (dialog = 'remove') },
   ]
   const date = (d: string) => { const t = Date.parse(d); return Number.isNaN(t) ? d : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }
@@ -117,6 +138,7 @@
       {#each tabs as t}<button class:on={tab === t.id} aria-pressed={tab === t.id} onclick={() => { tab = t.id; show = null }}>{t.name}{t.id === 'new' && fresh.length ? ` · ${fresh.length}` : ''}</button>{/each}
     </nav>
     <button class="amp-btn small" onclick={() => { url = ''; dialog = 'url' }}>+ Add by RSS link</button>
+    <button class="amp-btn small" onclick={() => { void loadSettings(); dialog = 'settings' }}>Settings</button>
   </header>
   {#if note}<p class="amp-help" role="status">{note}</p>{/if}
   {#if status === 'missing'}<p class="calm">The Podcasts add-on isn't installed.</p>{/if}
@@ -129,7 +151,7 @@
           <div class="amp-label">PODCAST · {show.author || 'Unknown host'}</div>
           <h1 class="amp-display">{show.title}</h1>
           {#if show.description}<p class="desc">{show.description}</p>{/if}
-          <div class="row"><button class="amp-btn small" onclick={() => (show = null)}>‹ Back</button><MenuButton label="Show options" title={show.title} items={showMenu()} size={36} /></div>
+          <div class="row"><button class="amp-btn small" onclick={() => (show = null)}>‹ Back</button>{#if show.funding?.[0]}<a class="amp-btn small" href={show.funding[0].url} target="_blank" rel="noopener noreferrer">♥ {show.funding[0].label || 'Support the show'} ↗</a>{/if}<MenuButton label="Show options" title={show.title} items={showMenu()} size={36} /></div>
         </div>
       </div>
       <ul class="list">{#each showItems as it (it.episode.id)}{@render episode(it, false)}{/each}</ul>
@@ -170,6 +192,13 @@
   {#if note && dialog === 'url'}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}<button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
     <button class="amp-btn primary" disabled={busy || !url.trim()} onclick={() => subscribe(url.trim())}>{busy ? 'Checking…' : 'Subscribe'}</button>{/snippet}
+</Dialog>
+<Dialog open={dialog === 'settings'} title="Podcast settings" onclose={() => (dialog = null)}>
+  <label class="check"><input type="checkbox" bind:checked={skipAds} onchange={() => setSkipAds(skipAds)} /> Skip ads</label>
+  <p class="amp-help">Jumps over ads it can find: sponsor chapters, and ads repeated across episodes. Off by default. You can change it per show from the show's ☰ menu. Downloaded files aren't changed, and you can undo each skip.</p>
+  <p class="amp-help">Shows rely on ads. If you skip them, consider the show's Support link.</p>
+  {#if settingsNote}<p class="amp-help" role="status">{settingsNote}</p>{/if}
+  {#snippet actions()}<button class="amp-btn primary" onclick={() => (dialog = null)}>Done</button>{/snippet}
 </Dialog>
 <Dialog open={dialog === 'remove'} title="Unsubscribe" onclose={() => (dialog = null)}>
   <p>Unsubscribe from <b>{show?.title}</b>? Episodes you downloaded stay in Downloads.</p>
@@ -216,6 +245,7 @@
   h1 { margin: 0; font-size: 28px; }
   .desc { margin: 0; color: var(--amp-text-muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .row { display: flex; gap: 8px; align-items: center; }
+  .check { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; }
   .calm { color: var(--amp-text-muted); padding: 8px 4px; }
   .calm p { margin: 4px 0 10px; }
   @media (max-width: 720px) { .pod { padding: 12px; } .show-head img, .art.big { width: 110px; height: 110px; } }

@@ -85,6 +85,10 @@ test('podcasts: its own screen over the shared player, and a bad feed address is
   await expect(page.getByRole('region', { name: 'Player' })).toBeVisible()
   await page.getByRole('button', { name: 'Discover', exact: true }).click()
   await expect(page.getByText(/Suggested for you/)).toBeVisible()
+  // Skip ads is off by default.
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('checkbox', { name: 'Skip ads' })).not.toBeChecked()
+  await page.getByRole('button', { name: 'Done' }).click()
   await page.getByRole('button', { name: '+ Add by RSS link' }).click()
   await page.getByLabel("The show's RSS feed address").fill('http://127.0.0.1/private-feed.xml')
   await page.getByRole('button', { name: 'Subscribe', exact: true }).click()

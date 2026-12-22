@@ -3,8 +3,20 @@
   import { onMount } from 'svelte'
   import { Icon } from '@amp/kit'
   import { clock, player } from '../lib/player.svelte'
+  import { listen } from '../lib/engine'
 
-  onMount(() => player.start())
+  // "Skipped ad · 0:45 · Undo" when the Player jumps over an ad (Podcasts, off by default).
+  let skipped: { start: number, end: number } | null = $state(null)
+  let skipTimer: ReturnType<typeof setTimeout>
+  onMount(() => {
+    player.start()
+    return listen(['player.skipped'], ev => {
+      const d = ev.data as { start: number, end: number, reason: string }
+      if (d.reason !== 'ad') return
+      skipped = { start: d.start, end: d.end }; clearTimeout(skipTimer); skipTimer = setTimeout(() => (skipped = null), 6000)
+    })
+  })
+  function undoSkip() { if (skipped) void player.seek(skipped.start); skipped = null }
   let dragging: number | null = $state(null)
   const shown = $derived(dragging ?? player.seconds)
   const pct = $derived(player.duration > 0 ? Math.min(100, (shown / player.duration) * 100) : 0)
@@ -12,6 +24,7 @@
   const idle = $derived(!player.now)
 </script>
 
+{#if skipped}<div class="skipped" role="status">Skipped ad · {clock(skipped.end - skipped.start)} <button onclick={undoSkip}>Undo</button></div>{/if}
 <section class="bar" aria-label="Player" class:idle>
   <div class="now">
     {#if player.now?.art}<img src={player.now.art} alt="" />{:else}<span class="tile" aria-hidden="true">♪</span>{/if}
@@ -49,6 +62,14 @@
 </section>
 
 <style>
+  .skipped {
+    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px;
+    padding: 8px 8px 8px 16px; border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text);
+    box-shadow: var(--amp-shadow-menu); font-size: 14px; animation: rise var(--amp-dur) var(--amp-ease-out);
+  }
+  .skipped button { border: 0; border-radius: var(--amp-radius-pill); padding: 6px 12px; background: none; color: var(--amp-accent); font: 700 14px var(--amp-font); cursor: pointer; }
+  .skipped button:hover { background: var(--amp-raised-low); }
+  @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px) } }
   .bar {
     position: sticky; bottom: 0; z-index: 15; display: grid; grid-template-columns: minmax(180px, 1fr) minmax(280px, 2fr) minmax(140px, 1fr);
     align-items: center; gap: 16px; padding: 10px 18px; background: var(--amp-panel); border-top: 1px solid var(--amp-line);
