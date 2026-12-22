@@ -44,6 +44,8 @@ pub struct SkinToken {
 }
 #[derive(Deserialize, Serialize, Debug)]
 pub struct Package {
+    #[serde(skip)]
+    pub warnings: Vec<String>,
     pub api: u32,
     pub id: EngineId,
     pub name: String,

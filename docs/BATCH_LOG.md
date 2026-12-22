@@ -397,3 +397,11 @@ CI now builds a release server on both platforms, archives the x86-64 Linux exec
 ### 2026-12-22 · #17 and #28 · Skin token aliases
 
 The package validator and AddonInfo now support skin_tokens with direct and on: sources. The guide lists valid sources separately from the CSS defaults because the contract includes focus controls and excludes two motion variables. Generated the allowlist from the kit contract and regenerated TypeScript. All 15 add-on tests passed, along with strict add-on Clippy and CLI guide generation. CSS delivery and iframe integration are pending.
+
+### 2026-12-22 · #17 and #28 · Device skin stylesheets
+
+Added a Settings engine for resolved skin values and two loopback CSS endpoints. One focused test passed for validation, device isolation and duplicate updates. Strict Clippy passed on the skins crate and Lite server. Added a Playwright console test for CI. The screens still use the existing theme fallback until list, active and apply are available. The UI will need to omit values outside the specified character set, including quoted fonts and slash-separated shorthand.
+
+### 2026-12-22 · #17 · Add-on colour warnings
+
+The archive reader now counts hex and common functional colour literals in web CSS files during hashing. More than ten triggers a nonblocking warning in amp-addon check, inspect, import and the installed list. The check is advisory and excludes inline HTML styles and named colours. All 16 add-on tests, five CLI tests and strict add-on Clippy passed. Packed inert fixtures confirmed exactly ten colours passed silently and eleven warned without rejection.

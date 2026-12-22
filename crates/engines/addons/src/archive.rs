@@ -129,7 +129,8 @@ fn process<R: Read + Seek>(mut input: R, staging: Option<&Path>) -> Check<Packag
         .take(MAX_MANIFEST as u64 + 1)
         .read_to_end(&mut manifest)
         .map_err(|_| INVALID)?;
-    let package = parse_community(&manifest)?;
+    let mut package = parse_community(&manifest)?;
+    let mut colours = 0;
     if total != package.size_bytes + manifest.len() as u64 {
         return Err(MISMATCH);
     }
@@ -150,6 +151,8 @@ fn process<R: Read + Seek>(mut input: R, staging: Option<&Path>) -> Check<Packag
         let mut limited = file.by_ref().take(size + 1);
         let mut buffer = [0u8; 32768];
         let mut actual = 0;
+        let scan = name.starts_with("web/") && name.to_ascii_lowercase().ends_with(".css");
+        let mut css = ColourCount::default();
         loop {
             let n = limited.read(&mut buffer).map_err(|_| MISMATCH)?;
             if n == 0 {
@@ -158,8 +161,14 @@ fn process<R: Read + Seek>(mut input: R, staging: Option<&Path>) -> Check<Packag
             if let Some(out) = &mut output {
                 out.write_all(&buffer[..n]).map_err(|_| STAGE)?;
             }
+            if scan && colours <= 10 {
+                css.feed(&buffer[..n], &mut colours);
+            }
             hash.update(&buffer[..n]);
             actual += n as u64;
+        }
+        if scan {
+            css.feed(b";", &mut colours);
         }
         if actual != size
             || !expected.eq_ignore_ascii_case(&format!("sha256:{:x}", hash.finalize()))
@@ -188,7 +197,82 @@ fn process<R: Read + Seek>(mut input: R, staging: Option<&Path>) -> Check<Packag
     } else {
         icon(zip.by_name("icon.png").map_err(|_| ICON)?)?;
     }
+    if colours > 10 {
+        package.warnings.push("This screen uses more than 10 hard-coded colours. Use AMP Verse skin variables so it follows the user's skin.".into());
+    }
     Ok(package)
+}
+
+// Advisory only. Keep constant memory even for a single very large CSS declaration.
+#[derive(Default)]
+struct ColourCount {
+    token: [u8; 10],
+    len: usize,
+    declaration: bool,
+    comment: bool,
+    previous: u8,
+    quote: u8,
+}
+impl ColourCount {
+    fn feed(&mut self, bytes: &[u8], count: &mut usize) {
+        for &b in bytes {
+            if *count > 10 {
+                break;
+            }
+            let prev = std::mem::replace(&mut self.previous, b);
+            if self.comment {
+                if prev == b'*' && b == b'/' {
+                    self.comment = false;
+                }
+                continue;
+            }
+            if self.quote != 0 {
+                if b == self.quote && prev != b'\\' {
+                    self.quote = 0;
+                }
+                continue;
+            }
+            if prev == b'/' && b == b'*' {
+                self.comment = true;
+                continue;
+            }
+            if b.is_ascii_alphanumeric() || matches!(b, b'#' | b'-' | b'_') {
+                if self.len < self.token.len() {
+                    self.token[self.len] = b.to_ascii_lowercase();
+                    self.len += 1;
+                }
+                continue;
+            }
+            let word = &self.token[..self.len];
+            if self.declaration
+                && ((matches!(word.len(), 4 | 5 | 7 | 9)
+                    && word[0] == b'#'
+                    && word[1..].iter().all(u8::is_ascii_hexdigit))
+                    || (b == b'('
+                        && matches!(
+                            word,
+                            b"rgb"
+                                | b"rgba"
+                                | b"hsl"
+                                | b"hsla"
+                                | b"hwb"
+                                | b"lab"
+                                | b"lch"
+                                | b"oklab"
+                                | b"oklch"
+                        )))
+            {
+                *count += 1;
+            }
+            self.len = 0;
+            match b {
+                b':' => self.declaration = true,
+                b';' | b'{' | b'}' => self.declaration = false,
+                b'"' | 39 => self.quote = b,
+                _ => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -197,6 +281,18 @@ mod tests {
     use serde_json::json;
     use std::io::{Cursor, Write};
     use zip::{ZipWriter, write::SimpleFileOptions};
+    #[test]
+    fn colour_warning_is_bounded_and_survives_chunk_boundaries() {
+        let mut scanner = ColourCount::default();
+        let mut count = 0;
+        let css = "#fff{color:var(--amp-bg);content:'#123';/* color:#fff; */background:#12345678;outline:RGB(1,2,3)}".repeat(5);
+        for chunk in css.as_bytes().chunks(3) {
+            scanner.feed(chunk, &mut count);
+        }
+        assert_eq!(count, 10);
+        scanner.feed(b"a{color:#abc;}b{color:#fff;}", &mut count);
+        assert_eq!(count, 11);
+    }
     fn fixture(extra: Option<&str>, bad_hash: bool, width: u32) -> Vec<u8> {
         version_fixture(extra, bad_hash, width, "1.0.0")
     }

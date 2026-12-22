@@ -58,6 +58,7 @@ pub enum AddonState {
 
 #[derive(Serialize, TS)]
 pub struct AddonInfo {
+    pub warnings: Vec<String>,
     pub id: EngineId,
     pub name: String,
     pub version: String,
