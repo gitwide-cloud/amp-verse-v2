@@ -109,6 +109,11 @@ jobs:
           curl --retry 10 --retry-connrefused --fail http://127.0.0.1:18790/ -o index.html
           kill -0 "$server"
           grep -qi '<html' index.html
+          url=http://127.0.0.1:18790/_amp/shutdown
+          test "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$url")" = 403
+          curl -fsS -X POST -H "Authorization: Bearer $(cat "$stage/profile/uninstall-session")" "$url"
+          wait "$server"
+          trap - EXIT
       - if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
@@ -133,6 +138,13 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $installer = @(Get-ChildItem "$release/bundle/nsis/*_x64-setup.exe")
             if ($installer.Count -ne 1 -or $installer[0].Length -eq 0) { throw "Invalid $edition installer" }
+            $unpack = Join-Path $env:RUNNER_TEMP "verify-$edition"
+            7z x -y "-o$unpack" $installer[0].FullName | Out-Null
+            if ($LASTEXITCODE) { throw "Could not inspect $edition installer" }
+            foreach ($exe in "amp-desktop.exe", "amp-uninstall.exe") {
+              $files = @(Get-ChildItem -Path $unpack -Recurse -File -Filter $exe)
+              if ($files.Count -ne 1 -or (Get-FileHash $files[0].FullName).Hash -ne (Get-FileHash "$release/$exe").Hash) { throw "$edition has the wrong $exe" }
+            }
             $destination = if ($edition -eq 'full') { "$stage/bundle/nsis" } else { "$stage/lite" }
             Move-Item -LiteralPath $installer[0].FullName -Destination $destination
           }

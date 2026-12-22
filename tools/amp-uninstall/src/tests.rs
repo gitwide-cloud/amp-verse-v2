@@ -1,9 +1,14 @@
 use super::*;
 use std::cell::RefCell;
 #[derive(Default)]
-struct Fake(RefCell<Vec<String>>);
+struct Fake(
+    RefCell<Vec<String>>,
+    RefCell<Vec<PathBuf>>,
+    RefCell<Vec<String>>,
+);
 impl System for Fake {
     fn stop(&self, p: &Path, _: &Path, _: bool) -> io::Result<()> {
+        self.1.borrow_mut().retain(|item| item != p);
         self.0.borrow_mut().push(p.display().to_string());
         Ok(())
     }
@@ -14,6 +19,7 @@ impl System for Fake {
         Ok(())
     }
     fn secret(&self, name: &str) -> io::Result<()> {
+        self.2.borrow_mut().retain(|item| item != name);
         self.0.borrow_mut().push(name.into());
         Ok(())
     }
@@ -159,4 +165,53 @@ fn upgrade_is_guarded() {
     assert!(hook.contains("StrCpy $DeleteAppDataCheckboxState 0"));
     assert!(include_str!("../../../crates/amp-genius/src/vault.rs").contains("secrets::ACOUSTID"));
     assert!(secrets::ALL.contains(&secrets::ACOUSTID));
+}
+
+#[test]
+fn only_matching_process_and_credentials_are_removed() {
+    let (_t, l) = setup();
+    let exe = l
+        .bin
+        .join("amp-desktop")
+        .with_extension(env::consts::EXE_EXTENSION);
+    let other = l.data.join(exe.file_name().unwrap());
+    let fake = Fake::default();
+    fake.1.borrow_mut().extend([exe, other.clone()]);
+    fake.2
+        .borrow_mut()
+        .extend(secrets::ALL.iter().map(|v| v.to_string()));
+    run(&options(), &l, &fake, &mut Report::default()).unwrap();
+    assert_eq!(*fake.1.borrow(), vec![other]);
+    assert!(fake.2.borrow().is_empty());
+}
+
+#[test]
+fn server_inside_a_library_is_protected() {
+    let (_t, l) = setup();
+    for name in ["amp-server", "amp-uninstall"] {
+        fs::write(
+            l.bin.join(name).with_extension(env::consts::EXE_EXTENSION),
+            "test",
+        )
+        .unwrap();
+    }
+    fs::write(
+        l.profiles()[0].join("settings.json"),
+        json!({"library":{"folders":[l.bin]}}).to_string(),
+    )
+    .unwrap();
+    let fake = Fake::default();
+    assert!(
+        run(
+            &Options {
+                server: true,
+                ..Default::default()
+            },
+            &l,
+            &fake,
+            &mut Report::default()
+        )
+        .is_err()
+    );
+    assert!(fake.0.borrow().is_empty());
 }

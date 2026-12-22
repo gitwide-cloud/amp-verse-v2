@@ -151,6 +151,9 @@ fn guard(roots: &[PathBuf], profiles: &[PathBuf]) -> io::Result<()> {
             inspect(root)?
         }
     }
+    if roots.is_empty() {
+        return Ok(());
+    }
     for profile in profiles {
         let settings = profile.join("settings.json");
         if !check(&settings)? {
@@ -305,11 +308,17 @@ fn run(o: &Options, l: &Layout, sys: &impl System, r: &mut Report) -> io::Result
     if hosts.is_empty() {
         return Ok(());
     }
+    if portable {
+        guard(std::slice::from_ref(&l.bin), &profiles)?;
+    }
     guard(&roots, &profiles)?;
     for (server, p, exe, _) in &hosts {
         if !o.preview {
             sys.stop(exe, p, *server)?
         }
+    }
+    if portable {
+        guard(std::slice::from_ref(&l.bin), &profiles)?;
     }
     guard(&roots, &profiles)?;
     for (server, _, _, _) in &hosts {
@@ -405,7 +414,13 @@ fn main() -> std::process::ExitCode {
     if !o.preview {
         let log = (|| -> io::Result<PathBuf> {
             let mut f = tempfile::Builder::new()
-                .prefix("amp-uninstall-")
+                .prefix(&format!(
+                    "amp-uninstall-{}-",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                ))
                 .suffix(".txt")
                 .tempfile()?;
             f.write_all(summary.as_bytes())?;

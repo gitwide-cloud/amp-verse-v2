@@ -19,5 +19,6 @@
         Abort
       ${EndIf}
     ${EndIf}
+    StrCpy $DeleteAppDataCheckboxState 0
   ${EndIf}
 !macroend
