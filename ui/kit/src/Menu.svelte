@@ -1,0 +1,189 @@
+<script lang="ts" module>
+  export interface MenuItem {
+    label: string
+    hint?: string
+    danger?: boolean
+    disabled?: boolean
+    divider?: boolean        // draw a line above this item
+    onselect?: () => void
+  }
+</script>
+
+<script lang="ts">
+  import { onMount, tick } from 'svelte'
+  import { place, type Placement } from './anchor'
+  import { DUR, POP_SCALE, easeOut, focusStage, reducedMotion } from './motion'
+
+  // Closing mirrors opening: shrink back toward the ☰ to 0.95 and fade.
+  function shrink(_node: Element) {
+    return { duration: reducedMotion() ? 0 : DUR.fast, easing: easeOut,
+      css: (t: number) => `opacity:${t};transform:scale(${POP_SCALE + (1 - POP_SCALE) * t})` }
+  }
+  function fade(_node: Element) {
+    return { duration: reducedMotion() ? 0 : DUR.fast, css: (t: number) => `opacity:${t}` }
+  }
+
+  interface Props {
+    anchor: HTMLElement      // the ☰ button the menu belongs to
+    title: string
+    subtitle?: string
+    swatch?: string          // color square in the header (song art color, etc.)
+    items: MenuItem[]
+    width?: number
+    onclose: () => void
+  }
+  let { anchor, title, subtitle, swatch, items, width = 400, onclose }: Props = $props()
+
+  let sheet: HTMLDivElement
+  let p: Placement | undefined = $state()
+
+  function measure() {
+    if (!sheet || !anchor.isConnected) return onclose()
+    const r = anchor.getBoundingClientRect()
+    p = place(
+      { left: r.left, top: r.top, width: r.width, height: r.height },
+      { width, height: sheet.scrollHeight },
+      { width: innerWidth, height: innerHeight },
+    )
+  }
+
+  // Move the layer to <body> so no parent's overflow or transform can clip it.
+  function portal(node: HTMLElement) {
+    document.body.appendChild(node)
+    return () => node.remove()
+  }
+
+  function choose(item: MenuItem) {
+    if (item.disabled) return
+    onclose()
+    item.onselect?.()
+  }
+
+  function keys(e: KeyboardEvent) {
+    const buttons = [...sheet.querySelectorAll<HTMLButtonElement>('[role=menuitem]:not([disabled])')]
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(at + 1) % buttons.length]?.focus() }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); buttons[(at - 1 + buttons.length) % buttons.length]?.focus() }
+    else if (e.key === 'Home') { e.preventDefault(); buttons[0]?.focus() }
+    else if (e.key === 'End') { e.preventDefault(); buttons.at(-1)?.focus() }
+    else if (e.key === 'Tab') { e.preventDefault(); onclose(); anchor.focus() }
+  }
+
+  onMount(() => {
+    // Magnetic: follow the ☰ while the page scrolls, resizes or reflows.
+    let frame = 0
+    const follow = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure) }
+    const observer = new ResizeObserver(follow)
+    observer.observe(anchor)
+    observer.observe(document.documentElement)
+    addEventListener('scroll', follow, true)
+    addEventListener('resize', follow)
+    // Place first, then focus once the sheet is visible (hidden elements can't take focus).
+    tick().then(measure).then(tick).then(() => {
+      sheet?.querySelector<HTMLButtonElement>('[role=menuitem]:not([disabled])')?.focus()
+    })
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onclose(); anchor.focus() } }
+    addEventListener('keydown', escape)
+    anchor.setAttribute('aria-expanded', 'true')
+    const release = focusStage()
+    return () => {
+      release()
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      removeEventListener('scroll', follow, true)
+      removeEventListener('resize', follow)
+      removeEventListener('keydown', escape)
+      anchor.setAttribute('aria-expanded', 'false')
+    }
+  })
+</script>
+
+<div class="layer" {@attach portal}>
+  <button class="scrim" aria-label="Close menu" tabindex="-1" onclick={onclose} out:fade|global></button>
+  <div
+    bind:this={sheet}
+    class={['sheet', { above: p?.side === 'above', ready: !!p }]}
+    out:shrink|global
+    role="dialog"
+    aria-modal="true"
+    aria-label="{title} options"
+    tabindex="-1"
+    onkeydown={keys}
+    style:width="{width}px"
+    style:left="{p?.left ?? -9999}px"
+    style:top="{p?.top ?? -9999}px"
+    style:max-height={p ? `${p.maxHeight}px` : undefined}
+    style:transform-origin={p ? `${p.originX}px ${p.originY}px` : undefined}
+    style:--notch="{p?.notch ?? 0}px"
+  >
+    <span class="notch" aria-hidden="true"></span>
+    <header>
+      {#if swatch}<span class="swatch" style:background={swatch}></span>{/if}
+      <div class="titles">
+        <div class="title">{title}</div>
+        {#if subtitle}<div class="subtitle">{subtitle}</div>{/if}
+      </div>
+      <button class="close" aria-label="Close" onclick={() => { onclose(); anchor.focus() }}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <div class="items" role="menu" aria-label={title}>
+      {#each items as item (item.label)}
+        {#if item.divider}<div class="divider" role="separator"></div>{/if}
+        <button role="menuitem" class={{ danger: item.danger }} disabled={item.disabled} onclick={() => choose(item)}>
+          <span>{item.label}</span>
+          {#if item.hint}<span class="hint">{item.hint}</span>{/if}
+        </button>
+      {/each}
+    </div>
+  </div>
+</div>
+
+<style>
+  .layer { position: fixed; inset: 0; z-index: 1000; }
+  .scrim {
+    position: absolute; inset: 0; width: 100%; border: 0; cursor: default;
+    background: var(--amp-scrim); animation: fade-in var(--amp-dur-fast) var(--amp-ease-out);
+  }
+  .sheet {
+    position: fixed; display: flex; flex-direction: column;
+    background: var(--amp-panel); border: 1px solid var(--amp-border);
+    border-radius: var(--amp-radius-xl); box-shadow: var(--amp-shadow-menu);
+    visibility: hidden;
+  }
+  .sheet.ready { visibility: visible; animation: grow var(--amp-dur) var(--amp-ease-out); }
+  .notch {
+    position: absolute; left: calc(var(--notch) - 8px); top: -8px;
+    width: 16px; height: 16px; transform: rotate(45deg);
+    background: var(--amp-panel); border: 1px solid var(--amp-border);
+    border-right: 0; border-bottom: 0; border-radius: 3px 0 0 0;
+  }
+  .above .notch { top: auto; bottom: -8px; transform: rotate(225deg); }
+  header {
+    display: flex; gap: 14px; align-items: center; padding: 18px 18px 14px;
+    border-bottom: 1px solid var(--amp-line); flex: none;
+  }
+  .swatch { width: 52px; height: 52px; border-radius: var(--amp-radius); flex: none; }
+  .titles { flex: 1; min-width: 0; }
+  .title { font: 700 19px var(--amp-font-display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .subtitle { font-size: 13px; color: var(--amp-text-muted); }
+  .close {
+    width: 40px; height: 40px; border-radius: var(--amp-radius); border: 0; flex: none;
+    background: var(--amp-raised-low); color: var(--amp-text); cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .items { padding: 8px; overflow-y: auto; border-radius: 0 0 var(--amp-radius-xl) var(--amp-radius-xl); }
+  .items button {
+    width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    text-align: left; border: 0; border-radius: var(--amp-radius); padding: 12px 14px;
+    background: none; color: var(--amp-text); font: 500 15px var(--amp-font); cursor: pointer;
+  }
+  .items button:hover, .items button:focus-visible { background: var(--amp-raised); outline: none; }
+  .items button.danger { color: var(--amp-danger-soft); }
+  .items button:disabled { color: var(--amp-text-dim); cursor: default; }
+  .hint { color: var(--amp-text-dim); font-size: 13px; }
+  .divider { height: 1px; background: var(--amp-line); margin: 6px 8px; }
+  /* Origin aware: grows out of the ☰ (transform-origin is set to its center) from 0.95. */
+  @keyframes grow { from { opacity: 0; transform: scale(var(--amp-pop-scale)); } to { opacity: 1; transform: none; } }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+</style>

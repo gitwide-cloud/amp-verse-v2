@@ -1,0 +1,92 @@
+<script lang="ts">
+  // The player bar along the bottom of every screen. Drag the seek bar; it commits on release.
+  import { onMount } from 'svelte'
+  import { Icon } from '@amp/kit'
+  import { clock, player } from '../lib/player.svelte'
+
+  onMount(() => player.start())
+  let dragging: number | null = $state(null)
+  const shown = $derived(dragging ?? player.seconds)
+  const pct = $derived(player.duration > 0 ? Math.min(100, (shown / player.duration) * 100) : 0)
+  const playing = $derived(player.status === 'playing')
+  const idle = $derived(!player.now)
+</script>
+
+<section class="bar" aria-label="Player" class:idle>
+  <div class="now">
+    {#if player.now?.art}<img src={player.now.art} alt="" />{:else}<span class="tile" aria-hidden="true">♪</span>{/if}
+    <div class="text">
+      <div class="title" data-testid="now-title">{player.now?.title ?? 'Nothing playing'}</div>
+      <div class="artist">{player.now ? player.now.artist : 'Pick a song or playlist to start'}</div>
+    </div>
+  </div>
+
+  <div class="middle">
+    <div class="transport">
+      <button aria-label="Previous" onclick={() => player.previous().catch(() => {})} disabled={idle}><Icon name="previous" size={18} /></button>
+      <button class="main" aria-label={playing ? 'Pause' : 'Play'} onclick={() => player.toggle().catch(() => {})} disabled={idle}>
+        <Icon name={playing ? 'pause' : 'play'} size={22} />
+      </button>
+      <button aria-label="Next" onclick={() => player.next().catch(() => {})} disabled={idle}><Icon name="next" size={18} /></button>
+    </div>
+    <div class="seek">
+      <span class="time">{clock(shown)}</span>
+      <input type="range" aria-label="Seek" min="0" max={Math.max(1, player.duration)} step="0.1" value={shown}
+        style:--pct="{pct}%" disabled={idle || player.duration <= 0}
+        oninput={e => (dragging = +e.currentTarget.value)}
+        onchange={e => { const v = +e.currentTarget.value; dragging = null; player.seek(v).catch(() => {}) }} />
+      <span class="time">{clock(player.duration)}</span>
+    </div>
+  </div>
+
+  <label class="volume">
+    <span class="sr">Volume</span>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z" /><path class="wave" d="M16 8.5a5 5 0 0 1 0 7" /></svg>
+    <input type="range" min="0" max="1" step="0.01" value={player.volume} style:--pct="{player.volume * 100}%"
+      oninput={e => player.setVolume(+e.currentTarget.value).catch(() => {})} />
+  </label>
+  <div class="thin" style:width="{pct}%" aria-hidden="true"></div>
+</section>
+
+<style>
+  .bar {
+    position: sticky; bottom: 0; z-index: 15; display: grid; grid-template-columns: minmax(180px, 1fr) minmax(280px, 2fr) minmax(140px, 1fr);
+    align-items: center; gap: 16px; padding: 10px 18px; background: var(--amp-panel); border-top: 1px solid var(--amp-line);
+  }
+  .now { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  img, .tile { width: 48px; height: 48px; border-radius: 8px; flex: none; object-fit: cover; }
+  .tile { display: grid; place-items: center; background: var(--amp-raised); color: var(--amp-text-dim); font-size: 20px; }
+  .text { min-width: 0; }
+  .title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .artist { font-size: 13px; color: var(--amp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .middle { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .transport { display: flex; align-items: center; gap: 10px; }
+  .transport button {
+    width: 36px; height: 36px; border: 0; border-radius: 18px; background: none; color: var(--amp-text);
+    display: grid; place-items: center; cursor: pointer;
+  }
+  .transport button.main { width: 44px; height: 44px; border-radius: 22px; background: var(--amp-text); color: var(--amp-bg-deep); }
+  .transport button:disabled { opacity: .35; cursor: default; }
+  .seek { display: flex; align-items: center; gap: 10px; width: 100%; }
+  .time { font-size: 12px; color: var(--amp-text-muted); width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+  input[type=range] {
+    flex: 1; appearance: none; height: 4px; border-radius: 2px; cursor: pointer;
+    background: linear-gradient(to right, var(--amp-accent) var(--pct), var(--amp-raised) var(--pct));
+  }
+  input[type=range]::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border-radius: 6px; background: var(--amp-text); }
+  input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 6px; background: var(--amp-text); }
+  input[type=range]:disabled { cursor: default; opacity: .5; }
+  .volume { display: flex; align-items: center; gap: 8px; justify-self: end; width: 150px; }
+  .volume svg { width: 18px; height: 18px; fill: var(--amp-text-soft); flex: none; }
+  .volume .wave { fill: none; stroke: var(--amp-text-soft); stroke-width: 2; stroke-linecap: round; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .thin { display: none; }
+
+  @media (max-width: 720px) {
+    .bar { grid-template-columns: 1fr auto; padding: 8px 12px 10px; gap: 10px; }
+    img, .tile { width: 40px; height: 40px; }
+    .seek, .volume, .transport button:not(.main) { display: none; }
+    .middle { order: 2; }
+    .thin { display: block; position: absolute; left: 0; bottom: 0; height: 3px; background: var(--amp-accent); }
+  }
+</style>
