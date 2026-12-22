@@ -38,6 +38,7 @@ amp-lab = {path="../../crates/engines/lab",optional=true}
 amp-downloader = {path="../../crates/engines/downloader",optional=true}
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+amp-addons = { path = "../../crates/engines/addons" }
 amp-genius-quick = { path = "../../crates/amp-genius-quick", optional = true }
 amp-discord = {path="../../crates/engines/discord",optional=true}
 amp-genius-deep = { path = "../../crates/amp-genius-deep", optional = true }

@@ -13,7 +13,7 @@ pub const MAX_ENTRIES: usize = 4096;
 pub const API: u32 = 1;
 pub const PLATFORMS: [&str; 3] = ["windows-x64", "linux-x64", "linux-arm64"];
 
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Clone, Deserialize, Serialize, Debug, ts_rs::TS)]
 pub struct Publisher {
     pub name: String,
     pub url: Option<String>,
