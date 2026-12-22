@@ -53,7 +53,7 @@ jobs:
           cargo build --locked -p amp-addon-cli
           ext=''
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
-          node tools/addon-build.mjs "addons/$ID" "target/debug/amp-addon$ext" .
+          "target/debug/amp-addon$ext" publish "addons/$ID" --out .
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.id }}-${{ matrix.platform }}

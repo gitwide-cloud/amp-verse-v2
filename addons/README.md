@@ -28,3 +28,9 @@ The tool does not publish anything. Only the release process may sign the exact 
 Each source directory uses an independent Rust workspace (an empty `[workspace]` in its Cargo.toml), a committed Cargo.lock, and one binary named after its ID. CI builds the native binary on a runner for each manifest platform. The entry path in the ZIP may rename it. An empty source list skips packaging. CI uploads checked packages and an unsigned catalog for inspection. No signing key or release write access is available to these jobs.
 
 To run the same native build locally from the repo root, build `cargo build --locked -p amp-addon-cli`, then run `node tools/addon-build.mjs addons/lab target/debug/amp-addon .` (use amp-addon.exe on Windows). This compiles trusted sources only. It stages, packs and checks the native platform in a temporary folder before copying the package to the output directory. Existing files are never overwritten. This command does not sign or publish.
+
+### Local publication
+
+Run `amp-addon publish addons/lab --out .` at the trusted checkout root to build and check a native package without uploading. The CI jobs use this mode. Node 24 and Cargo are required. Add-on builds execute Rust build scripts, so never use this developer command on imported packages.
+
+To upload the native package, run `amp-addon publish addons/lab` in a clean checkout with GitHub CLI authenticated for gitwide-cloud/amp-verse-v2. The command creates the versioned release at HEAD if absent, or adds the platform asset without overwriting existing files. It does not publish the signed index. Keep private files outside all runtime folders.
