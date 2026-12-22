@@ -10,6 +10,7 @@
   import { onMount } from 'svelte'
   import { Logo, Stage, focusStage } from '@amp/kit'
   import { installed } from './lib/modules.svelte'
+  import { skin } from './lib/skin.svelte'
 
   // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
   // them, then add-ons the user installed. Nothing that isn't installed shows up.
@@ -28,7 +29,7 @@
     settings: { id: 'settings', name: 'Settings', title: 'SETTINGS' },
     addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON' },
   }
-  onMount(() => installed.start())
+  onMount(() => { installed.start(); skin.start() })
   const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
   // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
   const others: Item[] = $derived(installed.others.map(m => ({
@@ -70,15 +71,15 @@
 />
 
 {#snippet link(item: Item, small = false)}
-  <a href={item.href ?? `#/${item.id}`} class:current={current(item)} class:small aria-current={current(item) ? 'page' : undefined}>
+  <a data-part="nav-link" href={item.href ?? `#/${item.id}`} class:current={current(item)} class:small aria-current={current(item) ? 'page' : undefined}>
     <span>{item.name}</span>
     {#if item.id === 'library' && waiting}<span class="badge" title="Songs waiting for analysis">{waiting}</span>{/if}
   </a>
 {/snippet}
 
-<div class="app" class:no-bar={route === 'music'}>
+<div class="app" data-part="app" class:no-bar={route === 'music'}>
   <div class="shell">
-    <header class="topbar">
+    <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
         <Logo title={here.title} size={22} />
         <svg class="chevron" class:open={menuOpen} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
@@ -87,8 +88,8 @@
     </header>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
 
-    <nav id="main-nav" aria-label="AMP Verse" class:open={menuOpen}>
-      <div class="brand"><Logo title={here.title} /></div>
+    <nav id="main-nav" data-part="nav" aria-label="AMP Verse" class:open={menuOpen}>
+      <div class="brand" data-part="logo"><Logo title={here.title} /></div>
       {#each main as item}{@render link(item)}{/each}
       <div class="amp-label group">Add-ons</div>
       {#each addons as item (item.key ?? item.id)}{@render link(item)}{/each}
@@ -148,11 +149,11 @@
     .chevron { width: 16px; height: 16px; fill: none; stroke: var(--amp-text-muted); stroke-width: 2.6; stroke-linecap: round; transition: transform var(--amp-dur) var(--amp-ease-in-out); }
     .chevron.open { transform: rotate(180deg); }
     .here { margin-left: auto; font-weight: 700; color: var(--amp-text-soft); }
-    .scrim { display: block; position: fixed; inset: 0; z-index: 29; border: 0; background: var(--amp-scrim, #05070acc); animation: fade-in var(--amp-dur) var(--amp-ease-out); }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 29; border: 0; background: var(--amp-scrim); animation: fade-in var(--amp-dur) var(--amp-ease-out); }
     nav {
       position: fixed; top: var(--amp-topbar-h); left: 0; right: 0; z-index: 30; min-height: 0;
       max-height: calc(85vh - var(--amp-topbar-h)); overflow-y: auto; padding: 14px 14px 18px;
-      border-radius: 0 0 20px 20px; box-shadow: 0 24px 60px #000c;
+      border-radius: 0 0 20px 20px; box-shadow: var(--amp-shadow-menu);
       transform: translateY(calc(-100% - var(--amp-topbar-h))); visibility: hidden;
       transition: transform var(--amp-dur-slow) var(--amp-ease-in-out), visibility 0s linear var(--amp-dur-slow);
     }

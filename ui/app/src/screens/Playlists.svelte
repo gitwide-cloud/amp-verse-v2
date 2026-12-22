@@ -99,7 +99,7 @@
     {:else if status === 'ready' && lists.length === 0}
       <div class="calm"><b>No playlists yet.</b><p>Add a music folder first, then press + New.</p></div>
     {/if}
-    <ul>
+    <ul data-part="list">
       {#each lists as l (l.id)}
         <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => (selectedId = l.id)}>
           <span class="name">{l.name}</span>{#if l.smart}<Pill tone="info">Smart</Pill>{/if}
@@ -108,7 +108,7 @@
     </ul>
   </aside>
 
-  <section class="detail" aria-label={selected?.name ?? 'Playlist'}>
+  <section class="detail" data-part="detail" aria-label={selected?.name ?? 'Playlist'}>
     {#if selected}
       <header>
         <div class="cover" aria-hidden="true">{selected.name.slice(0, 1).toUpperCase()}</div>
@@ -175,7 +175,7 @@
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail { flex: 999 1 420px; min-width: 0; background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 20px; display: flex; flex-direction: column; gap: 14px; }
   header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-  .cover { width: 88px; height: 88px; border-radius: 14px; display: grid; place-items: center; font: 800 36px var(--amp-font-display); color: var(--amp-bg-deep); background: linear-gradient(135deg, var(--amp-accent), var(--amp-accent-violet)); }
+  .cover { width: 88px; height: 88px; border-radius: 14px; display: grid; place-items: center; font: 800 36px var(--amp-font-display); color: var(--amp-on-accent); background: linear-gradient(135deg, var(--amp-accent), var(--amp-accent-violet)); }
   .head { flex: 1 1 200px; min-width: 0; }
   h1 { margin: 2px 0; font-size: 28px; }
   .meta { color: var(--amp-text-muted); font-size: 13px; }

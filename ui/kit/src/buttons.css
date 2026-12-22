@@ -7,7 +7,7 @@
 }
 .amp-btn:hover { background: var(--amp-raised-low); }
 .amp-btn:disabled { opacity: .45; cursor: default; }
-.amp-btn.primary { border: 0; background: var(--amp-accent); color: var(--amp-bg-deep); }
+.amp-btn.primary { border: 0; background: var(--amp-accent); color: var(--amp-on-accent); }
 .amp-btn.primary:hover { filter: brightness(1.08); }
 .amp-btn.danger { border-color: color-mix(in srgb, var(--amp-danger) 50%, transparent); color: var(--amp-danger); }
 .amp-btn.small { height: 32px; padding: 0 12px; font-size: 13px; }
