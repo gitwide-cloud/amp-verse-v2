@@ -329,3 +329,7 @@ Core accepts boxed proxy engines and cancels active and queued calls with NotIns
 ### #21 edition modules and LocalUi discovery
 
 Added core.modules, manifest membership and generated TypeScript. Applied the latest #17 and #21 corrections. Server includes Cast, Remote, Discord and Genius. Full adds DJ. Lite omits Genius. Lab, Downloader and Podcasts are excluded from shipping configurations. The Playwright test server explicitly enables the test engines. Full passed two Windows host tests. Extension registration, downloadable packages and the Lite Server add-on remain pending. Existing profile files are unchanged.
+
+### #21 community contribution checks
+
+All six module discovery host checks passed across Full, Server and Lite. The package checker now validates nine extension points, including music.views. It rejects cross-engine targets, missing owner access, malformed controls and incomplete service contracts. The API generator exports the contribution shapes. Ten add-on tests, two CLI tests and strict Clippy passed locally. Activation, grants, manifest schema generation and live updates remain pending.
