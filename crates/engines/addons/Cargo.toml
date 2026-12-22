@@ -9,3 +9,7 @@ amp-api = { path = "../../amp-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
+sha2 = "0.10"
+png = "0.18"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+tempfile = "3"

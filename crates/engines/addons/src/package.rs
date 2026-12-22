@@ -207,10 +207,10 @@ impl Package {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::{Value, json};
-    fn fixture() -> Value {
+    pub(crate) fn fixture() -> Value {
         let hash = format!("sha256:{}", "a".repeat(64));
         json!({"id":"community.acme.test","api":1,"name":"Sample","title":"SAMPLE","version":"1.0.0","publisher":{"name":"Acme"},"description":"Fixture","provides":["engine","screen.web"],"entry":{"linux-x64":"bin/linux-x64/test"},"web":"web/index.html","uses":{"player":">=1"},"exports":[],"permissions":[{"name":"player.read","why":"Display track"}],"min_app":"2.0.0","size_bytes":32,"files":{"README.md":hash,"icon.png":hash,"bin/linux-x64/test":hash,"web/index.html":hash}})
     }
