@@ -93,3 +93,19 @@ async fn dlna_plays_stream() {
     mock.await.unwrap();
     assert!(cast.active.contains_key("speaker"));
 }
+
+#[test]
+fn only_amp_accepts_other_private_peers() {
+    let host = IpAddr::from([192, 168, 1, 20]);
+    let peer = IpAddr::from([192, 168, 1, 21]);
+    let local = IpAddr::from([127, 0, 0, 1]);
+    assert!(accept_peer(true, host, local, peer));
+    assert!(!accept_peer(
+        true,
+        host,
+        local,
+        IpAddr::from([203, 0, 113, 5])
+    ));
+    assert!(!accept_peer(false, local, local, peer));
+    assert!(!accept_peer(false, host, host, peer));
+}
