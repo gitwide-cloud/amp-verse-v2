@@ -7,6 +7,12 @@ foreach ($name in "ANDROID_HOME","NDK_HOME","JAVA_HOME") {
     $path=[Environment]::GetEnvironmentVariable($name)
     if (!$path -or !(Test-Path -LiteralPath $path -PathType Container)) { throw "Missing $name" }
 }
+# The NDK supplies one LLVM archive indexer for both OpenSSL targets.
+$ranlib = @(Get-ChildItem -Path "$env:NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-ranlib*" -File |
+    Where-Object Name -in 'llvm-ranlib','llvm-ranlib.exe')
+if ($ranlib.Count -ne 1) { throw "Expected the NDK llvm-ranlib executable" }
+$env:RANLIB_aarch64_linux_android = $ranlib[0].FullName
+$env:RANLIB_x86_64_linux_android = $ranlib[0].FullName
 $root=Split-Path $PSScriptRoot
 Push-Location $root
 try {
