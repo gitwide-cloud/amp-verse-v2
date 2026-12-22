@@ -53,7 +53,8 @@ export const reducedMotion = () =>
 
 // ── Stage: how modules (Music, DJ, Lab, Cast…) hand over to each other ──────────────
 
-export const STAGE = { blur: 10, outScale: 0.96, inScale: 1.02, focusScale: 0.985, focusBlur: 3 }
+// Screen changes: about half as long as before (was 420 ms in, 320 ms out) and no full-screen blur.
+export const STAGE = { inMs: 200, outMs: 140, outScale: 0.97, inScale: 1.015, focusScale: 0.985, focusBlur: 3 }
 
 /** Where the last tap or click landed, so a module can open out of the thing that opened it. */
 let lastPointer: { x: number, y: number } | null = null
@@ -73,32 +74,43 @@ export function revealOrigin(box: { left: number, top: number, width: number, he
   return { x, y, radius }
 }
 
-/** Incoming module: a circular mask opens from the tap while it comes into focus. */
+/**
+ * Incoming module: a circular mask opens from the tap while it fades in.
+ * Kept cheap on purpose: no blur on the whole screen (blur repaints every pixel every frame and
+ * made module switches lag on Windows), and short enough to feel instant.
+ */
 export function stageIn(node: Element) {
   if (reducedMotion()) return { duration: DUR.fast, css: (t: number) => `opacity:${t}` }
   const o = revealOrigin(node.getBoundingClientRect())
   return {
-    duration: DUR.slow + 100, easing: easeInOut,
-    css: (t: number, u: number) =>
-      `clip-path:circle(${(t * o.radius).toFixed(1)}px at ${o.x}px ${o.y}px);` +
-      `filter:blur(${(u * STAGE.blur).toFixed(2)}px);` +
-      `transform:scale(${STAGE.inScale - (STAGE.inScale - 1) * t});transform-origin:${o.x}px ${o.y}px`,
+    duration: STAGE.inMs, easing: easeOut,
+    css: (t: number) =>
+      `clip-path:circle(${(t * o.radius).toFixed(1)}px at ${o.x}px ${o.y}px);opacity:${Math.min(1, t * 1.6).toFixed(3)};` +
+      `transform:scale(${(STAGE.inScale - (STAGE.inScale - 1) * t).toFixed(4)});transform-origin:${o.x}px ${o.y}px;will-change:clip-path,opacity,transform`,
   }
 }
 
-/** Outgoing module: steps back, blurs and fades, easing in so it leaves gently then quickly. */
+/** Outgoing module: steps back and fades, quickly. */
 export function stageOut(node: Element) {
   if (reducedMotion()) return { duration: DUR.fast, css: (t: number) => `opacity:${t}` }
   const o = revealOrigin(node.getBoundingClientRect())
   return {
-    duration: DUR.slow, easing: easeIn,
+    duration: STAGE.outMs, easing: easeIn,
     css: (t: number, u: number) =>
-      `opacity:${t};filter:blur(${(u * STAGE.blur).toFixed(2)}px);pointer-events:none;` +
-      `transform:scale(${1 - (1 - STAGE.outScale) * u});transform-origin:${o.x}px ${o.y}px`,
+      `opacity:${t};pointer-events:none;will-change:opacity,transform;` +
+      `transform:scale(${(1 - (1 - STAGE.outScale) * u).toFixed(4)});transform-origin:${o.x}px ${o.y}px`,
   }
 }
 
 export const easeIn = (t: number) => t * t * t
+
+/** Runs `fn` once the incoming module has finished opening, so heavy work doesn't land mid-animation. Returns a cancel. */
+export function afterStage(fn: () => void): () => void {
+  const t = setTimeout(fn, (reducedMotion() ? DUR.fast : STAGE.inMs) + 40)
+  return () => clearTimeout(t)
+}
+/** How many rows a long list draws while its module is still opening. */
+export const FIRST_ROWS = 40
 
 /**
  * Stage focus: while a menu, sheet or dialog is open, the module behind it steps back

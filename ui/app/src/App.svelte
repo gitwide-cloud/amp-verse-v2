@@ -11,6 +11,9 @@
   import { Logo, Stage, focusStage } from '@amp/kit'
   import { installed } from './lib/modules.svelte'
   import { skin } from './lib/skin.svelte'
+  import { scans } from './lib/scans.svelte'
+  import ScanChip from './components/ScanChip.svelte'
+  import ConnectionCover from './components/ConnectionCover.svelte'
 
   // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
   // them, then add-ons the user installed. Nothing that isn't installed shows up.
@@ -29,7 +32,7 @@
     settings: { id: 'settings', name: 'Settings', title: 'SETTINGS' },
     addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON' },
   }
-  onMount(() => { installed.start(); skin.start() })
+  onMount(() => { installed.start(); skin.start(); scans.start() })
   const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
   // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
   const others: Item[] = $derived(installed.others.map(m => ({
@@ -113,6 +116,8 @@
     </Stage>
   </div>
   {#if route !== 'music'}<PlayerBar />{/if}
+<ScanChip />
+<ConnectionCover />
 </div>
 
 <style>

@@ -1,8 +1,13 @@
+<script lang="ts" module>
+  // The last song list shown, so coming back to Music shows it at once while it refreshes.
+  let remembered: { songs: unknown[], total: number } | null = null
+</script>
+
 <script lang="ts">
   // Music: the player on top, a compact library underneath. The small switch changes the view;
   // the full library tools live in the Library module.
   import { onMount } from 'svelte'
-  import { SearchField, ViewSwitch } from '@amp/kit'
+  import { FIRST_ROWS, SearchField, ViewSwitch, afterStage } from '@amp/kit'
   import NowPlaying from '../components/NowPlaying.svelte'
   import { call, listen } from '../lib/engine'
   import { player } from '../lib/player.svelte'
@@ -22,8 +27,10 @@
   let note = $state('')
 
   interface Row { id: string, title: string, artist: string | null, art: string | null }
-  let songs: Row[] = $state([])
-  let total = $state(0)
+  let songs: Row[] = $state((remembered?.songs as Row[]) ?? [])
+  let total = $state(remembered?.total ?? 0)
+  let opened = $state(false)
+  onMount(() => afterStage(() => (opened = true)))
   let lists: { id: string, name: string, smart: boolean }[] = $state([])
   let openList: { id: string, name: string, ids: string[], rows: SongInfo[] } | null = $state(null)
   let shows: { id: string, title: string, author: string, artwork: string }[] = $state([])
@@ -38,6 +45,7 @@
       if (view === 'songs') {
         const page = await call<{ total: number, songs: Row[] }>('library', 'songs', { query: q, offset: 0, limit: 200 })
         songs = page.songs; total = page.total
+        if (!q) remembered = { songs: page.songs, total: page.total }
       } else if (view === 'playlists' && !openList) {
         lists = await call<typeof lists>('playlists', 'list', q ? { query: q } : {})
       } else if (view === 'podcasts' && !openShow) {
@@ -47,7 +55,9 @@
       }
     } catch (e) { fail(e) }
   }
-  $effect(() => { view; query; player.queue; const t = setTimeout(load, 160); return () => clearTimeout(t) })
+  let first = true
+  // Load straight away when the screen opens; wait for a pause while typing or switching views.
+  $effect(() => { view; query; player.queue; if (first) { first = false; void load(); return } const t = setTimeout(load, 160); return () => clearTimeout(t) })
   onMount(() => listen(['library.changed', 'playlists.changed', 'podcasts.changed'], () => load()))
 
   const playSong = (i: number) => player.playSongs(songs.map(s => s.id), i).catch(fail)
@@ -78,7 +88,7 @@
     {#if view === 'songs'}
       {#if !songs.length}<p class="calm">{query ? `Nothing matches “${query}”.` : 'No music yet. Add a folder in Library → Folders.'}</p>{/if}
       <ul class="rows" data-part="list">
-        {#each songs as s, i (s.id)}
+        {#each opened ? songs : songs.slice(0, FIRST_ROWS) as s, i (s.id)}
           <li><button class="row" class:now={player.song === s.id} onclick={() => playSong(i)}>
             <span class="tile" style:background={s.art ? `center/cover url("${s.art}")` : tileColor(s.id)}></span>
             <span class="t"><span class="title">{s.title}</span><span class="sub">{s.artist ?? 'Unknown artist'}</span></span>
