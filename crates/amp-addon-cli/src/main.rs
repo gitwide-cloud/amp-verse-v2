@@ -8,9 +8,32 @@ mod starter;
 use amp_addons::{archive::inspect, pack::pack};
 use std::{env, path::Path, process::ExitCode};
 
+#[cfg(not(target_os = "android"))]
+fn publish(source: &Path, output: Option<&Path>) -> Result<(), String> {
+    let mut node = std::process::Command::new("node");
+    node.arg(if output.is_some() {
+        "tools/addon-build.mjs"
+    } else {
+        "tools/addon-publish.mjs"
+    })
+    .arg(source)
+    .arg(env::current_exe().map_err(|_| "Cannot locate amp-addon")?);
+    if let Some(dir) = output {
+        node.arg(dir);
+    }
+    match node.status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => Err("Add-on release command failed".into()),
+        Err(_) => Err("Run from the source root with Node 24 installed".into()),
+    }
+}
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        #[cfg(not(target_os="android"))]
+        [cmd,dir] if cmd=="publish"=>publish(Path::new(dir),None),
+        #[cfg(not(target_os="android"))]
+        [cmd,dir,flag,out] if cmd=="publish" && flag=="--out"=>publish(Path::new(dir),Some(Path::new(out))),
         #[cfg(not(target_os="android"))]
         [cmd,dir] if cmd=="serve-index"=>local_index::serve(Path::new(dir)),
         #[cfg(not(target_os="android"))]
@@ -55,7 +78,7 @@ fn run() -> Result<(), String> {
             pack(Path::new(dir), Path::new(file))
         }
         _ => Err(
-            "Use amp-addon serve-index <folder>, amp-addon guide --access, amp-addon new <id> --kind engine,screen.web, amp-addon check <file.ampaddon> amp-addon pack <folder> --out <file.ampaddon> or amp-addon run <file.ampaddon> --fake-core [--call <method> <json>]"
+            "Use amp-addon publish <addons/id> [--out <directory>], amp-addon serve-index <folder>, amp-addon guide --access, amp-addon new <id> --kind engine,screen.web, amp-addon check <file.ampaddon> amp-addon pack <folder> --out <file.ampaddon> or amp-addon run <file.ampaddon> --fake-core [--call <method> <json>]"
                 .into(),
         ),
     }

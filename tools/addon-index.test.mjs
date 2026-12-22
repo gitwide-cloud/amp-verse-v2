@@ -1,3 +1,4 @@
+import { upload } from './addon-publish.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -55,7 +56,8 @@ test('catalog is assembled from complete checked platform packages', async t => 
   mkdirSync(join(folder, 'src'))
   writeFileSync(join(folder, 'src/main.rs'), 'fn main() {}')
   execFileSync('cargo', ['generate-lockfile', '--offline'], { cwd: folder })
-  assert.equal(buildNative(folder, cli, root), join(root, job.name))
+  execFileSync(cli, ['publish', folder, '--out', root])
+  assert(existsSync(join(root, job.name)))
   assert.throws(() => buildNative(folder, cli, root), /EEXIST/)
   data.permissions = [{ name: 'player.read', why: 'Test' }]
   writeFileSync(source, JSON.stringify(data))
@@ -63,4 +65,22 @@ test('catalog is assembled from complete checked platform packages', async t => 
   data.entry = { 'linux-arm64': 'bin/linux-arm64/test', 'windows-x64': 'bin/windows-x64/test.exe', 'linux-x64': 'bin/linux-x64/test' }
   writeFileSync(source, JSON.stringify(data))
   assert.equal(discover(src).length, 3)
+})
+
+test('release creation pins the source and later uploads never clobber assets', () => {
+  const job = { id: 'lab', version: '2.0.0', name: 'lab-2.0.0-linux-x64.ampaddon' }
+  const releases = []
+  let command
+  const gh = (...args) => {
+    if (args[1] === 'list') return JSON.stringify(releases)
+    command = args
+  }
+  upload(job, job.name, 'fixture', gh)
+  assert.deepEqual(command.slice(0, 4), ['release', 'create', 'addon-lab-v2.0.0', job.name])
+  assert.equal(command[command.indexOf('--target') + 1], 'fixture')
+  releases.push({ tagName: 'addon-lab-v2.0.0' })
+  upload(job, job.name, 'fixture', gh)
+  assert.equal(command[1], 'upload')
+  assert(!command.includes('--clobber'))
+  assert.throws(() => upload(job, 'different.ampaddon', 'fixture', gh))
 })
