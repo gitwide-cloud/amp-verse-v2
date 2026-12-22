@@ -381,6 +381,8 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | queue | {} | List with job, phase, done, total, failed, title (provider and link without query or fragment), detail and files (count). Provider errors show a failure count. No local paths. |
 | cancel | {job} | null |
 
+The `downloader.queue` event sends `{job, phase}` on every job phase change. Refresh `queue` for details.
+
 No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.
 
 ### Lab filter management and add-on boundaries

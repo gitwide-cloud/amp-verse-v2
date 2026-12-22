@@ -184,13 +184,14 @@ impl Engine for Downloader {
                 MethodSpec::local("queue"),
                 MethodSpec::local("cancel"),
             ],
-            topics: vec![],
+            topics: vec!["downloader.queue".into()],
             module: Some("downloader".parse().unwrap()),
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }
-    async fn start(&mut self, _ctx: Ctx) -> Result<(), ApiError> {
+    async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        self.queue.ctx = Some(ctx);
         Ok(())
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
