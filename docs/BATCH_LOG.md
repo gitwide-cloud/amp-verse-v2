@@ -361,3 +361,7 @@ Desktop and server hosts register the manager including desktop Lite per the #21
 ### #17 generated manager types
 
 Generated ui/api/addons.ts from the Rust input and result types, exported as @amp/api/addons. Community package inspection now rejects ambiguous path and id requests. The 13 add-on tests, real child test and strict Clippy passed on Windows. Lite host Clippy also passed.
+
+### #17 package-to-process integration
+
+The Windows integration test now packs its own generated fixture, inspects and imports it through Core, checks that import did not launch it, then enables it and observes a grant change in the live child. Restart restored both the enabled state and the grant. Disable and removal kept the requested data. The test and strict add-on Clippy passed.

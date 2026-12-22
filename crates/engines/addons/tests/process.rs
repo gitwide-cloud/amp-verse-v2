@@ -24,6 +24,14 @@ async fn main() {
         let mut lines = io::stdin().lock().lines();
         while let Some(line) = lines.next() {
             let frame: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if frame["topic"] == "addons.grants" {
+                fs::write(
+                    data.join("grants.json"),
+                    frame["data"]["grants"].to_string(),
+                )
+                .unwrap();
+                continue;
+            }
             if frame["method"] == "stop" {
                 if data.join("ignore_stop").exists() {
                     std::thread::sleep(Duration::from_secs(30));
@@ -58,7 +66,11 @@ async fn main() {
             }
             assert_eq!(frame["method"], "hello");
             assert_eq!(frame["params"]["api"], 1);
-            assert_eq!(frame["params"]["grants"], json!([]));
+            fs::write(
+                data.join("hello.json"),
+                frame["params"]["grants"].to_string(),
+            )
+            .unwrap();
             match fs::read_to_string(data.join("mode"))
                 .unwrap_or_default()
                 .as_str()
@@ -86,7 +98,7 @@ async fn main() {
     let mut digest = Sha256::new();
     io::copy(&mut fs::File::open(&exe).unwrap(), &mut digest).unwrap();
     let hash = format!("sha256:{:x}", digest.finalize());
-    let manifest = json!({"api":1,"id":"community.example.fixture","name":"Fixture","title":"FIXTURE","version":"1.0.0","publisher":{"name":"Example"},"description":"Test","provides":["engine"],"entry":{(platform):entry},"uses":{},"permissions":[],"exports":[{"name":"probe","callers":["dj"],"params":{},"reply":{}},{"name":"late","callers":[],"params":{},"reply":{}},{"name":"crash","callers":[],"params":{},"reply":{}}],"min_app":"2.0.0-alpha.14","size_bytes":size,"files":{(entry):hash,"README.md":hash,"icon.png":hash}});
+    let manifest = json!({"api":1,"id":"community.example.fixture","name":"Fixture","title":"FIXTURE","version":"1.0.0","publisher":{"name":"Example"},"description":"Test","provides":["engine"],"entry":{(platform):entry},"uses":{},"permissions":[],"exports":[{"name":"probe","callers":["dj"],"params":{},"reply":{}},{"name":"late","callers":[],"params":{},"reply":{}},{"name":"crash","callers":[],"params":{},"reply":{}}],"min_app":"2.0.0-alpha.14","size_bytes":size,"files":{(entry.as_str()):hash,"README.md":hash,"icon.png":hash}});
     fs::write(
         root.join("addon.json"),
         serde_json::to_vec(&manifest).unwrap(),
@@ -182,6 +194,7 @@ async fn main() {
         .await
         .unwrap()
         .unwrap();
+    manager_roundtrip(&exe, &entry, manifest.clone()).await;
     fs::write(&exe, b"changed").unwrap();
     assert_eq!(
         Process::start(root, &data, &manifest, &grants)
@@ -190,4 +203,97 @@ async fn main() {
             .unwrap(),
         "This add-on's files don't match"
     );
+}
+
+#[cfg(not(target_os = "android"))]
+async fn manager_roundtrip(exe: &std::path::Path, entry: &str, mut manifest: serde_json::Value) {
+    use amp_api::{Edition, EngineId, Origin, Outcome, Request};
+    use amp_core::Core;
+    use serde_json::{Value, json};
+    use std::{fs, time::Duration};
+
+    async fn start(profile: &std::path::Path) -> Core {
+        let profile = profile.to_owned();
+        let core = Core::new(profile.clone()).unwrap();
+        let router = core.clone();
+        core.install(move || {
+            amp_addons::manager::Manager::new(router.clone(), profile.clone(), Edition::Lite)
+        })
+        .await
+        .unwrap();
+        core
+    }
+    async fn call(core: &Core, method: &str, params: Value) -> Value {
+        let request = Request {
+            id: 1,
+            engine: "addons".parse().unwrap(),
+            method: method.into(),
+            params,
+            origin: Origin::LocalUi,
+        };
+        match core.request(request, Origin::LocalUi).await.outcome {
+            Outcome::Ok(value) => value,
+            Outcome::Error(e) => panic!("{method} failed: {e}"),
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("package");
+    let output = dir.path().join("fixture.ampaddon");
+    let profile = dir.path().join("profile");
+    let id: EngineId = serde_json::from_value(manifest["id"].clone()).unwrap();
+    let data = profile.join("addons").join(id.as_str()).join("data");
+    fs::create_dir_all(package.join(entry).parent().unwrap()).unwrap();
+    fs::copy(exe, package.join(entry)).unwrap();
+    fs::write(package.join("README.md"), "Integration test").unwrap();
+    png::Encoder::new(
+        fs::File::create(package.join("icon.png")).unwrap(),
+        256,
+        256,
+    )
+    .write_header()
+    .unwrap()
+    .write_image_data(&vec![0; 256 * 256])
+    .unwrap();
+    manifest["permissions"] = json!([{"name":"player.read","why":"Display playback"}]);
+    fs::write(package.join("addon.json"), manifest.to_string()).unwrap();
+    amp_addons::pack::pack(&package, &output).unwrap();
+
+    let core = start(&profile).await;
+    let file = json!({"path":output});
+    let target = json!({"id":id});
+    assert_eq!(
+        call(&core, "inspect", file.clone()).await["permissions"][0]["new"],
+        true
+    );
+    assert_eq!(call(&core, "import", file).await["enabled"], false);
+    assert!(!data.join("hello.json").exists());
+    call(&core, "enable", target.clone()).await;
+    assert_eq!(fs::read_to_string(data.join("hello.json")).unwrap(), "[]");
+    assert_eq!(call(&core, "list", json!({})).await[0]["state"], "running");
+    call(
+        &core,
+        "grant",
+        json!({"id":id,"permission":"player.read","on":true}),
+    )
+    .await;
+    let expected = json!(["player.read"]).to_string();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while fs::read_to_string(data.join("grants.json")).ok().as_ref() != Some(&expected) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    core.stop().await;
+    let core = start(&profile).await;
+    assert_eq!(
+        fs::read_to_string(data.join("hello.json")).unwrap(),
+        expected
+    );
+    call(&core, "disable", target.clone()).await;
+    assert!(core.engine_status(&id).is_none());
+    call(&core, "remove", json!({"id":id,"keep_data":true})).await;
+    assert!(data.join("stopped").exists());
+    assert_eq!(call(&core, "list", json!({})).await, json!([]));
+    core.stop().await;
 }
