@@ -839,7 +839,7 @@ Permission names alone do not make a feature available. Screen rendering, file, 
 
 ### Theme variables
 
---amp-accent, --amp-accent-cyan, --amp-accent-green, --amp-accent-violet, --amp-accent-yellow, --amp-bg, --amp-bg-deep, --amp-border, --amp-danger, --amp-danger-soft, --amp-dur, --amp-dur-fast, --amp-dur-slow, --amp-ease-in, --amp-ease-in-out, --amp-ease-out, --amp-field, --amp-font, --amp-font-display, --amp-gold, --amp-hold-ms, --amp-info, --amp-label, --amp-label-spacing, --amp-line, --amp-ok, --amp-ok-soft, --amp-panel, --amp-pop-scale, --amp-radius, --amp-radius-lg, --amp-radius-md, --amp-radius-pill, --amp-radius-sm, --amp-radius-xl, --amp-radius-xs, --amp-raised, --amp-raised-low, --amp-scrim, --amp-selected, --amp-shadow-menu, --amp-text, --amp-text-dim, --amp-text-muted, --amp-text-soft, --amp-warn, --amp-warn-soft, --amp-wave
+--amp-accent, --amp-accent-cyan, --amp-accent-green, --amp-accent-violet, --amp-accent-yellow, --amp-bg, --amp-bg-deep, --amp-border, --amp-danger, --amp-danger-soft, --amp-deck-a, --amp-deck-b, --amp-dur, --amp-dur-fast, --amp-dur-slow, --amp-ease-in, --amp-ease-in-out, --amp-ease-out, --amp-field, --amp-font, --amp-font-display, --amp-gold, --amp-hold-ms, --amp-info, --amp-info-soft, --amp-label, --amp-label-spacing, --amp-line, --amp-ok, --amp-ok-soft, --amp-on-accent, --amp-on-deck-a, --amp-on-deck-b, --amp-on-text, --amp-panel, --amp-pop-scale, --amp-radius, --amp-radius-lg, --amp-radius-md, --amp-radius-pill, --amp-radius-sm, --amp-radius-xl, --amp-radius-xs, --amp-raised, --amp-raised-low, --amp-scrim, --amp-selected, --amp-shadow-art, --amp-shadow-menu, --amp-text, --amp-text-dim, --amp-text-muted, --amp-text-soft, --amp-warn, --amp-warn-soft, --amp-wave
 
 ## 3. Limits
 
@@ -862,6 +862,12 @@ API 1. Newer versions are refused. Platforms are windows-x64, linux-x64, linux-a
 ## 4. Rules for building with an AI
 
 Use only the methods and permissions above. Omit anything missing and explain it under **Missing from the guide**. Request the minimum permissions and explain each one. Show a clear message for denied, rate_limited, timeout and not_installed. Never retry in a loop. Keep personal files, real media, keys and passwords out of packages. Use host settings for secrets only when supported. Run check and run --fake-core before delivery.
+
+### Android deployment target
+
+Android: your add-on runs on the user's server; its screens show on Android through the server.
+
+Server relay support is pending in this preview. Native ZIP programs run on desktop and server only.
 
 ## 5. Manifest reference
 
