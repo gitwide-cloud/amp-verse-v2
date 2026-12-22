@@ -381,3 +381,7 @@ Added amp-addon guide --access and a CI regeneration check. The native-engine pr
 ### 2026-12-22 · #17 · Local catalog server
 
 Added amp-addon serve-index on loopback port 18791. Five Windows CLI tests and strict Clippy passed. A live check downloaded a fixture index and package and confirmed an unrelated file returned 404. This serves test assets only. Client signature verification and official installation are still pending.
+
+### 2026-12-22 · #17 and #28 · Add-on skin parts
+
+Packages may declare named skin parts with a description. The manager exposes them through AddonInfo. Added generated TypeScript and builder instructions. All 14 add-on unit tests and strict Clippy passed on Windows. Skin token mapping, CSS delivery and iframe integration remain pending.
