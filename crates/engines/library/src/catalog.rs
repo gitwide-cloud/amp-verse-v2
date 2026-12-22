@@ -2,7 +2,7 @@ use super::*;
 use std::{
     collections::HashSet,
     fs::File,
-    io::{BufReader, Write},
+    io::{BufRead, BufReader, Seek, Write},
 };
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -72,37 +72,142 @@ pub(super) async fn sync(ctx: &Ctx) -> Result<Value, ApiError> {
     }
 }
 
-pub(super) async fn read(ctx: &Ctx, params: ShareCatalog) -> Result<Value, ApiError> {
-    let source = source(ctx).await?;
-    let file = File::open(ctx.data_dir().join(format!("catalog-{source}.json"))).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            missing()
-        } else {
-            failed()
+// Keep only byte offsets for the active server. Never hold the file open across refreshes.
+#[derive(Default)]
+pub(super) struct PageIndex {
+    source: String,
+    positions: BTreeMap<usize, u64>,
+}
+impl PageIndex {
+    pub(super) async fn read(
+        &mut self,
+        ctx: &Ctx,
+        params: ShareCatalog,
+    ) -> Result<Value, ApiError> {
+        let source = source(ctx).await?;
+        if self.source != source {
+            self.positions.clear();
+            self.source = source;
         }
-    })?;
-    let mut offset = 0;
-    for entry in
-        serde_json::Deserializer::from_reader(BufReader::new(file)).into_iter::<CatalogPage>()
-    {
-        let page = entry.map_err(|_| failed())?;
-        if params
-            .revision
-            .as_ref()
-            .is_some_and(|v| v != &page.revision)
-        {
-            return Err(ApiError::new(
-                ErrorCode::Busy,
-                "The cached catalog changed. Restart from the first page.",
-            ));
-        }
-        if offset == params.offset {
-            return Ok(json!(page));
-        }
-        offset += page.songs.len();
-        if offset > params.offset {
-            break;
+        self.page(
+            &ctx.data_dir().join(format!("catalog-{}.json", self.source)),
+            params,
+        )
+    }
+
+    fn page(&mut self, path: &Path, params: ShareCatalog) -> Result<Value, ApiError> {
+        let mut file = File::open(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                missing()
+            } else {
+                failed()
+            }
+        })?;
+        let (mut offset, mut position) = self
+            .positions
+            .range(..=params.offset)
+            .next_back()
+            .map(|(&o, &p)| (o, p))
+            .unwrap_or_default();
+        file.seek(std::io::SeekFrom::Start(position))
+            .map_err(|_| failed())?;
+        let mut reader = BufReader::new(file);
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            let count = reader.read_until(b'\n', &mut bytes).map_err(|_| failed())?;
+            if count == 0 {
+                return Err(bad());
+            }
+            let page: CatalogPage = serde_json::from_slice(&bytes).map_err(|_| failed())?;
+            if params
+                .revision
+                .as_ref()
+                .is_some_and(|v| v != &page.revision)
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "The cached catalog changed. Restart from the first page.",
+                ));
+            }
+            let end = offset + page.songs.len();
+            if let Some(next) = page.next_offset {
+                if next != end || end <= offset || end >= page.total {
+                    return Err(failed());
+                }
+                position += count as u64;
+                self.positions.insert(next, position);
+            }
+            if offset == params.offset {
+                return Ok(json!(page));
+            }
+            if end > params.offset || page.next_offset.is_none() {
+                return Err(bad());
+            }
+            offset = end;
         }
     }
-    Err(bad())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn variable_page_sizes_support_forward_and_backward_seeks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snapshot");
+        let mut file = File::create(&path).unwrap();
+        for (ids, next) in [
+            (vec!["a", "b"], Some(2)),
+            (vec!["c"], Some(3)),
+            (vec!["d"], None),
+        ] {
+            let songs: Vec<_> = ids
+                .iter()
+                .map(|id| json!({"id":id,"title":"Beyonc\u{e9}","size":4}))
+                .collect();
+            writeln!(
+                file,
+                "{}",
+                json!({"revision":"v","total":4,"songs":songs,"next_offset":next})
+            )
+            .unwrap();
+        }
+        drop(file);
+        let mut index = PageIndex::default();
+        let request = |offset| ShareCatalog {
+            offset,
+            revision: Some("v".into()),
+        };
+        assert_eq!(
+            index.page(&path, request(3)).unwrap()["songs"][0]["id"],
+            "d"
+        );
+        assert_eq!(index.positions.len(), 2);
+        assert_eq!(
+            index.page(&path, request(2)).unwrap()["songs"][0]["id"],
+            "c"
+        );
+        assert_eq!(
+            index.page(&path, request(1)).unwrap_err().code,
+            ErrorCode::BadParams
+        );
+        assert_eq!(
+            index.page(&path, request(4)).unwrap_err().code,
+            ErrorCode::BadParams
+        );
+        assert_eq!(
+            index
+                .page(
+                    &path,
+                    ShareCatalog {
+                        offset: 3,
+                        revision: Some("old".into())
+                    }
+                )
+                .unwrap_err()
+                .code,
+            ErrorCode::Busy
+        );
+    }
 }

@@ -370,16 +370,18 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
     fresh.start(c.clone()).await.unwrap();
     select("b");
     assert_eq!(
-        catalog::read(
-            &c,
-            ShareCatalog {
-                offset: 0,
-                revision: None
-            }
-        )
-        .await
-        .unwrap_err()
-        .code,
+        fresh
+            .cached_pages
+            .read(
+                &c,
+                ShareCatalog {
+                    offset: 0,
+                    revision: None
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
         ErrorCode::NotFound
     );
     select("a");

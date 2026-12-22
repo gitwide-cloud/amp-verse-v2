@@ -285,3 +285,6 @@ Library fetches signed pages through Server via Core and atomically publishes a 
 
 ### Per-server offline catalogs
 Library now stores separate snapshots by the paired certificate. The client Server engine resolves that identity locally, checks it before each page request and rejects a switched pairing. The old development snapshot has no verified source and remains untouched and unread. A first refresh populates the new cache. Library passed 14 tests, Server passed 22 with one ignored, and both passed Clippy. Tests covered changed addresses, changed certificates, stale requests and offline cache isolation with temporary profiles. No physical device tests or incremental sync yet.
+
+### Offline catalog paging
+Library remembers byte offsets for visited pages of the current server snapshot. Sequential browsing avoids repeatedly decoding all earlier pages. A successful refresh or server switch clears the index. The first jump to an unseen page can still scan earlier rows. All 15 Library tests and Clippy passed, including variable page sizes, forward and backward navigation, stale revisions and invalid offsets. No wire changes or hardware testing.

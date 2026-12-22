@@ -215,6 +215,7 @@ fn scan(folder: &Path) -> Result<Vec<(data::Track, Location)>, ApiError> {
 }
 #[derive(Default)]
 pub struct LibraryEngine {
+    cached_pages: catalog::PageIndex,
     shared_order: Option<(String, Vec<usize>)>,
     folders: BTreeMap<PathBuf, String>,
     index: Index,
@@ -302,8 +303,12 @@ impl LibraryEngine {
         match req.method.as_str() {
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" => Ok(self.stats()),
-            "sync_catalog" => catalog::sync(ctx).await,
-            "cached_catalog" => catalog::read(ctx, parse(p)?).await,
+            "sync_catalog" => {
+                let result = catalog::sync(ctx).await?;
+                self.cached_pages = Default::default();
+                Ok(result)
+            }
+            "cached_catalog" => self.cached_pages.read(ctx, parse(p)?).await,
             "add_folder" => {
                 let FolderParams { path } = parse(p)?;
                 if !Path::new(&path).is_absolute() {
