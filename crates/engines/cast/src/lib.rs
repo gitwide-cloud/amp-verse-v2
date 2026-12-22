@@ -82,8 +82,16 @@ fn header() -> Vec<u8> {
     h.extend(u32::MAX.to_le_bytes());
     h
 }
+fn accept_peer(amp: bool, local: IpAddr, target: IpAddr, peer: IpAddr) -> bool {
+    if amp && lan::private(local) {
+        lan::private(peer)
+    } else {
+        peer == target
+    }
+}
 impl Feed {
     async fn open(
+        amp: bool,
         device: Option<dlna::Renderer>,
         receiver: Option<google::Device>,
     ) -> Result<Self, ApiError> {
@@ -94,11 +102,14 @@ impl Feed {
         } else {
             Ipv4Addr::LOCALHOST.into()
         };
-        let socket = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|_| failed())?;
-        socket.connect((ip, 9)).map_err(|_| failed())?;
-        let listener = TcpListener::bind((socket.local_addr().map_err(|_| failed())?.ip(), 0))
-            .await
-            .map_err(|_| failed())?;
+        let local = if amp && !cfg!(test) {
+            lan::local_ip()
+        } else {
+            let socket = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|_| failed())?;
+            socket.connect((ip, 9)).map_err(|_| failed())?;
+            socket.local_addr().map_err(|_| failed())?.ip()
+        };
+        let listener = TcpListener::bind((local, 0)).await.map_err(|_| failed())?;
         let key = format!("/{:032x}.wav", rand::random::<u128>());
         let url = format!(
             "http://{}{}",
@@ -115,7 +126,7 @@ impl Feed {
                 Some(_)=clients.join_next(),if !clients.is_empty()=>{},
                 result=listener.accept()=>{
                 let Ok((mut s,addr))=result else{break};
-                if addr.ip()!=ip||clients.len()>=4{continue}
+                if !accept_peer(amp,local,ip,addr.ip())||clients.len()>=4{continue}
                 let prefix=format!("GET {key} HTTP/1.");let mut rx=sender.subscribe();
                 clients.spawn(async move{
                 let mut req=[0;4096];let mut n=0;
@@ -225,7 +236,8 @@ impl Cast {
                     if !self.live(&id) {
                         let receiver = self.google.get(&id).cloned();
                         let d = self.devices.get(&id).cloned();
-                        pending.spawn(async move { (id, Feed::open(d, receiver).await) });
+                        let amp = id == "amp";
+                        pending.spawn(async move { (id, Feed::open(amp, d, receiver).await) });
                     }
                 }
                 let mut failures = Vec::new();
