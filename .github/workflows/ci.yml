@@ -141,24 +141,20 @@ jobs:
             $unpack = Join-Path $env:RUNNER_TEMP "verify-$edition"
             7z x -y "-o$unpack" $installer[0].FullName | Out-Null
             if ($LASTEXITCODE) { throw "Could not inspect $edition installer" }
-            # NSIS can store either numbered files or relative paths. Verify the bytes.
-            $payload = Get-ChildItem -LiteralPath $unpack -Recurse -Force -File |
-              ForEach-Object { Get-FileHash -LiteralPath $_.FullName }
-            $payload | Format-Table Hash,Path -AutoSize
-            foreach ($exe in "amp-desktop.exe", "amp-uninstall.exe") {
-              $expected = (Get-FileHash -LiteralPath "$release/$exe").Hash
-              if ($payload.Hash -notcontains $expected) {
-                if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw "Needs disposable Windows runner" }
-                # Some 7-Zip builds cannot extract every NSIS payload. Check the installed files.
-                $fixture = Join-Path $env:RUNNER_TEMP "installed-amp"
-                $process = Start-Process -FilePath $installer[0].FullName -ArgumentList "/S /UPDATE /NS /D=$fixture" -PassThru -WindowStyle Hidden
-                if (!$process.WaitForExit(120000) -or $process.ExitCode) { throw "Failed to stage $edition" }
-                foreach ($file in "amp-desktop.exe", "amp-uninstall.exe") {
-                  if ((Get-FileHash -LiteralPath "$fixture/$file").Hash -ne (Get-FileHash -LiteralPath "$release/$file").Hash) { throw "$edition has the wrong $file" }
-                }
-                break
-              }
-            }
+            # Tauri stamps the NSIS bundle type, then restores the original executable.
+            @'
+          from pathlib import Path
+          import sys
+          release, extracted = map(Path, sys.argv[1:])
+          for name in ("amp-desktop.exe", "amp-uninstall.exe"):
+              expected = (release / name).read_bytes()
+              if name == "amp-desktop.exe":
+                  expected = expected.replace(b"__TAURI_BUNDLE_TYPE_VAR_UNK", b"__TAURI_BUNDLE_TYPE_VAR_NSS", 1)
+              if not expected or (extracted / name).read_bytes() != expected:
+                  raise SystemExit(f"Incorrect NSIS payload for {name}")
+              print(f"Verified {name}")
+          '@ | python - $release $unpack
+            if ($LASTEXITCODE) { throw "Invalid $edition payload" }
             $destination = if ($edition -eq 'full') { "$stage/bundle/nsis" } else { "$stage/lite" }
             Move-Item -LiteralPath $installer[0].FullName -Destination $destination
           }
