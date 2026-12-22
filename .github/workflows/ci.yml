@@ -141,9 +141,23 @@ jobs:
             $unpack = Join-Path $env:RUNNER_TEMP "verify-$edition"
             7z x -y "-o$unpack" $installer[0].FullName | Out-Null
             if ($LASTEXITCODE) { throw "Could not inspect $edition installer" }
+            # NSIS can store either numbered files or relative paths. Verify the bytes.
+            $payload = Get-ChildItem -LiteralPath $unpack -Recurse -Force -File |
+              ForEach-Object { Get-FileHash -LiteralPath $_.FullName }
+            $payload | Format-Table Hash,Path -AutoSize
             foreach ($exe in "amp-desktop.exe", "amp-uninstall.exe") {
-              $files = @(Get-ChildItem -Path $unpack -Recurse -File -Filter $exe)
-              if ($files.Count -ne 1 -or (Get-FileHash $files[0].FullName).Hash -ne (Get-FileHash "$release/$exe").Hash) { throw "$edition has the wrong $exe" }
+              $expected = (Get-FileHash -LiteralPath "$release/$exe").Hash
+              if ($payload.Hash -notcontains $expected) {
+                if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw "Needs disposable Windows runner" }
+                # Some 7-Zip builds cannot extract every NSIS payload. Check the installed files.
+                $fixture = Join-Path $env:RUNNER_TEMP "installed-amp"
+                $process = Start-Process -FilePath $installer[0].FullName -ArgumentList "/S /UPDATE /NS /D=$fixture" -PassThru -WindowStyle Hidden
+                if (!$process.WaitForExit(120000) -or $process.ExitCode) { throw "Failed to stage $edition" }
+                foreach ($file in "amp-desktop.exe", "amp-uninstall.exe") {
+                  if ((Get-FileHash -LiteralPath "$fixture/$file").Hash -ne (Get-FileHash -LiteralPath "$release/$file").Hash) { throw "$edition has the wrong $file" }
+                }
+                break
+              }
             }
             $destination = if ($edition -eq 'full') { "$stage/bundle/nsis" } else { "$stage/lite" }
             Move-Item -LiteralPath $installer[0].FullName -Destination $destination
