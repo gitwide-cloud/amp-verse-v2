@@ -385,7 +385,29 @@ mod tests {
         assert!(!item.enabled && item.grants.is_empty());
         let (p, dir) = stage_as("lab").unwrap();
         assert!(crate::registry::commit(profile.path(), p, dir).is_err());
-        crate::registry::uninstall(profile.path(), &id, "1.0.0", true).unwrap();
+        let data = profile.path().join("addons/lab/data/example");
+        std::fs::write(&data, b"keep").unwrap();
+        std::fs::write(&path, named_fixture(None, false, 256, "1.1.0", "lab")).unwrap();
+        let prepare = || {
+            let (p, dir) = stage_as("lab").unwrap();
+            crate::registry::Update::prepare(profile.path(), item, &p, dir).unwrap()
+        };
+        let candidate = profile.path().join("addons/lab/1.1.0");
+        let update = prepare();
+        assert!(candidate.exists());
+        drop(update);
+        assert!(!candidate.exists());
+        assert_eq!(
+            crate::registry::load(profile.path()).unwrap()[&id].version,
+            "1.0.0"
+        );
+        prepare().publish().unwrap();
+        assert_eq!(
+            crate::registry::load(profile.path()).unwrap()[&id].version,
+            "1.1.0"
+        );
+        assert_eq!(std::fs::read(data).unwrap(), b"keep");
+        crate::registry::uninstall(profile.path(), &id, "1.1.0", true).unwrap();
         assert!(profile.path().join("addons/lab/data").is_dir());
     }
     #[test]

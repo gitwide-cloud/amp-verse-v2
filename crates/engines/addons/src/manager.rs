@@ -277,6 +277,58 @@ impl Manager {
                     .map_err(|_| failed("Cannot read add-on log"))?;
                 return Ok(json!(calls));
             }
+            "update" if item.source == "official" => {
+                let request: UpdateRequest =
+                    serde_json::from_value(req.params).map_err(|_| bad())?;
+                let catalog = crate::catalog::load(&self.profile).await;
+                let (next, dir) = catalog
+                    .stage(id.as_str(), &self.profile)
+                    .await
+                    .map_err(failed)?;
+                let needs = Self::needs(&self.core, &next);
+                if !needs.is_empty() {
+                    return Ok(json!({"needs":needs}));
+                }
+                let added: Vec<_> = next
+                    .permissions
+                    .iter()
+                    .filter(|r| !p.permissions.iter().any(|old| old.name == r.name))
+                    .map(|r| r.name.clone())
+                    .collect();
+                if !added.is_empty() {
+                    let approval = UpdateApproval {
+                        version: next.version.clone(),
+                        permissions: added,
+                    };
+                    if request.approve.as_ref() != Some(&approval) {
+                        return Ok(json!({"approval_required":self.info(&next,Some(item))}));
+                    }
+                }
+                let mut update =
+                    registry::Update::prepare(&self.profile, item, &next, dir).map_err(failed)?;
+                if self.live.contains_key(&id) {
+                    self.core.remove(&id).await?;
+                    self.live.remove(&id);
+                }
+                let result = if item.enabled {
+                    self.enable(&id, &update.item, ctx).await
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = result.and_then(|_| update.publish().map_err(failed)) {
+                    if self.live.contains_key(&id) {
+                        self.core.remove(&id).await?;
+                        self.live.remove(&id);
+                    }
+                    drop(update);
+                    if item.enabled {
+                        self.enable(&id, item, ctx).await?;
+                    }
+                    return Err(error);
+                }
+                ctx.announce("addons.changed", json!({"id":id}));
+                return Ok(self.info(&next, Some(&update.item)));
+            }
             "update" => {
                 return Err(ApiError::new(
                     ErrorCode::Denied,
@@ -347,7 +399,7 @@ impl Engine for Manager {
                 let mut m = MethodSpec::local(name);
                 if name == "catalog" {
                     m.timeout_ms = 25000;
-                } else if matches!(name, "inspect" | "install") {
+                } else if matches!(name, "inspect" | "install" | "update") {
                     m.timeout_ms = 180000;
                 } else if matches!(name, "enable" | "retry" | "import") {
                     m.timeout_ms = 120000;

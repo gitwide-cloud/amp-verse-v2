@@ -426,7 +426,7 @@ Player exposes state, position and queue under player.read. It exposes play, pau
 
 ### Community add-on manager
 
-Desktop and server hosts register `addons` for LocalUi only. The manager is available in Lite because issue #21 adds optional desktop packages to Lite. Installed modules remain protected. Default timeout is 5000 ms. Import, enable and retry allow 120000 ms. Inspect and install allow 180000 ms for catalog and package downloads.
+Desktop and server hosts register `addons` for LocalUi only. The manager is available in Lite because issue #21 adds optional desktop packages to Lite. Installed modules remain protected. Default timeout is 5000 ms. Import, enable and retry allow 120000 ms. Inspect, install and update allow 180000 ms for catalog and package downloads.
 
 | Method | Parameters | Result |
 |---|---|---|
@@ -438,7 +438,7 @@ Desktop and server hosts register `addons` for LocalUi only. The manager is avai
 | disable | {id} | null after removal from Core. Keeps the package and data |
 | grant | {id, permission, on} | null. Persists a declared permission and updates the running process |
 | remove | {id, keep_data} | null after uninstall. Set keep_data to retain its data directory |
-| update | {id} | Denied for bundled modules and community packages. Import a newer community package instead |
+| update | {id, approve?} | Official packages only. Returns updated AddonInfo, {needs}, or {approval_required: AddonInfo}. To approve, repeat with approve set to {version, permissions} using the exact new permission names in manifest order. New grants stay off until explicitly enabled through grant. |
 
 Package details include id, name, version, publisher, description, official, enabled, state, permissions, size_bytes, runs_on, uses, needs, provides and trust. Each permission includes name, why, label, granted and new. Show the trust notice and permission explanations before approval. Imported packages start without any newly requested grants.
 

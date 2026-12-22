@@ -429,3 +429,7 @@ Catalog inspection downloads to a bounded temporary file and verifies the platfo
 ### 2026-12-22 · #17 · Initial official installation
 
 Added addons.install using the verified download and the existing staged registry transaction. Missing dependencies return needs. Successful installs start disabled with zero grants. Community imports cannot claim official IDs. All 22 Windows unit tests passed including identity mismatch, duplicate installation and removal with retained data. Live signed catalog installation and update rollback remain pending.
+
+### 2026-12-22 · #17 · Official package updates
+
+The previous registry entry stays active until the replacement passes validation and, when enabled, its startup handshake. Disabled packages stay disabled. Added permissions require explicit version-specific approval and are initially ungranted. The existing data directory is shared across versions. Rollback restores the program and registry, but cannot undo data edits by a running native add-on. All 22 unit tests and the Windows process harness passed. The staged fixture covers abandoning and publishing an update and retaining data. A live signed swap and process restart remain unverified.

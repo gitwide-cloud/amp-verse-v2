@@ -15,3 +15,6 @@ export type Grant = { id: EngineId, permission: string, on: boolean, };
 export type PermissionInfo = { name: string, why: string, label: string, granted: boolean, new: boolean, };
 export type AddonState = "running" | "stopped" | "unavailable" | "update_ready";
 export type AddonInfo = { warnings: Array<string>, id: EngineId, name: string, version: string, publisher: Publisher, description: string, official: boolean, enabled: boolean, state: AddonState, permissions: Array<PermissionInfo>, size_bytes: number, runs_on: string, uses: { [key in EngineId]: string }, needs: Array<EngineId>, skin_tokens: Array<SkinToken>, skin_parts: Array<SkinPart>, provides: Array<string>, trust: string, };
+export type UpdateApproval = { version: string, permissions: Array<string>, };
+export type UpdateRequest = { id: EngineId, approve?: UpdateApproval, };
+export type InstallResult = AddonInfo | { needs: Array<EngineId>, } | { approval_required: AddonInfo, };
