@@ -5,6 +5,7 @@
   import LibraryHub, { tabs, type Tab } from './screens/LibraryHub.svelte'
   import Podcasts from './screens/Podcasts.svelte'
   import Settings from './screens/Settings.svelte'
+  import Dj from './screens/Dj.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
   import { onMount } from 'svelte'
@@ -23,7 +24,7 @@
   const catalog: Record<Route, Item> = {
     music: { id: 'music', name: 'Music', title: 'PLAYER' },
     library: { id: 'library', name: 'Library', title: 'LIBRARY' },
-    dj: { id: 'dj', name: 'DJ', title: 'DJ', waiting: 'The DJ screen is being built.' },
+    dj: { id: 'dj', name: 'DJ', title: 'DJ' },
     cast: { id: 'cast', name: 'Cast', title: 'CAST', waiting: 'The Cast screen is being built.' },
     remote: { id: 'remote', name: 'Remote', title: 'REMOTE', waiting: 'The Remote screen is being built.' },
     podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
@@ -109,6 +110,8 @@
         <LibraryHub {tab} onstats={s => (waiting = s.waiting || null)} />
       {:else if route === 'podcasts'}
         <Podcasts />
+      {:else if route === 'dj'}
+        <Dj />
       {:else if route === 'settings'}
         <Settings />
       {:else}

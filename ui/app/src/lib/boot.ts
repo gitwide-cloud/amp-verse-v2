@@ -5,6 +5,7 @@ import { call } from './engine'
 
 const LOOP_MS = 1080 // 9 frames × 120 ms
 const el = () => document.getElementById('amp-boot')
+document.getElementById('amp-boot-retry')?.addEventListener('click', () => location.reload())
 
 export function bootStatus(text: string, stuck = false) {
   const b = el(); if (!b) return

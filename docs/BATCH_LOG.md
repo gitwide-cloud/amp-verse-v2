@@ -459,3 +459,7 @@ Added explicit catalog ID checks to amp-addon pack and check for release builder
 ### 2026-12-22 · #17 · Catalog assembly
 
 Added job discovery and unsigned index generation using the actual package checker. One local Node integration test passed with a temporary package, digest validation, metadata mismatch, missing assets and three-platform discovery. No official source folders are present yet. Packaging jobs, signing and publication remain pending.
+
+### Alpha 17 desktop and server
+
+Includes Claude's DJ screen and single startup animation from #61. CI generates temporary MP3 tones with FFmpeg and waits for background indexing before testing the DJ decks on null output. All 32 browser tests passed on Ubuntu before the version bump. The Windows server installer now ships alongside the portable binary. Add-on publishing commands are available for release builders. The official catalog still needs Pedro's public key and signed packages. Android packaging is separate.

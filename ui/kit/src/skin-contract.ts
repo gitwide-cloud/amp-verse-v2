@@ -94,7 +94,7 @@ export const PARTS: Entry[] = [
   { name: 'menu', about: 'Pop-up menus (☰ buttons). Also outside [data-part="app"].' },
   { name: 'toast', about: 'Short messages near the bottom ("Skipped ad · Undo").' },
   { name: 'visualizer', about: 'The visualiser area when one is shown.' },
-  // DJ screen (being built; these names are fixed now so skins can target them)
+  // DJ screen (waveform and fits-next wait for engine data; the names are fixed so skins can target them)
   { name: 'deck', about: 'DJ: one deck. Has data-deck="a" or "b" (or 1–6 in Pro).' },
   { name: 'jog', about: 'DJ: the round platter with the time left.' },
   { name: 'waveform', about: 'DJ: the scrolling waveforms of both decks.' },
@@ -104,7 +104,7 @@ export const PARTS: Entry[] = [
   { name: 'fits-next', about: 'DJ: the song suggestions row under the decks.' },
 ]
 /** Parts listed above whose screen isn't built yet. The contract test doesn't require them in markup. */
-export const PENDING_PARTS = new Set(['visualizer', 'deck', 'jog', 'waveform', 'mixer', 'crossfader', 'pads', 'fits-next'])
+export const PENDING_PARTS = new Set(['visualizer', 'waveform', 'fits-next'])
 
 /** Kit classes a skin may use after a [data-part] selector, e.g. [data-part="dialog"] .amp-btn.primary */
 export const KIT_CLASSES: Entry[] = [
