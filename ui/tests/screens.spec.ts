@@ -68,7 +68,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
 
   // Library → Folders lists the folder; Settings saves the theme.
   await page.getByRole('link', { name: 'Folders' }).click()
-  await expect(page.getByText(dir)).toBeVisible()
+  await expect(page.getByText(dir, { exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Analysis' }).click()
   await expect(page.getByRole('heading', { name: 'Identify songs online' })).toBeVisible()
   await page.getByRole('link', { name: 'Settings' }).click()
