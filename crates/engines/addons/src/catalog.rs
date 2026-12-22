@@ -51,6 +51,23 @@ pub struct Catalog {
     warning: Option<String>,
 }
 
+pub(crate) fn official_id(id: &str) -> bool {
+    matches!(
+        id,
+        "podcasts"
+            | "lab"
+            | "downloader"
+            | "server"
+            | "companion"
+            | "video"
+            | "signage"
+            | "dj"
+            | "cast"
+            | "remote"
+            | "discord"
+    )
+}
+
 fn validate(bytes: &[u8]) -> Result<Vec<Entry>, &'static str> {
     let index: Index = serde_json::from_slice(bytes).map_err(|_| BAD)?;
     if index.schema != 1 || index.generated.trim().is_empty() {
@@ -61,20 +78,7 @@ fn validate(bytes: &[u8]) -> Result<Vec<Entry>, &'static str> {
         let id = &item.id;
         let version = &item.version;
         if !ids.insert(id)
-            || !matches!(
-                id.as_str(),
-                "podcasts"
-                    | "lab"
-                    | "downloader"
-                    | "server"
-                    | "companion"
-                    | "video"
-                    | "signage"
-                    | "dj"
-                    | "cast"
-                    | "remote"
-                    | "discord"
-            )
+            || !official_id(id)
             || item.name.trim().is_empty()
             || item.size == 0
             || item.size > MAX_PACKAGE
@@ -187,6 +191,27 @@ impl Entry {
 }
 
 impl Catalog {
+    pub(crate) async fn stage(
+        &self,
+        id: &str,
+        profile: &Path,
+    ) -> Result<(crate::package::Package, tempfile::TempDir), &'static str> {
+        let entry = self.addons.iter().find(|e| e.id == id).ok_or(BAD)?;
+        let platform = crate::process::platform()?;
+        let file = self.download(id, platform).await?;
+        let expected = entry.id.clone();
+        let parent = profile.to_owned();
+        let (p, dir) = tokio::task::spawn_blocking(move || {
+            crate::archive::stage_file(file, &parent, Some(&expected))
+        })
+        .await
+        .map_err(|_| BAD)??;
+        if !entry.matches(&p, platform) {
+            return Err(MISMATCH);
+        }
+        Ok((p, dir))
+    }
+
     pub(crate) async fn inspect(&self, id: &str) -> Result<crate::package::Package, &'static str> {
         let entry = self
             .addons

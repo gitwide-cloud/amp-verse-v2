@@ -107,12 +107,23 @@ pub fn import(
     directory(&root)?;
     let (package, staged) = archive::stage(archive_path, &root)?;
     check(&package)?;
+    commit(profile, package, staged)
+}
+
+pub(crate) fn commit(
+    profile: &Path,
+    package: Package,
+    staged: tempfile::TempDir,
+) -> Result<Package, &'static str> {
+    let root = profile.join("addons");
+    directory(&root)?;
+    let community = package.id.is_community();
     let _lock = lock(&root)?;
     let path = root.join("registry.json");
     let mut registry = read(&path)?;
     let mut grants = BTreeSet::new();
     if let Some(old) = registry.get(&package.id) {
-        if old.source != "community" {
+        if !community || old.source != "community" {
             return Err("Cannot replace an official add-on");
         }
         if old.enabled {
@@ -145,7 +156,7 @@ pub fn import(
             .map_err(|_| IO)?,
             version: package.version.clone(),
             enabled: false,
-            source: "community".into(),
+            source: if community { "community" } else { "official" }.into(),
             grants,
         },
     );
@@ -166,7 +177,7 @@ pub(crate) fn uninstall(
     version: &str,
     keep_data: bool,
 ) -> Result<(), &'static str> {
-    if !id.is_community() {
+    if !id.is_community() && !crate::catalog::official_id(id.as_str()) {
         return Err("Built-in engines cannot be removed");
     }
     let root = profile.join("addons");
@@ -174,7 +185,15 @@ pub(crate) fn uninstall(
     let _lock = lock(&root)?;
     let mut registry = load(profile)?;
     let old = registry.remove(id).ok_or("Add-on is not installed")?;
-    if old.version != version || old.source != "community" || old.enabled {
+    if old.version != version
+        || old.source
+            != if id.is_community() {
+                "community"
+            } else {
+                "official"
+            }
+        || old.enabled
+    {
         return Err("Disable this version before removal");
     }
     let home = root.join(id.as_str());

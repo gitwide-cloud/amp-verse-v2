@@ -75,11 +75,19 @@ pub fn stage(path: &Path, parent: &Path) -> Check<(Package, tempfile::TempDir)> 
     if !input.metadata().is_ok_and(|m| m.is_file()) {
         return Err(INVALID);
     }
+    stage_file(input, parent, None)
+}
+
+pub(crate) fn stage_file(
+    input: File,
+    parent: &Path,
+    official: Option<&str>,
+) -> Check<(Package, tempfile::TempDir)> {
     let dir = tempfile::Builder::new()
         .suffix(".staging")
         .tempdir_in(parent)
         .map_err(|_| STAGE)?;
-    let package = process(BufReader::new(input), Some(dir.path()), None)?;
+    let package = process(BufReader::new(input), Some(dir.path()), official)?;
     Ok((package, dir))
 }
 
@@ -309,6 +317,15 @@ mod tests {
         version_fixture(extra, bad_hash, width, "1.0.0")
     }
     fn version_fixture(extra: Option<&str>, bad_hash: bool, width: u32, version: &str) -> Vec<u8> {
+        named_fixture(extra, bad_hash, width, version, "community.acme.test")
+    }
+    fn named_fixture(
+        extra: Option<&str>,
+        bad_hash: bool,
+        width: u32,
+        version: &str,
+        id: &str,
+    ) -> Vec<u8> {
         let mut icon = Vec::new();
         let encoder = png::Encoder::new(&mut icon, width, 256);
         encoder
@@ -320,6 +337,7 @@ mod tests {
         let opts = SimpleFileOptions::default();
         let mut manifest = crate::package::tests::fixture();
         manifest["version"] = json!(version);
+        manifest["id"] = json!(id);
         let mut size = 0;
         for (name, data) in [
             ("README.md", b"read".as_slice()),
@@ -348,6 +366,27 @@ mod tests {
         zip.write_all(&serde_json::to_vec(&manifest).unwrap())
             .unwrap();
         zip.finish().unwrap().into_inner()
+    }
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn official_stage_requires_matching_identity_and_installs_stopped() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("lab.ampaddon");
+        std::fs::write(&path, named_fixture(None, false, 256, "1.0.0", "lab")).unwrap();
+        assert!(inspect(&path).is_err());
+        let stage_as = |id| stage_file(File::open(&path).unwrap(), profile.path(), Some(id));
+        assert!(stage_as("cast").is_err());
+        let (p, dir) = stage_as("lab").unwrap();
+        let id = p.id.clone();
+        crate::registry::commit(profile.path(), p, dir).unwrap();
+        let records = crate::registry::load(profile.path()).unwrap();
+        let item = &records[&id];
+        assert_eq!(item.source, "official");
+        assert!(!item.enabled && item.grants.is_empty());
+        let (p, dir) = stage_as("lab").unwrap();
+        assert!(crate::registry::commit(profile.path(), p, dir).is_err());
+        crate::registry::uninstall(profile.path(), &id, "1.0.0", true).unwrap();
+        assert!(profile.path().join("addons/lab/data").is_dir());
     }
     #[test]
     fn checks_payload_without_launching() {
