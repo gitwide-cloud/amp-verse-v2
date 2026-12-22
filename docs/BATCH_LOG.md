@@ -288,3 +288,6 @@ Library now stores separate snapshots by the paired certificate. The client Serv
 
 ### Offline catalog paging
 Library remembers byte offsets for visited pages of the current server snapshot. Sequential browsing avoids repeatedly decoding all earlier pages. A successful refresh or server switch clears the index. The first jump to an unseen page can still scan earlier rows. All 15 Library tests and Clippy passed, including variable page sizes, forward and backward navigation, stale revisions and invalid offsets. No wire changes or hardware testing.
+
+### Incremental catalog transfer
+Library now compares public page digests to avoid transferring unchanged track rows. Server forwards optional fields and keeps validating the response shape. Library tests cover a matching page, rejection of an incorrect digest and reuse under a new revision. Library 15 and Server 22 passed with one ignored. Both generated TypeScript files passed strict checks. This still requests each page and writes a complete local snapshot. Physical network traffic and per-track deltas remain untested or pending.

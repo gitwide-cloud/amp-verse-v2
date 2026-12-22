@@ -2,9 +2,9 @@
 export type FolderParams = { path: string, };
 export type Rescan = { folder?: string, };
 export type Songs = { query?: string, sort?: string, offset: number, limit: number, };
-export type ShareCatalog = { revision?: string, offset: number, };
+export type ShareCatalog = { digest?: string, revision?: string, offset: number, };
 export type CatalogTrack = { id: string, title: string, artist: string | null, size: number, bpm: number | null, key: string | null, energy: number | null, };
-export type CatalogPage = { revision: string, total: number, songs: Array<CatalogTrack>, next_offset: number | null, };
+export type CatalogPage = { reused_digest?: string, revision: string, total: number, songs: Array<CatalogTrack>, next_offset: number | null, };
 export type CatalogSummary = { revision: string, total: number, };
 export type SongParams = { id: string, };
 export type Artwork = { id: string, size: number, };

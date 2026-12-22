@@ -362,6 +362,7 @@ impl LibraryEngine {
                 let ShareCatalog {
                     offset,
                     revision: expected,
+                    digest,
                 } = parse(p)?;
                 let (revision, rows) = self.shared_order.get_or_insert_with(|| {
                     use std::hash::{BuildHasher, RandomState};
@@ -400,7 +401,16 @@ impl LibraryEngine {
                     return Err(failed());
                 }
                 let next = offset + songs.len();
+                let reused_digest = if let Some(candidate) = digest
+                    && candidate == catalog::digest(&songs)?
+                {
+                    songs.clear();
+                    Some(candidate)
+                } else {
+                    None
+                };
                 Ok(json!(CatalogPage {
+                    reused_digest,
                     revision: revision.clone(),
                     total,
                     songs,

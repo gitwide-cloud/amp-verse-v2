@@ -278,7 +278,10 @@ async fn catalog_sync_uses_core_and_drops_local_paths() {
     })));
     let page = sync_page(
         &ctx,
-        parse(json!({"since":1,"catalog_offset":100,"catalog_revision":"v1"})).unwrap(),
+        parse(
+            json!({"since":1,"catalog_offset":100,"catalog_revision":"v1","catalog_digest":"old"}),
+        )
+        .unwrap(),
     )
     .await
     .unwrap();
@@ -288,7 +291,7 @@ async fn catalog_sync_uses_core_and_drops_local_paths() {
     assert_eq!(page["catalog"]["revision"], "v1");
     assert_eq!(
         fake.calls.lock().unwrap()[0].params,
-        json!({"offset":100,"revision":"v1"})
+        json!({"offset":100,"revision":"v1","digest":"old"})
     );
 }
 

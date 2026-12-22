@@ -352,7 +352,7 @@ impl Server {
             }
             let params: Sync = parse(p)?;
             let offset = params.catalog_offset.ok_or_else(bad)?;
-            let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision})).await?;
+            let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
             return Ok(reply["catalog"].take());
         }
         if !self.host && caller == "genius" && matches!(m, "genius_request" | "has_song") {
@@ -448,7 +448,7 @@ async fn sync_page(ctx: &Ctx, params: Sync) -> Result<Value> {
             .ask(
                 "library",
                 "share_catalog",
-                json!({"offset":offset,"revision":params.catalog_revision}),
+                json!({"offset":offset,"revision":params.catalog_revision,"digest":params.catalog_digest}),
             )
             .await)?;
         let page: CatalogPage = serde_json::from_value(rows).map_err(|_| failed())?;

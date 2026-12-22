@@ -80,6 +80,12 @@ async fn folder_scan_search_edit_and_reopen() {
     };
     assert!(shared["revision"].is_string());
     assert_eq!(e.run(continuation(), &c).await.unwrap(), shared);
+    let mut conditional = continuation();
+    let tracks: Vec<CatalogTrack> = parse(shared["songs"].clone()).unwrap();
+    conditional.params["digest"] = json!(catalog::digest(&tracks).unwrap());
+    let reused = e.run(conditional, &c).await.unwrap();
+    assert_eq!(reused["songs"], json!([]));
+    assert!(reused["reused_digest"].is_string());
     assert_eq!(shared["total"], 20);
     assert_eq!(shared["next_offset"], Value::Null);
     assert_eq!(shared["songs"].as_array().unwrap().len(), 1);
@@ -360,6 +366,26 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
         call(&mut e, &c, "sync_catalog", json!({})).await["total"],
         1
     );
+    let cached = call(&mut e, &c, "cached_catalog", json!({"offset":0})).await;
+    let tracks: Vec<CatalogTrack> = parse(cached["songs"].clone()).unwrap();
+    let digest = catalog::digest(&tracks).unwrap();
+    let reuse = |tag: &str| {
+        fake.replies.lock().unwrap().insert(
+            "server.fetch_catalog".into(),
+            Outcome::Ok(json!({"revision":"b","total":1,"songs":[],"reused_digest":tag})),
+        );
+    };
+    reuse("wrong");
+    assert!(catalog::sync(&c).await.is_err());
+    reuse(&digest);
+    assert_eq!(
+        call(&mut e, &c, "sync_catalog", json!({})).await["revision"],
+        "b"
+    );
+    assert_eq!(
+        fake.calls.lock().unwrap().last().unwrap().params["catalog_digest"],
+        digest
+    );
     reply(2, Some(1));
     assert!(catalog::sync(&c).await.is_err());
     assert_eq!(
@@ -375,6 +401,7 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
             .read(
                 &c,
                 ShareCatalog {
+                    digest: None,
                     offset: 0,
                     revision: None
                 }

@@ -41,6 +41,8 @@ pub struct DeviceId {
 }
 #[derive(Deserialize, TS)]
 pub struct Sync {
+    #[ts(optional)]
+    pub catalog_digest: Option<String>,
     pub since: u64,
     #[ts(optional)]
     pub catalog_offset: Option<usize>,
@@ -59,6 +61,9 @@ pub struct CatalogTrack {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct CatalogPage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reused_digest: Option<String>,
     pub revision: String,
     pub total: usize,
     pub songs: Vec<CatalogTrack>,
