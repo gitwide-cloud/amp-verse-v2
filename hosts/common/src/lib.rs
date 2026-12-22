@@ -1,3 +1,4 @@
+pub use amp_api::secrets;
 use amp_api::{Envelope, Origin};
 use amp_core::Core;
 use std::{collections::HashSet, io, path::PathBuf, sync::Mutex};
@@ -9,7 +10,7 @@ pub enum Host {
 }
 
 impl Host {
-    fn profile_name(self) -> &'static str {
+    pub fn profile_name(self) -> &'static str {
         match (self, cfg!(target_os = "linux")) {
             (Self::Desktop, true) => "amp-verse-v2",
             (Self::Desktop, false) => "AMP Verse v2",
@@ -20,11 +21,18 @@ impl Host {
 }
 
 pub async fn start(host: Host) -> io::Result<Core> {
+    start_at(host, profile_dir(host)?).await
+}
+
+#[cfg(not(target_os = "android"))]
+pub mod removal;
+
+fn profile_dir(host: Host) -> io::Result<PathBuf> {
     let profile = std::env::var_os("AMP_TEST_PROFILE")
         .map(PathBuf::from)
         .or_else(|| dirs::data_dir().map(|root| root.join(host.profile_name())))
         .ok_or_else(|| io::Error::other("Profile directory unavailable"))?;
-    start_at(host, profile).await
+    Ok(profile)
 }
 
 #[test]
@@ -219,7 +227,36 @@ impl Topics {
     }
 }
 
-pub async fn local_request(core: &Core, req: amp_api::Request) -> Envelope {
+pub async fn local_request(core: &Core, req: amp_api::Request, _host: Host) -> Envelope {
+    if req.engine.as_str() == "system"
+        && matches!(req.method.as_str(), "uninstall" | "uninstall_plan")
+    {
+        use amp_api::{ErrorCode, Outcome, Reply};
+        #[cfg(target_os = "android")]
+        let outcome = Outcome::error(
+            ErrorCode::NotImplemented,
+            "Use Android settings to remove AMP Verse.",
+        );
+        #[cfg(not(target_os = "android"))]
+        let outcome = if let Some(remove) = req.params.get("remove_data").and_then(|v| v.as_bool())
+        {
+            let preview = req.method == "uninstall_plan";
+            match tokio::task::spawn_blocking(move || removal::launch(_host, preview, remove)).await
+            {
+                Ok(Ok(v)) => Outcome::Ok(v),
+                _ => Outcome::error(
+                    ErrorCode::Failed,
+                    "Cannot start the uninstaller. Check your installation.",
+                ),
+            }
+        } else {
+            Outcome::error(ErrorCode::BadParams, "Choose whether to keep settings.")
+        };
+        return Envelope::Reply(Reply {
+            id: req.id,
+            outcome,
+        });
+    }
     Envelope::Reply(core.request(req, Origin::LocalUi).await)
 }
 

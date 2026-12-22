@@ -91,16 +91,17 @@ jobs:
           trap 'kill "$server" || true' EXIT
           curl --retry 10 --retry-connrefused --fail http://127.0.0.1:18790/
           pnpm e2e
-      - run: cargo build --locked --release -p amp-server
+      - run: cargo build --locked --release -p amp-server -p amp-uninstall
       - name: Smoke test the packaged Linux server
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
-          tar -czf target/amp-server-linux-x86_64.tar.gz -C target/release amp-server
+          tar -czf target/amp-server-linux-x86_64.tar.gz -C target/release amp-server amp-uninstall
           stage=$(mktemp -d)
           tar -xzf target/amp-server-linux-x86_64.tar.gz -C "$stage"
           test -x "$stage/amp-server"
+          "$stage/amp-uninstall" --dry-run --json --server | grep -q '"dry_run": true'
           cd "$stage"
           AMP_TEST_PROFILE="$stage/profile" ./amp-server &
           server=$!
@@ -108,6 +109,11 @@ jobs:
           curl --retry 10 --retry-connrefused --fail http://127.0.0.1:18790/ -o index.html
           kill -0 "$server"
           grep -qi '<html' index.html
+          url=http://127.0.0.1:18790/_amp/shutdown
+          test "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$url")" = 403
+          curl -fsS -X POST -H "Authorization: Bearer $(cat "$stage/profile/uninstall-session")" "$url"
+          wait "$server"
+          trap - EXIT
       - if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
@@ -120,14 +126,35 @@ jobs:
         shell: pwsh
         run: |
           $release = '../../target/release'
-          $stage = '../../target/windows'
+          $stage = '../../windows-package'
+          New-Item -ItemType Directory $stage | Out-Null
+          Copy-Item "$release/amp-server.exe", "$release/amp-uninstall.exe" $stage
+          & "$stage/amp-uninstall.exe" --server --dry-run --json
+          if ($LASTEXITCODE) { throw "Server uninstall preview failed" }
+          '{"bundle":{"resources":{"../../windows-package/amp-uninstall.exe":"amp-uninstall.exe"}}}' | Set-Content bundle.json
           New-Item -ItemType Directory -Force "$stage/bundle/nsis", "$stage/lite" | Out-Null
-          Copy-Item "$release/amp-server.exe" $stage
           foreach ($edition in 'full', 'lite') {
-            pnpm dlx @tauri-apps/cli@2.13.1 build --bundles nsis --features $edition -- --no-default-features
+            pnpm dlx @tauri-apps/cli@2.13.1 build --config bundle.json --bundles nsis --features $edition -- --no-default-features
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $installer = @(Get-ChildItem "$release/bundle/nsis/*_x64-setup.exe")
             if ($installer.Count -ne 1 -or $installer[0].Length -eq 0) { throw "Invalid $edition installer" }
+            $unpack = Join-Path $env:RUNNER_TEMP "verify-$edition"
+            7z x -y "-o$unpack" $installer[0].FullName | Out-Null
+            if ($LASTEXITCODE) { throw "Could not inspect $edition installer" }
+            # Tauri stamps the NSIS bundle type, then restores the original executable.
+            @'
+          from pathlib import Path
+          import sys
+          release, extracted = map(Path, sys.argv[1:])
+          for name in ("amp-desktop.exe", "amp-uninstall.exe"):
+              expected = (release / name).read_bytes()
+              if name == "amp-desktop.exe":
+                  expected = expected.replace(b"__TAURI_BUNDLE_TYPE_VAR_UNK", b"__TAURI_BUNDLE_TYPE_VAR_NSS", 1)
+              if not expected or (extracted / name).read_bytes() != expected:
+                  raise SystemExit(f"Incorrect NSIS payload for {name}")
+              print(f"Verified {name}")
+          '@ | python - $release $unpack
+            if ($LASTEXITCODE) { throw "Invalid $edition payload" }
             $destination = if ($edition -eq 'full') { "$stage/bundle/nsis" } else { "$stage/lite" }
             Move-Item -LiteralPath $installer[0].FullName -Destination $destination
           }
@@ -136,4 +163,4 @@ jobs:
         with:
           name: windows
           if-no-files-found: error
-          path: target/windows/
+          path: windows-package/
