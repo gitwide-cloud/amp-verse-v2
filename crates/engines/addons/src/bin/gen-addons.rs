@@ -6,6 +6,7 @@ fn main() {
     for ty in [
         Publisher::decl(&c),
         amp_addons::package::SkinPart::decl(&c),
+        amp_addons::package::SkinToken::decl(&c),
         amp_api::AddonCall::decl(&c),
         AddonId::decl(&c),
         Import::decl(&c),

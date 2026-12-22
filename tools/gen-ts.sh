@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 cd "$(dirname "$0")/.."
+node --experimental-strip-types --no-warnings tools/skin-tokens.mjs
 cargo run --quiet -p amp-api --bin gen-ts > ui/api/types.ts.tmp
 mv ui/api/types.ts.tmp ui/api/types.ts
 cargo run --quiet -p amp-library --bin gen-library > ui/api/library.ts.tmp

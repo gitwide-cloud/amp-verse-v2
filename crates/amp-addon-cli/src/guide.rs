@@ -57,6 +57,13 @@ fn generate() -> (String, Value) {
         )
         .unwrap();
     }
+    let sources: Vec<_> = SKIN_TOKENS.lines().collect();
+    writeln!(
+        md,
+        "\n### Allowed skin token sources\n\n{}",
+        sources.join(", ")
+    )
+    .unwrap();
     let tokens: BTreeSet<_> = include_str!("../../../ui/kit/src/tokens.css")
         .lines()
         .filter_map(|s| s.trim().split_once(':').map(|(name, _)| name.trim()))
@@ -69,7 +76,7 @@ fn generate() -> (String, Value) {
     }
     (
         md,
-        json!({"api":API,"platforms":PLATFORMS,"limits":limits,"engines":engines,"permissions":PERMISSIONS,"theme_variables":tokens,"trust":TRUST_NOTICE}),
+        json!({"api":API,"platforms":PLATFORMS,"limits":limits,"engines":engines,"permissions":PERMISSIONS,"theme_variables":tokens,"skin_token_sources":sources,"trust":TRUST_NOTICE}),
     )
 }
 

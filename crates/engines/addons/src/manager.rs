@@ -97,6 +97,7 @@ impl Manager {
             runs_on: "local".into(),
             uses: p.uses.clone(),
             needs: Self::needs(&self.core, p),
+            skin_tokens: p.skin_tokens.clone(),
             skin_parts: p.skin_parts.clone(),
             provides: p.provides.clone(),
             trust: permissions::TRUST_NOTICE.into()

@@ -393,3 +393,7 @@ Refreshed the add-on guide against all 56 theme variables from the merged skins 
 ### 2026-12-22 · Linux release packaging
 
 CI now builds a release server on both platforms, archives the x86-64 Linux executable, extracts it outside the checkout and checks the embedded web UI with a fresh profile. The shell syntax check passed locally. The Linux run must pass before publication.
+
+### 2026-12-22 · #17 and #28 · Skin token aliases
+
+The package validator and AddonInfo now support skin_tokens with direct and on: sources. The guide lists valid sources separately from the CSS defaults because the contract includes focus controls and excludes two motion variables. Generated the allowlist from the kit contract and regenerated TypeScript. All 15 add-on tests passed, along with strict add-on Clippy and CLI guide generation. CSS delivery and iframe integration are pending.
