@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { stage as stagePackage } from './addon-stage.mjs'
+import { build as buildNative } from './addon-build.mjs'
 import { assemble, discover } from './addon-index.mjs'
 
 test('catalog is assembled from complete checked platform packages', async t => {
@@ -49,6 +50,13 @@ test('catalog is assembled from complete checked platform packages', async t => 
   assert.equal(entry.size, readFileSync(archive).length)
   assert.equal(entry.platforms[platform].sha256, createHash('sha256').update(readFileSync(archive)).digest('hex'))
   assert(entry.platforms[platform].url.endsWith('/addon-lab-v' + data.version + '/' + job.name))
+  const folder = join(src, 'lab')
+  writeFileSync(join(folder, 'Cargo.toml'), '[workspace]\n[package]\nname="lab"\nversion="1.0.0"\nedition="2024"\n')
+  mkdirSync(join(folder, 'src'))
+  writeFileSync(join(folder, 'src/main.rs'), 'fn main() {}')
+  execFileSync('cargo', ['generate-lockfile', '--offline'], { cwd: folder })
+  assert.equal(buildNative(folder, cli, root), join(root, job.name))
+  assert.throws(() => buildNative(folder, cli, root), /EEXIST/)
   data.permissions = [{ name: 'player.read', why: 'Test' }]
   writeFileSync(source, JSON.stringify(data))
   await assert.rejects(assemble(src, output, cli), /differs/)

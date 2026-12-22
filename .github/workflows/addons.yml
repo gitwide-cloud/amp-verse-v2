@@ -49,17 +49,11 @@ jobs:
         shell: bash
         env:
           ID: ${{ matrix.id }}
-          PLATFORM: ${{ matrix.platform }}
-          PACKAGE: ${{ matrix.name }}
         run: |
           cargo build --locked -p amp-addon-cli
-          cargo build --locked --release --manifest-path "addons/$ID/Cargo.toml" --target-dir target/catalog
           ext=''
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
-          cli="target/debug/amp-addon$ext"
-          node tools/addon-stage.mjs addons "$ID" "$PLATFORM" "target/catalog/release/$ID$ext" target/stage
-          "$cli" pack target/stage --out "$PACKAGE" --catalog-id "$ID"
-          "$cli" check "$PACKAGE" --catalog-id "$ID"
+          node tools/addon-build.mjs "addons/$ID" "target/debug/amp-addon$ext" .
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.id }}-${{ matrix.platform }}
