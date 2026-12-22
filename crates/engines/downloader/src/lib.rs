@@ -36,6 +36,9 @@ pub struct Cancel {
 pub struct Job {
     pub job: u32,
     pub phase: String,
+    pub title: String,
+    pub detail: String,
+    pub files: usize,
     pub done: usize,
     pub total: usize,
     pub failed: usize,
@@ -53,19 +56,7 @@ impl Downloader {
         }
     }
     fn jobs(&self) -> Vec<Job> {
-        let snapshot = self.queue.snapshot();
-        snapshot
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|r| Job {
-                job: r["id"].as_u64().unwrap_or_default() as u32,
-                phase: r["phase"].as_str().unwrap_or_default().into(),
-                done: r["done"].as_u64().unwrap_or_default() as usize,
-                total: r["total"].as_u64().unwrap_or_default() as usize,
-                failed: r["failed"].as_u64().unwrap_or_default() as usize,
-            })
-            .collect()
+        self.queue.jobs()
     }
     async fn run(&mut self, m: &str, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
         if m == "queue" {

@@ -82,6 +82,13 @@ async fn fake_fetch_and_search() {
             let jobs = dl.jobs();
             assert_ne!(jobs[0].phase, "Failed");
             if jobs[0].phase == "Finished" {
+                assert!(
+                    jobs[0]
+                        .title
+                        .starts_with("fixture — https://audio.invalid/")
+                );
+                assert_eq!(jobs[0].detail, "Ready in the output folder");
+                assert_eq!(jobs[0].files, 1);
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;

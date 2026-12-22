@@ -103,6 +103,39 @@ impl Queue {
         }
         queue
     }
+    pub(super) fn jobs(&self) -> Vec<crate::Job> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .items
+            .iter()
+            .map(|item| {
+                let r = &item.record;
+                let mut title = r.spec.title.clone();
+                if let Some(mut link) = r.spec.urls.first().and_then(|u| url::Url::parse(u).ok()) {
+                    link.set_query(None);
+                    link.set_fragment(None);
+                    if link.username().is_empty() && link.password().is_none() {
+                        title = format!("{title} — {link}");
+                    }
+                }
+                crate::Job {
+                    job: r.id as u32,
+                    title,
+                    phase: r.phase.clone(),
+                    // Provider errors may include local paths or signed URLs.
+                    detail: if r.failed > 0 {
+                        format!("{} song(s) failed", r.failed)
+                    } else {
+                        r.detail.clone()
+                    },
+                    files: r.files.len(),
+                    done: r.done,
+                    total: r.total,
+                    failed: r.failed,
+                }
+            })
+            .collect()
+    }
     pub fn snapshot(&self) -> Value {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         serde_json::to_value(inner.items.iter().map(|i| &i.record).collect::<Vec<_>>())
