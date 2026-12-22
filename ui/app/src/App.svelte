@@ -6,6 +6,7 @@
   import Podcasts from './screens/Podcasts.svelte'
   import Settings from './screens/Settings.svelte'
   import Dj from './screens/Dj.svelte'
+  import Addons from './screens/Addons.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
   import { onMount } from 'svelte'
@@ -30,7 +31,7 @@
     podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
     lab: { id: 'lab', name: 'Lab', title: 'LAB', waiting: 'The Lab screen is being built.' },
     downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER', waiting: 'The Downloader screen is being built.' },
-    addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS', waiting: 'The add-on manager is being built (issue #17). Lab and Downloader will install from here.' },
+    addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS' },
     settings: { id: 'settings', name: 'Settings', title: 'SETTINGS' },
     addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON' },
   }
@@ -110,6 +111,8 @@
         <LibraryHub {tab} onstats={s => (waiting = s.waiting || null)} />
       {:else if route === 'podcasts'}
         <Podcasts />
+      {:else if route === 'addons'}
+        <Addons />
       {:else if route === 'dj'}
         <Dj />
       {:else if route === 'settings'}
