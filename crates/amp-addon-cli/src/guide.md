@@ -29,6 +29,18 @@ Package a ZIP with addon.json at its root, README.md, a 256×256 icon.png, bin/<
 - contributes is optional. Omit it while extension activation is pending.
 - pack writes size_bytes and files. The latter maps every payload path except addon.json itself to sha256: followed by 64 lowercase hexadecimal digits.
 
+### Match the user's skin
+
+See the companion [skin builder guide](SKIN_BUILDER.md) for the meaning of each theme variable.
+
+Declare custom colours with `"skin_tokens":[{"name":"--hot","from":"--amp-danger"},{"name":"--ink","from":"on:--amp-panel"}]`. Use unique variable names starting with two hyphens followed by ASCII letters, digits, underscores or hyphens. The `--amp-` prefix is reserved. Choose sources from the allowed list above. The optional `on:` prefix requests readable text over the source colour. Runtime delivery is pending.
+
+For a web screen, list each layout part in the manifest. For example, use `"skin_parts":[{"name":"clock","about":"The clock in the corner"}]` and label that element `data-part="community.example.counter:clock"`. Replace the prefix with your own ID. Names must be unique and match `^[a-z][a-z0-9-]{0,30}$`.
+
+The screen host is in development. When available, link `/_amp/kit.css` and `/_amp/skin.css`. Use the listed theme variables and kit classes for all surfaces, text and accents. Avoid fixed colours. Reserve `--amp-ok`, `--amp-warn`, `--amp-danger` and `--amp-info` for status messages. Test with Modern black, Light and Classic.
+
+Only accept `amp:skin` messages from the parent window at the expected host origin. Apply the supplied `css`. Load a non-null `layout_url` in a stylesheet link for this screen and remove the old link when the value becomes null.
+
 ## 6. Protocol
 
 Run from the install directory. The environment provides AMP_ADDON_ID, AMP_ADDON_API and AMP_ADDON_DATA. Read one UTF-8 JSON object per line on stdin and flush each reply on stdout. Put diagnostics on stderr without personal data. Malformed stdout ends the session.

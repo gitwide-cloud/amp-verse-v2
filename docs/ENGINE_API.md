@@ -452,3 +452,9 @@ The manager announces `addons.changed` with the affected id and `addons.unavaila
 Declare Library in `uses` and request `library.read` to call `stats`, `songs`, `song` and `artwork`. Their manifest entries include parameter and reply schemas and examples. Folder access and metadata writes remain closed to add-ons.
 
 Run `amp-addon run example.ampaddon --fake-core` to import, start and stop a trusted native package in a temporary profile. Append `--call ping '{}'` to invoke an export and print its JSON result. The fixture queues one generated WAV on a null output. It grants only requested permissions among `library.read`, `player.read` and `player.control`. The native executable still has your account's OS access.
+
+### Local add-on catalog
+
+Run `amp-addon serve-index <folder>` in a dedicated test folder containing index.json, an optional index.json.minisig and the packages. Open http://127.0.0.1:18791/index.json on the same machine. Use flat package URLs such as http://127.0.0.1:18791/example.ampaddon in the index. Stop with Ctrl+C.
+
+The server streams the files unchanged. It does not sign or verify them. Only use a directory you control and keep it unchanged during the test. Any local client can read those files. Subdirectories, links and unrelated files are excluded.

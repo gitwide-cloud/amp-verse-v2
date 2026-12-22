@@ -837,6 +837,10 @@ Permission names alone do not make a feature available. Screen rendering, file, 
 | `web.publish` | Serve pages under /addons/&lt;id>/… (with a key; LAN only unless remote access is on) | Publish a page on your network |
 | `events.subscribe:<topic>` | Subscribe to one topic pattern, e.g. player.* | Get updates about &lt;topic> |
 
+### Allowed skin token sources
+
+--amp-accent, --amp-accent-cyan, --amp-accent-green, --amp-accent-violet, --amp-accent-yellow, --amp-bg, --amp-bg-deep, --amp-border, --amp-danger, --amp-danger-soft, --amp-deck-a, --amp-deck-b, --amp-dur, --amp-dur-fast, --amp-dur-slow, --amp-ease-in, --amp-ease-in-out, --amp-ease-out, --amp-field, --amp-focus-blur, --amp-focus-scale, --amp-font, --amp-font-display, --amp-gold, --amp-info, --amp-info-soft, --amp-label, --amp-label-spacing, --amp-line, --amp-ok, --amp-ok-soft, --amp-on-accent, --amp-on-deck-a, --amp-on-deck-b, --amp-on-text, --amp-panel, --amp-radius, --amp-radius-lg, --amp-radius-md, --amp-radius-pill, --amp-radius-sm, --amp-radius-xl, --amp-radius-xs, --amp-raised, --amp-raised-low, --amp-scrim, --amp-selected, --amp-shadow-art, --amp-shadow-menu, --amp-text, --amp-text-dim, --amp-text-muted, --amp-text-soft, --amp-warn, --amp-warn-soft, --amp-wave
+
 ### Theme variables
 
 --amp-accent, --amp-accent-cyan, --amp-accent-green, --amp-accent-violet, --amp-accent-yellow, --amp-bg, --amp-bg-deep, --amp-border, --amp-danger, --amp-danger-soft, --amp-deck-a, --amp-deck-b, --amp-dur, --amp-dur-fast, --amp-dur-slow, --amp-ease-in, --amp-ease-in-out, --amp-ease-out, --amp-field, --amp-font, --amp-font-display, --amp-gold, --amp-hold-ms, --amp-info, --amp-info-soft, --amp-label, --amp-label-spacing, --amp-line, --amp-ok, --amp-ok-soft, --amp-on-accent, --amp-on-deck-a, --amp-on-deck-b, --amp-on-text, --amp-panel, --amp-pop-scale, --amp-radius, --amp-radius-lg, --amp-radius-md, --amp-radius-pill, --amp-radius-sm, --amp-radius-xl, --amp-radius-xs, --amp-raised, --amp-raised-low, --amp-scrim, --amp-selected, --amp-shadow-art, --amp-shadow-menu, --amp-text, --amp-text-dim, --amp-text-muted, --amp-text-soft, --amp-warn, --amp-warn-soft, --amp-wave
@@ -882,6 +886,18 @@ Package a ZIP with addon.json at its root, README.md, a 256×256 icon.png, bin/<
 - permissions lists objects such as {"name":"library.read","why":"Count your tracks."}. The user can revoke grants during execution.
 - contributes is optional. Omit it while extension activation is pending.
 - pack writes size_bytes and files. The latter maps every payload path except addon.json itself to sha256: followed by 64 lowercase hexadecimal digits.
+
+### Match the user's skin
+
+See the companion [skin builder guide](SKIN_BUILDER.md) for the meaning of each theme variable.
+
+Declare custom colours with `"skin_tokens":[{"name":"--hot","from":"--amp-danger"},{"name":"--ink","from":"on:--amp-panel"}]`. Use unique variable names starting with two hyphens followed by ASCII letters, digits, underscores or hyphens. The `--amp-` prefix is reserved. Choose sources from the allowed list above. The optional `on:` prefix requests readable text over the source colour. Runtime delivery is pending.
+
+For a web screen, list each layout part in the manifest. For example, use `"skin_parts":[{"name":"clock","about":"The clock in the corner"}]` and label that element `data-part="community.example.counter:clock"`. Replace the prefix with your own ID. Names must be unique and match `^[a-z][a-z0-9-]{0,30}$`.
+
+The screen host is in development. When available, link `/_amp/kit.css` and `/_amp/skin.css`. Use the listed theme variables and kit classes for all surfaces, text and accents. Avoid fixed colours. Reserve `--amp-ok`, `--amp-warn`, `--amp-danger` and `--amp-info` for status messages. Test with Modern black, Light and Classic.
+
+Only accept `amp:skin` messages from the parent window at the expected host origin. Apply the supplied `css`. Load a non-null `layout_url` in a stylesheet link for this screen and remove the old link when the value becomes null.
 
 ## 6. Protocol
 
