@@ -4,9 +4,10 @@ use crate::{
 };
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::Path,
     time::Duration,
 };
@@ -134,13 +135,78 @@ async fn fetch(
     Ok(data)
 }
 
-async fn refresh(key: &PublicKey, path: &Path) -> Result<Catalog, &'static str> {
-    let client = reqwest::Client::builder()
+const MISMATCH: &str = "This add-on's files don't match";
+const SAVE: &str = "Could not save the add-on download.";
+
+struct Download {
+    file: std::fs::File,
+    hash: Sha256,
+    size: u64,
+}
+
+impl Download {
+    fn new() -> Result<Self, &'static str> {
+        Ok(Self {
+            file: tempfile::tempfile().map_err(|_| SAVE)?,
+            hash: Sha256::new(),
+            size: 0,
+        })
+    }
+    fn append(&mut self, chunk: &[u8]) -> Result<(), &'static str> {
+        if chunk.len() as u64 > MAX_PACKAGE - self.size {
+            return Err(MISMATCH);
+        }
+        self.file.write_all(chunk).map_err(|_| SAVE)?;
+        self.hash.update(chunk);
+        self.size += chunk.len() as u64;
+        Ok(())
+    }
+    fn finish(mut self, expected: &str) -> Result<std::fs::File, &'static str> {
+        if self.size == 0 || !format!("{:x}", self.hash.finalize()).eq_ignore_ascii_case(expected) {
+            return Err(MISMATCH);
+        }
+        self.file.rewind().map_err(|_| SAVE)?;
+        Ok(self.file)
+    }
+}
+
+impl Catalog {
+    /// Only select URLs from the verified index. Keep the same open file for ZIP validation.
+    pub async fn download(&self, id: &str, platform: &str) -> Result<std::fs::File, &'static str> {
+        let asset = self
+            .addons
+            .iter()
+            .find(|entry| entry.id == id)
+            .and_then(|entry| entry.platforms.get(platform))
+            .ok_or("This add-on is unavailable for this platform.")?;
+        let mut response = client(Duration::from_secs(120))?
+            .get(&asset.url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| OFFLINE)?;
+        if response.content_length().is_some_and(|n| n > MAX_PACKAGE) {
+            return Err(MISMATCH);
+        }
+        let mut download = Download::new()?;
+        while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
+            download.append(&chunk)?;
+        }
+        download.finish(&asset.sha256)
+    }
+}
+
+fn client(timeout: Duration) -> Result<reqwest::Client, &'static str> {
+    reqwest::Client::builder()
         .https_only(true)
-        .timeout(Duration::from_secs(10))
+        .timeout(timeout)
         .user_agent("AMP-Verse-v2")
         .build()
-        .map_err(|_| OFFLINE)?;
+        .map_err(|_| OFFLINE)
+}
+
+async fn refresh(key: &PublicKey, path: &Path) -> Result<Catalog, &'static str> {
+    let client = client(Duration::from_secs(10))?;
     let bytes = fetch(&client, "", MAX_INDEX).await?;
     let signature =
         String::from_utf8(fetch(&client, ".minisig", MAX_SIG).await?).map_err(|_| BAD)?;
@@ -257,6 +323,25 @@ mod tests {
         assert_eq!(result.warning.as_deref(), Some(UNCONFIGURED));
         assert!(!result.cached && result.addons.is_empty());
         assert_eq!(std::fs::read(path).unwrap(), data);
+    }
+
+    #[test]
+    fn verify_package_before_returning_file() {
+        let expected = format!("{:x}", Sha256::digest(b"package"));
+        for sample in [b"".as_slice(), b"pack", b"packagE"] {
+            let mut d = Download::new().unwrap();
+            d.append(sample).unwrap();
+            assert_eq!(d.finish(&expected).unwrap_err(), MISMATCH);
+        }
+        let mut d = Download::new().unwrap();
+        d.append(b"pack").unwrap();
+        d.append(b"age").unwrap();
+        let mut data = Vec::new();
+        d.finish(&expected).unwrap().read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"package");
+        let mut d = Download::new().unwrap();
+        d.size = MAX_PACKAGE;
+        assert_eq!(d.append(b"x"), Err(MISMATCH));
     }
 
     #[test]
