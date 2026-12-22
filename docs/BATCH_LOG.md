@@ -437,3 +437,7 @@ The previous registry entry stays active until the replacement passes validation
 ### 2026-12-22 · #17 · Install progress and available updates
 
 The manager reports download, verification and unpacking progress. Manual and daily catalog checks announce newer official versions for the current platform. The list reads verified cached updates offline. All 23 Windows unit tests passed along with the process harness and Clippy. The live signed feed remains untested.
+
+### 2026-12-22 · #49 · Host folder browser
+
+LocalUi can browse host folders without changing the library. Three Windows tests passed including the 2,500-folder fixture, natural ordering and origin restrictions. Unix link coverage runs in CI. Paired devices stay denied because server.set_admin currently sets a password and has no per-device flag. The Browse button belongs to Claude.
