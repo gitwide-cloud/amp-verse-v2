@@ -1,0 +1,46 @@
+name: Unsigned Android
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['hosts/android/**', 'tools/*android*', '.github/workflows/android.yml']
+  push:
+    branches: [main]
+    paths: ['hosts/android/**', 'tools/*android*', '.github/workflows/android.yml']
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [lite, full]
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - name: Select preinstalled Android tools
+        run: |
+          test -d "$ANDROID_HOME/ndk"
+          ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          test -f "$ndk/source.properties"
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Build unsigned phone and TV APK
+        shell: pwsh
+        run: ./tools/build-android.ps1 -Edition ${{ matrix.edition }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ matrix.edition }}-unsigned
+          path: target/android/amp-verse-${{ matrix.edition }}-unsigned.apk
+          if-no-files-found: error

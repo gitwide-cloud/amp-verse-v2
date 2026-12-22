@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
 const config = JSON.parse(readFileSync('hosts/android/tauri.conf.json', 'utf8'))
+const cargoVersion = readFileSync('hosts/android/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)[1]
+assert.equal(config.version, cargoVersion)
 assert.equal(config.identifier, 'cloud.gitwide.ampverse.v2')
 assert.equal(config.app.windows[0].url, 'index.html')
 const editions = JSON.parse(readFileSync('hosts/android/editions.json', 'utf8'))

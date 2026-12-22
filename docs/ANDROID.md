@@ -12,6 +12,8 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 The script checks dependencies and launcher categories and expects an unsigned release APK for ARM64 and x86_64. It never installs the app. Run only the dependency checks with `node tools/check-android.mjs`.
 
+The Unsigned Android workflow runs the same script for both editions on hosted Linux runners. Its artifacts are unsigned universal APKs. The script checks for the Rust host in both ABI directories before copying the output. No signing or device access is required to build.
+
 ## Manual signing by Pedro
 
 Set AMP_ANDROID_KEYSTORE to your existing keystore path and AMP_ANDROID_ALIAS to its alias. Set ANDROID_BUILD_TOOLS_VERSION to the installed version, such as 35.0.0. Choose lite or full. Enter credentials interactively when prompted.

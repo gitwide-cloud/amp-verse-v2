@@ -1,4 +1,5 @@
 {
+  "version": "2.0.0-alpha.17",
   "productName": "AMP Verse v2",
   "identifier": "cloud.gitwide.ampverse.v2",
   "build": {

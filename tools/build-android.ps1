@@ -7,6 +7,12 @@ foreach ($name in "ANDROID_HOME","NDK_HOME","JAVA_HOME") {
     $path=[Environment]::GetEnvironmentVariable($name)
     if (!$path -or !(Test-Path -LiteralPath $path -PathType Container)) { throw "Missing $name" }
 }
+# The NDK supplies one LLVM archive indexer for both OpenSSL targets.
+$ranlib = @(Get-ChildItem -Path "$env:NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-ranlib*" -File |
+    Where-Object Name -in 'llvm-ranlib','llvm-ranlib.exe')
+if ($ranlib.Count -ne 1) { throw "Expected the NDK llvm-ranlib executable" }
+$env:RANLIB_aarch64_linux_android = $ranlib[0].FullName
+$env:RANLIB_x86_64_linux_android = $ranlib[0].FullName
 $root=Split-Path $PSScriptRoot
 Push-Location $root
 try {
@@ -28,10 +34,33 @@ try {
     }
     [xml]$parsed=Get-Content -LiteralPath $manifest -Raw
     if (!$parsed.manifest.application) { throw "Invalid Android application manifest" }
+    $config = Get-Content tauri.conf.json -Raw | ConvertFrom-Json
+    $version = $config.version
+    $code = $config.bundle.android.versionCode
+    "tauri.android.versionName=$version","tauri.android.versionCode=$code" |
+        Set-Content -LiteralPath gen/android/app/tauri.properties -Encoding ascii
     $started=[DateTime]::UtcNow.AddSeconds(-2)
     pnpm dlx @tauri-apps/cli@2.13.1 android build --apk --target aarch64 x86_64 --features $Edition
     $outputs=@(Get-ChildItem gen/android/app/build/outputs/apk -Recurse -Filter "*-release-unsigned.apk" -File | Where-Object LastWriteTimeUtc -ge $started)
     if ($outputs.Count -ne 1) { throw "Expected a single fresh unsigned universal APK" }
+    $aapt = Get-ChildItem "$env:ANDROID_HOME/build-tools/*/aapt*" -File |
+        Where-Object Name -in 'aapt','aapt.exe' | Sort-Object FullName -Descending | Select-Object -First 1
+    if (!$aapt) { throw "Missing Android build tools" }
+    $package = (& $aapt.FullName dump badging $outputs[0].FullName | Select-String '^package:').Line
+    if (!$package -or !$package.Contains("versionCode='$code'") -or !$package.Contains("versionName='$version'") -or
+        !$package.Contains("name='$($config.identifier)'")) { throw "Unexpected Android package metadata: $package" }
+    $apk=[System.IO.Compression.ZipFile]::OpenRead($outputs[0].FullName)
+    try {
+        foreach ($abi in "arm64-v8a","x86_64") {
+            $library=$apk.GetEntry("lib/$abi/libamp_android.so")
+            if (!$library -or !$library.Length) { throw "Missing native host for $abi" }
+        }
+        if ($apk.Entries.FullName -match '^lib/[^/]+/libamp_addon_.*\.so$') {
+            throw "Unexpected separate add-on in the main APK"
+        }
+    } finally {
+        $apk.Dispose()
+    }
     $destination=Join-Path $root "target/android"
     New-Item -ItemType Directory -Force $destination | Out-Null
     Copy-Item -LiteralPath $outputs[0].FullName -Destination (Join-Path $destination "amp-verse-$Edition-unsigned.apk") -PassThru
