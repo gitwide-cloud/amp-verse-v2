@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-main-commands"
+description = "Allow the main window to send engine requests and set its playback icon."
+commands.allow = ["api_send", "set_taskbar_icon"]

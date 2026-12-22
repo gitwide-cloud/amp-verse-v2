@@ -30,9 +30,11 @@ test('library scans a temporary tone and finds it by title', async ({ page }) =>
   }
   const reply = page.getByTestId('reply')
   await send('add_folder', {path})
-  await expect(reply).toHaveText('null')
-  await send('rescan', {folder:path})
-  await expect(reply).toContainText('"songs":1')
+  await expect(reply).toContainText('"job":')
+  await expect(async () => {
+    await send('scans', {})
+    await expect(reply).toHaveText('[]', {timeout: 500})
+  }).toPass({timeout: 15000})
   await send('songs', {query:'Fixture Tone', offset:0, limit:5})
   await expect(reply).toContainText('"title":"Fixture Tone"')
   const pageResult = JSON.parse(await reply.innerText())

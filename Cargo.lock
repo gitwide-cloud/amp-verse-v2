@@ -214,12 +214,13 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.15"
+version = "2.0.0-alpha.16"
 dependencies = [
  "amp-api",
  "amp-common",
  "amp-core",
  "amp-updater",
+ "image",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -398,7 +399,9 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "ctor 0.4.3",
+ "dirs 6.0.0",
  "image",
+ "libc",
  "lofty",
  "schemars",
  "serde",
@@ -407,6 +410,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "ts-rs",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -516,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.15"
+version = "2.0.0-alpha.16"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -525,6 +529,7 @@ dependencies = [
  "mime_guess",
  "rust-embed",
  "serde_json",
+ "tauri-winres",
  "tokio",
 ]
 
@@ -607,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "amp-updater"
-version = "2.0.0-alpha.15"
+version = "2.0.0-alpha.16"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",
