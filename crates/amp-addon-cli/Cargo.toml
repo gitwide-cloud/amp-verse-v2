@@ -9,8 +9,10 @@ name = "amp-addon"
 path = "src/main.rs"
 
 [dependencies]
+amp-api = { path = "../amp-api" }
+serde_json = "1"
+png = "0.18"
 amp-addons = { path = "../engines/addons" }
 
 [dev-dependencies]
 tempfile = "3"
-png = "0.18"
