@@ -58,6 +58,7 @@ pub enum AddonState {
 
 #[derive(Serialize, TS)]
 pub struct AddonInfo {
+    pub warnings: Vec<String>,
     pub id: EngineId,
     pub name: String,
     pub version: String,
@@ -71,6 +72,8 @@ pub struct AddonInfo {
     pub runs_on: String,
     pub uses: BTreeMap<EngineId, String>,
     pub needs: Vec<EngineId>,
+    pub skin_tokens: Vec<crate::package::SkinToken>,
+    pub skin_parts: Vec<crate::package::SkinPart>,
     pub provides: Vec<String>,
     pub trust: String,
 }

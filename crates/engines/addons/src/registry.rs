@@ -11,6 +11,8 @@ use std::{
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Installed {
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub approved: serde_json::Value,
     pub version: String,
     pub grants: BTreeSet<String>,
@@ -136,6 +138,7 @@ pub fn import(
     registry.insert(
         package.id.clone(),
         Installed {
+            warnings: package.warnings.clone(),
             approved: serde_json::from_reader(
                 File::open(staged.path().join("addon.json")).map_err(|_| IO)?,
             )

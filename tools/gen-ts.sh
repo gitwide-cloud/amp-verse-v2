@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 cd "$(dirname "$0")/.."
+node --experimental-strip-types --no-warnings tools/skin-tokens.mjs
 cargo run --quiet -p amp-api --bin gen-ts > ui/api/types.ts.tmp
 mv ui/api/types.ts.tmp ui/api/types.ts
 cargo run --quiet -p amp-library --bin gen-library > ui/api/library.ts.tmp
@@ -17,7 +18,7 @@ cargo run --quiet -p amp-genius --bin gen-genius > ui/api/genius.ts.tmp
 mv ui/api/genius.ts.tmp ui/api/genius.ts
 cargo run --quiet -p amp-stems --bin gen-stems > ui/api/stems.ts.tmp
 mv ui/api/stems.ts.tmp ui/api/stems.ts
-for engine in addons dj dj-ai cast discord remote lab downloader; do
+for engine in skins addons dj dj-ai cast discord remote lab downloader; do
   cargo run --quiet -p "amp-$engine" --bin "gen-$engine" > "ui/api/$engine.ts.tmp"
   mv "ui/api/$engine.ts.tmp" "ui/api/$engine.ts"
 done

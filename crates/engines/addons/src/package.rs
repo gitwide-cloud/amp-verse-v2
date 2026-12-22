@@ -30,8 +30,22 @@ pub struct Export {
     pub reply: serde_json::Value,
     pub callers: Vec<EngineId>,
 }
+#[derive(Clone, Deserialize, Serialize, Debug, ts_rs::TS)]
+pub struct SkinPart {
+    pub name: String,
+    pub about: String,
+}
+pub const SKIN_TOKENS: &str = include_str!("../../../../ui/api/skin-tokens.txt");
+
+#[derive(Clone, Deserialize, Serialize, Debug, ts_rs::TS)]
+pub struct SkinToken {
+    pub name: String,
+    pub from: String,
+}
 #[derive(Deserialize, Serialize, Debug)]
 pub struct Package {
+    #[serde(skip)]
+    pub warnings: Vec<String>,
     pub api: u32,
     pub id: EngineId,
     pub name: String,
@@ -41,6 +55,10 @@ pub struct Package {
     pub description: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub contributes: BTreeMap<String, Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skin_parts: Vec<SkinPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skin_tokens: Vec<SkinToken>,
     pub provides: Vec<String>,
     pub entry: BTreeMap<String, String>,
     pub web: Option<String>,
@@ -200,6 +218,38 @@ impl Package {
                 || !method.reply.is_object()
             {
                 return Err("Give each export a unique name and schemas");
+            }
+        }
+        let mut aliases = HashSet::new();
+        for token in &self.skin_tokens {
+            let source = token.from.strip_prefix("on:").unwrap_or(&token.from);
+            if !SKIN_TOKENS.lines().any(|key| key == source)
+                || token.name.starts_with("--amp-")
+                || !token.name.strip_prefix("--").is_some_and(|suffix| {
+                    !suffix.is_empty()
+                        && suffix
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                })
+                || !aliases.insert(&token.name)
+            {
+                return Err(
+                    "Use a unique custom CSS variable outside --amp- and a listed skin token source",
+                );
+            }
+        }
+        let mut parts = HashSet::new();
+        for part in &self.skin_parts {
+            let name = &part.name;
+            if name.len() > 31
+                || !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                || part.about.trim().is_empty()
+                || !parts.insert(name)
+            {
+                return Err("Give each skin part a unique lowercase name and description");
             }
         }
         self.validate_contributions()
@@ -384,6 +434,54 @@ pub(crate) mod tests {
 mod contribution_tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn skin_aliases_accept_only_contract_sources_and_safe_names() {
+        let mut p = tests::fixture();
+        let token = json!({"name":"--ink","from":"on:--amp-panel"});
+        p["skin_tokens"] = json!([token,{"name":"--hot","from":"--amp-danger"}]);
+        assert_eq!(check(&p).unwrap().skin_tokens.len(), 2);
+        p["skin_tokens"] = json!([token, token]);
+        assert!(check(&p).is_err());
+        for bad in ["--amp-panel", "--", "--demo;", "color", "--x{}"] {
+            p["skin_tokens"] = json!([{"name":bad,"from":"--amp-panel"}]);
+            assert!(check(&p).is_err());
+        }
+        for bad in ["--amp-unknown", "on:on:--amp-panel", "--amp-hold-ms"] {
+            p["skin_tokens"] = json!([{"name":"--custom","from":bad}]);
+            assert!(check(&p).is_err());
+        }
+    }
+
+    #[test]
+    fn skin_parts_are_unique_and_safe_for_selectors() {
+        let mut p = tests::fixture();
+        assert!(
+            serde_json::to_value(check(&p).unwrap())
+                .unwrap()
+                .get("skin_parts")
+                .is_none()
+        );
+        let part = json!({"name":"clock-2","about":"Corner clock"});
+        p["skin_parts"] = json!([part]);
+        assert_eq!(check(&p).unwrap().skin_parts[0].name, "clock-2");
+        p["skin_parts"] = json!([part, part]);
+        assert!(check(&p).is_err());
+        for bad in [
+            "",
+            "2face",
+            "Clock",
+            "a:b",
+            "clock]",
+            "a_b",
+            &"x".repeat(32),
+        ] {
+            p["skin_parts"] = json!([{"name":bad,"about":"Clock"}]);
+            assert!(check(&p).is_err());
+        }
+        p["skin_parts"] = json!([{"name":"clock","about":" "}]);
+        assert!(check(&p).is_err());
+    }
 
     fn check(p: &Value) -> Result<Package, &'static str> {
         parse_community(&serde_json::to_vec(p).unwrap())

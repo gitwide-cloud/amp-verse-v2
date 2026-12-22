@@ -6,7 +6,7 @@ edition = "2024"
 
 [features]
 default = ["full"]
-lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-ui", "dep:amp-stems"]
+lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-ui", "dep:amp-skins", "dep:amp-stems"]
 dj = ["lite", "dep:amp-dj", "dep:amp-dj-ai"]
 lab = ["lite", "dep:amp-lab"]
 cast = ["lite", "dep:amp-cast", "dep:amp-discord"]
@@ -30,6 +30,7 @@ amp-library = { path = "../../crates/engines/library", optional = true }
 amp-player = { path = "../../crates/engines/player", optional = true }
 amp-playlists = { path = "../../crates/engines/playlists", optional = true }
 amp-podcasts = { path = "../../crates/engines/podcasts", optional = true }
+amp-skins = { path = "../../crates/engines/skins", optional = true }
 amp-ui = { path = "../../crates/engines/ui", optional = true }
 amp-genius = { path = "../../crates/amp-genius", optional = true }
 amp-cast = {path="../../crates/engines/cast",optional=true}

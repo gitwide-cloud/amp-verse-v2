@@ -29,11 +29,12 @@ fn failed(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::Failed, message)
 }
 fn approved(item: &Installed, id: &EngineId) -> Result<Package, ApiError> {
-    let package =
+    let mut package =
         parse_community(&serde_json::to_vec(&item.approved).map_err(|_| bad())?).map_err(failed)?;
     if package.id != *id || package.version != item.version || item.source != "community" {
         return Err(failed("Invalid add-on registry"));
     }
+    package.warnings.clone_from(&item.warnings);
     Ok(package)
 }
 impl Manager {
@@ -84,6 +85,7 @@ impl Manager {
             })
             .collect();
         json!(AddonInfo {
+            warnings: p.warnings.clone(),
             id: p.id.clone(),
             name: p.name.clone(),
             version: p.version.clone(),
@@ -97,6 +99,8 @@ impl Manager {
             runs_on: "local".into(),
             uses: p.uses.clone(),
             needs: Self::needs(&self.core, p),
+            skin_tokens: p.skin_tokens.clone(),
+            skin_parts: p.skin_parts.clone(),
             provides: p.provides.clone(),
             trust: permissions::TRUST_NOTICE.into()
         })

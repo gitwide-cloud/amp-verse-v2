@@ -373,3 +373,35 @@ Added per-add-on call history and generated AddonCall types. Child stderr is dra
 ### 2026-12-22 · #17 · Add-on CLI fixture
 
 Added a temporary Core profile with a generated WAV, null Player output and a one-song queue. The CLI imports and enables a community package, optionally calls an export, then disables it. Library exposes four read methods with generated JSON schemas. All 19 Library and CLI tests passed on Windows. This exercises native programs with the current account's privileges. The fixture isolates AMP Verse data only. The official catalog and media bridge remain pending.
+
+### 2026-12-22 · #17 · Builder guide preview
+
+Added amp-addon guide --access and a CI regeneration check. The native-engine preview lists 14 methods from Library and Player, three events, 22 permission definitions and 48 theme variables. All four Windows CLI tests passed, strict Clippy passed and a second generation was byte-identical. The preview excludes unimplemented host abilities from the callable API. The three complete worked examples, screen and broker support, and release attachments are pending.
+
+### 2026-12-22 · #17 · Local catalog server
+
+Added amp-addon serve-index on loopback port 18791. Five Windows CLI tests and strict Clippy passed. A live check downloaded a fixture index and package and confirmed an unrelated file returned 404. This serves test assets only. Client signature verification and official installation are still pending.
+
+### 2026-12-22 · #17 and #28 · Add-on skin parts
+
+Packages may declare named skin parts with a description. The manager exposes them through AddonInfo. Added generated TypeScript and builder instructions. All 14 add-on unit tests and strict Clippy passed on Windows. Skin token mapping, CSS delivery and iframe integration remain pending.
+
+### 2026-12-22 · #28 · Skin contract integration
+
+Refreshed the add-on guide against all 56 theme variables from the merged skins UI. CI now checks the companion skin guide. The Node check passed directly on Windows. Local pnpm could not create a workspace symlink on the network share.
+
+### 2026-12-22 · Linux release packaging
+
+CI now builds a release server on both platforms, archives the x86-64 Linux executable, extracts it outside the checkout and checks the embedded web UI with a fresh profile. The shell syntax check passed locally. The Linux run must pass before publication.
+
+### 2026-12-22 · #17 and #28 · Skin token aliases
+
+The package validator and AddonInfo now support skin_tokens with direct and on: sources. The guide lists valid sources separately from the CSS defaults because the contract includes focus controls and excludes two motion variables. Generated the allowlist from the kit contract and regenerated TypeScript. All 15 add-on tests passed, along with strict add-on Clippy and CLI guide generation. CSS delivery and iframe integration are pending.
+
+### 2026-12-22 · #17 and #28 · Device skin stylesheets
+
+Added a Settings engine for resolved skin values and two loopback CSS endpoints. One focused test passed for validation, device isolation and duplicate updates. Strict Clippy passed on the skins crate and Lite server. Added a Playwright console test for CI. The screens still use the existing theme fallback until list, active and apply are available. The UI will need to omit values outside the specified character set, including quoted fonts and slash-separated shorthand.
+
+### 2026-12-22 · #17 · Add-on colour warnings
+
+The archive reader now counts hex and common functional colour literals in web CSS files during hashing. More than ten triggers a nonblocking warning in amp-addon check, inspect, import and the installed list. The check is advisory and excludes inline HTML styles and named colours. All 16 add-on tests, five CLI tests and strict add-on Clippy passed. Packed inert fixtures confirmed exactly ten colours passed silently and eleven warned without rejection.

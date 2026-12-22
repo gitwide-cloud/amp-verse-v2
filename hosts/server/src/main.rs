@@ -4,7 +4,7 @@ use amp_core::Core;
 use axum::{
     Router,
     extract::{
-        State,
+        Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, Uri, header},
@@ -23,6 +23,62 @@ fn allowed(headers: &HeaderMap) -> bool {
     matches!(host, Some("127.0.0.1:18790" | "localhost:18790"))
         && (!headers.contains_key(header::ORIGIN)
             || origin.and_then(|s| s.strip_prefix("http://")) == host)
+}
+
+fn stylesheet(css: String) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'self'",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        css,
+    )
+        .into_response()
+}
+
+async fn kit_css(headers: HeaderMap) -> Response {
+    if !allowed(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let tokens = include_str!("../../../ui/kit/src/tokens.css")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("@import"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    stylesheet(format!(
+        "{tokens}\n{}",
+        include_str!("../../../ui/kit/src/buttons.css")
+    ))
+}
+
+async fn skin_css(
+    headers: HeaderMap,
+    State(core): State<Core>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    if !allowed(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let device = query.get("device").map_or("this", String::as_str);
+    let req = amp_api::Request {
+        id: 1,
+        engine: "skins".parse().unwrap(),
+        method: "css".into(),
+        params: serde_json::json!({"device":device}),
+        origin: amp_api::Origin::LocalUi,
+    };
+    match core.request(req, amp_api::Origin::LocalUi).await.outcome {
+        amp_api::Outcome::Ok(serde_json::Value::String(css)) => stylesheet(css),
+        amp_api::Outcome::Error(e) if e.code == amp_api::ErrorCode::BadParams => {
+            StatusCode::BAD_REQUEST.into_response()
+        }
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 async fn asset(headers: HeaderMap, uri: Uri) -> Response {
@@ -112,6 +168,8 @@ async fn main() -> std::io::Result<()> {
     let core = amp_common::start(amp_common::Host::Server).await?;
     let app = Router::new()
         .route("/api", get(api))
+        .route("/_amp/skin.css", get(skin_css))
+        .route("/_amp/kit.css", get(kit_css))
         .fallback(get(asset))
         .with_state(core.clone());
     let result = axum::serve(listener, app)

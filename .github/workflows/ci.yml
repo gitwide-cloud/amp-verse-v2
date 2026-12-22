@@ -60,6 +60,7 @@ jobs:
         shell: bash
         run: |
           pnpm install --frozen-lockfile
+          pnpm --filter @amp/kit skin-docs --check
           pnpm -r lint
           pnpm -r test
           pnpm -r build
@@ -77,7 +78,8 @@ jobs:
       - shell: bash
         run: |
           bash tools/gen-ts.sh
-          git diff --exit-code -- ui/api
+          cargo run --locked -p amp-addon-cli -- guide --access
+          git diff --exit-code -- ui/api ADDON_BUILDER.md addon-capabilities.json
       - run: cargo deny check licenses advisories
       - run: cargo build -p amp-server --features dj,lab,downloader,podcasts
       - working-directory: ui
@@ -89,8 +91,29 @@ jobs:
           trap 'kill "$server" || true' EXIT
           curl --retry 10 --retry-connrefused --fail http://127.0.0.1:18790/
           pnpm e2e
-      - if: runner.os == 'Windows'
-        run: cargo build --release -p amp-server
+      - run: cargo build --locked --release -p amp-server
+      - name: Smoke test the packaged Linux server
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -czf target/amp-server-linux-x86_64.tar.gz -C target/release amp-server
+          stage=$(mktemp -d)
+          tar -xzf target/amp-server-linux-x86_64.tar.gz -C "$stage"
+          test -x "$stage/amp-server"
+          cd "$stage"
+          AMP_TEST_PROFILE="$stage/profile" ./amp-server &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 10 --retry-connrefused --fail http://127.0.0.1:18790/ -o index.html
+          kill -0 "$server"
+          grep -qi '<html' index.html
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-server
+          if-no-files-found: error
+          path: target/amp-server-linux-x86_64.tar.gz
       - name: Stage Full and Lite Windows installers
         if: runner.os == 'Windows'
         working-directory: hosts/desktop
