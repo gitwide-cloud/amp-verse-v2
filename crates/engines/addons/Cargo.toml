@@ -13,3 +13,11 @@ sha2 = "0.10"
 png = "0.18"
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 tempfile = "3"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+amp-addon-runtime = { path = "../../amp-addon-runtime" }
+tokio = { version = "1", features = ["process","time","rt","macros","io-util"] }
+
+[[test]]
+name="process"
+harness=false
