@@ -50,11 +50,12 @@ test('button turns into a progress bar, then shows the result', async ({ page })
 test('switching modules hands over through the stage', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/')
   await expect(page.getByText(/No music yet|songs across/).first()).toBeVisible()
+  await page.getByRole('navigation', { name: 'AMP Verse' }).getByRole('link', { name: /^Library/ }).click()
   await page.getByRole('link', { name: 'Playlists' }).click()
   // Mid-handover both modules share the stage; afterwards only the new one is left.
   await expect(page.locator('.scene')).toHaveCount(1)
   await expect(page.getByText('No playlists yet.')).toBeVisible()
-  await expect(page.getByText('No music yet')).toHaveCount(0)
+  await expect(page.getByText(/No music yet/)).toHaveCount(0)
 })
 
 test('an open menu puts the stage in the background until it closes', async ({ page }) => {
@@ -73,9 +74,9 @@ test('on a phone the menu hides behind the logo and drops down from the top', as
   await page.getByRole('button', { name: 'Menu' }).click()
   await expect(nav).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('data-amp-focus', '')
-  await nav.getByRole('link', { name: 'Playlists' }).click()
+  await nav.getByRole('link', { name: 'Library', exact: true }).click()
   await expect(nav).toBeHidden()
-  await expect(page.locator('.here')).toHaveText('Playlists')
+  await expect(page.locator('.here')).toHaveText('Library')
   await expect(page.locator('html')).not.toHaveAttribute('data-amp-focus', /.*/)
   await page.getByRole('button', { name: 'Menu' }).click()
   await page.keyboard.press('Escape')

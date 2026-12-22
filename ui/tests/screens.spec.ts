@@ -23,7 +23,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.goto('http://127.0.0.1:18790/#/settings')
   // Silent output so the test needs no sound card.
   await page.getByLabel('Output').selectOption('null')
-  await page.goto('http://127.0.0.1:18790/#/music')
+  await page.goto('http://127.0.0.1:18790/#/library/songs')
 
   // Works whether or not the library is empty: the ☰ next to search always has "Add music folder".
   await page.getByRole('button', { name: 'Add music and import' }).click()
@@ -41,6 +41,17 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByRole('button', { name: 'Pause' }).click()
   await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
 
+  // Music: the big player on top, the library underneath; tapping a song plays it.
+  await page.getByRole('link', { name: 'Music' }).click()
+  await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
+  await page.getByRole('region', { name: 'Your music' }).getByRole('button', { name: /First Tone/ }).first().click()
+  await expect(page.getByTestId('now-title')).toHaveText(/First Tone/)
+  await page.getByRole('button', { name: /Show: Songs/ }).click()
+  await page.getByRole('menuitem', { name: /Up next/ }).click()
+  await expect(page.getByRole('region', { name: 'Your music' }).getByText('Test Artist - Second Tone').first()).toBeVisible()
+  await page.getByRole('button', { name: 'Pause' }).click()
+  await page.getByRole('navigation', { name: 'AMP Verse' }).getByRole('link', { name: /^Library/ }).click()
+
   // Add to a new playlist from the song menu.
   await page.getByRole('button', { name: /Options for Test Artist - Second Tone/ }).first().click()
   await page.getByRole('menuitem', { name: 'Add to playlist…' }).click()
@@ -55,9 +66,12 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByRole('button', { name: 'Play', exact: true }).first().click()
   await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
 
-  // Settings: the folder is listed and the theme choice is saved.
-  await page.getByRole('link', { name: 'Settings' }).click()
+  // Library → Folders lists the folder; Settings saves the theme.
+  await page.getByRole('link', { name: 'Folders' }).click()
   await expect(page.getByText(dir)).toBeVisible()
+  await page.getByRole('link', { name: 'Analysis' }).click()
+  await expect(page.getByRole('heading', { name: 'Identify songs online' })).toBeVisible()
+  await page.getByRole('link', { name: 'Settings' }).click()
   await page.getByRole('radio', { name: /Modern black/ }).click()
   await expect(page.getByRole('radio', { name: /Modern black/ })).toHaveAttribute('aria-checked', 'true')
   await page.reload()
@@ -65,7 +79,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
 })
 
 test('podcasts explains a bad feed address without breaking', async ({ page }) => {
-  await page.goto('http://127.0.0.1:18790/#/podcasts')
+  await page.goto('http://127.0.0.1:18790/#/library/podcasts')
   await expect(page.getByText('No podcasts yet.')).toBeVisible()
   await page.getByRole('button', { name: '+ Subscribe' }).click()
   await page.getByLabel("The show's RSS feed address").fill('http://127.0.0.1/private-feed.xml')
@@ -73,9 +87,13 @@ test('podcasts explains a bad feed address without breaking', async ({ page }) =
   await expect(page.locator('.amp-error')).toBeVisible()
 })
 
-test('add-on and DJ screens say when they arrive', async ({ page }) => {
-  await page.goto('http://127.0.0.1:18790/#/cast')
-  await expect(page.getByText(/add-on manager is built/)).toBeVisible()
-  await page.getByRole('link', { name: 'DJ' }).click()
-  await expect(page.getByText(/DJ engine/)).toBeVisible()
+test('the menu shows only what this install has', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/')
+  const nav = page.getByRole('navigation', { name: 'AMP Verse' })
+  await expect(nav.getByRole('link', { name: 'Music' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'Library', exact: true })).toBeVisible()
+  // This build has no DJ, Cast, Remote or add-on engines yet, so none of them are listed.
+  for (const name of ['DJ', 'Cast', 'Remote', 'Lab', 'Downloader']) await expect(nav.getByRole('link', { name, exact: true })).toHaveCount(0)
+  await nav.getByRole('link', { name: 'Manage add-ons' }).click()
+  await expect(page.getByText(/add-on manager is being built/)).toBeVisible()
 })
