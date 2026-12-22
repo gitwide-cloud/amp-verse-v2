@@ -337,3 +337,7 @@ All six module discovery host checks passed across Full, Server and Lite. The pa
 ### #17 community ZIP staging
 
 Added temporary extraction on the install filesystem. The checker hashes the bytes written, checks the staged icon and saves the original manifest. It never launches the payload. Failed checks discard the temporary directory. Eleven add-on tests and strict all-target Clippy passed on Windows. Registry activation and process launch are still pending.
+
+### #17 community registry storage
+
+Verified imports install disabled with no new grants. The registry is locked during version checks and atomic replacement. Reimports require a newer version and keep data and still-requested grants. Twelve tests and strict Clippy passed on Windows, including duplicate import, rejected staging and successful upgrade. Engine routing and launch remain pending.

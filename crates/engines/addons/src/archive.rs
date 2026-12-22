@@ -198,6 +198,9 @@ mod tests {
     use std::io::{Cursor, Write};
     use zip::{ZipWriter, write::SimpleFileOptions};
     fn fixture(extra: Option<&str>, bad_hash: bool, width: u32) -> Vec<u8> {
+        version_fixture(extra, bad_hash, width, "1.0.0")
+    }
+    fn version_fixture(extra: Option<&str>, bad_hash: bool, width: u32, version: &str) -> Vec<u8> {
         let mut icon = Vec::new();
         let encoder = png::Encoder::new(&mut icon, width, 256);
         encoder
@@ -208,6 +211,7 @@ mod tests {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let opts = SimpleFileOptions::default();
         let mut manifest = crate::package::tests::fixture();
+        manifest["version"] = json!(version);
         let mut size = 0;
         for (name, data) in [
             ("README.md", b"read".as_slice()),
@@ -287,6 +291,50 @@ mod tests {
             assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
             assert_eq!(std::fs::read(&old).unwrap(), b"unchanged");
         }
+    }
+
+    #[test]
+    fn imports_stopped_and_preserves_registry_and_data_on_failure() {
+        use crate::registry::import;
+        use std::fs;
+        let profile = tempfile::tempdir().unwrap();
+        let input = profile.path().join("fixture.ampaddon");
+        let root = profile.path().join("addons");
+        let registry = root.join("registry.json");
+        fs::write(&input, fixture(None, false, 256)).unwrap();
+        assert!(import(profile.path(), &input, |_| Err("Missing engine")).is_err());
+        assert!(!registry.exists());
+        let package = import(profile.path(), &input, |_| Ok(())).unwrap();
+        let home = root.join(package.id.as_str());
+        let data = home.join("data/fixture");
+        fs::write(&data, b"saved").unwrap();
+        let before = fs::read(&registry).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        let entry = &value[package.id.as_str()];
+        assert_eq!(entry["enabled"], false);
+        assert_eq!(entry["grants"], json!([]));
+        assert_eq!(
+            fs::read(home.join("1.0.0/bin/linux-x64/test")).unwrap(),
+            b"fixture"
+        );
+        assert!(import(profile.path(), &input, |_| Ok(())).is_err());
+        fs::write(&input, fixture(None, true, 256)).unwrap();
+        assert!(import(profile.path(), &input, |_| Ok(())).is_err());
+        assert_eq!(fs::read(&registry).unwrap(), before);
+        assert_eq!(fs::read(&data).unwrap(), b"saved");
+        let mut registry_value = value;
+        registry_value[package.id.as_str()]["grants"] = json!(["player.read", "player.control"]);
+        fs::write(&registry, serde_json::to_vec(&registry_value).unwrap()).unwrap();
+        fs::write(&input, version_fixture(None, false, 256, "1.1.0")).unwrap();
+        import(profile.path(), &input, |_| Ok(())).unwrap();
+        let updated: serde_json::Value =
+            serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
+        assert_eq!(
+            updated[package.id.as_str()]["grants"],
+            json!(["player.read"])
+        );
+        assert_eq!(updated[package.id.as_str()]["version"], "1.1.0");
+        assert_eq!(fs::read(data).unwrap(), b"saved");
     }
 
     #[test]
