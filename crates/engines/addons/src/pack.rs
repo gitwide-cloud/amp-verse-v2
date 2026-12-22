@@ -1,4 +1,4 @@
-use crate::package::{MAX_ENTRIES, MAX_MANIFEST, MAX_PACKAGE, parse_community, relative};
+use crate::package::{MAX_ENTRIES, MAX_MANIFEST, MAX_PACKAGE, parse_manifest, relative};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -44,6 +44,19 @@ fn collect(dir: &Path, base: &Path, paths: &mut Vec<String>) -> Result<(), Strin
 }
 
 pub fn pack(folder: &Path, out: &Path) -> Result<(), String> {
+    pack_as(folder, out, None)
+}
+
+/// Build-time validation only. The installer still requires a signed catalog entry.
+#[cfg(not(target_os = "android"))]
+pub fn pack_catalog(folder: &Path, out: &Path, id: &str) -> Result<(), String> {
+    if !crate::catalog::official_id(id) {
+        return Err("Unknown catalog ID".into());
+    }
+    pack_as(folder, out, Some(id))
+}
+
+fn pack_as(folder: &Path, out: &Path, expected: Option<&str>) -> Result<(), String> {
     let mut paths = Vec::new();
     collect(folder, folder, &mut paths)?;
     paths.sort();
@@ -103,7 +116,7 @@ pub fn pack(folder: &Path, out: &Path) -> Result<(), String> {
     }
     manifest["size_bytes"] = size.into();
     let bytes = serde_json::to_vec(&manifest).map_err(|_| "Cannot serialize manifest")?;
-    parse_community(&bytes)?;
+    parse_manifest(&bytes, expected)?;
     zip.start_file("addon.json", SimpleFileOptions::default())
         .map_err(|_| "Cannot add manifest")?;
     zip.write_all(&bytes).map_err(|_| "Cannot write manifest")?;
@@ -111,7 +124,7 @@ pub fn pack(folder: &Path, out: &Path) -> Result<(), String> {
         .map_err(|_| "Cannot finish package")?
         .sync_all()
         .map_err(|_| "Cannot save package")?;
-    crate::archive::inspect(tmp.path())?;
+    crate::archive::check_file(tmp.path(), expected)?;
     tmp.persist_noclobber(out)
         .map_err(|_| "Choose an unused output filename")?;
     Ok(())

@@ -39,6 +39,40 @@ fn pack_and_check_never_execute_or_overwrite() {
         run().arg("check").arg(&out).output().unwrap().status.code(),
         Some(1)
     );
+    let official = temp.path().join("lab.ampaddon");
+    fs::write(
+        root.join("addon.json"),
+        manifest.replace("community.example.counter", "lab"),
+    )
+    .unwrap();
+    let result = run()
+        .arg("pack")
+        .arg(&root)
+        .arg("--out")
+        .arg(&official)
+        .args(["--catalog-id", "lab"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    let checked = run()
+        .arg("check")
+        .arg(&official)
+        .args(["--catalog-id", "lab"])
+        .output()
+        .unwrap();
+    assert!(checked.status.success());
+    let metadata: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(metadata["id"], "lab");
+    assert_eq!(metadata["entry"]["linux-x64"], "bin/linux-x64/counter");
+    assert!(
+        !run()
+            .arg("check")
+            .arg(&official)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }
 
 #[test]

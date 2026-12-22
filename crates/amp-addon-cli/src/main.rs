@@ -23,6 +23,21 @@ fn run() -> Result<(), String> {
             fake::run(Path::new(file),Some((method.to_str().ok_or("Use a UTF-8 method name")?,value)))
         }
         [cmd,id,flag,kinds] if cmd=="new" && flag=="--kind"=>starter::create(id.to_str().ok_or("Use a valid community ID")?,kinds.to_str().ok_or("Use a valid kind")?),
+        #[cfg(not(target_os="android"))]
+        [cmd,dir,flag,file,kind,id] if cmd=="pack" && flag=="--out" && kind=="--catalog-id"=>{
+            amp_addons::pack::pack_catalog(Path::new(dir),Path::new(file),id.to_str().ok_or("Invalid catalog ID")?)
+        }
+        #[cfg(not(target_os="android"))]
+        [cmd,file,kind,id] if cmd=="check" && kind=="--catalog-id"=>{
+            let p=amp_addons::archive::check_catalog(Path::new(file),id.to_str().ok_or("Invalid catalog ID")?)?;
+            for warning in &p.warnings {eprintln!("Warning: {warning}");}
+            println!("{}",serde_json::to_string(&serde_json::json!({
+                "id":p.id,"name":p.name,"version":p.version,"min_app":p.min_app,"provides":p.provides,
+                "permissions":p.permissions.iter().map(|r|&r.name).collect::<Vec<_>>(),
+                "entry":p.entry
+            })).map_err(|_|"Invalid catalog metadata")?);
+            Ok(())
+        }
         [cmd, file] if cmd == "check" => {
             let manifest = inspect(Path::new(file))?;
             for warning in &manifest.warnings {

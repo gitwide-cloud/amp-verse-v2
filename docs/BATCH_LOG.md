@@ -437,3 +437,7 @@ The previous registry entry stays active until the replacement passes validation
 ### 2026-12-22 · #17 · Install progress and available updates
 
 The manager reports download, verification and unpacking progress. Manual and daily catalog checks announce newer official versions for the current platform. The list reads verified cached updates offline. All 23 Windows unit tests passed along with the process harness and Clippy. The live signed feed remains untested.
+
+### 2026-12-22 · #17 · Catalog package builds
+
+Added explicit catalog ID checks to amp-addon pack and check for release builders. The CLI emits package metadata for index generation. The ordinary checker and local importer still reject plain IDs. Windows passed 23 manager tests, five CLI tests and the process harness. Signing and publication are separate steps.
