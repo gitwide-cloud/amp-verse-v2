@@ -8,9 +8,9 @@
   let { scene, children }: { scene: unknown, children: Snippet } = $props()
 </script>
 
-<div class="stage">
+<div class="stage" data-part="stage">
   {#key scene}
-    <div class="scene" in:stageIn out:stageOut>{@render children()}</div>
+    <div class="scene" data-part="screen" data-screen={String(scene)} in:stageIn out:stageOut>{@render children()}</div>
   {/key}
 </div>
 

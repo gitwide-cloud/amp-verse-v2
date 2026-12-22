@@ -138,7 +138,7 @@
       {#if !query}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
   {:else}
     <div class="table-wrap" aria-busy={status === 'loading'}>
-      <table>
+      <table data-part="song-table">
         <thead><tr>
           <th class="first">Title</th><th>On</th><th>BPM</th><th>Key</th><th>Energy</th><th>Cues</th><th>Analysis</th>
           <th class="menu-col"><span class="sr">Options</span></th>
@@ -169,7 +169,7 @@
       {#if total > songs.length}<div class="more">Showing {songs.length.toLocaleString()} of {total.toLocaleString()}. Search to narrow it down.</div>{/if}
     </div>
   {/if}
-  {#if toast}<div class="toast" role="status">{toast}</div>{/if}
+  {#if toast}<div class="toast" data-part="toast" role="status">{toast}</div>{/if}
 </main>
 
 <AddFolderDialog open={addingFolder} onclose={() => (addingFolder = false)} onadded={() => { void load(); say('Folder added and scanned') }} />
@@ -188,7 +188,7 @@
 </Dialog>
 
 {#if selected && status === 'ready'}
-  <aside aria-label="Selected song">
+  <aside data-part="detail" aria-label="Selected song">
     <div class="head">
       <span class="big-art" style:background={art(selected)}></span>
       <div class="names"><div class="big-title amp-display">{selected.title}</div><div class="artist">{subtitle(selected)}</div></div>
@@ -223,7 +223,7 @@
   td { padding: 9px 0; }
   .menu-col { width: 52px; padding-right: 10px; }
   tr { cursor: default; }
-  tbody tr:hover { background: #141a23; }
+  tbody tr:hover { background: var(--amp-raised-low); }
   tr.selected { background: var(--amp-selected); box-shadow: inset 3px 0 0 var(--amp-accent); }
   .song { display: flex; gap: 12px; align-items: center; }
   .art { width: 36px; height: 36px; border-radius: 6px; flex: none; }

@@ -4,7 +4,7 @@
   let { value = $bindable(''), placeholder = 'Search', label = 'Search' }: Props = $props()
 </script>
 
-<label>
+<label data-part="search">
   <span class="icon"><Icon name="search" size={16} stroke={2} /></span>
   <input type="search" bind:value {placeholder} aria-label={label} />
 </label>

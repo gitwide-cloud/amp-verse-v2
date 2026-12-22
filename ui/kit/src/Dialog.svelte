@@ -29,7 +29,7 @@
 {#if open}
   <div class="layer" use:portal>
     <button class="scrim" aria-label="Close" tabindex="-1" onclick={onclose} transition:fade={{ duration: DUR.fast }}></button>
-    <div class="box" role="dialog" aria-modal="true" aria-label={title} bind:this={box} style:max-width="{width}px" transition:pop>
+    <div class="box" data-part="dialog" role="dialog" aria-modal="true" aria-label={title} bind:this={box} style:max-width="{width}px" transition:pop>
       <div class="head">
         <h2 class="amp-display">{title}</h2>
         <button class="x" aria-label="Close" onclick={onclose}>✕</button>
@@ -42,7 +42,7 @@
 
 <style>
   .layer { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; }
-  .scrim { position: absolute; inset: 0; border: 0; background: var(--amp-scrim, #05070acc); }
+  .scrim { position: absolute; inset: 0; border: 0; background: var(--amp-scrim); }
   .box {
     position: relative; width: 100%; background: var(--amp-panel); border: 1px solid var(--amp-border);
     border-radius: var(--amp-radius-lg); box-shadow: var(--amp-shadow-menu); padding: 20px;

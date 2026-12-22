@@ -134,7 +134,7 @@
 
 <main class="pod">
   <header class="top">
-    <nav class="tabs" aria-label="Podcasts">
+    <nav class="tabs" data-part="tabs" aria-label="Podcasts">
       {#each tabs as t}<button class:on={tab === t.id} aria-pressed={tab === t.id} onclick={() => { tab = t.id; show = null }}>{t.name}{t.id === 'new' && fresh.length ? ` · ${fresh.length}` : ''}</button>{/each}
     </nav>
     <button class="amp-btn small" onclick={() => { url = ''; dialog = 'url' }}>+ Add by RSS link</button>
@@ -154,17 +154,17 @@
           <div class="row"><button class="amp-btn small" onclick={() => (show = null)}>‹ Back</button>{#if show.funding?.[0]}<a class="amp-btn small" href={show.funding[0].url} target="_blank" rel="noopener noreferrer">♥ {show.funding[0].label || 'Support the show'} ↗</a>{/if}<MenuButton label="Show options" title={show.title} items={showMenu()} size={36} /></div>
         </div>
       </div>
-      <ul class="list">{#each showItems as it (it.episode.id)}{@render episode(it, false)}{/each}</ul>
+      <ul class="list" data-part="list">{#each showItems as it (it.episode.id)}{@render episode(it, false)}{/each}</ul>
     </section>
 
   {:else if tab === 'new'}
     {#if status === 'ready' && !subs.length}
       <div class="calm"><b>No shows yet.</b><p>Find some in Discover, or add one by its RSS link.</p><button class="amp-btn primary" onclick={() => (tab = 'discover')}>Discover podcasts</button></div>
     {:else if !fresh.length}<p class="calm">You're all caught up.</p>{/if}
-    <ul class="list">{#each fresh as it (it.episode.id)}{@render episode(it, true)}{/each}</ul>
+    <ul class="list" data-part="list">{#each fresh as it (it.episode.id)}{@render episode(it, true)}{/each}</ul>
 
   {:else if tab === 'shows'}
-    <ul class="grid">
+    <ul class="grid" data-part="card">
       {#each subs as s (s.id)}<li><button class="tile" onclick={() => openShow(s)}>{#if s.artwork}<img src={s.artwork} alt="" />{:else}<span class="art">{s.title.slice(0, 1)}</span>{/if}<span class="title">{s.title}</span><span class="sub">{s.count} episodes</span></button></li>{/each}
     </ul>
     {#if !subs.length}<p class="calm">No shows yet.</p>{/if}
@@ -172,16 +172,16 @@
   {:else if tab === 'discover'}
     <SearchField bind:value={query} placeholder="Search podcasts" label="Search podcasts" />
     {#if discoverNote}<p class="amp-help">{discoverNote}</p>{/if}
-    {#if found.length}<h2>Results</h2><ul class="cards">{#each found as f (f.url)}{@render card(f)}{/each}</ul>{/if}
+    {#if found.length}<h2>Results</h2><ul class="cards" data-part="card">{#each found as f (f.url)}{@render card(f)}{/each}</ul>{/if}
     {#if !query.trim()}
       <h2>Suggested for you</h2>
-      {#if suggested.length}<ul class="cards">{#each suggested as f (f.url)}{@render card(f)}{/each}</ul>
+      {#if suggested.length}<ul class="cards" data-part="card">{#each suggested as f (f.url)}{@render card(f)}{/each}</ul>
       {:else}<p class="calm">Follow a few shows and suggestions based on what you listen to show up here.</p>{/if}
     {/if}
 
   {:else}
     {#if !downloads.length}<p class="calm">Nothing downloaded. Downloads you keep for offline show here; played ones are cleaned up automatically once that arrives.</p>{/if}
-    <ul class="list">{#each downloads as it (it.episode.id)}{@render episode({ ...it, show: undefined }, false)}{/each}</ul>
+    <ul class="list" data-part="list">{#each downloads as it (it.episode.id)}{@render episode({ ...it, show: undefined }, false)}{/each}</ul>
   {/if}
 </main>
 
@@ -213,7 +213,7 @@
   .tabs { display: flex; gap: 4px; flex: 1; overflow-x: auto; scrollbar-width: none; }
   .tabs button { padding: 9px 14px; border: 0; border-radius: var(--amp-radius-pill); background: none; color: var(--amp-text-soft); font: 700 14px var(--amp-font); cursor: pointer; white-space: nowrap; }
   .tabs button:hover { background: var(--amp-raised-low); }
-  .tabs button.on { background: var(--amp-text); color: var(--amp-bg-deep); }
+  .tabs button.on { background: var(--amp-text); color: var(--amp-on-text); }
   h2 { margin: 8px 0 0; font-size: 15px; color: var(--amp-text-soft); }
   .list { list-style: none; margin: 0; padding: 0; background: var(--amp-panel); border-radius: var(--amp-radius-lg); }
   .ep { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--amp-line); }
@@ -232,7 +232,7 @@
   .tile { width: 100%; display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 0; border-radius: var(--amp-radius); background: var(--amp-panel); color: var(--amp-text); text-align: left; cursor: pointer; font: 14px var(--amp-font); }
   .tile:hover { background: var(--amp-raised-low); }
   .tile img, .tile .art { width: 100%; aspect-ratio: 1; border-radius: 10px; object-fit: cover; }
-  .art { display: grid; place-items: center; background: linear-gradient(135deg, var(--amp-accent-violet), var(--amp-accent)); color: var(--amp-bg-deep); font: 800 32px var(--amp-font-display); }
+  .art { display: grid; place-items: center; background: linear-gradient(135deg, var(--amp-accent-violet), var(--amp-accent)); color: var(--amp-on-accent); font: 800 32px var(--amp-font-display); }
   .cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
   .card { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: var(--amp-radius); background: var(--amp-panel); }
   .card img, .card .art { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; flex: none; font-size: 22px; }

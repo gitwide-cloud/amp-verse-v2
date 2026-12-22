@@ -1,5 +1,6 @@
 import '@amp/kit/tokens.css'
 import '@amp/kit/buttons.css'
+import '@amp/kit/skins.css'
 import { mount } from 'svelte'
 import App from './App.svelte'
 import Engines from './routes/dev/engines/Engines.svelte'
