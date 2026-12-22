@@ -458,3 +458,12 @@ Run `amp-addon run example.ampaddon --fake-core` to import, start and stop a tru
 Run `amp-addon serve-index <folder>` in a dedicated test folder containing index.json, an optional index.json.minisig and the packages. Open http://127.0.0.1:18791/index.json on the same machine. Use flat package URLs such as http://127.0.0.1:18791/example.ampaddon in the index. Stop with Ctrl+C.
 
 The server streams the files unchanged. It does not sign or verify them. Only use a directory you control and keep it unchanged during the test. Any local client can read those files. Subdirectories, links and unrelated files are excluded.
+
+### Resolved skin CSS
+
+The skins engine belongs to Settings in every edition. Both methods accept LocalUi only and have a 5,000 ms deadline.
+
+- `skins.set_resolved {device, mode, tokens}` saves a device-specific object and returns null. Mode is dark or light. Token keys come from the skin contract. Values must be nonempty, at most 64 ASCII characters and contain only letters, digits, whitespace and `#(),.%-_`. URL functions are forbidden. Omit complex CSS values that fail these rules. Changing the stored set emits `skins.changed {device, mode}`. Identical submissions are silent.
+- `skins.css {device}` returns a CSS string with the stored declarations or Modern black defaults. The loopback server exposes it at `/_amp/skin.css?device=this`. The companion `/_amp/kit.css` includes default tokens and button styles without external font imports.
+
+This first slice leaves the existing UI theme fallback active. Package import, selection and forwarding from the UI still need the rest of the skins API.

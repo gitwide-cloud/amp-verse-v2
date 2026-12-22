@@ -62,6 +62,10 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
         .await
         .map_err(|_| io::Error::other("Podcasts failed to start"))?;
     #[cfg(feature = "lite")]
+    core.install(|| amp_skins::Skins)
+        .await
+        .map_err(|_| io::Error::other("Skins engine failed to start"))?;
+    #[cfg(feature = "lite")]
     core.install(|| amp_ui::Ui)
         .await
         .map_err(|_| io::Error::other("UI engine failed to start"))?;
