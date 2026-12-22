@@ -74,6 +74,7 @@ pub struct Action {
 }
 #[derive(Serialize, TS)]
 pub struct Link {
+    pub local_only: bool,
     pub url: String,
     pub qr: String,
 }
@@ -105,6 +106,9 @@ fn valid(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
 }
 impl Session {
+    fn snapshot(&self) -> Value {
+        json!({"guests":self.guests,"waiting":self.waiting,"pending":self.pending,"blocked":self.blocked})
+    }
     async fn dispatch(&mut self, ctx: &Ctx, method: &str, id: &str) -> Result<Value> {
         let index = self
             .waiting
@@ -366,21 +370,29 @@ impl Remote {
                 });
                 Ok(link)
             }
+            "session_status" => Ok(match &self.session {
+                Some(s) => json!({"running":true,"switches":s.switches,"link":s.web.link}),
+                None => json!({"running":false,"switches":Switches::default()}),
+            }),
             "session_stop" => {
                 self.session = None;
                 Ok(Value::Null)
             }
             _ => {
                 let session = self.session.as_mut().ok_or_else(denied)?;
-                match m {
+                let before = session.guests.len();
+                let update = matches!(
+                    m,
+                    "approve" | "block" | "play_next" | "play_now" | "remove_request"
+                ) || (matches!(m, "discord_command" | "guest_command")
+                    && p["command"] == "request");
+                let result = match m {
                     "session_link" => Ok(json!(session.web.link)),
                     "session_set" => {
                         session.switches = parse(p["switches"].clone())?;
                         Ok(Value::Null)
                     }
-                    "guests" => Ok(
-                        json!({"guests":session.guests,"waiting":session.waiting,"pending":session.pending,"blocked":session.blocked}),
-                    ),
+                    "guests" => Ok(session.snapshot()),
                     "play_next" | "play_now" | "remove_request" => {
                         session
                             .dispatch(ctx, m, &parse::<SelectRequest>(p)?.request)
@@ -414,7 +426,11 @@ impl Remote {
                         session.command(parse(p)?, ctx, false).await
                     }
                     _ => Err(bad()),
+                };
+                if session.guests.len() != before || (update && result.is_ok()) {
+                    ctx.announce("remote.guests", session.snapshot());
                 }
+                result
             }
         }
     }
@@ -425,7 +441,7 @@ impl Engine for Remote {
         Manifest {
             id: "remote".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
-            topics: vec![],
+            topics: vec!["remote.guests".into()],
             module: Some("remote".parse().unwrap()),
             topic_permissions: Default::default(),
             depends_on: vec![],
@@ -437,6 +453,7 @@ impl Engine for Remote {
                 "session_stop",
                 "session_set",
                 "session_link",
+                "session_status",
                 "guests",
                 "approve",
                 "play_next",

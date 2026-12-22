@@ -1,115 +1,144 @@
 <script lang="ts">
-  // One deck: song, platter, play and cue, eight cue pads, tempo fader with sync and key lock.
-  import { Icon } from '@amp/kit'
-  import Fader from './Fader.svelte'
-  import Jog from './Jog.svelte'
-  import { dj } from '../../lib/dj.svelte'
-  interface Props { deck: 'a' | 'b', onload: () => void }
-  let { deck, onload }: Props = $props()
-
-  const RANGES = [8, 16, 50]
-  let range = $state(8)
+  // One deck, as in the mockup: the ring, song, CUE / play / SYNC / LOOP, and a pad panel with
+  // Cues, Sampler and FX (Pro adds Loops and Jump), plus pitch and KEY LOCK in Pro.
+  import DeckRing from './DeckRing.svelte'
+  import { dj, FX } from '../../lib/dj.svelte'
+  interface Props { deck: 'a' | 'b', badge?: string, onload: () => void, onpad: (pad: number) => void }
+  let { deck, badge, onload, onpad }: Props = $props()
+  type Tab = 'cues' | 'loops' | 'sampler' | 'fx' | 'jump'
+  let tab: Tab = $state(deck === 'a' ? 'cues' : 'sampler')
+  const pro = $derived(dj.prefs.view === 'pro')
+  const tabs = $derived<{ id: Tab, label: string }[]>(pro
+    ? [{ id: 'cues', label: 'Cues' }, { id: 'loops', label: 'Loops' }, { id: 'sampler', label: 'Sampler' }, { id: 'fx', label: 'FX' }, { id: 'jump', label: 'Jump' }]
+    : [{ id: 'cues', label: 'Cues' }, { id: 'sampler', label: 'Sampler' }, { id: 'fx', label: 'FX' }])
+  $effect(() => { if (!tabs.some(t => t.id === tab)) tab = 'cues' })
   const s = $derived(dj.deck(deck))
   const song = $derived(s?.song ? dj.songs[s.song] : undefined)
-  const bpm = $derived(s?.bpm ? s.bpm * s.rate : null)
-  const pct = $derived(s ? (s.rate - 1) * 100 : 0)
   const empty = $derived(!s?.song)
   const name = $derived(deck.toUpperCase())
-  // Pad 1 is the song's cue-in point; pads 2–8 are its numbered cues. Colour follows the cue's kind.
-  const pads = $derived(Array.from({ length: 8 }, (_, i) => {
-    if (i === 0) return { index: 0, label: 'Cue in', kind: 'in' }
+  const pct = $derived(s ? (s.rate - 1) * 100 : 0)
+  const bpm = $derived(s?.bpm ? (s.bpm * s.rate).toFixed(0) : song?.bpm ? Math.round(song.bpm) : '–')
+  const padCount = $derived(pro ? 8 : 4)
+  // Cue pads: the cue-in point, then the song's numbered cues; colour by kind.
+  const cuePads = $derived(Array.from({ length: padCount }, (_, i) => {
+    if (i === 0) return { index: 0, label: 'Intro', kind: 'intro' }
     const c = song?.cues.find(c => c.number === i)
     return c ? { index: i, label: c.label || `Cue ${i}`, kind: c.kind } : null
   }))
-  const tone = (kind: string) => /drop/i.test(kind) ? 'var(--amp-danger)' : /break|build/i.test(kind) ? 'var(--amp-accent-violet)'
-    : /intro|in/i.test(kind) ? 'var(--amp-accent-green)' : /outro|out/i.test(kind) ? 'var(--amp-info)' : `var(--amp-deck-${deck})`
-  $effect(() => { if (s && Math.abs(pct) > range) range = RANGES.find(r => r >= Math.abs(pct)) ?? 50 })
+  const tone = (kind: string) => /drop/i.test(kind) ? 'var(--amp-danger)' : /break|build|vocal/i.test(kind) ? 'var(--amp-accent-violet)'
+    : /intro|in/i.test(kind) ? 'var(--amp-gold)' : /outro|out/i.test(kind) ? 'var(--amp-ok, var(--amp-accent-green))' : `var(--amp-deck-${deck})`
+  const PAD_TONES = ['var(--amp-gold)', 'var(--amp-info)', 'var(--amp-accent-violet)', 'var(--amp-accent-green)', 'var(--amp-danger)', 'var(--amp-accent-violet)', 'var(--amp-warn)', 'var(--amp-info)']
+  const hint = $derived(tab === 'cues' ? 'Tap to jump' : tab === 'sampler' ? 'Shared by A and B' : tab === 'fx' ? 'Tap to turn on or off' : '')
+  function pitch(e: KeyboardEvent) {
+    if (!s) return
+    const step = e.shiftKey ? 0.01 : 0.001
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') dj.tempo(deck, Math.min(1.5, s.rate + step))
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') dj.tempo(deck, Math.max(0.5, s.rate - step))
+    else if (e.key === '0') dj.tempo(deck, 1)
+    else return
+    e.preventDefault()
+  }
+  function pitchDrag(e: PointerEvent) {
+    if (!s) return
+    const el = e.currentTarget as HTMLElement; el.setPointerCapture(e.pointerId)
+    const x0 = e.clientX, r0 = s.rate
+    const move = (m: PointerEvent) => dj.tempo(deck, Math.min(1.5, Math.max(0.5, Math.round((r0 + (m.clientX - x0) / 4000) * 1000) / 1000)))
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up) }
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up)
+  }
 </script>
 
-<section data-part="deck" data-deck={deck} class="deck" style:--deck="var(--amp-deck-{deck})" style:--on-deck="var(--amp-on-deck-{deck})" aria-label="Deck {name}">
-  <header>
-    <span class="tag">{name}</span>
-    <div class="song">
-      {#if song}<b title={song.title}>{song.title}</b><span>{song.artist || 'Unknown artist'}</span>
-      {:else if s?.song}<b>Loading…</b><span>&nbsp;</span>
-      {:else}<b class="dim">No song</b><span>Load one to start</span>{/if}
-    </div>
-    <button class="load" onclick={onload}>Load</button>
-  </header>
-
-  <div class="facts">
-    <span><b>{bpm ? bpm.toFixed(1) : '–'}</b> BPM</span>
-    <span><b>{song?.key ?? '–'}</b> Key</span>
-    <span class:shifted={Math.abs(pct) >= 0.05}><b>{pct >= 0 ? '+' : ''}{pct.toFixed(1)}%</b> Tempo</span>
+<section data-part="deck" data-deck={deck} class="deck" style:--c="var(--amp-deck-{deck})" style:--on="var(--amp-on-deck-{deck})" aria-label="Deck {name}">
+  <DeckRing {deck} badge={badge ?? name} />
+  <div class="song">
+    {#if song}<b title={song.title}>{song.title}</b><span>{song.artist || 'Unknown artist'} · <em>{bpm} · {song.key ?? '–'}</em></span>
+    {:else if s?.song}<b>Loading…</b><span>&nbsp;</span>
+    {:else}<b class="dim">No song</b><span><button class="link" onclick={onload}>Load a song</button></span>{/if}
+  </div>
+  <div class="transport">
+    <button class="t" disabled={empty} onclick={() => dj.cue(deck, 0)} aria-label="Cue deck {name}">CUE</button>
+    <button class="t play" disabled={empty} onclick={() => dj.playPause(deck)} aria-label={s?.playing ? `Pause deck ${name}` : `Play deck ${name}`}>
+      {#if s?.playing}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z" /></svg>{:else}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>{/if}
+    </button>
+    <button class="t sync" disabled={empty} onclick={() => dj.sync(deck)} aria-label="Sync deck {name}">SYNC</button>
+    <button class="t loop" disabled title="Loops come with the DJ engine update" aria-label="Loop deck {name}, not available yet">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4" /></svg>LOOP
+    </button>
   </div>
 
-  <div class="body">
-    <div class="left">
-      <Jog {deck} seconds={s?.seconds ?? 0} duration={s?.duration ?? 0} playing={!!s?.playing} disabled={empty} ontap={() => dj.playPause(deck)} />
-      <div class="transport">
-        <button class="play" class:on={s?.playing} disabled={empty} onclick={() => dj.playPause(deck)} aria-label={s?.playing ? `Pause deck ${name}` : `Play deck ${name}`}>
-          <Icon name={s?.playing ? 'pause' : 'play'} />
-        </button>
-        <button disabled={empty} onclick={() => dj.cue(deck, 0)} title="Back to the cue-in point">Cue</button>
-        <button disabled={empty} onclick={() => dj.sync(deck)} title="Match tempo and beat to the other deck">Sync</button>
-      </div>
+  <div class="pads-box">
+    <div class="tabs" role="tablist" aria-label="Deck {name} pads">
+      {#each tabs as t}<button role="tab" aria-selected={tab === t.id} class:on={tab === t.id} onclick={() => (tab = t.id)}>{t.label}</button>{/each}
+      <span class="grow"></span>{#if !pro}<span class="hint">{hint}</span>{/if}
     </div>
-    <div class="tempo">
-      <Fader vertical size={160} label="Tempo" min={1 - range / 100} max={1 + range / 100} step={0.0005} home={1}
-        value={s?.rate ?? 1} tone="var(--deck)" show={v => `${v >= 1 ? '+' : ''}${((v - 1) * 100).toFixed(1)}`}
-        oninput={v => dj.tempo(deck, v)} />
-      <button class="small" onclick={() => (range = RANGES[(RANGES.indexOf(range) + 1) % RANGES.length])} title="Tempo fader range">±{range}%</button>
-      <button class="small" class:on={s?.key_lock} aria-pressed={!!s?.key_lock} disabled={empty} onclick={() => dj.keyLock(deck, !s?.key_lock)} title="Keep the key when the tempo changes">Key lock</button>
-    </div>
-  </div>
-
-  <div data-part="pads" class="pads" role="group" aria-label="Deck {name} cue pads">
-    {#each pads as pad, i}
-      {#if pad}
-        <button style:--pad={tone(pad.kind)} disabled={empty} onclick={() => dj.cue(deck, pad.index)} title={pad.label}>
-          <small>{i + 1}</small><span>{pad.label}</span>
-        </button>
+    <div data-part="pads" class="pads" role="group" aria-label="Deck {name} {tab}">
+      {#if tab === 'cues'}
+        {#each cuePads as p, i}
+          {#if p}<button class="pad full" style:--p={tone(p.kind)} disabled={empty} onclick={() => dj.cue(deck, p.index)}>{p.label}</button>
+          {:else}<button class="pad unset" disabled title="DJ marks cues when it prepares a song">{i + 1}</button>{/if}
+        {/each}
+      {:else if tab === 'sampler'}
+        {#each dj.pads.slice(0, padCount) as p, i}
+          {#if p}<button class="pad soft" style:--p={PAD_TONES[i]} onclick={() => dj.hitPad(i)} oncontextmenu={e => { e.preventDefault(); onpad(i) }} title="Right-click to change">{p.name}</button>
+          {:else}<button class="pad unset" onclick={() => onpad(i)} aria-label="Load a sound on pad {i + 1}">+</button>{/if}
+        {/each}
+      {:else if tab === 'fx'}
+        {#each FX.slice(0, padCount === 8 ? 8 : 4) as f, i}
+          <button class="pad soft" class:lit={dj.fxOn(deck, f.id)} style:--p={PAD_TONES[i]} disabled={empty && f.id !== 'filter'} aria-pressed={dj.fxOn(deck, f.id)}
+            title={dj.fxAvailable(f.id) ? '' : 'Comes with the Lab add-on'} class:locked={!dj.fxAvailable(f.id)} onclick={() => dj.fx(deck, f.id)}>{f.label}</button>
+        {/each}
       {:else}
-        <button class="unset" disabled title="No cue {i + 1} on this song yet. DJ marks cues when it prepares a song."><small>{i + 1}</small></button>
+        <p class="soon">{tab === 'loops' ? 'Loops' : 'Beat jumps'} come with the DJ engine update.</p>
       {/if}
-    {/each}
+    </div>
   </div>
 
-  <div class="fx">
-    <button class:on={(s?.echo_mix ?? 0) > 0} aria-pressed={(s?.echo_mix ?? 0) > 0} disabled={empty} onclick={() => dj.echo(deck, !((s?.echo_mix ?? 0) > 0))} title="Echo, ¾ beat">Echo</button>
-    <button disabled={empty || !s?.playing} onclick={() => dj.brake(deck)} title="Stop like a turntable losing power">Brake</button>
-  </div>
+  {#if pro}
+    <div class="pro">
+      <button class="pitch" disabled={empty} role="slider" aria-label="Tempo, deck {name}" aria-valuemin={-50} aria-valuemax={50} aria-valuenow={Number(pct.toFixed(1))}
+        title="Drag sideways or use the arrow keys. Double-click to reset." onpointerdown={pitchDrag} onkeydown={pitch} ondblclick={() => dj.tempo(deck, 1)}>{pct >= 0 ? '+' : '−'}{Math.abs(pct).toFixed(1)}%</button>
+      <button class="keylock" class:on={s?.key_lock} disabled={empty} aria-pressed={!!s?.key_lock} onclick={() => dj.keyLock(deck, !s?.key_lock)}>KEY LOCK</button>
+    </div>
+  {/if}
 </section>
 
 <style>
-  .deck { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: var(--amp-radius-lg); background: var(--amp-panel);
-    border: 1px solid var(--amp-line); border-top: 3px solid var(--deck); min-width: 0; }
-  header { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .tag { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; font-weight: 800; background: var(--deck); color: var(--on-deck); }
-  .song { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .song b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .deck { flex: 0 1 380px; display: flex; flex-direction: column; align-items: center; gap: 14px; min-width: 0; }
+  .song { text-align: center; max-width: 360px; display: flex; flex-direction: column; }
+  .song b { font-weight: 700; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .song b.dim { color: var(--amp-text-dim); }
-  .song span { font-size: 12px; color: var(--amp-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .facts { display: flex; gap: 14px; font-size: 11px; color: var(--amp-text-dim); text-transform: uppercase; letter-spacing: .05em; }
-  .facts b { font-size: 15px; color: var(--amp-text); text-transform: none; letter-spacing: 0; font-variant-numeric: tabular-nums; margin-right: 3px; }
-  .facts .shifted b { color: var(--deck); }
-  .body { display: flex; gap: 12px; align-items: flex-start; }
-  .left { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 0; }
+  .song span { color: var(--amp-text-soft); font-size: 13px; }
+  .song em { font-style: normal; color: var(--c); font-weight: 700; }
   .transport { display: flex; gap: 8px; }
-  .tempo { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-  button { font: inherit; font-size: 13px; font-weight: 600; padding: 8px 12px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border);
-    background: var(--amp-raised-low); color: var(--amp-text); cursor: pointer; }
-  button:disabled { opacity: .4; cursor: default; }
-  button.on { background: var(--deck); color: var(--on-deck); border-color: var(--deck); }
-  button.small { font-size: 11px; padding: 5px 8px; }
-  .load { flex: none; }
-  .play { width: 52px; display: grid; place-items: center; }
-  .pads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-  .pads button { --pad: var(--deck); position: relative; height: 46px; padding: 4px 6px; text-align: left; display: flex; flex-direction: column; justify-content: flex-end;
-    background: color-mix(in srgb, var(--pad) 22%, var(--amp-raised-low)); border-color: color-mix(in srgb, var(--pad) 55%, transparent); }
-  .pads button:not(:disabled):active { background: var(--pad); color: var(--amp-bg-deep); }
-  .pads button.unset { background: var(--amp-bg); border-style: dashed; border-color: var(--amp-line); }
-  .pads small { position: absolute; top: 3px; left: 6px; font-size: 10px; opacity: .7; }
-  .pads span { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .fx { display: flex; gap: 8px; }
+  button { font: inherit; cursor: pointer; }
+  button:disabled { cursor: default; }
+  .t { width: 64px; height: 48px; border-radius: 14px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font-weight: 800; font-size: 14px; display: flex; align-items: center; justify-content: center; }
+  .t:disabled { opacity: .45; }
+  .play { border: 0; background: var(--c); color: var(--on); }
+  .play svg { width: 22px; height: 22px; fill: currentColor; }
+  .sync { border-color: var(--c); color: var(--c); }
+  .loop { width: 52px; font-size: 11px; flex-direction: column; gap: 2px; }
+  .loop svg { width: 16px; height: 16px; }
+  .pads-box { width: 320px; max-width: 100%; box-sizing: border-box; background: color-mix(in srgb, var(--amp-panel) 85%, transparent); border: 1px solid var(--amp-line); border-radius: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .tabs { display: flex; gap: 4px; align-items: center; }
+  .tabs button { height: 28px; padding: 0 10px; border-radius: 999px; border: 0; font-size: 12px; font-weight: 700; background: transparent; color: var(--amp-text-soft); }
+  .tabs button.on { background: var(--c); color: var(--on); }
+  .grow { flex: 1; }
+  .hint { font-size: 11px; color: var(--amp-text-dim); font-weight: 600; white-space: nowrap; }
+  .pads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .pad { height: 44px; border-radius: 10px; font-size: 12px; font-weight: 800; line-height: 1.15; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; border: 1px solid transparent; }
+  .pad.full { background: var(--p); color: var(--amp-bg-deep, var(--amp-bg)); }
+  .pad.full:active { filter: brightness(1.15); }
+  .pad.soft { background: color-mix(in srgb, var(--p) 16%, var(--amp-panel)); border-color: color-mix(in srgb, var(--p) 55%, transparent); color: var(--p); }
+  .pad.soft.lit { background: var(--p); color: var(--amp-bg-deep, var(--amp-bg)); }
+  .pad.locked { opacity: .45; }
+  .pad.unset { background: transparent; border: 1px dashed var(--amp-line); color: var(--amp-text-dim); }
+  .pad:disabled { opacity: .5; }
+  .soon { grid-column: 1 / -1; margin: 6px 0; font-size: 12px; color: var(--amp-text-dim); text-align: center; }
+  .pro { display: flex; gap: 6px; width: 300px; max-width: 100%; }
+  .pitch, .keylock { flex: 1; height: 32px; border-radius: 9px; background: none; font-size: 12px; font-weight: 700; }
+  .pitch { border: 1px solid var(--amp-border); color: var(--amp-text-soft); cursor: ew-resize; touch-action: none; font-variant-numeric: tabular-nums; }
+  .keylock { border: 1px solid var(--c); color: var(--c); }
+  .keylock.on { background: var(--c); color: var(--on); }
+  .link { background: none; border: 0; padding: 0; color: var(--c); text-decoration: underline; font-size: 13px; }
 </style>

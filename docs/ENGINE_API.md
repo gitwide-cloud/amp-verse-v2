@@ -330,7 +330,7 @@ The following methods take LocalUi requests with 5,000 ms timeouts unless noted.
 | start | {outputs} list of IDs | Output list. 10 s. A failed output does not stop successful ones. |
 | stop | {output?} | Output list. Omit the ID to stop all. |
 | set_delay | {output,ms} | Saved offset from −5000 to +5000 ms and updated list. Negative offsets delay the other feeds. |
-| obs_feed_url, amp_feed_url | {} | Current local WAV stream URL for the corresponding active output. Treat it as private. |
+| obs_feed_url, amp_feed_url | {} | Current WAV stream URL. OBS stays on loopback. AMP uses a private LAN interface when available and accepts only private peers there. Treat the random URL as private. |
 | push_pcm | {samples} | null. Feed interleaved signed 16-bit stereo at 48 kHz in blocks up to one second. |
 
 The streams need a PCM producer. The local AMP feed is a pull endpoint. It does not enroll another server. See [Google Cast configuration and transport limitations](CAST_PROGRESS.md).
@@ -352,9 +352,10 @@ See [gateway integration](DISCORD_PROGRESS.md). No LocalUi endpoint accepts a Di
 | --- | --- | --- |
 | enable_control | {password} | null, sets an Argon2id verifier. The LAN command listener is pending. |
 | disable_control | {} | null, removes the verifier |
-| session_start | {switches?} | {url,qr}. 20 s. LocalUi or Companion. A new session invalidates the old one. |
+| session_start | {switches?} | {url,qr,local_only}. 20 s. LocalUi or Companion. A new session invalidates the old one. |
 | session_stop | {} | null. LocalUi or Companion. Stops the listener and tunnel. |
-| session_link | {} | {url,qr} |
+| session_link | {} | {url,qr,local_only} |
+| session_status | {} | {running,switches,link?}. LocalUi only. |
 | session_set | {switches} | null. Replaces the entire policy. |
 | guests | {} | {guests,pending,waiting,blocked}. Waiting lists standalone requests in arrival order as {id,song,from}. |
 | play_next | {request} | LocalUi. Queue a standalone request immediately after the current Player entry. Returns {accepted:true}. |
@@ -365,11 +366,11 @@ See [gateway integration](DISCORD_PROGRESS.md). No LocalUi endpoint accepts a Di
 | guest_command | {session,command,guest,item?} | Remote engine only, 65 s. Poll returns switches. Other commands use the shared policy below. |
 | discord_command | {command,guest,item?} | Discord engine only, 65 s. Same policy. |
 
-Switches are request (default true), see_playlists, switch_playlist, play_next, play_now, skip and approve_first (default false). Commands request and search require request permission. Results are an acceptance, a pending ID, a filtered playlist list or a path-free song page. Each guest can have three outstanding requests. When DJ AI is absent, Remote validates song IDs with Library and holds approved requests in the current session. Acceptance includes a request ID for next and playnow. Skip goes to Player. Blocking a guest clears their standalone requests. Failed Player calls leave requests waiting. Ending the session clears the list. A busy or failed DJ does not trigger fallback. The session HTTP API supports polling with GET on the returned URL, POST on its /command suffix and an SVG at the QR URL. No SSE. By default this is loopback only. Configure AMP_CLOUDFLARED with an absolute trusted executable path to launch a Quick Tunnel when starting sessions. The guest screen is pending.
+Switches are request (default true), see_playlists, switch_playlist, play_next, play_now, skip and approve_first (default false). Commands request and search require request permission. Results are an acceptance, a pending ID, a filtered playlist list or a path-free song page. Each guest can have three outstanding requests. When DJ AI is absent, Remote validates song IDs with Library and holds approved requests in the current session. Acceptance includes a request ID for next and playnow. Skip goes to Player. Blocking a guest clears their standalone requests. Failed Player calls leave requests waiting. Ending the session clears the list. A busy or failed DJ does not trigger fallback. The remote.guests event carries the guests result when someone joins, is blocked or a request is queued or handled. The session HTTP API supports polling with GET on the returned URL, POST on its /command suffix and an SVG at the QR URL. No SSE. By default the guest listener binds to a private LAN address when available. Without one, local_only is true and the session stays on loopback. Test profiles stay on loopback. LAN guest and AMP feed URLs use HTTP, so use only on trusted networks. Configure AMP_CLOUDFLARED with an absolute trusted executable path to launch a Quick Tunnel when starting sessions. The guest screen is pending.
 
 ### Lab
 
-See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md). Feed the recorder through push_pcm. Recording does not open a microphone automatically.
+See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md). `lab.import_song {song}` resolves a Library ID through Core and returns `{recording}` for a 48 kHz stereo 16-bit WAV. LocalUi only, 120 s. Songs over 60 minutes are refused. Use `lab.project_read {project,offset,fx?}` for one second of preview PCM. LocalUi only, 5 s. Lab asks `lab.filters.preview` through Core (Lab only, 5 s). Feed the recorder through push_pcm. Recording does not open a microphone automatically.
 
 ### Downloader
 
@@ -378,8 +379,10 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | providers | {} | Available provider names |
 | search | {provider,query} | Up to 100 accepted HTTPS items from the provider, or a direct matching URL. 30 s. |
 | download | {provider,item,format?} | {job}. Original by default, MP3 or M4A with an installed converter. |
-| queue | {} | List with job, phase, done, total and failed. No local paths. |
+| queue | {} | List with job, phase, done, total, failed, title (provider and link without query or fragment), detail and files (count). Provider errors show a failure count. No local paths. |
 | cancel | {job} | null |
+
+The `downloader.queue` event sends `{job, phase}` on every job phase change. Refresh `queue` for details.
 
 No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.
 

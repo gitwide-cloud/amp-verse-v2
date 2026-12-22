@@ -6,7 +6,8 @@ fn context(dir: &std::path::Path) -> Ctx {
 #[tokio::test]
 async fn provider_selection_and_cancel() {
     let d = tempfile::tempdir().unwrap();
-    let ctx = context(d.path());
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("downloader".parse().unwrap(), d.path().to_owned());
     let dir = d.path().join("providers");
     let fixture = dir.join("fixture");
     std::fs::create_dir_all(&fixture).unwrap();
@@ -16,6 +17,7 @@ async fn provider_selection_and_cancel() {
     )
     .unwrap();
     let mut dl = Downloader::trusted(dir);
+    dl.start(ctx.clone()).await.unwrap();
     assert_eq!(
         dl.run("providers", json!({}), &ctx).await.unwrap(),
         json!(["fixture"])
@@ -45,7 +47,13 @@ async fn provider_selection_and_cancel() {
         dl.run("queue", json!({}), &ctx).await.unwrap()[0]["job"],
         job["job"]
     );
-    dl.run("cancel", job, &ctx).await.unwrap();
+    dl.run("cancel", job.clone(), &ctx).await.unwrap();
+    let events = fake.events.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    for (event, phase) in events.iter().zip(["Queued", "Canceled"]) {
+        assert_eq!(event.topic, "downloader.queue");
+        assert_eq!(event.data, json!({"job":job["job"],"phase":phase}));
+    }
 }
 
 #[tokio::test]
@@ -82,6 +90,13 @@ async fn fake_fetch_and_search() {
             let jobs = dl.jobs();
             assert_ne!(jobs[0].phase, "Failed");
             if jobs[0].phase == "Finished" {
+                assert!(
+                    jobs[0]
+                        .title
+                        .starts_with("fixture — https://audio.invalid/")
+                );
+                assert_eq!(jobs[0].detail, "Ready in the output folder");
+                assert_eq!(jobs[0].files, 1);
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;

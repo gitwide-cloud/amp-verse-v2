@@ -7,6 +7,24 @@ import type { Plan, SongRequest } from '@amp/api/dj-ai'
 import type { Song } from '@amp/api/library'
 import { call, listen, EngineError } from './engine'
 
+export type View = 'simple' | 'pro'
+export type Style = 'hype' | 'steady' | 'chill'
+export interface Prefs { view: View, six: boolean, style: Style, playlist: string }
+const PREFS = 'amp.dj.prefs'
+const PADS = 'amp.dj.samplerPads'
+function readPrefs(): Prefs {
+  const base: Prefs = { view: 'simple', six: false, style: 'steady', playlist: '' }
+  try { return { ...base, ...JSON.parse(localStorage.getItem(PREFS) ?? '{}') } } catch { return base }
+}
+export type Fx = 'echo' | 'filter' | 'robot' | 'auto_tune' | 'reverb' | 'flanger' | 'lofi' | 'brake'
+/** Effect pads: which engine method each uses (advanced ones need Lab). */
+export const FX: { id: Fx, label: string, method: string }[] = [
+  { id: 'echo', label: 'Echo', method: 'set_echo' }, { id: 'filter', label: 'Filter', method: 'set_filter' },
+  { id: 'robot', label: 'Robot', method: 'set_robot' }, { id: 'auto_tune', label: 'Auto-Tune', method: 'set_auto_tune' },
+  { id: 'reverb', label: 'Reverb', method: 'set_reverb' }, { id: 'flanger', label: 'Flanger', method: 'set_flanger' },
+  { id: 'lofi', label: 'Lo-fi', method: 'set_lofi' }, { id: 'brake', label: 'Brake', method: 'brake' },
+]
+
 export interface SongInfo { id: string, title: string, artist: string, bpm: number | null, key: string | null, cueIn: number, cues: { number: number, label: string, kind: string, seconds: number }[] }
 export type Status = 'loading' | 'ready' | 'missing' | 'error'
 
@@ -33,6 +51,13 @@ class DjStore {
   /** The last thing that went wrong, shown under the decks. Cleared after a few seconds. */
   note = $state('')
   aiInstalled = $state(true)
+  prefs: Prefs = $state(readPrefs())
+  /** Effects this install can run (basic ones always; the rest come with Lab). */
+  filters: string[] = $state(['set_eq', 'set_filter', 'set_echo', 'brake'])
+  /** Sampler pads (shared by both decks): the song each holds, kept in this browser. */
+  pads: ({ song: string, name: string } | null)[] = $state(readPads())
+  /** A manual "Mix now" in progress (crossfader moving), so the button shows it. */
+  mixing = $state(false)
   /** Filter sweep per deck (-1 low-pass … 0 off … 1 high-pass); the engine reports only Hz. */
   sweep: Record<Deck, number> = $state({ a: 0, b: 0 })
 
@@ -66,6 +91,7 @@ class DjStore {
       else { this.status = 'error'; this.problem = (e as Error).message }
       return
     }
+    call<string[]>('dj', 'filters').then(f => (this.filters = f)).catch(() => {})
     try {
       this.plan = await call<Plan>('dj.ai', 'plan')
       await this.loadRequests()
@@ -168,7 +194,88 @@ class DjStore {
     return this.act('dj', 'set_echo', { deck, delay_ms, feedback: on ? 0.45 : 0, mix: on ? 0.35 : 0 })
   }
   crossfader(value: number) { this.slide('cross', value, () => call('dj', 'set_crossfader', { value })) }
-  handBack() { return this.act('dj', 'set_auto', { on: true }) }
+  setPrefs(patch: Partial<Prefs>) {
+    this.prefs = { ...this.prefs, ...patch }
+    try { localStorage.setItem(PREFS, JSON.stringify(this.prefs)) } catch { /* private mode */ }
+  }
+  /** DJ⚡Ai mixes when it's running and nobody has touched a control since. */
+  get auto() { return !!this.plan?.running && !this.state?.manual }
+  /** Hand back: DJ⚡Ai starts again from the chosen playlist (the engine has no resume yet). */
+  async handBack() {
+    if (!this.prefs.playlist) { this.say('Pick a playlist under Vibe first.'); return false }
+    await this.startAi(this.prefs.playlist, this.prefs.style)
+    return true
+  }
+  /** "I mix": DJ⚡Ai stops; the decks keep playing. */
+  async takeOver() { if (this.plan?.running) await this.stopAi() }
+
+  /** Effects: on/off per deck with settings that sound right without tweaking. */
+  fxOn(deck: Deck, fx: Fx): boolean {
+    const s = this.deck(deck); if (!s) return false
+    switch (fx) {
+      case 'echo': return s.echo_mix > 0
+      case 'filter': return Math.abs(this.sweep[deck]) > 0.02
+      case 'robot': return s.robot_mix > 0
+      case 'auto_tune': return s.auto_tune_strength > 0
+      case 'reverb': return s.reverb_mix > 0
+      case 'flanger': return s.flanger_mix > 0
+      case 'lofi': return s.lofi_mix > 0
+      case 'brake': return s.brake_remaining_ms > 0
+    }
+  }
+  fxAvailable(fx: Fx) { const m = FX.find(f => f.id === fx)!.method; return this.filters.includes(m) }
+  async fx(deck: Deck, fx: Fx) {
+    if (!this.fxAvailable(fx)) { this.say(`${FX.find(f => f.id === fx)!.label} comes with the Lab add-on.`); return }
+    const on = !this.fxOn(deck, fx)
+    switch (fx) {
+      case 'echo': return this.echo(deck, on)
+      case 'filter': return this.filter(deck, on ? -0.45 : 0)
+      case 'robot': return this.act('dj', 'set_robot', { deck, hz: 120, mix: on ? 0.6 : 0 })
+      case 'auto_tune': return this.act('dj', 'set_auto_tune', { deck, strength: on ? 0.8 : 0 })
+      case 'reverb': return this.act('dj', 'set_reverb', { deck, decay_ms: 1800, mix: on ? 0.35 : 0 })
+      case 'flanger': return this.act('dj', 'set_flanger', { deck, rate_hz: 0.25, depth_ms: 4, mix: on ? 0.5 : 0 })
+      case 'lofi': return this.act('dj', 'set_lofi', { deck, bits: 8, hold_frames: 4, mix: on ? 0.7 : 0 })
+      case 'brake': return this.brake(deck)
+    }
+  }
+
+  // Sampler (8 pads, shared by both decks; sounds up to 30 s)
+  async loadPad(pad: number, song: string, name: string) {
+    if (!(await this.act('dj', 'sample_load', { pad, song }, 'That sound is longer than 30 seconds, or couldn\'t be read.'))) return false
+    this.pads[pad] = { song, name }
+    try { localStorage.setItem(PADS, JSON.stringify(this.pads)) } catch { /* private mode */ }
+    return true
+  }
+  async hitPad(pad: number) {
+    const p = this.pads[pad]; if (!p) return
+    // After a restart the engine has forgotten the sound; load it again, then play.
+    if (!(await call('dj', 'sample_trigger', { pad }).then(() => true, () => false))) {
+      if (await this.loadPad(pad, p.song, p.name)) await this.act('dj', 'sample_trigger', { pad })
+    }
+  }
+
+  /** "Mix now" while you mix: start the other deck and move the crossfader over 8 seconds. */
+  async manualMix() {
+    const s = this.state; if (!s || this.mixing) return
+    const from: Deck = s.crossfader <= 0 ? 'a' : 'b'
+    const to: Deck = from === 'a' ? 'b' : 'a'
+    if (!s[to].song) { this.say(`Load a song on deck ${to.toUpperCase()} first.`); return }
+    if (!s[to].playing && !(await this.act('dj', 'play', { deck: to }))) return
+    this.mixing = true
+    const start = s.crossfader, end = to === 'b' ? 1 : -1, ms = 8000, t0 = performance.now()
+    await new Promise<void>(done => {
+      const step = () => {
+        const k = Math.min(1, (performance.now() - t0) / ms)
+        const eased = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2
+        this.crossfader(start + (end - start) * eased)
+        if (k < 1 && this.mixing) requestAnimationFrame(step); else done()
+      }
+      requestAnimationFrame(step)
+    })
+    if (this.mixing) await this.act('dj', 'pause', { deck: from })
+    this.mixing = false
+  }
+  stopManualMix() { this.mixing = false }
 
   // DJ⚡Ai
   async startAi(playlist_id: string, energy_style: string) {
@@ -183,6 +290,22 @@ class DjStore {
 }
 
 /** Put one held value back into a state from the engine. Keys: cross, a.fader, a.rate, a.eq.0, a.sweep. */
+function readPads(): ({ song: string, name: string } | null)[] {
+  try { const v = JSON.parse(localStorage.getItem(PADS) ?? '[]'); return Array.from({ length: 8 }, (_, i) => v[i] ?? null) } catch { return Array(8).fill(null) }
+}
+
+/** Where a deck is in its song, from its cues: the section it's in and how long until the next. */
+export function section(info: SongInfo | undefined, seconds: number, bpm: number | null) {
+  if (!info) return ''
+  const cues = [{ label: 'Intro', seconds: info.cueIn }, ...info.cues].sort((x, y) => x.seconds - y.seconds)
+  const now = [...cues].reverse().find(c => c.seconds <= seconds + 0.05)
+  const next = cues.find(c => c.seconds > seconds + 0.05)
+  const name = (now?.label || 'Playing').toUpperCase()
+  if (!next) return name
+  const left = next.seconds - seconds
+  return bpm ? `${name} · ${Math.max(1, Math.round((left * bpm) / 240))} bars left` : `${name} · ${time(left)} left`
+}
+
 function write(s: State, key: string, value: number) {
   if (key === 'cross') { s.crossfader = value; return }
   const [deck, field, band] = key.split('.') as [Deck, string, string?]

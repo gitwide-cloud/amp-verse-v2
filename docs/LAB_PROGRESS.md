@@ -17,6 +17,7 @@ All methods below allow LocalUi only. Timeout is 5 seconds unless marked. Audio 
 | project_save | {project,clips} | validated project saved atomically |
 | project_split | {project,index,frame} zero-based clip index and absolute frame | updated project |
 | project_from_stems | {vocals,drums,bass,melody} as aligned recording IDs | Four-track project |
+| project_read | {project,offset,fx?} | {samples,offset,total} previews up to 48000 stereo frames from the frame offset, with the same EQ and filter as render. No recording is created. |
 | project_render (60 s) | {project,fx?,auto_tune?,robot?,lofi?,echo?,reverb?} | {recording} referencing a new mixdown |
 | ab_test_create | {transitions,settings_a,settings_b} | {test} |
 | ab_test_audio | {test,choice,offset?} | {samples,offset,total} for current blind side |

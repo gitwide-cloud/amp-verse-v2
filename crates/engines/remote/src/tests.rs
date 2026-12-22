@@ -13,6 +13,13 @@ async fn switches_and_approval() {
         method: m.into(),
         params: p,
     };
+    assert_eq!(
+        remote
+            .run(req("session_status", json!({})), &ctx)
+            .await
+            .unwrap()["running"],
+        false
+    );
     let link = remote
         .run(
             req("session_start", json!({"switches":{"request":false}})),
@@ -20,6 +27,13 @@ async fn switches_and_approval() {
         )
         .await
         .unwrap();
+    assert_eq!(link["local_only"], true);
+    let status = remote
+        .run(req("session_status", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(status["link"], link);
+    assert_eq!(status["switches"]["request"], false);
     assert_eq!(
         remote
             .run(req("session_link", json!({})), &ctx)
@@ -202,6 +216,9 @@ async fn standalone_queue_keeps_limits_and_retries_failed_dispatch() {
     remote.run(play(), &ctx).await.unwrap();
     assert!(remote.run(play(), &ctx).await.is_err());
     let view = remote.run(local("guests", json!({})), &ctx).await.unwrap();
+    let event = core.events.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(event.topic, "remote.guests");
+    assert_eq!(event.data, view);
     assert_eq!(view["waiting"].as_array().unwrap().len(), 2);
     remote
         .run(local("block", json!({"guest":"sam"})), &ctx)

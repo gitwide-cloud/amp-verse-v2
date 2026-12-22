@@ -64,23 +64,37 @@ async fn tunnel(mut cmd: Command, local: &str) -> Result<(Child, String)> {
 }
 impl Web {
     pub async fn start(ctx: Ctx) -> Result<Self> {
-        let socket = TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|_| failed())?;
+        let tunnel_path = std::env::var_os("AMP_CLOUDFLARED").filter(|_| !cfg!(test));
+        let ip = if cfg!(test) || tunnel_path.is_some() {
+            IpAddr::from([127, 0, 0, 1])
+        } else {
+            lan::local_ip()
+        };
+        let socket = match TcpListener::bind((ip, 0)).await {
+            Ok(socket) => socket,
+            Err(_) => TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|_| failed())?,
+        };
         let local = format!("http://{}", socket.local_addr().map_err(|_| failed())?);
-        let (child, base) =
-            if let Some(path) = std::env::var_os("AMP_CLOUDFLARED").filter(|_| !cfg!(test)) {
-                if !Path::new(&path).is_absolute() {
-                    return Err(bad());
-                }
-                let (child, url) = tunnel(Command::new(path), &local).await?;
-                (Some(child), url)
-            } else {
-                (None, local)
-            };
+        let (child, base) = if let Some(path) = tunnel_path {
+            if !Path::new(&path).is_absolute() {
+                return Err(bad());
+            }
+            let (child, url) = tunnel(Command::new(path), &local).await?;
+            (Some(child), url)
+        } else {
+            (None, local)
+        };
         let id = format!("{:032x}", rand::random::<u128>());
         let prefix = format!("/guest/{id}");
         let link = Link {
+            local_only: child.is_none()
+                && socket
+                    .local_addr()
+                    .map_err(|_| failed())?
+                    .ip()
+                    .is_loopback(),
             url: format!("{base}{prefix}"),
             qr: format!("{base}{prefix}/qr.svg"),
         };
@@ -136,6 +150,18 @@ impl Web {
                 }),
             )
             .layer(axum::extract::DefaultBodyLimit::max(4096))
+            .layer(axum::middleware::from_fn(
+                |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<
+                    std::net::SocketAddr,
+                >,
+                 request: axum::extract::Request,
+                 next: axum::middleware::Next| async move {
+                    if !lan(peer.ip()) {
+                        return Err(StatusCode::FORBIDDEN);
+                    }
+                    Ok(next.run(request).await)
+                },
+            ))
             .layer(axum::middleware::map_response(
                 |mut response: axum::response::Response| async move {
                     response.headers_mut().insert(
@@ -146,7 +172,11 @@ impl Web {
                 },
             ));
         let task = tokio::spawn(async move {
-            let _ = axum::serve(socket, app).await;
+            let _ = axum::serve(
+                socket,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
         });
         Ok(Self {
             id,

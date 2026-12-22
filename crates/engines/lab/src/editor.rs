@@ -210,6 +210,69 @@ fn processor(fx: processing::Processing) -> Result<impl FnMut(usize, f32) -> f32
         }
     })
 }
+fn mix_block(
+    inputs: &mut [(&Clip, Reader)],
+    from: u32,
+    to: u32,
+    block: &mut [f32],
+) -> Result<(), ApiError> {
+    block.fill(0.);
+    for (c, r) in inputs {
+        let mut it = r.samples::<i16>();
+        for frame in from.max(c.start)..to.min(c.start + c.frames) {
+            let i = frame - c.start;
+            let gain = c.gain * fade(i, c.fade_in) * fade(c.frames - 1 - i, c.fade_out);
+            for ch in 0..2 {
+                block[(frame - from) as usize * 2 + ch] +=
+                    gain * f32::from(it.next().ok_or_else(failed)?.map_err(|_| failed())?);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, TS)]
+pub struct ProjectRead {
+    pub project: String,
+    pub offset: u32,
+    #[ts(optional)]
+    pub fx: Option<processing::Processing>,
+}
+fn preview(dir: &Path, params: ProjectRead) -> Result<Value, ApiError> {
+    let project = open(dir, params.project)?;
+    let total = validate(dir, &project.clips)?;
+    let offset = params.offset;
+    if offset >= total {
+        return Err(bad());
+    }
+    let mut process = processor(params.fx.unwrap_or_default())?;
+    let start = offset.saturating_sub(8192);
+    let end = total.min(offset.saturating_add(48000));
+    let mut inputs = Vec::new();
+    for c in &project.clips {
+        if c.start >= end || c.start + c.frames <= start {
+            continue;
+        }
+        let mut r = reader(dir, &c.recording)?;
+        r.seek(c.offset + start.saturating_sub(c.start))
+            .map_err(|_| failed())?;
+        inputs.push((c, r));
+    }
+    let mut block = vec![0f32; (end - start) as usize * 2];
+    mix_block(&mut inputs, start, end, &mut block)?;
+    let mut samples = Vec::with_capacity((end - offset) as usize * 2);
+    for (i, x) in block.into_iter().enumerate() {
+        let y = process(i % 2, x);
+        if i / 2 >= (offset - start) as usize {
+            samples.push(y.round() as i16)
+        }
+    }
+    Ok(json!(Pcm {
+        samples,
+        offset,
+        total
+    }))
+}
 fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
     let edit = open(dir, params.project)?;
     let clips = &edit.clips;
@@ -271,18 +334,7 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
     let end = end + tail + ring_out;
     for from in (0..end).step_by(4096) {
         let to = end.min(from + 4096);
-        block.fill(0.);
-        for (c, r) in &mut inputs {
-            let mut it = r.samples::<i16>();
-            for frame in from.max(c.start)..to.min(c.start + c.frames) {
-                let i = frame - c.start;
-                let gain = c.gain * fade(i, c.fade_in) * fade(c.frames - 1 - i, c.fade_out);
-                for ch in 0..2 {
-                    block[(frame - from) as usize * 2 + ch] +=
-                        gain * f32::from(it.next().ok_or_else(failed)?.map_err(|_| failed())?);
-                }
-            }
-        }
+        mix_block(&mut inputs, from, to, &mut block)?;
         for (i, pair) in block[..(to - from) as usize * 2]
             .as_chunks::<2>()
             .0
@@ -421,6 +473,7 @@ pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
             let r: ReadAudio = parse(p)?;
             pcm(dir, &r.recording, r.offset, Default::default())
         }
+        "project_read" => preview(dir, parse(p)?),
         "project_render" => render(dir, parse(p)?),
         "project_get" => Ok(json!(open(dir, parse::<ProjectId>(p)?.project)?)),
         _ => Err(bad()),

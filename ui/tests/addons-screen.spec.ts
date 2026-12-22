@@ -14,6 +14,6 @@ test('Manage add-ons shows what came with this build, the official list, and che
   await expect(check).toBeDisabled()
   await page.getByLabel('Path to the add-on package').fill('/no/such/folder/missing.ampaddon')
   await check.click()
-  await expect(page.getByRole('status')).toBeVisible()
+  await expect(page.locator('p.note[role="status"]')).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
