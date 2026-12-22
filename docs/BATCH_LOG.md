@@ -377,3 +377,7 @@ Added a temporary Core profile with a generated WAV, null Player output and a on
 ### 2026-12-22 · #17 · Builder guide preview
 
 Added amp-addon guide --access and a CI regeneration check. The native-engine preview lists 14 methods from Library and Player, three events, 22 permission definitions and 48 theme variables. All four Windows CLI tests passed, strict Clippy passed and a second generation was byte-identical. The preview excludes unimplemented host abilities from the callable API. The three complete worked examples, screen and broker support, and release attachments are pending.
+
+### 2026-12-22 · #17 · Local catalog server
+
+Added amp-addon serve-index on loopback port 18791. Five Windows CLI tests and strict Clippy passed. A live check downloaded a fixture index and package and confirmed an unrelated file returned 404. This serves test assets only. Client signature verification and official installation are still pending.

@@ -15,11 +15,13 @@ png = "0.18"
 amp-addons = { path = "../engines/addons" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+tokio-util = { version = "0.7", features = ["io"] }
 amp-engine-sdk = { path = "../amp-engine-sdk" }
 amp-addon-runtime = { path = "../amp-addon-runtime" }
 amp-core={path="../amp-core"}
 amp-library={path="../engines/library"}
 amp-pcm={path="../amp-pcm",features=["fixture"]}
 amp-player={path="../engines/player"}
-tokio={version="1",features=["rt-multi-thread","macros"]}
+tokio={version="1",features=["rt-multi-thread","macros","fs"]}
 tempfile = "3"
