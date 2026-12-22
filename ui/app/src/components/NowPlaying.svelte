@@ -1,0 +1,70 @@
+<script lang="ts">
+  // The big player at the top of Music.
+  import { onMount } from 'svelte'
+  import { Icon } from '@amp/kit'
+  import { clock, player } from '../lib/player.svelte'
+
+  onMount(() => player.start())
+  let dragging: number | null = $state(null)
+  const shown = $derived(dragging ?? player.seconds)
+  const pct = $derived(player.duration > 0 ? Math.min(100, (shown / player.duration) * 100) : 0)
+  const playing = $derived(player.status === 'playing')
+  const idle = $derived(!player.now)
+</script>
+
+<section class="np" aria-label="Now playing">
+  <div class="art">{#if player.now?.art}<img src={player.now.art} alt="" />{:else}<span aria-hidden="true">♪</span>{/if}</div>
+  <div class="side">
+    <div class="amp-label">{idle ? 'NOTHING PLAYING' : player.now?.kind === 'episode' ? 'PODCAST' : 'NOW PLAYING'}</div>
+    <h1 class="amp-display" data-testid="now-title">{player.now?.title ?? 'Pick something to play'}</h1>
+    <div class="artist">{player.now ? player.now.artist : 'Choose a song, playlist or podcast below.'}</div>
+
+    <div class="seek">
+      <span class="time">{clock(shown)}</span>
+      <input type="range" aria-label="Seek" min="0" max={Math.max(1, player.duration)} step="0.1" value={shown} style:--pct="{pct}%"
+        disabled={idle || player.duration <= 0}
+        oninput={e => (dragging = +e.currentTarget.value)}
+        onchange={e => { const v = +e.currentTarget.value; dragging = null; player.seek(v).catch(() => {}) }} />
+      <span class="time">{clock(player.duration)}</span>
+    </div>
+
+    <div class="controls">
+      <button aria-label="Previous" disabled={idle} onclick={() => player.previous().catch(() => {})}><Icon name="previous" size={22} /></button>
+      <button class="main" aria-label={playing ? 'Pause' : 'Play'} disabled={idle} onclick={() => player.toggle().catch(() => {})}><Icon name={playing ? 'pause' : 'play'} size={28} /></button>
+      <button aria-label="Next" disabled={idle} onclick={() => player.next().catch(() => {})}><Icon name="next" size={22} /></button>
+      <label class="volume"><span class="sr">Volume</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z" /></svg>
+        <input type="range" min="0" max="1" step="0.01" value={player.volume} style:--pct="{player.volume * 100}%" oninput={e => player.setVolume(+e.currentTarget.value).catch(() => {})} />
+      </label>
+    </div>
+  </div>
+</section>
+
+<style>
+  .np { display: flex; gap: 24px; align-items: center; padding: 24px; border-radius: var(--amp-radius-xl); background: linear-gradient(135deg, var(--amp-panel), var(--amp-bg)); flex-wrap: wrap; }
+  .art { width: 200px; height: 200px; flex: none; border-radius: 18px; overflow: hidden; background: var(--amp-raised); display: grid; place-items: center; font-size: 56px; color: var(--amp-text-dim); box-shadow: 0 18px 50px #0008; }
+  .art img { width: 100%; height: 100%; object-fit: cover; }
+  .side { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  h1 { margin: 0; font-size: 34px; line-height: 1.1; overflow-wrap: anywhere; }
+  .artist { color: var(--amp-text-soft); font-size: 16px; }
+  .seek { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+  .time { font-size: 12px; color: var(--amp-text-muted); width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+  input[type=range] { flex: 1; appearance: none; height: 5px; border-radius: 3px; cursor: pointer; background: linear-gradient(to right, var(--amp-accent) var(--pct), var(--amp-raised) var(--pct)); }
+  input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 7px; background: var(--amp-text); }
+  input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 7px; background: var(--amp-text); }
+  input:disabled { opacity: .5; cursor: default; }
+  .controls { display: flex; align-items: center; gap: 14px; margin-top: 6px; }
+  .controls > button { width: 44px; height: 44px; border: 0; border-radius: 22px; background: none; color: var(--amp-text); display: grid; place-items: center; cursor: pointer; }
+  .controls > button.main { width: 60px; height: 60px; border-radius: 30px; background: var(--amp-text); color: var(--amp-bg-deep); }
+  .controls > button:disabled { opacity: .35; cursor: default; }
+  .volume { margin-left: auto; display: flex; align-items: center; gap: 8px; width: 170px; }
+  .volume svg { width: 18px; height: 18px; fill: var(--amp-text-soft); flex: none; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  @media (max-width: 720px) {
+    .np { padding: 16px; gap: 14px; justify-content: center; text-align: center; }
+    .art { width: min(62vw, 240px); height: min(62vw, 240px); }
+    h1 { font-size: 24px; }
+    .controls { justify-content: center; }
+    .volume { display: none; }
+  }
+</style>

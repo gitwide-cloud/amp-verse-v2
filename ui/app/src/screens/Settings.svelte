@@ -1,8 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { HoldButton } from '@amp/kit'
   import { call, listen } from '../lib/engine'
-  import AddFolderDialog from '../components/AddFolderDialog.svelte'
 
   const themes = [
     { name: 'system', label: 'Follow the system', ready: true },
@@ -13,20 +11,16 @@
     { name: 'material-light', label: 'Material light', ready: false },
   ]
   let theme = $state('system')
-  let folders: string[] = $state([])
-  let adding = $state(false)
   let outputs: string[] = $state([])
   let device = $state('default')
   let crossfade = $state(0)
   let loudOn = $state(false)
   let lufs = $state(-14)
   let note = $state('')
-  let scanning = $state(false)
 
   async function safe<T>(p: Promise<T>, fallback: T): Promise<T> { try { return await p } catch { return fallback } }
   async function load() {
     theme = (await safe(call<{ name: string }>('ui', 'theme'), { name: 'system' })).name
-    folders = await safe(call<string[]>('library', 'folders'), [])
     outputs = await safe(call<string[]>('player', 'outputs'), [])
     const s = await safe(call<{ device_id: string, crossfade: number, on: boolean, target_lufs: number }>('player', 'settings'), null)
     if (s) { device = s.device_id; crossfade = s.crossfade; loudOn = s.on; lufs = s.target_lufs }
@@ -58,18 +52,7 @@
 
   <section aria-labelledby="s-music">
     <h2 id="s-music">Music folders</h2>
-    {#if !folders.length}<p class="amp-help">No folders yet. Add the folder where your music lives.</p>{/if}
-    <ul>
-      {#each folders as f (f)}
-        <li><span class="path">{f}</span>
-          <HoldButton label="Hold to remove" done="Removed" onconfirm={() => act(async () => { await call('library', 'remove_folder', { path: f }); folders = folders.filter(x => x !== f) }, 'Folder removed. Your files are untouched.')} />
-        </li>
-      {/each}
-    </ul>
-    <div class="row">
-      <button class="amp-btn primary" onclick={() => (adding = true)}>+ Add folder</button>
-      <button class="amp-btn" disabled={scanning || !folders.length} onclick={() => { scanning = true; act(() => call('library', 'rescan'), 'Scan finished.').finally(() => (scanning = false)) }}>{scanning ? 'Scanning…' : 'Scan all now'}</button>
-    </div>
+    <p class="amp-help">Folders, scanning and song analysis are in <a href="#/library/folders">Library → Folders</a> and <a href="#/library/analysis">Analysis</a>.</p>
   </section>
 
   <section aria-labelledby="s-play">
@@ -93,7 +76,6 @@
   </section>
 </main>
 
-<AddFolderDialog open={adding} onclose={() => (adding = false)} onadded={() => void load()} />
 
 <style>
   .screen { flex: 1 1 600px; min-width: 0; max-width: 760px; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
@@ -122,4 +104,5 @@
   .field b { color: var(--amp-accent); font-weight: 700; }
   .check { display: flex; align-items: center; gap: 10px; font-size: 14px; }
   input[type=range] { accent-color: var(--amp-accent); }
+  .amp-help a { color: var(--amp-accent); }
 </style>
