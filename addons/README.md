@@ -34,3 +34,7 @@ To run the same native build locally from the repo root, build `cargo build --lo
 Run `amp-addon publish addons/lab --out .` at the trusted checkout root to build and check a native package without uploading. The CI jobs use this mode. Node 24 and Cargo are required. Add-on builds execute Rust build scripts, so never use this developer command on imported packages.
 
 To upload the native package, run `amp-addon publish addons/lab` in a clean checkout with GitHub CLI authenticated for gitwide-cloud/amp-verse-v2. The command creates the versioned release at HEAD if absent, or adds the platform asset without overwriting existing files. It does not publish the signed index. Keep private files outside all runtime folders.
+
+### Local catalog signing
+
+Pedro supplies the public key in `addons/index.pub` and keeps the private key outside the checkout. From a clean trusted release checkout with Node 24, GitHub CLI and minisign, run `amp-addon index --sign <key-file>` after all platform packages have been published. The command downloads the exact versioned assets, checks the packages, signs the index, verifies it against the host public key, and publishes the pair and both builder files to `addon-index`. It refuses the placeholder public key. A partial upload may temporarily leave a mismatched pair. Clients reject that pair and retain the last verified catalog.
