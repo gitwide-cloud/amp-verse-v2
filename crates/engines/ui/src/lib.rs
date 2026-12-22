@@ -188,6 +188,7 @@ impl Engine for Ui {
             .into(),
             topics: vec!["ui.theme".into()],
             module: Some("settings".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }

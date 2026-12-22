@@ -77,16 +77,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "amp-addons"
+name = "amp-addon-runtime"
 version = "2.0.0-alpha.14"
 dependencies = [
  "amp-api",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "amp-addons"
+version = "2.0.0-alpha.14"
+dependencies = [
+ "amp-addon-runtime",
+ "amp-api",
+ "amp-core",
+ "amp-engine-sdk",
+ "async-trait",
  "png",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "zip",
 ]
 
@@ -168,6 +182,7 @@ dependencies = [
  "amp-engine-sdk",
  "async-trait",
  "futures-util",
+ "semver",
  "serde_json",
  "tempfile",
  "tokio",

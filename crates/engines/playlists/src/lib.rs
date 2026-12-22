@@ -424,6 +424,7 @@ impl Engine for Playlists {
             .collect(),
             topics: vec!["playlists.changed".into()],
             module: Some("library".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: vec!["library".parse().unwrap(), "player".parse().unwrap()],
         }
     }
