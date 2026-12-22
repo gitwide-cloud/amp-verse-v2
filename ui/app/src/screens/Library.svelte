@@ -1,0 +1,270 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import { Chip, EnergyBars, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
+  import { Dialog } from '@amp/kit'
+  import { call, listen, EngineError } from '../lib/engine'
+  import { player } from '../lib/player.svelte'
+  import AddFolderDialog from '../components/AddFolderDialog.svelte'
+  import {
+    analysisLabel, analysisTone, deviceShort, tileColor, toRow, toStats,
+    type LibraryStats, type SongPage, type SongRow,
+  } from '../lib/library'
+
+  interface Source {
+    songs: (q: { query: string, offset: number, limit: number }) => Promise<SongPage>
+    stats: () => Promise<LibraryStats>
+  }
+  const engine: Source = {
+    songs: async q => {
+      const page = await call<{ songs: Record<string, unknown>[], total: number, did_you_mean?: string | null }>('library', 'songs', q)
+      return { songs: page.songs.map(toRow), total: page.total, did_you_mean: page.did_you_mean ?? null }
+    },
+    stats: async () => toStats(await call<Record<string, unknown>>('library', 'stats')),
+  }
+  interface Props { source?: Source, onstats?: (s: LibraryStats) => void }
+  let { source = engine, onstats }: Props = $props()
+
+  const PAGE = 200
+  let query = $state('')
+  let device = $state('All devices')
+  let songs: SongRow[] = $state([])
+  let total = $state(0)
+  let didYouMean: string | null = $state(null)
+  let stats: LibraryStats | null = $state(null)
+  let selectedId: string | null = $state(null)
+  let status: 'loading' | 'ready' | 'missing' | 'error' = $state('loading')
+  let problem = $state('')
+
+  const devices = $derived(['All devices', ...new Set(songs.flatMap(s => s.on))])
+  const shown = $derived(device === 'All devices' ? songs : songs.filter(s => s.on.includes(device)))
+  const selected = $derived(shown.find(s => s.id === selectedId) ?? shown[0])
+
+  let ticket = 0
+  async function load() {
+    const mine = ++ticket
+    try {
+      const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: PAGE }), source.stats()])
+      if (mine !== ticket) return
+      songs = page.songs; total = page.total; didYouMean = page.did_you_mean ?? null; stats = s; status = 'ready'
+      onstats?.(s)
+    } catch (e) {
+      if (mine !== ticket) return
+      if (e instanceof EngineError && e.missing) status = 'missing'
+      else { status = 'error'; problem = e instanceof Error ? e.message : String(e) }
+    }
+  }
+
+  let typing: ReturnType<typeof setTimeout>
+  $effect(() => { query; clearTimeout(typing); typing = setTimeout(load, 180) })
+  onMount(() => listen(['library.changed'], () => load()))
+
+  let addingFolder = $state(false)
+  let pickFor: SongRow | null = $state(null)
+  let lists: { id: string, name: string, smart: boolean }[] = $state([])
+  let newList = $state('')
+  let toast = $state('')
+  let toastTimer: ReturnType<typeof setTimeout>
+  function say(text: string) { toast = text; clearTimeout(toastTimer); toastTimer = setTimeout(() => (toast = ''), 2600) }
+  const run = (p: Promise<unknown>, done?: string) => p.then(() => done && say(done)).catch(e => say((e as Error).message))
+
+  async function openPicker(s: SongRow) {
+    pickFor = s; newList = ''
+    try { lists = (await call<typeof lists>('playlists', 'list')).filter(l => !l.smart) } catch { lists = [] }
+  }
+  async function addTo(id: string, name: string) {
+    const s = pickFor; pickFor = null
+    if (s) await run(call('playlists', 'add', { id, song_ids: [s.id] }), `Added to ${name}`)
+  }
+  async function addToNew() {
+    const name = newList.trim(); if (!name || !pickFor) return
+    try { const r = await call<{ id: string }>('playlists', 'create', { name }); await addTo(r.id, name) } catch (e) { say((e as Error).message) }
+  }
+
+  const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
+  const addItems: MenuItem[] = [
+    { label: 'Add music folder', onselect: () => (addingFolder = true) },
+    { label: 'Scan sources now', onselect: () => run(call('library', 'rescan'), 'Scan finished') },
+    soon('Import playlist', 'the Playlists screen', true),
+    soon('Download with the Downloader add-on', 'the Downloader add-on'),
+  ]
+  const songItems = (s: SongRow): MenuItem[] => [
+    { label: 'Play now', onselect: () => { const ids = shown.map(x => x.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
+    { label: 'Play next', hint: 'After the current song', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'next' }), 'Plays next') },
+    { label: 'Add to queue', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'end' }), 'Added to the queue') },
+    { label: 'Add to playlist…', divider: true, onselect: () => openPicker(s) },
+    soon('Send to DJ⚡Ai', 'the DJ engine'),
+    soon('Re-analyze', 'Genius'),
+    soon('Edit cues & energy', 'Genius'),
+  ]
+  const subtitle = (s: SongRow) => [s.artist, s.bpm && `${Math.round(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')
+  const art = (s: SongRow) => s.art ? `center/cover url("${s.art}")` : tileColor(s.id)
+  const padColors = ['#ef4444', '#f59e0b', '#facc15', '#3ddc84', '#22d3ee', '#3b82f6', '#a78bfa', '#f472b6']
+</script>
+
+<main>
+  <div class="bar">
+    <SearchField bind:value={query} placeholder="Search songs, artists, playlists" label="Search the library" />
+    <MenuButton label="Add music and import" title="Add music" subtitle="To the library on every device"
+      swatch="var(--amp-accent)" items={addItems} />
+  </div>
+
+  {#if devices.length > 1}
+    <div class="chips" role="group" aria-label="Show music from">
+      {#each devices as d}
+        <Chip selected={device === d} dot={d === 'All devices' ? undefined : 'var(--amp-ok)'} onclick={() => (device = d)}>{d}</Chip>
+      {/each}
+    </div>
+  {/if}
+
+  {#if stats}
+    <div class="summary">
+      {stats.songs.toLocaleString()} songs across {stats.devices} {stats.devices === 1 ? 'device' : 'devices'}
+      {#if stats.analysed !== null}· {stats.analysed.toLocaleString()} analysed{/if}
+      {#if stats.waiting}· <span class="accent">{stats.waiting} waiting for analysis</span>{/if}
+    </div>
+  {/if}
+
+  {#if didYouMean && query}
+    <div class="summary">Showing results for <b class="accent">{didYouMean}</b></div>
+  {/if}
+
+  {#if status === 'missing'}
+    <div class="empty"><b>The Library engine isn't in this build yet.</b><span>Songs show up here once it lands.</span></div>
+  {:else if status === 'error'}
+    <div class="empty error"><b>Couldn't load the library.</b><span>{problem}</span><button onclick={load}>Try again</button></div>
+  {:else if status === 'ready' && !shown.length}
+    <div class="empty"><b>{query ? `Nothing matches “${query}”.` : 'No music yet.'}</b>
+      <span>{query ? 'Try a shorter search.' : 'Point AMP Verse at the folder where your music lives.'}</span>
+      {#if !query}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
+  {:else}
+    <div class="table-wrap" aria-busy={status === 'loading'}>
+      <table>
+        <thead><tr>
+          <th class="first">Title</th><th>On</th><th>BPM</th><th>Key</th><th>Energy</th><th>Cues</th><th>Analysis</th>
+          <th class="menu-col"><span class="sr">Options</span></th>
+        </tr></thead>
+        <tbody>
+          {#each shown as s (s.id)}
+            <tr class={{ selected: s.id === selected?.id }} onclick={() => (selectedId = s.id)}>
+              <td class="first">
+                <div class="song">
+                  <span class="art" style:background={art(s)}></span>
+                  <div><div class="title">{s.title}</div><div class="artist">{s.artist}</div></div>
+                </div>
+              </td>
+              <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
+              <td class="soft">{s.bpm ? Math.round(s.bpm) : '—'}</td>
+              <td class="soft">{s.key ?? '—'}</td>
+              <td>{#if s.energy == null}<span class="dim">—</span>{:else}<EnergyBars value={s.energy} />{/if}</td>
+              <td class="soft">{s.cues ? `${s.cues}${s.cues_yours ? ' · yours' : ''}` : '—'}</td>
+              <td><Pill tone={analysisTone[s.analysis]}>{analysisLabel[s.analysis]}</Pill></td>
+              <td class="menu-col" onclick={e => e.stopPropagation()}>
+                <MenuButton label="Options for {s.title}" title={s.title} subtitle={subtitle(s)}
+                  swatch={art(s)} items={() => songItems(s)} size={36} tone="ghost" />
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if total > songs.length}<div class="more">Showing {songs.length.toLocaleString()} of {total.toLocaleString()}. Search to narrow it down.</div>{/if}
+    </div>
+  {/if}
+  {#if toast}<div class="toast" role="status">{toast}</div>{/if}
+</main>
+
+<AddFolderDialog open={addingFolder} onclose={() => (addingFolder = false)} onadded={() => { void load(); say('Folder added and scanned') }} />
+
+<Dialog open={pickFor !== null} title="Add to playlist" onclose={() => (pickFor = null)}>
+  <p class="amp-help">{pickFor?.title}</p>
+  {#if lists.length}
+    <ul class="pick">
+      {#each lists as l (l.id)}<li><button onclick={() => addTo(l.id, l.name)}>{l.name}</button></li>{/each}
+    </ul>
+  {:else}<p class="amp-help">No playlists yet. Make one here.</p>{/if}
+  <div class="newrow">
+    <input class="amp-field" placeholder="New playlist name" bind:value={newList} onkeydown={e => e.key === 'Enter' && addToNew()} />
+    <button class="amp-btn primary" disabled={!newList.trim()} onclick={addToNew}>Create and add</button>
+  </div>
+</Dialog>
+
+{#if selected && status === 'ready'}
+  <aside aria-label="Selected song">
+    <div class="head">
+      <span class="big-art" style:background={art(selected)}></span>
+      <div class="names"><div class="big-title amp-display">{selected.title}</div><div class="artist">{subtitle(selected)}</div></div>
+      <MenuButton label="Options for {selected.title}" title={selected.title} subtitle={subtitle(selected)}
+        swatch={art(selected)} items={() => songItems(selected)} size={44} />
+    </div>
+    <div class="wave-box">
+      <span class="note">{selected.analysis === 'waiting' ? 'Waveform and sections appear after analysis.' : 'Waveform loads with the Player engine.'}</span>
+    </div>
+    {#if selected.cues}
+      <div class="pads" aria-label="{selected.cues} cues">
+        {#each { length: Math.min(8, selected.cues) } as _, i}<span style:background={padColors[i]}>{i + 1}</span>{/each}
+      </div>
+    {/if}
+    <div>
+      <div class="amp-label where">Where it is</div>
+      <div class="places">{#each selected.on as d}<div><span>{d}</span></div>{/each}</div>
+    </div>
+  </aside>
+{/if}
+
+<style>
+  main { flex: 999 1 560px; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .summary { font-size: 13px; color: var(--amp-text-muted); }
+  .accent { color: var(--amp-accent); }
+  .table-wrap { overflow-x: auto; background: var(--amp-panel); border-radius: var(--amp-radius-lg); }
+  table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; color: var(--amp-text-dim); font: var(--amp-label); letter-spacing: var(--amp-label-spacing); text-transform: uppercase; padding: 12px 0; }
+  th.first, td.first { padding-left: 14px; }
+  td { padding: 9px 0; }
+  .menu-col { width: 52px; padding-right: 10px; }
+  tr { cursor: default; }
+  tbody tr:hover { background: #141a23; }
+  tr.selected { background: var(--amp-selected); box-shadow: inset 3px 0 0 var(--amp-accent); }
+  .song { display: flex; gap: 12px; align-items: center; }
+  .art { width: 36px; height: 36px; border-radius: 6px; flex: none; }
+  .title { font-weight: 600; }
+  .artist { color: var(--amp-text-muted); font-size: 13px; }
+  .soft { color: var(--amp-text-soft); }
+  .on { display: flex; gap: 4px; }
+  .on span { font-size: 11px; font-weight: 700; padding: 3px 6px; border-radius: 5px; background: var(--amp-raised); color: var(--amp-text-soft); }
+  .more { padding: 12px 14px; color: var(--amp-text-dim); font-size: 13px; }
+  .empty { background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 40px 24px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+  .empty span { color: var(--amp-text-muted); }
+  .empty.error b { color: var(--amp-danger-soft); }
+  .empty button { margin-top: 8px; border: 0; border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text); padding: 8px 14px; font: 600 14px var(--amp-font); cursor: pointer; }
+  .sr { position: absolute; left: -9999px; }
+
+  aside { flex: 1 1 320px; max-width: 380px; background: var(--amp-panel); padding: 22px; display: flex; flex-direction: column; gap: 16px; }
+  .head { display: flex; gap: 14px; align-items: center; }
+  .big-art { width: 64px; height: 64px; border-radius: var(--amp-radius-md); flex: none; }
+  .names { flex: 1; min-width: 0; }
+  .names .artist { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .big-title { font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wave-box { background: var(--amp-field); border-radius: var(--amp-radius-md); padding: 12px; min-height: 120px; display: flex; align-items: center; justify-content: center; }
+  .note { color: var(--amp-text-dim); font-size: 13px; text-align: center; }
+  .pads { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pads span { width: 30px; height: 30px; border-radius: var(--amp-radius-sm); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; color: var(--amp-bg); }
+  .where { margin-bottom: 8px; }
+  .places { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+  .dim { color: var(--amp-text-dim); }
+  .toast {
+    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 40; padding: 10px 16px;
+    border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text); box-shadow: var(--amp-shadow-menu);
+    font-size: 14px; animation: rise var(--amp-dur) var(--amp-ease-out);
+  }
+  @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px) } }
+  .pick { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
+  .pick button { width: 100%; text-align: left; padding: 10px 12px; border: 0; border-radius: var(--amp-radius); background: none; color: var(--amp-text); font: 600 15px var(--amp-font); cursor: pointer; }
+  .pick button:hover { background: var(--amp-raised-low); }
+  .newrow { display: flex; gap: 8px; }
+  /* Phones: title and ☰ only; the details panel shows the rest. */
+  @media (max-width: 720px) {
+    table { min-width: 0; }
+    th:nth-child(n+2):nth-child(-n+7), td:nth-child(n+2):nth-child(-n+7) { display: none; }
+  }
+</style>

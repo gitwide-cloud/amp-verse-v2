@@ -1,0 +1,104 @@
+/* AMP Verse design tokens, taken from the Dec 18 "AMP Library redesign" set.
+   Screens use these variables only; no raw colors in screens. */
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/inter/700.css';
+@import '@fontsource/space-grotesk/600.css';
+@import '@fontsource/space-grotesk/700.css';
+
+:root {
+  /* Surfaces, darkest to lightest */
+  --amp-bg-deep: #090b0f;
+  --amp-bg: #0b0e13;
+  --amp-panel: #10141b;
+  --amp-field: #151a22;
+  --amp-selected: #18202c;
+  --amp-raised-low: #1b212c;
+  --amp-raised: #232b38;
+  --amp-line: #222a36;
+  --amp-border: #2a3240;
+
+  /* Text */
+  --amp-text: #f2f4f7;
+  --amp-text-soft: #c3cad5;
+  --amp-gold: #ffd229;
+  --amp-text-muted: #aab3c0;
+  --amp-text-dim: #8a94a3;
+  --amp-wave: #5b6577;
+
+  /* Accent: Pedro picks one in Settings; cyan is the default */
+  --amp-accent: #22d3ee;
+  --amp-accent-cyan: #22d3ee;
+  --amp-accent-yellow: #ffd229;
+  --amp-accent-violet: #a78bfa;
+  --amp-accent-green: #3ddc84;
+
+  /* Status */
+  --amp-ok: #3ddc84;
+  --amp-ok-soft: #86efac;
+  --amp-warn: #f59e0b;
+  --amp-warn-soft: #fcd34d;
+  --amp-danger: #ef4444;
+  --amp-danger-soft: #fca5a5;
+  --amp-info: #3b82f6;
+
+  /* Shape */
+  --amp-radius-xs: 4px;
+  --amp-radius-sm: 7px;
+  --amp-radius: 10px;
+  --amp-radius-md: 12px;
+  --amp-radius-lg: 14px;
+  --amp-radius-xl: 18px;
+  --amp-radius-pill: 999px;
+
+  /* Type */
+  --amp-font: Inter, system-ui, sans-serif;
+  --amp-font-display: 'Space Grotesk', Inter, sans-serif;
+  --amp-label: 700 11px/1.2 var(--amp-font);
+  --amp-label-spacing: 1px;
+
+  /* Motion: movement eases in and out; things appearing ease out; popovers start at 0.95 */
+  --amp-ease-in-out: cubic-bezier(.65, 0, .35, 1);
+  --amp-ease-out: cubic-bezier(.22, 1, .36, 1);
+  --amp-ease-in: cubic-bezier(.64, 0, .78, 0);
+  --amp-dur-fast: 140ms;
+  --amp-dur: 220ms;
+  --amp-dur-slow: 320ms;
+  --amp-pop-scale: .95; --amp-focus-scale: .985; --amp-focus-blur: 3px;
+  --amp-hold-ms: 900ms;
+  --amp-shadow-menu: 0 24px 60px #000c;
+  --amp-scrim: rgba(5, 7, 10, .45);
+}
+
+:root[data-accent='yellow'] { --amp-accent: var(--amp-accent-yellow); }
+:root[data-accent='violet'] { --amp-accent: var(--amp-accent-violet); }
+:root[data-accent='green'] { --amp-accent: var(--amp-accent-green); }
+
+html, body {
+  margin: 0;
+  background: var(--amp-bg);
+  color: var(--amp-text);
+  font: 14px/1.4 var(--amp-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+:focus-visible { outline: 2px solid var(--amp-accent); outline-offset: 2px; }
+
+.amp-label {
+  font: var(--amp-label);
+  letter-spacing: var(--amp-label-spacing);
+  color: var(--amp-text-dim);
+  text-transform: uppercase;
+}
+
+.amp-display {
+  font-family: var(--amp-font-display);
+  font-weight: 700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0s !important; transition-duration: 0s !important; }
+}
