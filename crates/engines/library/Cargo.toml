@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+schemars = "0.8.22"
 lofty = "0.25"
 sha2 = "0.10"
 tempfile = "3"

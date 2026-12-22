@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "android"))]
+mod fake;
 mod starter;
 use amp_addons::{archive::inspect, pack::pack};
 use std::{env, path::Path, process::ExitCode};
@@ -5,6 +7,13 @@ use std::{env, path::Path, process::ExitCode};
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        #[cfg(not(target_os="android"))]
+        [cmd,file,flag] if cmd=="run" && flag=="--fake-core"=>fake::run(Path::new(file),None),
+        #[cfg(not(target_os="android"))]
+        [cmd,file,flag,call,method,params] if cmd=="run" && flag=="--fake-core" && call=="--call"=>{
+            let value=serde_json::from_str(params.to_str().ok_or("Use UTF-8 JSON")?).map_err(|_|"Check the JSON parameters")?;
+            fake::run(Path::new(file),Some((method.to_str().ok_or("Use a UTF-8 method name")?,value)))
+        }
         [cmd,id,flag,kinds] if cmd=="new" && flag=="--kind"=>starter::create(id.to_str().ok_or("Use a valid community ID")?,kinds.to_str().ok_or("Use a valid kind")?),
         [cmd, file] if cmd == "check" => {
             let manifest = inspect(Path::new(file))?;
@@ -20,7 +29,7 @@ fn run() -> Result<(), String> {
             pack(Path::new(dir), Path::new(file))
         }
         _ => Err(
-            "Use amp-addon new <id> --kind engine,screen.web, amp-addon check <file.ampaddon> or amp-addon pack <folder> --out <file.ampaddon>"
+            "Use amp-addon new <id> --kind engine,screen.web, amp-addon check <file.ampaddon> amp-addon pack <folder> --out <file.ampaddon> or amp-addon run <file.ampaddon> --fake-core [--call <method> <json>]"
                 .into(),
         ),
     }
