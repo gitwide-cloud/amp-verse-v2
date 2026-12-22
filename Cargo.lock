@@ -71,9 +71,14 @@ version = "2.0.0-alpha.14"
 dependencies = [
  "amp-addons",
  "amp-api",
+ "amp-core",
+ "amp-library",
+ "amp-pcm",
+ "amp-player",
  "png",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -385,6 +390,7 @@ dependencies = [
  "ctor 0.4.3",
  "image",
  "lofty",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",

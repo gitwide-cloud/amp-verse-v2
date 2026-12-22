@@ -81,7 +81,7 @@ pub fn create(id: &str, kinds: &str) -> Result<(), String> {
         fs::write(
             root.join("README.md"),
             format!(
-                "# {id}\n\nRun `cargo build --release` from this project folder. Copy `target/release/{exe}` to `package/{entry}`. Check the publisher, license notices, icon and README before distribution.\n\n```\namp-addon pack package --out {id}.ampaddon\namp-addon check {id}.ampaddon\n```\n"
+                "# {id}\n\nRun `cargo build --release` from this project folder. Copy `target/release/{exe}` to `package/{entry}`. Check the publisher, license notices, icon and README before distribution.\n\n```\namp-addon pack package --out {id}.ampaddon\namp-addon check {id}.ampaddon\namp-addon run {id}.ampaddon --fake-core --call ping {{}}\n```\n"
             ),
         )?;
         Ok(())

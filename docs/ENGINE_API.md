@@ -446,3 +446,9 @@ The manager announces `addons.changed` with the affected id and `addons.unavaila
 #### Add-on call history
 
 `addons.log {id}` is LocalUi only with a 5000 ms deadline. It returns at most 500 retained calls for the installed add-on, newest first. Each AddonCall has unix_ms, method, outcome and elapsed_ms. Only registered built-in method names are recorded. Unrecognized targets appear as unlisted. The host counts stderr bytes and discards the text to keep private diagnostics out of logs. The shared logs/addons.log rotates at 5 MB with two older files.
+
+### Testing community engines
+
+Declare Library in `uses` and request `library.read` to call `stats`, `songs`, `song` and `artwork`. Their manifest entries include parameter and reply schemas and examples. Folder access and metadata writes remain closed to add-ons.
+
+Run `amp-addon run example.ampaddon --fake-core` to import, start and stop a trusted native package in a temporary profile. Append `--call ping '{}'` to invoke an export and print its JSON result. The fixture queues one generated WAV on a null output. It grants only requested permissions among `library.read`, `player.read` and `player.control`. The native executable still has your account's OS access.

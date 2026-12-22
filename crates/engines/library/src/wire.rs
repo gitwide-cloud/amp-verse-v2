@@ -10,22 +10,24 @@ pub struct Rescan {
     #[ts(optional)]
     pub folder: Option<String>,
 }
-#[derive(Deserialize, TS)]
+#[derive(schemars::JsonSchema, Deserialize, TS)]
 pub struct Songs {
     #[ts(optional)]
     pub query: Option<String>,
     #[ts(optional)]
     pub sort: Option<String>,
     pub offset: usize,
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: usize,
 }
-#[derive(Deserialize, TS)]
+#[derive(schemars::JsonSchema, Deserialize, TS)]
 pub struct SongParams {
     pub id: String,
 }
-#[derive(Deserialize, TS)]
+#[derive(schemars::JsonSchema, Deserialize, TS)]
 pub struct Artwork {
     pub id: String,
+    #[schemars(range(min = 1, max = 1024))]
     pub size: u32,
 }
 #[derive(Deserialize, TS)]
@@ -40,7 +42,7 @@ pub struct SetCues {
     #[ts(type = "Cue[]")]
     pub cues: Value,
 }
-#[derive(Deserialize, Serialize, TS)]
+#[derive(schemars::JsonSchema, Deserialize, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Analysis {
     Done,
@@ -50,13 +52,13 @@ pub enum Analysis {
     Running,
     Failed,
 }
-#[derive(Serialize, TS)]
+#[derive(schemars::JsonSchema, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Match {
     Exact,
     Fuzzy,
 }
-#[derive(Serialize, TS)]
+#[derive(schemars::JsonSchema, Serialize, TS)]
 pub struct SongRow {
     pub artist: Option<String>,
     pub bpm: Option<f64>,
@@ -74,13 +76,13 @@ pub struct SongRow {
     pub path: String,
     pub size: u64,
 }
-#[derive(Serialize, TS)]
+#[derive(schemars::JsonSchema, Serialize, TS)]
 pub struct Page {
     pub did_you_mean: Option<String>,
     pub total: usize,
     pub songs: Vec<SongRow>,
 }
-#[derive(Serialize, Deserialize, TS)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, TS)]
 pub struct Tags {
     #[ts(optional = nullable)]
     pub title: Option<String>,
@@ -97,7 +99,7 @@ pub struct Tags {
     #[ts(optional = nullable)]
     pub rating: Option<u8>,
 }
-#[derive(Serialize, Deserialize, TS)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, TS)]
 pub struct Cue {
     pub id: String,
     pub label: String,
@@ -106,14 +108,14 @@ pub struct Cue {
     #[ts(optional = nullable)]
     pub number: Option<u16>,
 }
-#[derive(Serialize, Deserialize, TS)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, TS)]
 pub struct Preparation {
     pub bpm: Option<f64>,
     pub key: Option<String>,
     pub cue_in: f64,
     pub cue_out: Option<f64>,
 }
-#[derive(Serialize, TS)]
+#[derive(schemars::JsonSchema, Serialize, TS)]
 pub struct Song {
     pub id: String,
     pub title: String,
@@ -123,7 +125,7 @@ pub struct Song {
     pub cues: Vec<Cue>,
     pub preparation: Preparation,
 }
-#[derive(Serialize, TS)]
+#[derive(schemars::JsonSchema, Serialize, TS)]
 pub struct Stats {
     pub devices: usize,
     pub analysed: Option<usize>,
