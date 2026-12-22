@@ -19,13 +19,16 @@
       #amp-boot .status { min-height: 1.4em; text-align: center; max-width: 80vw; opacity: .85; }
       #amp-boot button { margin-top: 4px; padding: 8px 14px; border: 1px solid #5a3d12; border-radius: 10px; background: #1a0f02; color: #f2d9a8; font: inherit; cursor: pointer; display: none; }
       #amp-boot.stuck button { display: inline-block; }
-      @media (prefers-reduced-motion: reduce) { #amp-boot .anim { display: none; } #amp-boot .still { display: block !important; } }
+      /* The still frame is hidden by this stylesheet, not a style="" attribute: the app's CSP (Tauri adds hashes,
+         which switches off 'unsafe-inline') ignores style attributes, and both images showed. */
+      #amp-boot .still { display: none; }
+      @media (prefers-reduced-motion: reduce) { #amp-boot .anim { display: none; } #amp-boot .still { display: block; } }
     </style>
   </head>
   <body>
     <div id="amp-boot" role="status" aria-live="polite" aria-label="AMP Verse is starting">
       <picture class="anim"><source type="image/webp" srcset="/boot.webp" /><img src="/boot.gif" alt="" /></picture>
-      <img class="still" src="/boot-still.png" alt="" style="display:none" />
+      <img class="still" src="/boot-still.png" alt="" />
       <div class="status">Starting AMP Verse…</div>
       <button type="button" id="amp-boot-retry">Try again</button>
     </div>
