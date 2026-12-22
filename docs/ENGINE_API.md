@@ -62,6 +62,7 @@ All methods allow LocalUi. The song, songs and folders methods also allow Engine
 | add_folder | {path} absolute directory | null. Registers the folder. Call rescan to index it. |
 | remove_folder | {path} | null. Drops the index and registration without removing files. |
 | folders | {} | Array of registered paths |
+| browse | {path?} | BrowseResult. LocalUi only. Empty path lists places on the host, registered folders first. An absolute path returns its canonical path, parent, up to 2,000 naturally sorted directories, audio_here and truncated. Direct song counts stop at 999 and are null for links or when the 300 ms budget expires. Drive timeout is 3 s. |
 | rescan | {folder?} | Stats after scanning one registered folder or all folders |
 | songs | {query?, sort?, offset, limit} | Page with total and songs. Offset starts at zero. Limit is 1 to 1,000. |
 | song | {id} | Song with tags, manual cues and preparation summary |

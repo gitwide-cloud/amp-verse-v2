@@ -1,4 +1,5 @@
 mod analysis;
+mod browse;
 mod catalog;
 mod journal;
 mod metadata;
@@ -301,6 +302,7 @@ impl LibraryEngine {
         }
         let p = req.params;
         match req.method.as_str() {
+            "browse" => browse::browse(parse(p)?, self.folders.clone(), ctx).await,
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" => Ok(self.stats()),
             "sync_catalog" => {
@@ -603,6 +605,7 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "browse",
                 "add_folder",
                 "remove_folder",
                 "folders",

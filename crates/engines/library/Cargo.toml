@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+dirs = "6"
 schemars = "0.8.22"
 lofty = "0.25"
 sha2 = "0.10"
@@ -15,7 +16,7 @@ amp-engine-sdk = { path="../../amp-engine-sdk" }
 async-trait = "0.1"
 serde = { version="1", features=["derive"] }
 serde_json = "1"
-tokio = { version="1", features=["rt"] }
+tokio = { version="1", features=["rt","time"] }
 ts-rs = { version="12", features=["serde-json-impl"] }
 base64 = "0.22"
 image = { version="0.25", default-features=false, features=["jpeg","png","webp"] }
@@ -24,3 +25,6 @@ image = { version="0.25", default-features=false, features=["jpeg","png","webp"]
 ctor = "0.4"
 
 tokio = { version="1", features=["macros","rt-multi-thread"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys={version="0.61",features=["Win32_Storage_FileSystem"]}

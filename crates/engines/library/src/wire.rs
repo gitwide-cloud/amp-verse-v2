@@ -179,3 +179,44 @@ pub struct CatalogSummary {
     pub revision: String,
     pub total: usize,
 }
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseParams {
+    #[ts(optional)]
+    pub path: Option<String>,
+}
+#[derive(Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceKind {
+    Music,
+    Home,
+    Desktop,
+    Downloads,
+    Drive,
+    Network,
+    Root,
+}
+#[derive(Serialize, TS)]
+pub struct Place {
+    pub name: String,
+    pub path: String,
+    pub kind: PlaceKind,
+    pub added: bool,
+}
+#[derive(Serialize, TS)]
+pub struct BrowseDir {
+    pub name: String,
+    pub path: String,
+    pub songs: Option<u32>,
+    pub added: bool,
+}
+#[derive(Serialize, TS, Default)]
+pub struct BrowseResult {
+    pub path: Option<String>,
+    pub parent: Option<String>,
+    pub places: Vec<Place>,
+    pub dirs: Vec<BrowseDir>,
+    pub audio_here: u32,
+    pub truncated: bool,
+}
