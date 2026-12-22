@@ -16,17 +16,15 @@ The Unsigned Android workflow runs the same script for both editions on hosted L
 
 ## Manual signing by Pedro
 
-Set AMP_ANDROID_KEYSTORE to your existing keystore path and AMP_ANDROID_ALIAS to its alias. Set ANDROID_BUILD_TOOLS_VERSION to the installed version, such as 35.0.0. Choose lite or full. Enter credentials interactively when prompted.
+Save only your trusted unsigned APKs in `target/android`. Verify downloads against the Android checksums on the release. Use PowerShell 7.3+, Java on PATH and Android SDK Build Tools 35 or newer. Set `ANDROID_HOME`, `ANDROID_BUILD_TOOLS_VERSION`, `AMP_ANDROID_KEYSTORE` (existing keystore outside the repository) and `AMP_ANDROID_ALIAS`. Use the same signing certificate for both editions and all add-on APKs.
+
+From the repository root, preview the output names, then sign locally.
 
 ```powershell
-$PSNativeCommandUseErrorActionPreference = $true
-$ErrorActionPreference = "Stop"
-$edition = "full"
-$tools = Join-Path $env:ANDROID_HOME "build-tools/$env:ANDROID_BUILD_TOOLS_VERSION"
-$base = "target/android/amp-verse-$edition"
-& "$tools/zipalign.exe" -P 16 -v 4 "$base-unsigned.apk" "$base-aligned.apk"
-& "$tools/apksigner.bat" sign --ks $env:AMP_ANDROID_KEYSTORE --ks-key-alias $env:AMP_ANDROID_ALIAS --out "$base.apk" "$base-aligned.apk"
-& "$tools/apksigner.bat" verify --verbose "$base.apk"
+./tools/sign-android.ps1 -Folder ./target/android -WhatIf
+./tools/sign-android.ps1 -Folder ./target/android
 ```
+
+The script prompts once, uses the keystore password on standard input, and expects the key to use that same password. Each signed APK appears next to its unsigned original after verification. Existing outputs block the batch. Choose one edition to install. Neither signing nor preview installs anything.
 
 Android documents [alignment](https://developer.android.com/tools/zipalign) and [APK signing](https://developer.android.com/tools/apksigner). Align before signing. Emulator validation remains pending.
