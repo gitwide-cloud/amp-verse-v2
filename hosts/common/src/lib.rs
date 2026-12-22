@@ -9,8 +9,6 @@ pub enum Host {
 }
 
 pub async fn start(host: Host) -> io::Result<Core> {
-    #[cfg(any(not(any(feature = "full", feature = "server")), target_os = "android"))]
-    let _ = host;
     let profile = std::env::var_os("AMP_TEST_PROFILE")
         .map(PathBuf::from)
         .or_else(|| {
@@ -23,32 +21,44 @@ pub async fn start(host: Host) -> io::Result<Core> {
             })
         })
         .ok_or_else(|| io::Error::other("Profile directory unavailable"))?;
+    start_at(host, profile).await
+}
+pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
+    #[cfg(any(not(feature = "full"), target_os = "android"))]
+    let _ = host;
+    #[cfg(feature = "full")]
+    amp_server_engine::apply_pending(&profile)
+        .map_err(|_| io::Error::other("Could not restore profile"))?;
     let core = Core::new(profile)?;
-    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    #[cfg(feature = "lite")]
     core.install(amp_demo::Demo::default)
         .await
         .map_err(|_| io::Error::other("Demo engine failed to start"))?;
-    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    #[cfg(feature = "lite")]
     core.install(amp_library::LibraryEngine::default)
         .await
         .map_err(|_| io::Error::other("Library failed to start"))?;
-    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    #[cfg(feature = "lite")]
     core.install(amp_player::Player::default)
         .await
         .map_err(|_| io::Error::other("Player failed to start"))?;
-    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    #[cfg(feature = "lite")]
     core.install(amp_playlists::Playlists::default)
         .await
         .map_err(|_| io::Error::other("Playlists failed to start"))?;
-    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    #[cfg(feature = "lite")]
+    core.install(|| amp_stems::Stems::new(!cfg!(feature = "full")))
+        .await
+        .map_err(|_| io::Error::other("Stems failed to start"))?;
+    #[cfg(feature = "lite")]
     core.install(amp_podcasts::Podcasts::default)
         .await
         .map_err(|_| io::Error::other("Podcasts failed to start"))?;
-    #[cfg(any(feature = "lite", feature = "full", feature = "server"))]
+    #[cfg(feature = "lite")]
     core.install(|| amp_ui::Ui)
         .await
         .map_err(|_| io::Error::other("UI engine failed to start"))?;
-    #[cfg(all(any(feature = "full", feature = "server"), not(target_os = "android")))]
+    #[cfg(all(feature = "lite", not(target_os = "android")))]
     {
         core.install(amp_genius_quick::Quick::default)
             .await
@@ -57,7 +67,7 @@ pub async fn start(host: Host) -> io::Result<Core> {
             .await
             .map_err(|_| io::Error::other("Deep analysis failed to start"))?;
     }
-    #[cfg(any(feature = "full", feature = "server"))]
+    #[cfg(feature = "lite")]
     core.install(move || {
         #[cfg(target_os = "android")]
         let role = amp_genius::Role::Phone;
@@ -70,6 +80,54 @@ pub async fn start(host: Host) -> io::Result<Core> {
     })
     .await
     .map_err(|_| io::Error::other("Genius failed to start"))?;
+    #[cfg(feature = "cast")]
+    core.install(amp_cast::Cast::default)
+        .await
+        .map_err(|_| io::Error::other("cast failed to start"))?;
+    #[cfg(all(not(target_os = "android"), any(feature = "remote", feature = "cast")))]
+    core.install(amp_discord::Discord::default)
+        .await
+        .map_err(|_| io::Error::other("discord failed to start"))?;
+    #[cfg(feature = "remote")]
+    core.install(amp_remote::Remote::default)
+        .await
+        .map_err(|_| io::Error::other("remote failed to start"))?;
+    #[cfg(feature = "lab")]
+    {
+        core.install(|| amp_lab::Filters)
+            .await
+            .map_err(|_| io::Error::other("Lab filters failed to start"))?;
+        core.install(amp_lab::Lab::default)
+            .await
+            .map_err(|_| io::Error::other("lab failed to start"))?;
+    }
+    #[cfg(feature = "downloader")]
+    core.install(|| {
+        std::env::var_os("AMP_TRUSTED_PROVIDERS")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(amp_downloader::Downloader::trusted)
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(|_| io::Error::other("downloader failed to start"))?;
+    #[cfg(feature = "dj")]
+    {
+        #[cfg(feature = "lab")]
+        let make_dj = || amp_dj::Dj::with_filters("lab", amp_lab::deck_filters);
+        #[cfg(not(feature = "lab"))]
+        let make_dj = amp_dj::Dj::default;
+        core.install(make_dj)
+            .await
+            .map_err(|_| io::Error::other("DJ failed to start"))?;
+        core.install(amp_dj_ai::DjAi::default)
+            .await
+            .map_err(|_| io::Error::other("Automatic DJ failed to start"))?;
+    }
+    #[cfg(feature = "full")]
+    core.install(move || amp_server_engine::Server::new(matches!(host, Host::Server)))
+        .await
+        .map_err(|_| io::Error::other("Server engine failed to start"))?;
     Ok(core)
 }
 
@@ -135,4 +193,93 @@ mod tests {
         assert!(!topics.accepts("demo.clock"));
         assert!(topics.accepts("core.engines"));
     }
+}
+
+#[cfg(all(test, any(feature = "full", feature = "server", feature = "lite")))]
+#[tokio::test]
+async fn build_manifest_and_private_calls() {
+    use amp_api::{ErrorCode, Outcome, Request};
+    let dir = tempfile::tempdir().unwrap();
+    let core = start_at(Host::Server, dir.path().into()).await.unwrap();
+    let call = |engine: &str, method: &str| {
+        core.request(
+            Request {
+                id: 1,
+                engine: engine.parse().unwrap(),
+                method: method.into(),
+                params: serde_json::json!({}),
+                origin: Origin::LocalUi,
+            },
+            Origin::LocalUi,
+        )
+    };
+    let Outcome::Ok(rows) = call("core", "manifest").await.outcome else {
+        panic!("missing manifest")
+    };
+    let full = cfg!(feature = "full");
+    let local = !cfg!(target_os = "android");
+    for (id, expected) in [
+        ("stems", true),
+        ("server", full),
+        ("dj", cfg!(feature = "dj")),
+        ("dj.ai", cfg!(feature = "dj")),
+        ("genius", true),
+        ("cast", cfg!(feature = "cast")),
+        ("remote", cfg!(feature = "remote")),
+        ("lab", cfg!(feature = "lab")),
+        ("lab.filters", cfg!(feature = "lab")),
+        ("downloader", cfg!(feature = "downloader")),
+        (
+            "discord",
+            cfg!(any(feature = "cast", feature = "remote")) && local,
+        ),
+        ("quick", local),
+        ("deep", local),
+    ] {
+        assert_eq!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == id && v["state"] == "running"),
+            expected,
+            "{id}"
+        );
+    }
+    if cfg!(feature = "lab") {
+        assert!(
+            matches!(call("lab.filters","list").await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+        assert!(matches!(
+            call("lab", "projects").await.outcome,
+            Outcome::Ok(_)
+        ));
+    }
+    if cfg!(feature = "dj") {
+        let Outcome::Ok(filters) = call("dj", "filters").await.outcome else {
+            panic!("DJ filters unavailable")
+        };
+        let filters = filters.as_array().unwrap();
+        assert!(filters.contains(&serde_json::json!("set_echo")));
+        assert_eq!(
+            filters.contains(&serde_json::json!("set_auto_tune")),
+            cfg!(feature = "lab")
+        );
+        for (id, method) in [("dj", "state"), ("dj.ai", "plan"), ("genius", "queue")] {
+            assert!(
+                matches!(call(id, method).await.outcome, Outcome::Ok(_)),
+                "{id}"
+            );
+        }
+        assert!(
+            matches!(call("dj","transition").await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+    }
+    if local {
+        for (id, m) in [("quick", "scan"), ("deep", "analyze")] {
+            assert!(
+                matches!(call(id,m).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+            );
+        }
+    }
+    core.stop().await;
 }

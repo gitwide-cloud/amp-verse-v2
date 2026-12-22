@@ -1,0 +1,493 @@
+use super::*;
+use std::f32::consts::{FRAC_PI_2, TAU};
+pub const RATE: f64 = 48000.;
+pub struct Parts {
+    pub vocals: Vec<f32>,
+    pub drums: Option<Vec<f32>>,
+    pub gains: [f32; 3],
+}
+pub struct Audio {
+    pub parts: Option<Parts>,
+    pub song: String,
+    pub samples: Vec<f32>,
+    pub key: Option<String>,
+    pub bpm: Option<f64>,
+    pub cues: Vec<(u16, f64)>,
+}
+impl Audio {
+    pub fn frames(&self) -> usize {
+        self.samples.len() / 2
+    }
+    fn read(&self, pos: f64) -> [f32; 2] {
+        if pos < 0. || pos >= self.frames() as f64 {
+            return [0.; 2];
+        }
+        let frame = pos as usize;
+        let next = (frame + 1).min(self.frames() - 1);
+        let mix = |i: usize| {
+            let original = self.samples[i];
+            let Some(parts) = &self.parts else {
+                return original;
+            };
+            let [voice, backing, drums] = parts.gains;
+            original * backing
+                + parts.vocals[i] * (voice - backing)
+                + parts
+                    .drums
+                    .as_ref()
+                    .map_or(0., |d| d[i] * (drums - backing))
+        };
+        std::array::from_fn(|i| {
+            let a = mix(frame * 2 + i);
+            a + (mix(next * 2 + i) - a) * pos.fract() as f32
+        })
+    }
+}
+// Two overlapping grains keep the pitch fixed while the source clock changes speed.
+#[derive(Default)]
+struct Stretch {
+    age: usize,
+    left: f64,
+    right: f64,
+}
+impl Stretch {
+    const HOP: usize = 1024;
+    fn read(&mut self, audio: &Audio, pos: f64) -> [f32; 2] {
+        if self.age == 0 {
+            self.left = pos - Self::HOP as f64;
+            self.right = pos;
+        }
+        if self.age == Self::HOP {
+            self.left = self.right;
+            self.age = 0;
+            // Align adjacent grains by stereo waveform distance around the requested source time.
+            let cost = |offset: i32| {
+                let mut error = 0.;
+                for n in (0..256).step_by(8) {
+                    let a = audio.read(self.left + (n + Self::HOP) as f64);
+                    let b = audio.read(pos + f64::from(offset) + n as f64);
+                    error += (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);
+                }
+                error + 0.0000001 * (offset as f32).powi(2)
+            };
+            let mut best = 0;
+            let mut min = cost(0);
+            for step in [16, 1] {
+                let center = best;
+                for d in -16..=16 {
+                    let offset = center + step * d;
+                    let error = cost(offset);
+                    if error < min {
+                        min = error;
+                        best = offset;
+                    }
+                }
+            }
+            self.right = pos + f64::from(best);
+        }
+        let a = audio.read(self.left + (self.age + Self::HOP) as f64);
+        let b = audio.read(self.right + self.age as f64);
+        let blend = (FRAC_PI_2 * self.age as f32 / Self::HOP as f32)
+            .sin()
+            .powi(2);
+        self.age += 1;
+        std::array::from_fn(|ch| a[ch] + (b[ch] - a[ch]) * blend)
+    }
+}
+
+#[derive(Default)]
+pub struct Delay {
+    frames: Vec<[f32; 2]>,
+    pos: usize,
+    ready: bool,
+    pub ms: u32,
+    pub feedback: f32,
+    pub mix: f32,
+}
+impl Delay {
+    pub fn clear(&mut self) {
+        self.pos = 0;
+        self.ready = false;
+    }
+    pub fn process(&mut self, pair: &mut [f32; 2]) {
+        if self.mix == 0. {
+            return;
+        }
+        let slot = &mut self.frames[self.pos];
+        for ch in 0..2 {
+            let delayed = if self.ready { slot[ch] } else { 0. };
+            slot[ch] = pair[ch] + delayed * self.feedback;
+            pair[ch] += delayed * self.mix;
+        }
+        self.pos += 1;
+        if self.pos == self.frames.len() {
+            self.pos = 0;
+            self.ready = true;
+        }
+    }
+}
+impl Delay {
+    pub fn configure(
+        &mut self,
+        delay_ms: u32,
+        feedback: f32,
+        mix: f32,
+    ) -> Result<(), &'static str> {
+        if !(1..=2000).contains(&delay_ms)
+            || !(0.0..=0.95).contains(&feedback)
+            || !(0.0..=1.).contains(&mix)
+        {
+            return Err("Invalid effect settings.");
+        }
+        let delay = self;
+        if delay.ms != delay_ms || mix == 0. {
+            delay.clear();
+        }
+        if mix > 0. {
+            delay
+                .frames
+                .resize(delay_ms as usize * (RATE as usize / 1000), [0.; 2]);
+        }
+        delay.ms = delay_ms;
+        delay.feedback = feedback;
+        delay.mix = mix;
+        Ok(())
+    }
+}
+
+impl Delay {
+    pub fn new() -> Self {
+        Self {
+            ms: 250,
+            ..Default::default()
+        }
+    }
+}
+
+pub struct Voice {
+    pub audio: Option<Audio>,
+    pub playing: bool,
+    brake_left: u32,
+    brake_total: u32,
+    pub pos: f64,
+    pub rate: f64,
+    pub locked: bool,
+    pub fader: f32,
+    pub eq: [f32; 3],
+    pub hz: f32,
+    pub high_pass: bool,
+    pub effects: Option<Box<dyn amp_filter_api::Processor>>,
+    echo: Delay,
+    low: [f32; 2],
+    high: [f32; 2],
+    filter: [f32; 2],
+    stretch: Stretch,
+}
+impl Default for Voice {
+    fn default() -> Self {
+        Self {
+            audio: None,
+            playing: false,
+            brake_left: 0,
+            brake_total: 0,
+            pos: 0.,
+            rate: 1.,
+            locked: false,
+            fader: 1.,
+            eq: [0.; 3],
+            hz: 20000.,
+            high_pass: false,
+            effects: None,
+            echo: Delay::new(),
+            low: [0.; 2],
+            high: [0.; 2],
+            filter: [0.; 2],
+            stretch: Stretch::default(),
+        }
+    }
+}
+impl Voice {
+    pub fn load(&mut self, audio: Audio) {
+        *self = Self {
+            audio: Some(audio),
+            ..Default::default()
+        };
+    }
+    pub fn brake(&mut self, ms: u32) -> Result<(), ApiError> {
+        if !self.playing || !(10..=5000).contains(&ms) {
+            return Err(bad());
+        }
+        if self.brake_left == 0 {
+            self.brake_total = ms * (RATE as u32 / 1000);
+            self.brake_left = self.brake_total;
+            self.stretch = Stretch::default();
+        }
+        Ok(())
+    }
+    pub fn pause(&mut self) {
+        self.playing = false;
+        self.brake_left = 0;
+    }
+    pub fn seek(&mut self, pos: f64) {
+        self.brake_left = 0;
+        self.pos = pos;
+        self.low = [0.; 2];
+        self.high = [0.; 2];
+        self.filter = [0.; 2];
+        if let Some(f) = &mut self.effects {
+            f.clear();
+        }
+        self.echo.clear();
+        self.stretch = Stretch::default();
+    }
+    pub fn state(&self) -> DeckState {
+        let fx = self
+            .effects
+            .as_ref()
+            .map(|f| f.settings())
+            .unwrap_or_default();
+        DeckState {
+            song: self.audio.as_ref().map(|a| a.song.clone()),
+            stem_gains: self
+                .audio
+                .as_ref()
+                .and_then(|a| a.parts.as_ref())
+                .map(|p| p.gains[..if p.drums.is_some() { 3 } else { 2 }].to_vec())
+                .unwrap_or_default(),
+            playing: self.playing,
+            brake_remaining_ms: self.brake_left.div_ceil(RATE as u32 / 1000),
+            seconds: self.pos / RATE,
+            duration: self.audio.as_ref().map_or(0, Audio::frames) as f64 / RATE,
+            bpm: self.audio.as_ref().and_then(|a| a.bpm),
+            rate: self.rate,
+            key_lock: self.locked,
+            eq: self.eq,
+            fader: self.fader,
+            filter_hz: self.hz,
+            filter_high_pass: self.high_pass,
+            auto_tune_strength: fx.auto_tune_strength,
+            auto_tune_key: self.audio.as_ref().and_then(|a| a.key.clone()),
+            robot_hz: fx.robot_hz,
+            robot_mix: fx.robot_mix,
+            flanger_rate_hz: fx.flanger_rate_hz,
+            flanger_depth_ms: fx.flanger_depth_ms,
+            flanger_mix: fx.flanger_mix,
+            reverb_decay_ms: fx.reverb_decay_ms,
+            reverb_mix: fx.reverb_mix,
+            echo_delay_ms: self.echo.ms,
+            echo_feedback: self.echo.feedback,
+            echo_mix: self.echo.mix,
+            lofi_bits: fx.lofi_bits,
+            lofi_hold_frames: fx.lofi_hold_frames,
+            lofi_mix: fx.lofi_mix,
+        }
+    }
+    fn frame(&mut self) -> [f32; 2] {
+        if !self.playing {
+            return [0.; 2];
+        }
+        let Some(audio) = self.audio.as_ref() else {
+            return [0.; 2];
+        };
+        let end = audio.frames() as f64;
+        let pair = if self.brake_left == 0 && self.locked && self.rate != 1. {
+            self.stretch.read(audio, self.pos)
+        } else {
+            audio.read(self.pos)
+        };
+        if self.brake_left > 0 {
+            // Integrate the linear slowdown at each frame midpoint.
+            self.pos +=
+                self.rate * (f64::from(self.brake_left) - 0.5) / f64::from(self.brake_total);
+            self.brake_left -= 1;
+            if self.brake_left == 0 {
+                self.pause();
+            }
+        } else {
+            self.pos += self.rate;
+        }
+        if self.pos >= end {
+            self.pause();
+            self.pos = end;
+        }
+        pair
+    }
+}
+// Port of v1's 200 Hz/2 kHz band split, dB gains and cutoff filter.
+#[derive(Clone, Copy)]
+struct Gains {
+    eq: [f32; 3],
+    cutoff: f32,
+}
+fn alpha(hz: f32) -> f32 {
+    1. - (-TAU * hz / RATE as f32).exp()
+}
+impl Voice {
+    fn gains(&self) -> Gains {
+        Gains {
+            eq: self.eq.map(|db| 10f32.powf(db.clamp(-24., 12.) / 20.)),
+            cutoff: alpha(self.hz),
+        }
+    }
+    pub fn set_echo(&mut self, fx: Echo) -> Result<(), ApiError> {
+        self.echo
+            .configure(fx.delay_ms, fx.feedback, fx.mix)
+            .map_err(|_| bad())
+    }
+    fn filtered(&mut self, g: Gains) -> [f32; 2] {
+        if !self.playing {
+            return [0.; 2];
+        }
+        // Fade the last 5 ms including delay tails.
+        let brake_gain = if self.brake_left == 0 {
+            1.
+        } else {
+            ((self.brake_left - 1) as f32 / (RATE as f32 * 0.005)).min(1.)
+        };
+        let frame = self.frame();
+        let mut pair: [f32; 2] = std::array::from_fn(|ch| {
+            self.low[ch] += alpha(200.) * (frame[ch] - self.low[ch]);
+            self.high[ch] += alpha(2000.) * (frame[ch] - self.high[ch]);
+            let value = self.low[ch] * g.eq[0]
+                + (self.high[ch] - self.low[ch]) * g.eq[1]
+                + (frame[ch] - self.high[ch]) * g.eq[2];
+            self.filter[ch] += g.cutoff * (value - self.filter[ch]);
+            if self.high_pass {
+                value - self.filter[ch]
+            } else if self.hz >= 20000. {
+                value
+            } else {
+                self.filter[ch]
+            }
+        });
+        if let Some(f) = &mut self.effects {
+            pair = f.before_echo(pair);
+        }
+        self.echo.process(&mut pair);
+        if let Some(f) = &mut self.effects {
+            pair = f.after_echo(pair);
+        }
+        pair.map(|s| s * self.fader * brake_gain)
+    }
+}
+struct Fade {
+    incoming: usize,
+    at: f64,
+    cue: f64,
+    frames: usize,
+    elapsed: usize,
+}
+pub struct Mixer {
+    pub decks: [Voice; 2],
+    pub cross: f32,
+    pub manual: bool,
+    pub pads: [Voice; 9],
+    fade: Option<Fade>,
+}
+impl Default for Mixer {
+    fn default() -> Self {
+        Self {
+            decks: Default::default(),
+            pads: Default::default(),
+            manual: true,
+            cross: 0.,
+            fade: None,
+        }
+    }
+}
+impl Mixer {
+    pub fn state(&self) -> State {
+        State {
+            a: self.decks[0].state(),
+            b: self.decks[1].state(),
+            manual: self.manual,
+            crossfader: self.cross,
+            scheduled: self.fade.as_ref().is_some_and(|f| f.elapsed == 0),
+            transitioning: self.transitioning(),
+        }
+    }
+    pub fn transitioning(&self) -> bool {
+        self.fade.as_ref().is_some_and(|f| f.elapsed > 0)
+    }
+    pub fn cancel(&mut self) {
+        self.fade = None;
+    }
+    pub fn schedule(&mut self, t: Transition) -> Result<(), ApiError> {
+        let incoming = t.deck as usize;
+        let a = &self.decks[1 - incoming];
+        let b = &self.decks[incoming];
+        let at = (t.at_seconds * RATE).round();
+        let cue = (t.cue_seconds * RATE).round();
+        if !a.playing
+            || b.playing
+            || !(0.0..=120.).contains(&t.duration)
+            || !(0.0..a.audio.as_ref().ok_or_else(bad)?.frames() as f64).contains(&at)
+            || !(0.0..b.audio.as_ref().ok_or_else(bad)?.frames() as f64).contains(&cue)
+        {
+            return Err(bad());
+        }
+        let frames = (t.duration * RATE).round() as usize;
+        let remaining =
+            ((a.audio.as_ref().unwrap().frames() as f64 - at.max(a.pos)) / a.rate).ceil() as usize;
+        // Metadata can overstate the decoded duration. Keep the incoming deck
+        // playing long enough to prepare its own exit after the handoff.
+        let incoming_frames =
+            ((b.audio.as_ref().unwrap().frames() as f64 - cue) / b.rate).ceil() as usize;
+        let frames = frames.min(incoming_frames / 2);
+        self.fade = Some(Fade {
+            incoming,
+            at: at.round(),
+            cue,
+            frames: frames.min(remaining).max(1),
+            elapsed: 0,
+        });
+        Ok(())
+    }
+    fn advance(&mut self) {
+        let Some(f) = self.fade.as_mut() else { return };
+        let incoming = f.incoming;
+        let from = 1 - incoming;
+        if self.decks[from].pos < f.at && self.decks[from].playing {
+            return;
+        }
+        if f.elapsed == 0 {
+            self.decks[incoming].seek(f.cue);
+            self.decks[incoming].playing = true;
+        }
+        f.elapsed += 1;
+        let sign = if incoming == 1 { 1. } else { -1. };
+        self.cross = sign * (2. * f.elapsed as f32 / f.frames as f32 - 1.);
+        if f.elapsed == f.frames {
+            self.decks[from].pause();
+            self.fade = None;
+        }
+    }
+    pub fn render(&mut self, buf: &mut [f32]) {
+        let gains = self.decks.each_ref().map(Voice::gains);
+        for pair in buf.as_chunks_mut::<2>().0 {
+            self.advance();
+            let phase = (self.cross + 1.) * 0.5 * FRAC_PI_2;
+            let a = self.decks[0].filtered(gains[0]);
+            let b = self.decks[1].filtered(gains[1]);
+            let mut mixed =
+                std::array::from_fn::<_, 2, _>(|i| a[i] * phase.cos() + b[i] * phase.sin());
+            for pad in &mut self.pads {
+                if pad.playing {
+                    let sample = pad.frame();
+                    for i in 0..2 {
+                        mixed[i] += sample[i] * 0.7;
+                    }
+                }
+            }
+            *pair = mixed.map(|v| v.clamp(-1., 1.));
+        }
+    }
+    pub fn live(&self) -> bool {
+        self.decks.iter().any(|d| d.playing)
+    }
+}
+pub fn preview_block(voice: &mut Voice, buf: &mut [f32]) {
+    for pair in buf.as_chunks_mut::<2>().0 {
+        *pair = voice.frame();
+    }
+}

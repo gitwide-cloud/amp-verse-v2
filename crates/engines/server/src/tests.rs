@@ -1,0 +1,537 @@
+use super::*;
+use amp_core::Core;
+async fn call(core: &Core, m: &str, p: Value) -> Result<Value> {
+    request(core, "server", m, p).await
+}
+async fn request(core: &Core, engine: &str, m: &str, p: Value) -> Result<Value> {
+    ok(core
+        .request(
+            Request {
+                id: 1,
+                engine: engine.parse().unwrap(),
+                method: m.into(),
+                params: p,
+                origin: Origin::LocalUi,
+            },
+            Origin::LocalUi,
+        )
+        .await
+        .outcome)
+}
+#[tokio::test]
+async fn client_process() {
+    let Ok(connect) = std::env::var("AMP_TEST_INVITE") else {
+        return;
+    };
+    let d = tempfile::tempdir().unwrap();
+    let core = Core::new(d.path().into()).unwrap();
+    core.install(|| Server::new(false)).await.unwrap();
+    call(&core, "connect", serde_json::from_str(&connect).unwrap())
+        .await
+        .unwrap();
+    core.install(amp_library::LibraryEngine::default)
+        .await
+        .unwrap();
+    let v = call(&core, "sync", json!({"since":0})).await.unwrap();
+    assert_eq!(v["remote"]["address"], "192.0.2.100:18791");
+    assert_eq!(
+        call(&core, "remote_status", json!({})).await.unwrap()["remote"],
+        v["remote"]
+    );
+    let summary = request(&core, "library", "sync_catalog", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(summary["total"], 101);
+    let page = request(&core, "library", "cached_catalog", json!({"offset":0}))
+        .await
+        .unwrap();
+    assert_eq!(page["next_offset"], 100);
+    assert_eq!(page["songs"].as_array().unwrap().len(), 100);
+    assert!(
+        page["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("path").is_none() && row.get("art").is_none())
+    );
+    let tail = request(
+        &core,
+        "library",
+        "cached_catalog",
+        json!({"offset":100,"revision":summary["revision"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tail["songs"].as_array().unwrap().len(), 1);
+    assert!(tail["next_offset"].is_null());
+    use sha2::{Digest, Sha256};
+    let tracks: Vec<CatalogTrack> = parse(tail["songs"].clone()).unwrap();
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&tracks).unwrap()));
+    let delta=call(&core,"sync",json!({"since":0,"catalog_offset":100,"catalog_revision":summary["revision"],"catalog_digest":digest})).await.unwrap();
+    assert_eq!(delta["catalog"]["reused_digest"], digest);
+    assert_eq!(delta["catalog"]["songs"], json!([]));
+    assert_eq!(
+        request(&core, "library", "sync_catalog", json!({}))
+            .await
+            .unwrap(),
+        summary
+    );
+    assert_eq!(
+        request(&core, "library", "cached_catalog", json!({"offset":100}))
+            .await
+            .unwrap(),
+        tail
+    );
+    core.stop().await;
+}
+
+#[test]
+fn connection_history_survives_restart_and_is_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = auth::Auth::open(dir.path()).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("devices.sqlite3")).unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+        INSERT INTO connections(time,peer,allowed,operation) SELECT i,'127.0.0.1',1,'sync' FROM n;",
+    )
+    .unwrap();
+    drop(conn);
+    db.record(Connection {
+        time: 501,
+        peer: "127.0.0.1".into(),
+        allowed: false,
+        operation: "unknown".into(),
+    })
+    .unwrap();
+    drop(db);
+    let reopened = auth::Auth::open(dir.path()).unwrap();
+    let rows = reopened.history(999).unwrap();
+    assert_eq!(rows.len(), 500);
+    assert_eq!(rows[499].time, 2);
+    assert!(!rows[0].allowed);
+    assert_eq!(reopened.history(1).unwrap()[0].time, 501);
+    assert!(reopened.history(0).unwrap().is_empty());
+    let count: i64 = rusqlite::Connection::open(dir.path().join("devices.sqlite3"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM connections", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 500);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_process_sync_and_revocation() {
+    let d = tempfile::tempdir().unwrap();
+    let core = Core::new(d.path().into()).unwrap();
+    core.install(|| Server::new(true)).await.unwrap();
+    core.install(amp_library::LibraryEngine::default)
+        .await
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let mut bytes = std::fs::read(amp_pcm::tone().path()).unwrap();
+    for n in 0..101u8 {
+        bytes[44] = n;
+        std::fs::write(folder.path().join(format!("Tone {n:03}.wav")), &bytes).unwrap();
+    }
+    request(
+        &core,
+        "library",
+        "add_folder",
+        json!({"path":folder.path()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        request(&core, "library", "rescan", json!({}))
+            .await
+            .unwrap()["songs"],
+        101
+    );
+    let invite = call(&core, "pair_start", json!({})).await.unwrap();
+    assert!(invite["qr_svg"].as_str().unwrap().contains("<svg"));
+    let ip = |addr: &str| json!({"mode":"manual","settings":{"address":addr}});
+    call(&core, "set_remote", ip("192.0.2.99:18791"))
+        .await
+        .unwrap();
+    call(&core, "set_remote", ip("192.0.2.100:18791"))
+        .await
+        .unwrap();
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::client_process"])
+        .env("AMP_TEST_INVITE", invite.to_string())
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    let devices = call(&core, "devices", json!({})).await.unwrap();
+    assert_eq!(devices.as_array().unwrap().len(), 1);
+    let log = call(&core, "connection_log", json!({"limit":2}))
+        .await
+        .unwrap();
+    assert_eq!(log[0]["operation"], "sync");
+    assert!(!log.to_string().contains(invite["code"].as_str().unwrap()));
+    call(&core, "revoke", json!({"device":devices[0]["id"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&core, "devices", json!({})).await.unwrap()[0]["revoked"],
+        true
+    );
+    assert!(
+        call(&core, "incoming", json!({"peer":"127.0.0.1:9","packet":{}}))
+            .await
+            .is_err()
+    );
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn companion_requires_grant_and_cannot_elevate() {
+    let root = tempfile::tempdir().unwrap();
+    let c = Core::new(root.path().into()).unwrap();
+    c.install(|| Server::new(true)).await.unwrap();
+    let invite = call(&c, "pair_start", json!({})).await.unwrap();
+    let key = auth::device_key().unwrap();
+    let paired = call(
+        &c,
+        "pair_finish",
+        json!({"code":invite["code"],"device_key":STANDARD.encode(key.verifying_key().to_bytes())}),
+    )
+    .await
+    .unwrap();
+    let id = paired["device"].as_str().unwrap();
+    let addr = parse(invite["address"].clone()).unwrap();
+    let cert = invite["certificate"].as_str().unwrap();
+    let action = |engine: &str, method: &str| {
+        auth::sign(
+            &key,
+            id,
+            "companion",
+            json!({"kind":"request","id":1,"engine":engine,"method":method,"params":{}}),
+            now(),
+        )
+    };
+    let send = |packet| transport::send(addr, cert, packet);
+    assert_eq!(
+        send(action("player", "pause")).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    call(&c, "allow_companion", json!({"device":id,"on":true}))
+        .await
+        .unwrap();
+    assert_eq!(
+        send(action("core", "settings.get")).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    assert_eq!(
+        send(auth::sign(&key, id, "sync", json!({"since":0}), now()))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    let _ = send(action("player", "pause")).await.unwrap_err();
+    let log = std::fs::read_to_string(root.path().join("logs/core.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.contains("player") && line.contains("companion"))
+    );
+    call(&c, "allow_companion", json!({"device":id,"on":false}))
+        .await
+        .unwrap();
+    assert_eq!(
+        send(action("player", "pause")).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    c.stop().await;
+}
+
+struct Player;
+#[async_trait::async_trait]
+impl Engine for Player {
+    fn manifest(&self) -> Manifest {
+        let mut spec = MethodSpec::local("seek");
+        spec.allowed = vec![OriginKind::Companion];
+        Manifest {
+            id: "player".parse().unwrap(),
+            version: "1.0.0".into(),
+            methods: vec![spec],
+            topics: vec![],
+            depends_on: vec![],
+        }
+    }
+    async fn start(&mut self, _: Ctx) -> Result<()> {
+        Ok(())
+    }
+    async fn stop(&mut self) {}
+    async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+        assert!(matches!(r.origin, Origin::Companion));
+        assert_eq!(r.params["seconds"], 12.345);
+        Outcome::Ok(Value::Null)
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Node and installed integrations/companion dependencies"]
+async fn node_companion_end_to_end() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    let c = Core::new(root.path().into()).unwrap();
+    c.install(|| Server::new(true)).await.unwrap();
+    c.install(|| Player).await.unwrap();
+    let invite = call(&c, "pair_start", json!({})).await.unwrap();
+    let script = r#"
+ import { generateKeyPairSync } from 'node:crypto'
+ import { connection,send,identity } from './client.js'
+ const {privateKey}=generateKeyPairSync('ed25519')
+ console.log(identity(privateKey).device_key)
+ for await (const bytes of process.stdin) {
+ const conn=connection(JSON.parse(bytes.toString()))
+ await send(conn,privateKey,{engine:'player',method:'seek',params:{seconds:12.345}},new AbortController().signal)
+ break
+ }
+ "#;
+    let mut child = tokio::process::Command::new(
+        std::env::var_os("AMP_TEST_NODE").unwrap_or_else(|| "node".into()),
+    )
+    .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../integrations/companion"))
+    .args(["--input-type=module", "-e", script])
+    .kill_on_drop(true)
+    .stdout(Stdio::piped())
+    .stdin(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let public = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap();
+    let paired = call(
+        &c,
+        "pair_finish",
+        json!({"device_key":public,"code":invite["code"]}),
+    )
+    .await
+    .unwrap();
+    call(
+        &c,
+        "allow_companion",
+        json!({"device":paired["device"],"on":true}),
+    )
+    .await
+    .unwrap();
+    let config = json!({"endpoint":format!("wss://{}/api",invite["address"].as_str().unwrap()),"certificate":invite["certificate"]});
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(config.to_string().as_bytes())
+        .await
+        .unwrap();
+    assert!(child.wait().await.unwrap().success());
+    let log = std::fs::read_to_string(root.path().join("logs/core.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|s| s.contains("companion") && s.contains("seek") && s.contains("ok"))
+    );
+    c.stop().await;
+}
+
+#[tokio::test]
+async fn catalog_sync_uses_core_and_drops_local_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), dir.path().join("engines/server"));
+    let p = sync_page(&ctx, parse(json!({"since":1})).unwrap())
+        .await
+        .unwrap();
+    assert!(p.get("catalog").is_none());
+    assert!(fake.calls.lock().unwrap().is_empty());
+    fake.replies.lock().unwrap().insert("library.share_catalog".into(),Outcome::Ok(json!({
+        "revision":"v1","total":102,"next_offset":101,"songs":[{"id":"track","title":"Tone","size":80,"path":"private-folder","art":"private-art"}]
+    })));
+    let page = sync_page(
+        &ctx,
+        parse(
+            json!({"since":1,"catalog_offset":100,"catalog_revision":"v1","catalog_digest":"old"}),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page["catalog"]["next_offset"], 101);
+    assert_eq!(page["catalog"]["songs"][0]["title"], "Tone");
+    assert!(!page.to_string().contains("private"));
+    assert_eq!(page["catalog"]["revision"], "v1");
+    assert_eq!(
+        fake.calls.lock().unwrap()[0].params,
+        json!({"offset":100,"revision":"v1","digest":"old"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paired_lan_controls_require_target_consent_and_keep_dj_optional() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let host = Core::new(a.path().into()).unwrap();
+    let client = Core::new(b.path().into()).unwrap();
+    host.install(|| Server::new(true)).await.unwrap();
+    client.install(|| Server::new(false)).await.unwrap();
+    host.install(amp_remote::Remote::default).await.unwrap();
+    let invite = call(&host, "pair_start", json!({})).await.unwrap();
+    let paired = call(&client, "connect", invite).await.unwrap();
+    let password = format!("fixture-{}", rand::random::<u128>());
+    let local = |method: &str, params: Value| {
+        host.request(
+            Request {
+                id: 1,
+                engine: "remote".parse().unwrap(),
+                method: method.into(),
+                params,
+                origin: Origin::LocalUi,
+            },
+            Origin::LocalUi,
+        )
+    };
+    let send = |engine: &str, method: &str, params: Value| {
+        call(
+            &client,
+            "control",
+            json!({"engine":engine,"method":method,"params":params,"password":password}),
+        )
+    };
+    assert_eq!(
+        send("player", "state", json!({})).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    ok(local("enable_control", json!({"password":password}))
+        .await
+        .outcome)
+    .unwrap();
+    assert_eq!(
+        ok(local("apply_control", json!({})).await.outcome)
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    assert_eq!(call(&client,"control",json!({"engine":"player","method":"state","params":{},"password":format!("invalid-{}",rand::random::<u128>())})).await.unwrap_err().code,ErrorCode::Denied);
+    assert_eq!(
+        send("core", "settings.get", json!({}))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    assert_eq!(
+        send("dj", "state", json!({})).await.unwrap_err().code,
+        ErrorCode::NotInstalled
+    );
+    struct Library;
+    #[async_trait::async_trait]
+    impl Engine for Library {
+        fn manifest(&self) -> Manifest {
+            Manifest {
+                id: "library".parse().unwrap(),
+                version: "1.0.0".into(),
+                methods: vec![],
+                topics: vec![],
+                depends_on: vec![],
+            }
+        }
+        async fn start(&mut self, _: Ctx) -> Result<()> {
+            Ok(())
+        }
+        async fn handle(&mut self, _: Request, _: &Ctx) -> Outcome {
+            Outcome::Error(denied())
+        }
+        async fn stop(&mut self) {}
+    }
+    host.install(|| Library).await.unwrap();
+    host.install(amp_player::Player::default).await.unwrap();
+    assert_eq!(
+        send("player", "state", json!({})).await.unwrap()["state"],
+        "stopped"
+    );
+    host.install(amp_dj::Dj::default).await.unwrap();
+    send("dj", "set_crossfader", json!({"value":0.25}))
+        .await
+        .unwrap();
+    assert_eq!(
+        send("dj", "state", json!({})).await.unwrap()["crossfader"],
+        0.25
+    );
+    assert_eq!(
+        send("dj", "set_output", json!({})).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    ok(local("disable_control", json!({})).await.outcome).unwrap();
+    assert_eq!(
+        send("player", "state", json!({})).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    ok(local("enable_control", json!({"password":password}))
+        .await
+        .outcome)
+    .unwrap();
+    call(&host, "revoke", paired).await.unwrap();
+    assert_eq!(
+        send("player", "state", json!({})).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    for root in [&a, &b] {
+        assert!(
+            !std::fs::read_to_string(root.path().join("logs/core.log"))
+                .unwrap()
+                .contains(&password)
+        );
+    }
+    client.stop().await;
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = std::sync::Arc::new(FakeCore::default())
+        .ctx("server".parse().unwrap(), dir.path().to_owned());
+    let mut server = Server::new(false);
+    server.peer = Some(Peer {
+        address: "127.0.0.1:1".parse().unwrap(),
+        certificate: "first".into(),
+        device: "client".into(),
+    });
+    let request = |caller: &str, method: &str, params: Value| Request {
+        id: 1,
+        engine: "server".parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::Engine {
+            engine: caller.parse().unwrap(),
+        },
+    };
+    let source = || request("library", "catalog_source", json!({}));
+    assert_eq!(
+        server
+            .run(&ctx, request("remote", "catalog_source", json!({})))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    let first = server.run(&ctx, source()).await.unwrap();
+    assert_eq!(first.as_str().unwrap().len(), 64);
+    server.peer.as_mut().unwrap().address.set_port(2);
+    assert_eq!(first, server.run(&ctx, source()).await.unwrap());
+    server.peer.as_mut().unwrap().certificate = "second".into();
+    assert_ne!(first, server.run(&ctx, source()).await.unwrap());
+    assert_eq!(
+        server
+            .run(
+                &ctx,
+                request("library", "fetch_catalog", json!({"source":first}))
+            )
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+}

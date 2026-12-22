@@ -170,6 +170,12 @@ fn atomic_file_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         file.write_all(bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        // Windows readers can briefly block replacement. Only retry the rename
+        // while retaining the synced bytes and existing locks.
+        #[cfg(windows)]
+        crate::catalog_db::retry_replace(|| fs::rename(&temp, path)).map_err(|e| e.to_string())?;
+        #[cfg(not(windows))]
         fs::rename(&temp, path).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         fs::File::open(path.parent().ok_or("Missing record parent")?)
@@ -839,6 +845,30 @@ pub fn analyze_draft(
         .insert("analysis_source_stat".into(), source_stat(&audio)?);
     lease.finish()?;
     Ok(result)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn loose_record_survives_brief_windows_reader() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("record.json");
+    fs::write(&path, b"old").unwrap();
+    // A reader without FILE_SHARE_DELETE prevents Windows from replacing the file.
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&path)
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(reader);
+    });
+    let result = atomic_file_bytes(&path, b"new");
+    release.join().unwrap();
+    result.unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"new");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[cfg(all(test, feature = "analysis"))]

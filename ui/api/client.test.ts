@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { request, subscribe } from './client'
+import { exportWav, request, subscribe } from './client'
 import { invoke } from '@tauri-apps/api/core'
 import type { Envelope } from './types'
 
@@ -29,4 +29,39 @@ test('unsubscribe keeps overlapping topic listeners', async () => {
   expect(cb).toHaveBeenCalledOnce()
   await stop()
   expect(invoke).toHaveBeenLastCalledWith('api_send', { envelope: { kind: 'unsubscribe', topics: ['demo.*'] } })
+})
+
+test('WAV export resumes by byte offset and waits for the consumer before reading more', async () => {
+  const calls = vi.mocked(invoke)
+  calls.mockClear()
+  const chunks = exportWav({ recording: 'fixture', byte_offset: 10 })
+  for (const [offset, bytes] of [[10, [0, 255]], [12, [128]]] as const) {
+    const next = chunks.next()
+    await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce())
+    const { envelope } = calls.mock.lastCall![1] as { envelope: { id: number } }
+    expect(envelope).toMatchObject({
+      engine: 'lab', method: 'export_wav', params: { recording: 'fixture', byte_offset: offset },
+    })
+    calls.mockClear()
+    deliver({ payload: { kind: 'reply', id: envelope.id, ok: { byte_offset: offset, bytes, total_bytes: 13 } } })
+    expect((await next).value).toEqual({ bytes: Uint8Array.from(bytes), byte_offset: offset, total_bytes: 13 })
+    expect(calls).not.toHaveBeenCalled()
+  }
+  expect((await chunks.next()).done).toBe(true)
+  expect(calls).not.toHaveBeenCalled()
+})
+
+test.each([
+  { byte_offset: 0, total_bytes: 2, bytes: [] },
+  { byte_offset: 1, total_bytes: 2, bytes: [5] },
+  { byte_offset: 0, total_bytes: 1, bytes: [5, 6] },
+  { byte_offset: 0, total_bytes: 1, bytes: [256] },
+])('WAV export rejects invalid data before yielding it', async chunk => {
+  const calls = vi.mocked(invoke)
+  calls.mockClear()
+  const next = exportWav({ recording: 'fixture' }).next()
+  await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce())
+  const { envelope } = calls.mock.lastCall![1] as { envelope: { id: number } }
+  deliver({ payload: { kind: 'reply', id: envelope.id, ok: chunk } })
+  await expect(next).rejects.toThrow('Invalid WAV chunk')
 })

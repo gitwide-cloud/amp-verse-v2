@@ -1,16 +1,25 @@
 [package]
 publish = false
 name = "amp-common"
-version = "2.0.0-alpha.9"
+version = "2.0.0-alpha.14"
 edition = "2024"
 
 [features]
 default = ["full"]
-lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui"]
-full = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
-server = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
+lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-podcasts", "dep:amp-ui", "dep:amp-stems", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
+dj = ["lite", "dep:amp-dj", "dep:amp-dj-ai"]
+lab = ["lite", "dep:amp-lab"]
+cast = ["lite", "dep:amp-cast", "dep:amp-discord"]
+remote = ["lite", "dep:amp-remote", "dep:amp-discord"]
+downloader = ["lite", "dep:amp-downloader"]
+full = ["dj", "lab", "cast", "remote", "downloader", "dep:amp-server-engine"]
+server = ["full"]
 
 [dependencies]
+amp-server-engine={path="../../crates/engines/server",optional=true}
+amp-dj={path="../../crates/engines/dj",optional=true}
+amp-dj-ai={path="../../crates/engines/dj-ai",optional=true}
+amp-stems = { path = "../../crates/engines/stems", optional = true }
 amp-api = { path = "../../crates/amp-api" }
 amp-core = { path = "../../crates/amp-core" }
 tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "signal"] }
@@ -22,7 +31,16 @@ amp-playlists = { path = "../../crates/engines/playlists", optional = true }
 amp-podcasts = { path = "../../crates/engines/podcasts", optional = true }
 amp-ui = { path = "../../crates/engines/ui", optional = true }
 amp-genius = { path = "../../crates/amp-genius", optional = true }
+amp-cast = {path="../../crates/engines/cast",optional=true}
+amp-remote = {path="../../crates/engines/remote",optional=true}
+amp-lab = {path="../../crates/engines/lab",optional=true}
+amp-downloader = {path="../../crates/engines/downloader",optional=true}
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 amp-genius-quick = { path = "../../crates/amp-genius-quick", optional = true }
+amp-discord = {path="../../crates/engines/discord",optional=true}
 amp-genius-deep = { path = "../../crates/amp-genius-deep", optional = true }
+
+[dev-dependencies]
+tempfile="3"
+serde_json="1"

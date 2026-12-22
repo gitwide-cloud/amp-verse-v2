@@ -57,6 +57,7 @@ test('library scans a temporary tone and finds it by title', async ({ page }) =>
   await expect(page.getByRole('listitem').filter({hasText:'playlists.changed'})).toHaveCount(2)
   await send('get', {id})
   await expect(reply).toContainText('"name":"Test mix"')
+  expect(JSON.parse(await reply.innerText()).song_ids).toEqual([song])
   await send('play', {id})
   await expect(reply).toHaveText(JSON.stringify({song_ids:[song]}))
   await engine.selectOption('core')

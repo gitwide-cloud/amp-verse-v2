@@ -412,6 +412,9 @@ impl Engine for Playlists {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if name == "play" {
+                    spec.allowed.push(OriginKind::Companion)
+                }
                 if matches!(name, "get" | "list" | "play" | "record_play") {
                     spec.allowed.push(OriginKind::Engine)
                 }

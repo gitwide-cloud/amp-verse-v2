@@ -1,4 +1,5 @@
 mod analysis;
+mod catalog;
 mod journal;
 mod metadata;
 mod search;
@@ -214,6 +215,8 @@ fn scan(folder: &Path) -> Result<Vec<(data::Track, Location)>, ApiError> {
 }
 #[derive(Default)]
 pub struct LibraryEngine {
+    cached_pages: catalog::PageIndex,
+    shared_order: Option<(String, Vec<usize>)>,
     folders: BTreeMap<PathBuf, String>,
     index: Index,
     last_scan: Option<u64>,
@@ -273,6 +276,7 @@ impl LibraryEngine {
             let tracks = tokio::task::spawn_blocking(move || scan(&root))
                 .await
                 .map_err(|_| failed())??;
+            self.shared_order = None;
             ctx.announce("library.changed", self.index.replace(&folder, tracks));
             ctx.announce(
                 "library.scan",
@@ -299,6 +303,12 @@ impl LibraryEngine {
         match req.method.as_str() {
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" => Ok(self.stats()),
+            "sync_catalog" => {
+                let result = catalog::sync(ctx).await?;
+                self.cached_pages = Default::default();
+                Ok(result)
+            }
+            "cached_catalog" => self.cached_pages.read(ctx, parse(p)?).await,
             "add_folder" => {
                 let FolderParams { path } = parse(p)?;
                 if !Path::new(&path).is_absolute() {
@@ -330,6 +340,7 @@ impl LibraryEngine {
                     self.folders.insert(folder, previous);
                     return Err(e);
                 }
+                self.shared_order = None;
                 ctx.announce("library.changed", self.index.replace(&folder, vec![]));
                 Ok(Value::Null)
             }
@@ -340,6 +351,71 @@ impl LibraryEngine {
                     None => self.folders.keys().cloned().collect(),
                 };
                 self.rescan(roots, ctx).await
+            }
+            "share_catalog" => {
+                if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Server can request shared tracks.",
+                    ));
+                }
+                let ShareCatalog {
+                    offset,
+                    revision: expected,
+                    digest,
+                } = parse(p)?;
+                let (revision, rows) = self.shared_order.get_or_insert_with(|| {
+                    use std::hash::{BuildHasher, RandomState};
+                    let (order, _) = search::indices(&self.index.library, &self.index.docs, "", "");
+                    // Opaque generation identifier, never used for authorization.
+                    let generation = RandomState::new().hash_one(0_u64).to_string();
+                    (generation, order.into_iter().map(|(i, _)| i).collect())
+                });
+                if expected.as_ref().is_some_and(|value| value != revision) {
+                    return Err(ApiError::new(
+                        ErrorCode::Busy,
+                        "The library changed. Restart catalog sync from the first page.",
+                    ));
+                }
+                let total = rows.len();
+                let mut songs = Vec::new();
+                let mut bytes = 0;
+                for &i in rows.iter().skip(offset).take(100) {
+                    let row = self.index.row(i);
+                    let track = CatalogTrack {
+                        id: row.id,
+                        title: row.title,
+                        artist: row.artist,
+                        size: row.size,
+                        bpm: row.bpm,
+                        key: row.key,
+                        energy: row.energy,
+                    };
+                    bytes += serde_json::to_vec(&track).map_err(|_| failed())?.len();
+                    if bytes > 512 * 1024 {
+                        break;
+                    }
+                    songs.push(track);
+                }
+                if songs.is_empty() && offset < total {
+                    return Err(failed());
+                }
+                let next = offset + songs.len();
+                let reused_digest = if let Some(candidate) = digest
+                    && candidate == catalog::digest(&songs)?
+                {
+                    songs.clear();
+                    Some(candidate)
+                } else {
+                    None
+                };
+                Ok(json!(CatalogPage {
+                    reused_digest,
+                    revision: revision.clone(),
+                    total,
+                    songs,
+                    next_offset: (next < total).then_some(next)
+                }))
             }
             "songs" => {
                 let Songs {
@@ -441,6 +517,7 @@ impl LibraryEngine {
                             .into_owned()
                     });
                 self.index.docs[i] = search::document(track);
+                self.shared_order = None;
                 ctx.announce(
                     "library.changed",
                     Changed {
@@ -492,31 +569,41 @@ impl Engine for LibraryEngine {
                 "folders",
                 "rescan",
                 "songs",
+                "share_catalog",
                 "song",
                 "set_tags",
                 "set_cues",
                 "artwork",
                 "stats",
+                "sync_catalog",
+                "cached_catalog",
                 "apply_analysis",
                 "undo_analysis",
             ]
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if matches!(name, "song" | "folders") {
+                if matches!(name, "song" | "folders" | "songs") {
                     spec.allowed.push(OriginKind::Engine);
                 }
                 if matches!(name, "apply_analysis" | "undo_analysis") {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 120_000;
                 }
-                if name == "rescan" {
+                if name == "share_catalog" {
+                    spec.allowed = vec![OriginKind::Engine];
+                }
+                if matches!(name, "rescan" | "sync_catalog") {
                     spec.timeout_ms = 300_000
                 }
                 spec
             })
             .collect(),
-            topics: vec!["library.scan".into(), "library.changed".into()],
+            topics: vec![
+                "library.scan".into(),
+                "library.changed".into(),
+                "library.catalog".into(),
+            ],
             depends_on: vec![],
         }
     }

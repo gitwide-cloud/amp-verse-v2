@@ -144,3 +144,36 @@ pub struct Scan {
     pub completed: usize,
     pub total: usize,
 }
+#[derive(Deserialize, TS)]
+pub struct ShareCatalog {
+    #[ts(optional)]
+    pub digest: Option<String>,
+    #[ts(optional)]
+    pub revision: Option<String>,
+    pub offset: usize,
+}
+#[derive(Deserialize, Serialize, TS)]
+pub struct CatalogTrack {
+    pub id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub size: u64,
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    pub energy: Option<f64>,
+}
+#[derive(Deserialize, Serialize, TS)]
+pub struct CatalogPage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reused_digest: Option<String>,
+    pub revision: String,
+    pub total: usize,
+    pub songs: Vec<CatalogTrack>,
+    pub next_offset: Option<usize>,
+}
+#[derive(Serialize, TS)]
+pub struct CatalogSummary {
+    pub revision: String,
+    pub total: usize,
+}

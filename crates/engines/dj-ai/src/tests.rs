@@ -1,0 +1,229 @@
+use super::*;
+use std::sync::Arc;
+
+fn request(method: &str, params: Value) -> Request {
+    Request {
+        id: 1,
+        engine: "dj.ai".parse().unwrap(),
+        origin: Origin::LocalUi,
+        method: method.into(),
+        params,
+    }
+}
+fn reply(core: &FakeCore, key: &str, value: Value) {
+    core.replies
+        .lock()
+        .unwrap()
+        .insert(key.into(), Outcome::Ok(value));
+}
+fn setup() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    for m in [
+        "load",
+        "play",
+        "pause",
+        "transition",
+        "set_auto",
+        "cancel_transition",
+    ] {
+        reply(&core, &format!("dj.{m}"), Value::Null);
+    }
+    reply(
+        &core,
+        "library.song",
+        json!({"preparation":{"key":"8A","bpm":120.}}),
+    );
+    reply(
+        &core,
+        "playlists.get",
+        json!({"song_ids":["a1","b1","a2","b2"]}),
+    );
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"a":{"song":"a1","duration":120.0,"playing":true,"seconds":1.0},"b":{"playing":false}}),
+    );
+    let ctx = core.ctx("dj.ai".parse().unwrap(), dir.path().into());
+    (dir, core, ctx)
+}
+fn start() -> Request {
+    request(
+        "start",
+        json!({"playlist_id":"party","energy_style":"steady"}),
+    )
+}
+fn add() -> Request {
+    request("add_request", json!({"song":"hit","from":"audience"}))
+}
+
+#[tokio::test]
+async fn request_changes_persist_and_manual_play_never_auto_starts() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.start(ctx.clone()).await.unwrap();
+    let entry = ai.run(&ctx, add()).await.unwrap();
+    drop(ai);
+    let mut ai = DjAi::default();
+    ai.start(ctx.clone()).await.unwrap();
+    let list = ai.run(&ctx, request("requests", json!({}))).await.unwrap();
+    assert_eq!(list, json!([entry]));
+    let select = json!({"request":entry["id"]});
+    ai.run(&ctx, request("play_next", select.clone()))
+        .await
+        .unwrap();
+    ai.run(&ctx, request("mix_now", select.clone()))
+        .await
+        .unwrap();
+    assert!(
+        !core
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.engine.as_str() == "dj")
+    );
+    ai.run(&ctx, request("remove_request", select))
+        .await
+        .unwrap();
+    assert!(ai.queue.pending.is_empty());
+    ai.run(&ctx, add()).await.unwrap();
+    ai.run(&ctx, request("block", json!({"guest":"audience"})))
+        .await
+        .unwrap();
+    assert_eq!(
+        ai.run(&ctx, add()).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    let mut fresh = DjAi::default();
+    fresh.start(ctx.clone()).await.unwrap();
+    assert!(fresh.queue.pending.is_empty());
+    assert_eq!(
+        fresh.run(&ctx, add()).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+}
+#[tokio::test]
+async fn automatic_handoff_advances_only_after_dj_confirms() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    let plan = ai.run(&ctx, start()).await.unwrap();
+    assert_eq!(plan["next"].as_array().unwrap().len(), 3);
+    assert_eq!(plan["next"][0]["song"], "b1");
+    assert_eq!(plan["safe_mode"], true);
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.engine.as_str() == "genius"
+                && r.method == "need"
+                && r.params["ids"][1] == "b1")
+    );
+    let entry = ai.run(&ctx, add()).await.unwrap();
+    let select = json!({"request":entry["id"]});
+    ai.run(&ctx, request("play_next", select.clone()))
+        .await
+        .unwrap();
+    let plan = ai.run(&ctx, request("plan", json!({}))).await.unwrap();
+    assert_eq!(plan["next"][0]["song"], "hit");
+    ai.run(&ctx, request("mix_now", select)).await.unwrap();
+    assert_eq!(ai.next[0].at_seconds, 0.);
+    assert_eq!(ai.queue.pending.len(), 1);
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"a":{"song":"a1","playing":false},"b":{"song":"hit","playing":true,"seconds":2.,"duration":90.}}),
+    );
+    ai.advance(&ctx).await.unwrap();
+    assert!(ai.queue.pending.is_empty());
+    assert_eq!(ai.current.as_deref(), Some("hit"));
+    assert_eq!(ai.next[0].song, "b1");
+    ai.run(&ctx, request("skip", json!({}))).await.unwrap();
+    assert_eq!(ai.next[0].at_seconds, 0.);
+    ai.run(&ctx, request("stop", json!({}))).await.unwrap();
+    assert!(ai.current.is_none());
+    assert!(
+        core.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.topic == "dj.ai.plan")
+    );
+}
+#[tokio::test]
+async fn takeover_preserves_guest_requests_and_stops_scheduling() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    reply(&core, "dj.state", json!({"manual":true}));
+    core.calls.lock().unwrap().clear();
+    ai.run(&ctx, add()).await.unwrap();
+    assert!(ai.manual && ai.current.is_none());
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| c.engine.as_str() != "dj" || c.method == "state")
+    );
+    assert_eq!(ai.queue.pending.len(), 1);
+    assert_eq!(
+        ai.run(&ctx, request("tick", json!({})))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+}
+
+#[tokio::test]
+async fn deep_data_replaces_safe_plan_before_crossover() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    assert!(ai.next[0].safe_mode);
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"scheduled":true,"a":{"song":"a1","duration":120.,"playing":true,"seconds":10.},"b":{"song":"b1","playing":false}}),
+    );
+    reply(
+        &core,
+        "genius.result",
+        json!({"downbeats":{"value":[0.,4.,8.,112.]},"duration":{"value":120.}}),
+    );
+    ai.check_deep = Some(tokio::time::Instant::now());
+    ai.advance(&ctx).await.unwrap();
+    assert!(!ai.next[0].safe_mode);
+    assert_eq!(ai.next[0].at_seconds, 112.);
+}
+
+#[tokio::test]
+async fn retries_failed_preload_after_handoff_without_consuming_another_song() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.start(ctx.clone()).await.unwrap();
+    ai.run(&ctx, start()).await.unwrap();
+    ai.cancel_timer();
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"a":{"song":"a1","playing":false},"b":{"song":"b1","playing":true,"seconds":2.,"duration":90.}}),
+    );
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("dj.load".into(), Outcome::Error(busy()));
+    assert!(ai.advance(&ctx).await.is_err());
+    assert_eq!(ai.current.as_deref(), Some("b1"));
+    assert!(ai.retry_at.is_some());
+    reply(&core, "dj.load", Value::Null);
+    ai.advance(&ctx).await.unwrap();
+    assert!(ai.next.is_empty());
+    ai.retry_at = Some(tokio::time::Instant::now());
+    ai.advance(&ctx).await.unwrap();
+    assert_eq!(ai.next[0].song, "a2");
+    assert_eq!(ai.remaining.len(), 2);
+    assert!(ai.retry_at.is_none());
+}

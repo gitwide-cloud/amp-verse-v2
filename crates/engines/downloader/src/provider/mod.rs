@@ -1,0 +1,227 @@
+pub mod process;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+use url::Url;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("no provider accepts {0}")]
+    NoMatch(String),
+    #[error("provider {provider}: {message}")]
+    Provider { provider: String, message: String },
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("url: {0}")]
+    Url(#[from] url::ParseError),
+    #[error("{0}")]
+    Msg(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+fn default_run() -> Vec<String> {
+    vec!["./run".into()]
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Manifest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Exact hosts or wildcards, e.g. "example.invalid" or "*.example.invalid".
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    /// Optional path prefixes that must match, e.g. "/track/".
+    #[serde(default)]
+    pub path_prefixes: Vec<String>,
+    /// argv, relative to the provider directory.
+    #[serde(default = "default_run")]
+    pub run: Vec<String>,
+    /// Imported portable packages explicitly select the current bundled runtime.
+    #[serde(default)]
+    pub amp_runtime: Option<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Provider {
+    pub dir: PathBuf,
+    pub manifest: Manifest,
+}
+
+impl Provider {
+    pub fn name(&self) -> &str {
+        &self.manifest.name
+    }
+
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(self.manifest.timeout_secs.unwrap_or(180))
+    }
+
+    pub fn accepts(&self, url: &Url) -> bool {
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        let host = host.to_ascii_lowercase();
+        if !matches!(url.scheme(), "http" | "https") {
+            return false;
+        }
+        if !self.manifest.hosts.iter().any(|p| host_matches(p, &host)) {
+            return false;
+        }
+        if self.manifest.path_prefixes.is_empty() {
+            return true;
+        }
+        let path = url.path();
+        self.manifest
+            .path_prefixes
+            .iter()
+            .any(|p| path.starts_with(p.as_str()))
+    }
+}
+
+fn host_matches(pattern: &str, host: &str) -> bool {
+    let p = pattern.to_ascii_lowercase();
+    if let Some(suffix) = p.strip_prefix("*.").or_else(|| p.strip_prefix('.')) {
+        return host == suffix || host.ends_with(&format!(".{suffix}"));
+    }
+    p == "*" || p == host
+}
+
+pub struct Registry {
+    providers: Vec<Provider>,
+}
+
+pub fn python_runtime() -> Result<PathBuf> {
+    let path = if let Some(path) = std::env::var_os("AMPD_PYTHON") {
+        PathBuf::from(path)
+    } else {
+        let exe = std::env::current_exe()?;
+        let base = exe
+            .parent()
+            .ok_or_else(|| Error::Msg("Downloader runtime folder is missing".into()))?;
+        base.join(if cfg!(windows) {
+            "runtime/python/python.exe"
+        } else {
+            "runtime/python/bin/python3"
+        })
+    };
+    if !path.is_file() {
+        return Err(Error::Msg(
+            "Bundled Python is missing. Install the complete Downloader add-on package.".into(),
+        ));
+    }
+    Ok(path.canonicalize()?)
+}
+
+impl Registry {
+    pub fn load(dir: &Path) -> Result<Self> {
+        let mut providers = Vec::new();
+        if !dir.is_dir() {
+            return Ok(Self { providers });
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let provider = (|| -> Result<Option<Provider>> {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    return Ok(None);
+                }
+                let pdir = entry.path().canonicalize()?;
+                let manifest_path = pdir.join("provider.json");
+                if !manifest_path.is_file() {
+                    return Ok(None);
+                }
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                std::fs::File::open(&manifest_path)?
+                    .take(65537)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > 65536 {
+                    return Err(Error::Msg("manifest exceeds 64 KiB".into()));
+                }
+                let manifest: Manifest = serde_json::from_slice(&bytes)?;
+                if manifest.hosts.is_empty()
+                    || manifest.run.is_empty()
+                    || manifest
+                        .amp_runtime
+                        .as_deref()
+                        .is_some_and(|runtime| runtime != "python")
+                    || manifest.name.is_empty()
+                    || manifest.name.len() > 80
+                    || !manifest
+                        .name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    || !(1..=3600).contains(&manifest.timeout_secs.unwrap_or(180))
+                {
+                    return Err(Error::Msg(format!(
+                        "invalid manifest in {}",
+                        pdir.display()
+                    )));
+                }
+                Ok(Some(Provider {
+                    dir: pdir,
+                    manifest,
+                }))
+            })();
+            match provider {
+                Ok(Some(p)) => providers.push(p),
+                Ok(None) => {}
+                Err(_) => eprintln!("Skipping invalid download provider."),
+            }
+        }
+        providers.sort_by(|a, b| {
+            let catch_all = |p: &Provider| p.manifest.hosts.iter().any(|h| h == "*");
+            catch_all(a)
+                .cmp(&catch_all(b))
+                .then_with(|| a.name().cmp(b.name()))
+        });
+        Ok(Self { providers })
+    }
+
+    pub fn find(&self, url: &Url) -> Result<&Provider> {
+        self.providers
+            .iter()
+            .find(|p| p.accepts(url))
+            .ok_or_else(|| Error::NoMatch(url.to_string()))
+    }
+
+    pub fn all(&self) -> &[Provider] {
+        &self.providers
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn host_boundaries_are_not_substring_matches() {
+        assert!(host_matches("*.audio.invalid", "sub.audio.invalid"));
+        assert!(host_matches("audio.invalid", "audio.invalid"));
+        assert!(!host_matches("*.audio.invalid", "notaudio.invalid"));
+        assert!(!host_matches("audio.invalid", "audio.invalid.other"));
+        assert!(host_matches("*", "file.invalid"));
+    }
+    #[test]
+    fn local_file_urls_are_not_provider_network_requests() {
+        let provider = Provider {
+            dir: PathBuf::new(),
+            manifest: Manifest {
+                amp_runtime: None,
+                name: "fixture".into(),
+                description: String::new(),
+                hosts: vec!["*".into()],
+                path_prefixes: vec![],
+                run: vec!["unused".into()],
+                timeout_secs: None,
+            },
+        };
+        assert!(!provider.accepts(&Url::parse("file:///test.wav").unwrap()));
+    }
+}

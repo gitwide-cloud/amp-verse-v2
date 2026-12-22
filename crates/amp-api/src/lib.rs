@@ -15,6 +15,9 @@ impl EngineId {
     pub fn new(s: impl Into<String>) -> Result<Self, ApiError> {
         s.into().try_into()
     }
+    pub fn is_community(&self) -> bool {
+        self.0.starts_with("community.")
+    }
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -22,7 +25,15 @@ impl EngineId {
 impl TryFrom<String> for EngineId {
     type Error = ApiError;
     fn try_from(s: String) -> Result<Self, Self::Error> {
-        if s.len() <= 32
+        let valid_length = if let Some(rest) = s.strip_prefix("community.") {
+            s.len() <= 64
+                && rest.split_once('.').is_some_and(|(publisher, name)| {
+                    !publisher.is_empty() && !name.is_empty() && !name.contains('.')
+                })
+        } else {
+            s.len() <= 32
+        };
+        if valid_length
             && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
             && s.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
@@ -200,6 +211,22 @@ mod tests {
             assert!(from_value::<EngineId>(json!(id)).is_err())
         }
         assert!(EngineId::new("dj.ai").is_ok());
+    }
+    #[test]
+    fn community_namespace_is_bounded() {
+        let id = format!("community.acme.{}", "x".repeat(49));
+        assert_eq!(id.len(), 64);
+        assert!(EngineId::new(&id).unwrap().is_community());
+        assert!(!EngineId::new("cast").unwrap().is_community());
+        for invalid in [
+            "community.acme",
+            "community..a",
+            "community.acme.",
+            "community.a.b.c",
+            &format!("{id}x"),
+        ] {
+            assert!(from_value::<EngineId>(json!(invalid)).is_err());
+        }
     }
     #[test]
     fn ignore_origin() {

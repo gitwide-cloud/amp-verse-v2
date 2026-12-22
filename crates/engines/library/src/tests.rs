@@ -59,6 +59,39 @@ async fn folder_scan_search_edit_and_reopen() {
         call(&mut e, &c, "stats", json!({})).await["total_size"],
         32880
     );
+    let share = |caller: &str| Request {
+        id: 2,
+        engine: "library".parse().unwrap(),
+        method: "share_catalog".into(),
+        params: json!({"offset":19}),
+        origin: Origin::Engine {
+            engine: caller.parse().unwrap(),
+        },
+    };
+    assert_eq!(
+        e.run(share("remote"), &c).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    let shared = e.run(share("server"), &c).await.unwrap();
+    let continuation = || {
+        let mut req = share("server");
+        req.params["revision"] = shared["revision"].clone();
+        req
+    };
+    assert!(shared["revision"].is_string());
+    assert_eq!(e.run(continuation(), &c).await.unwrap(), shared);
+    let mut conditional = continuation();
+    let tracks: Vec<CatalogTrack> = parse(shared["songs"].clone()).unwrap();
+    conditional.params["digest"] = json!(catalog::digest(&tracks).unwrap());
+    let reused = e.run(conditional, &c).await.unwrap();
+    assert_eq!(reused["songs"], json!([]));
+    assert!(reused["reused_digest"].is_string());
+    assert_eq!(shared["total"], 20);
+    assert_eq!(shared["next_offset"], Value::Null);
+    assert_eq!(shared["songs"].as_array().unwrap().len(), 1);
+    for field in ["path", "art", "on", "cues"] {
+        assert!(shared["songs"][0].get(field).is_none());
+    }
     let page = call(
         &mut e,
         &c,
@@ -77,6 +110,10 @@ async fn folder_scan_search_edit_and_reopen() {
         json!({"id":id,"tags":{"artist":"Synth","rating":4}}),
     )
     .await;
+    assert_eq!(
+        e.run(continuation(), &c).await.unwrap_err().code,
+        ErrorCode::Busy
+    );
     call(
         &mut e,
         &c,
@@ -306,4 +343,77 @@ async fn genius_publication_preserves_manual_fields_and_survives_a_move() {
         .unwrap();
     assert_eq!(result["id"], id);
     assert_eq!(fs::read(audio).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn cached_catalog_survives_restart_and_incomplete_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), temp.path().to_owned());
+    let mut e = LibraryEngine::default();
+    let select = |id: &str| {
+        fake.replies.lock().unwrap().insert(
+            "server.catalog_source".into(),
+            Outcome::Ok(json!(id.repeat(64))),
+        );
+    };
+    select("a");
+    let reply = |total: usize, next: Option<usize>| {
+        fake.replies.lock().unwrap().insert("server.fetch_catalog".into(),Outcome::Ok(json!({"revision":"a","total":total,"next_offset":next,"songs":[{"id":"song","title":"Tone","size":1,"path":"excluded"}]})));
+    };
+    reply(1, None);
+    assert_eq!(
+        call(&mut e, &c, "sync_catalog", json!({})).await["total"],
+        1
+    );
+    let cached = call(&mut e, &c, "cached_catalog", json!({"offset":0})).await;
+    let tracks: Vec<CatalogTrack> = parse(cached["songs"].clone()).unwrap();
+    let digest = catalog::digest(&tracks).unwrap();
+    let reuse = |tag: &str| {
+        fake.replies.lock().unwrap().insert(
+            "server.fetch_catalog".into(),
+            Outcome::Ok(json!({"revision":"b","total":1,"songs":[],"reused_digest":tag})),
+        );
+    };
+    reuse("wrong");
+    assert!(catalog::sync(&c).await.is_err());
+    reuse(&digest);
+    assert_eq!(
+        call(&mut e, &c, "sync_catalog", json!({})).await["revision"],
+        "b"
+    );
+    assert_eq!(
+        fake.calls.lock().unwrap().last().unwrap().params["catalog_digest"],
+        digest
+    );
+    reply(2, Some(1));
+    assert!(catalog::sync(&c).await.is_err());
+    assert_eq!(
+        fake.calls.lock().unwrap().last().unwrap().params["catalog_revision"],
+        "a"
+    );
+    let mut fresh = LibraryEngine::default();
+    fresh.start(c.clone()).await.unwrap();
+    select("b");
+    assert_eq!(
+        fresh
+            .cached_pages
+            .read(
+                &c,
+                ShareCatalog {
+                    digest: None,
+                    offset: 0,
+                    revision: None
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    select("a");
+    let page = call(&mut fresh, &c, "cached_catalog", json!({"offset":0})).await;
+    assert_eq!(page["songs"][0]["title"], "Tone");
+    assert!(!page.to_string().contains("excluded"));
+    assert_eq!(call(&mut fresh, &c, "stats", json!({})).await["songs"], 0);
 }

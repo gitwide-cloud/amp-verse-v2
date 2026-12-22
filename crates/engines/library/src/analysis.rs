@@ -282,6 +282,7 @@ impl LibraryEngine {
                     .into_owned()
             });
         self.index.docs[i] = search::document(track);
+        self.shared_order = None;
         ctx.announce(
             "library.changed",
             Changed {
