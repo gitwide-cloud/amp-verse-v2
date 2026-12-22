@@ -443,7 +443,7 @@ Desktop and server hosts register `addons` for LocalUi only. The manager is avai
 
 Package details include id, name, version, publisher, description, official, enabled, state, permissions, size_bytes, runs_on, uses, needs, provides and trust. Each permission includes name, why, label, granted and new. Show the trust notice and permission explanations before approval. Imported packages start without any newly requested grants.
 
-The manager announces `addons.changed` with the affected id and `addons.unavailable` with id and reason on startup failure. Running processes receive `addons.grants` with their current list of grants. Refresh list on `core.engines` to see a proxy go unavailable after a protocol failure.
+The manager announces `addons.changed` with the affected id and `addons.unavailable` with id and reason on startup failure. During installation and updates, `addons.progress` sends `{id, stage, pct}` for download, verify and unpack. Percentages run from 0 to 100 within each stage. A download without a known length reports only its start and end. Manual and daily catalog checks announce `addons.update_ready {id, version}` for newer official releases on this platform. The list reports `update_ready` from the verified local cache unless the process is unavailable. Running processes receive `addons.grants` with their current list of grants. Refresh list on `core.engines` to see a proxy go unavailable after a protocol failure.
 
 #### Add-on call history
 

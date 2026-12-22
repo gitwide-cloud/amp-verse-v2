@@ -2,6 +2,7 @@ use crate::{
     package::{MAX_PACKAGE, PLATFORMS},
     permissions,
 };
+use amp_engine_sdk::Ctx;
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -190,15 +191,72 @@ impl Entry {
     }
 }
 
+fn progress(ctx: &Ctx, id: &str, stage: &str, pct: u64) {
+    ctx.announce(
+        "addons.progress",
+        serde_json::json!({"id":id,"stage":stage,"pct":pct}),
+    );
+}
+
+fn updates(
+    entries: &[Entry],
+    records: &crate::registry::Registry,
+    platform: &str,
+) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = amp_api::EngineId::new(&entry.id).ok()?;
+            let installed = records.get(&id)?;
+            if installed.source != "official" || !entry.platforms.contains_key(platform) {
+                return None;
+            }
+            let current = semver::Version::parse(&installed.version).ok()?;
+            let available = semver::Version::parse(&entry.version).ok()?;
+            available
+                .cmp_precedence(&current)
+                .is_gt()
+                .then(|| (entry.id.clone(), entry.version.clone()))
+        })
+        .collect()
+}
+
+pub(crate) fn ready(
+    profile: &Path,
+    records: &crate::registry::Registry,
+) -> BTreeMap<String, String> {
+    let (Ok(key), Ok(platform)) = (PublicKey::decode(KEY), crate::process::platform()) else {
+        return BTreeMap::new();
+    };
+    cached(&key, &profile.join("addon-index.cache"))
+        .map(|entries| updates(&entries, records, platform))
+        .unwrap_or_default()
+}
+
 impl Catalog {
+    pub(crate) fn notify(&self, profile: &Path, ctx: &Ctx) {
+        if let (Ok(records), Ok(platform)) =
+            (crate::registry::load(profile), crate::process::platform())
+        {
+            for (id, version) in updates(&self.addons, &records, platform) {
+                ctx.announce(
+                    "addons.update_ready",
+                    serde_json::json!({"id":id,"version":version}),
+                );
+            }
+        }
+    }
+
     pub(crate) async fn stage(
         &self,
         id: &str,
         profile: &Path,
+        ctx: &Ctx,
     ) -> Result<(crate::package::Package, tempfile::TempDir), &'static str> {
         let entry = self.addons.iter().find(|e| e.id == id).ok_or(BAD)?;
         let platform = crate::process::platform()?;
-        let file = self.download(id, platform).await?;
+        let file = self.download(id, platform, Some(ctx)).await?;
+        progress(ctx, id, "unpack", 0);
         let expected = entry.id.clone();
         let parent = profile.to_owned();
         let (p, dir) = tokio::task::spawn_blocking(move || {
@@ -209,6 +267,7 @@ impl Catalog {
         if !entry.matches(&p, platform) {
             return Err(MISMATCH);
         }
+        progress(ctx, id, "unpack", 100);
         Ok((p, dir))
     }
 
@@ -223,7 +282,7 @@ impl Catalog {
                 "This add-on is not in the catalog."
             })?;
         let platform = crate::process::platform()?;
-        let file = self.download(id, platform).await?;
+        let file = self.download(id, platform, None).await?;
         let expected = entry.id.clone();
         let package =
             tokio::task::spawn_blocking(move || crate::archive::inspect_verified(file, &expected))
@@ -236,13 +295,21 @@ impl Catalog {
     }
 
     /// Only select URLs from the verified index. Keep the same open file for ZIP validation.
-    async fn download(&self, id: &str, platform: &str) -> Result<std::fs::File, &'static str> {
+    async fn download(
+        &self,
+        id: &str,
+        platform: &str,
+        ctx: Option<&Ctx>,
+    ) -> Result<std::fs::File, &'static str> {
         let asset = self
             .addons
             .iter()
             .find(|entry| entry.id == id)
             .and_then(|entry| entry.platforms.get(platform))
             .ok_or("This add-on is unavailable for this platform.")?;
+        if let Some(ctx) = ctx {
+            progress(ctx, id, "download", 0);
+        }
         let mut response = client(Duration::from_secs(120))?
             .get(&asset.url)
             .send()
@@ -252,11 +319,28 @@ impl Catalog {
         if response.content_length().is_some_and(|n| n > MAX_PACKAGE) {
             return Err(MISMATCH);
         }
+        let total = response.content_length().filter(|n| *n > 0);
+        let mut last = 0;
         let mut download = Download::new()?;
         while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
             download.append(&chunk)?;
+            if let (Some(ctx), Some(size)) = (ctx, total) {
+                let pct = (100 * download.size / size).min(99);
+                if pct > last {
+                    progress(ctx, id, "download", pct);
+                    last = pct;
+                }
+            }
         }
-        download.finish(&asset.sha256)
+        if let Some(ctx) = ctx {
+            progress(ctx, id, "download", 100);
+            progress(ctx, id, "verify", 0);
+        }
+        let file = download.finish(&asset.sha256)?;
+        if let Some(ctx) = ctx {
+            progress(ctx, id, "verify", 100);
+        }
+        Ok(file)
     }
 }
 
@@ -312,7 +396,7 @@ fn remaining(age: Option<Duration>) -> Duration {
     DAY.saturating_sub(age.unwrap_or(DAY))
 }
 
-pub(crate) async fn daily(profile: std::path::PathBuf) {
+pub(crate) async fn daily(profile: std::path::PathBuf, ctx: Ctx) {
     let Ok(key) = PublicKey::decode(KEY) else {
         return;
     };
@@ -326,7 +410,9 @@ pub(crate) async fn daily(profile: std::path::PathBuf) {
         let wait = remaining(age);
         if wait.is_zero() {
             // A failed refresh must not turn into a retry loop.
-            let _ = refresh(&key, &path).await;
+            if let Ok(catalog) = refresh(&key, &path).await {
+                catalog.notify(&profile, &ctx);
+            }
             tokio::time::sleep(DAY).await;
         } else {
             tokio::time::sleep(wait).await;
@@ -364,6 +450,26 @@ async fn load_with_key(profile: &Path, public_key: &str) -> Catalog {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn updates_require_newer_official_build_for_this_platform() {
+        let entry:Entry=serde_json::from_value(json!({"id":"lab","name":"Lab","version":"2.0.0-alpha.10","min_app":"2.0.0","provides":["engine"],"size":1,"permissions":[],"platforms":{"linux-x64":{"url":"fixture","sha256":"a".repeat(64)}}})).unwrap();
+        let entries = [entry];
+        let id = amp_api::EngineId::new("lab").unwrap();
+        let item:crate::registry::Installed=serde_json::from_value(json!({"approved":{},"version":"2.0.0-alpha.9","enabled":false,"source":"official","grants":[]})).unwrap();
+        let mut records = BTreeMap::from([(id.clone(), item)]);
+        assert_eq!(
+            updates(&entries, &records, "linux-x64")["lab"],
+            "2.0.0-alpha.10"
+        );
+        assert!(updates(&entries, &records, "windows-x64").is_empty());
+        records.get_mut(&id).unwrap().source = "community".into();
+        assert!(updates(&entries, &records, "linux-x64").is_empty());
+        let old = records.get_mut(&id).unwrap();
+        old.source = "official".into();
+        old.version = "2.0.0".into();
+        assert!(updates(&entries, &records, "linux-x64").is_empty());
+    }
 
     #[test]
     fn daily_refresh_respects_recent_manual_checks() {
