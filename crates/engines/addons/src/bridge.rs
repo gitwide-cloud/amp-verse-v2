@@ -104,7 +104,7 @@ pub async fn connect(
         .collect::<Result<_, &str>>()?;
     let requested = package.permissions.iter().map(|p| p.name.clone()).collect();
     let id = package.id.clone();
-    let mut process = Process::start(install, data, approved, &grants).await?;
+    let mut process = Process::launch(install, data, approved, &grants, Some(core.clone())).await?;
     let (updates, changes) = watch::channel(grants.clone());
     let (tx, rx) = mpsc::channel(1);
     let (shutdown, stop) = oneshot::channel();

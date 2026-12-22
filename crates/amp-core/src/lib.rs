@@ -8,7 +8,7 @@ use std::{
     io::{self, Write},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
@@ -34,6 +34,12 @@ struct Inner {
 }
 #[derive(Clone)]
 pub struct Core(Arc<Inner>);
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 fn core_id() -> EngineId {
     "core".parse().unwrap()
 }
@@ -304,13 +310,41 @@ impl Core {
         let id = req.id;
         let start = Instant::now();
         let mut record = json!({"engine":req.engine,"origin":req.origin.kind()});
+        let addon = if let Origin::Addon { id } = &req.origin {
+            let registry = self.0.registry.lock().unwrap();
+            let method = registry
+                .get(&req.engine)
+                .filter(|entry| entry.removal.is_none())
+                .and_then(|entry| entry.manifest.methods.iter().find(|m| m.name == req.method))
+                .map_or_else(
+                    || "unlisted".into(),
+                    |spec| format!("{}.{}", req.engine, spec.name),
+                );
+            Some((id.clone(), method, unix_ms()))
+        } else {
+            None
+        };
         let outcome = self.route(req, &mut record).await;
         record["elapsed_ms"] = json!(start.elapsed().as_millis());
         record["outcome"] = match &outcome {
             Outcome::Ok(_) => json!("ok"),
             Outcome::Error(e) => json!(e.code),
         };
-        if self.log(record).is_err() {
+        if let Some((addon, method, unix_ms)) = addon {
+            let call = AddonCall {
+                unix_ms,
+                method,
+                outcome: record["outcome"].as_str().unwrap_or("failed").into(),
+                elapsed_ms: record["elapsed_ms"].as_u64().unwrap_or_default(),
+            };
+            if self
+                .log("addons.log", json!({"addon":addon,"call":call}))
+                .is_err()
+            {
+                eprintln!("Could not write the add-on log.")
+            }
+        }
+        if self.log("core.log", record).is_err() {
             eprintln!("Could not write the Core log.")
         }
         Reply { id, outcome }
@@ -467,9 +501,43 @@ impl Core {
             }
         }
     }
-    fn log(&self, record: Value) -> io::Result<()> {
+    pub fn addon_stderr(&self, id: &EngineId, bytes: u64) {
+        // Child diagnostics can contain credentials. Never store arbitrary stderr text.
+        let _ = self.log(
+            "addons.log",
+            json!({"addon":id,"unix_ms":unix_ms(),"stderr_bytes":bytes}),
+        );
+    }
+
+    pub fn addon_log(&self, id: &EngineId) -> io::Result<Vec<AddonCall>> {
+        let mut calls = Vec::new();
+        for name in ["addons.log", "addons.log.1", "addons.log.2"] {
+            let content = {
+                let _lock = self.0.log.lock().unwrap();
+                match fs::read_to_string(self.0.profile.join("logs").join(name)) {
+                    Ok(s) => s,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                }
+            };
+            for line in content.lines().rev() {
+                if let Ok(mut event) = serde_json::from_str::<Value>(line)
+                    && event.get("addon").and_then(Value::as_str) == Some(id.as_str())
+                    && let Some(value) = event.get_mut("call")
+                    && let Ok(call) = serde_json::from_value(value.take())
+                {
+                    calls.push(call);
+                    if calls.len() == 500 {
+                        return Ok(calls);
+                    }
+                }
+            }
+        }
+        Ok(calls)
+    }
+    fn log(&self, name: &str, record: Value) -> io::Result<()> {
         let _lock = self.0.log.lock().unwrap();
-        let path = self.0.profile.join("logs/core.log");
+        let path = self.0.profile.join("logs").join(name);
         let line = record.to_string();
         if path
             .metadata()

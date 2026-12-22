@@ -210,6 +210,14 @@ impl Manager {
             .ok_or_else(|| ApiError::new(ErrorCode::NotInstalled, "Add-on is not installed."))?;
         let p = approved(item, &id)?;
         match req.method.as_str() {
+            "log" => {
+                let core = self.core.clone();
+                let calls = tokio::task::spawn_blocking(move || core.addon_log(&id))
+                    .await
+                    .map_err(|_| failed("Cannot read add-on log"))?
+                    .map_err(|_| failed("Cannot read add-on log"))?;
+                return Ok(json!(calls));
+            }
             "update" => {
                 return Err(ApiError::new(
                     ErrorCode::Denied,
@@ -273,7 +281,7 @@ impl Engine for Manager {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
                 "list", "inspect", "import", "enable", "disable", "retry", "grant", "remove",
-                "update",
+                "log", "update",
             ]
             .into_iter()
             .map(|name| {

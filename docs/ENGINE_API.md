@@ -442,3 +442,7 @@ Desktop and server hosts register `addons` for LocalUi only. The manager is avai
 Package details include id, name, version, publisher, description, official, enabled, state, permissions, size_bytes, runs_on, uses, needs, provides and trust. Each permission includes name, why, label, granted and new. Show the trust notice and permission explanations before approval. Imported packages start without any newly requested grants.
 
 The manager announces `addons.changed` with the affected id and `addons.unavailable` with id and reason on startup failure. Running processes receive `addons.grants` with their current list of grants. Refresh list on `core.engines` to see a proxy go unavailable after a protocol failure.
+
+#### Add-on call history
+
+`addons.log {id}` is LocalUi only with a 5000 ms deadline. It returns at most 500 retained calls for the installed add-on, newest first. Each AddonCall has unix_ms, method, outcome and elapsed_ms. Only registered built-in method names are recorded. Unrecognized targets appear as unlisted. The host counts stderr bytes and discards the text to keep private diagnostics out of logs. The shared logs/addons.log rotates at 5 MB with two older files.

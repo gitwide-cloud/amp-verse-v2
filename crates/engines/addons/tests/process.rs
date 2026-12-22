@@ -19,6 +19,7 @@ async fn main() {
         );
         assert_eq!(env::var("AMP_ADDON_API").unwrap(), "1");
         assert!(env::var_os("PATH").is_none());
+        eprintln!("diagnostic-private-fixture");
         let data = std::path::PathBuf::from(env::var_os("AMP_ADDON_DATA").unwrap());
         let manifest: Value = serde_json::from_slice(&fs::read("addon.json").unwrap()).unwrap();
         let mut lines = io::stdin().lock().lines();
@@ -276,6 +277,23 @@ async fn manager_roundtrip(exe: &std::path::Path, entry: &str, mut manifest: ser
         json!({"id":id,"permission":"player.read","on":true}),
     )
     .await;
+    let outcome = core
+        .request(
+            Request {
+                id: 55,
+                engine: id.clone(),
+                method: "probe".into(),
+                params: json!({}),
+                origin: Origin::LocalUi,
+            },
+            Origin::LocalUi,
+        )
+        .await
+        .outcome;
+    assert_eq!(outcome, Outcome::Ok(json!("denied")));
+    let log = call(&core, "log", target.clone()).await;
+    assert_eq!(log[0]["method"], "core.ping");
+    assert_eq!(log[0]["outcome"], "denied");
     let expected = json!(["player.read"]).to_string();
     tokio::time::timeout(Duration::from_secs(3), async {
         while fs::read_to_string(data.join("grants.json")).ok().as_ref() != Some(&expected) {
@@ -294,6 +312,9 @@ async fn manager_roundtrip(exe: &std::path::Path, entry: &str, mut manifest: ser
     assert!(core.engine_status(&id).is_none());
     call(&core, "remove", json!({"id":id,"keep_data":true})).await;
     assert!(data.join("stopped").exists());
+    let audit = fs::read_to_string(profile.join("logs/addons.log")).unwrap();
+    assert!(audit.contains("stderr_bytes"));
+    assert!(!audit.contains("diagnostic-private-fixture"));
     assert_eq!(call(&core, "list", json!({})).await, json!([]));
     core.stop().await;
 }

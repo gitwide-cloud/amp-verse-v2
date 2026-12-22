@@ -365,3 +365,7 @@ Generated ui/api/addons.ts from the Rust input and result types, exported as @am
 ### #17 package-to-process integration
 
 The Windows integration test now packs its own generated fixture, inspects and imports it through Core, checks that import did not launch it, then enables it and observes a grant change in the live child. Restart restored both the enabled state and the grant. Disable and removal kept the requested data. The test and strict add-on Clippy passed.
+
+### #17 call history and child diagnostics
+
+Added per-add-on call history and generated AddonCall types. Child stderr is drained and recorded as byte counts only because untrusted messages may include credentials. Windows passed 13 add-on and 10 Core tests, the real package and child process test, and strict Clippy. Covered log rotation reads, newest-first limits, package separation, denied calls and private stderr exclusion.
