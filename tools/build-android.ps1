@@ -32,6 +32,18 @@ try {
     pnpm dlx @tauri-apps/cli@2.13.1 android build --apk --target aarch64 x86_64 --features $Edition
     $outputs=@(Get-ChildItem gen/android/app/build/outputs/apk -Recurse -Filter "*-release-unsigned.apk" -File | Where-Object LastWriteTimeUtc -ge $started)
     if ($outputs.Count -ne 1) { throw "Expected a single fresh unsigned universal APK" }
+    $apk=[System.IO.Compression.ZipFile]::OpenRead($outputs[0].FullName)
+    try {
+        foreach ($abi in "arm64-v8a","x86_64") {
+            $library=$apk.GetEntry("lib/$abi/libamp_android.so")
+            if (!$library -or !$library.Length) { throw "Missing native host for $abi" }
+        }
+        if ($apk.Entries.FullName -match '^lib/[^/]+/libamp_addon_.*\.so$') {
+            throw "Unexpected separate add-on in the main APK"
+        }
+    } finally {
+        $apk.Dispose()
+    }
     $destination=Join-Path $root "target/android"
     New-Item -ItemType Directory -Force $destination | Out-Null
     Copy-Item -LiteralPath $outputs[0].FullName -Destination (Join-Path $destination "amp-verse-$Edition-unsigned.apk") -PassThru
