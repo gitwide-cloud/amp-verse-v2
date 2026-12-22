@@ -13,6 +13,7 @@
   import { skin } from './lib/skin.svelte'
   import { scans } from './lib/scans.svelte'
   import ScanChip from './components/ScanChip.svelte'
+  import ConnectionCover from './components/ConnectionCover.svelte'
 
   // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
   // them, then add-ons the user installed. Nothing that isn't installed shows up.
@@ -116,6 +117,7 @@
   </div>
   {#if route !== 'music'}<PlayerBar />{/if}
 <ScanChip />
+<ConnectionCover />
 </div>
 
 <style>
