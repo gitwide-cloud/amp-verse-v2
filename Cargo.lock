@@ -70,7 +70,9 @@ name = "amp-addons"
 version = "2.0.0-alpha.14"
 dependencies = [
  "amp-api",
+ "semver",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
