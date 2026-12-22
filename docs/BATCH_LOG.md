@@ -312,3 +312,6 @@ Implemented community package pack and check in amp-addon-cli. Both paths use th
 
 ### PR 20 CI recovery
 Both hosted runners failed while configuring audiopus_sys with CMake 4 before Clippy could run. Ubuntu now installs libopus-dev for pkg-config. The job sets CMAKE_POLICY_VERSION_MINIMUM to 3.5 for bundled Opus builds, following the diagnostic on both runners. Hosted verification pending.
+
+### Public alpha.9
+Merged Genius #16 at 88149e3 and UI #3 at 5564313 after both Windows and Ubuntu checks passed on each branch and PR. The desktop host opens the Music shell. The merged release tree matches a68f1d0. Published https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.9 with unsigned Windows Full and Lite installers, Windows server, Linux x86-64 server and SHA256SUMS.txt. CI run 50956532059 supplied the Windows artifacts. All 17 browser tests passed on the packaged Windows server. Linux cross-build used pinned direct UI dependencies via npm in a temporary copy. ELF checks resolved 358 symbols and verified the executable archive. Linux execution and Windows installer execution remain unverified. All five GitHub asset digests matched and anonymous URLs returned 200. The later work in #20 is outside this release.
