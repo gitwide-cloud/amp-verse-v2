@@ -150,3 +150,32 @@ fn subengine_owns_its_topics() {
     assert_eq!(event.seq, 1);
     assert!(bus.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn removing_proxy_cancels_active_and_queued_calls_and_allows_reinstall() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Core::new(dir.path().to_owned()).unwrap();
+    let id = "demo".parse().unwrap();
+    c.install_dyn(Box::new(Demo::default())).await.unwrap();
+    let active = call(&c, "demo", "slow");
+    let queued = call(&c, "demo", "echo");
+    let remove = async {
+        tokio::task::yield_now().await;
+        c.remove(&id).await.unwrap();
+    };
+    let (a, b, ()) = timeout(Duration::from_millis(500), async {
+        tokio::join!(biased; active, queued, remove)
+    })
+    .await
+    .unwrap();
+    assert_eq!(error(a), ErrorCode::NotInstalled);
+    assert_eq!(error(b), ErrorCode::NotInstalled);
+    assert_eq!(
+        error(call(&c, "demo", "echo").await),
+        ErrorCode::NotInstalled
+    );
+    c.install(Demo::default).await.unwrap();
+    assert!(c.remove(&id).await.is_err());
+    assert!(matches!(call(&c, "demo", "echo").await, Outcome::Ok(_)));
+    c.stop().await;
+}

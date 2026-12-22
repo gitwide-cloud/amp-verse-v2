@@ -70,7 +70,9 @@ name = "amp-addon-cli"
 version = "2.0.0-alpha.14"
 dependencies = [
  "amp-addons",
+ "amp-api",
  "png",
+ "serde_json",
  "tempfile",
 ]
 

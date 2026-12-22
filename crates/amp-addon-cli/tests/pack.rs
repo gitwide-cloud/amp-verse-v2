@@ -40,3 +40,37 @@ fn pack_and_check_never_execute_or_overwrite() {
         Some(1)
     );
 }
+
+#[test]
+fn starter_creates_a_new_project_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let create = |id: &str| {
+        Command::new(env!("CARGO_BIN_EXE_amp-addon"))
+            .current_dir(dir.path())
+            .args(["new", id, "--kind", "engine,screen.web"])
+            .output()
+            .unwrap()
+            .status
+    };
+    assert!(!create("cast").success());
+    assert!(!create("../unsafe").success());
+    let id = "community.example.starter";
+    assert!(create(id).success());
+    assert!(!create(id).success());
+    let root = dir.path().join(id);
+    for p in [
+        "Cargo.toml",
+        "src/main.rs",
+        "README.md",
+        "package/web/index.html",
+        "package/icon.png",
+        "package/addon.json",
+    ] {
+        assert!(root.join(p).is_file());
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("package/addon.json")).unwrap()).unwrap();
+    assert_eq!(json["id"], id);
+    assert_eq!(json["permissions"], serde_json::json!([]));
+    assert_eq!(json["web"], "web/index.html");
+}

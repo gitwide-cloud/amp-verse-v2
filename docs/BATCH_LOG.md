@@ -318,3 +318,10 @@ Merged Genius #16 at 88149e3 and UI #3 at 5564313 after both Windows and Ubuntu 
 
 ### PR 20 dependency audit
 Merged the released Music UI and Genius changes from main into the development branch. Updated zip to 9.10.0 and ed25519-dalek to 3.0.0 with curve25519-dalek 5.1.0 after the hosted dependency audit failed. Archive inspection now propagates filename decoding errors. Pairing continues to use OS randomness and the existing device key format. No advisory exceptions added. Local tests and Clippy are running in session 46217 with deps20-tests.log and deps20-clippy.log under the build temp directory. Hosted verification pending.
+
+### Issue 17 starter project and local audit follow-up
+The PR 20 dependency update passed 22 Server tests, the separate Node Companion check, seven Add-ons tests, one CLI test and strict Clippy. On the follow-up branch, amp-addon new generates a standalone Rust engine and optional screen.web package for the native target. It requests no permissions. Seven Add-ons tests and two CLI tests passed along with Clippy. In a temporary folder the generated Windows example built offline, packed and checked successfully, then answered hello, ping and stop in a direct protocol test. Full manager launch and Linux starter execution remain untested.
+
+### #17 dynamic Core registration
+
+Core accepts boxed proxy engines and cancels active and queued calls with NotInstalled on removal. Static engines keep their restart policy and cannot be removed. Seven Core routing tests and strict all-target Core Clippy passed on Windows. Process hosting and grant enforcement remain separate work.
