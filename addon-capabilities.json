@@ -1,0 +1,1079 @@
+{
+  "api": 1,
+  "engines": {
+    "library": {
+      "builds": [
+        "lite",
+        "full",
+        "server"
+      ],
+      "events": {},
+      "methods": {
+        "artwork": {
+          "doc": {
+            "params": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "size": {
+                  "format": "uint32",
+                  "maximum": 1024.0,
+                  "minimum": 1.0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "size"
+              ],
+              "title": "Artwork",
+              "type": "object"
+            },
+            "params_example": {
+              "id": "example",
+              "size": 64
+            },
+            "reply": {
+              "pattern": "^data:image/png;base64,",
+              "type": "string"
+            },
+            "reply_example": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          "permission": "library.read",
+          "timeout_ms": 5000
+        },
+        "song": {
+          "doc": {
+            "params": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "title": "SongParams",
+              "type": "object"
+            },
+            "params_example": {
+              "id": "example"
+            },
+            "reply": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "definitions": {
+                "Cue": {
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "number": {
+                      "format": "uint16",
+                      "minimum": 0.0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "seconds": {
+                      "format": "double",
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "label",
+                    "seconds"
+                  ],
+                  "type": "object"
+                },
+                "Preparation": {
+                  "properties": {
+                    "bpm": {
+                      "format": "double",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "cue_in": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "cue_out": {
+                      "format": "double",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "cue_in"
+                  ],
+                  "type": "object"
+                },
+                "Tags": {
+                  "properties": {
+                    "album": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "artist": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "genre": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "rating": {
+                      "format": "uint8",
+                      "minimum": 0.0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "track": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "year": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "cues": {
+                  "items": {
+                    "$ref": "#/definitions/Cue"
+                  },
+                  "type": "array"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "preparation": {
+                  "$ref": "#/definitions/Preparation"
+                },
+                "size": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "tags": {
+                  "$ref": "#/definitions/Tags"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "cues",
+                "id",
+                "path",
+                "preparation",
+                "size",
+                "tags",
+                "title"
+              ],
+              "title": "Song",
+              "type": "object"
+            },
+            "reply_example": {
+              "cues": [],
+              "id": "example",
+              "path": "Example.wav",
+              "preparation": {
+                "bpm": null,
+                "cue_in": 0,
+                "cue_out": null,
+                "key": null
+              },
+              "size": 16044,
+              "tags": {},
+              "title": "Example"
+            }
+          },
+          "permission": "library.read",
+          "timeout_ms": 5000
+        },
+        "songs": {
+          "doc": {
+            "params": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "properties": {
+                "limit": {
+                  "format": "uint",
+                  "maximum": 1000.0,
+                  "minimum": 1.0,
+                  "type": "integer"
+                },
+                "offset": {
+                  "format": "uint",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "query": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sort": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "limit",
+                "offset"
+              ],
+              "title": "Songs",
+              "type": "object"
+            },
+            "params_example": {
+              "limit": 10,
+              "offset": 0
+            },
+            "reply": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "definitions": {
+                "Analysis": {
+                  "enum": [
+                    "done",
+                    "yours",
+                    "new_cues",
+                    "waiting",
+                    "running",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                "Match": {
+                  "enum": [
+                    "exact",
+                    "fuzzy"
+                  ],
+                  "type": "string"
+                },
+                "SongRow": {
+                  "properties": {
+                    "analysis": {
+                      "$ref": "#/definitions/Analysis"
+                    },
+                    "art": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "artist": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "bpm": {
+                      "format": "double",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "cues": {
+                      "format": "uint",
+                      "minimum": 0.0,
+                      "type": "integer"
+                    },
+                    "cues_yours": {
+                      "type": "boolean"
+                    },
+                    "energy": {
+                      "format": "double",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "match": {
+                      "$ref": "#/definitions/Match"
+                    },
+                    "on": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "format": "uint64",
+                      "minimum": 0.0,
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "analysis",
+                    "cues",
+                    "cues_yours",
+                    "id",
+                    "match",
+                    "on",
+                    "path",
+                    "size",
+                    "title"
+                  ],
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "did_you_mean": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "songs": {
+                  "items": {
+                    "$ref": "#/definitions/SongRow"
+                  },
+                  "type": "array"
+                },
+                "total": {
+                  "format": "uint",
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "songs",
+                "total"
+              ],
+              "title": "Page",
+              "type": "object"
+            },
+            "reply_example": {
+              "did_you_mean": null,
+              "songs": [
+                {
+                  "analysis": "waiting",
+                  "art": null,
+                  "artist": null,
+                  "bpm": null,
+                  "cues": 0,
+                  "cues_yours": false,
+                  "energy": null,
+                  "id": "example",
+                  "key": null,
+                  "match": "exact",
+                  "on": [],
+                  "path": "Example.wav",
+                  "size": 16044,
+                  "title": "Example"
+                }
+              ],
+              "total": 1
+            }
+          },
+          "permission": "library.read",
+          "timeout_ms": 5000
+        },
+        "stats": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "properties": {
+                "analysed": {
+                  "format": "uint",
+                  "minimum": 0.0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "devices": {
+                  "format": "uint",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "folders": {
+                  "format": "uint",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "last_scan": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "songs": {
+                  "format": "uint",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "total_size": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "waiting": {
+                  "format": "uint",
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "devices",
+                "folders",
+                "songs",
+                "total_size",
+                "waiting"
+              ],
+              "title": "Stats",
+              "type": "object"
+            },
+            "reply_example": {
+              "analysed": 0,
+              "devices": 0,
+              "folders": 1,
+              "last_scan": null,
+              "songs": 1,
+              "total_size": 16044,
+              "waiting": 1
+            }
+          },
+          "permission": "library.read",
+          "timeout_ms": 5000
+        }
+      },
+      "version": "2.0.0-alpha.2"
+    },
+    "player": {
+      "builds": [
+        "lite",
+        "full",
+        "server"
+      ],
+      "events": {
+        "player.position": {
+          "data": {
+            "properties": {
+              "duration": {
+                "type": "number"
+              },
+              "seconds": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "seconds",
+              "duration"
+            ],
+            "type": "object"
+          },
+          "example": {
+            "duration": 0,
+            "seconds": 0
+          },
+          "permission": "player.read"
+        },
+        "player.queue": {
+          "data": {
+            "properties": {
+              "ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "start": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ids",
+              "start"
+            ],
+            "type": "object"
+          },
+          "example": {
+            "ids": [],
+            "start": null
+          },
+          "permission": "player.read"
+        },
+        "player.state": {
+          "data": {
+            "properties": {
+              "part": {
+                "enum": [
+                  "original",
+                  "vocals",
+                  "instrumental"
+                ]
+              },
+              "queue_index": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "song": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "playing",
+                  "paused",
+                  "stopped"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "part",
+              "song",
+              "queue_index"
+            ],
+            "type": "object"
+          },
+          "example": {
+            "part": "original",
+            "queue_index": null,
+            "song": null,
+            "state": "stopped"
+          },
+          "permission": "player.read"
+        }
+      },
+      "methods": {
+        "next": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "type": "null"
+            },
+            "reply_example": null
+          },
+          "permission": "player.control",
+          "timeout_ms": 60000
+        },
+        "pause": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "type": "null"
+            },
+            "reply_example": null
+          },
+          "permission": "player.control",
+          "timeout_ms": 5000
+        },
+        "play": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "not": {
+                "required": [
+                  "song",
+                  "queue_index"
+                ]
+              },
+              "properties": {
+                "queue_index": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "song": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "params_example": {
+              "song": "example"
+            },
+            "reply": {
+              "type": "null"
+            },
+            "reply_example": null
+          },
+          "permission": "player.control",
+          "timeout_ms": 60000
+        },
+        "position": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "properties": {
+                "duration": {
+                  "type": "number"
+                },
+                "seconds": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "seconds",
+                "duration"
+              ],
+              "type": "object"
+            },
+            "reply_example": {
+              "duration": 0,
+              "seconds": 0
+            }
+          },
+          "permission": "player.read",
+          "timeout_ms": 5000
+        },
+        "previous": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "type": "null"
+            },
+            "reply_example": null
+          },
+          "permission": "player.control",
+          "timeout_ms": 60000
+        },
+        "queue": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "properties": {
+                "ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "start": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "ids",
+                "start"
+              ],
+              "type": "object"
+            },
+            "reply_example": {
+              "ids": [],
+              "start": null
+            }
+          },
+          "permission": "player.read",
+          "timeout_ms": 5000
+        },
+        "seek": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "seconds": {
+                  "minimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "seconds"
+              ],
+              "type": "object"
+            },
+            "params_example": {
+              "seconds": 10
+            },
+            "reply": {
+              "type": "null"
+            },
+            "reply_example": null
+          },
+          "permission": "player.control",
+          "timeout_ms": 5000
+        },
+        "set_queue": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "ids": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "start": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "ids",
+                "start"
+              ],
+              "type": "object"
+            },
+            "params_example": {
+              "ids": [
+                "example"
+              ],
+              "start": 0
+            },
+            "reply": {
+              "type": "null"
+            },
+            "reply_example": null
+          },
+          "permission": "player.control",
+          "timeout_ms": 5000
+        },
+        "state": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "properties": {
+                "part": {
+                  "enum": [
+                    "original",
+                    "vocals",
+                    "instrumental"
+                  ]
+                },
+                "queue_index": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "song": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "playing",
+                    "paused",
+                    "stopped"
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "part",
+                "song",
+                "queue_index"
+              ],
+              "type": "object"
+            },
+            "reply_example": {
+              "part": "original",
+              "queue_index": null,
+              "song": null,
+              "state": "stopped"
+            }
+          },
+          "permission": "player.read",
+          "timeout_ms": 5000
+        },
+        "stop": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "type": "null"
+            },
+            "reply_example": null
+          },
+          "permission": "player.control",
+          "timeout_ms": 5000
+        }
+      },
+      "version": "2.0.0-alpha.3"
+    }
+  },
+  "limits": {
+    "burst": 200,
+    "default_timeout_ms": 5000,
+    "entries": 4096,
+    "manifest_bytes": 65536,
+    "message_bytes": 1048576,
+    "package_bytes": 536870912,
+    "requests_per_second": 50,
+    "state_bytes": 4194304,
+    "subscriptions": 256,
+    "ui_levels": 24,
+    "ui_nodes": 1024
+  },
+  "permissions": [
+    {
+      "allows": "Library song list, search, song details, artwork",
+      "label": "Read your music library",
+      "name": "library.read"
+    },
+    {
+      "allows": "Register a file it saved through files.download",
+      "label": "Add songs it downloads to your library",
+      "name": "library.add"
+    },
+    {
+      "allows": "Now playing, queue, position (and player.* events)",
+      "label": "See what's playing",
+      "name": "player.read"
+    },
+    {
+      "allows": "Play, pause, skip, seek, set queue",
+      "label": "Control playback",
+      "name": "player.control"
+    },
+    {
+      "allows": "Read playlists",
+      "label": "Read your playlists",
+      "name": "playlists.read"
+    },
+    {
+      "allows": "Create and edit playlists",
+      "label": "Change your playlists",
+      "name": "playlists.write"
+    },
+    {
+      "allows": "Analysis results (BPM, key, grid, sections)",
+      "label": "Read song analysis",
+      "name": "genius.read"
+    },
+    {
+      "allows": "List cast targets, send a stream, stop",
+      "label": "Send audio or video to your speakers and TVs",
+      "name": "cast.send"
+    },
+    {
+      "allows": "Guest URL, request list",
+      "label": "See guest requests",
+      "name": "remote.read"
+    },
+    {
+      "allows": "Post and read through AMP Verse's Discord bot",
+      "label": "Use your Discord bot",
+      "name": "discord"
+    },
+    {
+      "allows": "Write files only under Music/Downloads/<addon-id>/, through the host's file broker",
+      "label": "Save downloads to your music folder",
+      "name": "files.download"
+    },
+    {
+      "allows": "Declared only. Add-ons open their own sockets (see the trust note)",
+      "label": "Use your home network",
+      "name": "net.lan"
+    },
+    {
+      "allows": "Declared only. Add-ons open their own sockets (see the trust note)",
+      "label": "Use the internet",
+      "name": "net.internet"
+    },
+    {
+      "allows": "Play audio through the Player's outputs",
+      "label": "Play sound through AMP Verse",
+      "name": "audio.output"
+    },
+    {
+      "allows": "Record from the microphone while its screen is open",
+      "label": "Use your microphone",
+      "name": "mic"
+    },
+    {
+      "allows": "The host plays a video file or stream inside its screen.web",
+      "label": "Play videos",
+      "name": "video.play"
+    },
+    {
+      "allows": "Open its screen.web full screen on a chosen display",
+      "label": "Show full screen on a display",
+      "name": "display.fullscreen"
+    },
+    {
+      "allows": "Render its screen.web off-screen into frames",
+      "label": "Make video from its screen",
+      "name": "display.offscreen"
+    },
+    {
+      "allows": "Publish that render as a live H.264 HLS stream",
+      "label": "Stream its screen to other devices",
+      "name": "display.stream"
+    },
+    {
+      "allows": "Push frames that show inside its screen.web",
+      "label": "Show live video it receives",
+      "name": "video.feed"
+    },
+    {
+      "allows": "Serve pages under /addons/<id>/… (with a key; LAN only unless remote access is on)",
+      "label": "Publish a page on your network",
+      "name": "web.publish"
+    },
+    {
+      "allows": "Subscribe to one topic pattern, e.g. player.*",
+      "label": "Get updates about <topic>",
+      "name": "events.subscribe:<topic>"
+    }
+  ],
+  "platforms": [
+    "windows-x64",
+    "linux-x64",
+    "linux-arm64"
+  ],
+  "theme_variables": [
+    "--amp-accent",
+    "--amp-accent-cyan",
+    "--amp-accent-green",
+    "--amp-accent-violet",
+    "--amp-accent-yellow",
+    "--amp-bg",
+    "--amp-bg-deep",
+    "--amp-border",
+    "--amp-danger",
+    "--amp-danger-soft",
+    "--amp-dur",
+    "--amp-dur-fast",
+    "--amp-dur-slow",
+    "--amp-ease-in",
+    "--amp-ease-in-out",
+    "--amp-ease-out",
+    "--amp-field",
+    "--amp-font",
+    "--amp-font-display",
+    "--amp-gold",
+    "--amp-hold-ms",
+    "--amp-info",
+    "--amp-label",
+    "--amp-label-spacing",
+    "--amp-line",
+    "--amp-ok",
+    "--amp-ok-soft",
+    "--amp-panel",
+    "--amp-pop-scale",
+    "--amp-radius",
+    "--amp-radius-lg",
+    "--amp-radius-md",
+    "--amp-radius-pill",
+    "--amp-radius-sm",
+    "--amp-radius-xl",
+    "--amp-radius-xs",
+    "--amp-raised",
+    "--amp-raised-low",
+    "--amp-scrim",
+    "--amp-selected",
+    "--amp-shadow-menu",
+    "--amp-text",
+    "--amp-text-dim",
+    "--amp-text-muted",
+    "--amp-text-soft",
+    "--amp-warn",
+    "--amp-warn-soft",
+    "--amp-wave"
+  ],
+  "trust": "An add-on is a program that runs on your computer with your account. These permissions limit what it can ask AMP Verse to do. They don't limit what the program itself can do on your computer. Install add-ons only from people you trust."
+}

@@ -77,7 +77,8 @@ jobs:
       - shell: bash
         run: |
           bash tools/gen-ts.sh
-          git diff --exit-code -- ui/api
+          cargo run --locked -p amp-addon-cli -- guide --access
+          git diff --exit-code -- ui/api ADDON_BUILDER.md addon-capabilities.json
       - run: cargo deny check licenses advisories
       - run: cargo build -p amp-server --features dj,lab,downloader,podcasts
       - working-directory: ui
