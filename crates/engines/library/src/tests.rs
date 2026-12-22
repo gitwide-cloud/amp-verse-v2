@@ -417,3 +417,18 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
     assert!(!page.to_string().contains("excluded"));
     assert_eq!(call(&mut fresh, &c, "stats", json!({})).await["songs"], 0);
 }
+
+#[test]
+fn library_addon_access_is_read_only() {
+    let mut exposed = Vec::new();
+    for spec in LibraryEngine::default().manifest().methods {
+        if spec.allowed.contains(&OriginKind::Addon) {
+            assert_eq!(spec.permission.as_deref(), Some("library.read"));
+            let doc = spec.addon_doc.unwrap();
+            assert!(doc.params.is_object() && doc.reply.is_object());
+            exposed.push(spec.name);
+        }
+    }
+    exposed.sort();
+    assert_eq!(exposed, ["artwork", "song", "songs", "stats"]);
+}

@@ -557,6 +557,45 @@ fn thumbnail(bytes: Vec<u8>, size: u32) -> Result<Value, ApiError> {
         STANDARD.encode(out.into_inner())
     )))
 }
+fn addon_doc(name: &str) -> Option<AddonDoc> {
+    use schemars::schema_for;
+    let (params, reply, params_example, reply_example) = match name {
+        "stats" => (
+            json!({"type":"object","additionalProperties":false}),
+            json!(schema_for!(Stats)),
+            json!({}),
+            json!({"devices":0,"analysed":0,"waiting":1,"folders":1,"songs":1,"total_size":16044,"last_scan":null}),
+        ),
+        "songs" => (
+            json!(schema_for!(Songs)),
+            json!(schema_for!(Page)),
+            json!({"offset":0,"limit":10}),
+            json!({"did_you_mean":null,"total":1,"songs":[{"artist":null,"bpm":null,"key":null,"energy":null,"cues":0,"cues_yours":false,"analysis":"waiting","on":[],"art":null,"match":"exact","id":"example","title":"Example","path":"Example.wav","size":16044}]}),
+        ),
+        "song" => (
+            json!(schema_for!(SongParams)),
+            json!(schema_for!(Song)),
+            json!({"id":"example"}),
+            json!({"id":"example","title":"Example","path":"Example.wav","size":16044,"tags":{},"cues":[],"preparation":{"bpm":null,"key":null,"cue_in":0,"cue_out":null}}),
+        ),
+        "artwork" => (
+            json!(schema_for!(Artwork)),
+            json!({"type":"string","pattern":"^data:image/png;base64,"}),
+            json!({"id":"example","size":64}),
+            json!(
+                "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            ),
+        ),
+        _ => return None,
+    };
+    Some(AddonDoc {
+        params,
+        reply,
+        params_example,
+        reply_example,
+    })
+}
+
 #[async_trait]
 impl Engine for LibraryEngine {
     fn manifest(&self) -> Manifest {
@@ -583,6 +622,11 @@ impl Engine for LibraryEngine {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if let Some(doc) = addon_doc(name) {
+                    spec.allowed.push(OriginKind::Addon);
+                    spec.permission = Some("library.read".into());
+                    spec.addon_doc = Some(doc);
+                }
                 if matches!(name, "song" | "folders" | "songs") {
                     spec.allowed.push(OriginKind::Engine);
                 }

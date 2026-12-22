@@ -369,3 +369,7 @@ The Windows integration test now packs its own generated fixture, inspects and i
 ### #17 call history and child diagnostics
 
 Added per-add-on call history and generated AddonCall types. Child stderr is drained and recorded as byte counts only because untrusted messages may include credentials. Windows passed 13 add-on and 10 Core tests, the real package and child process test, and strict Clippy. Covered log rotation reads, newest-first limits, package separation, denied calls and private stderr exclusion.
+
+### 2026-12-22 · #17 · Add-on CLI fixture
+
+Added a temporary Core profile with a generated WAV, null Player output and a one-song queue. The CLI imports and enables a community package, optionally calls an export, then disables it. Library exposes four read methods with generated JSON schemas. All 19 Library and CLI tests passed on Windows. This exercises native programs with the current account's privileges. The fixture isolates AMP Verse data only. The official catalog and media bridge remain pending.
