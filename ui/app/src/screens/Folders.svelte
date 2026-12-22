@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scans } from '../lib/scans.svelte'
   import { onMount } from 'svelte'
   import { HoldButton } from '@amp/kit'
   import { call } from '../lib/engine'
@@ -7,7 +8,6 @@
   let folders: string[] = $state([])
   let stats: { songs: number, folders: number, total_size: number, last_scan: number | null } | null = $state(null)
   let adding = $state(false)
-  let scanning = $state(false)
   let note = $state('')
 
   async function load() {
@@ -26,14 +26,14 @@
   <ul>
     {#each folders as f (f)}
       <li><span class="path">{f}</span>
-        <button class="amp-btn small" onclick={() => act(() => call('library', 'rescan', { folder: f }), 'Scan finished.')}>Scan</button>
+        <button class="amp-btn small" onclick={() => void scans.rescan(f)} disabled={scans.jobs.some(j => j.folder === f)}>{scans.jobs.some(j => j.folder === f) ? 'Scanning…' : 'Scan'}</button>
         <HoldButton label="Hold to remove" done="Removed" onconfirm={() => act(() => call('library', 'remove_folder', { path: f }), 'Folder removed. Your files are untouched.')} />
       </li>
     {/each}
   </ul>
   <div class="row">
     <button class="amp-btn primary" onclick={() => (adding = true)}>+ Add folder</button>
-    <button class="amp-btn" disabled={scanning || !folders.length} onclick={() => { scanning = true; act(() => call('library', 'rescan'), 'Scan finished.').finally(() => (scanning = false)) }}>{scanning ? 'Scanning…' : 'Scan all now'}</button>
+    <button class="amp-btn" disabled={scans.running.length > 0 || !folders.length} onclick={() => void scans.rescan()}>{scans.running.length ? 'Scanning in the background…' : 'Scan all now'}</button>
   </div>
 </section>
 <AddFolderDialog open={adding} onclose={() => (adding = false)} onadded={load} />
