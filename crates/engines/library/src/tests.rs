@@ -470,6 +470,9 @@ async fn scan_keeps_the_actor_available_and_respects_cancel() {
     )
     .await;
     assert!(first["job"].is_null());
+    // A fast worker can otherwise finish before the actor receives scan_cancel.
+    let (resume, gate) = std::sync::mpsc::channel();
+    e.scans.before_end = Some(gate);
     let start = Instant::now();
     let job = call(&mut e, &ctx, "rescan", json!({})).await["job"].clone();
     assert!(job.is_string() && start.elapsed().as_millis() < 100);
@@ -478,6 +481,7 @@ async fn scan_keeps_the_actor_available_and_respects_cancel() {
     let _ = call(&mut e, &ctx, "songs", json!({"offset":0,"limit":1})).await;
     assert!(start.elapsed().as_millis() < 200);
     call(&mut e, &ctx, "scan_cancel", json!({"job":job})).await;
+    drop(resume);
     fs::write(other.path().join("test.wav"), tone(220.)).unwrap();
     let second = call(&mut e, &ctx, "add_folder", json!({"path":other.path()})).await;
     finish_scan(&mut e, &ctx).await;
