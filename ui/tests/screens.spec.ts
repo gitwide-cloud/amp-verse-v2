@@ -78,10 +78,14 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await expect(page.getByRole('radio', { name: /Modern black/ })).toHaveAttribute('aria-checked', 'true')
 })
 
-test('podcasts explains a bad feed address without breaking', async ({ page }) => {
-  await page.goto('http://127.0.0.1:18790/#/library/podcasts')
-  await expect(page.getByText('No podcasts yet.')).toBeVisible()
-  await page.getByRole('button', { name: '+ Subscribe' }).click()
+test('podcasts: its own screen over the shared player, and a bad feed address is explained', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/#/podcasts')
+  await expect(page.getByText('No shows yet.')).toBeVisible()
+  // The shared player bar sits under the podcast window.
+  await expect(page.getByRole('region', { name: 'Player' })).toBeVisible()
+  await page.getByRole('button', { name: 'Discover', exact: true }).click()
+  await expect(page.getByText(/Suggested for you/)).toBeVisible()
+  await page.getByRole('button', { name: '+ Add by RSS link' }).click()
   await page.getByLabel("The show's RSS feed address").fill('http://127.0.0.1/private-feed.xml')
   await page.getByRole('button', { name: 'Subscribe', exact: true }).click()
   await expect(page.locator('.amp-error')).toBeVisible()

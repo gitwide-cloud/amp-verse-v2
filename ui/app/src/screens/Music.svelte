@@ -14,7 +14,10 @@
     { id: 'songs', name: 'Songs' }, { id: 'playlists', name: 'Playlists' },
     { id: 'podcasts', name: 'Podcasts' }, { id: 'queue', name: 'Up next', hint: 'The play queue' },
   ]
+  import { installed } from '../lib/modules.svelte'
   let view: View = $state('songs')
+  // Podcasts has its own add-on screen; its episodes still play in this same player.
+  const shownViews = views.filter(v => v.id !== 'podcasts')
   let query = $state('')
   let note = $state('')
 
@@ -66,7 +69,7 @@
 
   <section class="browser" aria-label="Your music">
     <div class="bar">
-      <ViewSwitch label="Show" value={view} options={views} onchange={switchView} />
+      <ViewSwitch label="Show" value={view} options={shownViews} onchange={switchView} />
       {#if view !== 'queue'}<SearchField bind:value={query} placeholder="Search {views.find(v => v.id === view)?.name.toLowerCase()}" label="Search" />{/if}
       <a class="more" href="#/library/{view === 'queue' ? 'songs' : view}">Open in Library ›</a>
     </div>

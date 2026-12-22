@@ -1,32 +1,31 @@
 <script lang="ts" module>
-  export type Tab = 'songs' | 'playlists' | 'podcasts' | 'analysis' | 'folders' | 'tools'
+  export type Tab = 'songs' | 'playlists' | 'analysis' | 'folders' | 'tools'
   export const tabs: { id: Tab, name: string }[] = [
-    { id: 'songs', name: 'Songs' }, { id: 'playlists', name: 'Playlists' }, { id: 'podcasts', name: 'Podcasts' },
+    { id: 'songs', name: 'Songs' }, { id: 'playlists', name: 'Playlists' },
     { id: 'analysis', name: 'Analysis' }, { id: 'folders', name: 'Folders' }, { id: 'tools', name: 'Tools' },
   ]
 </script>
 
 <script lang="ts">
   // The Library module: nearly every library feature, one tab each. Its sub-engines are
-  // Library, Playlists, Podcasts and Genius.
+  // Library, Playlists and Genius.
   import Library from './Library.svelte'
   import Playlists from './Playlists.svelte'
-  import Podcasts from './Podcasts.svelte'
   import Analysis from './Analysis.svelte'
   import Folders from './Folders.svelte'
   import Tools from './Tools.svelte'
 
   let { tab, onstats }: { tab: Tab, onstats?: (s: { waiting: number }) => void } = $props()
+  const shown = tabs
 </script>
 
 <div class="hub">
   <nav class="tabs" aria-label="Library sections">
-    {#each tabs as t}<a href="#/library/{t.id}" class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
+    {#each shown as t}<a href="#/library/{t.id}" class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
   </nav>
   <div class="body">
     {#if tab === 'songs'}<Library {onstats} />
     {:else if tab === 'playlists'}<Playlists />
-    {:else if tab === 'podcasts'}<Podcasts />
     {:else if tab === 'analysis'}<div class="pad"><Analysis /></div>
     {:else if tab === 'folders'}<div class="pad"><Folders /></div>
     {:else}<div class="pad"><Tools /></div>{/if}

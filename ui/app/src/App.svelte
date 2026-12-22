@@ -3,6 +3,7 @@
   // On phones the menu collapses behind the logo and drops down from the top.
   import Music from './screens/Music.svelte'
   import LibraryHub, { tabs, type Tab } from './screens/LibraryHub.svelte'
+  import Podcasts from './screens/Podcasts.svelte'
   import Settings from './screens/Settings.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
@@ -12,7 +13,7 @@
 
   // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
   // them, then add-ons the user installed. Nothing that isn't installed shows up.
-  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'lab' | 'downloader' | 'addons' | 'settings'
+  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'lab' | 'downloader' | 'addons' | 'settings'
   interface Item { id: Route, name: string, title: string, waiting?: string }
   const catalog: Record<Route, Item> = {
     music: { id: 'music', name: 'Music', title: 'PLAYER' },
@@ -20,6 +21,7 @@
     dj: { id: 'dj', name: 'DJ', title: 'DJ', waiting: 'The DJ screen is being built.' },
     cast: { id: 'cast', name: 'Cast', title: 'CAST', waiting: 'The Cast screen is being built.' },
     remote: { id: 'remote', name: 'Remote', title: 'REMOTE', waiting: 'The Remote screen is being built.' },
+    podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
     lab: { id: 'lab', name: 'Lab', title: 'LAB', waiting: 'The Lab screen is being built.' },
     downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER', waiting: 'The Downloader screen is being built.' },
     addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS', waiting: 'The add-on manager is being built (issue #17). Lab and Downloader will install from here.' },
@@ -33,7 +35,7 @@
   // #/library/playlists → Library on its Playlists tab. Old #/playlists and #/podcasts links still work.
   function parse(): { route: Route, tab: Tab } {
     const [first, second] = location.hash.replace(/^#\/?/, '').split('/')
-    if (first === 'playlists' || first === 'podcasts') return { route: 'library', tab: first }
+    if (first === 'playlists') return { route: 'library', tab: first }
     const route = (all.some(n => n.id === first) ? first : 'music') as Route
     const tab = (tabs.some(t => t.id === second) ? second : 'songs') as Tab
     return { route, tab }
@@ -90,6 +92,8 @@
         <Music />
       {:else if route === 'library'}
         <LibraryHub {tab} onstats={s => (waiting = s.waiting || null)} />
+      {:else if route === 'podcasts'}
+        <Podcasts />
       {:else if route === 'settings'}
         <Settings />
       {:else}
