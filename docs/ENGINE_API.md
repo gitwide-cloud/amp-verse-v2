@@ -467,3 +467,18 @@ The skins engine belongs to Settings in every edition. Both methods accept Local
 - `skins.css {device}` returns a CSS string with the stored declarations or Modern black defaults. The loopback server exposes it at `/_amp/skin.css?device=this`. The companion `/_amp/kit.css` includes default tokens and button styles without external font imports.
 
 This first slice leaves the existing UI theme fallback active. Package import, selection and forwarding from the UI still need the rest of the skins API.
+
+### Windows desktop updater
+
+Windows x64 Lite and Full release builds check the public GitHub feed on launch. Debug builds and AMP_TEST_PROFILE sessions skip automatic checks. The host asks before downloading and again before closing the app to install. Declining discards the temporary download. The installer is unsigned. Its byte count and SHA-256 must match the GitHub asset, which protects against corrupted downloads but relies on GitHub and repository publisher access.
+
+All updater methods accept LocalUi only. No caller supplies a download URL, path or installer arguments.
+
+| Method | Params | Result | Timeout |
+|---|---|---|---|
+| updater.status | {} | installed version, edition, channel, available Update or null | 5 s |
+| updater.set_channel | {channel} | null. Stable excludes prereleases. Alpha includes eligible prereleases and stable promotions. | 5 s |
+| updater.check | {} | Update or null | 25 s |
+| updater.install | {tag} | null once the verified installer is ready for local confirmation. Requires a matching result from check. | 330 s |
+
+Update contains tag, filename in name, size in bytes, sha256 and release notes in notes. Events are updater.available with the Update and updater.progress with tag and pct. The last confirmation closes the app and launches the matching NSIS installer with update, passive and relaunch flags after engine shutdown. Add-ons and server binaries are outside this flow.
