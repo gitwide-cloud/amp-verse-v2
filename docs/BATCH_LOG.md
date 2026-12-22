@@ -341,3 +341,7 @@ Added temporary extraction on the install filesystem. The checker hashes the byt
 ### #17 community registry storage
 
 Verified imports install disabled with no new grants. The registry is locked during version checks and atomic replacement. Reimports require a newer version and keep data and still-requested grants. Twelve tests and strict Clippy passed on Windows, including duplicate import, rejected staging and successful upgrade. Engine routing and launch remain pending.
+
+### #17 desktop add-on process protocol
+
+Added a bounded JSON Lines reader and writer, plus an explicit community launch path on non-Android hosts. It checks the approved manifest and executable hash, clears inherited environment variables, requires a matching hello within five seconds and kills unresponsive children after two seconds on stop. Windows passed 13 unit tests, a real child-process integration executable and strict Clippy. The child test covered mismatch, timeout, retry, normal and forced stop, and executable tampering. Core routing, grant enforcement and sanitized stderr logging are pending. The process host is not exposed to the UI yet.
