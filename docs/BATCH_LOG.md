@@ -333,3 +333,7 @@ Added core.modules, manifest membership and generated TypeScript. Applied the la
 ### #21 community contribution checks
 
 All six module discovery host checks passed across Full, Server and Lite. The package checker now validates nine extension points, including music.views. It rejects cross-engine targets, missing owner access, malformed controls and incomplete service contracts. The API generator exports the contribution shapes. Ten add-on tests, two CLI tests and strict Clippy passed locally. Activation, grants, manifest schema generation and live updates remain pending.
+
+### #17 community ZIP staging
+
+Added temporary extraction on the install filesystem. The checker hashes the bytes written, checks the staged icon and saves the original manifest. It never launches the payload. Failed checks discard the temporary directory. Eleven add-on tests and strict all-target Clippy passed on Windows. Registry activation and process launch are still pending.

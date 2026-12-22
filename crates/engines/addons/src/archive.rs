@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 use zip::ZipArchive;
@@ -62,7 +62,34 @@ pub fn inspect(path: &Path) -> Check<Package> {
     verify(BufReader::new(file))
 }
 
-fn verify<R: Read + Seek>(mut input: R) -> Check<Package> {
+fn verify<R: Read + Seek>(input: R) -> Check<Package> {
+    process(input, None)
+}
+
+const STAGE: &str = "Could not stage the add-on in the profile";
+
+/// The caller supplies a trusted profile directory on the install filesystem.
+/// Dropping the returned directory discards the staged version.
+pub fn stage(path: &Path, parent: &Path) -> Check<(Package, tempfile::TempDir)> {
+    let input = File::open(path).map_err(|_| "Cannot open the add-on file")?;
+    if !input.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(INVALID);
+    }
+    let dir = tempfile::Builder::new()
+        .suffix(".staging")
+        .tempdir_in(parent)
+        .map_err(|_| STAGE)?;
+    let package = process(BufReader::new(input), Some(dir.path()))?;
+    Ok((package, dir))
+}
+
+fn create(root: &Path, name: &str) -> Check<File> {
+    let path = root.join(name);
+    std::fs::create_dir_all(path.parent().ok_or(STAGE)?).map_err(|_| STAGE)?;
+    File::create_new(path).map_err(|_| STAGE)
+}
+
+fn process<R: Read + Seek>(mut input: R, staging: Option<&Path>) -> Check<Package> {
     let entries = count(&mut input)?;
     let mut zip = ZipArchive::new(input).map_err(|_| INVALID)?;
     if entries != zip.len() {
@@ -112,10 +139,12 @@ fn verify<R: Read + Seek>(mut input: R) -> Check<Package> {
         if file.is_dir() || file.name().map_err(|_| INVALID)? == "addon.json" {
             continue;
         }
+        let name = file.name().map_err(|_| INVALID)?.into_owned();
         let expected = package
             .files
-            .get(file.name().map_err(|_| INVALID)?.as_ref())
+            .get(&name)
             .ok_or("Remove files not listed in addon.json")?;
+        let mut output = staging.map(|root| create(root, &name)).transpose()?;
         let mut hash = Sha256::new();
         let size = file.size();
         let mut limited = file.by_ref().take(size + 1);
@@ -126,6 +155,9 @@ fn verify<R: Read + Seek>(mut input: R) -> Check<Package> {
             if n == 0 {
                 break;
             }
+            if let Some(out) = &mut output {
+                out.write_all(&buffer[..n]).map_err(|_| STAGE)?;
+            }
             hash.update(&buffer[..n]);
             actual += n as u64;
         }
@@ -134,12 +166,28 @@ fn verify<R: Read + Seek>(mut input: R) -> Check<Package> {
         {
             return Err(MISMATCH);
         }
+        if let Some(out) = output {
+            #[cfg(unix)]
+            if package.entry.values().any(|entry| entry == &name) {
+                use std::os::unix::fs::PermissionsExt;
+                out.set_permissions(std::fs::Permissions::from_mode(0o700))
+                    .map_err(|_| STAGE)?;
+            }
+            out.sync_all().map_err(|_| STAGE)?;
+        }
         verified += 1;
     }
     if verified != package.files.len() {
         return Err(MISMATCH);
     }
-    icon(zip.by_name("icon.png").map_err(|_| ICON)?)?;
+    if let Some(root) = staging {
+        icon(File::open(root.join("icon.png")).map_err(|_| ICON)?)?;
+        let mut metadata = create(root, "addon.json")?;
+        metadata.write_all(&manifest).map_err(|_| STAGE)?;
+        metadata.sync_all().map_err(|_| STAGE)?;
+    } else {
+        icon(zip.by_name("icon.png").map_err(|_| ICON)?)?;
+    }
     Ok(package)
 }
 
@@ -211,6 +259,36 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn stage_verifies_the_bytes_it_writes_and_cleans_up_failures() {
+        let profile = tempfile::tempdir().unwrap();
+        let input = profile.path().join("test.ampaddon");
+        let parent = profile.path().join("addons");
+        std::fs::create_dir(&parent).unwrap();
+        let old = parent.join("current");
+        std::fs::write(&old, b"unchanged").unwrap();
+        std::fs::write(&input, fixture(None, false, 256)).unwrap();
+        let (package, dir) = stage(&input, &parent).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("bin/linux-x64/test")).unwrap(),
+            b"fixture"
+        );
+        let bytes = std::fs::read(dir.path().join("addon.json")).unwrap();
+        assert_eq!(parse_community(&bytes).unwrap().files, package.files);
+        drop(dir);
+        for invalid in [
+            fixture(None, true, 256),
+            fixture(None, false, 128),
+            fixture(Some("../escape"), false, 256),
+            fixture(Some("link"), false, 256),
+        ] {
+            std::fs::write(&input, invalid).unwrap();
+            assert!(stage(&input, &parent).is_err());
+            assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
+            assert_eq!(std::fs::read(&old).unwrap(), b"unchanged");
+        }
+    }
+
     #[test]
     fn limits_entries_before_opening() {
         let mut bytes = fixture(None, false, 256);
