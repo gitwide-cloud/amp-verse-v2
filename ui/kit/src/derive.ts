@@ -96,3 +96,13 @@ export function deriveTokens(get: (name: string) => string, declared: Set<string
 export function declaredIn(css: string): Set<string> {
   return new Set([...css.matchAll(/(--amp-[a-z0-9-]+)\s*:/g)].map(m => m[1]))
 }
+
+/**
+ * The resolved tokens the server accepts (skins.set_resolved, issue #17): plain values up to 64
+ * characters with no quotes, slashes, semicolons, braces or url(). Font stacks and the label
+ * shorthand are left out; the server's /_amp/kit.css already has the defaults for those.
+ */
+const SERVER_SAFE = /^[#(),.%\-\w\s]+$/
+export function serverSafe(tokens: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(tokens).filter(([, v]) => v.length <= 64 && SERVER_SAFE.test(v) && !/url\(/i.test(v)))
+}
