@@ -173,13 +173,22 @@ impl Manager {
     }
     async fn handle_local(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         if req.method == "catalog" {
-            return Ok(json!(crate::catalog::load(&self.profile).await));
+            let catalog = crate::catalog::load(&self.profile).await;
+            catalog.notify(&self.profile, ctx);
+            return Ok(json!(catalog));
         }
         let records = registry::load(&self.profile).map_err(failed)?;
         if req.method == "list" {
+            let updates = crate::catalog::ready(&self.profile, &records);
             return records
                 .iter()
-                .map(|(id, r)| Ok(self.info(&approved(r, id)?, Some(r))))
+                .map(|(id, r)| {
+                    let mut info = self.info(&approved(r, id)?, Some(r));
+                    if updates.contains_key(id.as_str()) && info["state"] != "unavailable" {
+                        info["state"] = json!(AddonState::UpdateReady);
+                    }
+                    Ok(info)
+                })
                 .collect::<Result<Vec<_>, ApiError>>()
                 .map(Value::Array);
         }
@@ -231,7 +240,7 @@ impl Manager {
             }
             let catalog = crate::catalog::load(&self.profile).await;
             let (p, dir) = catalog
-                .stage(id.as_str(), &self.profile)
+                .stage(id.as_str(), &self.profile, ctx)
                 .await
                 .map_err(failed)?;
             let needs = Self::needs(&self.core, &p);
@@ -282,7 +291,7 @@ impl Manager {
                     serde_json::from_value(req.params).map_err(|_| bad())?;
                 let catalog = crate::catalog::load(&self.profile).await;
                 let (next, dir) = catalog
-                    .stage(id.as_str(), &self.profile)
+                    .stage(id.as_str(), &self.profile, ctx)
                     .await
                     .map_err(failed)?;
                 let needs = Self::needs(&self.core, &next);
@@ -407,14 +416,19 @@ impl Engine for Manager {
                 m
             })
             .collect(),
-            topics: vec!["addons.changed".into(), "addons.unavailable".into()],
+            topics: vec![
+                "addons.changed".into(),
+                "addons.unavailable".into(),
+                "addons.progress".into(),
+                "addons.update_ready".into(),
+            ],
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
         self.background
-            .spawn(crate::catalog::daily(self.profile.clone()));
+            .spawn(crate::catalog::daily(self.profile.clone(), ctx.clone()));
         // A damaged registry must not prevent the rest of the host from starting.
         // The list method reports the read error and imports never overwrite it.
         let Ok(records) = registry::load(&self.profile) else {
