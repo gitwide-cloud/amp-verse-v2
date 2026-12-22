@@ -489,6 +489,7 @@ impl Engine for Server {
             id: "server".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             module: None,
+            topic_permissions: Default::default(),
             depends_on: vec![],
             topics: vec!["server.command".into()],
             methods: [

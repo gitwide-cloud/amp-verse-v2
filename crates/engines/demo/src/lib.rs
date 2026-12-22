@@ -31,6 +31,7 @@ impl Engine for Demo {
             ],
             topics: vec!["demo.clock".into()],
             module: None,
+            topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }

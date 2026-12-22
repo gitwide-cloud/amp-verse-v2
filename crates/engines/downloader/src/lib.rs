@@ -195,6 +195,7 @@ impl Engine for Downloader {
             ],
             topics: vec![],
             module: Some("downloader".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }

@@ -417,3 +417,9 @@ Library supplies the SHA-256 digest of the previous page’s ordered public trac
 ### Module discovery (issue #21)
 
 `core.modules {}` accepts LocalUi requests with a 5000 ms timeout. It returns an ordered array of `ModuleInfo` from ui/api/types.ts. Each row identifies the host edition (lite, server or full). Cast and Remote are built in on Server and Full. Discord belongs to Remote. The owning engine supplies the module state. A running owner keeps the module available when a sub-engine is missing. The engines array contains running member IDs. Refresh after `core.engines`. Music belongs to Player, Library groups library management, playlists and installed analysis engines, DJ groups its decks and automation, and Settings belongs to UI. The contributions_in list stays empty until extension registration lands.
+
+### Add-on access through Core
+
+Hosts install a proxy with its declared engine version ranges, requested permissions and approved grants. Core stamps dynamic proxy calls as Addon, checks the target in uses, checks the method permission and documentation, then checks the current grant. An unlisted method is denied. The limit is 50 requests per second with a burst of 200. Exhaustion returns rate_limited. Ranges without an explicit prerelease compare AMP alpha engines by their base version.
+
+Player exposes state, position and queue under player.read. It exposes play, pause, stop, next, previous, seek and set_queue under player.control. Each exposed method includes JSON Schemas and examples in addon_doc. Event delivery requires player.read plus events.subscribe:player.* or a grant for the individual topic. A grant change applies to the next authorization check. The external process bridge is still pending.

@@ -201,6 +201,7 @@ impl Engine for Discord {
             ],
             topics: vec![],
             module: Some("remote".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }

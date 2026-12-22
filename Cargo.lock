@@ -91,6 +91,9 @@ version = "2.0.0-alpha.14"
 dependencies = [
  "amp-addon-runtime",
  "amp-api",
+ "amp-core",
+ "amp-engine-sdk",
+ "async-trait",
  "png",
  "semver",
  "serde",
@@ -179,6 +182,7 @@ dependencies = [
  "amp-engine-sdk",
  "async-trait",
  "futures-util",
+ "semver",
  "serde_json",
  "tempfile",
  "tokio",
