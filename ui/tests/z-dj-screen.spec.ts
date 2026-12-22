@@ -23,7 +23,7 @@ test('DJ screen loads songs onto decks, plays, and moves the mixer', async ({ pa
   const modules: { id: string }[] = await api(page, 'core', 'modules', null)
   test.skip(!modules.some(m => m.id === 'dj'), 'This build has no DJ')
   await api(page, 'library', 'add_folder', { path: dir })
-  await api(page, 'library', 'rescan', { folder: dir })
+  await expect.poll(() => api(page, 'library', 'scans')).toEqual([])
   await api(page, 'dj', 'set_output', { device_id: 'null' })
 
   await page.setViewportSize({ width: 1400, height: 1000 })
