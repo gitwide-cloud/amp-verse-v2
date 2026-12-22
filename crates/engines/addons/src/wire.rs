@@ -77,3 +77,26 @@ pub struct AddonInfo {
     pub provides: Vec<String>,
     pub trust: String,
 }
+
+#[derive(Deserialize, TS, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateApproval {
+    pub version: String,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateRequest {
+    pub id: EngineId,
+    #[ts(optional)]
+    pub approve: Option<UpdateApproval>,
+}
+
+#[derive(Serialize, TS)]
+#[serde(untagged)]
+pub enum InstallResult {
+    Installed(Box<AddonInfo>),
+    Missing { needs: Vec<EngineId> },
+    Approval { approval_required: Box<AddonInfo> },
+}

@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Installed {
     #[serde(default)]
     pub warnings: Vec<String>,
@@ -235,4 +235,87 @@ pub(crate) fn uninstall(
     }
     bin.close()
         .map_err(|_| "Uninstalled, but some files could not be cleaned up")
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) struct Update {
+    _lock: File,
+    pub item: Installed,
+    registry: Option<tempfile::NamedTempFile>,
+    path: std::path::PathBuf,
+    candidate: std::path::PathBuf,
+    staging: tempfile::TempDir,
+}
+
+#[cfg(not(target_os = "android"))]
+impl Update {
+    pub fn prepare(
+        profile: &Path,
+        old: &Installed,
+        p: &Package,
+        staging: tempfile::TempDir,
+    ) -> Result<Self, &'static str> {
+        if old.source != "official" || !crate::catalog::official_id(p.id.as_str()) {
+            return Err("Only official packages support catalog updates");
+        }
+        let next = Version::parse(&p.version).map_err(|_| IO)?;
+        if !next
+            .cmp_precedence(&Version::parse(&old.version).map_err(|_| IO)?)
+            .is_gt()
+        {
+            return Err("This add-on is already installed at this version or newer");
+        }
+        let root = profile.join("addons");
+        directory(&root)?;
+        let guard = lock(&root)?;
+        let path = root.join("registry.json");
+        let mut records = read(&path)?;
+        if records.get(&p.id) != Some(old) {
+            return Err("The installed add-on changed. Check again.");
+        }
+        let home = root.join(p.id.as_str());
+        directory(&home)?;
+        directory(&home.join("data"))?;
+        let candidate = home.join(&p.version);
+        if candidate.try_exists().map_err(|_| IO)? {
+            return Err("This version folder already exists");
+        }
+        let mut item = old.clone();
+        item.version = p.version.clone();
+        item.warnings.clone_from(&p.warnings);
+        item.approved =
+            serde_json::from_reader(File::open(staging.path().join("addon.json")).map_err(|_| IO)?)
+                .map_err(|_| IO)?;
+        item.grants
+            .retain(|g| p.permissions.iter().any(|r| &r.name == g));
+        records.insert(p.id.clone(), item.clone());
+        let registry = Some(save(&root, &records)?);
+        fs::rename(staging.path(), &candidate).map_err(|_| IO)?;
+        Ok(Self {
+            _lock: guard,
+            item,
+            registry,
+            path,
+            candidate,
+            staging,
+        })
+    }
+    pub fn publish(&mut self) -> Result<(), &'static str> {
+        let file = self.registry.take().ok_or(IO)?;
+        if let Err(error) = file.persist(&self.path) {
+            self.registry = Some(error.file);
+            return Err(IO);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl Drop for Update {
+    fn drop(&mut self) {
+        // The old registry and version stay authoritative until the handshake succeeds.
+        if self.registry.is_some() {
+            let _ = fs::rename(&self.candidate, self.staging.path());
+        }
+    }
 }

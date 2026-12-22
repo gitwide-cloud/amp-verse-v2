@@ -22,6 +22,9 @@ fn main() {
         PermissionInfo::decl(&c),
         AddonState::decl(&c),
         AddonInfo::decl(&c),
+        UpdateApproval::decl(&c),
+        UpdateRequest::decl(&c),
+        InstallResult::decl(&c),
     ] {
         println!("export {ty}");
     }
