@@ -1,9 +1,10 @@
-/* Built-in skins. Each is applied as <html data-amp-skin="…" data-amp-mode="dark|light">.
+/* Built-in skins. Token blocks use :where() (zero specificity) so an installed skin's :root rules win.
+   Built-in skins. Each is applied as <html data-amp-skin="…" data-amp-mode="dark|light">.
    They follow the same rules a third-party skin follows (skin-contract.ts): tokens on :root,
    part rules under [data-part]. modern-black is tokens.css itself. */
 
 /* ---------- Light ---------- */
-:root[data-amp-skin='light'] {
+:where(:root[data-amp-skin='light']) {
   color-scheme: light;
   --amp-bg-deep: #e8ebf0; --amp-bg: #f4f5f7; --amp-panel: #ffffff; --amp-field: #eef1f5;
   --amp-selected: #e2f3f8; --amp-raised-low: #eceff3; --amp-raised: #e1e5eb; --amp-line: #e4e8ee; --amp-border: #d2d8e0;
@@ -15,12 +16,12 @@
   --amp-danger: #dc2626; --amp-danger-soft: #991b1b; --amp-info: #2563eb; --amp-info-soft: #1e40af;
   --amp-shadow-menu: 0 18px 48px #10151c2e; --amp-shadow-art: 0 14px 36px #10151c33; --amp-scrim: rgba(16, 21, 28, .22);
 }
-:root[data-amp-skin='light'][data-accent='yellow'] { --amp-accent: var(--amp-accent-yellow); }
-:root[data-amp-skin='light'][data-accent='violet'] { --amp-accent: var(--amp-accent-violet); }
-:root[data-amp-skin='light'][data-accent='green'] { --amp-accent: var(--amp-accent-green); }
+:where(:root[data-amp-skin='light'][data-accent='yellow']) { --amp-accent: var(--amp-accent-yellow); }
+:where(:root[data-amp-skin='light'][data-accent='violet']) { --amp-accent: var(--amp-accent-violet); }
+:where(:root[data-amp-skin='light'][data-accent='green']) { --amp-accent: var(--amp-accent-green); }
 
 /* ---------- Material 3, baseline dark ---------- */
-:root[data-amp-skin='material-dark'] {
+:where(:root[data-amp-skin='material-dark']) {
   --amp-bg-deep: #0f0d13; --amp-bg: #141218; --amp-panel: #1d1b20; --amp-field: #26232b;
   --amp-selected: #4a4458; --amp-raised-low: #2b2930; --amp-raised: #36343b; --amp-line: #2f2c35; --amp-border: #49454f;
   --amp-text: #e6e0e9; --amp-text-soft: #d6d0dc; --amp-text-muted: #cac4d0; --amp-text-dim: #938f99;
@@ -35,7 +36,7 @@
 }
 
 /* ---------- Material 3, baseline light ---------- */
-:root[data-amp-skin='material-light'] {
+:where(:root[data-amp-skin='material-light']) {
   color-scheme: light;
   --amp-bg-deep: #f3edf7; --amp-bg: #fef7ff; --amp-panel: #f7f2fa; --amp-field: #ece6f0;
   --amp-selected: #e8def8; --amp-raised-low: #ece6f0; --amp-raised: #e6e0e9; --amp-line: #e7e0ec; --amp-border: #cac4d0;
@@ -52,7 +53,7 @@
 }
 
 /* ---------- Classic: a late-90s desktop player. Our own art, no third-party skin assets. ---------- */
-:root[data-amp-skin='classic'] {
+:where(:root[data-amp-skin='classic']) {
   --amp-bg-deep: #14141c; --amp-bg: #1f1f2b; --amp-panel: #2a2a3a; --amp-field: #08090c;
   --amp-selected: #0a246a; --amp-raised-low: #343448; --amp-raised: #3d3d54; --amp-line: #39394d; --amp-border: #4c4c66;
   --amp-text: #e9e9f2; --amp-text-soft: #cfd0de; --amp-text-muted: #a9abc0; --amp-text-dim: #8587a0;

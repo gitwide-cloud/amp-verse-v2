@@ -7,7 +7,8 @@
 @import '@fontsource/space-grotesk/600.css';
 @import '@fontsource/space-grotesk/700.css';
 
-:root {
+/* :where() keeps these at zero specificity, so built-in and installed skins always win. */
+:where(:root) {
   /* Surfaces, darkest to lightest */
   --amp-bg-deep: #090b0f;
   --amp-bg: #0b0e13;
@@ -75,9 +76,9 @@
   --amp-scrim: rgba(5, 7, 10, .45);
 }
 
-:root[data-accent='yellow'] { --amp-accent: var(--amp-accent-yellow); }
-:root[data-accent='violet'] { --amp-accent: var(--amp-accent-violet); }
-:root[data-accent='green'] { --amp-accent: var(--amp-accent-green); }
+:where(:root[data-accent='yellow']) { --amp-accent: var(--amp-accent-yellow); }
+:where(:root[data-accent='violet']) { --amp-accent: var(--amp-accent-violet); }
+:where(:root[data-accent='green']) { --amp-accent: var(--amp-accent-green); }
 
 html, body {
   margin: 0;
