@@ -583,3 +583,51 @@ async fn project_preview_paginates_across_silence_and_clip_offset() {
         json!({"total":48003,"offset":48000,"samples":[3000,3000,4000,4000,5000,5000]})
     );
 }
+
+#[tokio::test]
+async fn import_library_song() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("lab".parse().unwrap(), dir.path().to_owned());
+    let mut lab = Lab::default();
+    let input = json!({"song":"track"});
+    let err = lab
+        .run("import_song", input.clone(), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(err.code, ErrorCode::NotInstalled));
+    assert!(
+        lab.run(
+            "import_song",
+            json!({"song":"track","path":"ignored"}),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
+    let path = dir.path().join("input.wav");
+    let mut wav = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 24000,
+            ..editor::spec()
+        },
+    )
+    .unwrap();
+    for i in 0..2400 {
+        wav.write_sample(((i as f32 * 0.1).sin() * 12000.) as i16)
+            .unwrap();
+    }
+    wav.finalize().unwrap();
+    fake.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":path,"title":"Tone"})),
+    );
+    let rec = lab.run("import_song", input, &ctx).await.unwrap();
+    assert_eq!(fake.calls.lock().unwrap()[1].params, json!({"id":"track"}));
+    let timeline = lab.run("timeline", rec, &ctx).await.unwrap();
+    assert_eq!(timeline["frames"], 4800);
+    assert_eq!(timeline["rate"], 48000);
+}

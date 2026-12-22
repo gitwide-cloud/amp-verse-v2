@@ -369,7 +369,7 @@ Switches are request (default true), see_playlists, switch_playlist, play_next, 
 
 ### Lab
 
-See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md). Use `lab.project_read {project,offset,fx?}` for one second of preview PCM. LocalUi only, 5 s. Lab asks `lab.filters.preview` through Core (Lab only, 5 s). Feed the recorder through push_pcm. Recording does not open a microphone automatically.
+See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md). `lab.import_song {song}` resolves a Library ID through Core and returns `{recording}` for a 48 kHz stereo 16-bit WAV. LocalUi only, 120 s. Songs over 60 minutes are refused. Use `lab.project_read {project,offset,fx?}` for one second of preview PCM. LocalUi only, 5 s. Lab asks `lab.filters.preview` through Core (Lab only, 5 s). Feed the recorder through push_pcm. Recording does not open a microphone automatically.
 
 ### Downloader
 

@@ -26,6 +26,11 @@ mod stem_mix;
 #[derive(Serialize, TS)]
 pub struct IdList(pub Vec<String>);
 #[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSong {
+    pub song: String,
+}
+#[derive(Deserialize, TS)]
 pub struct Samples {
     pub samples: Vec<i16>,
 }
@@ -92,17 +97,62 @@ fn save(ctx: &Ctx, id: &str, t: &Trial) -> Result<(), ApiError> {
         .map_err(|_| failed())?;
     Ok(())
 }
-impl Lab {
-    fn finish(&mut self, ctx: &Ctx) -> Result<Value, ApiError> {
-        let Capture { id, writer, tmp } = self.capture.take().ok_or_else(bad)?;
+impl Capture {
+    fn new(dir: &Path) -> Result<Self, ApiError> {
+        let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| failed())?;
+        let writer = hound::WavWriter::new(
+            BufWriter::new(tmp.reopen().map_err(|_| failed())?),
+            editor::spec(),
+        )
+        .map_err(|_| failed())?;
+        Ok(Self {
+            id: id(),
+            tmp,
+            writer,
+        })
+    }
+    fn finish(self, dir: &Path) -> Result<Value, ApiError> {
+        let Capture { id, writer, tmp } = self;
         writer.finalize().map_err(|_| failed())?;
         if !wav_has_audio(tmp.path()).map_err(|_| failed())? {
             return Err(bad());
         }
-        tmp.persist_noclobber(ctx.data_dir().join(format!("{id}.wav")))
+        tmp.persist_noclobber(dir.join(format!("{id}.wav")))
             .map_err(|_| failed())?;
         Ok(json!(Recording { recording: id }))
     }
+}
+fn import_song(dir: &Path, path: &Path) -> Result<Value, ApiError> {
+    if !path.is_absolute() || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err(bad());
+    }
+    let mut cap = Capture::new(dir)?;
+    let mut too_long = false;
+    amp_pcm::blocks(path, 0., |samples, duration| {
+        if duration > 3600. || cap.writer.len() as usize + samples.len() > 3600 * 48000 * 2 {
+            too_long = true;
+            return Err("Song too long".into());
+        }
+        for sample in samples {
+            cap.writer
+                .write_sample((sample * 32767.).round() as i16)
+                .map_err(|_| "Write failed")?;
+        }
+        Ok(())
+    })
+    .map_err(|_| {
+        if too_long {
+            ApiError::new(
+                ErrorCode::BadParams,
+                "Choose a song no longer than 60 minutes.",
+            )
+        } else {
+            failed()
+        }
+    })?;
+    cap.finish(dir)
+}
+impl Lab {
     async fn run(&mut self, m: &str, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
         let dir = ctx.data_dir();
         fs::create_dir_all(&dir).map_err(|_| failed())?;
@@ -111,18 +161,9 @@ impl Lab {
                 if self.capture.is_some() {
                     return Err(ApiError::new(ErrorCode::Busy, "Already recording."));
                 }
-                let tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|_| failed())?;
-                let writer = hound::WavWriter::new(
-                    BufWriter::new(tmp.reopen().map_err(|_| failed())?),
-                    editor::spec(),
-                )
-                .map_err(|_| failed())?;
-                let id = id();
-                self.capture = Some(Capture {
-                    id: id.clone(),
-                    tmp,
-                    writer,
-                });
+                let cap = Capture::new(&dir)?;
+                let id = cap.id.clone();
+                self.capture = Some(cap);
                 Ok(json!(Recording { recording: id }))
             }
             "push_pcm" => {
@@ -139,7 +180,21 @@ impl Lab {
                 }
                 Ok(Value::Null)
             }
-            "record_stop" => self.finish(ctx),
+            "record_stop" => self.capture.take().ok_or_else(bad)?.finish(&dir),
+            "import_song" => {
+                let ImportSong { song } = parse(p)?;
+                if song.trim().is_empty() {
+                    return Err(bad());
+                }
+                let data = match ctx.ask("library", "song", json!({"id":song})).await {
+                    Outcome::Ok(data) => data,
+                    Outcome::Error(e) => return Err(e),
+                };
+                let path = std::path::PathBuf::from(data["path"].as_str().ok_or_else(failed)?);
+                tokio::task::spawn_blocking(move || import_song(&dir, &path))
+                    .await
+                    .map_err(|_| failed())?
+            }
             "recordings" | "projects" => {
                 let suffix = if m == "projects" { ".project" } else { ".wav" };
                 let mut list = vec![];
@@ -316,6 +371,10 @@ impl Engine for Lab {
                 MethodSpec::local("record_start"),
                 MethodSpec::local("push_pcm"),
                 MethodSpec::local("record_stop"),
+                MethodSpec {
+                    timeout_ms: 120000,
+                    ..MethodSpec::local("import_song")
+                },
                 MethodSpec::local("recordings"),
                 MethodSpec::local("projects"),
                 MethodSpec {
