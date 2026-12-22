@@ -141,10 +141,38 @@ pub struct Changed {
     pub removed: Vec<String>,
     pub changed: Vec<String>,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize, TS, Default)]
 pub struct Scan {
-    pub completed: usize,
-    pub total: usize,
+    pub job: String,
+    pub folder: String,
+    pub state: String,
+    pub files_done: usize,
+    pub files_total: Option<usize>,
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+    pub queued: usize,
+    pub message: Option<String>,
+}
+#[derive(Deserialize, TS)]
+pub struct AddFolder {
+    pub path: String,
+    #[ts(optional)]
+    pub scan: Option<bool>,
+}
+#[derive(Serialize, TS)]
+pub struct FolderAdded {
+    pub folder: String,
+    pub job: Option<String>,
+}
+#[derive(Serialize, TS)]
+pub struct ScanStarted {
+    pub job: String,
+    pub folders: usize,
+}
+#[derive(Deserialize, TS)]
+pub struct ScanCancel {
+    pub job: String,
 }
 #[derive(Deserialize, TS)]
 pub struct ShareCatalog {

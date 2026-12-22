@@ -37,6 +37,21 @@ async fn call(e: &mut LibraryEngine, c: &Ctx, method: &str, params: Value) -> Va
         Outcome::Error(err) => panic!("{method} {err:?}"),
     }
 }
+async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        while !call(e, c, "scans", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("scan did not finish");
+}
+
 #[tokio::test]
 async fn folder_scan_search_edit_and_reopen() {
     let temp = tempfile::tempdir().unwrap();
@@ -52,9 +67,11 @@ async fn folder_scan_search_edit_and_reopen() {
     call(&mut e, &c, "add_folder", folder.clone()).await;
     assert_eq!(call(&mut e, &c, "folders", json!({})).await, json!([root]));
     assert_eq!(
-        call(&mut e, &c, "rescan", json!({"folder":root})).await["songs"],
-        20
+        call(&mut e, &c, "rescan", json!({"folder":root})).await["folders"],
+        1
     );
+    finish_scan(&mut e, &c).await;
+    assert_eq!(e.stats()["songs"], 20);
     assert_eq!(
         call(&mut e, &c, "stats", json!({})).await["total_size"],
         32880
@@ -147,6 +164,7 @@ async fn folder_scan_search_edit_and_reopen() {
     data::preparation::save(&root, Path::new("Tone 09.wav"), &saved).unwrap();
     let mut e = LibraryEngine::default();
     e.start(c.clone()).await.unwrap();
+    finish_scan(&mut e, &c).await;
     let page = call(
         &mut e,
         &c,
@@ -195,7 +213,7 @@ async fn folder_scan_search_edit_and_reopen() {
     assert!(
         events
             .iter()
-            .any(|e| e.topic == "library.scan" && e.data["completed"] == 1)
+            .any(|e| e.topic == "library.scan" && e.data["state"] == "done")
     );
     assert_eq!(
         events.last().unwrap().data["removed"]
@@ -275,10 +293,8 @@ async fn genius_publication_preserves_manual_fields_and_survives_a_move() {
     let mut engine = LibraryEngine::default();
     engine.start(ctx.clone()).await.unwrap();
     call(&mut engine, &ctx, "add_folder", json!({"path":root})).await;
-    assert_eq!(
-        call(&mut engine, &ctx, "rescan", json!({})).await["songs"],
-        1
-    );
+    finish_scan(&mut engine, &ctx).await;
+    assert_eq!(engine.stats()["songs"], 1);
     let id = engine.index.locations[0].id.clone();
     let request = |method: &str, params: Value| Request {
         id: 1,
@@ -327,6 +343,7 @@ async fn genius_publication_preserves_manual_fields_and_survives_a_move() {
     assert_eq!(moved["id"], id);
     assert!(!audio.exists());
     call(&mut engine, &ctx, "rescan", json!({})).await;
+    finish_scan(&mut engine, &ctx).await;
     let page = call(
         &mut engine,
         &ctx,
@@ -431,4 +448,46 @@ fn library_addon_access_is_read_only() {
     }
     exposed.sort();
     assert_eq!(exposed, ["artwork", "song", "songs", "stats"]);
+}
+
+#[tokio::test]
+async fn scan_keeps_the_actor_available_and_respects_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), dir.path().to_owned());
+    let mut e = LibraryEngine::default();
+    e.start(ctx.clone()).await.unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for n in 0..12 {
+        fs::write(root.join(format!("{n}.wav")), tone(440.)).unwrap();
+    }
+    let first = call(
+        &mut e,
+        &ctx,
+        "add_folder",
+        json!({"path":root,"scan":false}),
+    )
+    .await;
+    assert!(first["job"].is_null());
+    let start = Instant::now();
+    let job = call(&mut e, &ctx, "rescan", json!({})).await["job"].clone();
+    assert!(job.is_string() && start.elapsed().as_millis() < 100);
+    let start = Instant::now();
+    let _ = call(&mut e, &ctx, "stats", json!({})).await;
+    let _ = call(&mut e, &ctx, "songs", json!({"offset":0,"limit":1})).await;
+    assert!(start.elapsed().as_millis() < 200);
+    call(&mut e, &ctx, "scan_cancel", json!({"job":job})).await;
+    fs::write(other.path().join("test.wav"), tone(220.)).unwrap();
+    let second = call(&mut e, &ctx, "add_folder", json!({"path":other.path()})).await;
+    finish_scan(&mut e, &ctx).await;
+    let events = fake.events.lock().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|a| a.data["job"] == job && a.data["state"] == "cancelled")
+    );
+    assert!(events.iter().any(|a| a.data["job"] == second["job"]
+        && a.data["state"] == "done"
+        && a.data["added"] == 1));
 }
