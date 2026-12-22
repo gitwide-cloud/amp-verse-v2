@@ -13,7 +13,10 @@
 
   function lost() {
     clearTimeout(showTimer)
-    showTimer = setTimeout(() => { down = true }, 1500)
+    // While the boot screen is still up (the app opened before the server), it shows the waiting;
+    // showing this cover too put two animations on screen.
+    const show = () => { if (document.getElementById('amp-boot')) showTimer = setTimeout(show, 500); else down = true }
+    showTimer = setTimeout(show, 1500)
     clearInterval(retry)
     tries = 0
     retry = setInterval(() => { tries++; void call('core', 'ping').catch(() => {}) }, 2000)
