@@ -1,33 +1,59 @@
 <script lang="ts">
-  // DJ: Deck A · Mixer · Deck B, with DJ⚡Ai underneath. On phones the three swipe as pages.
+  // DJ, following the "DJ (new concept)" mockup: who mixes (DJ⚡Ai or you), the vibe,
+  // tempo, Simple / Pro and 2 / 6 decks; Deck A · mix · Deck B; the song browser below.
+  // On phones Deck A, the mix and Deck B are swipe pages.
   import { onMount } from 'svelte'
-  import { Pager } from '@amp/kit'
+  import { Dialog, Pager } from '@amp/kit'
   import Deck from '../components/dj/Deck.svelte'
   import Mixer from '../components/dj/Mixer.svelte'
-  import AutoMix from '../components/dj/AutoMix.svelte'
+  import Browser from '../components/dj/Browser.svelte'
+  import DeckStrips from '../components/dj/DeckStrips.svelte'
   import SongPicker from '../components/dj/SongPicker.svelte'
-  import { dj } from '../lib/dj.svelte'
+  import { dj, type Style } from '../lib/dj.svelte'
   import { call } from '../lib/engine'
 
+  interface Summary { id: string, name: string, smart: boolean }
+  const STYLES: { id: Style, name: string, about: string }[] = [
+    { id: 'hype', name: 'Hype', about: 'Builds energy and keeps it high' },
+    { id: 'steady', name: 'Steady', about: 'Holds the room at an even level' },
+    { id: 'chill', name: 'Chill', about: 'Smooth, low-key mixes' },
+  ]
   let picking = $state(false)
   let target: 'a' | 'b' = $state('a')
-  let width = $state(1200)
+  let padFor: number | null = $state(null)
+  let width = $state(1400)
   let page = $state(0)
   let outputs: string[] = $state([])
   let main = $state('default')
-  let phones = $state('default')
-  const narrow = $derived(width < 960)
-  const pages = ['a', 'mixer', 'b'] as const
+  let lists: Summary[] = $state([])
+  let vibe = $state(false)
+  const narrow = $derived(width < 1000)
+  const pro = $derived(dj.prefs.view === 'pro')
+  const six = $derived(pro && dj.prefs.six)
+  const master = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) : undefined)
+  const bpm = $derived(master && dj.state![master].bpm ? (dj.state![master].bpm! * dj.state![master].rate).toFixed(1) : '–')
+  const styleName = $derived(STYLES.find(s => s.id === dj.prefs.style)?.name ?? 'Steady')
 
   onMount(() => {
     const stop = dj.start()
     call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {})
+    call<Summary[]>('playlists', 'list').then(l => {
+      lists = l
+      if (!l.some(x => x.id === dj.prefs.playlist)) dj.setPrefs({ playlist: (l.find(x => /demo/i.test(x.name)) ?? l[0])?.id ?? '' })
+    }).catch(() => {})
     return stop
   })
   function pick(deck: 'a' | 'b') { target = deck; picking = true }
   const outputName = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : o
-  async function setOutput(kind: 'set_output' | 'set_preview_output', device_id: string) {
-    await dj.act('dj', kind, { device_id }, `Couldn't switch to “${outputName(device_id)}”.`)
+  async function mixer(auto: boolean) {
+    if (auto === dj.auto) return
+    if (!auto) { await dj.takeOver(); return }
+    if (!dj.prefs.playlist) { vibe = true; return }
+    await dj.handBack()
+  }
+  async function setVibe(patch: { style?: Style, playlist?: string }) {
+    dj.setPrefs(patch)
+    if (dj.plan?.running && !dj.state?.manual) await dj.startAi(dj.prefs.playlist, dj.prefs.style)
   }
 </script>
 
@@ -35,66 +61,117 @@
   {#if dj.status === 'loading'}
     <p class="state">Starting the DJ…</p>
   {:else if dj.status === 'missing'}
-    <p class="state">The DJ isn't installed in this edition. Add it from Manage add-ons.</p>
+    <p class="state">The DJ isn't installed in this edition.</p>
   {:else if dj.status === 'error'}
-    <div class="state"><b>Couldn't reach the DJ.</b><span>{dj.problem}</span><button onclick={() => dj.load()}>Try again</button></div>
+    <div class="state"><b>Couldn't reach the DJ.</b><span>{dj.problem}</span><button class="pill" onclick={() => dj.load()}>Try again</button></div>
   {:else}
-    <div class="bar">
-      <label>Output
-        <select bind:value={main} onchange={() => setOutput('set_output', main)}>
-          {#each outputs.length ? outputs : ['default'] as o}<option value={o}>{outputName(o)}</option>{/each}
-        </select>
-      </label>
-      <label>Headphones
-        <select bind:value={phones} onchange={() => setOutput('set_preview_output', phones)}>
-          {#each outputs.length ? outputs : ['default'] as o}<option value={o}>{outputName(o)}</option>{/each}
-        </select>
-      </label>
+    <header class="bar">
+      {#if dj.aiInstalled}
+        <div class="seg" role="group" aria-label="Who mixes">
+          <button aria-pressed={dj.auto} class:on={dj.auto} class="ai" onclick={() => mixer(true)}>DJ⚡Ai mixes</button>
+          <button aria-pressed={!dj.auto} class:on={!dj.auto} onclick={() => mixer(false)}>I mix</button>
+        </div>
+        <button class="pill outline" onclick={() => (vibe = true)} aria-haspopup="dialog">Vibe · {styleName} ▾</button>
+      {/if}
       <span class="grow"></span>
-      {#if dj.state?.transitioning}<span class="live">Mixing…</span>{/if}
-      <button onclick={() => pick(dj.state?.a.song && !dj.state?.b.song ? 'b' : 'a')}>Load a song</button>
-    </div>
+      <span class="bpm">{bpm} <small>BPM</small></span>
+      <div class="seg" role="group" aria-label="View">
+        <button aria-pressed={!pro} class:on={!pro} onclick={() => dj.setPrefs({ view: 'simple' })}>Simple</button>
+        <button aria-pressed={pro} class:on={pro} onclick={() => dj.setPrefs({ view: 'pro' })}>Pro</button>
+      </div>
+      {#if pro && !narrow}
+        <div class="seg" role="group" aria-label="Decks">
+          <button aria-pressed={!six} class:on={!six} onclick={() => dj.setPrefs({ six: false })}>2 decks</button>
+          <button aria-pressed={six} class:on={six} onclick={() => dj.setPrefs({ six: true })}>6 decks</button>
+        </div>
+      {/if}
+      <label class="out"><span class="sr">Output</span>
+        <select bind:value={main} onchange={() => dj.act('dj', 'set_output', { device_id: main }, `Couldn't switch to “${outputName(main)}”.`)} title="Where the mix plays">
+          {#each outputs.length ? outputs : ['default'] as o}<option value={o}>Out: {outputName(o)}</option>{/each}
+        </select>
+      </label>
+      <button class="pill rec" disabled title="Recording the mix comes with the DJ engine update">● Rec</button>
+    </header>
 
     {#if narrow}
       <div class="tabs" role="tablist" aria-label="DJ pages">
-        {#each ['Deck A', 'Mixer', 'Deck B'] as name, i}
+        {#each ['Deck A', 'Mix', 'Deck B'] as name, i}
           <button role="tab" aria-selected={page === i} class:on={page === i} onclick={() => (page = i)}>{name}</button>
         {/each}
       </div>
-      <Pager pages={[...pages]} bind:page label="Decks and mixer">
+      <Pager pages={['a', 'mix', 'b']} bind:page label="Decks and mix">
         {#snippet children(item)}
-          {#if item === 'mixer'}<Mixer />{:else}<Deck deck={item} onload={() => pick(item)} />{/if}
+          <div class="page">
+            {#if item === 'mix'}<Mixer {outputs} />{:else}<Deck deck={item as 'a' | 'b'} onload={() => pick(item as 'a' | 'b')} onpad={p => (padFor = p)} />{/if}
+          </div>
         {/snippet}
       </Pager>
     {:else}
-      <div class="decks">
-        <Deck deck="a" onload={() => pick('a')} />
-        <Mixer />
-        <Deck deck="b" onload={() => pick('b')} />
-      </div>
+      <section class="decks" aria-label="Decks">
+        <Deck deck="a" badge={six ? 'A · deck 1' : 'A'} onload={() => pick('a')} onpad={p => (padFor = p)} />
+        <Mixer {outputs} />
+        <Deck deck="b" badge={six ? 'B · deck 2' : 'B'} onload={() => pick('b')} onpad={p => (padFor = p)} />
+      </section>
     {/if}
 
     {#if dj.note}<p class="note" role="status">{dj.note}</p>{/if}
-    {#if dj.aiInstalled}<AutoMix />{/if}
+    {#if six}<DeckStrips />{/if}
+    <Browser />
   {/if}
 </div>
 
 <SongPicker open={picking} bind:deck={target} onclose={() => (picking = false)} />
 
+<SongPicker open={padFor !== null} pad={padFor ?? 0} deck={target} onclose={() => (padFor = null)} />
+
+<Dialog open={vibe} title="Vibe" onclose={() => (vibe = false)} width={520}>
+  <label class="field"><span>Playlist DJ⚡Ai mixes</span>
+    <select value={dj.prefs.playlist} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
+      {#if !lists.length}<option value="">No playlists yet</option>{/if}
+      {#each lists as l}<option value={l.id}>{l.name}{l.smart ? ' (smart)' : ''}</option>{/each}
+    </select>
+  </label>
+  <div class="styles" role="radiogroup" aria-label="Energy">
+    {#each STYLES as s}
+      <button role="radio" aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
+    {/each}
+  </div>
+  {#snippet actions()}
+    {#if !dj.auto}<button class="amp-btn primary" disabled={!dj.prefs.playlist} onclick={async () => { vibe = false; await dj.handBack() }}>Start DJ⚡Ai</button>{/if}
+    <button class="amp-btn" onclick={() => (vibe = false)}>Done</button>
+  {/snippet}
+</Dialog>
+
 <style>
-  .dj { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; padding: 20px 24px 32px; min-width: 0; }
-  @media (max-width: 720px) { .dj { padding: 12px 12px 24px; } }
-  .bar { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
-  .bar label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--amp-text-dim); text-transform: uppercase; letter-spacing: .05em; }
-  select { font: inherit; font-size: 13px; text-transform: none; letter-spacing: 0; padding: 7px 9px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); max-width: 220px; }
+  .dj { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px;
+    background: radial-gradient(1200px 500px at 50% 30%, color-mix(in srgb, var(--amp-panel) 70%, var(--amp-bg)) 0%, var(--amp-bg-deep, var(--amp-bg)) 70%); }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 24px; }
   .grow { flex: 1; }
-  @media (max-width: 720px) { .bar label { flex: 1 1 140px; } select { max-width: none; width: 100%; } .grow { display: none; } .bar > button { flex: 1 1 100%; } }
-  button { font: inherit; font-size: 13px; font-weight: 600; padding: 8px 14px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); cursor: pointer; }
-  .live { font-size: 12px; font-weight: 700; color: var(--amp-accent); }
-  .decks { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, .8fr) minmax(0, 1fr); gap: 12px; align-items: start; }
-  .tabs { display: flex; gap: 4px; }
-  .tabs button { flex: 1; }
-  .tabs button.on { background: var(--amp-selected); border-color: var(--amp-accent); color: var(--amp-accent); }
-  .note { margin: 0; padding: 10px 12px; border-radius: var(--amp-radius); background: color-mix(in srgb, var(--amp-warn) 14%, transparent); color: var(--amp-warn-soft); font-size: 13px; }
-  .state { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 40px 8px; color: var(--amp-text-soft); }
+  .seg { display: flex; background: var(--amp-panel); border-radius: 999px; padding: 4px; }
+  .seg button { height: 34px; padding: 0 14px; border: 0; border-radius: 999px; font: inherit; font-weight: 700; background: transparent; color: var(--amp-text-soft); cursor: pointer; }
+  .seg button.on { background: var(--amp-text); color: var(--amp-bg-deep, var(--amp-bg)); }
+  .seg button.ai.on { background: var(--amp-deck-b); color: var(--amp-on-deck-b); }
+  .pill { height: 34px; padding: 0 14px; border-radius: 999px; border: 0; font: inherit; font-weight: 700; cursor: pointer; background: var(--amp-raised-low); color: var(--amp-text); }
+  .outline { background: none; border: 1px solid var(--amp-border); color: var(--amp-text-soft); font-weight: 600; }
+  .rec { background: color-mix(in srgb, var(--amp-danger) 18%, transparent); color: var(--amp-danger-soft); }
+  .rec:disabled { opacity: .6; cursor: default; }
+  .bpm { font-family: var(--amp-font-display, inherit); font-weight: 700; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .bpm small { font-size: 12px; color: var(--amp-text-dim); font-weight: 600; }
+  .out select { height: 34px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--amp-border); background: none; color: var(--amp-text-soft); font: inherit; font-size: 13px; font-weight: 600; max-width: 200px; }
+  .decks { display: flex; flex-wrap: nowrap; align-items: flex-start; justify-content: center; gap: 28px; padding: 8px 24px 16px; }
+  .tabs { display: flex; gap: 4px; padding: 0 12px; }
+  .tabs button { flex: 1; height: 36px; border-radius: 999px; border: 0; background: var(--amp-panel); color: var(--amp-text-soft); font: inherit; font-weight: 700; }
+  .tabs button.on { background: var(--amp-text); color: var(--amp-bg-deep, var(--amp-bg)); }
+  .page { display: flex; justify-content: center; padding: 10px 12px 16px; }
+  .page :global(.mix) { margin-top: 0; }
+  .note { margin: 0 24px; padding: 10px 12px; border-radius: var(--amp-radius); background: color-mix(in srgb, var(--amp-warn) 14%, transparent); color: var(--amp-warn-soft); font-size: 13px; }
+  .state { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 40px 24px; color: var(--amp-text-soft); }
+  .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--amp-text-soft); }
+  .field select { font: inherit; font-size: 14px; padding: 8px 10px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); }
+  .styles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 14px; }
+  .styles button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px; text-align: left; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font: inherit; cursor: pointer; }
+  .styles button.on { border-color: var(--amp-accent); background: var(--amp-selected); }
+  .styles small { font-size: 11px; color: var(--amp-text-dim); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  @media (max-width: 720px) { .bar { padding: 10px 12px; gap: 8px; } .bpm, .out, .rec { display: none; } }
 </style>

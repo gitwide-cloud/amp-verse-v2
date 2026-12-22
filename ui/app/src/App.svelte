@@ -134,10 +134,11 @@
 </div>
 
 <style>
-  .app { min-height: 100vh; display: flex; flex-direction: column; background: var(--amp-bg); }
+  /* Room for the phone's status bar: the app draws edge to edge on Android (see lib/safe-area.ts). */
+  .app { --amp-safe-top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); min-height: 100vh; display: flex; flex-direction: column; background: var(--amp-bg); }
   .shell { flex: 1; display: flex; flex-wrap: wrap; align-items: stretch; }
   nav {
-    flex: 0 0 220px; background: var(--amp-panel); padding: 20px 14px;
+    flex: 0 0 220px; background: var(--amp-panel); padding: calc(20px + var(--amp-safe-top)) 14px 20px;
     display: flex; flex-direction: column; gap: 3px; position: sticky; top: 0; align-self: flex-start;
     min-height: calc(100vh - 74px); box-sizing: border-box;
   }
@@ -160,8 +161,8 @@
     .shell { flex-direction: column; flex-wrap: nowrap; --amp-topbar-h: 54px; }
     .brand { display: none; }
     .topbar {
-      display: flex; align-items: center; gap: 12px; position: sticky; top: 0; z-index: 31; height: var(--amp-topbar-h);
-      box-sizing: border-box; padding: 10px 14px; background: var(--amp-panel); border-bottom: 1px solid var(--amp-line);
+      display: flex; align-items: center; gap: 12px; position: sticky; top: 0; z-index: 31; height: calc(var(--amp-topbar-h) + var(--amp-safe-top));
+      box-sizing: border-box; padding: calc(10px + var(--amp-safe-top)) 14px 10px; background: var(--amp-panel); border-bottom: 1px solid var(--amp-line);
     }
     .menu-button { display: flex; align-items: center; gap: 6px; padding: 6px 8px; margin-left: -8px; border: 0; border-radius: 10px; background: none; color: inherit; cursor: pointer; }
     .chevron { width: 16px; height: 16px; fill: none; stroke: var(--amp-text-muted); stroke-width: 2.6; stroke-linecap: round; transition: transform var(--amp-dur) var(--amp-ease-in-out); }
@@ -169,10 +170,10 @@
     .here { margin-left: auto; font-weight: 700; color: var(--amp-text-soft); }
     .scrim { display: block; position: fixed; inset: 0; z-index: 29; border: 0; background: var(--amp-scrim); animation: fade-in var(--amp-dur) var(--amp-ease-out); }
     nav {
-      position: fixed; top: var(--amp-topbar-h); left: 0; right: 0; z-index: 30; min-height: 0;
-      max-height: calc(85vh - var(--amp-topbar-h)); overflow-y: auto; padding: 14px 14px 18px;
+      position: fixed; top: calc(var(--amp-topbar-h) + var(--amp-safe-top)); left: 0; right: 0; z-index: 30; min-height: 0;
+      max-height: calc(85vh - var(--amp-topbar-h) - var(--amp-safe-top)); overflow-y: auto; padding: 14px 14px 18px;
       border-radius: 0 0 20px 20px; box-shadow: var(--amp-shadow-menu);
-      transform: translateY(calc(-100% - var(--amp-topbar-h))); visibility: hidden;
+      transform: translateY(calc(-100% - var(--amp-topbar-h) - var(--amp-safe-top))); visibility: hidden;
       transition: transform var(--amp-dur-slow) var(--amp-ease-in-out), visibility 0s linear var(--amp-dur-slow);
     }
     nav.open { transform: none; visibility: visible; transition: transform var(--amp-dur-slow) var(--amp-ease-out), visibility 0s; }
