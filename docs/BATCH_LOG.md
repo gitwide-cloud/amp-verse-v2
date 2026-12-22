@@ -413,3 +413,7 @@ Windows x64 Lite and Full use the v2 GitHub feed and the installer for their own
 The standalone server defaults to a separate sibling profile. Desktop keeps the old location. No library, pairing or profile data is automatically copied or moved.
 
 Five Windows updater tests and one profile isolation test passed. A separate live test downloaded both public installers into a temporary profile, checked the asset digests and discarded the files without launching them. End-to-end replacement and relaunch on Windows remain unverified.
+
+### 2026-12-22 · #17 · Official catalog preview
+
+Added the catalog endpoint, signed-byte verification, an atomic last-good cache, URL and permission checks and generated types. All 18 add-on tests passed on Windows. The placeholder in addons/index.pub deliberately disables remote trust until Pedro supplies his public key. Live signed-index verification, daily refresh, package installation and updates remain pending. No signing key was created.

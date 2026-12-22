@@ -149,6 +149,9 @@ impl Manager {
         }
     }
     async fn handle_local(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        if req.method == "catalog" {
+            return Ok(json!(crate::catalog::load(&self.profile).await));
+        }
         let records = registry::load(&self.profile).map_err(failed)?;
         if req.method == "list" {
             return records
@@ -284,13 +287,15 @@ impl Engine for Manager {
             module: None,
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
-                "list", "inspect", "import", "enable", "disable", "retry", "grant", "remove",
-                "log", "update",
+                "list", "catalog", "inspect", "import", "enable", "disable", "retry", "grant",
+                "remove", "log", "update",
             ]
             .into_iter()
             .map(|name| {
                 let mut m = MethodSpec::local(name);
-                if matches!(name, "enable" | "retry" | "inspect" | "import") {
+                if name == "catalog" {
+                    m.timeout_ms = 25000;
+                } else if matches!(name, "enable" | "retry" | "inspect" | "import") {
                     m.timeout_ms = 120000;
                 }
                 m
