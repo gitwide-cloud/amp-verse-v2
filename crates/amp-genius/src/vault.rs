@@ -53,7 +53,11 @@ fn restrict(dir: &Path) -> Result<()> {
 }
 #[cfg(not(target_os = "android"))]
 fn entry() -> Result<keyring::Entry> {
-    keyring::Entry::new("cloud.gitwide.ampverse.v2", "acoustid").map_err(|_| failed())
+    keyring::Entry::new(
+        amp_engine_sdk::secrets::SERVICE,
+        amp_engine_sdk::secrets::ACOUSTID,
+    )
+    .map_err(|_| failed())
 }
 fn read_server(dir: &Path) -> Option<String> {
     let folder = secrets(dir).ok()?;

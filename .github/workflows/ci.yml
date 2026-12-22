@@ -91,16 +91,17 @@ jobs:
           trap 'kill "$server" || true' EXIT
           curl --retry 10 --retry-connrefused --fail http://127.0.0.1:18790/
           pnpm e2e
-      - run: cargo build --locked --release -p amp-server
+      - run: cargo build --locked --release -p amp-server -p amp-uninstall
       - name: Smoke test the packaged Linux server
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
-          tar -czf target/amp-server-linux-x86_64.tar.gz -C target/release amp-server
+          tar -czf target/amp-server-linux-x86_64.tar.gz -C target/release amp-server amp-uninstall
           stage=$(mktemp -d)
           tar -xzf target/amp-server-linux-x86_64.tar.gz -C "$stage"
           test -x "$stage/amp-server"
+          "$stage/amp-uninstall" --dry-run --json --server | grep -q '"dry_run": true'
           cd "$stage"
           AMP_TEST_PROFILE="$stage/profile" ./amp-server &
           server=$!
@@ -121,10 +122,14 @@ jobs:
         run: |
           $release = '../../target/release'
           $stage = '../../target/windows'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "$release/amp-server.exe", "$release/amp-uninstall.exe" $stage
+          & "$stage/amp-uninstall.exe" --server --dry-run --json
+          if ($LASTEXITCODE) { throw "Server uninstall preview failed" }
+          '{"bundle":{"resources":{"../../target/windows/amp-uninstall.exe":"amp-uninstall.exe"}}}' | Set-Content bundle.json
           New-Item -ItemType Directory -Force "$stage/bundle/nsis", "$stage/lite" | Out-Null
-          Copy-Item "$release/amp-server.exe" $stage
           foreach ($edition in 'full', 'lite') {
-            pnpm dlx @tauri-apps/cli@2.13.1 build --bundles nsis --features $edition -- --no-default-features
+            pnpm dlx @tauri-apps/cli@2.13.1 build --config bundle.json --bundles nsis --features $edition -- --no-default-features
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $installer = @(Get-ChildItem "$release/bundle/nsis/*_x64-setup.exe")
             if ($installer.Count -ne 1 -or $installer[0].Length -eq 0) { throw "Invalid $edition installer" }

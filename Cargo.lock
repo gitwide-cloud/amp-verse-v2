@@ -182,10 +182,12 @@ dependencies = [
  "amp-skins",
  "amp-stems",
  "amp-ui",
+ "axum",
  "dirs 6.0.0",
  "serde_json",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -214,12 +216,13 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.15"
+version = "2.0.0-alpha.16"
 dependencies = [
  "amp-api",
  "amp-common",
  "amp-core",
  "amp-updater",
+ "axum",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -516,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.15"
+version = "2.0.0-alpha.16"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -606,8 +609,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-uninstall"
+version = "2.0.0-alpha.16"
+dependencies = [
+ "amp-api",
+ "dirs 6.0.0",
+ "keyring",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "amp-updater"
-version = "2.0.0-alpha.15"
+version = "2.0.0-alpha.16"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",

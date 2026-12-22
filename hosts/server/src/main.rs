@@ -132,7 +132,7 @@ async fn serve(mut socket: WebSocket, core: Core) {
                         match topics.receive(message) {
                             Ok(Some(req)) if pending.len()<512 => {
                                 let core = core.clone();
-                                pending.spawn(async move { local_request(&core,req).await });
+                                pending.spawn(async move { local_request(&core,req,amp_common::Host::Server).await });
                             }
                             Ok(None) => (),
                             _ => break,
@@ -166,15 +166,17 @@ async fn serve(mut socket: WebSocket, core: Core) {
 async fn main() -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:18790").await?;
     let core = amp_common::start(amp_common::Host::Server).await?;
+    let (shutdown, mut stop) = amp_common::removal::shutdown(amp_common::Host::Server)?;
     let app = Router::new()
         .route("/api", get(api))
         .route("/_amp/skin.css", get(skin_css))
         .route("/_amp/kit.css", get(kit_css))
         .fallback(get(asset))
-        .with_state(core.clone());
+        .with_state(core.clone())
+        .merge(shutdown);
     let result = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            tokio::select! {_=tokio::signal::ctrl_c()=>{},_=stop.changed()=>{}}
         })
         .await;
     core.stop().await;

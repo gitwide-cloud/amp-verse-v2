@@ -272,6 +272,12 @@ impl MethodSpec {
     }
 }
 
+pub mod secrets {
+    pub const SERVICE: &str = "cloud.gitwide.ampverse.v2";
+    pub const ACOUSTID: &str = "acoustid";
+    pub const ALL: &[&str] = &[ACOUSTID];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
