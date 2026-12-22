@@ -23,6 +23,8 @@ enum Event {
 }
 #[derive(Default)]
 pub(super) struct Queue {
+    #[cfg(test)]
+    pub(super) before_end: Option<std::sync::mpsc::Receiver<()>>,
     next: u64,
     waiting: VecDeque<(String, PathBuf)>,
     active: Option<Active>,
@@ -270,6 +272,8 @@ impl LibraryEngine {
             stop: stop.clone(),
             last: Instant::now(),
         });
+        #[cfg(test)]
+        let before_end = self.scans.before_end.take();
         let worker = ctx.clone();
         let rt = tokio::runtime::Handle::current();
         let spawn = std::thread::Builder::new()
@@ -296,6 +300,10 @@ impl LibraryEngine {
                     read(&folder, previous, &stop, &send)
                 }))
                 .unwrap_or(Err(()));
+                #[cfg(test)]
+                if let Some(gate) = before_end {
+                    let _ = gate.recv();
+                }
                 let _ = send(Event::End(result));
             });
         if spawn.is_err()
