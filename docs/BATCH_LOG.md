@@ -291,3 +291,6 @@ Library remembers byte offsets for visited pages of the current server snapshot.
 
 ### Incremental catalog transfer
 Library now compares public page digests to avoid transferring unchanged track rows. Server forwards optional fields and keeps validating the response shape. Library tests cover a matching page, rejection of an incorrect digest and reuse under a new revision. Library 15 and Server 22 passed with one ignored. Both generated TypeScript files passed strict checks. This still requests each page and writes a complete local snapshot. Physical network traffic and per-track deltas remain untested or pending.
+
+### Paired catalog integration
+Extended the paired two-process test with independent Library engines and 101 generated WAV fixtures. The client fetched two pages through Core and pinned loopback TLS, checked local path and artwork exclusion, verified an unchanged tail transferred zero rows, refreshed again and read the preserved tail. Server tests passed serially and in parallel (22 each). The separately enabled Node Companion test also passed, for 23 distinct Server tests. The intermittent backup failure did not recur. Formatting and diff checks passed. No physical LAN test, packaging or publication in this change.

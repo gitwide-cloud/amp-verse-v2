@@ -1,11 +1,14 @@
 use super::*;
 use amp_core::Core;
 async fn call(core: &Core, m: &str, p: Value) -> Result<Value> {
+    request(core, "server", m, p).await
+}
+async fn request(core: &Core, engine: &str, m: &str, p: Value) -> Result<Value> {
     ok(core
         .request(
             Request {
                 id: 1,
-                engine: "server".parse().unwrap(),
+                engine: engine.parse().unwrap(),
                 method: m.into(),
                 params: p,
                 origin: Origin::LocalUi,
@@ -26,11 +29,58 @@ async fn client_process() {
     call(&core, "connect", serde_json::from_str(&connect).unwrap())
         .await
         .unwrap();
+    core.install(amp_library::LibraryEngine::default)
+        .await
+        .unwrap();
     let v = call(&core, "sync", json!({"since":0})).await.unwrap();
     assert_eq!(v["remote"]["address"], "192.0.2.100:18791");
     assert_eq!(
         call(&core, "remote_status", json!({})).await.unwrap()["remote"],
         v["remote"]
+    );
+    let summary = request(&core, "library", "sync_catalog", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(summary["total"], 101);
+    let page = request(&core, "library", "cached_catalog", json!({"offset":0}))
+        .await
+        .unwrap();
+    assert_eq!(page["next_offset"], 100);
+    assert_eq!(page["songs"].as_array().unwrap().len(), 100);
+    assert!(
+        page["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("path").is_none() && row.get("art").is_none())
+    );
+    let tail = request(
+        &core,
+        "library",
+        "cached_catalog",
+        json!({"offset":100,"revision":summary["revision"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tail["songs"].as_array().unwrap().len(), 1);
+    assert!(tail["next_offset"].is_null());
+    use sha2::{Digest, Sha256};
+    let tracks: Vec<CatalogTrack> = parse(tail["songs"].clone()).unwrap();
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&tracks).unwrap()));
+    let delta=call(&core,"sync",json!({"since":0,"catalog_offset":100,"catalog_revision":summary["revision"],"catalog_digest":digest})).await.unwrap();
+    assert_eq!(delta["catalog"]["reused_digest"], digest);
+    assert_eq!(delta["catalog"]["songs"], json!([]));
+    assert_eq!(
+        request(&core, "library", "sync_catalog", json!({}))
+            .await
+            .unwrap(),
+        summary
+    );
+    assert_eq!(
+        request(&core, "library", "cached_catalog", json!({"offset":100}))
+            .await
+            .unwrap(),
+        tail
     );
     core.stop().await;
 }
@@ -72,6 +122,29 @@ async fn two_process_sync_and_revocation() {
     let d = tempfile::tempdir().unwrap();
     let core = Core::new(d.path().into()).unwrap();
     core.install(|| Server::new(true)).await.unwrap();
+    core.install(amp_library::LibraryEngine::default)
+        .await
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let mut bytes = std::fs::read(amp_pcm::tone().path()).unwrap();
+    for n in 0..101u8 {
+        bytes[44] = n;
+        std::fs::write(folder.path().join(format!("Tone {n:03}.wav")), &bytes).unwrap();
+    }
+    request(
+        &core,
+        "library",
+        "add_folder",
+        json!({"path":folder.path()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        request(&core, "library", "rescan", json!({}))
+            .await
+            .unwrap()["songs"],
+        101
+    );
     let invite = call(&core, "pair_start", json!({})).await.unwrap();
     assert!(invite["qr_svg"].as_str().unwrap().contains("<svg"));
     let ip = |addr: &str| json!({"mode":"manual","settings":{"address":addr}});

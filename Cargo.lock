@@ -477,6 +477,8 @@ dependencies = [
  "amp-core",
  "amp-dj",
  "amp-engine-sdk",
+ "amp-library",
+ "amp-pcm",
  "amp-player",
  "amp-remote",
  "argon2",
