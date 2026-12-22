@@ -2,7 +2,15 @@ use amp_api::{Envelope, Origin};
 use amp_core::Core;
 use std::{collections::HashSet, io, path::PathBuf, sync::Mutex};
 
-pub async fn start() -> io::Result<Core> {
+#[derive(Clone, Copy)]
+pub enum Host {
+    Desktop,
+    Server,
+}
+
+pub async fn start(host: Host) -> io::Result<Core> {
+    #[cfg(any(not(any(feature = "full", feature = "server")), target_os = "android"))]
+    let _ = host;
     let profile = std::env::var_os("AMP_TEST_PROFILE")
         .map(PathBuf::from)
         .or_else(|| {
@@ -40,6 +48,28 @@ pub async fn start() -> io::Result<Core> {
     core.install(|| amp_ui::Ui)
         .await
         .map_err(|_| io::Error::other("UI engine failed to start"))?;
+    #[cfg(all(any(feature = "full", feature = "server"), not(target_os = "android")))]
+    {
+        core.install(amp_genius_quick::Quick::default)
+            .await
+            .map_err(|_| io::Error::other("Quick analysis failed to start"))?;
+        core.install(amp_genius_deep::Deep::default)
+            .await
+            .map_err(|_| io::Error::other("Deep analysis failed to start"))?;
+    }
+    #[cfg(any(feature = "full", feature = "server"))]
+    core.install(move || {
+        #[cfg(target_os = "android")]
+        let role = amp_genius::Role::Phone;
+        #[cfg(not(target_os = "android"))]
+        let role = match host {
+            Host::Desktop => amp_genius::Role::Desktop,
+            Host::Server => amp_genius::Role::Server,
+        };
+        amp_genius::Genius::new(role)
+    })
+    .await
+    .map_err(|_| io::Error::other("Genius failed to start"))?;
     Ok(core)
 }
 

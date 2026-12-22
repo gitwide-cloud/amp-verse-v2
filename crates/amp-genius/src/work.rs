@@ -1,0 +1,380 @@
+use super::*;
+use std::time::Duration;
+pub async fn identify(
+    ctx: &Ctx,
+    role: Role,
+    id: &str,
+    scan: &Value,
+    by_sound: bool,
+) -> Result<Value> {
+    let online = ctx.settings().get()["online"] == true;
+    let key = if online {
+        vault::read(&ctx.data_dir(), role)
+    } else {
+        None
+    };
+    ask(ctx,"quick","identify",json!({"id":id,"online":online,"by_sound":by_sound,"key":key,"fingerprint":scan["fingerprint"],"duration":scan["duration"]})).await
+}
+async fn run(
+    ctx: &Ctx,
+    role: Role,
+    id: &str,
+    stage: &str,
+    paired: bool,
+    weights: [f64; 4],
+    fields: Value,
+) -> Result<Value> {
+    let song = ask(ctx, "library", "song", json!({"id":id})).await?;
+    let folder = song["path"]
+        .as_str()
+        .and_then(|s| std::path::Path::new(s).parent());
+    let features =
+        json!({"genre":song["tags"]["genre"],"artist":song["tags"]["artist"],"folder":folder});
+    let priors = learning::Db::open(&ctx.data_dir())?.priors(&features)?;
+    if stage == "quick" {
+        ask(
+            ctx,
+            "library",
+            "apply_analysis",
+            json!({"id":id,"state":"running"}),
+        )
+        .await?;
+        let mut scan = ask(ctx, "quick", "scan", json!({"id":id,"priors":priors})).await?;
+        let fingerprint = scan
+            .as_object_mut()
+            .ok_or_else(failed)?
+            .remove("fingerprint");
+        let reply = ask(
+            ctx,
+            "genius",
+            "complete",
+            json!({"serial":fields,"stage":"quick","data":scan,"features":features}),
+        )
+        .await?;
+        if reply != true {
+            return Err(failed());
+        }
+        scan["fingerprint"] = json!(fingerprint);
+        if paired {
+            return Ok(json!({"identify":"offline"}));
+        }
+        return Ok(identify(ctx, role, id, &scan, false)
+            .await
+            .unwrap_or(json!({"identify":"offline"})));
+    }
+    let quick: serde_json::Map<String, Value> = fields
+        .as_object()
+        .ok_or_else(failed)?
+        .iter()
+        .map(|(k, v)| (k.clone(), v["value"].clone()))
+        .collect();
+    loop {
+        let v = ask(
+            ctx,
+            "deep",
+            "analyze",
+            json!({"id":id,"priors":priors,"weights":weights,"quick":quick}),
+        )
+        .await?;
+        if v["pending"] != true {
+            return Ok(v);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+fn put(fields: &mut Value, k: &str, v: &Value, source: &str, c: f64) {
+    if !v.is_null() && (source == "manual" || fields[k]["source"] != "manual") {
+        fields[k] = json!({"value":v,"source":source,"confidence":c.clamp(0.,1.)})
+    }
+}
+fn mbid(raw: &str) -> Result<Value> {
+    let s = raw.trim().trim_end_matches('/');
+    let (name, id) = if let Some(r) = s.strip_prefix("https://musicbrainz.org/release/") {
+        ("release_mbid", r)
+    } else {
+        (
+            "mbid",
+            s.strip_prefix("https://musicbrainz.org/recording/")
+                .unwrap_or(s),
+        )
+    };
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(n, b)| {
+            if matches!(n, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+    {
+        return Err(bad());
+    }
+    Ok(json!({(name):id}))
+}
+impl Genius {
+    pub(super) async fn interrupt(&mut self, ctx: &Ctx) {
+        if let Some(t) = self.task.take() {
+            t.abort();
+            self.serial += 1;
+            let id = &self.jobs[0].id;
+            if self.jobs[0].stage == "deep" {
+                let _ = ctx.ask("deep", "cancel", json!({"id":id})).await;
+            }
+            let _ = ctx
+                .ask(
+                    "library",
+                    "apply_analysis",
+                    json!({"id":id,"state":"waiting"}),
+                )
+                .await;
+        }
+    }
+    pub(super) fn schedule(&mut self, ctx: &Ctx) {
+        if self.task.is_some() || self.jobs.is_empty() {
+            return;
+        }
+        let Some(pos) = self
+            .jobs
+            .iter()
+            .position(|j| !self.live || j.stage != "deep" || matches!(j.priority, Priority::Deck))
+        else {
+            return;
+        };
+        self.jobs.rotate_left(pos);
+        let id = self.jobs[0].id.clone();
+        let stage = self.jobs[0].stage.clone();
+        self.serial += 1;
+        let serial = self.serial;
+        let role = self.role;
+        let paired = self.paired;
+        let ctx = ctx.clone();
+        ctx.announce("genius.progress", json!({"id":id,"stage":stage}));
+        let input = self.db().and_then(|db| {
+            Ok((
+                db.weights()?,
+                if stage == "quick" {
+                    json!(serial)
+                } else {
+                    db.read(&id)?
+                },
+            ))
+        });
+        self.task = Some(tokio::spawn(async move {
+            let data = match input {
+                Ok((weights, fields)) => run(&ctx, role, &id, &stage, paired, weights, fields)
+                    .await
+                    .ok(),
+                Err(_) => None,
+            };
+            let stage = if stage == "quick" {
+                "identified"
+            } else {
+                "deep"
+            };
+            let _ = ctx
+                .ask(
+                    "genius",
+                    "complete",
+                    json!({"serial":serial,"stage":stage,"data":data}),
+                )
+                .await;
+        }));
+    }
+    pub(super) async fn complete(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
+        if self.task.is_none() || p["serial"] != self.serial {
+            return Ok(json!(false));
+        }
+        let id = self.jobs[0].id.clone();
+        let stage = p["stage"].as_str().ok_or_else(bad)?;
+        if stage == "quick" {
+            let fields = self.db()?.read(&id)?;
+            self.db()?.save(&id, &fields, &p["features"])?;
+            self.merge(ctx, &id, stage, p["data"].clone()).await?;
+            return Ok(json!(true));
+        }
+        self.task = None;
+        let mut job = self.jobs.remove(0);
+        let result = if p["data"].is_null() {
+            Err(failed())
+        } else {
+            self.merge(ctx, &id, stage, p["data"].clone()).await
+        };
+        if result.is_err() {
+            let _ = ctx
+                .ask(
+                    "library",
+                    "apply_analysis",
+                    json!({"id":id,"state":"failed"}),
+                )
+                .await;
+            ctx.announce("genius.progress", json!({"id":id,"stage":"failed"}));
+            result?;
+        } else if stage == "identified" {
+            job.stage = "deep".into();
+            self.jobs.push(job);
+            self.jobs
+                .sort_by_key(|j| (j.priority as u8, j.stage == "deep"));
+        }
+        Ok(json!(true))
+    }
+    pub(super) async fn merge(
+        &mut self,
+        ctx: &Ctx,
+        id: &str,
+        stage: &str,
+        data: Value,
+    ) -> Result<()> {
+        let mut fields = self.db()?.read(id)?;
+        let mut tags = Value::Null;
+        if stage == "identified" {
+            let best = &data["candidates"][0];
+            let c = best["score"].as_f64().unwrap_or_default();
+            put(&mut fields, "identify", &data["identify"], "online", c);
+            put(&mut fields, "candidates", &data["candidates"], "online", c);
+            if c >= 0.9 && fields["identity"]["source"] != "manual" {
+                put(&mut fields, "identity", best, "online", c);
+                if fields["tags"]["source"] != "manual" {
+                    tags = best.clone();
+                    put(&mut fields, "tags", &tags, "online", c)
+                }
+            } else if data["needs_check"] == true || data["identify"] == "needs_check" {
+                ctx.announce(
+                    "genius.needs_check",
+                    json!({"id":id,"reason":"Check the recording match."}),
+                )
+            }
+        } else {
+            for (k, v) in data.as_object().ok_or_else(failed)? {
+                if k.ends_with("confidence") || k == "fingerprint" {
+                    continue;
+                }
+                let c = data[format!("{k}_confidence")]
+                    .as_f64()
+                    .or_else(|| data["confidence"].as_f64())
+                    .unwrap_or(0.5);
+                put(&mut fields, k, v, stage, c)
+            }
+        }
+        self.persist(
+            ctx,
+            id,
+            &fields,
+            tags,
+            if stage == "deep" { "done" } else { "running" },
+        )
+        .await?;
+        ctx.announce("genius.done", json!({"id":id,"stage":stage}));
+        if self.paired {
+            let p = json!({"id":id,"fields":fields,"stage":stage});
+            if forward(ctx, "upload", p.clone()).await.is_err() {
+                self.db()?.enqueue("upload", &p)?
+            }
+        }
+        Ok(())
+    }
+    async fn persist(
+        &mut self,
+        ctx: &Ctx,
+        id: &str,
+        fields: &Value,
+        tags: Value,
+        state: &str,
+    ) -> Result<()> {
+        let s = ctx.settings().get();
+        let state = if fields
+            .as_object()
+            .is_some_and(|o| o.values().any(|v| v["source"] == "manual"))
+        {
+            "yours"
+        } else {
+            state
+        };
+        let mut p = json!({"id":id,"state":state,"fields":fields});
+        if !tags.is_null() {
+            p["tags"] = tags;
+            p["write_tags"] = json!(s["write_tags"] == true);
+            p["organize"] = json!(s["organize"] == true)
+        }
+        ask(ctx, "library", "apply_analysis", p).await?;
+        let features = self.db()?.features(id)?;
+        self.db()?.save(id, fields, &features)
+    }
+    pub(super) async fn manual(&mut self, ctx: &Ctx, m: &str, p: Value) -> Result<Value> {
+        let id = p["id"].as_str().filter(|s| !s.is_empty()).ok_or_else(bad)?;
+        let mut fields = self.db()?.read(id)?;
+        let mut tags = Value::Null;
+        let (name, kind, v) = match m {
+            "set_key" => {
+                let key = p["key"].as_str().ok_or_else(bad)?;
+                if !key
+                    .strip_suffix(['A', 'B'])
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .is_some_and(|n| (1..=12).contains(&n))
+                {
+                    return Err(bad());
+                }
+                ("key", "key_fix", p["key"].clone())
+            }
+            "set_grid" => {
+                let g = &p["grid"];
+                if !g["bpm"]
+                    .as_f64()
+                    .is_some_and(|b| (20.0..=400.).contains(&b))
+                    || !g["beat_offset"].is_number()
+                {
+                    return Err(bad());
+                }
+                for k in ["bpm", "beat_offset", "beats", "downbeats"] {
+                    put(&mut fields, k, &g[k], "manual", 1.)
+                }
+                ("grid", "grid_shift", g.clone())
+            }
+            "set_tags" if p["tags"].is_object() => {
+                tags = p["tags"].clone();
+                ("tags", "tag_edit", tags.clone())
+            }
+            "accept_id" => {
+                let candidate = &p["candidate"];
+                tags = if let Some(s) = candidate.as_str() {
+                    mbid(s)?
+                } else if candidate.is_object()
+                    && fields["candidates"]["value"]
+                        .as_array()
+                        .is_some_and(|a| a.contains(candidate))
+                {
+                    candidate.clone()
+                } else {
+                    return Err(bad());
+                };
+                put(&mut fields, "identify", &json!("matched"), "manual", 1.);
+                ("identity", "id_accept", tags.clone())
+            }
+            "reject_id" => {
+                put(
+                    &mut fields,
+                    "identify",
+                    &json!("unidentified"),
+                    "manual",
+                    1.,
+                );
+                ("identity", "id_reject", json!(false))
+            }
+            _ => return Err(bad()),
+        };
+        let before = fields[name]["value"].clone();
+        put(&mut fields, name, &v, "manual", 1.);
+        self.persist(ctx, id, &fields, tags, "yours").await?;
+        let features = self.db()?.features(id)?;
+        self.learn(
+            ctx,
+            wire::Feedback {
+                id: id.into(),
+                kind: kind.into(),
+                before,
+                after: v,
+                features,
+            },
+        )?;
+        Ok(fields)
+    }
+}

@@ -25,7 +25,8 @@ fn main() {
     tauri::Builder::default()
         .manage(Topics::default())
         .setup(|app| {
-            let core = tauri::async_runtime::block_on(amp_common::start())?;
+            let core =
+                tauri::async_runtime::block_on(amp_common::start(amp_common::Host::Desktop))?;
             let mut events = core.subscribe();
             app.manage(core);
             let handle = app.handle().clone();

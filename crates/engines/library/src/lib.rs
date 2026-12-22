@@ -1,3 +1,5 @@
+mod analysis;
+mod journal;
 mod metadata;
 mod search;
 pub mod wire;
@@ -99,7 +101,7 @@ impl Index {
                 || p.cues
                     .iter()
                     .any(|c| c.extensions.get("manual") == Some(&Value::Bool(true))),
-            analysis: Analysis::Waiting,
+            analysis: analysis::state(p),
             on: vec!["This PC".into()],
             art: loc.art.as_deref().map(str::to_owned),
             matched: Match::Exact,
@@ -193,6 +195,7 @@ fn scan(folder: &Path) -> Result<Vec<(data::Track, Location)>, ApiError> {
             let info = path.metadata().map_err(|_| failed())?;
             let id = data::song_registry::registered_id(&track.preparation)
                 .map(str::to_owned)
+                .or_else(|| analysis::moved_id(&track.preparation))
                 .unwrap_or_else(|| data::song_registry::legacy_id(&path.to_string_lossy()));
             Ok((
                 track,
@@ -217,10 +220,21 @@ pub struct LibraryEngine {
 }
 impl LibraryEngine {
     fn stats(&self) -> Value {
+        let states = self
+            .index
+            .library
+            .tracks
+            .iter()
+            .map(|t| analysis::state(&t.preparation));
+        let analysed = states
+            .clone()
+            .filter(|s| matches!(s, Analysis::Done | Analysis::Yours | Analysis::NewCues))
+            .count();
+        let waiting = states.filter(|s| matches!(s, Analysis::Waiting)).count();
         json!(Stats {
             devices: 1,
-            analysed: None,
-            waiting: self.index.locations.len(),
+            analysed: (analysed > 0).then_some(analysed),
+            waiting,
             folders: self.folders.len(),
             songs: self.index.locations.len(),
             total_size: self.index.locations.iter().map(|l| l.size).sum(),
@@ -272,6 +286,15 @@ impl LibraryEngine {
         Ok(self.stats())
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        if matches!(req.method.as_str(), "apply_analysis" | "undo_analysis") {
+            if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="genius") {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Only Genius can publish analysis.",
+                ));
+            }
+            return self.analysis_request(&req.method, req.params, ctx).await;
+        }
         let p = req.params;
         match req.method.as_str() {
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
@@ -474,12 +497,18 @@ impl Engine for LibraryEngine {
                 "set_cues",
                 "artwork",
                 "stats",
+                "apply_analysis",
+                "undo_analysis",
             ]
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
                 if matches!(name, "song" | "folders") {
                     spec.allowed.push(OriginKind::Engine);
+                }
+                if matches!(name, "apply_analysis" | "undo_analysis") {
+                    spec.allowed = vec![OriginKind::Engine];
+                    spec.timeout_ms = 120_000;
                 }
                 if name == "rescan" {
                     spec.timeout_ms = 300_000

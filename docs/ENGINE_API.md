@@ -175,3 +175,40 @@ Until Genius is installed, analysis is waiting, stats.analysed is null and stats
 library.songs now ranks normalized query words across title, artist, album, genre and file name. Camelot codes require an exact harmonic key. Numeric searches can also match exact BPM. Matches without edits precede typo hits, then total weighted score, then the requested sort or source order. Rows that need typo correction return match "fuzzy". When the best row needs correction, did_you_mean contains the corrected normalized query. Offsets apply after ranking.
 
 playlists.list, podcasts.list, podcasts.episodes and podcasts.downloads accept an optional query string. No query retains the previous order and result shape. Smart text filters keep semicolon alternatives. Exact filters compare normalized values and non-exact filters use the shared matcher. Camelot uses exact matching. No permission, timeout or topic changes.
+
+## Genius (alpha.9, issue #10)
+
+Full desktop and server load genius, quick and deep. Full Android uses only genius. Lite omits the three engines. See ui/api/genius.ts for generated types. All calls below have a 125 s timeout unless stated otherwise. Genius handles local UI and engine requests. The on-device manager owns the queue, the active server owns learning when paired.
+
+| genius method | Input | Result |
+| --- | --- | --- |
+| analyze | ids, priority (deck, playlist, recent, normal) | queued count |
+| need | ids, within_s | queued count and requested deadline. Use Quick for a safe transition if Deep misses the deadline. |
+| queue | {} | Job[] in priority order |
+| cancel | id | true |
+| result | id, optional content_hash for offline lookup | fields by name, each with value, confidence and source (quick, deep, manual, online). Empty until available. |
+| set_grid | id, grid containing bpm and beat_offset in seconds, optional beats and downbeats | updated fields |
+| set_key | id, key in Camelot notation | updated fields |
+| set_tags | id, tags | updated fields |
+| accept_id | id, candidate from the result or a MusicBrainz recording ID or recording/release URL | manually locked identity |
+| reject_id | id | updated fields with manual rejection |
+| identify_by_sound | id | updated fields. Requires online opt-in. |
+| feedback | id, kind, before, after, features | Learning counts and weights |
+| learning.status | {} | corrections, weights, outbox |
+| recheck | filter with optional genre, artist, folder, field | queued count. A field limits matches to non-manual confidence below 0.8. |
+| setup_status | {} | first_run, online, key (set or not set), registration_url, write_tags, organize. Local UI only. |
+| setup | online, optional key, write_tags, organize | setup status. Local UI only. Skip sends online false without a key. |
+| undo | {} | id, path and state after restoring the latest journaled file change. Local UI only. |
+
+For first run use **Identify songs online**, default **Skip**. **Get a free key** opens https://acoustid.org/new-application. Validate with setup before displaying **Key works ✓**. Desktop uses the OS keychain. Server uses the profile secrets directory, excluded from exports. AMP_ACOUSTID_KEY overrides storage. Generic settings.set cannot configure Genius. Do not persist setup arguments in UI history. Online lookups try embedded IDs, MusicBrainz metadata search and then AcoustID. Search sends metadata terms that may be inferred from file and folder names. No audio is sent. Manual changes take precedence.
+
+Feedback kinds are grid_shift, tempo_double, tempo_half, key_fix, section_rename, section_move, cue_move, id_accept, id_reject, tag_edit, mix_kept, mix_skipped, mix_redone and mix_manual_override. Include genre, artist, folder, section and bars when known. Mix feedback needs four normalized features in features.mix.
+
+Announcements are genius.progress and genius.done with id and stage, genius.needs_check with id and reason, and genius.relearned with rule and songs. Done stages are quick, identified and deep. Check the identify field for the match outcome. A phone without a server reports waiting on analyze and need.
+
+Internal only, routed through Core:
+
+- Quick accepts only Genius. scan(id, priors) returns tempo, key, energy, loudness, silence, duration, hash and a transient fingerprint. identify(id, online, key?, fingerprint?, duration?, by_sound?) returns identify and candidates. validate_key(key) returns valid and a message. Timeout 120 s.
+- Deep accepts only Genius. analyze(id, priors, weights, quick) returns pending until the grid, sections, vocal map and mix points are ready. cancel(id) requests cancellation. Timeout 5 s per poll.
+- Library accepts apply_analysis(id, state, fields?, tags?, write_tags?, organize?) and undo_analysis({}) only from Genius. Both return id, path, state and announce library.changed. Timeout 120 s.
+- genius.set_live(live) is restricted to dj and dj.ai. It suspends non-deck Deep jobs. genius.complete(serial, stage, data, features?) acknowledges only manager callbacks. genius.relay(paired?, id?, fields?, stage?) accepts Server only and flushes queued corrections. Phase J must implement server.has_song(id) and server.genius_request(method, params), binding the authenticated device identity at transport level.

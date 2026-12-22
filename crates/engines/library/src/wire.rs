@@ -40,7 +40,7 @@ pub struct SetCues {
     #[ts(type = "Cue[]")]
     pub cues: Value,
 }
-#[derive(Serialize, TS)]
+#[derive(Deserialize, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Analysis {
     Done,

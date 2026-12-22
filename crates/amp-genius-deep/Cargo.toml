@@ -1,0 +1,24 @@
+[package]
+name = "amp-genius-deep"
+version = "2.0.0-alpha.9"
+edition = "2024"
+publish = false
+
+[dependencies]
+amp-engine-sdk = {path="../amp-engine-sdk"}
+amp-library-data = {path="../engines/library/data"}
+async-trait = "0.1"
+tokio = {version="1",features=["rt"]}
+serde_json = "1"
+symphonia = {version="0.5.5",features=["all"]}
+realfft = "3"
+ebur128 = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = {version="1",features=["macros","rt-multi-thread"]}
+hound = "3"
+
+[[bench]]
+name = "deep"
+harness = false
