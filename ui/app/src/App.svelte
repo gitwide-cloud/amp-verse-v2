@@ -7,6 +7,8 @@
   import Settings from './screens/Settings.svelte'
   import Dj from './screens/Dj.svelte'
   import Addons from './screens/Addons.svelte'
+  import Cast from './screens/Cast.svelte'
+  import Remote from './screens/Remote.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
   import { onMount } from 'svelte'
@@ -26,8 +28,8 @@
     music: { id: 'music', name: 'Music', title: 'PLAYER' },
     library: { id: 'library', name: 'Library', title: 'LIBRARY' },
     dj: { id: 'dj', name: 'DJ', title: 'DJ' },
-    cast: { id: 'cast', name: 'Cast', title: 'CAST', waiting: 'The Cast screen is being built.' },
-    remote: { id: 'remote', name: 'Remote', title: 'REMOTE', waiting: 'The Remote screen is being built.' },
+    cast: { id: 'cast', name: 'Cast', title: 'CAST' },
+    remote: { id: 'remote', name: 'Remote', title: 'REMOTE' },
     podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
     lab: { id: 'lab', name: 'Lab', title: 'LAB', waiting: 'The Lab screen is being built.' },
     downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER', waiting: 'The Downloader screen is being built.' },
@@ -113,6 +115,10 @@
         <Podcasts />
       {:else if route === 'addons'}
         <Addons />
+      {:else if route === 'remote'}
+        <Remote />
+      {:else if route === 'cast'}
+        <Cast />
       {:else if route === 'dj'}
         <Dj />
       {:else if route === 'settings'}
