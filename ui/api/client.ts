@@ -9,6 +9,13 @@ const subscriptions = new Map<Listener, string[]>()
 const pending = new Map<number, { resolve: (reply: Reply) => void, reject: (error: Error) => void }>()
 let nextId = 1
 let connection: Promise<Send> | undefined
+const connectionListeners = new Set<(up: boolean) => void>()
+/** Told false when the link to the server drops and true when it's back (web UI only; the app is always linked). */
+export function onConnection(cb: (up: boolean) => void): () => void {
+  connectionListeners.add(cb)
+  return () => connectionListeners.delete(cb)
+}
+const tell = (up: boolean) => { for (const cb of connectionListeners) cb(up) }
 
 function receive(message: Envelope) {
   if (message.kind === 'reply') {
@@ -30,11 +37,12 @@ async function connect(): Promise<Send> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket('/api')
     socket.onmessage = event => receive(JSON.parse(event.data))
-    socket.onopen = () => resolve(async envelope => {
+    socket.onopen = () => { tell(true); resolve(async envelope => {
       if (socket.readyState !== WebSocket.OPEN) throw new Error('Disconnected')
       socket.send(JSON.stringify(envelope))
-    })
+    }) }
     socket.onclose = () => {
+      tell(false)
       connection = undefined
       const error = new Error('Disconnected. The next request will reconnect.')
       reject(error)
@@ -115,4 +123,12 @@ export async function* exportWav({ recording, byte_offset = 0 }: ExportWav) {
     yield { byte_offset, total_bytes: total, bytes: Uint8Array.from(chunk.bytes) }
     byte_offset += chunk.bytes.length
   } while (byte_offset < total)
+}
+
+/** True inside the desktop app (Tauri), false in a browser. */
+export const inApp = () => isTauri()
+/** Calls a desktop-host command (e.g. set_taskbar_icon). Rejects in a browser or if the host doesn't have it. */
+export function hostCommand<T = unknown>(name: string, args: Record<string, unknown>): Promise<T> {
+  if (!isTauri()) return Promise.reject(new Error('Not in the desktop app'))
+  return invoke<T>(name, args)
 }

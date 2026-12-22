@@ -29,7 +29,14 @@ async fn seed(core: &Core, root: &Path) -> Result<(), String> {
         .await
         .map_err(|_| "Cannot start Player")?;
     ask(core, "library", "add_folder", json!({"path":music})).await?;
-    ask(core, "library", "rescan", json!({})).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while ask(core, "library", "scans", json!({})).await? != json!([]) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|_| "Fixture scan timed out")??;
     let page = ask(core, "library", "songs", json!({"offset":0,"limit":1})).await?;
     let song = page["songs"][0]["id"]
         .as_str()

@@ -130,6 +130,8 @@ jobs:
           $stage = '../../target/windows'
           New-Item -ItemType Directory -Force "$stage/bundle/nsis", "$stage/lite" | Out-Null
           Copy-Item "$release/amp-server.exe" $stage
+          python ../../tools/check-windows-icons.py "$release/amp-server.exe"
+          if ($LASTEXITCODE) { throw "Windows icon validation failed" }
           foreach ($edition in 'full', 'lite') {
             pnpm dlx @tauri-apps/cli@2.13.1 build --bundles nsis --features $edition -- --no-default-features
             if ($LASTEXITCODE) { exit $LASTEXITCODE }

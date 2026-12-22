@@ -68,7 +68,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
 
   // Library → Folders lists the folder; Settings saves the theme.
   await page.getByRole('link', { name: 'Folders' }).click()
-  await expect(page.getByText(dir)).toBeVisible()
+  await expect(page.getByText(dir, { exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Analysis' }).click()
   await expect(page.getByRole('heading', { name: 'Identify songs online' })).toBeVisible()
   await page.getByRole('link', { name: 'Settings' }).click()
@@ -113,3 +113,12 @@ test('the menu shows only what this install has', async ({ page }) => {
   await nav.getByRole('link', { name: 'Manage add-ons' }).click()
   await expect(page.getByText(/add-on manager is being built/)).toBeVisible()
 })
+
+test('Add a music folder has a Browse button that explains itself until the engine can list folders', async ({ page }) => {
+  await page.goto('http://127.0.0.1:18790/#/library/folders')
+  await page.getByRole('button', { name: /Add a folder|Add folder|Add music folder/ }).first().click()
+  await page.getByRole('button', { name: 'Browse…' }).click()
+  // library.browse (#49) lists folders on the machine AMP Verse runs on; until then the dialog says to type the path.
+  await expect(page.getByRole('status').filter({ hasText: /Type the path for now|Places/ }).or(page.getByRole('list', { name: 'Folders' }))).toBeVisible()
+})
+

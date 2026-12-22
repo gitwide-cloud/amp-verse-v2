@@ -139,10 +139,15 @@ async fn two_process_sync_and_revocation() {
     )
     .await
     .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        while request(&core, "library", "scans", json!({})).await.unwrap() != json!([]) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(
-        request(&core, "library", "rescan", json!({}))
-            .await
-            .unwrap()["songs"],
+        request(&core, "library", "stats", json!({})).await.unwrap()["songs"],
         101
     );
     let invite = call(&core, "pair_start", json!({})).await.unwrap();

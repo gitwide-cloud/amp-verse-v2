@@ -438,6 +438,16 @@ The previous registry entry stays active until the replacement passes validation
 
 The manager reports download, verification and unpacking progress. Manual and daily catalog checks announce newer official versions for the current platform. The list reads verified cached updates offline. All 23 Windows unit tests passed along with the process harness and Clippy. The live signed feed remains untested.
 
+### 2026-12-22 · #49 · Host folder browser
+
+LocalUi can browse host folders without changing the library. Three Windows tests passed including the 2,500-folder fixture, natural ordering and origin restrictions. Unix link coverage runs in CI. Paired devices stay denied because server.set_admin currently sets a password and has no per-device flag. The Browse button belongs to Claude.
+
+## Alpha 16 desktop integration
+
+Windows reported a hang after a five-minute rescan timeout. Saved folders now scan outside startup and the Library worker sends incremental batches through Core. The UI can query and cancel work. Claude's UI includes folder selection, progress, reconnect and the playback icon. Desktop handles icon frames from the main window. Windows packages use the new artwork and retain the startup updater.
+
+Local checks passed for 19 Library tests (large catalog benchmark excluded) and the production UI build. Svelte reported 20 warnings and zero errors. The original music collection was not used to reproduce the hang. Windows installers remain unsigned.
+
 ### 2026-12-22 · #17 · Catalog package builds
 
 Added explicit catalog ID checks to amp-addon pack and check for release builders. The CLI emits package metadata for index generation. The ordinary checker and local importer still reject plain IDs. Windows passed 23 manager tests, five CLI tests and the process harness. Signing and publication are separate steps.

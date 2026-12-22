@@ -1,7 +1,9 @@
 mod analysis;
+mod browse;
 mod catalog;
 mod journal;
 mod metadata;
+mod scans;
 mod search;
 pub mod wire;
 use amp_engine_sdk::*;
@@ -168,53 +170,9 @@ fn camelot(p: &data::Preparation) -> Option<String> {
     }
     None
 }
-fn scan(folder: &Path) -> Result<Vec<(data::Track, Location)>, ApiError> {
-    let mut covers = HashMap::<String, Option<std::sync::Arc<str>>>::new();
-    let library = data::scan(folder).map_err(|_| failed())?;
-    library
-        .tracks
-        .into_iter()
-        .map(|track| {
-            let (root, relative) =
-                data::music_sources::owner(folder, &track.path).map_err(|_| failed())?;
-            let path = root.join(&relative);
-            let art = track
-                .preparation
-                .extensions
-                .get("artwork_id")
-                .and_then(Value::as_str)
-                .and_then(|key| {
-                    covers
-                        .entry(key.to_owned())
-                        .or_insert_with(|| {
-                            let bytes = data::artwork::read(&root, key).ok()??;
-                            let url = thumbnail(bytes, 48).ok()?;
-                            Some(std::sync::Arc::from(url.as_str()?))
-                        })
-                        .clone()
-                });
-            let info = path.metadata().map_err(|_| failed())?;
-            let id = data::song_registry::registered_id(&track.preparation)
-                .map(str::to_owned)
-                .or_else(|| analysis::moved_id(&track.preparation))
-                .unwrap_or_else(|| data::song_registry::legacy_id(&path.to_string_lossy()));
-            Ok((
-                track,
-                Location {
-                    art,
-                    folder: folder.to_owned(),
-                    root,
-                    relative,
-                    id,
-                    size: info.len(),
-                    modified: info.modified().ok(),
-                },
-            ))
-        })
-        .collect()
-}
 #[derive(Default)]
 pub struct LibraryEngine {
+    scans: scans::Queue,
     cached_pages: catalog::PageIndex,
     shared_order: Option<(String, Vec<usize>)>,
     folders: BTreeMap<PathBuf, String>,
@@ -262,33 +220,6 @@ impl LibraryEngine {
             })
             .ok_or_else(missing)
     }
-    async fn rescan(&mut self, folders: Vec<PathBuf>, ctx: &Ctx) -> Result<Value, ApiError> {
-        let total = folders.len();
-        ctx.announce(
-            "library.scan",
-            Scan {
-                completed: 0,
-                total,
-            },
-        );
-        for (i, folder) in folders.into_iter().enumerate() {
-            let root = folder.clone();
-            let tracks = tokio::task::spawn_blocking(move || scan(&root))
-                .await
-                .map_err(|_| failed())??;
-            self.shared_order = None;
-            ctx.announce("library.changed", self.index.replace(&folder, tracks));
-            ctx.announce(
-                "library.scan",
-                Scan {
-                    completed: i + 1,
-                    total,
-                },
-            );
-        }
-        self.last_scan = Some(UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64);
-        Ok(self.stats())
-    }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         if matches!(req.method.as_str(), "apply_analysis" | "undo_analysis") {
             if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="genius") {
@@ -299,8 +230,19 @@ impl LibraryEngine {
             }
             return self.analysis_request(&req.method, req.params, ctx).await;
         }
+        self.pump(ctx);
         let p = req.params;
         match req.method.as_str() {
+            "browse" => browse::browse(parse(p)?, self.folders.clone(), ctx).await,
+            "scan_apply" if matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="library") => {
+                Ok(Value::Null)
+            }
+            "scans" => Ok(self.jobs()),
+            "scan_cancel" => {
+                let cancel: ScanCancel = parse(p)?;
+                self.cancel_scan(Some(&cancel.job), None);
+                Ok(Value::Null)
+            }
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" => Ok(self.stats()),
             "sync_catalog" => {
@@ -310,7 +252,7 @@ impl LibraryEngine {
             }
             "cached_catalog" => self.cached_pages.read(ctx, parse(p)?).await,
             "add_folder" => {
-                let FolderParams { path } = parse(p)?;
+                let AddFolder { path, scan } = parse(p)?;
                 if !Path::new(&path).is_absolute() {
                     return Err(bad());
                 }
@@ -324,13 +266,21 @@ impl LibraryEngine {
                     return Err(bad());
                 }
                 if !self.folders.contains_key(&folder) {
-                    self.folders.insert(folder.clone(), path);
+                    self.folders.insert(folder.clone(), path.clone());
                     if let Err(e) = self.save(ctx) {
                         self.folders.remove(&folder);
                         return Err(e);
                     }
                 }
-                Ok(Value::Null)
+                let name = self.folders[&folder].clone();
+                let job = if scan.unwrap_or(true) {
+                    self.enqueue(vec![folder], ctx)["job"]
+                        .as_str()
+                        .map(String::from)
+                } else {
+                    None
+                };
+                Ok(json!(FolderAdded { folder: name, job }))
             }
             "remove_folder" => {
                 let FolderParams { path } = parse(p)?;
@@ -341,6 +291,7 @@ impl LibraryEngine {
                     return Err(e);
                 }
                 self.shared_order = None;
+                self.cancel_scan(None, Some(&folder));
                 ctx.announce("library.changed", self.index.replace(&folder, vec![]));
                 Ok(Value::Null)
             }
@@ -350,7 +301,7 @@ impl LibraryEngine {
                     Some(f) => vec![self.folder(&f)?],
                     None => self.folders.keys().cloned().collect(),
                 };
-                self.rescan(roots, ctx).await
+                Ok(self.enqueue(roots, ctx))
             }
             "share_catalog" => {
                 if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
@@ -603,10 +554,14 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "browse",
                 "add_folder",
                 "remove_folder",
                 "folders",
                 "rescan",
+                "scan_cancel",
+                "scans",
+                "scan_apply",
                 "songs",
                 "share_catalog",
                 "song",
@@ -634,10 +589,10 @@ impl Engine for LibraryEngine {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 120_000;
                 }
-                if name == "share_catalog" {
+                if matches!(name, "share_catalog" | "scan_apply") {
                     spec.allowed = vec![OriginKind::Engine];
                 }
-                if matches!(name, "rescan" | "sync_catalog") {
+                if name == "sync_catalog" {
                     spec.timeout_ms = 300_000
                 }
                 spec
@@ -663,12 +618,9 @@ impl Engine for LibraryEngine {
                 if !root.is_absolute() {
                     return Err(bad());
                 }
-                let folder = root.canonicalize().unwrap_or(root);
-                self.folders.insert(folder.clone(), path);
-                if folder.is_dir() {
-                    let _ = self.rescan(vec![folder], &ctx).await;
-                }
+                self.folders.insert(root, path);
             }
+            self.enqueue(self.folders.keys().cloned().collect(), &ctx);
         }
         Ok(())
     }
@@ -678,7 +630,9 @@ impl Engine for LibraryEngine {
             Err(e) => Outcome::Error(e),
         }
     }
-    async fn stop(&mut self) {}
+    async fn stop(&mut self) {
+        self.scans = Default::default();
+    }
 }
 #[cfg(test)]
 mod tests;
