@@ -231,6 +231,13 @@ pub struct Manifest {
     pub depends_on: Vec<EngineId>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct AddonCall {
+    pub unix_ms: u64,
+    pub method: String,
+    pub outcome: String,
+    pub elapsed_ms: u64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct AddonDoc {
     #[ts(type = "unknown")]
     pub params: Value,

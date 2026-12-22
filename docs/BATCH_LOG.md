@@ -353,3 +353,19 @@ Core checks uses, version, method exposure, permissions and live grants for add-
 ### #17 Core process bridge
 
 After a verified community handshake the host can register a proxy with Core. The proxy checks export callers, stamps inbound child requests, filters event delivery, bounds in-flight work and marks broken connections unavailable. A real Windows child test verified spoofed-origin denial, caller checks, a late reply after timeout, malformed output, explicit retry and removal. Twelve add-on and nine Core tests and strict Clippy passed. The manager screen API, official packages and persistent runtime controls are still pending.
+
+### #17 community manager API
+
+Desktop and server hosts register the manager including desktop Lite per the #21 edition correction. Community inspection, disabled import, listing, explicit enable and retry, disabling, grant updates and uninstall with optional data retention use Core. The manager refuses built-in removal and updates. Local Windows verification passed 13 add-on tests, 9 Core tests, 2 Lite host tests and the child-process executable. Full host CI, generated manager types, official catalog and Android support are pending.
+
+### #17 generated manager types
+
+Generated ui/api/addons.ts from the Rust input and result types, exported as @amp/api/addons. Community package inspection now rejects ambiguous path and id requests. The 13 add-on tests, real child test and strict Clippy passed on Windows. Lite host Clippy also passed.
+
+### #17 package-to-process integration
+
+The Windows integration test now packs its own generated fixture, inspects and imports it through Core, checks that import did not launch it, then enables it and observes a grant change in the live child. Restart restored both the enabled state and the grant. Disable and removal kept the requested data. The test and strict add-on Clippy passed.
+
+### #17 call history and child diagnostics
+
+Added per-add-on call history and generated AddonCall types. Child stderr is drained and recorded as byte counts only because untrusted messages may include credentials. Windows passed 13 add-on and 10 Core tests, the real package and child process test, and strict Clippy. Covered log rotation reads, newest-first limits, package separation, denied calls and private stderr exclusion.

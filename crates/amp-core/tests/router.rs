@@ -280,3 +280,24 @@ async fn addon_access_tracks_grants_uses_and_removal() {
     );
     core.stop().await;
 }
+
+#[test]
+fn addon_history_is_scoped_bounded_and_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::new(dir.path().into()).unwrap();
+    let mut lines = String::new();
+    for t in 0..502 {
+        let row = json!({"addon":"community.acme.first","call":{"unix_ms":t,"outcome":"ok","method":"player.pause","elapsed_ms":2}});
+        lines.push_str(&format!("{row}\n"));
+    }
+    fs::write(dir.path().join("logs/addons.log.1"), lines).unwrap();
+    let other = EngineId::new("community.acme.second").unwrap();
+    core.addon_stderr(&other, 100);
+    assert!(core.addon_log(&other).unwrap().is_empty());
+    let history = core
+        .addon_log(&EngineId::new("community.acme.first").unwrap())
+        .unwrap();
+    assert_eq!(history.len(), 500);
+    assert_eq!(history[0].unix_ms, 501);
+    assert_eq!(history[499].unix_ms, 2);
+}
