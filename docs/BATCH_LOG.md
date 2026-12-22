@@ -345,3 +345,7 @@ Verified imports install disabled with no new grants. The registry is locked dur
 ### #17 desktop add-on process protocol
 
 Added a bounded JSON Lines reader and writer, plus an explicit community launch path on non-Android hosts. It checks the approved manifest and executable hash, clears inherited environment variables, requires a matching hello within five seconds and kills unresponsive children after two seconds on stop. Windows passed 13 unit tests, a real child-process integration executable and strict Clippy. The child test covered mismatch, timeout, retry, normal and forced stop, and executable tampering. Core routing, grant enforcement and sanitized stderr logging are pending. The process host is not exposed to the UI yet.
+
+### #17 Core add-on permissions and Player access
+
+Core checks uses, version, method exposure, permissions and live grants for add-on origins. Added rate limiting, event authorization, Player schemas and generated wire types. Local Windows verification passed 4 API, 9 Core and 12 Player tests plus strict Clippy for those crates and workspace formatting. Other engines remain closed to add-ons pending explicit method documentation. The process bridge and persisted live-grant updates are still pending.

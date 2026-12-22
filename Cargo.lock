@@ -179,6 +179,7 @@ dependencies = [
  "amp-engine-sdk",
  "async-trait",
  "futures-util",
+ "semver",
  "serde_json",
  "tempfile",
  "tokio",

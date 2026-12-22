@@ -256,6 +256,7 @@ impl Engine for Player {
             methods: vec![spec],
             topics: vec![],
             module: None,
+            topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }
@@ -436,6 +437,7 @@ async fn paired_lan_controls_require_target_consent_and_keep_dj_optional() {
                 methods: vec![],
                 topics: vec![],
                 module: None,
+                topic_permissions: Default::default(),
                 depends_on: vec![],
             }
         }

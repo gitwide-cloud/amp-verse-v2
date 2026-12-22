@@ -8,6 +8,7 @@ amp-engine-sdk={path="../amp-engine-sdk"}
 async-trait="0.1"
 tokio={version="1",features=["full"]}
 serde_json="1"
+semver="1"
 tempfile="3"
 futures-util="0.3"
 [dev-dependencies]

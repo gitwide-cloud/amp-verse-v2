@@ -328,6 +328,7 @@ impl Engine for Cast {
             ],
             topics: vec!["cast.state".into(), "cast.outputs".into()],
             module: Some("cast".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }

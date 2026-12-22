@@ -647,6 +647,60 @@ impl Settings {
             && (-24.0..=-9.).contains(&self.target_lufs)
     }
 }
+fn expose_to_addons(spec: &mut MethodSpec) {
+    let mut params = json!({"type":"object","additionalProperties":false});
+    let mut params_example = json!({});
+    let mut reply = json!({"type":"null"});
+    let mut reply_example = Value::Null;
+    let permission = match spec.name.as_str() {
+        "play" => {
+            params["properties"] =
+                json!({"song":{"type":"string"},"queue_index":{"type":"integer","minimum":0}});
+            params["not"] = json!({"required":["song","queue_index"]});
+            params_example = json!({"song":"example"});
+            "player.control"
+        }
+        "pause" | "stop" | "next" | "previous" => "player.control",
+        "seek" => {
+            params["properties"] = json!({"seconds":{"type":"number","minimum":0}});
+            params["required"] = json!(["seconds"]);
+            params_example = json!({"seconds":10});
+            "player.control"
+        }
+        "set_queue" => {
+            params["properties"] = json!({"ids":{"type":"array","items":{"type":"string","minLength":1}},"start":{"type":"integer","minimum":0}});
+            params["required"] = json!(["ids", "start"]);
+            params_example = json!({"ids":["example"],"start":0});
+            "player.control"
+        }
+        "state" => {
+            reply = json!({"type":"object","required":["state","part","song","queue_index"],"properties":{"state":{"enum":["playing","paused","stopped"]},"part":{"enum":["original","vocals","instrumental"]},"song":{"type":["string","null"]},"queue_index":{"type":["integer","null"]}}});
+            reply_example =
+                json!({"state":"stopped","part":"original","song":null,"queue_index":null});
+            "player.read"
+        }
+        "queue" => {
+            reply = json!({"type":"object","required":["ids","start"],"properties":{"ids":{"type":"array","items":{"type":"string"}},"start":{"type":["integer","null"]}}});
+            reply_example = json!({"ids":[],"start":null});
+            "player.read"
+        }
+        "position" => {
+            reply = json!({"type":"object","required":["seconds","duration"],"properties":{"seconds":{"type":"number"},"duration":{"type":"number"}}});
+            reply_example = json!({"seconds":0,"duration":0});
+            "player.read"
+        }
+        _ => return,
+    };
+    spec.allowed.push(OriginKind::Addon);
+    spec.permission = Some(permission.into());
+    spec.addon_doc = Some(AddonDoc {
+        params,
+        reply,
+        params_example,
+        reply_example,
+    });
+}
+
 #[async_trait::async_trait]
 impl Engine for Player {
     fn manifest(&self) -> Manifest {
@@ -695,6 +749,7 @@ impl Engine for Player {
                 if Self::remote_only(name) || matches!(name, "play" | "set_queue" | "enqueue") {
                     spec.allowed.push(OriginKind::Engine)
                 }
+                expose_to_addons(&mut spec);
                 spec
             })
             .collect(),
@@ -704,6 +759,9 @@ impl Engine for Player {
                 "player.queue".into(),
             ],
             module: Some("music".parse().unwrap()),
+            topic_permissions: ["player.state", "player.position", "player.queue"]
+                .map(|s| (s.to_owned(), "player.read".into()))
+                .into(),
             depends_on: vec!["library".parse().unwrap()],
         }
     }

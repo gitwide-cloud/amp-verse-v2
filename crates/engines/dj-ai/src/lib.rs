@@ -442,17 +442,18 @@ impl Engine for DjAi {
             ]
             .into_iter()
             .map(|name| MethodSpec {
-                name: name.into(),
                 allowed: if name == "tick" {
                     vec![OriginKind::Engine]
                 } else {
                     vec![OriginKind::LocalUi, OriginKind::Engine]
                 },
                 timeout_ms: 120000,
+                ..MethodSpec::local(name)
             })
             .collect(),
             topics: vec!["dj.ai.plan".into(), "dj.ai.requests".into()],
             module: Some("dj".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: ["dj", "library", "playlists"]
                 .into_iter()
                 .map(|s| s.parse().unwrap())

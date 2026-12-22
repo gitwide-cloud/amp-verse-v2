@@ -605,6 +605,7 @@ impl Engine for LibraryEngine {
                 "library.catalog".into(),
             ],
             module: Some("library".parse().unwrap()),
+            topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }
