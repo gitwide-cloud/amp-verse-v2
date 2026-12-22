@@ -1,0 +1,163 @@
+<script lang="ts">
+  // Music: the player on top, a compact library underneath. The small switch changes the view;
+  // the full library tools live in the Library module.
+  import { onMount } from 'svelte'
+  import { SearchField, ViewSwitch } from '@amp/kit'
+  import NowPlaying from '../components/NowPlaying.svelte'
+  import { call, listen } from '../lib/engine'
+  import { player } from '../lib/player.svelte'
+  import { songInfos, type SongInfo } from '../lib/songs'
+  import { tileColor } from '../lib/library'
+
+  type View = 'songs' | 'playlists' | 'podcasts' | 'queue'
+  const views: { id: View, name: string, hint?: string }[] = [
+    { id: 'songs', name: 'Songs' }, { id: 'playlists', name: 'Playlists' },
+    { id: 'podcasts', name: 'Podcasts' }, { id: 'queue', name: 'Up next', hint: 'The play queue' },
+  ]
+  import { installed } from '../lib/modules.svelte'
+  let view: View = $state('songs')
+  // Podcasts has its own add-on screen; its episodes still play in this same player.
+  const shownViews = views.filter(v => v.id !== 'podcasts')
+  let query = $state('')
+  let note = $state('')
+
+  interface Row { id: string, title: string, artist: string | null, art: string | null }
+  let songs: Row[] = $state([])
+  let total = $state(0)
+  let lists: { id: string, name: string, smart: boolean }[] = $state([])
+  let openList: { id: string, name: string, ids: string[], rows: SongInfo[] } | null = $state(null)
+  let shows: { id: string, title: string, author: string, artwork: string }[] = $state([])
+  let openShow: { id: string, title: string, artwork: string, items: { episode: { id: string, title: string, duration: string }, seconds: number }[] } | null = $state(null)
+  let queueRows: SongInfo[] = $state([])
+
+  const fail = (e: unknown) => (note = (e as Error).message)
+  async function load() {
+    note = ''
+    const q = query.trim()
+    try {
+      if (view === 'songs') {
+        const page = await call<{ total: number, songs: Row[] }>('library', 'songs', { query: q, offset: 0, limit: 200 })
+        songs = page.songs; total = page.total
+      } else if (view === 'playlists' && !openList) {
+        lists = await call<typeof lists>('playlists', 'list', q ? { query: q } : {})
+      } else if (view === 'podcasts' && !openShow) {
+        shows = await call<typeof shows>('podcasts', 'list', q ? { query: q } : {})
+      } else if (view === 'queue') {
+        queueRows = await songInfos(player.queue)
+      }
+    } catch (e) { fail(e) }
+  }
+  $effect(() => { view; query; player.queue; const t = setTimeout(load, 160); return () => clearTimeout(t) })
+  onMount(() => listen(['library.changed', 'playlists.changed', 'podcasts.changed'], () => load()))
+
+  const playSong = (i: number) => player.playSongs(songs.map(s => s.id), i).catch(fail)
+  async function showList(l: { id: string, name: string }) {
+    try { const d = await call<{ song_ids: string[] }>('playlists', 'get', { id: l.id }); openList = { id: l.id, name: l.name, ids: d.song_ids, rows: await songInfos(d.song_ids) } } catch (e) { fail(e) }
+  }
+  async function showShow(s: { id: string, title: string, artwork: string }) {
+    try { openShow = { ...s, items: await call('podcasts', 'episodes', { id: s.id }) } } catch (e) { fail(e) }
+  }
+  function playEpisode(ep: { id: string, title: string }) {
+    player.remember({ id: ep.id, title: ep.title, artist: openShow?.title ?? 'Podcast', art: openShow?.artwork || null, kind: 'episode' })
+    call('podcasts', 'play', { episode: ep.id }).catch(fail)
+  }
+  function switchView(v: View) { view = v; openList = null; openShow = null; query = '' }
+</script>
+
+<main class="music">
+  <NowPlaying />
+
+  <section class="browser" aria-label="Your music">
+    <div class="bar">
+      <ViewSwitch label="Show" value={view} options={shownViews} onchange={switchView} />
+      {#if view !== 'queue'}<SearchField bind:value={query} placeholder="Search {views.find(v => v.id === view)?.name.toLowerCase()}" label="Search" />{/if}
+      <a class="more" href="#/library/{view === 'queue' ? 'songs' : view}">Open in Library ›</a>
+    </div>
+    {#if note}<p class="amp-error" role="status">{note}</p>{/if}
+
+    {#if view === 'songs'}
+      {#if !songs.length}<p class="calm">{query ? `Nothing matches “${query}”.` : 'No music yet. Add a folder in Library → Folders.'}</p>{/if}
+      <ul class="rows">
+        {#each songs as s, i (s.id)}
+          <li><button class="row" class:now={player.song === s.id} onclick={() => playSong(i)}>
+            <span class="tile" style:background={s.art ? `center/cover url("${s.art}")` : tileColor(s.id)}></span>
+            <span class="t"><span class="title">{s.title}</span><span class="sub">{s.artist ?? 'Unknown artist'}</span></span>
+            {#if player.song === s.id}<span class="eq" aria-label="Playing">▮▮▮</span>{/if}
+          </button></li>
+        {/each}
+      </ul>
+      {#if total > songs.length}<p class="calm">Showing {songs.length} of {total}. Search to narrow it down.</p>{/if}
+
+    {:else if view === 'playlists'}
+      {#if openList}
+        <div class="sub-head"><button class="amp-btn small" onclick={() => (openList = null)}>‹ Playlists</button><h2>{openList.name}</h2>
+          <button class="amp-btn primary small" disabled={!openList.ids.length} onclick={() => call('playlists', 'play', { id: openList!.id }).catch(fail)}>Play</button></div>
+        <ul class="rows">
+          {#each openList.rows as r, i (i + r.id)}
+            <li><button class="row" class:now={player.song === r.id} onclick={() => player.playSongs(openList!.ids, i).catch(fail)}>
+              <span class="n">{i + 1}</span><span class="t"><span class="title">{r.title}</span><span class="sub">{r.artist}</span></span></button></li>
+          {/each}
+        </ul>
+      {:else}
+        {#if !lists.length}<p class="calm">No playlists yet. Make one in Library → Playlists.</p>{/if}
+        <ul class="tiles">
+          {#each lists as l (l.id)}<li><button onclick={() => showList(l)}><span class="cover">{l.name.slice(0, 1).toUpperCase()}</span><span class="title">{l.name}</span>{#if l.smart}<span class="sub">Smart</span>{/if}</button></li>{/each}
+        </ul>
+      {/if}
+
+    {:else if view === 'podcasts'}
+      {#if openShow}
+        <div class="sub-head"><button class="amp-btn small" onclick={() => (openShow = null)}>‹ Podcasts</button><h2>{openShow.title}</h2></div>
+        <ul class="rows">
+          {#each openShow.items as it (it.episode.id)}
+            <li><button class="row" class:now={player.song === it.episode.id} onclick={() => playEpisode(it.episode)}>
+              <span class="n">▶</span><span class="t"><span class="title">{it.episode.title}</span><span class="sub">{it.episode.duration}{it.seconds > 0 ? ' · resumes' : ''}</span></span></button></li>
+          {/each}
+        </ul>
+      {:else}
+        {#if !shows.length}<p class="calm">No podcasts yet. Subscribe in Library → Podcasts.</p>{/if}
+        <ul class="tiles">
+          {#each shows as s (s.id)}<li><button onclick={() => showShow(s)}>{#if s.artwork}<img src={s.artwork} alt="" />{:else}<span class="cover">{s.title.slice(0, 1)}</span>{/if}<span class="title">{s.title}</span><span class="sub">{s.author}</span></button></li>{/each}
+        </ul>
+      {/if}
+
+    {:else}
+      {#if !queueRows.length}<p class="calm">Nothing queued. Play a song or playlist.</p>{/if}
+      <ol class="rows">
+        {#each queueRows as r, i (i + r.id)}
+          <li><button class="row" class:now={player.queueIndex === i} onclick={() => call('player', 'play', { queue_index: i }).catch(fail)}>
+            <span class="n">{i + 1}</span><span class="t"><span class="title">{r.title}</span><span class="sub">{r.artist}</span></span></button>
+            <button class="x" aria-label="Remove {r.title} from the queue" onclick={() => call('player', 'remove', { queue_index: i }).catch(fail)}>✕</button></li>
+        {/each}
+      </ol>
+    {/if}
+  </section>
+</main>
+
+<style>
+  .music { flex: 1 1 600px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 18px; }
+  .browser { background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .bar :global(label) { flex: 1 1 220px; }
+  .more { margin-left: auto; font-size: 13px; color: var(--amp-accent); text-decoration: none; font-weight: 700; }
+  .rows { list-style: none; margin: 0; padding: 0; }
+  .rows li { display: flex; align-items: center; border-top: 1px solid var(--amp-line); }
+  .row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 8px 6px; border: 0; background: none; color: var(--amp-text); text-align: left; cursor: pointer; border-radius: 8px; font: 14px var(--amp-font); }
+  .row:hover { background: var(--amp-raised-low); }
+  .row.now .title { color: var(--amp-accent); }
+  .tile { width: 40px; height: 40px; border-radius: 7px; flex: none; }
+  .n { width: 26px; text-align: right; color: var(--amp-text-dim); font-size: 13px; flex: none; }
+  .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 12px; color: var(--amp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .eq { color: var(--amp-accent); font-size: 11px; letter-spacing: -2px; }
+  .x { width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--amp-text-muted); cursor: pointer; }
+  .tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .tiles button { width: 100%; display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 0; border-radius: var(--amp-radius); background: var(--amp-raised-low); color: var(--amp-text); text-align: left; cursor: pointer; font: 14px var(--amp-font); }
+  .tiles button:hover { background: var(--amp-raised); }
+  .cover, .tiles img { width: 100%; aspect-ratio: 1; border-radius: 10px; object-fit: cover; display: grid; place-items: center; font: 800 32px var(--amp-font-display); color: var(--amp-bg-deep); background: linear-gradient(135deg, var(--amp-accent), var(--amp-accent-violet)); }
+  .sub-head { display: flex; align-items: center; gap: 12px; }
+  .sub-head h2 { flex: 1; margin: 0; font-size: 18px; }
+  .calm { color: var(--amp-text-muted); margin: 6px 4px; }
+  @media (max-width: 720px) { .music { padding: 12px; } .more { display: none; } }
+</style>

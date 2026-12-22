@@ -1,194 +1,252 @@
 <script lang="ts">
+  // Podcasts add-on: the podcast window on top, the shared player bar underneath (App shows it).
+  // Episodes play through the Player. Features from issue #24 light up as the engine gains them.
   import { onMount } from 'svelte'
   import { Dialog, HoldButton, MenuButton, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { clock, player } from '../lib/player.svelte'
 
-  interface Subscription { id: string, url: string, title: string, description: string, author: string, categories: string[], artwork: string, count: number }
+  interface Sub { id: string, url: string, title: string, description: string, author: string, categories: string[], artwork: string, count: number, funding?: { url: string, label: string }[] }
   interface Episode { id: string, title: string, url: string, date: string, mime: string, description: string, duration: string }
-  interface Item { episode: Episode, seconds: number, downloaded: boolean }
+  interface Item { episode: Episode, seconds: number, downloaded: boolean, show?: Sub }
+  interface Found { title: string, author: string, artwork: string, url: string, reason?: string, category?: string }
 
-  let subs: Subscription[] = $state([])
-  let selectedId: string | null = $state(null)
-  let view: 'show' | 'downloads' = $state('show')
-  let items: Item[] = $state([])
+  type Tab = 'new' | 'shows' | 'discover' | 'downloads'
+  const tabs: { id: Tab, name: string }[] = [{ id: 'new', name: 'New' }, { id: 'shows', name: 'Shows' }, { id: 'discover', name: 'Discover' }, { id: 'downloads', name: 'Downloads' }]
+  let tab: Tab = $state('new')
+  let subs: Sub[] = $state([])
+  let fresh: Item[] = $state([])
+  let downloads: Item[] = $state([])
+  let show: Sub | null = $state(null)
+  let showItems: Item[] = $state([])
   let query = $state('')
+  let found: Found[] = $state([])
+  let suggested: Found[] = $state([])
+  let discoverNote = $state('')
   let status: 'loading' | 'ready' | 'missing' | 'error' = $state('loading')
-  let problem = $state('')
   let note = $state('')
-  let dialog: 'add' | 'remove' | null = $state(null)
-  let url = $state('')
   let busy = $state(false)
   let progress: Record<string, number | null> = $state({})
+  let dialog: 'url' | 'remove' | 'settings' | null = $state(null)
+  // Skip ads: off by default, globally and per show (#24). The engine jumps over ads during playback; files aren't changed.
+  type ShowSkip = 'default' | 'on' | 'off'
+  let skipAds = $state(false)
+  let showSkip: ShowSkip = $state('default')
+  let settingsNote = $state('')
+  async function loadSettings() {
+    try { skipAds = (await call<{ skip_ads?: boolean }>('podcasts', 'settings')).skip_ads ?? false; settingsNote = '' }
+    catch (e) { if (notYet(e)) settingsNote = 'Skip ads arrives with the next Podcasts update.' }
+  }
+  async function setSkipAds(on: boolean) {
+    try { await call('podcasts', 'set_settings', { skip_ads: on }); settingsNote = '' }
+    catch (e) { skipAds = !on; settingsNote = notYet(e) ? 'Skip ads arrives with the next Podcasts update.' : (e as Error).message }
+  }
+  async function loadShowSkip(id: string) {
+    showSkip = (await call<{ skip_ads?: ShowSkip }>('podcasts', 'show_settings', { id }).catch(() => ({} as { skip_ads?: ShowSkip }))).skip_ads ?? 'default'
+  }
+  const skipLabel = (v: ShowSkip) => v === 'default' ? `Use default (${skipAds ? 'on' : 'off'})` : v === 'on' ? 'On' : 'Off'
+  let url = $state('')
 
-  const selected = $derived(subs.find(s => s.id === selectedId) ?? null)
+  const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'not_found' || e.code === 'bad_params')
+  const subById = (id: string) => subs.find(s => s.id === id)
 
   async function loadSubs() {
-    try {
-      subs = await call<Subscription[]>('podcasts', 'list')
-      status = 'ready'
-      if (!selectedId || !subs.some(s => s.id === selectedId)) selectedId = subs[0]?.id ?? null
-    } catch (e) {
-      if (e instanceof EngineError && e.missing) status = 'missing'
-      else { status = 'error'; problem = (e as Error).message }
-    }
+    try { subs = await call<Sub[]>('podcasts', 'list'); status = 'ready' }
+    catch (e) { if (e instanceof EngineError && e.missing) status = 'missing'; else { status = 'error'; note = (e as Error).message } }
   }
-  let ticket = 0
-  async function loadItems() {
-    const mine = ++ticket
-    const q = query.trim() ? { query: query.trim() } : {}
-    try {
-      const got = view === 'downloads'
-        ? await call<Item[]>('podcasts', 'downloads', q)
-        : selectedId ? await call<Item[]>('podcasts', 'episodes', { id: selectedId, ...q }) : []
-      if (mine === ticket) items = got
-    } catch (e) { if (mine === ticket) note = (e as Error).message }
+  // "New": the latest unplayed episodes across every show, newest first.
+  async function loadFresh() {
+    const lists = await Promise.all(subs.map(async s => (await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => [])).slice(0, 10).map(it => ({ ...it, show: s }))))
+    fresh = lists.flat().filter(it => it.seconds < 5).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)).slice(0, 60)
   }
-  $effect(() => { view; selectedId; query; const t = setTimeout(loadItems, 150); return () => clearTimeout(t) })
+  async function loadDownloads() { downloads = await call<Item[]>('podcasts', 'downloads').catch(() => []) }
+  async function openShow(s: Sub) { show = s; void loadShowSkip(s.id); showItems = await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => []) }
+  async function loadSuggested() {
+    try { suggested = await call<Found[]>('podcasts', 'suggested'); discoverNote = '' }
+    catch (e) { suggested = []; if (notYet(e)) discoverNote = 'Suggestions and search arrive with the next Podcasts update. Meanwhile, add a show by its RSS link.' }
+  }
+  async function search() {
+    const q = query.trim(); if (!q) { found = []; return }
+    try { found = await call<Found[]>('podcasts', 'search', { query: q }); discoverNote = '' }
+    catch (e) { found = []; if (notYet(e)) discoverNote = 'Search arrives with the next Podcasts update. Meanwhile, add a show by its RSS link.'; else discoverNote = (e as Error).message }
+  }
+  async function refreshAll() { await loadSubs(); await Promise.all([loadFresh(), loadDownloads()]) }
+
   onMount(() => {
-    void loadSubs()
-    const a = listen(['podcasts.changed'], () => { void loadSubs(); void loadItems() })
-    const b = listen(['podcasts.download'], ev => {
-      const d = ev.data as { episode: string, bytes: number, total: number | null }
-      progress[d.episode] = d.total ? d.bytes / d.total : null
-    })
+    void refreshAll().then(loadSuggested); void loadSettings()
+    const a = listen(['podcasts.changed', 'podcasts.new'], () => { void refreshAll(); if (show) void openShow(show) })
+    const b = listen(['podcasts.download'], ev => { const d = ev.data as { episode: string, bytes: number, total: number | null }; progress[d.episode] = d.total ? d.bytes / d.total : null })
     return () => { a(); b() }
   })
+  $effect(() => { query; const t = setTimeout(search, 300); return () => clearTimeout(t) })
 
-  async function act(fn: () => Promise<unknown>) {
-    busy = true; note = ''
-    try { await fn() } catch (e) { note = (e as Error).message } finally { busy = false }
-  }
-  async function subscribe() {
-    const u = url.trim(); if (!u) return
-    await act(async () => {
-      const s = await call<Subscription>('podcasts', 'subscribe', { url: u })
-      dialog = null; url = ''; await loadSubs(); selectedId = s.id; view = 'show'
-    })
-  }
+  async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done } catch (e) { note = notYet(e) ? 'That arrives with the next Podcasts update.' : (e as Error).message } finally { busy = false } }
   function play(it: Item) {
-    player.remember({ id: it.episode.id, title: it.episode.title, artist: selected?.title ?? 'Podcast', art: selected?.artwork || null, kind: 'episode' })
+    const s = it.show ?? show
+    player.remember({ id: it.episode.id, title: it.episode.title, artist: s?.title ?? 'Podcast', art: s?.artwork || null, kind: 'episode' })
     return act(() => call('podcasts', 'play', { episode: it.episode.id }))
   }
-  function download(it: Item) {
-    progress[it.episode.id] = 0
-    return act(() => call('podcasts', 'download', { episode: it.episode.id })).finally(() => { delete progress[it.episode.id]; void loadItems() })
+  function download(it: Item) { progress[it.episode.id] = 0; return act(() => call('podcasts', 'download', { episode: it.episode.id })).finally(() => { delete progress[it.episode.id]; void loadDownloads() }) }
+  async function subscribe(feed: string) {
+    await act(async () => { const s = await call<Sub>('podcasts', 'subscribe', { url: feed }); dialog = null; url = ''; await refreshAll(); tab = 'shows'; await openShow(s) }, 'Subscribed.')
   }
-  const showMenu = (): MenuItem[] => [
-    { label: 'Check for new episodes', onselect: () => act(() => call('podcasts', 'refresh', { id: selectedId })) },
-    { label: 'Check all shows', onselect: () => act(() => call('podcasts', 'refresh', {})) },
-    { label: 'Unsubscribe…', danger: true, divider: true, onselect: () => (dialog = 'remove') },
-  ]
   const itemMenu = (it: Item): MenuItem[] => [
     { label: 'Play', onselect: () => play(it) },
+    { label: 'Play next', hint: 'Podcast up next', onselect: () => act(() => call('podcasts', 'queue', { episode: it.episode.id, position: 'next' }), 'Plays next.') },
     it.downloaded
-      ? { label: 'Delete download', danger: true, divider: true, onselect: () => act(() => call('podcasts', 'delete_download', { episode: it.episode.id }).then(loadItems)) }
+      ? { label: 'Delete download', danger: true, divider: true, onselect: () => act(() => call('podcasts', 'delete_download', { episode: it.episode.id }).then(loadDownloads)) }
       : { label: 'Download', divider: true, onselect: () => download(it) },
-    { label: 'Mark as played', onselect: () => act(() => call('podcasts', 'set_progress', { episode: it.episode.id, seconds: 1e7 }).then(loadItems)) },
-    { label: 'Start over', onselect: () => act(() => call('podcasts', 'set_progress', { episode: it.episode.id, seconds: 0 }).then(loadItems)) },
+    { label: 'Mark as played', onselect: () => act(() => call('podcasts', 'set_progress', { episode: it.episode.id, seconds: 1e7 }).then(refreshAll)) },
+    { label: 'Start over', onselect: () => act(() => call('podcasts', 'set_progress', { episode: it.episode.id, seconds: 0 }).then(refreshAll)) },
   ]
-  const date = (d: string) => { const t = Date.parse(d); return Number.isNaN(t) ? d : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) }
+  const showMenu = (): MenuItem[] => [
+    { label: 'Check for new episodes', onselect: () => act(() => call('podcasts', 'refresh', { id: show!.id }).then(() => openShow(show!)), 'Up to date.') },
+    ...(['default', 'on', 'off'] as ShowSkip[]).map((v, i) => ({
+      label: `Skip ads: ${skipLabel(v)}${showSkip === v ? '  ✓' : ''}`, divider: i === 0,
+      onselect: () => act(async () => { await call('podcasts', 'set_show_settings', { id: show!.id, skip_ads: v }); showSkip = v }, `Skip ads for this show: ${skipLabel(v)}.`),
+    })),
+    { label: 'Unsubscribe…', danger: true, divider: true, onselect: () => (dialog = 'remove') },
+  ]
+  const date = (d: string) => { const t = Date.parse(d); return Number.isNaN(t) ? d : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }
 </script>
 
-<main class="screen">
-  <aside class="shows" aria-label="Podcasts">
-    <div class="tools">
-      <button class="amp-btn primary" onclick={() => { url = ''; dialog = 'add' }}>+ Subscribe</button>
-      <button class="amp-btn" class:on={view === 'downloads'} aria-pressed={view === 'downloads'} onclick={() => (view = view === 'downloads' ? 'show' : 'downloads')}>Downloads</button>
+{#snippet episode(it: Item, withShow: boolean)}
+  {@const p = progress[it.episode.id]}
+  <li class="ep" class:now={player.song === it.episode.id}>
+    <button class="play" aria-label="Play {it.episode.title}" onclick={() => play(it)} disabled={busy}>▶</button>
+    {#if withShow && it.show}{#if it.show.artwork}<img class="mini" src={it.show.artwork} alt="" />{:else}<span class="mini">{it.show.title.slice(0, 1)}</span>{/if}{/if}
+    <div class="t">
+      <div class="title">{it.episode.title}</div>
+      <div class="sub">{withShow && it.show ? `${it.show.title} · ` : ''}{date(it.episode.date)}{it.episode.duration ? ` · ${it.episode.duration}` : ''}{it.seconds > 0 ? ` · ${clock(it.seconds)} in` : ''}{it.downloaded ? ' · ⤓' : ''}</div>
+      {#if p !== undefined}<div class="dl" role="progressbar" aria-label="Downloading"><span style:width={p === null ? '30%' : `${p * 100}%`} class:unknown={p === null}></span></div>{/if}
     </div>
-    {#if status === 'missing'}<p class="calm">The Podcasts engine isn't in this build.</p>
-    {:else if status === 'error'}<p class="amp-error">{problem}</p>
-    {:else if status === 'ready' && !subs.length}<div class="calm"><b>No podcasts yet.</b><p>Press + Subscribe and paste a show's RSS feed address.</p></div>{/if}
-    <ul>
-      {#each subs as s (s.id)}
-        <li><button class:current={view === 'show' && s.id === selectedId} onclick={() => { selectedId = s.id; view = 'show' }}>
-          {#if s.artwork}<img src={s.artwork} alt="" />{:else}<span class="art" aria-hidden="true">{s.title.slice(0, 1)}</span>{/if}
-          <span class="st"><span class="name">{s.title}</span><span class="sub">{s.author || `${s.count} episodes`}</span></span>
-        </button></li>
-      {/each}
-    </ul>
-  </aside>
+    <MenuButton label="Options for {it.episode.title}" title={it.episode.title} items={itemMenu(it)} size={36} tone="ghost" />
+  </li>
+{/snippet}
 
-  <section class="episodes" aria-label={view === 'downloads' ? 'Downloads' : selected?.title ?? 'Episodes'}>
-    {#if view === 'downloads' || selected}
-      <header>
-        <div class="head">
-          <div class="amp-label">{view === 'downloads' ? 'SAVED FOR OFFLINE' : 'PODCAST'}</div>
-          <h1 class="amp-display">{view === 'downloads' ? 'Downloads' : selected?.title}</h1>
-          {#if view === 'show' && selected?.description}<p class="desc">{selected.description}</p>{/if}
+{#snippet card(f: Found)}
+  <li class="card">
+    {#if f.artwork}<img src={f.artwork} alt="" />{:else}<span class="art">{f.title.slice(0, 1)}</span>{/if}
+    <div class="ct"><div class="title">{f.title}</div><div class="sub">{f.reason ?? f.author}</div></div>
+    <button class="amp-btn small primary" disabled={busy || subs.some(s => s.url === f.url)} onclick={() => subscribe(f.url)}>{subs.some(s => s.url === f.url) ? 'Following' : 'Follow'}</button>
+  </li>
+{/snippet}
+
+<main class="pod">
+  <header class="top">
+    <nav class="tabs" aria-label="Podcasts">
+      {#each tabs as t}<button class:on={tab === t.id} aria-pressed={tab === t.id} onclick={() => { tab = t.id; show = null }}>{t.name}{t.id === 'new' && fresh.length ? ` · ${fresh.length}` : ''}</button>{/each}
+    </nav>
+    <button class="amp-btn small" onclick={() => { url = ''; dialog = 'url' }}>+ Add by RSS link</button>
+    <button class="amp-btn small" onclick={() => { void loadSettings(); dialog = 'settings' }}>Settings</button>
+  </header>
+  {#if note}<p class="amp-help" role="status">{note}</p>{/if}
+  {#if status === 'missing'}<p class="calm">The Podcasts add-on isn't installed.</p>{/if}
+
+  {#if show}
+    <section class="show">
+      <div class="show-head">
+        {#if show.artwork}<img src={show.artwork} alt="" />{:else}<span class="art big">{show.title.slice(0, 1)}</span>{/if}
+        <div class="sh">
+          <div class="amp-label">PODCAST · {show.author || 'Unknown host'}</div>
+          <h1 class="amp-display">{show.title}</h1>
+          {#if show.description}<p class="desc">{show.description}</p>{/if}
+          <div class="row"><button class="amp-btn small" onclick={() => (show = null)}>‹ Back</button>{#if show.funding?.[0]}<a class="amp-btn small" href={show.funding[0].url} target="_blank" rel="noopener noreferrer">♥ {show.funding[0].label || 'Support the show'} ↗</a>{/if}<MenuButton label="Show options" title={show.title} items={showMenu()} size={36} /></div>
         </div>
-        {#if view === 'show'}<MenuButton label="Show options" title={selected?.title ?? "Podcast"} items={showMenu()} />{/if}
-      </header>
-      <SearchField bind:value={query} placeholder="Search episodes" label="Search episodes" />
-      {#if note}<p class="amp-help" role="status">{note}</p>{/if}
-      {#if !items.length}<p class="calm">{view === 'downloads' ? 'Nothing downloaded yet.' : 'No episodes found.'}</p>{/if}
-      <ul class="rows">
-        {#each items as it (it.episode.id)}
-          {@const p = progress[it.episode.id]}
-          <li>
-            <button class="play" aria-label="Play {it.episode.title}" onclick={() => play(it)} disabled={busy}>▶</button>
-            <div class="t">
-              <div class="title">{it.episode.title}</div>
-              <div class="sub">{date(it.episode.date)}{it.episode.duration ? ` · ${it.episode.duration}` : ''}{it.seconds > 0 ? ` · ${clock(it.seconds)} in` : ''}{it.downloaded ? ' · Downloaded' : ''}</div>
-              {#if p !== undefined}<div class="dl" role="progressbar" aria-label="Downloading" aria-valuenow={p === null ? undefined : Math.round(p * 100)}><span style:width={p === null ? '30%' : `${p * 100}%`} class:unknown={p === null}></span></div>{/if}
-            </div>
-            <MenuButton label="Options for {it.episode.title}" title={it.episode.title} items={itemMenu(it)} size={36} tone="ghost" />
-          </li>
-        {/each}
-      </ul>
+      </div>
+      <ul class="list">{#each showItems as it (it.episode.id)}{@render episode(it, false)}{/each}</ul>
+    </section>
+
+  {:else if tab === 'new'}
+    {#if status === 'ready' && !subs.length}
+      <div class="calm"><b>No shows yet.</b><p>Find some in Discover, or add one by its RSS link.</p><button class="amp-btn primary" onclick={() => (tab = 'discover')}>Discover podcasts</button></div>
+    {:else if !fresh.length}<p class="calm">You're all caught up.</p>{/if}
+    <ul class="list">{#each fresh as it (it.episode.id)}{@render episode(it, true)}{/each}</ul>
+
+  {:else if tab === 'shows'}
+    <ul class="grid">
+      {#each subs as s (s.id)}<li><button class="tile" onclick={() => openShow(s)}>{#if s.artwork}<img src={s.artwork} alt="" />{:else}<span class="art">{s.title.slice(0, 1)}</span>{/if}<span class="title">{s.title}</span><span class="sub">{s.count} episodes</span></button></li>{/each}
+    </ul>
+    {#if !subs.length}<p class="calm">No shows yet.</p>{/if}
+
+  {:else if tab === 'discover'}
+    <SearchField bind:value={query} placeholder="Search podcasts" label="Search podcasts" />
+    {#if discoverNote}<p class="amp-help">{discoverNote}</p>{/if}
+    {#if found.length}<h2>Results</h2><ul class="cards">{#each found as f (f.url)}{@render card(f)}{/each}</ul>{/if}
+    {#if !query.trim()}
+      <h2>Suggested for you</h2>
+      {#if suggested.length}<ul class="cards">{#each suggested as f (f.url)}{@render card(f)}{/each}</ul>
+      {:else}<p class="calm">Follow a few shows and suggestions based on what you listen to show up here.</p>{/if}
     {/if}
-  </section>
+
+  {:else}
+    {#if !downloads.length}<p class="calm">Nothing downloaded. Downloads you keep for offline show here; played ones are cleaned up automatically once that arrives.</p>{/if}
+    <ul class="list">{#each downloads as it (it.episode.id)}{@render episode({ ...it, show: undefined }, false)}{/each}</ul>
+  {/if}
 </main>
 
-<Dialog open={dialog === 'add'} title="Subscribe to a podcast" onclose={() => (dialog = null)}>
+<Dialog open={dialog === 'url'} title="Add a podcast by RSS link" onclose={() => (dialog = null)}>
   <label class="amp-help" for="pc-url">The show's RSS feed address</label>
-  <input id="pc-url" class="amp-field" type="url" placeholder="https://…/feed.xml" bind:value={url} onkeydown={e => e.key === 'Enter' && subscribe()} />
+  <input id="pc-url" class="amp-field" type="url" placeholder="https://…/feed.xml" bind:value={url} onkeydown={e => e.key === 'Enter' && subscribe(url.trim())} />
   <p class="amp-help">Most podcast apps show this under Share → Copy RSS link.</p>
-  {#if note && dialog === 'add'}<p class="amp-error">{note}</p>{/if}
-  {#snippet actions()}
-    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
-    <button class="amp-btn primary" disabled={busy || !url.trim()} onclick={subscribe}>{busy ? 'Checking…' : 'Subscribe'}</button>
-  {/snippet}
+  {#if note && dialog === 'url'}<p class="amp-error">{note}</p>{/if}
+  {#snippet actions()}<button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={busy || !url.trim()} onclick={() => subscribe(url.trim())}>{busy ? 'Checking…' : 'Subscribe'}</button>{/snippet}
 </Dialog>
-
+<Dialog open={dialog === 'settings'} title="Podcast settings" onclose={() => (dialog = null)}>
+  <label class="check"><input type="checkbox" bind:checked={skipAds} onchange={() => setSkipAds(skipAds)} /> Skip ads</label>
+  <p class="amp-help">Jumps over ads it can find: sponsor chapters, and ads repeated across episodes. Off by default. You can change it per show from the show's ☰ menu. Downloaded files aren't changed, and you can undo each skip.</p>
+  <p class="amp-help">Shows rely on ads. If you skip them, consider the show's Support link.</p>
+  {#if settingsNote}<p class="amp-help" role="status">{settingsNote}</p>{/if}
+  {#snippet actions()}<button class="amp-btn primary" onclick={() => (dialog = null)}>Done</button>{/snippet}
+</Dialog>
 <Dialog open={dialog === 'remove'} title="Unsubscribe" onclose={() => (dialog = null)}>
-  <p>Unsubscribe from <b>{selected?.title}</b>? Episodes you downloaded stay in Downloads.</p>
-  {#snippet actions()}
-    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
-    <HoldButton label="Hold to unsubscribe" done="Unsubscribed" onconfirm={() => act(async () => { await call('podcasts', 'unsubscribe', { id: selectedId }); dialog = null; selectedId = null; await loadSubs() })} />
-  {/snippet}
+  <p>Unsubscribe from <b>{show?.title}</b>? Episodes you downloaded stay in Downloads.</p>
+  {#snippet actions()}<button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <HoldButton label="Hold to unsubscribe" done="Unsubscribed" onconfirm={() => act(async () => { await call('podcasts', 'unsubscribe', { id: show!.id }); dialog = null; show = null; await refreshAll() })} />{/snippet}
 </Dialog>
 
 <style>
-  .screen { flex: 1 1 600px; min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 18px; padding: 20px; }
-  .shows { flex: 1 1 260px; max-width: 340px; display: flex; flex-direction: column; gap: 12px; }
-  .tools { display: flex; gap: 8px; }
-  .amp-btn.on { background: var(--amp-selected); }
-  ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  .shows button {
-    width: 100%; display: flex; align-items: center; gap: 12px; padding: 8px; border: 0; border-radius: var(--amp-radius);
-    background: none; color: var(--amp-text-soft); text-align: left; cursor: pointer; font: 15px var(--amp-font);
-  }
-  .shows button:hover { background: var(--amp-raised-low); }
-  .shows button.current { background: var(--amp-selected); color: var(--amp-text); }
-  .shows img, .art { width: 44px; height: 44px; border-radius: 8px; flex: none; object-fit: cover; }
-  .art { display: grid; place-items: center; background: var(--amp-raised); font-weight: 800; }
-  .st { min-width: 0; display: flex; flex-direction: column; }
-  .name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sub { font-size: 12px; color: var(--amp-text-muted); }
-  .episodes { flex: 999 1 420px; min-width: 0; background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 20px; display: flex; flex-direction: column; gap: 12px; }
-  header { display: flex; align-items: flex-start; gap: 12px; }
-  .head { flex: 1; min-width: 0; }
-  h1 { margin: 2px 0; font-size: 26px; }
-  .desc { margin: 4px 0 0; color: var(--amp-text-muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .rows li { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-top: 1px solid var(--amp-line); }
+  .pod { flex: 1 1 600px; min-width: 0; padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 12px; }
+  .pod > :global(*) { flex: none; }
+  .top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .tabs { display: flex; gap: 4px; flex: 1; overflow-x: auto; scrollbar-width: none; }
+  .tabs button { padding: 9px 14px; border: 0; border-radius: var(--amp-radius-pill); background: none; color: var(--amp-text-soft); font: 700 14px var(--amp-font); cursor: pointer; white-space: nowrap; }
+  .tabs button:hover { background: var(--amp-raised-low); }
+  .tabs button.on { background: var(--amp-text); color: var(--amp-bg-deep); }
+  h2 { margin: 8px 0 0; font-size: 15px; color: var(--amp-text-soft); }
+  .list { list-style: none; margin: 0; padding: 0; background: var(--amp-panel); border-radius: var(--amp-radius-lg); }
+  .ep { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--amp-line); }
+  .ep:first-child { border-top: 0; }
+  .ep.now .title { color: var(--amp-accent); }
   .play { width: 38px; height: 38px; flex: none; border: 0; border-radius: 19px; background: var(--amp-raised); color: var(--amp-text); cursor: pointer; }
+  .mini { width: 40px; height: 40px; flex: none; border-radius: 8px; object-fit: cover; display: grid; place-items: center; background: var(--amp-raised); font-weight: 800; }
   .t { flex: 1; min-width: 0; }
   .title { font-weight: 600; }
+  .sub { font-size: 12px; color: var(--amp-text-muted); }
   .dl { margin-top: 6px; height: 4px; border-radius: 2px; background: var(--amp-raised); overflow: hidden; }
-  .dl span { display: block; height: 100%; background: var(--amp-accent); transition: width var(--amp-dur) var(--amp-ease-out); }
+  .dl span { display: block; height: 100%; background: var(--amp-accent); }
   .dl span.unknown { animation: slide 1.2s var(--amp-ease-in-out) infinite; }
   @keyframes slide { from { transform: translateX(-100%) } to { transform: translateX(340%) } }
+  .grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
+  .tile { width: 100%; display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 0; border-radius: var(--amp-radius); background: var(--amp-panel); color: var(--amp-text); text-align: left; cursor: pointer; font: 14px var(--amp-font); }
+  .tile:hover { background: var(--amp-raised-low); }
+  .tile img, .tile .art { width: 100%; aspect-ratio: 1; border-radius: 10px; object-fit: cover; }
+  .art { display: grid; place-items: center; background: linear-gradient(135deg, var(--amp-accent-violet), var(--amp-accent)); color: var(--amp-bg-deep); font: 800 32px var(--amp-font-display); }
+  .cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+  .card { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: var(--amp-radius); background: var(--amp-panel); }
+  .card img, .card .art { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; flex: none; font-size: 22px; }
+  .ct { flex: 1; min-width: 0; }
+  .ct .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .show { display: flex; flex-direction: column; gap: 14px; }
+  .show-head { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+  .show-head img, .art.big { width: 160px; height: 160px; border-radius: 16px; object-fit: cover; }
+  .sh { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  h1 { margin: 0; font-size: 28px; }
+  .desc { margin: 0; color: var(--amp-text-muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .check { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; }
   .calm { color: var(--amp-text-muted); padding: 8px 4px; }
-  .calm p { margin: 4px 0 0; }
+  .calm p { margin: 4px 0 10px; }
+  @media (max-width: 720px) { .pod { padding: 12px; } .show-head img, .art.big { width: 110px; height: 110px; } }
 </style>

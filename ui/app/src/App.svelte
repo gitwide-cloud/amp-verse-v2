@@ -1,40 +1,60 @@
 <script lang="ts">
   // The app shell: side menu, the current screen on the stage, and the player bar.
   // On phones the menu collapses behind the logo and drops down from the top.
-  import Library from './screens/Library.svelte'
-  import Playlists from './screens/Playlists.svelte'
+  import Music from './screens/Music.svelte'
+  import LibraryHub, { tabs, type Tab } from './screens/LibraryHub.svelte'
   import Podcasts from './screens/Podcasts.svelte'
   import Settings from './screens/Settings.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
+  import { onMount } from 'svelte'
   import { Logo, Stage, focusStage } from '@amp/kit'
+  import { installed } from './lib/modules.svelte'
 
-  type Route = 'music' | 'playlists' | 'podcasts' | 'dj' | 'cast' | 'remote' | 'lab' | 'downloader' | 'addons' | 'settings'
-  interface Item { id: Route, name: string, title: string, waiting?: string }
-  const main: Item[] = [
-    { id: 'music', name: 'Music', title: 'LIBRARY' },
-    { id: 'playlists', name: 'Playlists', title: 'PLAYLISTS' },
-    { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
-    { id: 'dj', name: 'DJ', title: 'DJ', waiting: 'The DJ arrives with the DJ engine (Phase H).' },
-  ]
-  const addons: Item[] = [
-    { id: 'cast', name: 'Cast', title: 'CAST', waiting: 'Cast arrives as an add-on after the add-on manager is built.' },
-    { id: 'remote', name: 'Remote', title: 'REMOTE', waiting: 'Remote arrives as an add-on after the add-on manager is built.' },
-    { id: 'lab', name: 'Lab', title: 'LAB', waiting: 'Lab arrives as an add-on after the add-on manager is built.' },
-    { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER', waiting: 'Downloader arrives as an add-on after the add-on manager is built.' },
-  ]
-  const all: Item[] = [...main, ...addons,
-    { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS', waiting: 'The add-on manager is being built next (issue #17).' },
-    { id: 'settings', name: 'Settings', title: 'SETTINGS' }]
-
-  const fromHash = (): Route => {
-    const id = location.hash.replace(/^#\/?/, '') as Route
-    return all.some(n => n.id === id) ? id : 'music'
+  // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
+  // them, then add-ons the user installed. Nothing that isn't installed shows up.
+  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'lab' | 'downloader' | 'addons' | 'settings' | 'addon'
+  interface Item { id: Route, name: string, title: string, waiting?: string, href?: string, key?: string }
+  const catalog: Record<Route, Item> = {
+    music: { id: 'music', name: 'Music', title: 'PLAYER' },
+    library: { id: 'library', name: 'Library', title: 'LIBRARY' },
+    dj: { id: 'dj', name: 'DJ', title: 'DJ', waiting: 'The DJ screen is being built.' },
+    cast: { id: 'cast', name: 'Cast', title: 'CAST', waiting: 'The Cast screen is being built.' },
+    remote: { id: 'remote', name: 'Remote', title: 'REMOTE', waiting: 'The Remote screen is being built.' },
+    podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
+    lab: { id: 'lab', name: 'Lab', title: 'LAB', waiting: 'The Lab screen is being built.' },
+    downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER', waiting: 'The Downloader screen is being built.' },
+    addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS', waiting: 'The add-on manager is being built (issue #17). Lab and Downloader will install from here.' },
+    settings: { id: 'settings', name: 'Settings', title: 'SETTINGS' },
+    addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON' },
   }
-  let route: Route = $state(fromHash())
+  onMount(() => installed.start())
+  const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
+  // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
+  const others: Item[] = $derived(installed.others.map(m => ({
+    id: 'addon', key: m.id, href: `#/addon/${m.id}`, name: m.name, title: m.title.length > 12 ? 'ADD-ON' : m.title,
+    waiting: `${m.name} is installed and running. It doesn't have a screen in this version of AMP Verse yet.`,
+  })))
+  const addons = $derived([...installed.addons.map(a => catalog[a]), ...others])
+  const all = Object.values(catalog)
+
+  // #/library/playlists → Library on its Playlists tab. Old #/playlists and #/podcasts links still work.
+  function parse(): { route: Route, tab: Tab, addon: string } {
+    const [first, second] = location.hash.replace(/^#\/?/, '').split('/')
+    if (first === 'playlists') return { route: 'library', tab: first, addon: '' }
+    const route = (all.some(n => n.id === first) ? first : 'music') as Route
+    const tab = (tabs.some(t => t.id === second) ? second : 'songs') as Tab
+    return { route, tab, addon: route === 'addon' ? decodeURIComponent(second ?? '') : '' }
+  }
+  let route: Route = $state(parse().route)
+  let tab: Tab = $state(parse().tab)
+  let addon = $state(parse().addon)
   let waiting: number | null = $state(null)
   let menuOpen = $state(false)
-  const here = $derived(all.find(n => n.id === route)!)
+  const here = $derived(route === 'addon'
+    ? others.find(o => o.key === addon) ?? { ...catalog.addon, waiting: 'That add-on isn\'t installed.' }
+    : catalog[route])
+  const current = (item: Item) => route === item.id && (item.id !== 'addon' || addon === item.key)
 
   $effect(() => {
     if (!menuOpen) return
@@ -45,18 +65,18 @@
 </script>
 
 <svelte:window
-  onhashchange={() => { route = fromHash(); menuOpen = false }}
+  onhashchange={() => { const p = parse(); route = p.route; tab = p.tab; addon = p.addon; menuOpen = false }}
   onkeydown={e => { if (e.key === 'Escape' && menuOpen) menuOpen = false }}
 />
 
 {#snippet link(item: Item, small = false)}
-  <a href="#/{item.id}" class:current={route === item.id} class:small aria-current={route === item.id ? 'page' : undefined}>
+  <a href={item.href ?? `#/${item.id}`} class:current={current(item)} class:small aria-current={current(item) ? 'page' : undefined}>
     <span>{item.name}</span>
-    {#if item.id === 'music' && waiting}<span class="badge" title="Songs waiting for analysis">{waiting}</span>{/if}
+    {#if item.id === 'library' && waiting}<span class="badge" title="Songs waiting for analysis">{waiting}</span>{/if}
   </a>
 {/snippet}
 
-<div class="app">
+<div class="app" class:no-bar={route === 'music'}>
   <div class="shell">
     <header class="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
@@ -71,17 +91,17 @@
       <div class="brand"><Logo title={here.title} /></div>
       {#each main as item}{@render link(item)}{/each}
       <div class="amp-label group">Add-ons</div>
-      {#each addons as item}{@render link(item)}{/each}
-      {@render link(all.find(n => n.id === 'addons')!, true)}
+      {#each addons as item (item.key ?? item.id)}{@render link(item)}{/each}
+      {@render link(catalog.addons, true)}
       <span class="spacer"></span>
-      {@render link(all.find(n => n.id === 'settings')!)}
+      {@render link(catalog.settings)}
     </nav>
 
-    <Stage scene={route}>
+    <Stage scene={route === 'addon' ? `addon:${addon}` : route}>
       {#if route === 'music'}
-        <Library onstats={s => (waiting = s.waiting || null)} />
-      {:else if route === 'playlists'}
-        <Playlists />
+        <Music />
+      {:else if route === 'library'}
+        <LibraryHub {tab} onstats={s => (waiting = s.waiting || null)} />
       {:else if route === 'podcasts'}
         <Podcasts />
       {:else if route === 'settings'}
@@ -91,7 +111,7 @@
       {/if}
     </Stage>
   </div>
-  <PlayerBar />
+  {#if route !== 'music'}<PlayerBar />{/if}
 </div>
 
 <style>
@@ -114,6 +134,7 @@
   .spacer { flex: 1; min-height: 18px; }
   .badge { font-size: 12px; color: var(--amp-accent); }
   .shell > :global(.stage) { flex: 1 1 0; }
+  .no-bar nav { min-height: 100vh; }
   .topbar, .scrim { display: none; }
 
   @media (max-width: 720px) {

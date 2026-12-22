@@ -15,6 +15,9 @@
     queueMicrotask(() => box?.querySelector<HTMLElement>('input, select, textarea, button:not(.x)')?.focus())
     return () => { release(); before?.focus?.() }
   })
+  // Render at the end of <body>, outside the stage: the stage blurs and scales while a dialog is open,
+  // and anything inside it (this dialog included) would blur and shift with it.
+  function portal(node: HTMLElement) { document.body.appendChild(node); return { destroy: () => node.remove() } }
   function pop(_: Element) {
     if (reducedMotion()) return { duration: DUR.fast, css: (t: number) => `opacity:${t}` }
     return { duration: DUR.base, easing: easeOut, css: (t: number) => `opacity:${t};transform:scale(${POP_SCALE + (1 - POP_SCALE) * t})` }
@@ -24,7 +27,7 @@
 <svelte:window onkeydown={e => { if (open && e.key === 'Escape') onclose() }} />
 
 {#if open}
-  <div class="layer">
+  <div class="layer" use:portal>
     <button class="scrim" aria-label="Close" tabindex="-1" onclick={onclose} transition:fade={{ duration: DUR.fast }}></button>
     <div class="box" role="dialog" aria-modal="true" aria-label={title} bind:this={box} style:max-width="{width}px" transition:pop>
       <div class="head">
