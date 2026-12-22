@@ -126,12 +126,12 @@ jobs:
         shell: pwsh
         run: |
           $release = '../../target/release'
-          $stage = '../../target/windows'
-          New-Item -ItemType Directory -Force $stage | Out-Null
+          $stage = '../../windows-package'
+          New-Item -ItemType Directory $stage | Out-Null
           Copy-Item "$release/amp-server.exe", "$release/amp-uninstall.exe" $stage
           & "$stage/amp-uninstall.exe" --server --dry-run --json
           if ($LASTEXITCODE) { throw "Server uninstall preview failed" }
-          '{"bundle":{"resources":{"../../target/windows/amp-uninstall.exe":"amp-uninstall.exe"}}}' | Set-Content bundle.json
+          '{"bundle":{"resources":{"../../windows-package/amp-uninstall.exe":"amp-uninstall.exe"}}}' | Set-Content bundle.json
           New-Item -ItemType Directory -Force "$stage/bundle/nsis", "$stage/lite" | Out-Null
           foreach ($edition in 'full', 'lite') {
             pnpm dlx @tauri-apps/cli@2.13.1 build --config bundle.json --bundles nsis --features $edition -- --no-default-features
@@ -153,4 +153,4 @@ jobs:
         with:
           name: windows
           if-no-files-found: error
-          path: target/windows/
+          path: windows-package/
