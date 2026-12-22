@@ -37,6 +37,12 @@
   --amp-accent-violet: #a78bfa;
   --amp-accent-green: #3ddc84;
 
+  /* DJ decks */
+  --amp-deck-a: #ffd229;
+  --amp-deck-b: #22d3ee;
+  --amp-on-deck-a: #090b0f;
+  --amp-on-deck-b: #090b0f;
+
   /* Status */
   --amp-ok: #3ddc84;
   --amp-ok-soft: #86efac;

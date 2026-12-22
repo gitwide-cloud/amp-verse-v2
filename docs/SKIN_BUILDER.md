@@ -169,6 +169,10 @@ Fonts and images come from your `assets/` folder:
 | `--amp-accent-yellow` | Accent choice: yellow. |
 | `--amp-accent-violet` | Accent choice: violet. Also the second colour of cover gradients. |
 | `--amp-accent-green` | Accent choice: green. |
+| `--amp-deck-a` | Deck A: its ring, waveform, play button and A buttons. Yellow by default. |
+| `--amp-deck-b` | Deck B: same for deck B. Cyan by default. |
+| `--amp-on-deck-a` | Text and icons on a --amp-deck-a fill. |
+| `--amp-on-deck-b` | Text and icons on a --amp-deck-b fill. |
 | `--amp-ok` | Success. |
 | `--amp-ok-soft` | Success text on a tinted pill. |
 | `--amp-warn` | Warning. |
@@ -229,6 +233,13 @@ Use them as `[data-part="<name>"]`.
 | `menu` | Pop-up menus (☰ buttons). Also outside [data-part="app"]. |
 | `toast` | Short messages near the bottom ("Skipped ad · Undo"). |
 | `visualizer` | The visualiser area when one is shown. |
+| `deck` | DJ: one deck. Has data-deck="a" or "b" (or 1–6 in Pro). |
+| `jog` | DJ: the round platter with the time left. |
+| `waveform` | DJ: the scrolling waveforms of both decks. |
+| `mixer` | DJ: channel faders, meters, master and headphones. |
+| `crossfader` | DJ: the A–B crossfader. |
+| `pads` | DJ: cue, sampler and effect pads. Pad colours mean things (cue types, effects): keep them recognisable. |
+| `fits-next` | DJ: the song suggestions row under the decks. |
 
 ## Kit classes you can use after a part
 

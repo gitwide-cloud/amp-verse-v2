@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { BUILT_IN, PARTS, TOKENS, partNames, tokenNames } from '@amp/kit/skin-contract'
+import { BUILT_IN, PARTS, PENDING_PARTS, TOKENS, partNames, tokenNames } from '@amp/kit/skin-contract'
 
 const root = join(__dirname, '../../..')
 function files(dir: string, out: string[] = []): string[] {
@@ -28,7 +28,7 @@ describe('skin contract', () => {
   })
   it('every part is used in the screens', () => {
     const used = new Set([...markup.matchAll(/data-part="([a-z-]+)"/g)].map(m => m[1]))
-    const missing = PARTS.map(p => p.name).filter(n => !used.has(n) && n !== 'visualizer')
+    const missing = PARTS.map(p => p.name).filter(n => !used.has(n) && !PENDING_PARTS.has(n))
     expect(missing).toEqual([])
   })
   it('the screens only use published part names', () => {

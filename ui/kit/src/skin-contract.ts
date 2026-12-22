@@ -32,6 +32,11 @@ export const TOKENS: Entry[] = [
   { name: '--amp-accent-yellow', about: 'Accent choice: yellow.' },
   { name: '--amp-accent-violet', about: 'Accent choice: violet. Also the second colour of cover gradients.' },
   { name: '--amp-accent-green', about: 'Accent choice: green.' },
+  // DJ
+  { name: '--amp-deck-a', about: 'Deck A: its ring, waveform, play button and A buttons. Yellow by default.' },
+  { name: '--amp-deck-b', about: 'Deck B: same for deck B. Cyan by default.' },
+  { name: '--amp-on-deck-a', about: 'Text and icons on a --amp-deck-a fill.' },
+  { name: '--amp-on-deck-b', about: 'Text and icons on a --amp-deck-b fill.' },
   // Status
   { name: '--amp-ok', about: 'Success.' }, { name: '--amp-ok-soft', about: 'Success text on a tinted pill.' },
   { name: '--amp-warn', about: 'Warning.' }, { name: '--amp-warn-soft', about: 'Warning text on a tinted pill.' },
@@ -89,7 +94,17 @@ export const PARTS: Entry[] = [
   { name: 'menu', about: 'Pop-up menus (☰ buttons). Also outside [data-part="app"].' },
   { name: 'toast', about: 'Short messages near the bottom ("Skipped ad · Undo").' },
   { name: 'visualizer', about: 'The visualiser area when one is shown.' },
+  // DJ screen (being built; these names are fixed now so skins can target them)
+  { name: 'deck', about: 'DJ: one deck. Has data-deck="a" or "b" (or 1–6 in Pro).' },
+  { name: 'jog', about: 'DJ: the round platter with the time left.' },
+  { name: 'waveform', about: 'DJ: the scrolling waveforms of both decks.' },
+  { name: 'mixer', about: 'DJ: channel faders, meters, master and headphones.' },
+  { name: 'crossfader', about: 'DJ: the A–B crossfader.' },
+  { name: 'pads', about: 'DJ: cue, sampler and effect pads. Pad colours mean things (cue types, effects): keep them recognisable.' },
+  { name: 'fits-next', about: 'DJ: the song suggestions row under the decks.' },
 ]
+/** Parts listed above whose screen isn't built yet. The contract test doesn't require them in markup. */
+export const PENDING_PARTS = new Set(['visualizer', 'deck', 'jog', 'waveform', 'mixer', 'crossfader', 'pads', 'fits-next'])
 
 /** Kit classes a skin may use after a [data-part] selector, e.g. [data-part="dialog"] .amp-btn.primary */
 export const KIT_CLASSES: Entry[] = [
