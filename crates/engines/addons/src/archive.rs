@@ -55,13 +55,26 @@ fn icon(reader: impl Read) -> Check<()> {
 }
 
 pub fn inspect(path: &Path) -> Check<Package> {
+    check_file(path, None)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn check_catalog(path: &Path, id: &str) -> Check<Package> {
+    if !crate::catalog::official_id(id) {
+        return Err("Unknown catalog ID");
+    }
+    check_file(path, Some(id))
+}
+
+pub(crate) fn check_file(path: &Path, expected: Option<&str>) -> Check<Package> {
     let file = File::open(path).map_err(|_| "Cannot open the add-on file")?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(INVALID);
     }
-    verify(BufReader::new(file))
+    process(BufReader::new(file), None, expected)
 }
 
+#[cfg(test)]
 fn verify<R: Read + Seek>(input: R) -> Check<Package> {
     process(input, None, None)
 }
@@ -378,6 +391,15 @@ mod tests {
         assert!(stage_as("cast").is_err());
         let (p, dir) = stage_as("lab").unwrap();
         let id = p.id.clone();
+        let artifact = profile.path().join("packed.ampaddon");
+        assert!(crate::pack::pack(dir.path(), &artifact).is_err());
+        assert!(crate::pack::pack_catalog(dir.path(), &artifact, "cast").is_err());
+        assert!(crate::pack::pack_catalog(dir.path(), &artifact, "core").is_err());
+        assert!(!artifact.exists());
+        crate::pack::pack_catalog(dir.path(), &artifact, "lab").unwrap();
+        assert_eq!(check_catalog(&artifact, "lab").unwrap().id, id);
+        assert!(check_catalog(&artifact, "cast").is_err());
+        assert!(inspect(&artifact).is_err());
         crate::registry::commit(profile.path(), p, dir).unwrap();
         let records = crate::registry::load(profile.path()).unwrap();
         let item = &records[&id];
