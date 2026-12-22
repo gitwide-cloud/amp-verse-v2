@@ -111,7 +111,7 @@ test('the menu shows only what this install has', async ({ page }) => {
     await expect(nav.getByRole('link', { name, exact: true })).toHaveCount(has.has(id) ? 1 : 0)
   }
   await nav.getByRole('link', { name: 'Manage add-ons' }).click()
-  await expect(page.getByText(/add-on manager is being built/)).toBeVisible()
+  await expect(page.getByRole('tablist', { name: 'Add-ons' })).toBeVisible()
 })
 
 test('Add a music folder has a Browse button that explains itself until the engine can list folders', async ({ page }) => {
