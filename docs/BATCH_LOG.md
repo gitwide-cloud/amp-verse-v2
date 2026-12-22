@@ -294,3 +294,6 @@ Library now compares public page digests to avoid transferring unchanged track r
 
 ### Paired catalog integration
 Extended the paired two-process test with independent Library engines and 101 generated WAV fixtures. The client fetched two pages through Core and pinned loopback TLS, checked local path and artwork exclusion, verified an unchanged tail transferred zero rows, refreshed again and read the preserved tail. Server tests passed serially and in parallel (22 each). The separately enabled Node Companion test also passed, for 23 distinct Server tests. The intermittent backup failure did not recur. Formatting and diff checks passed. No physical LAN test, packaging or publication in this change.
+
+### Windows Full alpha.14 refresh at f81b835
+Local artifacts in V:\AMPVerse-v2\Build\artifacts\Windows-alpha14-f81b835 include portable desktop and server, unsigned NSIS desktop installer, isolated launchers, notes and verified SHA256SUMS. The staged server started 20 engines and passed the embedded console and Lab checks. All 18 Playwright tests passed. Portable desktop passed Echo, clock, ping, Lab and DJ FX checks. Gitleaks reported no findings in the staged directory. Installer execution, physical LAN and Android are unverified. Linux refresh remains pending. No publication.
