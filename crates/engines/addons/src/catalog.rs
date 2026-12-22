@@ -176,6 +176,34 @@ fn cached(key: &PublicKey, path: &Path) -> Option<Vec<Entry>> {
     verified(key, std::str::from_utf8(&data[..i]).ok()?, &data[i + 1..]).ok()
 }
 
+const DAY: Duration = Duration::from_secs(86400);
+
+fn remaining(age: Option<Duration>) -> Duration {
+    DAY.saturating_sub(age.unwrap_or(DAY))
+}
+
+pub(crate) async fn daily(profile: std::path::PathBuf) {
+    let Ok(key) = PublicKey::decode(KEY) else {
+        return;
+    };
+    let path = profile.join("addon-index.cache");
+    loop {
+        let age = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|time| time.elapsed().ok())
+            .filter(|_| cached(&key, &path).is_some());
+        let wait = remaining(age);
+        if wait.is_zero() {
+            // A failed refresh must not turn into a retry loop.
+            let _ = refresh(&key, &path).await;
+            tokio::time::sleep(DAY).await;
+        } else {
+            tokio::time::sleep(wait).await;
+        }
+    }
+}
+
 pub async fn load(profile: &Path) -> Catalog {
     load_with_key(profile, KEY).await
 }
@@ -206,6 +234,19 @@ async fn load_with_key(profile: &Path, public_key: &str) -> Catalog {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn daily_refresh_respects_recent_manual_checks() {
+        assert_eq!(remaining(None), Duration::ZERO);
+        assert_eq!(remaining(Some(DAY)), Duration::ZERO);
+        assert_eq!(remaining(Some(DAY * 2)), Duration::ZERO);
+        assert_eq!(
+            remaining(Some(DAY - Duration::from_secs(7))),
+            Duration::from_secs(7)
+        );
+        assert_eq!(remaining(Some(Duration::ZERO)), DAY);
+    }
+
     #[tokio::test]
     async fn missing_key_never_trusts_local_data() {
         let dir = tempfile::tempdir().unwrap();
