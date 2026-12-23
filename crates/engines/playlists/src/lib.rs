@@ -444,6 +444,16 @@ impl Engine for Playlists {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if name == "get" {
+                    spec.allowed.push(OriginKind::Addon);
+                    spec.permission=Some("playlists.read".into());
+                    spec.addon_doc=Some(AddonDoc{
+                        params:json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
+                        reply:json!({"type":"object"}),
+                        params_example:json!({"id":"example"}),
+                        reply_example:json!({"id":"example","song_ids":[]}),
+                    });
+                }
                 if name == "play" {
                     spec.allowed.push(OriginKind::Companion)
                 }

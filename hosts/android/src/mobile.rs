@@ -46,7 +46,7 @@ pub fn plugin() -> TauriPlugin<Wry> {
 }
 
 #[derive(Clone)]
-struct Mobile(PluginHandle<Wry>);
+struct Mobile(PluginHandle<Wry>, std::collections::BTreeSet<String>);
 
 #[async_trait::async_trait]
 impl Engine for Mobile {
@@ -56,21 +56,49 @@ impl Engine for Mobile {
             module: None,
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
-                MethodSpec::local("list"),
-                MethodSpec {
-                    timeout_ms: 25000,
-                    ..MethodSpec::local("catalog")
-                },
+                "list",
+                "catalog",
+                "install",
+                "inspect",
+                "enable",
+                "disable",
+                "retry",
+                "log",
+                "grant",
+                "update",
+                "remove",
+                "refresh_services",
             ]
             .into_iter()
+            .map(|m| {
+                let mut spec = MethodSpec::local(m);
+                spec.timeout_ms = match m {
+                    "install" | "remove" | "update" => 450000,
+                    "refresh_services" => 90000,
+                    _ => 25000,
+                };
+                if m == "refresh_services" {
+                    spec.allowed = vec![OriginKind::Engine]
+                }
+                spec
+            })
             .chain(app_updates::methods())
             .collect(),
-            topics: vec![],
+            topics: vec!["addons.changed".into()],
             topic_permissions: Default::default(),
             depends_on: vec!["updater".parse().unwrap()],
         }
     }
-    async fn start(&mut self, _: Ctx) -> Result<(), ApiError> {
+    async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if matches!(ctx.ask("addons","refresh_services",json!({})).await,Outcome::Error(e) if e.code==ErrorCode::NotInstalled)
+                {
+                    break;
+                }
+            }
+        });
         Ok(())
     }
     async fn stop(&mut self) {}
@@ -78,35 +106,23 @@ impl Engine for Mobile {
         if let Some(reply) = app_updates::route(&req, ctx).await {
             return reply;
         }
-        match req.method.as_str() {
-            "list" | "catalog" => {
-                let Ok(Value::Array(rows)) = self
-                    .0
-                    .run_mobile_plugin_async::<Value>("installed", json!({}))
-                    .await
-                else {
-                    return Outcome::error(ErrorCode::Failed, "Cannot list Android add-ons.");
-                };
-                if req.method == "list" {
-                    return Outcome::Ok(Value::Array(rows));
-                }
-                match amp_updater::android_catalog(&rows).await {
-                    Ok(data) => Outcome::Ok(data),
-                    Err(err) => Outcome::Error(err),
-                }
-            }
-            _ => Outcome::error(ErrorCode::NotImplemented, "Unavailable on Android."),
+        match crate::services::manage(&self.0, ctx, req, &mut self.1).await {
+            Ok(data) => Outcome::Ok(data),
+            Err(error) => Outcome::Error(error),
         }
     }
 }
 pub async fn register(app: &AppHandle, core: &Core) -> std::io::Result<()> {
-    let mobile = Mobile(app.state::<PluginHandle<Wry>>().inner().clone());
-    let native = mobile.0.clone();
     let updates = app
         .path()
         .app_data_dir()
         .map_err(std::io::Error::other)?
         .join("files/amp-updates");
+    let mobile = Mobile(
+        app.state::<PluginHandle<Wry>>().inner().clone(),
+        Default::default(),
+    );
+    let native = mobile.0.clone();
     core.install(move || {
         let native = native.clone();
         let updates = updates.clone();
@@ -129,6 +145,7 @@ pub async fn register(app: &AppHandle, core: &Core) -> std::io::Result<()> {
     })
     .await
     .map_err(|_| std::io::Error::other("Android updater failed to start"))?;
+    crate::services::init(core.clone());
     core.install(move || mobile.clone())
         .await
         .map_err(|_| std::io::Error::other("Android manager failed to start"))?;

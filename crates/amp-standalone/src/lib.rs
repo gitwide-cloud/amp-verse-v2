@@ -1,3 +1,6 @@
+pub type Factory = fn() -> Box<dyn Engine>;
+#[cfg(target_os = "android")]
+pub mod android;
 use amp_addon_runtime::{Reader, send};
 use amp_core::Core;
 use amp_engine_sdk::*;
@@ -54,14 +57,14 @@ impl Engine for Parent {
 fn invalid() -> io::Error {
     io::Error::other("Invalid add-on session")
 }
-pub fn run(name: &str, engines: Vec<Box<dyn Engine>>) -> io::Result<()> {
+pub fn run(name: &str, engines: Vec<Factory>) -> io::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(session(name, engines))
 }
-async fn session(name: &str, engines: Vec<Box<dyn Engine>>) -> io::Result<()> {
+async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
     let id = env::var("AMP_ADDON_ID").map_err(|_| invalid())?;
     let dir = PathBuf::from(env::var_os("AMP_ADDON_DATA").ok_or_else(invalid)?);
     let manifest: Value = serde_json::from_slice(&std::fs::read("addon.json")?)?;
@@ -78,29 +81,7 @@ async fn session(name: &str, engines: Vec<Box<dyn Engine>>) -> io::Result<()> {
     {
         return Err(invalid());
     }
-    let core = Core::new(dir)?;
-    let (calls, mut calls_rx) = mpsc::channel(32);
-    for (engine, methods) in [
-        ("library", "song songs stats artwork"),
-        (
-            "player",
-            "play pause stop next previous seek queue set_queue enqueue",
-        ),
-        ("playlists", "list get play"),
-    ] {
-        if manifest["uses"].get(engine).is_some() {
-            core.install_dyn(Box::new(Parent {
-                id: engine.parse().map_err(|_| invalid())?,
-                methods: methods.split_whitespace().map(str::to_string).collect(),
-                calls: calls.clone(),
-            }))
-            .await
-            .map_err(|_| invalid())?;
-        }
-    }
-    for engine in engines {
-        core.install_dyn(engine).await.map_err(|_| invalid())?;
-    }
+    let (core, mut calls_rx) = start(dir, &manifest, engines).await?;
     let mut pending = std::collections::BTreeMap::<u64, oneshot::Sender<Outcome>>::new();
     let mut serial = 0;
     let mut tasks = tokio::task::JoinSet::new();
@@ -139,4 +120,121 @@ async fn session(name: &str, engines: Vec<Box<dyn Engine>>) -> io::Result<()> {
     }
     core.stop().await;
     Ok(())
+}
+
+async fn start(
+    dir: PathBuf,
+    manifest: &Value,
+    engines: Vec<Factory>,
+) -> io::Result<(Core, mpsc::Receiver<Call>)> {
+    let core = Core::new(dir)?;
+    let (calls, calls_rx) = mpsc::channel(32);
+    for (engine, methods) in [
+        ("lab", "filters"),
+        ("genius", "result"),
+        ("library", "song songs stats artwork"),
+        (
+            "player",
+            "play pause stop next previous seek queue set_queue enqueue",
+        ),
+        ("playlists", "list get play"),
+    ] {
+        if manifest["uses"].get(engine).is_some() {
+            core.install_dyn(Box::new(Parent {
+                id: engine.parse().map_err(|_| invalid())?,
+                methods: methods.split_whitespace().map(str::to_string).collect(),
+                calls: calls.clone(),
+            }))
+            .await
+            .map_err(|_| invalid())?;
+        }
+    }
+    for engine in engines {
+        core.install_factory(engine).await.map_err(|_| invalid())?;
+    }
+    Ok((core, calls_rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn lab_routes_to_private_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = start(
+            tmp.path().into(),
+            &json!({"uses":{}}),
+            vec![|| Box::new(amp_lab::Filters), || {
+                Box::new(amp_lab::Lab::default())
+            }],
+        )
+        .await
+        .unwrap();
+        let call = |engine: &str, method: &str| {
+            core.request(
+                Request {
+                    id: 1,
+                    origin: Origin::LocalUi,
+                    engine: engine.parse().unwrap(),
+                    method: method.into(),
+                    params: json!({}),
+                },
+                Origin::LocalUi,
+            )
+        };
+        assert!(
+            matches!(call("lab","filters").await.outcome,Outcome::Ok(v) if v.as_array().unwrap().contains(&json!("set_robot")))
+        );
+        assert!(
+            matches!(call("lab.filters","list").await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+        core.stop().await;
+    }
+
+    #[tokio::test]
+    async fn dj_discovers_optional_labs_through_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, mut calls) = start(
+            tmp.path().into(),
+            &json!({"uses":{"library":"*","lab":"*"}}),
+            vec![|| Box::new(amp_dj::Dj::with_filters("lab", amp_lab_dsp::deck_filters))],
+        )
+        .await
+        .unwrap();
+        for enabled in [false, true, false] {
+            let reply = core.request(
+                Request {
+                    id: 1,
+                    engine: "dj".parse().unwrap(),
+                    method: "filters".into(),
+                    params: json!({}),
+                    origin: Origin::LocalUi,
+                },
+                Origin::LocalUi,
+            );
+            let parent = async {
+                let (r, tx) = calls.recv().await.unwrap();
+                assert_eq!(r.engine.as_str(), "lab");
+                assert_eq!(r.method, "filters");
+                tx.send(if enabled {
+                    Outcome::Ok(json!(["set_robot"]))
+                } else {
+                    Outcome::error(ErrorCode::NotInstalled, "Labs is off.")
+                })
+                .unwrap();
+            };
+            let (reply, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(reply, parent)
+            })
+            .await
+            .unwrap();
+            let Outcome::Ok(v) = reply.outcome else {
+                panic!("filters unavailable")
+            };
+            let list = v.as_array().unwrap();
+            assert!(list.contains(&json!("set_echo")));
+            assert_eq!(list.contains(&json!("set_robot")), enabled);
+        }
+        core.stop().await;
+    }
 }
