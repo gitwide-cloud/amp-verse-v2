@@ -1,13 +1,13 @@
 <script lang="ts">
   // One installed add-on: what it is, who made it, what it may do (with switches), what it uses,
   // its recent calls, update and remove.
-  import { Dialog, Pill } from '@amp/kit'
+  import { AddonMark, Dialog, Pill } from '@amp/kit'
   import type { AddonCall, AddonInfo } from '@amp/api/addons'
   import Permissions from './Permissions.svelte'
   import { call } from '../../lib/engine'
   import { NOT_SANDBOXED, size, stateText, trustText, warnText } from '../../lib/addons'
-  interface Props { addon: AddonInfo | null, onclose: () => void, onupdate: (a: AddonInfo) => void, onremove: (a: AddonInfo) => void, onchanged: () => void }
-  let { addon, onclose, onupdate, onremove, onchanged }: Props = $props()
+  interface Props { addon: AddonInfo | null, onclose: () => void, onupdate: (a: AddonInfo) => void, onremove: (a: AddonInfo) => void, onchanged: () => void, letter?: string }
+  let { addon, onclose, onupdate, onremove, onchanged, letter = '' }: Props = $props()
   let calls: AddonCall[] = $state([])
   let busy: string | null = $state(null)
   let problem = $state('')
@@ -29,6 +29,7 @@
 <Dialog open={!!addon} title={addon?.name ?? 'Add-on'} {onclose} width={560}>
   {#if addon && st}
     <div class="top">
+      {#if letter}<AddonMark letter={letter} size={44} />{/if}
       <Pill tone={st.tone}>{st.text}</Pill>
       <span>Version {addon.version}</span>
       {#if addon.size_bytes}<span>{size(addon.size_bytes)}</span>{/if}
