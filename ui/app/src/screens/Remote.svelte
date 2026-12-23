@@ -2,7 +2,8 @@
   // Remote, laid out like the "Remote" mockup: the guest session (QR, way in, what guests can do) on the
   // left; requests and control from your own devices on the right.
   import { onMount } from 'svelte'
-  import { MenuButton, type MenuItem } from '@amp/kit'
+  import { Dialog, MenuButton, type MenuItem } from '@amp/kit'
+  import ServerControl from '../components/remote/ServerControl.svelte'
   import type { Link, Switches, Waiting } from '@amp/api/remote'
   import type { Song } from '@amp/api/library'
   import Toggle from '../components/Toggle.svelte'
@@ -77,6 +78,23 @@
 
   let noteTimer: ReturnType<typeof setTimeout> | undefined
   function say(t: string) { note = t; clearTimeout(noteTimer); noteTimer = setTimeout(() => (note = ''), 8000) }
+
+  // On the PC or server: show a pairing code so a phone or another PC can control this one.
+  interface Invite { code: string, certificate: string, fingerprint: string, address: string, qr_svg: string }
+  let invite: Invite | null = $state(null)
+  let pairCopied = $state(false)
+  async function addDevice() {
+    try { invite = await call<Invite>('server', 'pair_start') }
+    catch { say('Couldn\'t make a pairing code. Pairing works on the AMP Verse PC or server app.') }
+  }
+  const pairText = (i: Invite) => JSON.stringify({ address: i.address, certificate: i.certificate, code: i.code })
+  async function copyPair() {
+    if (!invite) return
+    try { await navigator.clipboard.writeText(pairText(invite)); pairCopied = true; setTimeout(() => (pairCopied = false), 1500) }
+    catch { say('Couldn\'t copy. Select the text and copy it yourself.') }
+  }
+  // The server's own QR picture is SVG made by the engine; draw it as an image, not as markup.
+  const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
   async function act(job: () => Promise<unknown>, fail: string) {
     try { await job(); return true } catch { say(fail); return false } finally { poll() }
   }
@@ -138,6 +156,8 @@
     </div>
   </header>
   {#if note}<p class="note" role="status">{note}</p>{/if}
+
+  <ServerControl {say} />
 
   <div class="split">
     <div class="col">
@@ -220,6 +240,7 @@
           <button class="link" onclick={() => (controlForm = true)}>Change the password</button>
         {/if}
         {#if controlNote}<p class="fine" role="status">{controlNote}</p>{/if}
+        <button class="amp-btn small" onclick={addDevice}>Add a phone or PC</button>
       </section>
     </div>
   </div>
@@ -232,7 +253,22 @@
   </button>
 {/if}
 
+<Dialog open={!!invite} title="Add a phone or PC" onclose={() => (invite = null)} width={480}>
+  {#if invite}
+    <p>On the phone or other PC, open AMP Verse → <b>Remote</b> → <b>Your AMP Verse server</b>, and paste this pairing text. It works once, for 10 minutes.</p>
+    <img class="pairqr" src={svgUrl(invite.qr_svg)} alt="Pairing code for this server" width="200" height="200" />
+    <code class="pairtext">{pairText(invite)}</code>
+    <p class="fine">Code {invite.code} · {invite.address} · fingerprint {invite.fingerprint.slice(0, 16)}…</p>
+  {/if}
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (invite = null)}>Done</button>
+    <button class="amp-btn primary" onclick={copyPair}>{pairCopied ? 'Copied' : 'Copy pairing text'}</button>
+  {/snippet}
+</Dialog>
+
 <style>
+  .pairqr { display: block; margin: 12px auto; background: #fff; padding: 8px; border-radius: var(--amp-radius); }
+  .pairtext { display: block; max-height: 90px; overflow: auto; padding: 8px 10px; border-radius: var(--amp-radius-sm); background: var(--amp-field); font-size: 11px; overflow-wrap: anywhere; user-select: all; }
   .remote { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .remote { padding: 12px 12px 24px; } }
   .head { display: flex; align-items: flex-start; gap: 12px; }
