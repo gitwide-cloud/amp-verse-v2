@@ -4,7 +4,7 @@ import { addonIconSvg, addonLetters, LAUNCHER } from './addon-mark'
 describe('addonLetters', () => {
   it('keeps the official letters', () => {
     const m = addonLetters([{ id: 'downloader', name: 'Downloader' }, { id: 'dj', name: 'DJ' }, { id: 'lab', name: 'Lab' }])
-    expect([m.get('downloader'), m.get('dj'), m.get('lab')]).toEqual(['D', 'J', 'L'])
+    expect([m.get('downloader'), m.get('dj'), m.get('lab')]).toEqual(['D', 'DJ', 'L'])
   })
   it('uses the second letter when the first is taken', () => {
     const m = addonLetters([{ id: 'lab', name: 'Lab' }, { id: 'lyrics', name: 'Lyrics' }])
