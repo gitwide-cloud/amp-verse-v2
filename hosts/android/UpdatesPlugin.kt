@@ -1,6 +1,7 @@
 package cloud.gitwide.ampverse.v2
 
 import android.app.Activity
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -51,6 +52,13 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun publishInsets(webView: WebView, insets: WindowInsetsCompat) {
         val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        // In landscape the navigation buttons can occupy a side of the WebView.
+        val layout = webView.layoutParams as? ViewGroup.MarginLayoutParams
+        if (layout != null && (layout.leftMargin != bars.left || layout.rightMargin != bars.right)) {
+            layout.leftMargin = bars.left
+            layout.rightMargin = bars.right
+            webView.layoutParams = layout
+        }
         val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
         val density = webView.resources.displayMetrics.density
         webView.evaluateJavascript("""
