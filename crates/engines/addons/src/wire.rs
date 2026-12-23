@@ -57,7 +57,14 @@ pub enum AddonState {
 }
 
 #[derive(Serialize, TS)]
+pub struct PendingUpdate {
+    pub version: String,
+    pub notes: String,
+    pub new_permissions: Vec<String>,
+}
+#[derive(Serialize, TS)]
 pub struct AddonInfo {
+    pub update: Option<PendingUpdate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub icon_letter: Option<String>,

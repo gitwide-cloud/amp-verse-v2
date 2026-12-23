@@ -24,6 +24,23 @@ async fn two_receivers_and_signed_offsets() {
     cast.run("set_delay", json!({"output":"amp","ms":-7}), &ctx)
         .await
         .unwrap();
+    cast.run("set_volume", json!({"output":"amp","volume":0.25}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        cast.run("set_volume", json!({"output":"amp","volume":2}), &ctx)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::BadParams
+    );
+    assert_eq!(
+        cast.run("set_volume", json!({"output":"absent","volume":0}), &ctx)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
     let mut clients = Vec::new();
     for method in ["amp_feed_url", "obs_feed_url"] {
         let url = cast.run(method, json!({}), &ctx).await.unwrap();
@@ -45,7 +62,7 @@ async fn two_receivers_and_signed_offsets() {
         clients.push(tcp);
     }
     for _ in 0..2 {
-        cast.run("push_pcm", json!({"samples":[1,2]}), &ctx)
+        cast.run("push_pcm", json!({"samples":[1000,-1000]}), &ctx)
             .await
             .unwrap();
     }
@@ -56,13 +73,21 @@ async fn two_receivers_and_signed_offsets() {
             .unwrap()
             .unwrap();
         assert!(data[..i * 7 * 192].iter().all(|v| *v == 0));
-        assert_eq!(&data[i * 7 * 192..], &[1, 0, 2, 0, 1, 0, 2, 0]);
+        let peak: i16 = if i == 0 { 250 } else { 1000 };
+        assert_eq!(
+            data[i * 7 * 192..],
+            [peak, -peak, peak, -peak]
+                .into_iter()
+                .flat_map(i16::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
     }
     cast.run("stop", json!({}), &ctx).await.unwrap();
     assert!(cast.active.is_empty());
     let mut next = Cast::default();
     next.start(ctx).await.unwrap();
     assert_eq!(next.delays["amp"], -7);
+    assert_eq!(next.volumes["amp"], 0.25);
 }
 #[tokio::test]
 async fn dlna_plays_stream() {

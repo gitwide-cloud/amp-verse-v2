@@ -30,6 +30,8 @@ pub struct Asset {
 }
 #[derive(Serialize, Deserialize, TS)]
 pub struct Entry {
+    #[serde(default)]
+    notes: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     icon_letter: Option<String>,
@@ -206,11 +208,12 @@ fn progress(ctx: &Ctx, id: &str, stage: &str, pct: u64) {
     );
 }
 
+use crate::wire::PendingUpdate;
 fn updates(
     entries: &[Entry],
     records: &crate::registry::Registry,
     platform: &str,
-) -> BTreeMap<String, String> {
+) -> BTreeMap<String, PendingUpdate> {
     entries
         .iter()
         .filter_map(|entry| {
@@ -221,10 +224,29 @@ fn updates(
             }
             let current = semver::Version::parse(&installed.version).ok()?;
             let available = semver::Version::parse(&entry.version).ok()?;
-            available
-                .cmp_precedence(&current)
-                .is_gt()
-                .then(|| (entry.id.clone(), entry.version.clone()))
+            available.cmp_precedence(&current).is_gt().then(|| {
+                let previous = installed.approved["permissions"].as_array();
+                let new_permissions = entry
+                    .permissions
+                    .iter()
+                    .filter(|name| {
+                        !previous.is_some_and(|items| {
+                            items
+                                .iter()
+                                .any(|p| p["name"].as_str() == Some(name.as_str()))
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                (
+                    entry.id.clone(),
+                    PendingUpdate {
+                        version: entry.version.clone(),
+                        notes: entry.notes.clone(),
+                        new_permissions,
+                    },
+                )
+            })
         })
         .collect()
 }
@@ -232,7 +254,7 @@ fn updates(
 pub(crate) fn ready(
     profile: &Path,
     records: &crate::registry::Registry,
-) -> BTreeMap<String, String> {
+) -> BTreeMap<String, PendingUpdate> {
     let (Ok(key), Ok(platform)) = (PublicKey::decode(KEY), crate::process::platform()) else {
         return BTreeMap::new();
     };
@@ -246,10 +268,10 @@ impl Catalog {
         if let (Ok(records), Ok(platform)) =
             (crate::registry::load(profile), crate::process::platform())
         {
-            for (id, version) in updates(&self.addons, &records, platform) {
+            for (id, update) in updates(&self.addons, &records, platform) {
                 ctx.announce(
                     "addons.update_ready",
-                    serde_json::json!({"id":id,"version":version}),
+                    serde_json::json!({"id":id,"version":update.version}),
                 );
             }
         }
@@ -462,14 +484,16 @@ mod tests {
     #[test]
     fn updates_require_newer_official_build_for_this_platform() {
         let entry:Entry=serde_json::from_value(json!({"id":"lab","name":"Lab","version":"2.0.0-alpha.10","min_app":"2.0.0","provides":["engine"],"size":1,"permissions":[],"platforms":{"linux-x64":{"url":"fixture","sha256":"a".repeat(64)}}})).unwrap();
-        let entries = [entry];
+        let mut entries = [entry];
+        entries[0].notes = "New filters".into();
+        entries[0].permissions = vec!["library.read".into(), "player.read".into()];
         let id = amp_api::EngineId::new("lab").unwrap();
-        let item:crate::registry::Installed=serde_json::from_value(json!({"approved":{},"version":"2.0.0-alpha.9","enabled":false,"source":"official","grants":[]})).unwrap();
+        let item:crate::registry::Installed=serde_json::from_value(json!({"approved":{"permissions":[{"name":"library.read"}]},"version":"2.0.0-alpha.9","enabled":false,"source":"official","grants":[]})).unwrap();
         let mut records = BTreeMap::from([(id.clone(), item)]);
-        assert_eq!(
-            updates(&entries, &records, "linux-x64")["lab"],
-            "2.0.0-alpha.10"
-        );
+        let pending = updates(&entries, &records, "linux-x64");
+        assert_eq!(pending["lab"].notes, "New filters");
+        assert_eq!(pending["lab"].new_permissions, ["player.read"]);
+        assert_eq!(pending["lab"].version, "2.0.0-alpha.10");
         assert!(updates(&entries, &records, "windows-x64").is_empty());
         records.get_mut(&id).unwrap().source = "community".into();
         assert!(updates(&entries, &records, "linux-x64").is_empty());
