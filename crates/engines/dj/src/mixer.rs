@@ -2,8 +2,9 @@ use super::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
 pub const RATE: f64 = 48000.;
 pub struct Parts {
-    pub vocals: Vec<f32>,
+    pub vocals: Option<Vec<f32>>,
     pub drums: Option<Vec<f32>>,
+    pub three: bool,
     pub gains: [f32; 3],
 }
 pub struct Audio {
@@ -24,23 +25,38 @@ impl Audio {
         }
         let frame = pos as usize;
         let next = (frame + 1).min(self.frames() - 1);
-        let mix = |i: usize| {
-            let original = self.samples[i];
+        let mix = |f: usize| {
+            let original = [self.samples[2 * f], self.samples[2 * f + 1]];
             let Some(parts) = &self.parts else {
                 return original;
             };
             let [voice, backing, drums] = parts.gains;
-            original * backing
-                + parts.vocals[i] * (voice - backing)
-                + parts
-                    .drums
-                    .as_ref()
-                    .map_or(0., |d| d[i] * (drums - backing))
+            if voice == backing && (!parts.three || drums == backing) {
+                return original.map(|s| s * backing);
+            }
+            let onset = if parts.three && parts.drums.is_none() {
+                amp_pcm::live::attack(&self.samples, f)
+            } else {
+                0.
+            };
+            let live = if parts.vocals.is_none() && voice != backing {
+                amp_pcm::live::vocal(&self.samples, f) * (1. - onset)
+            } else {
+                0.
+            };
+            std::array::from_fn(|ch| {
+                let i = 2 * f + ch;
+                let vocal = parts.vocals.as_ref().map_or(live, |v| v[i]);
+                let drum = parts.drums.as_ref().map_or(original[ch] * onset, |d| d[i]);
+                original[ch] * backing + vocal * (voice - backing) + drum * (drums - backing)
+            })
         };
-        std::array::from_fn(|i| {
-            let a = mix(frame * 2 + i);
-            a + (mix(next * 2 + i) - a) * pos.fract() as f32
-        })
+        let a = mix(frame);
+        if pos.fract() == 0. {
+            return a;
+        }
+        let b = mix(next);
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * pos.fract() as f32)
     }
 }
 // Two overlapping grains keep the pitch fixed while the source clock changes speed.
@@ -252,7 +268,7 @@ impl Voice {
                 .audio
                 .as_ref()
                 .and_then(|a| a.parts.as_ref())
-                .map(|p| p.gains[..if p.drums.is_some() { 3 } else { 2 }].to_vec())
+                .map(|p| p.gains[..if p.three { 3 } else { 2 }].to_vec())
                 .unwrap_or_default(),
             playing: self.playing,
             brake_remaining_ms: self.brake_left.div_ceil(RATE as u32 / 1000),

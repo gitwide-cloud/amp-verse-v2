@@ -86,7 +86,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
         .await
         .map_err(|_| io::Error::other("Playlists failed to start"))?;
     #[cfg(feature = "lite")]
-    core.install(|| amp_stems::Stems::new(!cfg!(feature = "server")))
+    core.install(|| amp_stems::Stems)
         .await
         .map_err(|_| io::Error::other("Stems failed to start"))?;
     #[cfg(feature = "podcasts")]
