@@ -515,3 +515,5 @@ The desktop and server fetch the official GitHub release index and its detached 
 - playlists.get accepts optional offset and limit and returns total alongside song_ids. Manual paths and smart rules resolve against the in-memory Library index. Concurrent page reads are capped at eight per engine.
 - podcasts.search accepts {query} and podcasts.suggested accepts {}. Both return up to 25 discovery results with title, author, artwork, feed_url and url. Local UI, 65 seconds. Suggestions cache for a day.
 - Android asks for music access on folder browsing, adding or rescanning. addons.catalog reports published Android packages and distinguishes an empty catalog from a connection error.
+
+dj.ai.resume {} returns the updated plan after a manual takeover. LocalUi or Engine, 120 seconds. It requires the previous song playing on exactly one active deck with no transition in progress. It preserves the queue without issuing play.
