@@ -17,6 +17,10 @@ pub struct Create {
 #[derive(Deserialize, Serialize, TS)]
 pub struct Get {
     pub id: String,
+    #[ts(optional)]
+    pub limit: Option<usize>,
+    #[ts(optional)]
+    pub offset: Option<usize>,
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct Rename {
@@ -92,6 +96,7 @@ pub struct Summary {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct Details {
+    pub total: usize,
     pub playlist: Summary,
     pub song_ids: Vec<String>,
     pub filters: Vec<Filter>,

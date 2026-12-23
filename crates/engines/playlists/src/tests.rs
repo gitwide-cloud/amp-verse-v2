@@ -79,6 +79,10 @@ async fn edit_play_and_learn() {
     call(&c, "add", json!({"id":id,"song_ids":ids})).await;
     call(&c, "move", json!({"id":id,"from":0,"to":1})).await;
     call(&c, "remove", json!({"id":id,"positions":[1]})).await;
+    core.replies.lock().unwrap().insert(
+        "library.ids_for_paths".into(),
+        Outcome::Ok(json!({"ids":[ids[1]]})),
+    );
     let result = call(&c, "get", key.clone()).await;
     assert_eq!(result["playlist"]["name"], "New");
     assert_eq!(result["song_ids"], json!([ids[1]]));
@@ -111,9 +115,26 @@ async fn v1_smart_reads_and_preview() {
     fs::write(&file, bytes).unwrap();
     let list = call(&c, "list", json!({})).await;
     assert_eq!(list[0]["name"], "V1");
+    _core.replies.lock().unwrap().insert(
+        "library.match".into(),
+        Outcome::Ok(json!({"song_ids":["a","b"],"total":2})),
+    );
     let p = call(&c, "get", json!({"id":list[0]["id"]})).await;
     assert_eq!(p["song_ids"].as_array().unwrap().len(), 2);
     assert_eq!(fs::read(file).unwrap(), bytes);
+    _core.replies.lock().unwrap().insert(
+        "library.match".into(),
+        Outcome::Ok(json!({"song_ids":["a"],"total":2})),
+    );
+    let page = call(&c, "get", json!({"id":list[0]["id"],"offset":1,"limit":1})).await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["song_ids"], json!(["a"]));
+    {
+        let calls = _core.calls.lock().unwrap();
+        let query = calls.iter().rev().find(|q| q.method == "match").unwrap();
+        assert_eq!(query.params["offset"], 1);
+        assert_eq!(query.params["limit"], 1);
+    }
     let p = call(&c, "smart_preview", json!({"filters":[],"limit":1})).await;
     assert_eq!(p["song_ids"].as_array().unwrap().len(), 1);
     let key = call(&c, "create_smart", json!({"name":"Second","filters":[]})).await;
