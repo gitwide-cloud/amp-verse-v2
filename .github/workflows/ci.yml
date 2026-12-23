@@ -111,13 +111,7 @@ jobs:
           stage=$(mktemp -d)
           tar -xzf target/amp-server-linux-x86_64.tar.gz -C "$stage"
           test -x "$stage/amp-server"
-          cd "$stage"
-          AMP_TEST_PROFILE="$stage/profile" ./amp-server &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          curl --retry 10 --retry-connrefused --fail http://127.0.0.1:18790/ -o index.html
-          kill -0 "$server"
-          grep -qi '<html' index.html
+          node tools/check-server.mjs "$stage/amp-server"
       - if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
