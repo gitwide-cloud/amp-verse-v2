@@ -8,6 +8,10 @@ publish = false
 name = "dj"
 path = "src/main.rs"
 
+[lib]
+name = "amp_addon_dj"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 amp-standalone = { path = "../../crates/amp-standalone" }
 amp-dj = { path = "../../crates/engines/dj" }

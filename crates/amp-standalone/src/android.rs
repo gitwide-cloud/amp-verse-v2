@@ -1,0 +1,116 @@
+use super::*;
+pub use jni;
+use jni::{
+    JNIEnv,
+    objects::{JByteArray, JObject, JString, JValue},
+};
+use std::sync::{Arc, OnceLock};
+
+#[macro_export]
+macro_rules! android_service {
+    ($factory:ident) => {
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_cloud_gitwide_ampverse_addon_AmpAddonService_boot(
+            env: $crate::android::jni::JNIEnv,
+            service: $crate::android::jni::objects::JObject,
+            dir: $crate::android::jni::objects::JString,
+        ) -> u8 {
+            $crate::android::boot(env, service, dir, include_str!("../addon.json"), $factory())
+                .is_ok() as u8
+        }
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_cloud_gitwide_ampverse_addon_AmpAddonService_dispatch(
+            env: $crate::android::jni::JNIEnv,
+            _service: $crate::android::jni::objects::JObject,
+            bytes: $crate::android::jni::objects::JByteArray,
+        ) -> *mut std::ffi::c_void {
+            $crate::android::dispatch(env, bytes)
+                .unwrap_or(std::ptr::null_mut())
+                .cast()
+        }
+    };
+}
+struct Session {
+    runtime: tokio::runtime::Runtime,
+    core: Core,
+    id: String,
+}
+static SESSION: OnceLock<Session> = OnceLock::new();
+const LIMIT: usize = 512 * 1024;
+pub fn boot(
+    mut env: JNIEnv,
+    service: JObject,
+    dir: JString,
+    data: &str,
+    engines: Vec<Box<dyn Engine>>,
+) -> Option<()> {
+    if SESSION.get().is_some() {
+        return Some(());
+    }
+    let path: String = env.get_string(&dir).ok()?.into();
+    let manifest: Value = serde_json::from_str(data).ok()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .ok()?;
+    let (core, mut calls) = runtime
+        .block_on(start(path.into(), &manifest, engines))
+        .ok()?;
+    let vm = Arc::new(env.get_java_vm().ok()?);
+    let target = env.new_global_ref(service).ok()?;
+    let mut events = core.subscribe();
+    runtime.spawn(async move{
+ loop{
+ let (msg,reply)=tokio::select!{
+ Some((r,tx))=calls.recv()=>(Envelope::Request(r),Some(tx)),
+ event=events.recv()=>match event{Ok(a)=>(Envelope::Announcement(a),None),Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>continue,Err(_)=>break}
+ };
+ let send=||->Option<Outcome>{
+ let bytes=serde_json::to_vec(&msg).ok()?;
+ if bytes.len()>LIMIT{return None}
+ let mut env=vm.attach_current_thread().ok()?;
+ let arg=env.byte_array_from_slice(&bytes).ok()?;
+ let result=env.call_method(&target,"forward","([B)[B",&[JValue::Object(&arg)]).ok()?.l().ok()?;
+ if result.is_null(){return None}
+ let data=env.convert_byte_array(JByteArray::from(result)).ok()?;
+ let Envelope::Reply(r)=serde_json::from_slice(&data).ok()? else{return None};
+ Some(r.outcome)
+ };
+ let result=send();
+ if let Some(tx)=reply{let _=tx.send(result.unwrap_or_else(||Outcome::error(ErrorCode::Failed,"Host unavailable.")));}
+ }
+ });
+    SESSION
+        .set(Session {
+            runtime,
+            core,
+            id: manifest["id"].as_str()?.to_owned(),
+        })
+        .ok()
+}
+pub fn dispatch(env: JNIEnv, bytes: JByteArray) -> Option<jni::sys::jbyteArray> {
+    let s = SESSION.get()?;
+    let input = env.convert_byte_array(bytes).ok()?;
+    if input.len() > LIMIT {
+        return None;
+    }
+    let Envelope::Request(mut req) = serde_json::from_slice(&input).ok()? else {
+        return None;
+    };
+    if req.engine.as_str() != s.id && !(s.id == "dj" && req.engine.as_str() == "dj.ai") {
+        return None;
+    }
+    if s.id == "dj"
+        && let Some(m) = req.method.strip_prefix("ai.")
+    {
+        req.engine = "dj.ai".parse().ok()?;
+        req.method = m.into();
+    }
+    let reply = s.runtime.block_on(s.core.request(req, Origin::LocalUi));
+    let data = serde_json::to_vec(&Envelope::Reply(reply)).ok()?;
+    if data.len() > LIMIT {
+        return None;
+    }
+    Some(env.byte_array_from_slice(&data).ok()?.into_raw())
+}

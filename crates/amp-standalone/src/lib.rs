@@ -1,3 +1,6 @@
+pub use amp_engine_sdk::Engine;
+#[cfg(target_os = "android")]
+pub mod android;
 use amp_addon_runtime::{Reader, send};
 use amp_core::Core;
 use amp_engine_sdk::*;
@@ -78,29 +81,7 @@ async fn session(name: &str, engines: Vec<Box<dyn Engine>>) -> io::Result<()> {
     {
         return Err(invalid());
     }
-    let core = Core::new(dir)?;
-    let (calls, mut calls_rx) = mpsc::channel(32);
-    for (engine, methods) in [
-        ("library", "song songs stats artwork"),
-        (
-            "player",
-            "play pause stop next previous seek queue set_queue enqueue",
-        ),
-        ("playlists", "list get play"),
-    ] {
-        if manifest["uses"].get(engine).is_some() {
-            core.install_dyn(Box::new(Parent {
-                id: engine.parse().map_err(|_| invalid())?,
-                methods: methods.split_whitespace().map(str::to_string).collect(),
-                calls: calls.clone(),
-            }))
-            .await
-            .map_err(|_| invalid())?;
-        }
-    }
-    for engine in engines {
-        core.install_dyn(engine).await.map_err(|_| invalid())?;
-    }
+    let (core, mut calls_rx) = start(dir, &manifest, engines).await?;
     let mut pending = std::collections::BTreeMap::<u64, oneshot::Sender<Outcome>>::new();
     let mut serial = 0;
     let mut tasks = tokio::task::JoinSet::new();
@@ -139,4 +120,36 @@ async fn session(name: &str, engines: Vec<Box<dyn Engine>>) -> io::Result<()> {
     }
     core.stop().await;
     Ok(())
+}
+
+async fn start(
+    dir: PathBuf,
+    manifest: &Value,
+    engines: Vec<Box<dyn Engine>>,
+) -> io::Result<(Core, mpsc::Receiver<Call>)> {
+    let core = Core::new(dir)?;
+    let (calls, calls_rx) = mpsc::channel(32);
+    for (engine, methods) in [
+        ("genius", "result"),
+        ("library", "song songs stats artwork"),
+        (
+            "player",
+            "play pause stop next previous seek queue set_queue enqueue",
+        ),
+        ("playlists", "list get play"),
+    ] {
+        if manifest["uses"].get(engine).is_some() {
+            core.install_dyn(Box::new(Parent {
+                id: engine.parse().map_err(|_| invalid())?,
+                methods: methods.split_whitespace().map(str::to_string).collect(),
+                calls: calls.clone(),
+            }))
+            .await
+            .map_err(|_| invalid())?;
+        }
+    }
+    for engine in engines {
+        core.install_dyn(engine).await.map_err(|_| invalid())?;
+    }
+    Ok((core, calls_rx))
 }

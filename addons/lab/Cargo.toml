@@ -8,6 +8,10 @@ publish = false
 name = "lab"
 path = "src/main.rs"
 
+[lib]
+name = "amp_addon_lab"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 amp-standalone = { path = "../../crates/amp-standalone" }
 amp-lab = { path = "../../crates/engines/lab" }
