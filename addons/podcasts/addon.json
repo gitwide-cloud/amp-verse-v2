@@ -1,0 +1,133 @@
+{
+  "api": 1,
+  "id": "podcasts",
+  "name": "Podcasts",
+  "title": "PODCASTS",
+  "icon_letter": "P",
+  "version": "2.0.0-alpha.23",
+  "publisher": {
+    "name": "AMP Verse"
+  },
+  "description": "Podcasts standalone engine for AMP Verse testing.",
+  "provides": [
+    "engine"
+  ],
+  "entry": {
+    "windows-x64": "bin/windows-x64/podcasts.exe",
+    "linux-x64": "bin/linux-x64/podcasts"
+  },
+  "uses": {
+    "player": "*"
+  },
+  "exports": [
+    {
+      "name": "search",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "suggested",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "subscribe",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "unsubscribe",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "list",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "episodes",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "refresh",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "download",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "downloads",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "delete_download",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "play",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "set_progress",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    }
+  ],
+  "permissions": [
+    {
+      "name": "net.internet",
+      "why": "Connect to the services selected by the user."
+    },
+    {
+      "name": "player.control",
+      "why": "Start playback on request."
+    }
+  ],
+  "min_app": "2.0.0-alpha.22",
+  "files": {},
+  "size_bytes": 0
+}

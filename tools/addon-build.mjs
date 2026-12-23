@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { constants, copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { testPackage } from './addon-test.mjs'
 import { discover } from './addon-index.mjs'
 import { stage } from './addon-stage.mjs'
 
@@ -25,6 +26,7 @@ export function build(source, cli, output) {
     const archive = join(work, job.name)
     execFileSync(cli, ['pack', dest, '--out', archive, '--catalog-id', id], { stdio: 'inherit' })
     execFileSync(cli, ['check', archive, '--catalog-id', id], { stdio: 'inherit' })
+    if (process.env.AMP_TEST_ADDON_DIR) testPackage(id, binary, cli, process.env.AMP_TEST_ADDON_DIR)
     const file = join(output, job.name)
     copyFileSync(archive, file, constants.COPYFILE_EXCL)
     return file

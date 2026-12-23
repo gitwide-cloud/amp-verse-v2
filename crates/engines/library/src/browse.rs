@@ -95,6 +95,166 @@ fn hidden(name: &str, _m: &fs::Metadata) -> bool {
         .any(|s| name.eq_ignore_ascii_case(s))
 }
 
+fn excluded(path: &Path, profile: &Path) -> bool {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    path == profile
+        || name.starts_with("program files")
+        || matches!(name.as_str(), "windows" | "appdata" | "proc" | "sys")
+        || (matches!(name.as_str(), "data" | "obb")
+            && path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|p| p.eq_ignore_ascii_case("android")))
+}
+
+fn tally(root: &Path, depth: u8, end: Instant, profile: &Path) -> u32 {
+    let mut n = 0;
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if Instant::now() >= end || n >= 999 {
+            break;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if link(&meta) || hidden(&entry.file_name().to_string_lossy(), &meta) {
+            continue;
+        }
+        if meta.is_file() && audio(&path) {
+            n += 1
+        } else if depth < 4 && meta.is_dir() && !excluded(&path, profile) {
+            n += tally(&path, depth + 1, end, profile);
+        }
+    }
+    n.min(999)
+}
+
+fn discover(roots: Vec<Place>, added: &Folders, profile: &Path, end: Instant) -> MusicSearch {
+    let mut folders = Vec::<MusicCandidate>::new();
+    let network: Vec<_> = roots
+        .iter()
+        .filter(|r| matches!(r.kind, PlaceKind::Network))
+        .map(|r| PathBuf::from(&r.path))
+        .collect();
+    let registered: Vec<_> = added.keys().map(|p| PathBuf::from(display(p))).collect();
+    let mut consider = |path: PathBuf, songs: Option<u32>| {
+        if songs.is_some_and(|n| n < 20) || folders.iter().any(|f| path.starts_with(&f.path)) {
+            return;
+        }
+        folders.retain(|f| !Path::new(&f.path).starts_with(&path));
+        folders.push(MusicCandidate {
+            added: registered.iter().any(|p| path.starts_with(p)),
+            path: display(&path),
+            songs,
+        });
+    };
+    for p in &network {
+        consider(p.clone(), None)
+    }
+    for r in roots {
+        if Instant::now() >= end {
+            break;
+        }
+        let path = PathBuf::from(&r.path);
+        if matches!(r.kind, PlaceKind::Root | PlaceKind::Network)
+            || network.iter().any(|p| path.starts_with(p))
+        {
+            continue;
+        }
+        if cfg!(windows) && r.path.starts_with(r"\\") {
+            consider(path, None);
+            continue;
+        }
+        let Ok(m) = path.symlink_metadata() else {
+            continue;
+        };
+        if link(&m) || excluded(&path, profile) {
+            continue;
+        }
+        if matches!(r.kind, PlaceKind::Home | PlaceKind::Drive) {
+            for e in fs::read_dir(&path).into_iter().flatten().flatten() {
+                if Instant::now() >= end {
+                    break;
+                }
+                let Ok(meta) = e.metadata() else { continue };
+                if !meta.is_dir()
+                    || link(&meta)
+                    || hidden(&e.file_name().to_string_lossy(), &meta)
+                    || excluded(&e.path(), profile)
+                {
+                    continue;
+                }
+                consider(e.path(), Some(tally(&e.path(), 1, end, profile)));
+            }
+        } else {
+            let n = tally(&path, 1, end, profile);
+            consider(path, Some(n));
+        }
+    }
+    folders.sort_by_key(|f| std::cmp::Reverse(f.songs));
+    folders.truncate(20);
+    MusicSearch {
+        folders,
+        partial: Instant::now() >= end,
+    }
+}
+
+pub(super) async fn find_music(added: Folders, data: PathBuf) -> Result<Value, ApiError> {
+    let end = Instant::now() + Duration::from_secs(30);
+    tokio::task::spawn_blocking(move || {
+        let profile = data.ancestors().nth(2).unwrap_or(&data);
+        json!(discover(
+            places(&Folders::new(), dirs::audio_dir()),
+            &added,
+            profile,
+            end
+        ))
+    })
+    .await
+    .map_err(|_| timeout())
+}
+
+#[test]
+fn find_music_filters_and_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for (folder, n) in [
+        ("Music/a", 12),
+        ("Music/b", 13),
+        (".hidden", 25),
+        ("Docs", 0),
+        ("deep/a/b/c/d", 25),
+        ("profile", 25),
+    ] {
+        let path = home.join(folder);
+        fs::create_dir_all(&path).unwrap();
+        for i in 0..n {
+            fs::write(path.join(format!("{i}.mp3")), []).unwrap();
+        }
+    }
+    let roots = || {
+        vec![Place {
+            name: "Home".into(),
+            kind: PlaceKind::Home,
+            path: display(home),
+            added: false,
+        }]
+    };
+    let added = Folders::from([(home.join("Music"), String::new())]);
+    let result = discover(
+        roots(),
+        &added,
+        &home.join("profile"),
+        Instant::now() + Duration::from_secs(10),
+    );
+    assert_eq!(result.folders.len(), 1);
+    assert_eq!(result.folders[0].songs, Some(25));
+    assert!(result.folders[0].added);
+    assert!(discover(roots(), &added, home, Instant::now()).partial);
+}
+
 fn count(path: &Path, end: Instant) -> Option<u32> {
     if Instant::now() >= end || link(&path.symlink_metadata().ok()?) {
         return None;
@@ -157,7 +317,35 @@ fn drives() -> Vec<(String, PathBuf, PlaceKind)> {
         })
         .collect()
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+fn drives() -> Vec<(String, PathBuf, PlaceKind)> {
+    let mut roots = vec![
+        (
+            "Music".into(),
+            PathBuf::from("/storage/emulated/0/Music"),
+            PlaceKind::Music,
+        ),
+        (
+            "Downloads".into(),
+            PathBuf::from("/storage/emulated/0/Download"),
+            PlaceKind::Downloads,
+        ),
+        (
+            "Phone storage".into(),
+            PathBuf::from("/storage/emulated/0"),
+            PlaceKind::Drive,
+        ),
+    ];
+    for e in fs::read_dir("/storage").into_iter().flatten().flatten() {
+        if !matches!(e.file_name().to_str(), Some("self" | "emulated"))
+            && e.file_type().is_ok_and(|t| t.is_dir())
+        {
+            roots.push(("SD card".into(), e.path(), PlaceKind::Drive));
+        }
+    }
+    roots
+}
+#[cfg(not(any(windows, target_os = "android")))]
 fn drives() -> Vec<(String, PathBuf, PlaceKind)> {
     let mut roots = vec![("/".into(), PathBuf::from("/"), PlaceKind::Root)];
     #[cfg(target_os = "linux")]
@@ -208,6 +396,9 @@ fn places(folders: &Folders, music: Option<PathBuf>) -> Vec<Place> {
             true,
         )
     }
+    #[cfg(target_os = "android")]
+    let _ = music;
+    #[cfg(not(target_os = "android"))]
     for (name, path, kind) in [
         ("Music", music, PlaceKind::Music),
         ("Home", dirs::home_dir(), PlaceKind::Home),

@@ -38,3 +38,13 @@ To upload the native package, run `amp-addon publish addons/lab` in a clean chec
 ### Local catalog signing
 
 Pedro supplies the public key in `addons/index.pub` and keeps the private key outside the checkout. From a clean trusted release checkout with Node 24, GitHub CLI and minisign, run `amp-addon index --sign <key-file>` after all platform packages have been published. The command downloads the exact versioned assets, checks the packages, signs the index, verifies it against the host public key, and publishes the pair and both builder files to `addon-index`. It refuses the placeholder public key. A partial upload may temporarily leave a mismatched pair. Clients reject that pair and retain the last verified catalog.
+
+## Standalone engine tests
+
+Cast, DJ, Downloader, Lab, Podcasts and Remote each build a native process. DJ includes its automation engine. Lab includes filters. Remote includes Discord. The manager starts the process only after enable. Each package has an isolated profile. The catalog requires a trusted minisign key before distribution through Browse.
+
+For a local test, build amp-addon-cli and the requested amp-package-<id> with Cargo, then run Node 24 from the repository root with an existing empty output folder. For example, on Windows run
+`node tools/addon-test.mjs lab target/debug/lab.exe target/debug/amp-addon.exe output`.
+The command stages the actual binary under a Community test ID, checks the package, imports it into a temporary manager, enables it, calls a method and disables it. Only run it with a trusted build.
+
+The test IDs do not replace built-in modules. The original screens remain bound to their existing IDs. Alpha 22 supports request/reply calls with a five-second proxy deadline. Live event forwarding, cross-module calls outside the host permission list and Android service execution are not covered by these packages. Downloader requires a configured provider for real downloads.

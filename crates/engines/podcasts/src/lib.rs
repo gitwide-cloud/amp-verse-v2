@@ -10,6 +10,7 @@ pub fn supported(p: &Path) -> bool {
 }
 
 pub mod cache;
+mod discovery;
 mod engine;
 pub mod transfer;
 pub mod wire;

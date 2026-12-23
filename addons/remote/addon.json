@@ -1,0 +1,194 @@
+{
+  "api": 1,
+  "id": "remote",
+  "name": "Remote",
+  "title": "REMOTE",
+  "icon_letter": "R",
+  "version": "2.0.0-alpha.23",
+  "publisher": {
+    "name": "AMP Verse"
+  },
+  "description": "Remote standalone engine for AMP Verse testing.",
+  "provides": [
+    "engine"
+  ],
+  "entry": {
+    "windows-x64": "bin/windows-x64/remote.exe",
+    "linux-x64": "bin/linux-x64/remote"
+  },
+  "uses": {
+    "library": "*",
+    "player": "*"
+  },
+  "exports": [
+    {
+      "name": "control_status",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "enable_control",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "disable_control",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "session_start",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "session_stop",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "session_set",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "session_link",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "session_status",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "guests",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "approve",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "play_next",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "play_now",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "remove_request",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "block",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "discord.pair_code",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "discord.status",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "discord.unpair",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "discord.set_roles",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    }
+  ],
+  "permissions": [
+    {
+      "name": "library.read",
+      "why": "Look up tracks selected in AMP Verse."
+    },
+    {
+      "name": "player.control",
+      "why": "Start playback on request."
+    },
+    {
+      "name": "net.lan",
+      "why": "Connect to devices on the local network."
+    },
+    {
+      "name": "net.internet",
+      "why": "Connect to the services selected by the user."
+    },
+    {
+      "name": "discord",
+      "why": "Connect guest requests to the shared bot."
+    }
+  ],
+  "min_app": "2.0.0-alpha.22",
+  "files": {},
+  "size_bytes": 0
+}

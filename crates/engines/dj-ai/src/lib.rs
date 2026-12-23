@@ -76,6 +76,7 @@ async fn track(ctx: &Ctx, song: &str) -> Result<Value> {
 pub struct DjAi {
     queue: Queue,
     style: String,
+    suspended: Option<String>,
     current: Option<String>,
     remaining: VecDeque<String>,
     on_b: bool,
@@ -117,8 +118,13 @@ impl DjAi {
     }
     fn halt(&mut self, ctx: &Ctx, manual: bool) {
         self.cancel_timer();
-        self.current = None;
-        self.remaining.clear();
+        if manual {
+            self.suspended = self.current.take();
+        } else {
+            self.current = None;
+            self.suspended = None;
+            self.remaining.clear();
+        }
         self.next.clear();
         self.manual = manual;
         self.requested.clear();
@@ -151,6 +157,7 @@ impl DjAi {
         }
         dj(ctx, "set_auto", json!({"on":true})).await?;
         self.on_b = false;
+        self.suspended = None;
         self.current = Some(first.clone());
         self.remaining = songs;
         self.manual = false;
@@ -169,6 +176,35 @@ impl DjAi {
         if self.current.is_some() {
             self.monitor(ctx.clone());
         }
+        Ok(self.plan())
+    }
+    async fn resume(&mut self, ctx: &Ctx) -> Result<Value> {
+        let song = self.suspended.as_ref().ok_or_else(bad)?;
+        let state = dj(ctx, "state", json!({})).await?;
+        if state["transitioning"] == true {
+            return Err(busy());
+        }
+        let active = |deck: &str| state[deck]["playing"] == true;
+        let deck = match (active("a"), active("b")) {
+            (true, false) => "a",
+            (false, true) => "b",
+            _ => return Err(busy()),
+        };
+        if state[deck]["song"].as_str() != Some(song.as_str()) {
+            return Err(bad());
+        }
+        dj(ctx, "set_auto", json!({"on":true})).await?;
+        self.on_b = deck == "b";
+        self.current = self.suspended.take();
+        self.manual = false;
+        if let Err(e) = self.schedule(ctx, false).await {
+            let _ = dj(ctx, "set_auto", json!({"on":false})).await;
+            if self.current.is_some() {
+                self.halt(ctx, true);
+            }
+            return Err(e);
+        }
+        self.monitor(ctx.clone());
         Ok(self.plan())
     }
     async fn end(&mut self, ctx: &Ctx) -> Result<()> {
@@ -399,6 +435,7 @@ impl DjAi {
             return Err(denied());
         }
         match req.method.as_str() {
+            "resume" => self.resume(ctx).await,
             "start" => self.begin(ctx, parse(req.params)?).await,
             "stop" => {
                 self.end(ctx).await?;
@@ -429,6 +466,7 @@ impl Engine for DjAi {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
                 "start",
+                "resume",
                 "stop",
                 "skip",
                 "plan",

@@ -26,6 +26,7 @@ mod access;
 mod guest;
 #[derive(Default)]
 pub struct Remote {
+    last_connection: Option<u64>,
     guard: access::Guard,
     session: Option<Session>,
 }
@@ -68,6 +69,10 @@ pub struct Block {
 }
 #[derive(Deserialize, Serialize, TS, Clone)]
 pub struct Action {
+    #[serde(skip)]
+    discord: bool,
+    #[serde(skip)]
+    at: u64,
     pub guest: String,
     pub command: String,
     pub item: Option<String>,
@@ -80,6 +85,10 @@ pub struct Link {
 }
 #[derive(Serialize, TS)]
 pub struct Waiting {
+    pub via: String,
+    #[ts(type = "number")]
+    pub at: u64,
+    pub fit: Option<Fit>,
     pub id: String,
     pub song: String,
     pub from: String,
@@ -88,7 +97,19 @@ pub struct Waiting {
 pub struct SelectRequest {
     pub request: String,
 }
+#[derive(Serialize, TS)]
+pub struct Fit {
+    pub text: String,
+    pub tone: String,
+}
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 struct Session {
+    started: u64,
     waiting: Vec<Waiting>,
     switches: Switches,
     guests: BTreeSet<String>,
@@ -216,6 +237,9 @@ impl Session {
             ok(ctx.ask("library", "song", json!({"id":song})).await)?;
             let id = format!("{:032x}", rand::random::<u128>());
             self.waiting.push(Waiting {
+                via: if a.discord { "discord" } else { "qr" }.into(),
+                at: a.at,
+                fit: None,
                 id: id.clone(),
                 song,
                 from: a.guest,
@@ -279,7 +303,9 @@ impl Remote {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| failed())?
                 .as_secs(),
-        )
+        )?;
+        self.last_connection = Some(now_ms());
+        Ok(())
     }
     async fn run(&mut self, r: Request, ctx: &Ctx) -> Result<Value> {
         let m = r.method.as_str();
@@ -343,6 +369,9 @@ impl Remote {
             _ => return Err(denied()),
         }
         match m {
+            "control_status" => Ok(
+                json!({"on":ctx.data_dir().join("remote.phc").is_file(),"last_connection":self.last_connection}),
+            ),
             "enable_control" => {
                 std::fs::create_dir_all(ctx.data_dir()).map_err(|_| failed())?;
                 access::Guard::set(&ctx.data_dir(), &parse::<Control>(p)?.password)?;
@@ -361,6 +390,7 @@ impl Remote {
                 let web = guest::Web::start(ctx.clone()).await?;
                 let link = json!(web.link);
                 self.session = Some(Session {
+                    started: now_ms(),
                     switches,
                     web,
                     guests: BTreeSet::new(),
@@ -371,7 +401,9 @@ impl Remote {
                 Ok(link)
             }
             "session_status" => Ok(match &self.session {
-                Some(s) => json!({"running":true,"switches":s.switches,"link":s.web.link}),
+                Some(s) => {
+                    json!({"running":true,"started":s.started,"switches":s.switches,"link":s.web.link})
+                }
                 None => json!({"running":false,"switches":Switches::default()}),
             }),
             "session_stop" => {
@@ -415,15 +447,17 @@ impl Remote {
                         session.pending.remove(id);
                         Ok(result)
                     }
-                    "discord_command" => session.command(parse(p)?, ctx, false).await,
-                    "guest_command" => {
-                        if p["session"] != session.web.id {
+                    "discord_command" | "guest_command" => {
+                        if m == "guest_command" && p["session"] != session.web.id {
                             return Err(denied());
                         }
-                        if p["command"] == "poll" {
+                        if m == "guest_command" && p["command"] == "poll" {
                             return Ok(json!(session.switches));
                         }
-                        session.command(parse(p)?, ctx, false).await
+                        let mut action: Action = parse(p)?;
+                        action.discord = m == "discord_command";
+                        action.at = now_ms();
+                        session.command(action, ctx, false).await
                     }
                     _ => Err(bad()),
                 };
@@ -447,6 +481,7 @@ impl Engine for Remote {
             depends_on: vec![],
             methods: [
                 "apply_control",
+                "control_status",
                 "enable_control",
                 "disable_control",
                 "session_start",

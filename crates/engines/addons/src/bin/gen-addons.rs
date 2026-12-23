@@ -21,6 +21,7 @@ fn main() {
         Grant::decl(&c),
         PermissionInfo::decl(&c),
         AddonState::decl(&c),
+        PendingUpdate::decl(&c),
         AddonInfo::decl(&c),
         UpdateApproval::decl(&c),
         UpdateRequest::decl(&c),

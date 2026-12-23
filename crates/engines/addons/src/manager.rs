@@ -99,9 +99,11 @@ impl Manager {
             })
             .collect();
         json!(AddonInfo {
+            update: None,
             warnings: p.warnings.clone(),
             id: p.id.clone(),
             name: p.name.clone(),
+            icon_letter: p.icon_letter.clone(),
             version: p.version.clone(),
             publisher: p.publisher.clone(),
             description: p.description.clone(),
@@ -184,7 +186,10 @@ impl Manager {
                 .iter()
                 .map(|(id, r)| {
                     let mut info = self.info(&approved(r, id)?, Some(r));
-                    if updates.contains_key(id.as_str()) && info["state"] != "unavailable" {
+                    if let Some(update) = updates.get(id.as_str())
+                        && info["state"] != "unavailable"
+                    {
+                        info["update"] = json!(update);
                         info["state"] = json!(AddonState::UpdateReady);
                     }
                     Ok(info)

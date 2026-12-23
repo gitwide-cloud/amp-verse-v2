@@ -22,6 +22,7 @@ amp-addon-runtime = { path = "../amp-addon-runtime" }
 amp-core={path="../amp-core"}
 amp-library={path="../engines/library"}
 amp-pcm={path="../amp-pcm",features=["fixture"]}
+amp-playlists={path="../engines/playlists"}
 amp-player={path="../engines/player"}
 tokio={version="1",features=["rt-multi-thread","macros","fs"]}
 tempfile = "3"

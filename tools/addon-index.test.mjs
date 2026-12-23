@@ -27,6 +27,8 @@ test('catalog is assembled from complete checked platform packages', async t => 
   const manifest = join(stage, 'addon.json')
   const data = JSON.parse(readFileSync(manifest))
   data.id = 'lab'
+  data.icon_letter = 'LY'
+  data.notes = 'New filters'
   const [platform, exe] = Object.entries(data.entry)[0]
   writeFileSync(join(stage, exe), 'inert test fixture')
   writeFileSync(manifest, JSON.stringify(data))
@@ -49,6 +51,8 @@ test('catalog is assembled from complete checked platform packages', async t => 
   assert.throws(build, /EEXIST/)
   run('pack', dest, '--out', archive, '--catalog-id', 'lab')
   const { addons: [entry] } = await assemble(src, output, cli)
+  assert.equal(entry.icon_letter, 'LY')
+  assert.equal(entry.notes, data.notes)
   assert.equal(entry.size, readFileSync(archive).length)
   assert.equal(entry.platforms[platform].sha256, createHash('sha256').update(readFileSync(archive)).digest('hex'))
   assert(entry.platforms[platform].url.endsWith('/addon-lab-v' + data.version + '/' + job.name))
