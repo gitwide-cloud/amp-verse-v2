@@ -42,7 +42,7 @@
 
 <style>
   .layer { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; }
-  .scrim { position: absolute; inset: 0; border: 0; background: var(--amp-scrim); }
+  .scrim { position: absolute; inset: 0; border: 0; background: var(--amp-scrim); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
   .box {
     position: relative; width: 100%; background: var(--amp-panel); border: 1px solid var(--amp-border);
     border-radius: var(--amp-radius-lg); box-shadow: var(--amp-shadow-menu); padding: 20px;
