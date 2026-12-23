@@ -54,6 +54,31 @@ pub fn boot(
         manifest["uses"]["genius"] = json!("*");
         manifest["uses"]["lab"] = json!("*");
     }
+    // A standalone Service has no Tauri activity to initialize CPAL's NDK context.
+    static APPLICATION: OnceLock<jni::objects::GlobalRef> = OnceLock::new();
+    let vm = Arc::new(env.get_java_vm().ok()?);
+    let app = env
+        .call_method(
+            &service,
+            "getApplicationContext",
+            "()Landroid/content/Context;",
+            &[],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    let reference = env.new_global_ref(app).ok()?;
+    APPLICATION.get_or_init(|| {
+        // SAFETY: Service.onCreate runs once on the main thread in a dedicated process.
+        // The global application reference and VM stay valid until process exit.
+        unsafe {
+            ndk_context::initialize_android_context(
+                vm.get_java_vm_pointer().cast(),
+                reference.as_obj().as_raw().cast(),
+            );
+        }
+        reference
+    });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -63,7 +88,6 @@ pub fn boot(
     let (core, mut calls) = runtime
         .block_on(start(path.into(), &manifest, engines))
         .ok()?;
-    let vm = Arc::new(env.get_java_vm().ok()?);
     let target = env.new_global_ref(service).ok()?;
     let mut events = core.subscribe();
     runtime.spawn(async move {

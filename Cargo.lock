@@ -646,6 +646,7 @@ dependencies = [
  "amp-lab-dsp",
  "async-trait",
  "jni 0.21.1",
+ "ndk-context",
  "serde_json",
  "tempfile",
  "tokio",

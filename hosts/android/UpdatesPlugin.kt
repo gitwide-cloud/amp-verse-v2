@@ -154,6 +154,12 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                         val test = """{"kind":"request","engine":"$id","method":"$method","params":{},"id":1}"""
                         val probe = org.json.JSONObject(String(service.call(test.toByteArray()), Charsets.UTF_8))
                         require(probe.getLong("id") == 1L && probe.has("ok"))
+                        if (id == "dj") {
+                            // Enumerating outputs needs the service process's own Android context.
+                            val devices = """{"kind":"request","engine":"dj","method":"outputs","params":{},"id":2}"""
+                            val answer = org.json.JSONObject(String(service.call(devices.toByteArray()), Charsets.UTF_8))
+                            require(answer.getLong("id") == 2L && answer.getJSONArray("ok").length() > 0)
+                        }
                         android.util.Log.i("AmpAddons", "$id ready")
                         if (connections[id] === this && finished.compareAndSet(false,true)) {
                             services[id] = service
