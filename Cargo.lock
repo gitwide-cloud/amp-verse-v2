@@ -77,6 +77,7 @@ dependencies = [
  "amp-library",
  "amp-pcm",
  "amp-player",
+ "amp-playlists",
  "axum",
  "png",
  "serde_json",
@@ -438,6 +439,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-package-cast"
+version = "2.0.0-alpha.23"
+dependencies = [
+ "amp-cast",
+ "amp-standalone",
+]
+
+[[package]]
+name = "amp-package-dj"
+version = "2.0.0-alpha.23"
+dependencies = [
+ "amp-dj",
+ "amp-dj-ai",
+ "amp-standalone",
+]
+
+[[package]]
+name = "amp-package-downloader"
+version = "2.0.0-alpha.23"
+dependencies = [
+ "amp-downloader",
+ "amp-standalone",
+]
+
+[[package]]
+name = "amp-package-lab"
+version = "2.0.0-alpha.23"
+dependencies = [
+ "amp-lab",
+ "amp-standalone",
+]
+
+[[package]]
+name = "amp-package-podcasts"
+version = "2.0.0-alpha.23"
+dependencies = [
+ "amp-podcasts",
+ "amp-standalone",
+]
+
+[[package]]
+name = "amp-package-remote"
+version = "2.0.0-alpha.23"
+dependencies = [
+ "amp-discord",
+ "amp-remote",
+ "amp-standalone",
+]
+
+[[package]]
 name = "amp-pcm"
 version = "2.0.0-alpha.10"
 dependencies = [
@@ -579,6 +630,18 @@ dependencies = [
  "serde_json",
  "tokio",
  "ts-rs",
+]
+
+[[package]]
+name = "amp-standalone"
+version = "2.0.0-alpha.23"
+dependencies = [
+ "amp-addon-runtime",
+ "amp-core",
+ "amp-engine-sdk",
+ "async-trait",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

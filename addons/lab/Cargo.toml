@@ -1,0 +1,13 @@
+[package]
+name = "amp-package-lab"
+version = "2.0.0-alpha.23"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "lab"
+path = "src/main.rs"
+
+[dependencies]
+amp-standalone = { path = "../../crates/amp-standalone" }
+amp-lab = { path = "../../crates/engines/lab" }

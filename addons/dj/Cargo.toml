@@ -1,0 +1,14 @@
+[package]
+name = "amp-package-dj"
+version = "2.0.0-alpha.23"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "dj"
+path = "src/main.rs"
+
+[dependencies]
+amp-standalone = { path = "../../crates/amp-standalone" }
+amp-dj = { path = "../../crates/engines/dj" }
+amp-dj-ai = { path = "../../crates/engines/dj-ai" }
