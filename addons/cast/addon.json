@@ -1,0 +1,99 @@
+{
+  "api": 1,
+  "id": "cast",
+  "name": "Cast",
+  "title": "CAST",
+  "icon_letter": "C",
+  "version": "2.0.0-alpha.23",
+  "publisher": {
+    "name": "AMP Verse"
+  },
+  "description": "Cast standalone engine for AMP Verse testing.",
+  "provides": [
+    "engine"
+  ],
+  "entry": {
+    "windows-x64": "bin/windows-x64/cast.exe",
+    "linux-x64": "bin/linux-x64/cast"
+  },
+  "uses": {},
+  "exports": [
+    {
+      "name": "outputs",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "start",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "stop",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "set_volume",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "set_delay",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "obs_feed_url",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "amp_feed_url",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "push_pcm",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    }
+  ],
+  "permissions": [
+    {
+      "name": "net.lan",
+      "why": "Connect to devices on the local network."
+    },
+    {
+      "name": "audio.output",
+      "why": "Send audio to the selected outputs."
+    }
+  ],
+  "min_app": "2.0.0-alpha.22",
+  "files": {},
+  "size_bytes": 0
+}

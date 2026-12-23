@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0-alpha.19",
+  "version": "2.0.0-alpha.22",
   "productName": "AMP Verse v2",
   "identifier": "cloud.gitwide.ampverse.v2",
   "build": {
@@ -36,7 +36,7 @@
     ],
     "android": {
       "minSdkVersion": 26,
-      "versionCode": 19
+      "versionCode": 22
     }
   }
 }

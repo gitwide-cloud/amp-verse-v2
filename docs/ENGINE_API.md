@@ -509,3 +509,25 @@ Update contains tag, filename in name, size in bytes, sha256 and release notes i
 `addons.catalog {}` accepts LocalUi only with a 25,000 ms timeout. It returns `{addons, cached, warning}`. Entries include the published ID, name, version, minimum app version, providers, permissions, package size and per-platform release assets. This endpoint never starts or installs a program. With a configured public key, the manager also refreshes in the background when the verified cache reaches 24 hours old or is missing. A failed background attempt waits a day before retrying. Manual checks remain available.
 
 The desktop and server fetch the official GitHub release index and its detached minisign signature on demand. The host verifies the raw bytes before reading the JSON. Offline fallback rechecks the signed cache using the current embedded public key. Invalid responses leave the cache untouched. Without a public key the result is empty with a warning. Replace the placeholder in addons/index.pub with Pedro's complete minisign public file before building a trusted catalog client. The private key stays outside the repository.
+
+### Alpha 20
+
+- playlists.get accepts optional offset and limit and returns total alongside song_ids. Manual paths and smart rules resolve against the in-memory Library index. Concurrent page reads are capped at eight per engine.
+- podcasts.search accepts {query} and podcasts.suggested accepts {}. Both return up to 25 discovery results with title, author, artwork, feed_url and url. Local UI, 65 seconds. Suggestions cache for a day.
+- Android asks for music access on folder browsing, adding or rescanning. addons.catalog reports published Android packages and distinguishes an empty catalog from a connection error.
+
+### Library folder discovery
+
+- LocalUi can call library.find_music {} with a 60 second timeout. It returns { folders: [{ path, songs, added }], partial }. At most 20 results, with counts capped at 999. Network drives have a null count. A partial result means the 30 second search budget expired.
+- Desktop and Android expose pick_folder { title, start } through Tauri. Cancellation returns null. On Android the selection must be an external storage document tree and audio access must be granted.
+- Add-on manifests, list and catalog rows support optional icon_letter with one or two uppercase ASCII letters or digits.
+
+### DJ automation
+
+dj.ai.resume {} returns the updated plan after a manual takeover. LocalUi or Engine, 120 seconds. It requires the previous song playing on exactly one active deck with no transition in progress. It preserves the queue without issuing play.
+
+### Cast, Remote and Updates
+
+- cast.set_volume {output, volume} accepts a gain from 0 to 1, saves it by output ID and returns the outputs list. LocalUi, five seconds. cast.outputs and cast.state include kind, volume and nullable note.
+- remote.control_status {} reports on and last_connection (Unix milliseconds or null since start). LocalUi, five seconds. session_status includes started for live sessions. Standalone waiting requests carry via (qr or discord), at in Unix milliseconds and nullable fit.
+- addons.list supplies update with version, notes and new_permissions for update_ready rows. Other rows have null. Only signed catalog data can create an update offer.

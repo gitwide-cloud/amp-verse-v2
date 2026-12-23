@@ -1,0 +1,14 @@
+[package]
+name = "amp-package-remote"
+version = "2.0.0-alpha.23"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "remote"
+path = "src/main.rs"
+
+[dependencies]
+amp-standalone = { path = "../../crates/amp-standalone" }
+amp-remote = { path = "../../crates/engines/remote" }
+amp-discord = { path = "../../crates/engines/discord" }

@@ -49,8 +49,11 @@ export async function assemble(root, artifacts, cli) {
     assert.deepEqual(checked.entry, { [platform]: source.entry[platform] })
     const metadata = { id, version, name: source.name, min_app: source.min_app,
       provides: source.provides, permissions: source.permissions.map(p => p.name) }
+    if (source.icon_letter != null) metadata.icon_letter = source.icon_letter
+    if (checked.icon_letter === null) delete checked.icon_letter
     delete checked.entry
     assert.deepEqual(checked, metadata, 'Package differs from the release manifest')
+    if (typeof source.notes === 'string') metadata.notes = source.notes
     const hash = createHash('sha256')
     for await (const chunk of createReadStream(file)) hash.update(chunk)
     const entry = entries.get(id) ?? { ...metadata, size: 0, platforms: {} }

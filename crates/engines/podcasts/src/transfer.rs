@@ -94,14 +94,18 @@ fn field(res: &Response, key: header::HeaderName) -> Option<&str> {
 }
 
 pub async fn fetch(url: &str) -> Result<String, ApiError> {
+    fetch_limit(url, FEED).await
+}
+pub(crate) async fn fetch_limit(url: &str, limit: usize) -> Result<String, ApiError> {
     timeout(Duration::from_secs(30), async {
         let mut res = request(url, None).await?;
-        if res.status() != StatusCode::OK || res.content_length().is_some_and(|n| n > FEED as u64) {
+        if res.status() != StatusCode::OK || res.content_length().is_some_and(|n| n > limit as u64)
+        {
             return Err(failed());
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(|_| failed())? {
-            if bytes.len() + chunk.len() > FEED {
+            if bytes.len() + chunk.len() > limit {
                 return Err(failed());
             }
             bytes.extend_from_slice(&chunk);

@@ -54,6 +54,11 @@ async fn get(url: &str, seconds: u64) -> Result<reqwest::Response, ApiError> {
     Ok(response)
 }
 async fn check(installed: &str, lite: bool, alpha: bool) -> Result<Option<Update>, ApiError> {
+    let releases = releases().await?;
+    release::select(&releases, installed, lite, alpha)
+        .map_err(|_| fail("Unknown installed version."))
+}
+async fn releases() -> Result<Vec<release::Release>, ApiError> {
     let mut response = get(FEED, 20).await?;
     let mut data = Vec::new();
     while let Some(bytes) = response.chunk().await.map_err(network)? {
@@ -62,10 +67,56 @@ async fn check(installed: &str, lite: bool, alpha: bool) -> Result<Option<Update
         }
         data.extend_from_slice(&bytes);
     }
-    let releases: Vec<release::Release> =
-        serde_json::from_slice(&data).map_err(|_| fail("Invalid release list."))?;
-    release::select(&releases, installed, lite, alpha)
-        .map_err(|_| fail("Unknown installed version."))
+    serde_json::from_slice(&data).map_err(|_| fail("Invalid release list."))
+}
+
+pub async fn android_catalog(installed: &[Value]) -> Result<Value, ApiError> {
+    Ok(apk_catalog(&releases().await?, installed))
+}
+fn apk_catalog(releases: &[release::Release], installed: &[Value]) -> Value {
+    let latest = releases
+        .iter()
+        .filter(|r| !r.draft && r.tag_name.starts_with("v2."))
+        .filter_map(|r| Some((release::version(&r.tag_name).ok()?, r)))
+        .max_by_key(|(version, _)| *version);
+    let mut rows = Vec::new();
+    if let Some((_, release)) = latest {
+        for asset in &release.assets {
+            let Some((id, v)) = asset
+                .name
+                .strip_prefix("amp-verse-addon-")
+                .and_then(|n| n.strip_suffix(".apk"))
+                .and_then(|n| n.split_once('-'))
+            else {
+                continue;
+            };
+            let name = match id {
+                "podcasts" => "Podcasts",
+                "dj" => "DJ",
+                "cast" => "Cast",
+                "remote" => "Remote",
+                "lab" => "Lab",
+                "downloader" => "Downloader",
+                _ => continue,
+            };
+            if !(1..=MAX_INSTALLER).contains(&asset.size)
+                || release::version(v).is_err()
+                || rows.iter().any(|r: &Value| r["id"] == id)
+            {
+                continue;
+            }
+            rows.push(
+                json!({"id":id,"name":name,"version":v.trim_start_matches('v'),"size":asset.size,
+                "apk_url":format!("{BASE}/{}/{}",release.tag_name,asset.name),
+                "installed":installed.iter().any(|row|row["id"]==id),
+                "min_app":"2.0.0","provides":["engine"],"platforms":{},"permissions":[]}),
+            );
+        }
+    }
+    let warning = rows
+        .is_empty()
+        .then_some("No Android add-ons have been published yet.");
+    json!({"addons":rows,"cached":false,"warning":warning})
 }
 
 pub struct Installer {
@@ -265,6 +316,39 @@ impl Engine for Updater {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn android_catalog_accepts_only_official_apks_on_latest_release() {
+        assert_eq!(
+            apk_catalog(&[], &[])["warning"],
+            "No Android add-ons have been published yet."
+        );
+        let r = release::Release {
+            tag_name: "v2.0.0-alpha.20".into(),
+            draft: false,
+            prerelease: true,
+            body: None,
+            assets: [
+                "lab-v2.0.0-alpha.20.apk",
+                "dj-1.0.0-unsigned.apk",
+                "lab-../../file.apk",
+                "other-1.0.0.apk",
+            ]
+            .map(|name| release::Asset {
+                name: format!("amp-verse-addon-{name}"),
+                size: 123,
+                digest: None,
+            })
+            .to_vec(),
+        };
+        let result = apk_catalog(&[r], &[json!({"id":"lab"})]);
+        let rows = result["addons"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["installed"], true);
+        assert_eq!(
+            rows[0]["apk_url"],
+            format!("{BASE}/v2.0.0-alpha.20/amp-verse-addon-lab-v2.0.0-alpha.20.apk")
+        );
+    }
     #[tokio::test]
     async fn manager_routes_only_local_app_commands() {
         let dir = tempfile::tempdir().unwrap();

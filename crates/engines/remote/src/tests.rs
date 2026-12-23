@@ -144,6 +144,12 @@ async fn lan_control_defaults_off_and_disables_immediately() {
             .is_err()
     );
     remote.authenticate(&ctx, ip, &password).unwrap();
+    let status = remote
+        .run(req("control_status", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(status["on"], true);
+    assert!(status["last_connection"].is_number());
     assert!(
         !std::fs::read_to_string(dir.path().join("remote.phc"))
             .unwrap()
@@ -154,6 +160,13 @@ async fn lan_control_defaults_off_and_disables_immediately() {
         .await
         .unwrap();
     assert!(remote.authenticate(&ctx, ip, &password).is_err());
+    assert_eq!(
+        remote
+            .run(req("control_status", json!({})), &ctx)
+            .await
+            .unwrap()["on"],
+        false
+    );
 }
 
 #[tokio::test]
@@ -190,8 +203,16 @@ async fn standalone_queue_keeps_limits_and_retries_failed_dispatch() {
         .unwrap()
         .insert("library.song".into(), Outcome::Ok(json!({"id":"tone"})));
     let mut ids = vec![];
-    for _ in 0..3 {
-        let pending = remote.run(guest("request", "tone"), &ctx).await.unwrap();
+    for i in 0..3 {
+        let mut request = guest("request", "tone");
+        if i == 2 {
+            request.origin = Origin::Engine {
+                engine: "remote".parse().unwrap(),
+            };
+            request.method = "guest_command".into();
+            request.params["session"] = json!(remote.session.as_ref().unwrap().web.id);
+        }
+        let pending = remote.run(request, &ctx).await.unwrap();
         let reply = remote
             .run(local("approve", json!({"id":pending["pending"]})), &ctx)
             .await
@@ -220,6 +241,9 @@ async fn standalone_queue_keeps_limits_and_retries_failed_dispatch() {
     assert_eq!(event.topic, "remote.guests");
     assert_eq!(event.data, view);
     assert_eq!(view["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(view["waiting"][0]["via"], "discord");
+    assert_eq!(view["waiting"][1]["via"], "qr");
+    assert!(view["waiting"][0]["at"].as_u64().unwrap() > 0);
     remote
         .run(local("block", json!({"guest":"sam"})), &ctx)
         .await

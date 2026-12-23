@@ -1,0 +1,13 @@
+[package]
+name = "amp-package-downloader"
+version = "2.0.0-alpha.23"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "downloader"
+path = "src/main.rs"
+
+[dependencies]
+amp-standalone = { path = "../../crates/amp-standalone" }
+amp-downloader = { path = "../../crates/engines/downloader" }

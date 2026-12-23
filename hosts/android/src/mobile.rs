@@ -6,6 +6,34 @@ use tauri::{
     plugin::{Builder, PluginHandle, TauriPlugin},
 };
 
+#[tauri::command]
+pub async fn request_media_permission(app: AppHandle) -> String {
+    app.state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>("mediaPermission", json!({}))
+        .await
+        .unwrap_or_else(|_| "denied".into())
+}
+
+#[tauri::command]
+pub async fn pick_folder(
+    app: AppHandle,
+    title: String,
+    start: Option<String>,
+) -> Result<Option<String>, &'static str> {
+    let path = app
+        .state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>("pickFolder", json!({"title":title, "start":start}))
+        .await
+        .map_err(|_| "Pick a folder on the phone or SD card.")?;
+    if path.is_empty() {
+        return Ok(None);
+    }
+    if request_media_permission(app).await != "granted" {
+        return Err("AMP Verse isn't allowed to read music on this phone.");
+    }
+    Ok(Some(path))
+}
+
 pub fn plugin() -> TauriPlugin<Wry> {
     Builder::new("ampupdates")
         .setup(|app, api| {
@@ -27,10 +55,16 @@ impl Engine for Mobile {
             id: "addons".parse().unwrap(),
             module: None,
             version: env!("CARGO_PKG_VERSION").into(),
-            methods: [MethodSpec::local("list"), MethodSpec::local("catalog")]
-                .into_iter()
-                .chain(app_updates::methods())
-                .collect(),
+            methods: [
+                MethodSpec::local("list"),
+                MethodSpec {
+                    timeout_ms: 25000,
+                    ..MethodSpec::local("catalog")
+                },
+            ]
+            .into_iter()
+            .chain(app_updates::methods())
+            .collect(),
             topics: vec![],
             topic_permissions: Default::default(),
             depends_on: vec!["updater".parse().unwrap()],
@@ -45,17 +79,22 @@ impl Engine for Mobile {
             return reply;
         }
         match req.method.as_str() {
-            "list" => match self
-                .0
-                .run_mobile_plugin_async::<Value>("installed", json!({}))
-                .await
-            {
-                Ok(rows) if rows.is_array() => Outcome::Ok(rows),
-                _ => Outcome::error(ErrorCode::Failed, "Cannot list Android add-ons."),
-            },
-            "catalog" => Outcome::Ok(
-                json!({"addons":[],"cached":false,"warning":"Android add-ons are separate APKs. Desktop packages cannot run on this device."}),
-            ),
+            "list" | "catalog" => {
+                let Ok(Value::Array(rows)) = self
+                    .0
+                    .run_mobile_plugin_async::<Value>("installed", json!({}))
+                    .await
+                else {
+                    return Outcome::error(ErrorCode::Failed, "Cannot list Android add-ons.");
+                };
+                if req.method == "list" {
+                    return Outcome::Ok(Value::Array(rows));
+                }
+                match amp_updater::android_catalog(&rows).await {
+                    Ok(data) => Outcome::Ok(data),
+                    Err(err) => Outcome::Error(err),
+                }
+            }
             _ => Outcome::error(ErrorCode::NotImplemented, "Unavailable on Android."),
         }
     }

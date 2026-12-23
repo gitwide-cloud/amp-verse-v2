@@ -51,6 +51,8 @@ jobs:
           ID: ${{ matrix.id }}
         run: |
           cargo build --locked -p amp-addon-cli
+          mkdir manual-tests
+          export AMP_TEST_ADDON_DIR="manual-tests"
           ext=''
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
           "target/debug/amp-addon$ext" publish "addons/$ID" --out .
@@ -58,6 +60,11 @@ jobs:
         with:
           name: package-${{ matrix.id }}-${{ matrix.platform }}
           path: ${{ matrix.name }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manual-${{ matrix.id }}-${{ matrix.platform }}
+          path: manual-tests/*.ampaddon
           if-no-files-found: error
 
   catalog:

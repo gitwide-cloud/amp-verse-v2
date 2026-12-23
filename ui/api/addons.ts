@@ -2,7 +2,7 @@
 import type { EngineId } from './types'
 export type Publisher = { name: string, url: string | null, };
 export type Asset = { url: string, sha256: string, };
-export type Entry = { id: string, name: string, version: string, min_app: string, provides: Array<string>, permissions: Array<string>, size: number, platforms: { [key in string]: Asset }, };
+export type Entry = { notes: string, icon_letter?: string, id: string, name: string, version: string, min_app: string, provides: Array<string>, permissions: Array<string>, size: number, platforms: { [key in string]: Asset }, };
 export type Catalog = { addons: Array<Entry>, cached: boolean, warning: string | null, };
 export type SkinPart = { name: string, about: string, };
 export type SkinToken = { name: string, from: string, };
@@ -14,7 +14,8 @@ export type Remove = { id: EngineId, keep_data: boolean, };
 export type Grant = { id: EngineId, permission: string, on: boolean, };
 export type PermissionInfo = { name: string, why: string, label: string, granted: boolean, new: boolean, };
 export type AddonState = "running" | "stopped" | "unavailable" | "update_ready";
-export type AddonInfo = { warnings: Array<string>, id: EngineId, name: string, version: string, publisher: Publisher, description: string, official: boolean, enabled: boolean, state: AddonState, permissions: Array<PermissionInfo>, size_bytes: number, runs_on: string, uses: { [key in EngineId]: string }, needs: Array<EngineId>, skin_tokens: Array<SkinToken>, skin_parts: Array<SkinPart>, provides: Array<string>, trust: string, };
+export type PendingUpdate = { version: string, notes: string, new_permissions: Array<string>, };
+export type AddonInfo = { update: PendingUpdate | null, icon_letter?: string, warnings: Array<string>, id: EngineId, name: string, version: string, publisher: Publisher, description: string, official: boolean, enabled: boolean, state: AddonState, permissions: Array<PermissionInfo>, size_bytes: number, runs_on: string, uses: { [key in EngineId]: string }, needs: Array<EngineId>, skin_tokens: Array<SkinToken>, skin_parts: Array<SkinPart>, provides: Array<string>, trust: string, };
 export type UpdateApproval = { version: string, permissions: Array<string>, };
 export type UpdateRequest = { id: EngineId, approve?: UpdateApproval, };
 export type InstallResult = AddonInfo | { needs: Array<EngineId>, } | { approval_required: AddonInfo, };

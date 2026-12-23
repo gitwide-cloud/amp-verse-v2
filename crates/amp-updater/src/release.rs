@@ -60,7 +60,7 @@ pub fn filename(tag: &str, lite: bool) -> String {
 }
 fn asset_name(tag: &str, lite: bool, android: bool) -> String {
     if android {
-        return format!("amp-verse-{}.apk", if lite { "lite" } else { "full" });
+        return format!("amp-verse-{}-{tag}.apk", if lite { "lite" } else { "full" });
     }
     let edition = if lite { "-Lite" } else { "" };
     format!("AMP-Verse{edition}-{tag}-x64-setup.exe")
@@ -117,7 +117,10 @@ mod tests {
     use super::*;
     #[test]
     fn mobile_uses_signed_edition_only() {
-        for (lite, expected) in [(true, "amp-verse-lite.apk"), (false, "amp-verse-full.apk")] {
+        for (lite, expected) in [
+            (true, "amp-verse-lite-v2.0.0-alpha.19.apk"),
+            (false, "amp-verse-full-v2.0.0-alpha.19.apk"),
+        ] {
             assert_eq!(asset_name("v2.0.0-alpha.19", lite, true), expected);
         }
     }
