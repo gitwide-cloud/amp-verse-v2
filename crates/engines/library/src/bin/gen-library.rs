@@ -6,6 +6,8 @@ fn main() {
     for ty in [
         BrowseParams::decl(&cfg),
         PlaceKind::decl(&cfg),
+        MusicCandidate::decl(&cfg),
+        MusicSearch::decl(&cfg),
         Place::decl(&cfg),
         BrowseDir::decl(&cfg),
         BrowseResult::decl(&cfg),

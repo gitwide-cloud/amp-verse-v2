@@ -1,0 +1,193 @@
+{
+  "api": 1,
+  "id": "lab",
+  "name": "Lab",
+  "title": "LAB",
+  "icon_letter": "L",
+  "version": "2.0.0-alpha.23",
+  "publisher": {
+    "name": "AMP Verse"
+  },
+  "description": "Lab standalone engine for AMP Verse testing.",
+  "provides": [
+    "engine"
+  ],
+  "entry": {
+    "windows-x64": "bin/windows-x64/lab.exe",
+    "linux-x64": "bin/linux-x64/lab"
+  },
+  "uses": {
+    "library": "*"
+  },
+  "exports": [
+    {
+      "name": "record_start",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "push_pcm",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "record_stop",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "import_song",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "recordings",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "projects",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "timeline",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "project_from_stems",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "project_create",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "project_get",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "project_save",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "project_split",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "project_render",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "project_read",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "read_audio",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "export_wav",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "ab_test_audio",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "ab_test_create",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "ab_test_vote",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "ab_test_results",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    }
+  ],
+  "permissions": [
+    {
+      "name": "library.read",
+      "why": "Look up tracks selected in AMP Verse."
+    }
+  ],
+  "min_app": "2.0.0-alpha.22",
+  "files": {},
+  "size_bytes": 0
+}

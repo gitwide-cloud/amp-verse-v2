@@ -80,6 +80,73 @@ impl Default for Index {
     }
 }
 impl Index {
+    fn lookup_members(&self, method: &str, p: Value) -> Result<Value, ApiError> {
+        let folder: Option<PathBuf> = parse(p["folder"].clone())?;
+        let rows = self
+            .locations
+            .iter()
+            .zip(&self.library.tracks)
+            .filter(|(loc, _)| folder.as_ref().is_none_or(|f| f == &loc.folder));
+        if method == "ids_for_paths" {
+            let paths: Vec<PathBuf> = parse(p["paths"].clone())?;
+            let mut ids = HashMap::new();
+            for (loc, t) in rows {
+                if folder.is_some() {
+                    ids.insert(t.path.clone(), &loc.id);
+                }
+                ids.insert(loc.root.join(&loc.relative), &loc.id);
+            }
+            return Ok(json!({"ids":paths.iter().map(|path|ids.get(path)).collect::<Vec<_>>()}));
+        }
+        let rule: data::show::SmartPlaylist = if p["rule"].is_null() {
+            parse(json!({"id":"query","name":"Query","style":"steady","filters":p["filters"]}))?
+        } else {
+            parse(p["rule"].clone())?
+        };
+        if rule.filters.len() > 64 || rule.filters.iter().any(|f| f.validate().is_err()) {
+            return Err(bad());
+        }
+        let limit = parse::<Option<usize>>(p["limit"].clone())?.unwrap_or(usize::MAX);
+        let offset = parse::<Option<usize>>(p["offset"].clone())?.unwrap_or_default();
+        let sort = parse::<Option<String>>(p["sort"].clone())?;
+        if sort.as_deref().is_some_and(|s| s != "energy_then_bpm") {
+            return Err(bad());
+        }
+        let mut matched = Vec::new();
+        for (loc, t) in rows {
+            let (energy, bpm) = if sort.is_some() {
+                let (Some(e), Some(b)) = (data::show::energy(&t.preparation), t.preparation.bpm)
+                else {
+                    continue;
+                };
+                if !e.is_finite() || !b.is_finite() || b <= 0. {
+                    continue;
+                }
+                (e, b)
+            } else {
+                (0., 0.)
+            };
+            if data::show::eligible(&rule, t) {
+                matched.push((energy, bpm, &loc.id));
+            }
+        }
+        if sort.is_some() {
+            matched.sort_unstable_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then(a.1.total_cmp(&b.1))
+                    .then(a.2.cmp(b.2))
+            });
+        }
+        let total = matched.len();
+        let song_ids = matched
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(_, _, id)| id)
+            .collect::<Vec<_>>();
+        Ok(json!({"song_ids":song_ids,"total":total}))
+    }
+
     fn insert(&mut self, track: data::Track, location: Location) {
         if self.ids.contains_key(&location.id) {
             return;
@@ -233,6 +300,7 @@ impl LibraryEngine {
         self.pump(ctx);
         let p = req.params;
         match req.method.as_str() {
+            "find_music" => browse::find_music(self.folders.clone(), ctx.data_dir()).await,
             "browse" => browse::browse(parse(p)?, self.folders.clone(), ctx).await,
             "scan_apply" if matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="library") => {
                 Ok(Value::Null)
@@ -242,6 +310,22 @@ impl LibraryEngine {
                 let cancel: ScanCancel = parse(p)?;
                 self.cancel_scan(Some(&cancel.job), None);
                 Ok(Value::Null)
+            }
+            "folders"
+                if p["canonical"] == true
+                    && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists") =>
+            {
+                Ok(json!(self.folders.keys().collect::<Vec<_>>()))
+            }
+            "match" | "ids_for_paths" => {
+                if !matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"playlists"|"dj.ai"))
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Playlists and DJ AI may use this lookup.",
+                    ));
+                }
+                self.index.lookup_members(&req.method, p)
             }
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" => Ok(self.stats()),
@@ -554,10 +638,13 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "find_music",
                 "browse",
                 "add_folder",
                 "remove_folder",
                 "folders",
+                "match",
+                "ids_for_paths",
                 "rescan",
                 "scan_cancel",
                 "scans",
@@ -589,8 +676,14 @@ impl Engine for LibraryEngine {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 120_000;
                 }
-                if matches!(name, "share_catalog" | "scan_apply") {
+                if matches!(
+                    name,
+                    "share_catalog" | "scan_apply" | "match" | "ids_for_paths"
+                ) {
                     spec.allowed = vec![OriginKind::Engine];
+                }
+                if name == "find_music" {
+                    spec.timeout_ms = 60_000;
                 }
                 if name == "sync_catalog" {
                     spec.timeout_ms = 300_000

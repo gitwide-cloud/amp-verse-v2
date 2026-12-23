@@ -32,6 +32,12 @@ try {
         $xml=$xml.Replace("<application",'<uses-feature android:name="android.hardware.touchscreen" android:required="false" />'+"`n    <application")
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
+    if (!$xml.Contains("android.permission.READ_MEDIA_AUDIO")) {
+        $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <application')
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
     # Pedro's A⚡V launcher icon over Tauri's default one (Android 12+ also uses it on the splash screen).
     Copy-Item -Path res/* -Destination gen/android/app/src/main/res -Recurse -Force
     if (!(Test-Path -LiteralPath gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png)) { throw "Launcher icon wasn't copied" }

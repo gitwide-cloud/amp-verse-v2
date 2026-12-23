@@ -1,0 +1,75 @@
+{
+  "api": 1,
+  "id": "downloader",
+  "name": "Downloader",
+  "title": "DOWNLOADER",
+  "icon_letter": "D",
+  "version": "2.0.0-alpha.23",
+  "publisher": {
+    "name": "AMP Verse"
+  },
+  "description": "Downloader standalone engine for AMP Verse testing.",
+  "provides": [
+    "engine"
+  ],
+  "entry": {
+    "windows-x64": "bin/windows-x64/downloader.exe",
+    "linux-x64": "bin/linux-x64/downloader"
+  },
+  "uses": {},
+  "exports": [
+    {
+      "name": "providers",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "search",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "download",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "queue",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "cancel",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    }
+  ],
+  "permissions": [
+    {
+      "name": "files.download",
+      "why": "Save requested downloads."
+    },
+    {
+      "name": "net.internet",
+      "why": "Connect to the services selected by the user."
+    }
+  ],
+  "min_app": "2.0.0-alpha.22",
+  "files": {},
+  "size_bytes": 0
+}

@@ -1,19 +1,58 @@
 import { test, expect } from '@playwright/test'
 
 // The add-on manager screen against a fresh profile. Changes nothing on disk.
-test('Manage add-ons shows what came with this build, the official list, and checks a file before installing', async ({ page }) => {
+test('Manage add-ons: installed list with details, Browse, Updates, and a file is checked before installing', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/#/addons')
-  await expect(page.getByRole('tab', { name: 'Installed' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('heading', { name: 'Add-ons', level: 1 })).toBeVisible()
+  await expect(page.getByRole('tab', { name: /^Installed/ })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByText('Add-ons aren\'t sandboxed', { exact: false }).first()).toBeVisible()
 
-  await page.getByRole('tab', { name: 'Get add-ons' }).click()
-  await expect(page.getByText(/add-on list|No add-ons in the list|Install…|Getting the list|Couldn't get/).first()).toBeVisible()
+  await page.getByRole('tab', { name: 'Browse' }).click()
+  await expect(page.getByLabel('Search add-ons')).toBeVisible()
+  await expect(page.getByText(/add-on list|No add-ons|Get$|Getting the list|Couldn't get|isn't available/).first()).toBeVisible()
 
-  await page.getByRole('tab', { name: 'From a file' }).click()
+  await page.getByRole('tab', { name: /^Updates/ }).click()
+  await expect(page.getByRole('region', { name: 'Add-on updates' })).toBeVisible()
+  await expect(page.getByText(/up to date|updates with its own installer|is out|Couldn't read/).first()).toBeVisible()
+
+  await page.getByRole('button', { name: 'Import add-on (.ampaddon)…' }).click()
   const check = page.getByRole('button', { name: 'Check package' })
   await expect(check).toBeDisabled()
   await page.getByLabel('Path to the add-on package').fill('/no/such/folder/missing.ampaddon')
   await check.click()
   await expect(page.locator('p.note[role="status"]')).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+// A faked community add-on with an update, and a faked app update, so the panel and Updates tab show.
+test('An installed add-on shows its panel; Updates lists the app and add-on updates', async ({ page }) => {
+  const lyrics = { warnings: [], id: 'lyrics', name: 'Lyrics', version: '0.6.1', publisher: { name: '@kaylee-dev', url: null }, description: 'Shows timed lyrics on Now Playing and the TV.',
+    official: false, enabled: true, state: 'update_ready', size_bytes: 420000, runs_on: 'desktop', uses: {}, needs: [], skin_tokens: [], skin_parts: [], provides: [], trust: '',
+    permissions: [{ name: 'library.read', why: 'Song names to find lyrics', label: 'Read your library', granted: true, new: false }, { name: 'net', why: 'Fetch lyrics', label: 'Reach the internet', granted: false, new: false }] }
+  const lab = { ...lyrics, id: 'labx', name: 'Lab', official: true, state: 'running', publisher: { name: 'AMP Verse', url: null }, description: 'Mashups and stems.' }
+  const fake: Record<string, unknown> = {
+    'addons.list': [lab, lyrics], 'addons.log': [],
+    'addons.app_status': { installed: '2.0.1', channel: 'stable', edition: 'full', available: { tag: 'v2.1.0', name: 'AMP Verse 2.1.0', size: 52000000, notes: 'Faster scans' } },
+  }
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m)); const key = `${r.engine}.${r.method}`
+      if (r.kind === 'request' && key in fake) ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: fake[key] }))
+      else server.send(m)
+    })
+    server.onMessage(m => ws.send(m))
+  })
+  await page.goto('http://127.0.0.1:18790/#/addons')
+  await page.getByRole('button', { name: 'Lyrics: show details' }).click()
+  const panel = page.getByRole('region', { name: 'Lyrics details' })
+  await expect(panel.getByText('by @kaylee-dev · version 0.6.1', { exact: false })).toBeVisible()
+  await expect(panel.getByText('Update ready')).toBeVisible()
+  await expect(panel.getByRole('switch', { name: 'Allow: Reach the internet' }).or(panel.getByRole('checkbox', { name: 'Allow: Reach the internet' }))).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Hold to remove' })).toBeVisible()
+  await page.getByRole('tab', { name: 'Updates · 1' }).click()
+  await expect(page.getByRole('heading', { name: 'AMP Verse v2.1.0 is out' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Download and install' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Add-on updates' }).getByText('Lyrics 0.6.1')).toBeVisible()
 })

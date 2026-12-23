@@ -49,6 +49,8 @@ pub struct Package {
     pub api: u32,
     pub id: EngineId,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_letter: Option<String>,
     pub title: String,
     pub version: String,
     pub publisher: Publisher,
@@ -70,6 +72,13 @@ pub struct Package {
     pub files: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defs: Option<serde_json::Value>,
+}
+
+pub(crate) fn valid_letter(value: &str) -> bool {
+    (1..=2).contains(&value.len())
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
 // Apply the Windows restrictions on every host so the same package is portable.
@@ -140,6 +149,13 @@ pub(crate) fn parse_manifest(
 
 impl Package {
     fn validate(&self) -> Result<(), &'static str> {
+        if self
+            .icon_letter
+            .as_deref()
+            .is_some_and(|v| !valid_letter(v))
+        {
+            return Err("icon_letter must be one or two letters or digits");
+        }
         if self.api > API {
             return Err("This add-on needs a newer AMP Verse");
         }
@@ -492,6 +508,22 @@ mod contribution_tests {
         }
         p["skin_parts"] = json!([{"name":"clock","about":" "}]);
         assert!(check(&p).is_err());
+    }
+
+    #[test]
+    fn launcher_letters() {
+        let mut p = tests::fixture();
+        for label in ["K", "DJ", "9A"] {
+            p["icon_letter"] = json!(label);
+            assert_eq!(check(&p).unwrap().icon_letter.as_deref(), Some(label));
+        }
+        for label in ["", "<b>", "ABC", "A!", " A"] {
+            p["icon_letter"] = json!(label);
+            assert_eq!(
+                check(&p).unwrap_err(),
+                "icon_letter must be one or two letters or digits"
+            );
+        }
     }
 
     fn check(p: &Value) -> Result<Package, &'static str> {
