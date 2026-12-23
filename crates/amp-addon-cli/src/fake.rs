@@ -28,6 +28,9 @@ async fn seed(core: &Core, root: &Path) -> Result<(), String> {
     core.install(amp_player::Player::default)
         .await
         .map_err(|_| "Cannot start Player")?;
+    core.install(amp_playlists::Playlists::default)
+        .await
+        .map_err(|_| "Cannot start Playlists")?;
     ask(core, "library", "add_folder", json!({"path":music})).await?;
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while ask(core, "library", "scans", json!({})).await? != json!([]) {
