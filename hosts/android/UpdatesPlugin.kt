@@ -1,6 +1,9 @@
 package cloud.gitwide.ampverse.v2
 
 import android.app.Activity
+import android.webkit.WebView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.provider.DocumentsContract
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
@@ -30,6 +33,37 @@ class UpdateProvider : FileProvider()
     Permission(strings = ["android.permission.READ_EXTERNAL_STORAGE"], alias = "legacyMusic")
 ])
 class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
+    override fun load(webView: WebView) {
+        webView.post {
+            ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
+                publishInsets(webView, insets)
+                insets
+            }
+            ViewCompat.requestApplyInsets(webView)
+        }
+    }
+
+    override fun onWebViewHistoryChanged(webView: WebView) {
+        webView.post {
+            ViewCompat.getRootWindowInsets(webView)?.let { publishInsets(webView, it) }
+        }
+    }
+
+    private fun publishInsets(webView: WebView, insets: WindowInsetsCompat) {
+        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        val density = webView.resources.displayMetrics.density
+        webView.evaluateJavascript("""
+            (() => {
+                const style = document.documentElement?.style;
+                if (!style) return;
+                style.setProperty('--amp-host-safe-top', '${bars.top / density}px');
+                style.setProperty('--amp-host-safe-bottom', '${bars.bottom / density}px');
+                style.setProperty('--amp-host-keyboard', '${keyboard / density}px');
+            })()
+        """.trimIndent(), null)
+    }
+
     @Command
     fun pickFolder(invoke: Invoke) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
