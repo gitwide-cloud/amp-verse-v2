@@ -1,5 +1,5 @@
 // Add-on icons: "A⚡" and the add-on's letter, like the app's own "A⚡V" icon (A⚡C for Cast, A⚡DJ for DJ).
-// The letter is the add-on's first letter; if another add-on already has it, its second letter.
+// The letter is the add-on's first letter; if another add-on already has it, its first two letters (Cast → CA).
 // Official add-ons keep a fixed letter, so their launcher icons and the in-app marks agree.
 
 export const OFFICIAL_LETTERS: Record<string, string> = {
@@ -10,19 +10,21 @@ export interface Named { id: string, name: string }
 
 const letters = (name: string) => [...name.normalize('NFKD').toUpperCase()].filter(c => /\p{L}|\p{N}/u.test(c))
 
-/** A letter for each add-on: official ones first, then the rest by id, so the choice doesn't depend on list order. */
+/** Letters for each add-on: official ones first, then manifest choices, then the rest by id, so the choice doesn't depend on list order. */
 export function addonLetters(list: Named[], manifest: Record<string, string | undefined> = {}): Map<string, string> {
   const out = new Map<string, string>()
   const taken = new Set<string>()
   const pick = (a: Named, wanted?: string) => {
     if (out.has(a.id)) return
     const own = letters(a.name)
-    const l = wanted ?? own.find((c, i) => i < 2 && !taken.has(c)) ?? own[0] ?? '?'
+    const first = own[0] ?? '?'
+    const tries = [first, ...own.slice(1).map(c => first + c)]
+    const l = wanted ?? tries.find(t => !taken.has(t)) ?? first
     out.set(a.id, l); taken.add(l)
   }
   const sorted = [...list].sort((a, b) => a.id.localeCompare(b.id))
   for (const a of sorted) if (OFFICIAL_LETTERS[a.id]) pick(a, OFFICIAL_LETTERS[a.id])
-  for (const a of sorted) { const m = manifest[a.id]?.trim().toUpperCase(); if (m && m.length === 1) pick(a, m) }
+  for (const a of sorted) { const m = manifest[a.id]?.trim().toUpperCase(); if (m && /^[\p{L}\p{N}]{1,2}$/u.test(m) && !taken.has(m)) pick(a, m) }
   for (const a of sorted) pick(a)
   return out
 }

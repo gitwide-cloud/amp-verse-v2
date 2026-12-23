@@ -6,15 +6,19 @@ describe('addonLetters', () => {
     const m = addonLetters([{ id: 'downloader', name: 'Downloader' }, { id: 'dj', name: 'DJ' }, { id: 'lab', name: 'Lab' }])
     expect([m.get('downloader'), m.get('dj'), m.get('lab')]).toEqual(['D', 'DJ', 'L'])
   })
-  it('uses the second letter when the first is taken', () => {
+  it('uses the first two letters when the first is taken', () => {
     const m = addonLetters([{ id: 'lab', name: 'Lab' }, { id: 'lyrics', name: 'Lyrics' }])
-    expect(m.get('lyrics')).toBe('Y')
+    expect(m.get('lyrics')).toBe('LY')
   })
   it('does not depend on list order', () => {
     const a = addonLetters([{ id: 'zeta', name: 'Sonos' }, { id: 'alpha', name: 'Spotify' }])
     const b = addonLetters([{ id: 'alpha', name: 'Spotify' }, { id: 'zeta', name: 'Sonos' }])
     expect([...a]).toEqual([...b])
-    expect(a.get('alpha')).toBe('S'); expect(a.get('zeta')).toBe('O')
+    expect(a.get('alpha')).toBe('S'); expect(a.get('zeta')).toBe('SO')
+  })
+  it('gives a second Cast-like add-on CA', () => {
+    expect(addonLetters([{ id: 'cast', name: 'Cast' }, { id: 'chromecast', name: 'Chromecast' }]).get('chromecast')).toBe('CH')
+    expect(addonLetters([{ id: 'cloud', name: 'Cloud' }, { id: 'zcast', name: 'Cast' }]).get('zcast')).toBe('CA')
   })
   it('takes a letter the manifest asks for', () => {
     expect(addonLetters([{ id: 'lyrics', name: 'Lyrics' }], { lyrics: 'k' }).get('lyrics')).toBe('K')
