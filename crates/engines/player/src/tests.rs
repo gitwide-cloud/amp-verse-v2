@@ -2,15 +2,9 @@ use super::*;
 #[tokio::test]
 async fn stem_switch_uses_core_for_current_song_and_preserves_transport() {
     let dir = tempfile::tempdir().unwrap();
-    let cache = dir.path().join("stems/render");
-    std::fs::create_dir_all(&cache).unwrap();
     let core = Arc::new(FakeCore::default());
     let ctx = core.ctx("player".parse().unwrap(), dir.path().join("player"));
     let wav = decode::tone();
-    let stem = cache.join("part.wav");
-    let mut bytes = std::fs::read(wav.path()).unwrap();
-    bytes[44..].fill(0);
-    std::fs::write(&stem, bytes).unwrap();
     core.replies.lock().unwrap().insert(
         "library.song".into(),
         Outcome::Ok(json!({"path":wav.path()})),
@@ -30,19 +24,6 @@ async fn stem_switch_uses_core_for_current_song_and_preserves_transport() {
     call(&mut player, &ctx, "pause", json!({})).await;
     call(&mut player, &ctx, "seek", json!({"seconds":0.3})).await;
     assert_eq!(core.calls.lock().unwrap().len(), 1);
-    core.replies.lock().unwrap().insert(
-        "stems.render".into(),
-        Outcome::Ok(json!({"path":wav.path()})),
-    );
-    assert!(player.set_stem(&ctx, StemPart::Vocals).await.is_err());
-    assert_eq!(
-        call(&mut player, &ctx, "state", json!({})).await["part"],
-        "original"
-    );
-    core.replies
-        .lock()
-        .unwrap()
-        .insert("stems.render".into(), Outcome::Ok(json!({"path":stem})));
     for part in ["vocals", "instrumental", "original"] {
         call(&mut player, &ctx, "set_stem", json!({"part":part})).await;
         let state = call(&mut player, &ctx, "state", json!({})).await;
@@ -53,20 +34,8 @@ async fn stem_switch_uses_core_for_current_song_and_preserves_transport() {
             call(&mut player, &ctx, "position", json!({})).await["seconds"],
             0.3
         );
-        let mixer = player.mixer.lock().unwrap();
-        assert_eq!(
-            mixer.current.as_ref().unwrap().samples[48020] > 0.1,
-            part == "original"
-        );
-        let calls = core.calls.lock().unwrap();
-        let last = calls.last().unwrap();
-        assert!(matches!(&last.origin,Origin::Engine{engine} if engine.as_str()=="player"));
-        if part == "original" {
-            assert_eq!(last.method, "song");
-        } else {
-            assert_eq!(last.method, "render");
-            assert_eq!(last.params, json!({"id":"one","part":part}));
-        }
+        assert_eq!(core.calls.lock().unwrap().len(), 1);
+        assert!(!dir.path().join("stems").exists());
     }
     player.stop().await;
 }

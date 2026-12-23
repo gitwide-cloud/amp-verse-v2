@@ -1,7 +1,7 @@
 [package]
 publish = false
 name = "amp-desktop"
-version = "2.0.0-alpha.23"
+version = "2.0.0-alpha.25"
 edition = "2024"
 
 [features]

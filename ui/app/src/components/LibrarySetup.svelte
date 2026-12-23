@@ -5,6 +5,7 @@
   import { onMount } from 'svelte'
   import { Dialog } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
+  import { inApp } from '@amp/api'
   import { scans } from '../lib/scans.svelte'
   import AddFolderDialog from './AddFolderDialog.svelte'
 
@@ -56,10 +57,17 @@
     try { home = await call<Home>('library', 'set_home', { path }) ?? { path, free_bytes: null }; if (!home.path) home = { path, free_bytes: null }; note = '' }
     catch (e) { if (notYet(e)) { homeMissing = true; note = 'Choosing where the library lives arrives with the next update.' } else throw e }
   }
+  // The phone app doesn't analyse music itself: it asks the AMP Verse PC or server it's connected to.
+  const phone = (inApp() && /Android/i.test(navigator.userAgent))
+  let needPartner = $state(false)
   async function analyse() {
-    note = ''
+    note = ''; needPartner = false
     try { const r = await call<{ job: string, songs: number }>('genius', 'analyze', { scope: 'all_unanalysed', level: 'basic' }); job = { job: r.job, done: 0, total: r.songs, state: 'running' } }
-    catch (e) { if (notYet(e)) { analyseMissing = true; note = 'Asking before analysing arrives with the next update. Until then, Library → Analysis can analyse songs one batch at a time.' } else note = (e as Error).message }
+    catch (e) {
+      if (phone) needPartner = true
+      else if (notYet(e)) { analyseMissing = true; note = 'Asking before analysing arrives with the next update. Until then, Library → Analysis can analyse songs one batch at a time.' }
+      else note = (e as Error).message
+    }
   }
   async function control(m: 'pause' | 'resume' | 'cancel') {
     if (!job) return
@@ -117,8 +125,14 @@
           {#if job.state === 'running'}<button class="amp-btn small" onclick={() => control('pause')}>Pause</button>{:else}<button class="amp-btn small" onclick={() => control('resume')}>Resume</button>{/if}
           <button class="amp-btn small ghost" onclick={() => control('cancel')}>Stop</button></div>
       {:else}
+        {#if phone}
+          <p>This phone runs the light version of AMP Verse: it doesn't analyse music itself. Your <b>AMP Verse PC or server</b> analyses these <b>{n(unanalysed)} songs</b>, and this phone gets each one's name, tempo, key and energy when it syncs with it over Wi-Fi.</p>
+          <div class="row"><button class="amp-btn primary" onclick={analyse}>Analyse on my PC or server</button><button class="amp-btn ghost" onclick={hide}>Not now</button></div>
+          {#if needPartner}<p class="amp-help" role="status">This phone isn't connected to an AMP Verse PC or server yet. With both on the same Wi-Fi, connect one in <a href="#/settings">Settings → Partner servers</a>, then try again. Your songs still play without analysis.</p>{/if}
+        {:else}
         <p>Your library lives in <b title={home?.path ?? ''}>{home?.path ? short(home.path) : 'the folder you chose'}</b>{gb(home?.free_bytes ?? null)}. Analyse <b>{n(unanalysed)} songs</b> now? AMP Verse identifies each song and measures tempo, key and energy, in the background. Cues and mix points are left to DJ, which works them out when it needs them.</p>
         <div class="row"><button class="amp-btn primary" onclick={analyse}>Analyse in the background</button><button class="amp-btn ghost" onclick={hide}>Not now</button></div>
+        {/if}
       {/if}
 
     {:else if step === 4}
@@ -146,6 +160,7 @@
 </Dialog>
 
 <style>
+  .setup a { color: var(--amp-accent); font-weight: 600; }
   .setup { flex: 1 1 100% !important; margin: 14px 20px 0; padding: 16px 18px; border-radius: var(--amp-radius-lg); background: var(--amp-panel); border: 1px solid var(--amp-border); display: flex; flex-direction: column; gap: 10px; }
   header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
   h2 { margin: 2px 0 0; font-size: 18px; }

@@ -41,6 +41,8 @@
   let didYouMean: string | null = $state(null)
   let stats: LibraryStats | null = $state((remembered?.stats as LibraryStats) ?? null)
   let selectedId: string | null = $state(null)
+  // Phones: the details open as a sheet over the list when a song is tapped.
+  let sheet = $state(false)
   let status: 'loading' | 'ready' | 'missing' | 'error' = $state(remembered ? 'ready' : 'loading')
   // Draw the first rows while the screen opens, the rest right after.
   let opened = $state(false)
@@ -175,7 +177,7 @@
         </tr></thead>
         <tbody>
           {#each opened ? shown : shown.slice(0, FIRST_ROWS) as s (s.id)}
-            <tr class={{ selected: s.id === selected?.id }} onclick={() => (selectedId = s.id)}>
+            <tr class={{ selected: s.id === selected?.id }} onclick={() => { selectedId = s.id; sheet = true }}>
               <td class="first">
                 <div class="song">
                   <span class="art" style:background={art(s)}></span>
@@ -227,7 +229,9 @@
 </Dialog>
 
 {#if selected && status === 'ready'}
-  <aside data-part="detail" aria-label="Selected song">
+  {#if sheet}<button class="scrim" aria-label="Close song details" onclick={() => (sheet = false)}></button>{/if}
+  <aside data-part="detail" aria-label="Selected song" class:open={sheet}>
+    <button class="amp-btn small closer" onclick={() => (sheet = false)}>Close</button>
     <div class="head">
       <span class="big-art" style:background={art(selected)}></span>
       <div class="names"><div class="big-title amp-display">{selected.title}</div><div class="artist">{subtitle(selected)}</div></div>
@@ -297,17 +301,28 @@
   .places { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
   .dim { color: var(--amp-text-dim); }
   .toast {
-    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 40; padding: 10px 16px;
+    position: fixed; left: 50%; bottom: calc(96px + var(--amp-safe-bottom, 0px)); transform: translateX(-50%); z-index: 40; padding: 10px 16px;
     border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text); box-shadow: var(--amp-shadow-menu);
     font-size: 14px; animation: rise var(--amp-dur) var(--amp-ease-out);
   }
   @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px) } }
+  @keyframes up { from { transform: translateY(24px); opacity: 0 } }
   .pick { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
   .pick button { width: 100%; text-align: left; padding: 10px 12px; border: 0; border-radius: var(--amp-radius); background: none; color: var(--amp-text); font: 600 15px var(--amp-font); cursor: pointer; }
   .pick button:hover { background: var(--amp-raised-low); }
   .newrow { display: flex; gap: 8px; }
-  /* Phones: title and ☰ only; the details panel shows the rest. */
+  .closer, .scrim { display: none; }
+  /* Phones: title and ☰ only; the list takes the whole width and a tapped song's details open as a sheet. */
   @media (max-width: 720px) {
+    main { flex: 1 1 100%; padding: 12px; }
+    aside { display: none; }
+    aside.open {
+      display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; max-width: none; max-height: 78vh; overflow: auto;
+      padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px)); border-radius: var(--amp-radius-lg) var(--amp-radius-lg) 0 0;
+      box-shadow: var(--amp-shadow-menu); animation: up var(--amp-dur) var(--amp-ease-out);
+    }
+    .closer { display: inline-flex; align-self: flex-end; }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 59; border: 0; background: var(--amp-scrim); }
     table { min-width: 0; }
     th:nth-child(n+2):nth-child(-n+7), td:nth-child(n+2):nth-child(-n+7) { display: none; }
   }

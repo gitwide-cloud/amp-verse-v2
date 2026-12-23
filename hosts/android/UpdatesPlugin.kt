@@ -1,6 +1,10 @@
 package cloud.gitwide.ampverse.v2
 
 import android.app.Activity
+import android.view.ViewGroup
+import android.webkit.WebView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.provider.DocumentsContract
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
@@ -14,6 +18,14 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
 import java.io.File
+import android.content.ComponentName
+import android.content.ServiceConnection
+import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
+import cloud.gitwide.ampverse.addon.IAmpAddon
+import cloud.gitwide.ampverse.addon.IAmpHost
+import java.util.concurrent.ConcurrentHashMap
 
 class UpdateProvider : FileProvider()
 
@@ -22,6 +34,44 @@ class UpdateProvider : FileProvider()
     Permission(strings = ["android.permission.READ_EXTERNAL_STORAGE"], alias = "legacyMusic")
 ])
 class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
+    override fun load(webView: WebView) {
+        webView.post {
+            ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
+                publishInsets(webView, insets)
+                insets
+            }
+            ViewCompat.requestApplyInsets(webView)
+        }
+    }
+
+    override fun onWebViewHistoryChanged(webView: WebView) {
+        webView.post {
+            ViewCompat.getRootWindowInsets(webView)?.let { publishInsets(webView, it) }
+        }
+    }
+
+    private fun publishInsets(webView: WebView, insets: WindowInsetsCompat) {
+        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        // In landscape the navigation buttons can occupy a side of the WebView.
+        val layout = webView.layoutParams as? ViewGroup.MarginLayoutParams
+        if (layout != null && (layout.leftMargin != bars.left || layout.rightMargin != bars.right)) {
+            layout.leftMargin = bars.left
+            layout.rightMargin = bars.right
+            webView.layoutParams = layout
+        }
+        val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        val density = webView.resources.displayMetrics.density
+        webView.evaluateJavascript("""
+            (() => {
+                const style = document.documentElement?.style;
+                if (!style) return;
+                style.setProperty('--amp-host-safe-top', '${bars.top / density}px');
+                style.setProperty('--amp-host-safe-bottom', '${bars.bottom / density}px');
+                style.setProperty('--amp-host-keyboard', '${keyboard / density}px');
+            })()
+        """.trimIndent(), null)
+    }
+
     @Command
     fun pickFolder(invoke: Invoke) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -73,46 +123,186 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolveObject(if (allowed()) "granted" else "denied")
     }
 
+    private val services = ConcurrentHashMap<String, IAmpAddon>()
+    private val connections = ConcurrentHashMap<String, ServiceConnection>()
+    private val worker = java.util.concurrent.Executors.newFixedThreadPool(4)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private external fun route(id: String, data: ByteArray): ByteArray?
+    private val limit = 512 * 1024
+
+    private fun discover(): Map<String, android.content.pm.ServiceInfo> {
+        val pm = activity.packageManager
+        val app = activity.packageName
+        return pm.queryIntentServices(Intent("cloud.gitwide.ampverse.ADDON"), PackageManager.GET_META_DATA)
+            .mapNotNull { match ->
+                val s = match.serviceInfo
+                val id = s.metaData?.getString("amp.addon.id") ?: return@mapNotNull null
+                if (id !in setOf("cast","dj","lab","remote","podcasts","downloader") ||
+                    s.packageName != "$app.addon.$id" || s.name != "cloud.gitwide.ampverse.addon.AmpAddonService" ||
+                    s.permission != "$app.permission.ADDON" || !s.exported ||
+                    s.metaData.getInt("amp.addon.api") != 1 ||
+                    pm.checkSignatures(app,s.packageName) != PackageManager.SIGNATURE_MATCH) return@mapNotNull null
+                id to s
+            }.toMap()
+    }
+
     @Command
     fun installed(invoke: Invoke) {
         val pm = activity.packageManager
-        val rows = pm.queryIntentServices(Intent("cloud.gitwide.ampverse.ADDON"), PackageManager.GET_META_DATA)
-            .mapNotNull { match ->
-                val service = match.serviceInfo
-                val id = service.packageName.removePrefix("cloud.gitwide.ampverse.v2.addon.")
-                if (service.metaData?.getInt("amp.addon.api") != 1 ||
-                    !service.exported || !id.matches(Regex("[a-z][a-z0-9]{0,31}"))) return@mapNotNull null
-                val pkg = try { pm.getPackageInfo(service.packageName, 0) }
-                    catch (_: PackageManager.NameNotFoundException) { return@mapNotNull null }
-                mapOf("id" to id, "name" to service.loadLabel(pm).toString().take(96),
-                    "version" to (pkg.versionName ?: ""), "publisher" to mapOf("name" to service.packageName),
-                    "enabled" to false, "official" to false, "description" to "Installed Android service",
-                    "state" to "stopped", "runs_on" to "Android", "size_bytes" to 0,
-                    "trust" to "Discovery only", "uses" to emptyMap<String,String>(),
-                    "permissions" to emptyList<String>(), "needs" to emptyList<String>(),
-                    "provides" to emptyList<String>(), "skin_parts" to emptyList<String>(),
-                    "skin_tokens" to emptyList<String>(), "warnings" to listOf("Service control is unavailable."))
-            }.distinctBy { it["id"] }
+        val rows = discover().mapNotNull { (id, s) ->
+            val pkg = try { pm.getPackageInfo(s.packageName, 0) }
+                catch (_: PackageManager.NameNotFoundException) { return@mapNotNull null }
+            val active = services.containsKey(id)
+            mapOf("id" to id, "name" to s.loadLabel(pm).toString().removePrefix("AMP Verse "),
+                "version" to (pkg.versionName ?: ""), "publisher" to mapOf("name" to "AMP Verse"),
+                "enabled" to active, "official" to true, "description" to "Installed Android service",
+                "state" to (if (active) "running" else "stopped"), "runs_on" to "Android", "size_bytes" to 0,
+                "trust" to "Signed by AMP Verse.", "uses" to emptyMap<String,String>(),
+                "permissions" to emptyList<String>(), "needs" to emptyList<String>(),
+                "provides" to listOf("engine"), "skin_parts" to emptyList<String>(),
+                "skin_tokens" to emptyList<String>(), "warnings" to emptyList<String>())
+        }
         invoke.resolveObject(rows)
+    }
+
+    @Command
+    fun connectAddon(invoke: Invoke) {
+        val id = invoke.getArgs().getString("id")
+        val s = discover()[id] ?: return invoke.reject("No matching signed service.")
+        val finished = java.util.concurrent.atomic.AtomicBoolean()
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                worker.execute {
+                    try {
+                        val service = IAmpAddon.Stub.asInterface(binder)
+                        service.subscribe(object : IAmpHost.Stub() {
+                            override fun call(data: ByteArray): ByteArray? =
+                                if (data.size <= limit && services[id] === service) route(id,data) else null
+                            override fun publish(data: ByteArray) { call(data) }
+                        })
+                        val hello = """{"kind":"request","engine":"$id","method":"hello","params":{},"id":0}"""
+                        val result = service.call(hello.toByteArray())
+                        require(result.size <= limit)
+                        // Exercise a read-only method before reporting the service as running.
+                        val method = when (id) {
+                            "dj" -> "ai.plan"
+                            "lab" -> "filters"
+                            "cast" -> "outputs"
+                            "remote" -> "control_status"
+                            "podcasts" -> "list"
+                            "downloader" -> "providers"
+                            else -> error("Unknown service")
+                        }
+                        val test = """{"kind":"request","engine":"$id","method":"$method","params":{},"id":1}"""
+                        val probe = org.json.JSONObject(String(service.call(test.toByteArray()), Charsets.UTF_8))
+                        require(probe.getLong("id") == 1L && probe.has("ok"))
+                        if (id == "dj") {
+                            // Enumerating outputs needs the service process's own Android context.
+                            val devices = """{"kind":"request","engine":"dj","method":"outputs","params":{},"id":2}"""
+                            val answer = org.json.JSONObject(String(service.call(devices.toByteArray()), Charsets.UTF_8))
+                            require(answer.getLong("id") == 2L && answer.getJSONArray("ok").length() > 0)
+                        }
+                        android.util.Log.i("AmpAddons", "$id ready")
+                        if (connections[id] === this && finished.compareAndSet(false,true)) {
+                            services[id] = service
+                            invoke.resolveObject(String(result, Charsets.UTF_8))
+                        }
+                    } catch (_: Exception) {
+                        if (finished.compareAndSet(false,true)) invoke.reject("Android service startup failed.")
+                    }
+                }
+            }
+            override fun onServiceDisconnected(name: ComponentName) {
+                if (connections.remove(id,this)) {
+                    services.remove(id)
+                    activity.unbindService(this)
+                }
+            }
+        }
+        connections.put(id,conn)?.let { activity.unbindService(it) }
+        if (!activity.bindService(Intent().setComponent(ComponentName(s.packageName,s.name)),conn,android.content.Context.BIND_AUTO_CREATE)) {
+            connections.remove(id,conn)
+            return invoke.reject("Android refused this service.")
+        }
+        mainHandler.postDelayed({
+            if (finished.compareAndSet(false,true)) {
+                if (connections.remove(id,conn)) activity.unbindService(conn)
+                invoke.reject("Android service timed out.")
+            }
+        },5000)
+    }
+
+    @Command
+    fun disconnectAddon(invoke: Invoke) {
+        val id = invoke.getArgs().getString("id")
+        services.remove(id)
+        connections.remove(id)?.let { activity.unbindService(it) }
+        invoke.resolveObject(true)
+    }
+
+    @Command
+    fun callAddon(invoke: Invoke) {
+        val args = invoke.getArgs()
+        worker.execute {
+            try {
+                val data = args.getString("data").toByteArray()
+                require(data.size <= limit)
+                val result = requireNotNull(services[args.getString("id")]).call(data)
+                require(result.size <= limit)
+                invoke.resolveObject(String(result, Charsets.UTF_8))
+            } catch (_: IllegalArgumentException) { invoke.reject("too_large") }
+              catch (_: Exception) { invoke.reject("Android service unavailable.") }
+        }
+    }
+
+    @Command
+    fun addonStaging(invoke: Invoke) {
+        invoke.resolveObject(File(activity.filesDir, "amp-updates").canonicalPath)
+    }
+
+    @Command
+    fun removeAddon(invoke: Invoke) {
+        val service = discover()[invoke.getArgs().getString("id")] ?: return invoke.reject("Missing add-on.")
+        startActivityForResult(invoke, Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:" + service.packageName))
+            .putExtra(Intent.EXTRA_RETURN_RESULT, true), "addonResult")
+    }
+
+    @ActivityCallback
+    fun addonResult(invoke: Invoke, result: ActivityResult) {
+        invoke.resolveObject(result.resultCode == Activity.RESULT_OK)
     }
 
     @Suppress("DEPRECATION")
     @Command
     fun install(invoke: Invoke) {
         try {
-            val apk = File(activity.filesDir, "amp-updates/pending.apk")
+            val id = invoke.getArgs().optString("addon", "")
+            require(id.isEmpty() || id in setOf("cast","dj","lab","remote","podcasts","downloader"))
+            val apk = File(activity.filesDir, if (id.isEmpty()) "amp-updates/pending.apk" else "amp-updates/$id/pending.apk")
             require(apk.isFile && apk.canonicalPath == File(invoke.getArgs().getString("path")).canonicalPath)
             val pm = activity.packageManager
             val current = pm.getPackageInfo(activity.packageName, PackageManager.GET_SIGNATURES)
             val update = requireNotNull(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES))
-            require(update.packageName == current.packageName && update.versionCode > current.versionCode)
+            if (id.isEmpty()) {
+                require(update.packageName == current.packageName && update.versionCode > current.versionCode)
+            } else {
+                require(update.packageName == current.packageName + ".addon." + id)
+                val prior = try { pm.getPackageInfo(update.packageName, 0).versionCode }
+                    catch (_: PackageManager.NameNotFoundException) { 0 }
+                require(update.versionCode > prior)
+            }
             val installedSigner = requireNotNull(current.signatures?.singleOrNull())
             require(update.signatures?.singleOrNull() == installedSigner)
             val uri = FileProvider.getUriForFile(activity, activity.packageName + ".updates", apk)
-            activity.startActivity(Intent(Intent.ACTION_VIEW)
+            val intent = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-            invoke.resolve()
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (id.isEmpty()) {
+                activity.startActivity(intent)
+                invoke.resolve()
+            } else {
+                startActivityForResult(invoke, intent.putExtra(Intent.EXTRA_RETURN_RESULT, true), "addonResult")
+            }
         } catch (_: Exception) {
             invoke.reject("Cannot open Android update.")
         }

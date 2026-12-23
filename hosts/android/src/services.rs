@@ -1,0 +1,431 @@
+use amp_core::{AddonAccess, Core};
+use amp_engine_sdk::*;
+use jni::{
+    JNIEnv,
+    objects::{JByteArray, JObject, JString},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
+use tauri::{Wry, plugin::PluginHandle};
+
+const LIMIT: usize = 512 * 1024;
+static HOST: OnceLock<Core> = OnceLock::new();
+static EVENTS: Mutex<BTreeMap<EngineId, Ctx>> = Mutex::new(BTreeMap::new());
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cloud_gitwide_ampverse_v2_UpdatesPlugin_route(
+    mut env: JNIEnv,
+    _plugin: JObject,
+    name: JString,
+    input: JByteArray,
+) -> jni::sys::jbyteArray {
+    let mut route = || -> Option<jni::sys::jbyteArray> {
+        let name: String = env.get_string(&name).ok()?.into();
+        let id: EngineId = name.parse().ok()?;
+        let bytes = env.convert_byte_array(input).ok()?;
+        if bytes.len() > LIMIT {
+            return None;
+        }
+        match serde_json::from_slice(&bytes).ok()? {
+            Envelope::Request(r) => {
+                let reply =
+                    tauri::async_runtime::block_on(HOST.get()?.request(r, Origin::Addon { id }));
+                let data = serde_json::to_vec(&Envelope::Reply(reply)).ok()?;
+                if data.len() > LIMIT {
+                    return None;
+                }
+                Some(env.byte_array_from_slice(&data).ok()?.into_raw())
+            }
+            Envelope::Announcement(a)
+                if a.engine == id || (name == "dj" && a.engine.as_str() == "dj.ai") =>
+            {
+                let ctx = EVENTS.lock().ok()?.get(&a.engine)?.clone();
+                ctx.announce(&a.topic, a.data);
+                None
+            }
+            _ => None,
+        }
+    };
+    route().unwrap_or(std::ptr::null_mut())
+}
+
+struct Proxy {
+    manifest: Manifest,
+    owner: EngineId,
+    native: PluginHandle<Wry>,
+}
+#[async_trait::async_trait]
+impl Engine for Proxy {
+    fn manifest(&self) -> Manifest {
+        self.manifest.clone()
+    }
+    async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        EVENTS.lock().unwrap().insert(self.manifest.id.clone(), ctx);
+        Ok(())
+    }
+    async fn stop(&mut self) {
+        EVENTS.lock().unwrap().remove(&self.manifest.id);
+    }
+    async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+        let id = r.id;
+        let Ok(data) = serde_json::to_string(&Envelope::Request(r)) else {
+            return Outcome::error(ErrorCode::BadParams, "Invalid Android request.");
+        };
+        if data.len() > LIMIT {
+            return Outcome::error(ErrorCode::BadParams, "too_large");
+        }
+        let result = self
+            .native
+            .run_mobile_plugin_async::<String>("callAddon", json!({"id":self.owner,"data":data}))
+            .await;
+        match result {
+            Ok(s) if s.len() <= LIMIT => {
+                if let Ok(Envelope::Reply(reply)) = serde_json::from_str(&s)
+                    && reply.id == id
+                {
+                    return reply.outcome;
+                }
+            }
+            Err(e) if e.to_string().contains("too_large") => {
+                return Outcome::error(ErrorCode::BadParams, "too_large");
+            }
+            _ => {}
+        }
+        Outcome::error(ErrorCode::Failed, "Android service unavailable.")
+    }
+}
+
+fn metadata(id: &str) -> Option<Value> {
+    let raw = match id {
+        "cast" => include_str!("../../../addons/cast/addon.json"),
+        "remote" => include_str!("../../../addons/remote/addon.json"),
+        "lab" => include_str!("../../../addons/lab/addon.json"),
+        "podcasts" => include_str!("../../../addons/podcasts/addon.json"),
+        "dj" => include_str!("../../../addons/dj/addon.json"),
+        "downloader" => include_str!("../../../addons/downloader/addon.json"),
+        _ => return None,
+    };
+    let mut info: Value = serde_json::from_str(raw).ok()?;
+    if id == "dj" {
+        info["uses"]["genius"] = json!("*");
+        info["uses"]["lab"] = json!("*");
+        info["permissions"].as_array_mut()?.extend([
+            json!({"name":"playlists.read","why":"Choose tracks for DJ AI."}),
+            json!({"name":"genius.read","why":"Use beat grids and mix points for DJ AI."}),
+        ]);
+    }
+    Some(info)
+}
+pub fn built_in(id: &str) -> bool {
+    cfg!(feature = "full") && matches!(id, "cast" | "remote" | "podcasts")
+}
+async fn connect(
+    core: &Core,
+    native: &PluginHandle<Wry>,
+    name: &str,
+    settings: &Value,
+) -> Option<()> {
+    let owner: EngineId = name.parse().ok()?;
+    let info = metadata(name)?;
+    let hello = native
+        .run_mobile_plugin_async::<String>("connectAddon", json!({"id":name}))
+        .await
+        .ok()?;
+    let Envelope::Reply(Reply {
+        id: 0,
+        outcome: Outcome::Ok(value),
+    }) = serde_json::from_str(&hello).ok()?
+    else {
+        return None;
+    };
+    let mut list: Vec<Manifest> = serde_json::from_value(value["engines"].clone()).ok()?;
+    list.retain(|m| m.id.as_str() != "lab.filters");
+    if list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>()
+        != if name == "dj" {
+            vec!["dj", "dj.ai"]
+        } else {
+            vec![name]
+        }
+    {
+        return None;
+    }
+    let requested: BTreeSet<String> = info["permissions"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| p["name"].as_str().map(String::from))
+        .collect();
+    let mut access = AddonAccess {
+        uses: BTreeMap::new(),
+        grants: requested
+            .iter()
+            .filter(|p| settings[name]["grants"][p.as_str()] == true)
+            .cloned()
+            .collect(),
+        requested,
+    };
+    for (key, v) in info["uses"].as_object()? {
+        access
+            .uses
+            .insert(key.parse().ok()?, v.as_str()?.parse().ok()?);
+    }
+    // Only the signed DJ can discover the active Labs controls. No audio crosses Binder.
+    if name == "dj" {
+        access.requested.insert("lab.filters".into());
+        access.grants.insert("lab.filters".into());
+    }
+    for mut manifest in list {
+        manifest
+            .methods
+            .retain(|spec| spec.allowed.contains(&OriginKind::LocalUi));
+        for spec in &mut manifest.methods {
+            spec.allowed
+                .retain(|origin| matches!(origin, OriginKind::LocalUi | OriginKind::Engine));
+        }
+        if name == "lab"
+            && let Some(spec) = manifest.methods.iter_mut().find(|m| m.name == "filters")
+        {
+            spec.allowed.push(OriginKind::Addon);
+            spec.permission = Some("lab.filters".into());
+            spec.addon_doc = Some(AddonDoc {
+                params: json!({"type":"object","additionalProperties":false}),
+                reply: json!({"type":"array","items":{"type":"string"}}),
+                params_example: json!({}),
+                reply_example: json!(["set_robot"]),
+            });
+        }
+        manifest.depends_on.clear();
+        manifest.module = Some(owner.clone());
+        let primary = manifest.id == owner;
+        let proxy = Box::new(Proxy {
+            manifest,
+            owner: owner.clone(),
+            native: native.clone(),
+        });
+        let result = if primary {
+            core.install_addon(
+                proxy,
+                AddonAccess {
+                    uses: access.uses.clone(),
+                    requested: access.requested.clone(),
+                    grants: access.grants.clone(),
+                },
+            )
+            .await
+        } else {
+            core.install_dyn(proxy).await
+        };
+        if result.is_err() {
+            return None;
+        }
+    }
+    Some(())
+}
+async fn disconnect(core: &Core, native: &PluginHandle<Wry>, name: &str) {
+    if name == "dj" {
+        let _ = core.remove(&"dj.ai".parse().unwrap()).await;
+    }
+    if let Ok(id) = name.parse() {
+        let _ = core.remove(&id).await;
+    }
+    let _ = native
+        .run_mobile_plugin_async::<bool>("disconnectAddon", json!({"id":name}))
+        .await;
+}
+
+pub fn init(core: Core) {
+    let _ = HOST.set(core);
+}
+
+fn failed() -> ApiError {
+    ApiError::new(ErrorCode::Failed, "Android service unavailable. Try again.")
+}
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::BadParams, "Choose an Android add-on.")
+}
+fn details(row: &mut Value, settings: &Value) -> Result<(), ApiError> {
+    let id = row["id"].as_str().ok_or_else(bad)?.to_owned();
+    let info = metadata(&id).ok_or_else(bad)?;
+    row["uses"] = info["uses"].clone();
+    row["permissions"] = info["permissions"].clone();
+    for p in row["permissions"].as_array_mut().ok_or_else(bad)? {
+        let key = p["name"].as_str().ok_or_else(bad)?.to_owned();
+        p["label"] = p["why"].clone();
+        p["granted"] = json!(settings[&id]["grants"][&key] == true);
+        p["new"] = json!(false);
+    }
+    row["update"] = Value::Null;
+    if row["enabled"] != true && settings[&id]["enabled"] == true {
+        row["state"] = json!("unavailable")
+    }
+    Ok(())
+}
+
+pub async fn manage(
+    native: &PluginHandle<Wry>,
+    ctx: &Ctx,
+    req: Request,
+    retried: &mut BTreeSet<String>,
+) -> Result<Value, ApiError> {
+    let core = HOST.get().ok_or_else(failed)?;
+    let mut settings = ctx.settings().get();
+    let mut rows = native
+        .run_mobile_plugin_async::<Vec<Value>>("installed", json!({}))
+        .await
+        .map_err(|_| failed())?;
+    rows.retain(|row| {
+        row["id"]
+            .as_str()
+            .is_some_and(|name| !built_in(name) && metadata(name).is_some())
+    });
+    for row in &mut rows {
+        details(row, &settings)?;
+    }
+    let method = req.method.as_str();
+    if method == "refresh_services" {
+        if !matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="addons") {
+            return Err(bad());
+        }
+        for name in ["cast", "remote", "dj", "lab", "downloader", "podcasts"] {
+            if built_in(name) || settings[name]["enabled"] != true {
+                continue;
+            }
+            let id: EngineId = name.parse().map_err(|_| bad())?;
+            let found = rows.iter().find(|r| r["id"] == name);
+            if found.is_some_and(|r| r["enabled"] == true) {
+                continue;
+            }
+            if core.engine_status(&id).is_some() {
+                disconnect(core, native, name).await;
+                if found.is_none() {
+                    settings[name] = Value::Null;
+                    ctx.settings().set(settings.clone())?;
+                    continue;
+                }
+                if !retried.insert(name.to_owned()) {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            } else if retried.contains(name) || found.is_none() {
+                continue;
+            }
+            if connect(core, native, name, &settings).await.is_none() {
+                disconnect(core, native, name).await;
+                retried.insert(name.to_owned());
+            }
+            ctx.announce("addons.changed", json!({"id":name}));
+        }
+        return Ok(Value::Null);
+    }
+    if method == "list" {
+        return Ok(Value::Array(rows));
+    }
+    if method == "catalog" || method == "inspect" {
+        let mut catalog = amp_updater::android_catalog(&rows).await?;
+        let entries = catalog["addons"].as_array_mut().ok_or_else(failed)?;
+        entries.retain(|r| r["id"].as_str().is_some_and(|n| !built_in(n)));
+        if method == "catalog" {
+            return Ok(catalog);
+        }
+        let entry = entries
+            .iter()
+            .find(|e| e["id"] == req.params["id"])
+            .ok_or_else(bad)?;
+        let mut info = json!({"id":entry["id"],"name":entry["name"],"version":entry["version"],"publisher":{"name":"AMP Verse"},"official":true,"size_bytes":entry["size"],"enabled":false,"state":"stopped","runs_on":"Android","provides":["engine"],"needs":[],"skin_tokens":[],"skin_parts":[],"warnings":[],"trust":"Android will check the APK signature and ask for confirmation.","description":"Download and install (Android will ask to confirm)"});
+        details(&mut info, &settings)?;
+        return Ok(info);
+    }
+    let name = req.params["id"]
+        .as_str()
+        .filter(|n| !built_in(n) && metadata(n).is_some())
+        .ok_or_else(bad)?;
+    let id: EngineId = name.parse().map_err(|_| bad())?;
+    let row = rows.iter().find(|r| r["id"] == name);
+    let args = json!({"id":name});
+    if matches!(method, "install" | "update") {
+        let dir = std::path::PathBuf::from(
+            native
+                .run_mobile_plugin_async::<String>("addonStaging", json!({}))
+                .await
+                .map_err(|_| failed())?,
+        );
+        let apk = amp_updater::android_addon(ctx, name)
+            .await?
+            .stage_android(&dir.join(name))?;
+        let result = native
+            .run_mobile_plugin_async::<bool>("install", json!({"path":apk,"addon":name}))
+            .await;
+        let _ = tokio::fs::remove_file(apk).await;
+        if !result.map_err(|_| failed())? {
+            return Err(ApiError::new(
+                ErrorCode::Failed,
+                "Not installed. You can try again any time.",
+            ));
+        }
+        ctx.announce("addons.changed", args);
+        let mut current = native
+            .run_mobile_plugin_async::<Vec<Value>>("installed", json!({}))
+            .await
+            .map_err(|_| failed())?
+            .into_iter()
+            .find(|r| r["id"] == name)
+            .ok_or_else(failed)?;
+        details(&mut current, &settings)?;
+        return Ok(current);
+    }
+    let row = row.ok_or_else(bad)?;
+    match method {
+        "log" => return Ok(json!(core.addon_log(&id).map_err(|_| failed())?)),
+        "grant" => {
+            let key = req.params["permission"].as_str().ok_or_else(bad)?;
+            let on = req.params["on"].as_bool().ok_or_else(bad)?;
+            if !row["permissions"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|v| v["name"] == key))
+            {
+                return Err(bad());
+            }
+            settings[name]["grants"][key] = json!(on);
+            ctx.settings().set(settings)?;
+            if core.engine_status(&id).is_some() {
+                core.grant(&id, key, on)?
+            }
+        }
+        "enable" | "retry" => {
+            retried.remove(name);
+            if core.engine_status(&id).is_none()
+                && connect(core, native, name, &settings).await.is_none()
+            {
+                disconnect(core, native, name).await;
+                return Err(failed());
+            }
+            settings[name]["enabled"] = json!(true);
+            if let Err(err) = ctx.settings().set(settings) {
+                disconnect(core, native, name).await;
+                return Err(err);
+            }
+        }
+        "disable" | "remove" => {
+            if method == "remove" {
+                if !native
+                    .run_mobile_plugin_async::<bool>("removeAddon", args.clone())
+                    .await
+                    .map_err(|_| failed())?
+                {
+                    return Err(ApiError::new(ErrorCode::Failed, "Removal cancelled."));
+                }
+                settings[name] = Value::Null;
+            } else {
+                settings[name]["enabled"] = json!(false);
+            }
+            disconnect(core, native, name).await;
+            ctx.settings().set(settings)?;
+        }
+        _ => return Err(bad()),
+    }
+    ctx.announce("addons.changed", args);
+    Ok(json!({"id":name}))
+}

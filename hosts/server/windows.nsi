@@ -31,6 +31,19 @@ FunctionEnd
 
 Section
   SetOutPath "$INSTDIR"
+  AllowSkipFiles off
+  check_server:
+    IfFileExists "$INSTDIR\amp-server.exe" 0 install_server
+    ClearErrors
+    FileOpen $0 "$INSTDIR\amp-server.exe" a
+    IfErrors blocked
+    FileClose $0
+    Goto install_server
+  blocked:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Setup cannot replace amp-server.exe. If AMP Verse Server is running, press Ctrl+C in its console and wait for it to close. Otherwise, check write access to $INSTDIR. Then choose Retry." /SD IDCANCEL IDRETRY check_server
+    SetErrorLevel 2
+    Abort
+  install_server:
   SetOverwrite on
   File /oname=amp-server.exe "${BINARY}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
