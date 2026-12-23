@@ -1,0 +1,1 @@
+export default { testDir: '/tmp/labtest', use: { launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'], executablePath: '/opt/pw-browsers/chromium-1243/chrome-linux64/chrome' } } }

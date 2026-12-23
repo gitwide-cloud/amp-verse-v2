@@ -322,7 +322,7 @@
       box-shadow: var(--amp-shadow-menu); animation: up var(--amp-dur) var(--amp-ease-out);
     }
     .closer { display: inline-flex; align-self: flex-end; }
-    .scrim { display: block; position: fixed; inset: 0; z-index: 59; border: 0; background: var(--amp-scrim); }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 59; border: 0; background: var(--amp-scrim); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
     table { min-width: 0; }
     th:nth-child(n+2):nth-child(-n+7), td:nth-child(n+2):nth-child(-n+7) { display: none; }
   }

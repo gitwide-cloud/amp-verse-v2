@@ -8,7 +8,7 @@ import type { Song } from '@amp/api/library'
 import { call, listen, EngineError } from './engine'
 
 export type View = 'simple' | 'pro'
-export type Style = 'hype' | 'steady' | 'chill'
+export type Style = 'hype' | 'steady' | 'chill' | 'basic' | 'mashup' | 'festival'
 export interface Prefs { view: View, six: boolean, style: Style, playlist: string }
 const PREFS = 'amp.dj.prefs'
 const PADS = 'amp.dj.samplerPads'

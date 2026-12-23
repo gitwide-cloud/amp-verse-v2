@@ -36,11 +36,16 @@
 
   <div class="middle">
     <div class="transport" data-part="transport">
+      <button class="mode" class:on={player.shuffle} aria-label="Shuffle" aria-pressed={player.shuffle} title={player.shuffle ? 'Shuffle on' : 'Shuffle off'}
+        onclick={() => player.setShuffle(!player.shuffle).catch(() => {})}><Icon name="shuffle" size={16} /></button>
       <button aria-label="Previous" onclick={() => player.previous().catch(() => {})} disabled={idle}><Icon name="previous" size={18} /></button>
       <button class="main" aria-label={playing ? 'Pause' : 'Play'} onclick={() => player.toggle().catch(() => {})} disabled={idle}>
         <Icon name={playing ? 'pause' : 'play'} size={22} />
       </button>
       <button aria-label="Next" onclick={() => player.next().catch(() => {})} disabled={idle}><Icon name="next" size={18} /></button>
+      <button class="mode" class:on={player.repeat !== 'off'} title={player.repeat === 'off' ? 'Repeat off' : player.repeat === 'all' ? 'Repeat all' : 'Repeat one'}
+        aria-label={player.repeat === 'off' ? 'Repeat off' : player.repeat === 'all' ? 'Repeat all' : 'Repeat one'}
+        onclick={() => player.cycleRepeat().catch(() => {})}><Icon name={player.repeat === 'one' ? 'repeat-one' : 'repeat'} size={16} /></button>
     </div>
     <div class="seek" data-part="seek">
       <span class="time">{clock(shown)}</span>
@@ -62,6 +67,8 @@
 </section>
 
 <style>
+  .transport .mode { color: var(--amp-text-dim); }
+  .transport .mode.on { color: var(--amp-accent); }
   .skipped {
     position: fixed; left: 50%; bottom: calc(96px + var(--amp-safe-bottom, 0px)); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px;
     padding: 8px 8px 8px 16px; border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text);
