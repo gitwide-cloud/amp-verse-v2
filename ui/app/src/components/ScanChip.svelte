@@ -21,7 +21,7 @@
 
 <style>
   .chip {
-    position: fixed; right: 16px; bottom: calc(var(--amp-playerbar-h, 84px) + 12px); z-index: 30;
+    position: fixed; right: 16px; bottom: calc(var(--amp-playerbar-h, 84px) + 12px + var(--amp-safe-bottom, 0px)); z-index: 30;
     display: flex; align-items: center; gap: 10px; max-width: min(440px, calc(100vw - 32px));
     padding: 9px 14px; border-radius: var(--amp-radius-pill); background: var(--amp-raised); color: var(--amp-text);
     box-shadow: var(--amp-shadow-menu); font: 600 13px var(--amp-font); text-decoration: none;

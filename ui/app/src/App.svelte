@@ -140,8 +140,10 @@
 </div>
 
 <style>
+  /* Without the player bar (the Music screen), the page itself keeps clear of the phone's navigation bar. */
+  .app.no-bar { padding-bottom: var(--amp-safe-bottom); box-sizing: border-box; }
   /* Room for the phone's status bar: the app draws edge to edge on Android (see lib/safe-area.ts). */
-  .app { --amp-safe-top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); min-height: 100vh; display: flex; flex-direction: column; background: var(--amp-bg); }
+  .app { --amp-safe-top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); --amp-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--amp-host-safe-bottom, 0px)); min-height: 100vh; display: flex; flex-direction: column; background: var(--amp-bg); }
   .shell { flex: 1; display: flex; flex-wrap: wrap; align-items: stretch; }
   nav {
     flex: 0 0 220px; background: var(--amp-panel); padding: calc(20px + var(--amp-safe-top)) 14px 20px;
