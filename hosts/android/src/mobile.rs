@@ -146,6 +146,7 @@ pub async fn register(app: &AppHandle, core: &Core) -> std::io::Result<()> {
     .await
     .map_err(|_| std::io::Error::other("Android updater failed to start"))?;
     crate::services::init(core.clone());
+    crate::playback::start(core.clone(), mobile.0.clone());
     core.install(move || mobile.clone())
         .await
         .map_err(|_| std::io::Error::other("Android manager failed to start"))?;
