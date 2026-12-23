@@ -49,7 +49,7 @@ fn centered_voice_recombines_and_side_signal_cancels() {
         pcm.extend([v + 0.2, v - 0.2]);
     }
     assert!(vocal(&pcm, 252) > 0.45);
-    for (i, pair) in pcm.chunks_exact(2).enumerate() {
+    for (i, pair) in pcm.as_chunks::<2>().0.iter().enumerate() {
         let voice = vocal(&pcm, i);
         for sample in pair {
             assert!((sample - voice + voice - sample).abs() < 1e-6)
