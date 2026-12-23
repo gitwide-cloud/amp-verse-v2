@@ -9,6 +9,7 @@ fn main() {
         Control::decl(&c),
         Block::decl(&c),
         Action::decl(&c),
+        Fit::decl(&c),
         Waiting::decl(&c),
         SelectRequest::decl(&c),
         Link::decl(&c),

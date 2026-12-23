@@ -53,7 +53,7 @@ fn run() -> Result<(), String> {
             let p=amp_addons::archive::check_catalog(Path::new(file),id.to_str().ok_or("Invalid catalog ID")?)?;
             for warning in &p.warnings {eprintln!("Warning: {warning}");}
             println!("{}",serde_json::to_string(&serde_json::json!({
-                "id":p.id,"name":p.name,"version":p.version,"min_app":p.min_app,"provides":p.provides,
+                "icon_letter":p.icon_letter,"id":p.id,"name":p.name,"version":p.version,"min_app":p.min_app,"provides":p.provides,
                 "permissions":p.permissions.iter().map(|r|&r.name).collect::<Vec<_>>(),
                 "entry":p.entry
             })).map_err(|_|"Invalid catalog metadata")?);

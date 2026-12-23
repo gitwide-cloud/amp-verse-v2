@@ -467,3 +467,11 @@ Includes Claude's DJ screen and single startup animation from #61. CI generates 
 ### Alpha 20 candidate
 
 Integrated #88 and #90. Local Core, Library, Playlists and Podcasts run passed 46 tests before the additional paging assertion. Discovery uses fixture responses. Android add-on listings depend on separately published packages. No device validation claimed.
+
+### Alpha 21 candidate
+
+Combines DJ Resume (#92), folder discovery and native pickers (#93 and #94), and add-on letter metadata and artwork (#95 and #96). Local tests passed for DJ automation (11), add-ons (24), catalog packaging (3) and folder discovery (1). The generated folder fixture contained 25 matching tracks. APK packaging for standalone add-ons, fallback PNG generation and OS shortcuts remain open. Device validation pending.
+
+### Alpha 22 candidate
+
+Integrates #98 and #100. Local tests passed for Cast (7), Remote (7), Add-ons (24) and catalog assembly (3). Per-output gain, Remote status and update details are available. Automatic installation, partner update reports, scheduled server updates and DJ fit labels remain open.

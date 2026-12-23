@@ -300,6 +300,7 @@ impl LibraryEngine {
         self.pump(ctx);
         let p = req.params;
         match req.method.as_str() {
+            "find_music" => browse::find_music(self.folders.clone(), ctx.data_dir()).await,
             "browse" => browse::browse(parse(p)?, self.folders.clone(), ctx).await,
             "scan_apply" if matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="library") => {
                 Ok(Value::Null)
@@ -637,6 +638,7 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "find_music",
                 "browse",
                 "add_folder",
                 "remove_folder",
@@ -679,6 +681,9 @@ impl Engine for LibraryEngine {
                     "share_catalog" | "scan_apply" | "match" | "ids_for_paths"
                 ) {
                     spec.allowed = vec![OriginKind::Engine];
+                }
+                if name == "find_music" {
+                    spec.timeout_ms = 60_000;
                 }
                 if name == "sync_catalog" {
                     spec.timeout_ms = 300_000

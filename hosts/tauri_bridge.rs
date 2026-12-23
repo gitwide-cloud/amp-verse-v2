@@ -4,6 +4,22 @@ use amp_core::Core;
 use tauri::{Emitter, Manager, State};
 use tokio::sync::broadcast::error::RecvError;
 
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle, title: String, start: Option<String>) -> Result<Option<String>, &'static str> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file().set_title(title);
+        if let Some(path) = start.map(std::path::PathBuf::from).filter(|p| p.is_absolute() && p.is_dir())
+            .or_else(|| app.path().audio_dir().ok()) {
+            dialog = dialog.set_directory(path);
+        }
+        dialog.blocking_pick_folder().map(|p| p.into_path().ok()
+            .filter(|p| p.is_absolute()).and_then(|p| p.into_os_string().into_string().ok())
+            .ok_or("That folder path isn't supported.")).transpose()
+    }).await.map_err(|_| "Couldn't open the folder picker.")?
+}
+
 #[tauri::command]
 async fn api_send(
     envelope: Envelope,
@@ -14,7 +30,7 @@ async fn api_send(
     if let Some(req) = topics.receive(envelope)? {
         #[cfg(target_os="android")]
         if req.engine.as_str()=="library"
-            && matches!(req.method.as_str(),"browse"|"add_folder"|"rescan")
+            && matches!(req.method.as_str(),"browse"|"find_music"|"add_folder"|"rescan")
             && mobile::request_media_permission(window.app_handle().clone()).await!="granted" {
             let reply=amp_api::Reply{id:req.id,outcome:amp_api::Outcome::error(amp_api::ErrorCode::Denied,"AMP Verse isn't allowed to read music on this phone.")};
             return window.emit("api",Envelope::Reply(reply)).map_err(|_| "Failed to deliver reply");
@@ -32,13 +48,15 @@ pub fn run() {
     #[cfg(not(target_os = "android"))]
     let builder =
         builder
+            .plugin(tauri_plugin_dialog::init())
             .manage(taskbar::Frames::default())
             .invoke_handler(tauri::generate_handler![
                 api_send,
+                pick_folder,
                 taskbar::set_taskbar_icon
             ]);
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, mobile::request_media_permission]);
+    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, mobile::pick_folder, mobile::request_media_permission]);
     builder
         .manage(Topics::default())
         .setup(|app| {

@@ -227,3 +227,30 @@ async fn retries_failed_preload_after_handoff_without_consuming_another_song() {
     assert_eq!(ai.remaining.len(), 2);
     assert!(ai.retry_at.is_none());
 }
+
+#[tokio::test]
+async fn resume_keeps_the_playlist_and_does_not_restart_audio() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    let remaining = ai.remaining.clone();
+    reply(&core, "dj.state", json!({"manual":true}));
+    assert!(ai.state(&ctx).await.is_err());
+    core.calls.lock().unwrap().clear();
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"a":{"playing":false},"b":{"song":"a1","duration":120.0,"playing":true,"seconds":27.0}}),
+    );
+    ai.run(&ctx, request("resume", json!({}))).await.unwrap();
+    assert_eq!(ai.remaining, remaining);
+    assert!(ai.on_b && !ai.manual);
+    assert_eq!(ai.current.as_deref(), Some("a1"));
+    let calls = core.calls.lock().unwrap();
+    assert!(calls.iter().any(|r| r.method == "transition"));
+    assert!(
+        !calls
+            .iter()
+            .any(|r| matches!(r.method.as_str(), "get" | "play"))
+    );
+}

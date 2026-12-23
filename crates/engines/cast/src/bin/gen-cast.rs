@@ -6,6 +6,7 @@ fn main() {
     for t in [
         Output::decl(&c),
         Start::decl(&c),
+        Volume::decl(&c),
         Delay::decl(&c),
         Stop::decl(&c),
         Audio::decl(&c),

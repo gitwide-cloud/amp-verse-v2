@@ -226,6 +226,17 @@ pub enum PlaceKind {
     Root,
 }
 #[derive(Serialize, TS)]
+pub struct MusicCandidate {
+    pub path: String,
+    pub songs: Option<u32>,
+    pub added: bool,
+}
+#[derive(Serialize, TS)]
+pub struct MusicSearch {
+    pub folders: Vec<MusicCandidate>,
+    pub partial: bool,
+}
+#[derive(Serialize, TS)]
 pub struct Place {
     pub name: String,
     pub path: String,

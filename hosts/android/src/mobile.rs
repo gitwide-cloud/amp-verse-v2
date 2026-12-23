@@ -14,6 +14,26 @@ pub async fn request_media_permission(app: AppHandle) -> String {
         .unwrap_or_else(|_| "denied".into())
 }
 
+#[tauri::command]
+pub async fn pick_folder(
+    app: AppHandle,
+    title: String,
+    start: Option<String>,
+) -> Result<Option<String>, &'static str> {
+    let path = app
+        .state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>("pickFolder", json!({"title":title, "start":start}))
+        .await
+        .map_err(|_| "Pick a folder on the phone or SD card.")?;
+    if path.is_empty() {
+        return Ok(None);
+    }
+    if request_media_permission(app).await != "granted" {
+        return Err("AMP Verse isn't allowed to read music on this phone.");
+    }
+    Ok(Some(path))
+}
+
 pub fn plugin() -> TauriPlugin<Wry> {
     Builder::new("ampupdates")
         .setup(|app, api| {

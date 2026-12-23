@@ -31,11 +31,19 @@ pub struct Output {
     pub id: String,
     pub name: String,
     pub active: bool,
+    pub kind: String,
+    pub volume: f32,
+    pub note: Option<String>,
     pub ms: i32,
 }
 #[derive(Deserialize, TS)]
 pub struct Start {
     pub outputs: Vec<String>,
+}
+#[derive(Deserialize, TS)]
+pub struct Volume {
+    pub output: String,
+    pub volume: f32,
 }
 #[derive(Deserialize, TS)]
 pub struct Delay {
@@ -55,6 +63,7 @@ pub struct Cast {
     devices: BTreeMap<String, dlna::Renderer>,
     google: BTreeMap<String, google::Device>,
     active: BTreeMap<String, Feed>,
+    volumes: BTreeMap<String, f32>,
     delays: BTreeMap<String, i32>,
 }
 struct Feed {
@@ -190,6 +199,16 @@ impl Cast {
                     id: id.into(),
                     name: name.into(),
                     active: self.live(id),
+                    kind: if self.google.contains_key(id) {
+                        "chromecast"
+                    } else if self.devices.contains_key(id) {
+                        "dlna"
+                    } else {
+                        id
+                    }
+                    .into(),
+                    volume: self.volumes.get(id).copied().unwrap_or(1.0),
+                    note: None,
                     ms: self.delays.get(id).copied().unwrap_or(0)
                 })
                 .collect::<Vec<_>>()
@@ -264,6 +283,28 @@ impl Cast {
                     }
                 }
             }
+            "set_volume" => {
+                let invalid = || ApiError::new(ErrorCode::BadParams, "Volume is 0 to 1.");
+                let v = parse::<Volume>(p).map_err(|_| invalid())?;
+                if !(0.0..=1.0).contains(&v.volume) {
+                    return Err(invalid());
+                }
+                if !matches!(v.output.as_str(), "obs" | "amp")
+                    && !self.devices.contains_key(&v.output)
+                    && !self.google.contains_key(&v.output)
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::NotFound,
+                        format!("No output called {}.", v.output),
+                    ));
+                }
+                let mut next = self.volumes.clone();
+                next.insert(v.output, v.volume);
+                let mut s = ctx.settings().get();
+                s["volumes"] = json!(next);
+                ctx.settings().set(s)?;
+                self.volumes = next;
+            }
             "set_delay" => {
                 let d = parse::<Delay>(p)?;
                 if !(-5000..=5000).contains(&d.ms)
@@ -293,7 +334,8 @@ impl Cast {
                     return Err(bad());
                 }
                 let bytes: Arc<[u8]> = samples
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .flat_map(i16::to_le_bytes)
                     .collect::<Vec<_>>()
                     .into();
@@ -306,14 +348,28 @@ impl Cast {
                     .min(0);
                 for (id, feed) in &self.active {
                     let shift = self.delays.get(id).copied().unwrap_or(0) - min;
-                    let _ = feed.tx.send((shift as usize * 192, bytes.clone()));
+                    let gain = self.volumes.get(id).copied().unwrap_or(1.0);
+                    let pcm = if gain == 1.0 {
+                        bytes.clone()
+                    } else {
+                        samples
+                            .iter()
+                            .flat_map(|s| ((*s as f32 * gain).round() as i16).to_le_bytes())
+                            .collect::<Vec<_>>()
+                            .into()
+                    };
+                    let _ = feed.tx.send((shift as usize * 192, pcm));
                 }
                 return Ok(Value::Null);
             }
             _ => return Err(bad()),
         }
-        ctx.announce("cast.state", self.outputs());
-        Ok(self.outputs())
+        let outputs = self.outputs();
+        if matches!(m, "set_volume" | "set_delay") {
+            ctx.announce("cast.outputs", &outputs);
+        }
+        ctx.announce("cast.state", &outputs);
+        Ok(outputs)
     }
 }
 
@@ -333,6 +389,7 @@ impl Engine for Cast {
                     ..MethodSpec::local("start")
                 },
                 MethodSpec::local("stop"),
+                MethodSpec::local("set_volume"),
                 MethodSpec::local("set_delay"),
                 MethodSpec::local("obs_feed_url"),
                 MethodSpec::local("amp_feed_url"),
@@ -353,6 +410,12 @@ impl Engine for Cast {
             for (ip, pin) in pins {
                 self.google
                     .insert(format!("google-{ip}"), google::Device::configured(ip, pin)?);
+            }
+        }
+        if let Some(v) = _ctx.settings().get().get("volumes") {
+            self.volumes = parse(v.clone())?;
+            if self.volumes.values().any(|v| !(0.0..=1.0).contains(v)) {
+                return Err(bad());
             }
         }
         if let Some(d) = _ctx.settings().get().get("delays") {
