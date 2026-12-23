@@ -463,3 +463,7 @@ Added job discovery and unsigned index generation using the actual package check
 ### Alpha 17 desktop and server
 
 Includes Claude's DJ screen and single startup animation from #61. CI generates temporary MP3 tones with FFmpeg and waits for background indexing before testing the DJ decks on null output. All 32 browser tests passed on Ubuntu before the version bump. The Windows server installer now ships alongside the portable binary. Add-on publishing commands are available for release builders. The official catalog still needs Pedro's public key and signed packages. Android packaging is separate.
+
+### Alpha 20 candidate
+
+Integrated #88 and #90. Local Core, Library, Playlists and Podcasts run passed 46 tests before the additional paging assertion. Discovery uses fixture responses. Android add-on listings depend on separately published packages. No device validation claimed.

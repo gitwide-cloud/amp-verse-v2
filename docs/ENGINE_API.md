@@ -509,3 +509,9 @@ Update contains tag, filename in name, size in bytes, sha256 and release notes i
 `addons.catalog {}` accepts LocalUi only with a 25,000 ms timeout. It returns `{addons, cached, warning}`. Entries include the published ID, name, version, minimum app version, providers, permissions, package size and per-platform release assets. This endpoint never starts or installs a program. With a configured public key, the manager also refreshes in the background when the verified cache reaches 24 hours old or is missing. A failed background attempt waits a day before retrying. Manual checks remain available.
 
 The desktop and server fetch the official GitHub release index and its detached minisign signature on demand. The host verifies the raw bytes before reading the JSON. Offline fallback rechecks the signed cache using the current embedded public key. Invalid responses leave the cache untouched. Without a public key the result is empty with a warning. Replace the placeholder in addons/index.pub with Pedro's complete minisign public file before building a trusted catalog client. The private key stays outside the repository.
+
+### Alpha 20
+
+- playlists.get accepts optional offset and limit and returns total alongside song_ids. Manual paths and smart rules resolve against the in-memory Library index. Concurrent page reads are capped at eight per engine.
+- podcasts.search accepts {query} and podcasts.suggested accepts {}. Both return up to 25 discovery results with title, author, artwork, feed_url and url. Local UI, 65 seconds. Suggestions cache for a day.
+- Android asks for music access on folder browsing, adding or rescanning. addons.catalog reports published Android packages and distinguishes an empty catalog from a connection error.
