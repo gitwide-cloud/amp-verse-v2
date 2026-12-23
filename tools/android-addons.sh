@@ -17,7 +17,19 @@ export RANLIB_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/
 export RANLIB_x86_64_linux_android="$RANLIB_aarch64_linux_android"
 export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
 export CARGO_PROFILE_RELEASE_STRIP=symbols
-cargo ndk -t arm64-v8a -t x86_64 -p 26 -o "$out/lib" build --locked --release --lib "${args[@]}"
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+for arch in aarch64 x86_64; do
+  target=$arch-linux-android
+  abi=x86_64
+  if [[ $arch == aarch64 ]]; then abi=arm64-v8a; fi
+  export "CC_${arch}_linux_android=$bin/${target}26-clang"
+  export "CXX_${arch}_linux_android=$bin/${target}26-clang++"
+  export "AR_${arch}_linux_android=$bin/llvm-ar"
+  export "CARGO_TARGET_${arch^^}_LINUX_ANDROID_LINKER=$bin/${target}26-clang"
+  cargo build --target "$target" --locked --release --lib "${args[@]}"
+  mkdir -p "$out/lib/$abi"
+  for id in $ids; do cp "target/$target/release/libamp_addon_$id.so" "$out/lib/$abi/"; done
+done
 for id in $ids; do
   stage="$out/$id"
   mkdir -p "$stage/res/"{values,raw,mipmap-anydpi-v26}

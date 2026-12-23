@@ -95,7 +95,7 @@ fn apk_catalog(releases: &[release::Release], installed: &[Value]) -> Value {
                 "dj" => "DJ",
                 "cast" => "Cast",
                 "remote" => "Remote",
-                "lab" => "Lab",
+                "lab" => "Labs",
                 "downloader" => "Downloader",
                 _ => continue,
             };

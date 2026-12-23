@@ -16,7 +16,7 @@ macro_rules! android_service {
             dir: $crate::android::jni::objects::JString,
         ) -> u8 {
             $crate::android::boot(env, service, dir, include_str!("../addon.json"), $factory())
-                .is_ok() as u8
+                .is_some() as u8
         }
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_cloud_gitwide_ampverse_addon_AmpAddonService_dispatch(
@@ -31,6 +31,7 @@ macro_rules! android_service {
     };
 }
 struct Session {
+    manifests: Vec<Manifest>,
     runtime: tokio::runtime::Runtime,
     core: Core,
     id: String,
@@ -54,6 +55,7 @@ pub fn boot(
         .enable_all()
         .build()
         .ok()?;
+    let manifests = engines.iter().map(|e| e.manifest()).collect();
     let (core, mut calls) = runtime
         .block_on(start(path.into(), &manifest, engines))
         .ok()?;
@@ -83,6 +85,7 @@ pub fn boot(
  });
     SESSION
         .set(Session {
+            manifests,
             runtime,
             core,
             id: manifest["id"].as_str()?.to_owned(),
@@ -100,6 +103,14 @@ pub fn dispatch(env: JNIEnv, bytes: JByteArray) -> Option<jni::sys::jbyteArray> 
     };
     if req.engine.as_str() != s.id && !(s.id == "dj" && req.engine.as_str() == "dj.ai") {
         return None;
+    }
+    if req.method == "hello" {
+        let reply = Reply {
+            id: req.id,
+            outcome: Outcome::Ok(json!({"engines":s.manifests})),
+        };
+        let data = serde_json::to_vec(&Envelope::Reply(reply)).ok()?;
+        return Some(env.byte_array_from_slice(&data).ok()?.into_raw());
     }
     if s.id == "dj"
         && let Some(m) = req.method.strip_prefix("ai.")

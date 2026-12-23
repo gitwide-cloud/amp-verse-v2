@@ -14,6 +14,14 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
 import java.io.File
+import android.content.ComponentName
+import android.content.ServiceConnection
+import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
+import cloud.gitwide.ampverse.addon.IAmpAddon
+import cloud.gitwide.ampverse.addon.IAmpHost
+import java.util.concurrent.ConcurrentHashMap
 
 class UpdateProvider : FileProvider()
 
@@ -73,27 +81,116 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolveObject(if (allowed()) "granted" else "denied")
     }
 
+    private val services = ConcurrentHashMap<String, IAmpAddon>()
+    private val connections = ConcurrentHashMap<String, ServiceConnection>()
+    private val worker = java.util.concurrent.Executors.newFixedThreadPool(4)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private external fun route(id: String, data: ByteArray): ByteArray?
+    private val limit = 512 * 1024
+
+    private fun discover(): Map<String, android.content.pm.ServiceInfo> {
+        val pm = activity.packageManager
+        val app = activity.packageName
+        return pm.queryIntentServices(Intent("cloud.gitwide.ampverse.ADDON"), PackageManager.GET_META_DATA)
+            .mapNotNull { match ->
+                val s = match.serviceInfo
+                val id = s.metaData?.getString("amp.addon.id") ?: return@mapNotNull null
+                if (id !in setOf("cast","dj","lab","remote","podcasts","downloader") ||
+                    s.packageName != "$app.addon.$id" || s.name != "cloud.gitwide.ampverse.addon.AmpAddonService" ||
+                    s.permission != "$app.permission.ADDON" || !s.exported ||
+                    s.metaData.getInt("amp.addon.api") != 1 ||
+                    pm.checkSignatures(app,s.packageName) != PackageManager.SIGNATURE_MATCH) return@mapNotNull null
+                id to s
+            }.toMap()
+    }
+
     @Command
     fun installed(invoke: Invoke) {
         val pm = activity.packageManager
-        val rows = pm.queryIntentServices(Intent("cloud.gitwide.ampverse.ADDON"), PackageManager.GET_META_DATA)
-            .mapNotNull { match ->
-                val service = match.serviceInfo
-                val id = service.packageName.removePrefix("cloud.gitwide.ampverse.v2.addon.")
-                if (service.metaData?.getInt("amp.addon.api") != 1 ||
-                    !service.exported || !id.matches(Regex("[a-z][a-z0-9]{0,31}"))) return@mapNotNull null
-                val pkg = try { pm.getPackageInfo(service.packageName, 0) }
-                    catch (_: PackageManager.NameNotFoundException) { return@mapNotNull null }
-                mapOf("id" to id, "name" to service.loadLabel(pm).toString().take(96),
-                    "version" to (pkg.versionName ?: ""), "publisher" to mapOf("name" to service.packageName),
-                    "enabled" to false, "official" to false, "description" to "Installed Android service",
-                    "state" to "stopped", "runs_on" to "Android", "size_bytes" to 0,
-                    "trust" to "Discovery only", "uses" to emptyMap<String,String>(),
-                    "permissions" to emptyList<String>(), "needs" to emptyList<String>(),
-                    "provides" to emptyList<String>(), "skin_parts" to emptyList<String>(),
-                    "skin_tokens" to emptyList<String>(), "warnings" to listOf("Service control is unavailable."))
-            }.distinctBy { it["id"] }
+        val rows = discover().mapNotNull { (id, s) ->
+            val pkg = try { pm.getPackageInfo(s.packageName, 0) }
+                catch (_: PackageManager.NameNotFoundException) { return@mapNotNull null }
+            val active = services.containsKey(id)
+            mapOf("id" to id, "name" to s.loadLabel(pm).toString().removePrefix("AMP Verse "),
+                "version" to (pkg.versionName ?: ""), "publisher" to mapOf("name" to "AMP Verse"),
+                "enabled" to active, "official" to true, "description" to "Installed Android service",
+                "state" to (if (active) "running" else "stopped"), "runs_on" to "Android", "size_bytes" to 0,
+                "trust" to "Signed by AMP Verse.", "uses" to emptyMap<String,String>(),
+                "permissions" to emptyList<String>(), "needs" to emptyList<String>(),
+                "provides" to listOf("engine"), "skin_parts" to emptyList<String>(),
+                "skin_tokens" to emptyList<String>(), "warnings" to emptyList<String>())
+        }
         invoke.resolveObject(rows)
+    }
+
+    @Command
+    fun connectAddon(invoke: Invoke) {
+        val id = invoke.getArgs().getString("id")
+        val s = discover()[id] ?: return invoke.reject("No matching signed service.")
+        val finished = java.util.concurrent.atomic.AtomicBoolean()
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                worker.execute {
+                    try {
+                        val service = IAmpAddon.Stub.asInterface(binder)
+                        service.subscribe(object : IAmpHost.Stub() {
+                            override fun call(data: ByteArray): ByteArray? =
+                                if (data.size <= limit && services[id] === service) route(id,data) else null
+                            override fun publish(data: ByteArray) { call(data) }
+                        })
+                        val hello = """{"kind":"request","engine":"$id","method":"hello","params":{},"id":0}"""
+                        val result = service.call(hello.toByteArray())
+                        require(result.size <= limit)
+                        if (connections[id] === this && finished.compareAndSet(false,true)) {
+                            services[id] = service
+                            invoke.resolveObject(String(result, Charsets.UTF_8))
+                        }
+                    } catch (_: Exception) {
+                        if (finished.compareAndSet(false,true)) invoke.reject("Android service startup failed.")
+                    }
+                }
+            }
+            override fun onServiceDisconnected(name: ComponentName) {
+                if (connections.remove(id,this)) {
+                    services.remove(id)
+                    activity.unbindService(this)
+                }
+            }
+        }
+        connections.put(id,conn)?.let { activity.unbindService(it) }
+        if (!activity.bindService(Intent().setComponent(ComponentName(s.packageName,s.name)),conn,android.content.Context.BIND_AUTO_CREATE)) {
+            connections.remove(id,conn)
+            return invoke.reject("Android refused this service.")
+        }
+        mainHandler.postDelayed({
+            if (finished.compareAndSet(false,true)) {
+                if (connections.remove(id,conn)) activity.unbindService(conn)
+                invoke.reject("Android service timed out.")
+            }
+        },5000)
+    }
+
+    @Command
+    fun disconnectAddon(invoke: Invoke) {
+        val id = invoke.getArgs().getString("id")
+        services.remove(id)
+        connections.remove(id)?.let { activity.unbindService(it) }
+        invoke.resolveObject(true)
+    }
+
+    @Command
+    fun callAddon(invoke: Invoke) {
+        val args = invoke.getArgs()
+        worker.execute {
+            try {
+                val data = args.getString("data").toByteArray()
+                require(data.size <= limit)
+                val result = requireNotNull(services[args.getString("id")]).call(data)
+                require(result.size <= limit)
+                invoke.resolveObject(String(result, Charsets.UTF_8))
+            } catch (_: IllegalArgumentException) { invoke.reject("too_large") }
+              catch (_: Exception) { invoke.reject("Android service unavailable.") }
+        }
     }
 
     @Suppress("DEPRECATION")

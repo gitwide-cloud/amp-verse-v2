@@ -19,6 +19,7 @@ try {
     node tools/check-android.mjs
     pnpm --dir ui install --frozen-lockfile
     pnpm --dir ui -r build
+    if ($IsLinux) { bash tools/android-aidl.sh hosts/android/generated-aidl }
     Set-Location hosts/android
     $manifest="gen/android/app/src/main/AndroidManifest.xml"
     if (!(Test-Path -LiteralPath $manifest)) {
@@ -43,9 +44,19 @@ try {
     if (!(Test-Path -LiteralPath gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png)) { throw "Launcher icon wasn't copied" }
     $kotlin="gen/android/app/src/main/java/cloud/gitwide/ampverse/v2"
     New-Item -ItemType Directory -Path $kotlin -Force | Out-Null
+    if (!$IsLinux) {
+        $aidl = Get-ChildItem "$env:ANDROID_HOME/build-tools/*/aidl.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+        New-Item -ItemType Directory -Force generated-aidl | Out-Null
+        foreach ($file in Get-ChildItem service/cloud/gitwide/ampverse/addon/*.aidl) {
+            & $aidl.FullName -Iservice -ogenerated-aidl $file.FullName
+        }
+    }
+    Copy-Item generated-aidl/cloud/gitwide/ampverse/addon/*.java -Destination $kotlin -Force
     Copy-Item -LiteralPath UpdatesPlugin.kt -Destination $kotlin -Force
     if (!$xml.Contains("cloud.gitwide.ampverse.v2.UpdateProvider")) {
         $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <permission android:name="cloud.gitwide.ampverse.v2.permission.ADDON" android:protectionLevel="signature" />
+    <uses-permission android:name="cloud.gitwide.ampverse.v2.permission.ADDON" />
     <queries><intent><action android:name="cloud.gitwide.ampverse.ADDON" /></intent></queries>
     <application')
         $xml=$xml.Replace("</application>", '<provider android:name="cloud.gitwide.ampverse.v2.UpdateProvider"

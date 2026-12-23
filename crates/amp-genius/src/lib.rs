@@ -91,6 +91,16 @@ impl Engine for Genius {
             .into_iter()
             .map(|m| {
                 let mut spec = MethodSpec::local(m);
+                if m == "result" {
+                    spec.allowed.push(OriginKind::Addon);
+                    spec.permission=Some("genius.read".into());
+                    spec.addon_doc=Some(AddonDoc{
+                        params:json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
+                        reply:json!({"type":"object"}),
+                        params_example:json!({"id":"example"}),
+                        reply_example:json!({"bpm":{"value":120}}),
+                    });
+                }
                 spec.timeout_ms = 125000;
                 match m {
                     "relay" | "set_live" | "complete" => spec.allowed = vec![OriginKind::Engine],

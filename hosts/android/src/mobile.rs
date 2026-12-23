@@ -80,18 +80,26 @@ impl Engine for Mobile {
         }
         match req.method.as_str() {
             "list" | "catalog" => {
-                let Ok(Value::Array(rows)) = self
+                let Ok(Value::Array(mut rows)) = self
                     .0
                     .run_mobile_plugin_async::<Value>("installed", json!({}))
                     .await
                 else {
                     return Outcome::error(ErrorCode::Failed, "Cannot list Android add-ons.");
                 };
+                rows.retain(|row| !row["id"].as_str().is_some_and(crate::services::built_in));
                 if req.method == "list" {
                     return Outcome::Ok(Value::Array(rows));
                 }
                 match amp_updater::android_catalog(&rows).await {
-                    Ok(data) => Outcome::Ok(data),
+                    Ok(mut data) => {
+                        if let Some(entries) = data["addons"].as_array_mut() {
+                            entries.retain(|row| {
+                                !row["id"].as_str().is_some_and(crate::services::built_in)
+                            });
+                        }
+                        Outcome::Ok(data)
+                    }
                     Err(err) => Outcome::Error(err),
                 }
             }
@@ -129,6 +137,7 @@ pub async fn register(app: &AppHandle, core: &Core) -> std::io::Result<()> {
     })
     .await
     .map_err(|_| std::io::Error::other("Android updater failed to start"))?;
+    crate::services::start(core.clone(), mobile.0.clone());
     core.install(move || mobile.clone())
         .await
         .map_err(|_| std::io::Error::other("Android manager failed to start"))?;
