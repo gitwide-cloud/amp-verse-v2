@@ -28,3 +28,7 @@ From the repository root, preview the output names, then sign locally.
 The script prompts once, uses the keystore password on standard input, and expects the key to use that same password. Each signed APK appears next to its unsigned original after verification. Existing outputs block the batch. Choose one edition to install. Neither signing nor preview installs anything.
 
 Android documents [alignment](https://developer.android.com/tools/zipalign) and [APK signing](https://developer.android.com/tools/apksigner). Align before signing. Emulator validation remains pending.
+
+## GitHub downloads
+
+After signing and verifying both editions, run `./tools/stage-android.ps1 -Folder <signed-folder> -Destination <release-folder> -Aapt <absolute-aapt-path>` using absolute paths. Publish the staged files and include each in SHA256SUMS.txt. Link only the versioned names in release notes and user downloads, for example `amp-verse-full-v2.0.0-alpha.20.apk` and `amp-verse-lite-v2.0.0-alpha.20.apk`. The identical unversioned files keep the Alpha 19 updater working.
