@@ -415,6 +415,7 @@ impl Engine for Manager {
                 }
                 m
             })
+            .chain(app_updates::methods())
             .collect(),
             topics: vec![
                 "addons.changed".into(),
@@ -442,6 +443,9 @@ impl Engine for Manager {
         Ok(())
     }
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        if let Some(reply) = app_updates::route(&req, ctx).await {
+            return reply;
+        }
         match self.handle_local(req, ctx).await {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),

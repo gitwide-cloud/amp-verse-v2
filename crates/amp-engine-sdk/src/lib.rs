@@ -1,3 +1,4 @@
+pub mod app_updates;
 pub mod lan;
 pub use amp_api::*;
 use async_trait::async_trait;

@@ -56,6 +56,12 @@ pub struct Release {
     pub body: Option<String>,
 }
 pub fn filename(tag: &str, lite: bool) -> String {
+    asset_name(tag, lite, cfg!(target_os = "android"))
+}
+fn asset_name(tag: &str, lite: bool, android: bool) -> String {
+    if android {
+        return format!("amp-verse-{}.apk", if lite { "lite" } else { "full" });
+    }
     let edition = if lite { "-Lite" } else { "" };
     format!("AMP-Verse{edition}-{tag}-x64-setup.exe")
 }
@@ -109,6 +115,12 @@ pub fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mobile_uses_signed_edition_only() {
+        for (lite, expected) in [(true, "amp-verse-lite.apk"), (false, "amp-verse-full.apk")] {
+            assert_eq!(asset_name("v2.0.0-alpha.19", lite, true), expected);
+        }
+    }
     fn release(tag: &str, pre: bool) -> Release {
         Release {
             tag_name: tag.into(),

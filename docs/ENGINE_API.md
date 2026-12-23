@@ -476,11 +476,24 @@ The skins engine belongs to Settings in every edition. Both methods accept Local
 
 This first slice leaves the existing UI theme fallback active. Package import, selection and forwarding from the UI still need the rest of the skins API.
 
-### Windows desktop updater
+### App updates in Manage add-ons
+
+Windows desktop and Android Full and Lite use the following LocalUi-only methods. The manager routes them through Core to the updater. Installed add-ons still use `addons.update {id}`. App updates never accept an ID, URL, path or command from the caller.
+
+| Method | Params | Result | Timeout |
+| --- | --- | --- | --- |
+| addons.app_status | {} | installed, edition, channel, available | 6 s |
+| addons.app_set_channel | {channel} | null | 6 s |
+| addons.app_check | {} | Update or null | 26 s |
+| addons.app_install | {tag} | null after handoff for local confirmation | 331 s |
+
+Use the updater events below for progress. Android selects only the matching signed Full or Lite APK. The host verifies the GitHub release digest and checks the package, signing identity and higher version code before requesting Android confirmation. Android lists installed add-on services with API 1 in the v2 add-on namespace. Service control and desktop package installation are unavailable on Android.
+
+### Updater compatibility methods
 
 Windows x64 Lite and Full release builds check the public GitHub feed on launch. Debug builds and AMP_TEST_PROFILE sessions skip automatic checks. The host asks before downloading and again before closing the app to install. Declining discards the temporary download. The installer is unsigned. Its byte count and SHA-256 must match the GitHub asset, which protects against corrupted downloads but relies on GitHub and repository publisher access.
 
-All updater methods accept LocalUi only. No caller supplies a download URL, path or installer arguments.
+Updater methods accept LocalUi and the addons engine only. No caller supplies a download URL, path or installer arguments.
 
 | Method | Params | Result | Timeout |
 |---|---|---|---|

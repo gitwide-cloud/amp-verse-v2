@@ -35,6 +35,21 @@ try {
     # Pedro's A⚡V launcher icon over Tauri's default one (Android 12+ also uses it on the splash screen).
     Copy-Item -Path res/* -Destination gen/android/app/src/main/res -Recurse -Force
     if (!(Test-Path -LiteralPath gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png)) { throw "Launcher icon wasn't copied" }
+    $kotlin="gen/android/app/src/main/java/cloud/gitwide/ampverse/v2"
+    New-Item -ItemType Directory -Path $kotlin -Force | Out-Null
+    Copy-Item -LiteralPath UpdatesPlugin.kt -Destination $kotlin -Force
+    if (!$xml.Contains("cloud.gitwide.ampverse.v2.UpdateProvider")) {
+        $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <queries><intent><action android:name="cloud.gitwide.ampverse.ADDON" /></intent></queries>
+    <application')
+        $xml=$xml.Replace("</application>", '<provider android:name="cloud.gitwide.ampverse.v2.UpdateProvider"
+        android:authorities="cloud.gitwide.ampverse.v2.updates" android:exported="false"
+        android:grantUriPermissions="true">
+        <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/amp_updates" />
+    </provider>
+    </application>')
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
     [xml]$parsed=Get-Content -LiteralPath $manifest -Raw
     if (!$parsed.manifest.application) { throw "Invalid Android application manifest" }
     $config = Get-Content tauri.conf.json -Raw | ConvertFrom-Json

@@ -1,0 +1,97 @@
+use amp_core::Core;
+use amp_engine_sdk::*;
+use serde_json::{Value, json};
+use tauri::{
+    AppHandle, Manager, Wry,
+    plugin::{Builder, PluginHandle, TauriPlugin},
+};
+
+pub fn plugin() -> TauriPlugin<Wry> {
+    Builder::new("ampupdates")
+        .setup(|app, api| {
+            let native =
+                api.register_android_plugin("cloud.gitwide.ampverse.v2", "UpdatesPlugin")?;
+            app.manage(native);
+            Ok(())
+        })
+        .build()
+}
+
+#[derive(Clone)]
+struct Mobile(PluginHandle<Wry>);
+
+#[async_trait::async_trait]
+impl Engine for Mobile {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "addons".parse().unwrap(),
+            module: None,
+            version: env!("CARGO_PKG_VERSION").into(),
+            methods: [MethodSpec::local("list"), MethodSpec::local("catalog")]
+                .into_iter()
+                .chain(app_updates::methods())
+                .collect(),
+            topics: vec![],
+            topic_permissions: Default::default(),
+            depends_on: vec!["updater".parse().unwrap()],
+        }
+    }
+    async fn start(&mut self, _: Ctx) -> Result<(), ApiError> {
+        Ok(())
+    }
+    async fn stop(&mut self) {}
+    async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        if let Some(reply) = app_updates::route(&req, ctx).await {
+            return reply;
+        }
+        match req.method.as_str() {
+            "list" => match self
+                .0
+                .run_mobile_plugin_async::<Value>("installed", json!({}))
+                .await
+            {
+                Ok(rows) if rows.is_array() => Outcome::Ok(rows),
+                _ => Outcome::error(ErrorCode::Failed, "Cannot list Android add-ons."),
+            },
+            "catalog" => Outcome::Ok(
+                json!({"addons":[],"cached":false,"warning":"Android add-ons are separate APKs. Desktop packages cannot run on this device."}),
+            ),
+            _ => Outcome::error(ErrorCode::NotImplemented, "Unavailable on Android."),
+        }
+    }
+}
+pub async fn register(app: &AppHandle, core: &Core) -> std::io::Result<()> {
+    let mobile = Mobile(app.state::<PluginHandle<Wry>>().inner().clone());
+    let native = mobile.0.clone();
+    let updates = app
+        .path()
+        .app_data_dir()
+        .map_err(std::io::Error::other)?
+        .join("files/amp-updates");
+    core.install(move || {
+        let native = native.clone();
+        let updates = updates.clone();
+        amp_updater::Updater::new(
+            env!("CARGO_PKG_VERSION"),
+            cfg!(feature = "lite"),
+            move |installer| {
+                let path = installer.stage_android(&updates)?;
+                native
+                    .run_mobile_plugin::<Value>("install", json!({"path":path}))
+                    .map(|_| ())
+                    .map_err(|_| {
+                        ApiError::new(
+                            ErrorCode::Failed,
+                            "Android could not open the verified update.",
+                        )
+                    })
+            },
+        )
+    })
+    .await
+    .map_err(|_| std::io::Error::other("Android updater failed to start"))?;
+    core.install(move || mobile.clone())
+        .await
+        .map_err(|_| std::io::Error::other("Android manager failed to start"))?;
+    Ok(())
+}

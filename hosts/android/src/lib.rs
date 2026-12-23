@@ -4,3 +4,5 @@
 compile_error!("Select the lite or full Android feature.");
 
 include!("../../tauri_bridge.rs");
+
+mod mobile;
