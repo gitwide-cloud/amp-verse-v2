@@ -3,9 +3,16 @@
   import { Dialog, HoldButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { songInfos, type SongInfo } from '../lib/songs'
+  import SmartEditor, { type Smart } from '../components/SmartEditor.svelte'
+  import CrateSettings, { type AutoReset } from '../components/CrateSettings.svelte'
 
-  interface Summary { id: string, name: string, smart: boolean, folder: string }
-  interface Details { playlist: Summary, song_ids: string[], filters: unknown[] }
+  type Kind = 'playlist' | 'smart' | 'crate'
+  interface Summary { id: string, name: string, smart: boolean, folder: string, kind?: Kind }
+  type Repeat = 'off' | 'all' | 'one'
+  interface Options { shuffle: boolean, repeat: Repeat }
+  interface CrateInfo { entries: { type: 'Song' | 'Playlist', id: string, name?: string }[], played: Record<string, number>, play_limit: number, auto_reset: AutoReset, remaining: number, total: number }
+  const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
+  interface Details { playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
 
   let lists: Summary[] = $state([])
   let query = $state('')
@@ -14,12 +21,36 @@
   let rows: SongInfo[] = $state([])
   let status: 'loading' | 'slow' | 'ready' | 'missing' | 'error' = $state('loading')
   let problem = $state('')
-  let dialog: 'new' | 'rename' | 'delete' | null = $state(null)
+  let dialog: 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | null = $state(null)
+  let smartOpen = $state(false)
+  let smartEdit: { id: string, value: Smart } | null = $state(null)
   let nameField = $state('')
   let busy = $state(false)
   let note = $state('')
 
   const selected = $derived(lists.find(l => l.id === selectedId) ?? null)
+  const kind = $derived(kindOf(selected))
+
+  // Shuffle and Repeat are saved with each list (issue 130). Until the engine stores them,
+  // they're kept on this device so the choice still sticks.
+  let opts: Options = $state({ shuffle: false, repeat: 'off' })
+  const optKey = (id: string) => 'amp.list.opts.' + id
+  function loadOpts(d: Details | null) {
+    if (!d) return
+    if (d.options) { opts = { ...d.options }; return }
+    try { const v = JSON.parse(localStorage.getItem(optKey(d.playlist.id)) ?? 'null'); opts = v ?? { shuffle: false, repeat: 'off' } } catch { opts = { shuffle: false, repeat: 'off' } }
+  }
+  async function setOpts(next: Partial<Options>) {
+    if (!selected) return
+    opts = { ...opts, ...next }
+    try { localStorage.setItem(optKey(selected.id), JSON.stringify(opts)) } catch { /* private mode */ }
+    call('playlists', 'set_options', { id: selected.id, ...next }).catch(() => { /* older engine: kept on this device */ })
+  }
+  const REPEAT_NAME: Record<Repeat, string> = { off: 'Repeat off', all: 'Repeat all', one: 'Repeat one' }
+  function cycleRepeat() {
+    const order: Repeat[] = kind === 'smart' ? ['off', 'one'] : ['off', 'all', 'one']
+    setOpts({ repeat: order[(order.indexOf(opts.repeat) + 1) % order.length] ?? 'off' })
+  }
 
   // A big smart playlist on a network drive can keep the Playlists engine busy for a while,
   // and other requests wait behind it. Try the list again a few times before giving up.
@@ -57,6 +88,7 @@
       const d = await call<Details>('playlists', 'get', { id })
       if (mine !== ticket) return
       details = d
+      loadOpts(d)
       const infos = await songInfos(d.song_ids.slice(0, PAGE))
       if (mine === ticket) rows = infos
     } catch (e) {
@@ -66,7 +98,7 @@
 
   $effect(() => { void loadDetails(selectedId) })
   $effect(() => { query; const t = setTimeout(loadLists, 200); return () => clearTimeout(t) })
-  onMount(() => listen(['playlists.changed'], a => {
+  onMount(() => listen(['playlists.changed', 'playlists.update_available', 'playlists.suggestions_available'], a => {
     void loadLists()
     if ((a.data as { id?: string }).id === selectedId) void loadDetails(selectedId)
   }))
@@ -75,7 +107,52 @@
     busy = true; note = ''
     try { await fn(); if (done) note = done } catch (e) { note = (e as Error).message } finally { busy = false }
   }
-  const play = (shuffle = false) => selected && act(() => call('playlists', 'play', { id: selected.id, shuffle }))
+  const play = () => selected && act(async () => {
+    await call('playlists', 'play', { id: selected.id, shuffle: opts.shuffle })
+    call('player', 'set_repeat', { mode: opts.repeat }).catch(() => { /* comes with issue 130 */ })
+  })
+  // Smart playlists are saved lists: Update re-pulls their sources on request, even mid-mix (issue 128).
+  const smartUpdate = () => selected && act(async () => {
+    try {
+      const r = await call<{ added: string[], removed: string[] }>('playlists', 'smart_update', { id: selected.id })
+      note = r.added.length || r.removed.length ? `Updated: ${r.added.length} added, ${r.removed.length} removed.` : 'Already up to date.'
+      void loadDetails(selected.id)
+    } catch (e) { if (/unknown|method/i.test((e as Error).message)) throw new Error('Update comes with the next Playlists update. Smart playlists stay live until then.'); throw e }
+  })
+
+  // Suggestions while building a list, and after new music arrives (issue 131).
+  let sugg: { song_id: string, reason: string, info?: SongInfo }[] = $state([])
+  let suggOk = $state(true)
+  let suggNew = $state(false)
+  async function loadSugg(id: string | null, newOnly = false) {
+    sugg = []; if (!id) return
+    try {
+      const r = await call<{ song_id: string, reason: string }[]>('playlists', 'suggest', { id, limit: 8, ...(newOnly ? { new_only: true } : {}) })
+      const infos = await songInfos(r.map(x => x.song_id))
+      if (id === selectedId) { sugg = r.map((x, i) => ({ ...x, info: infos[i] })); suggOk = true; suggNew = newOnly }
+    } catch { suggOk = false }
+  }
+  $effect(() => { void loadSugg(selectedId) })
+  const addSugg = (song: string) => selected && act(async () => {
+    await call('playlists', 'add', { id: selected.id, song_ids: [song] })
+    sugg = sugg.filter(x => x.song_id !== song)
+  })
+
+  async function createCrate() {
+    const name = nameField.trim(); if (!name) return
+    await act(async () => {
+      try { const r = await call<{ id: string }>('playlists', 'create_crate', { name }); selectedId = r.id; dialog = null; await loadLists() }
+      catch (e) { if (/unknown|method/i.test((e as Error).message)) throw new Error('Crates come with the next Playlists update.'); throw e }
+    })
+  }
+  const addList = (playlist_id: string) => selected && act(async () => { await call('playlists', 'crate_add_playlist', { id: selected.id, playlist_id }); dialog = null }, 'Added.')
+  const resetPlays = () => selected && act(() => call('playlists', 'crate_reset', { id: selected.id }), 'Plays reset. Every song can play again.')
+  function editSmart() {
+    if (!selected || !details) return
+    smartEdit = { id: selected.id, value: { name: selected.name, source: details.source ?? { type: 'All' }, filters: details.filters ?? [], sort: details.sort ?? 'Auto', start: details.start ?? { type: 'Shuffle' } } }
+    smartOpen = true
+  }
+  async function smartSaved(id: string) { smartOpen = false; smartEdit = null; selectedId = id; await loadLists(); void loadDetails(id) }
   async function create() {
     const name = nameField.trim(); if (!name) return
     await act(async () => { const r = await call<{ id: string }>('playlists', 'create', { name }); selectedId = r.id; dialog = null; await loadLists() })
@@ -90,17 +167,24 @@
   }
   const listMenu = (): MenuItem[] => [
     { label: 'Play', onselect: () => play() },
-    { label: 'Shuffle', onselect: () => play(true) },
-    { label: 'Rename…', divider: true, onselect: () => { nameField = selected?.name ?? ''; dialog = 'rename' } },
+    ...(kind === 'crate' ? [
+      { label: 'Add a playlist…', divider: true, onselect: () => (dialog = 'addlist') },
+      { label: 'Reset plays', onselect: resetPlays },
+      { label: 'Crate settings…', onselect: () => (dialog = 'crateset') },
+    ] satisfies MenuItem[] : []),
+    ...(selected?.smart ? [{ label: 'Update from sources', divider: true, onselect: smartUpdate }, { label: 'Edit rules…', onselect: editSmart }] satisfies MenuItem[] : []),
+    { label: 'Rename…', divider: !selected?.smart, onselect: () => { nameField = selected?.name ?? ''; dialog = 'rename' } },
     { label: 'Delete playlist…', danger: true, onselect: () => (dialog = 'delete') },
   ]
   const rowMenu = (i: number): MenuItem[] => [
-    { label: 'Play from here', onselect: () => act(() => call('player', 'set_queue', { ids: details!.song_ids, start: i }).then(() => call('player', 'play', { queue_index: i }))) },
+    { label: details?.playlist.smart ? 'Start with this song' : 'Play from here', onselect: () => act(() => details!.playlist.smart
+      ? call('playlists', 'play', { id: selected!.id, start_song: details!.song_ids[i] })
+      : call('player', 'set_queue', { ids: details!.song_ids, start: i }).then(() => call('player', 'play', { queue_index: i }))) },
     { label: 'Play next', onselect: () => act(() => call('player', 'enqueue', { ids: [details!.song_ids[i]], position: 'next' })) },
-    ...(details?.playlist.smart ? [] : [
+    ...(kind === 'smart' ? [] : [
       { label: 'Move up', divider: true, onselect: () => i > 0 && act(() => call('playlists', 'move', { id: selected!.id, from: i, to: i - 1 })) },
       { label: 'Move down', onselect: () => i < rows.length - 1 && act(() => call('playlists', 'move', { id: selected!.id, from: i, to: i + 1 })) },
-      { label: 'Remove from playlist', danger: true, divider: true, onselect: () => act(() => call('playlists', 'remove', { id: selected!.id, positions: [i] })) },
+      { label: kind === 'crate' ? 'Remove from crate' : 'Remove from playlist', danger: true, divider: true, onselect: () => act(() => call('playlists', 'remove', { id: selected!.id, positions: [i] })) },
     ] satisfies MenuItem[]),
   ]
 </script>
@@ -110,6 +194,8 @@
     <div class="tools">
       <SearchField bind:value={query} placeholder="Find a playlist" label="Find a playlist" />
       <button class="amp-btn primary" onclick={() => { nameField = ''; dialog = 'new' }}>+ New</button>
+      <button class="amp-btn" onclick={() => { smartEdit = null; smartOpen = true }}>+ Smart</button>
+      <button class="amp-btn" onclick={() => { nameField = ''; dialog = 'crate' }}>+ Crate</button>
     </div>
     {#if status === 'missing'}
       <p class="calm">The Playlists engine isn't in this build.</p>
@@ -123,7 +209,7 @@
     <ul data-part="list">
       {#each lists as l (l.id)}
         <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => (selectedId = l.id)}>
-          <span class="name">{l.name}</span>{#if l.smart}<Pill tone="info">Smart</Pill>{/if}
+          <span class="name">{l.name}</span>{#if kindOf(l) === 'smart'}<Pill tone="info">Smart</Pill>{:else if kindOf(l) === 'crate'}<Pill tone="accent">Crate</Pill>{/if}
         </button></li>
       {/each}
     </ul>
@@ -134,25 +220,48 @@
       <header>
         <div class="cover" aria-hidden="true">{selected.name.slice(0, 1).toUpperCase()}</div>
         <div class="head">
-          <div class="amp-label">{selected.smart ? 'SMART PLAYLIST' : 'PLAYLIST'}</div>
+          <div class="amp-label">{kind === 'smart' ? 'SMART PLAYLIST' : kind === 'crate' ? 'CRATE' : 'PLAYLIST'}</div>
           <h1 class="amp-display">{selected.name}</h1>
-          <div class="meta">{details ? `${details.song_ids.length.toLocaleString()} ${details.song_ids.length === 1 ? 'song' : 'songs'}` : note ? '' : 'Loading…'}</div>
+          {#if kind === 'crate'}<div class="smart-how">Plays in order and marks each song played. Stops when every song has played.</div>{/if}
+          {#if kind === 'smart'}<div class="smart-how">Picks each next song by energy to fit the vibe that's on.</div>{/if}
+          <div class="meta">{details?.crate ? `${details.crate.remaining.toLocaleString()} of ${details.crate.total.toLocaleString()} left to play` : details ? `${details.song_ids.length.toLocaleString()} ${details.song_ids.length === 1 ? 'song' : 'songs'}` : note ? '' : 'Loading…'}</div>
         </div>
         <div class="actions">
-          <button class="amp-btn primary" disabled={busy || !details?.song_ids.length} onclick={() => play()}>Play</button>
-          <button class="amp-btn" disabled={busy || !details?.song_ids.length} onclick={() => play(true)}>Shuffle</button>
+          <button class="amp-btn primary" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()}>Play</button>
+          <button class="amp-btn opt" class:on={opts.shuffle} aria-pressed={opts.shuffle} onclick={() => setOpts({ shuffle: !opts.shuffle })}
+            title={kind === 'smart' ? 'Start from a random song' : 'Play in random order'}>Shuffle {opts.shuffle ? 'on' : 'off'}</button>
+          <button class="amp-btn opt" class:on={opts.repeat !== 'off'} onclick={cycleRepeat} aria-label="{REPEAT_NAME[opts.repeat]}. Change">{REPEAT_NAME[opts.repeat]}</button>
           <MenuButton label="Playlist options" title={selected.name} items={listMenu()} />
         </div>
       </header>
       {#if note}<p class="amp-help" role="status">{note}{#if !details} <button class="link" onclick={() => loadDetails(selectedId)}>Try again</button>{/if}</p>{/if}
+      {#if kind === 'smart' && details?.update_available}
+        <div class="banner" role="status"><span><b>{details.update_available} new {details.update_available === 1 ? 'song fits' : 'songs fit'}</b> this smart playlist.</span>
+          <button class="amp-btn primary" disabled={busy} onclick={smartUpdate}>Update</button></div>
+      {/if}
+      {#if details?.new_suggestions && !suggNew}
+        <div class="banner" role="status"><span><b>{details.new_suggestions} new {details.new_suggestions === 1 ? 'song' : 'songs'}</b> in your library might fit here.</span>
+          <button class="amp-btn" onclick={() => loadSugg(selectedId, true)}>Show</button></div>
+      {/if}
+      {#if details?.crate && details.crate.remaining === 0 && details.crate.total > 0}
+        <div class="calm"><b>Every song in this crate has played.</b><p><button class="amp-btn" onclick={resetPlays}>Reset plays</button></p></div>
+      {/if}
       {#if details && details.song_ids.length === 0}
-        <div class="calm"><b>This playlist is empty.</b><p>In Music, open a song's ☰ and pick "Add to playlist…".</p></div>
+        {#if kind === 'crate'}
+          <div class="calm"><b>This crate is empty.</b><p>Open ☰ › Add a playlist…, or in Music open a song's ☰ and pick "Add to playlist…".</p></div>
+        {:else if kind === 'smart'}
+          <div class="calm"><b>No songs match its rules.</b><p>Open ☰ › Edit rules… to loosen them, or analyse more songs.</p></div>
+        {:else}
+          <div class="calm"><b>This playlist is empty.</b><p>In Music, open a song's ☰ and pick "Add to playlist…".</p></div>
+        {/if}
       {/if}
       <ol class="rows">
         {#each rows as r, i (i + r.id)}
-          <li class:missing={r.missing}>
+          {@const plays = details?.crate?.played[r.id] ?? 0}
+          <li class:missing={r.missing} class:played={details?.crate && plays >= details.crate.play_limit}>
             <span class="n">{i + 1}</span>
             <div class="t"><div class="title">{r.title}</div><div class="artist">{r.artist}</div></div>
+            {#if details?.crate && plays > 0}<span class="plays">{plays >= details.crate.play_limit ? '✓ Played' : `Played ${plays}×`}</span>{/if}
             <MenuButton label="Options for {r.title}" title={r.title} subtitle={r.artist} items={rowMenu(i)} size={36} tone="ghost" />
           </li>
         {/each}
@@ -161,21 +270,55 @@
         <div class="more"><span>Showing {rows.length.toLocaleString()} of {details.song_ids.length.toLocaleString()}</span>
           <button class="amp-btn" disabled={loadingRows} onclick={more}>{loadingRows ? 'Loading…' : `Show ${Math.min(PAGE, details.song_ids.length - rows.length)} more`}</button></div>
       {/if}
+      {#if suggOk && sugg.length}
+        <div class="sugg">
+          <div class="amp-label">{suggNew ? 'New songs that might fit' : 'Suggested for this list'}</div>
+          <ul>
+            {#each sugg as x (x.song_id)}
+              <li>
+                <div class="t"><div class="title">{x.info?.title ?? 'A song'}</div><div class="artist">{x.reason}</div></div>
+                <button class="amp-btn" disabled={busy} aria-label="Add {x.info?.title ?? 'song'}" onclick={() => addSugg(x.song_id)}>+ Add</button>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
     {:else if status === 'ready' && lists.length}
       <p class="calm">Pick a playlist.</p>
     {/if}
   </section>
 </main>
 
-<Dialog open={dialog === 'new' || dialog === 'rename'} title={dialog === 'new' ? 'New playlist' : 'Rename playlist'} onclose={() => (dialog = null)}>
+<Dialog open={dialog === 'new' || dialog === 'crate' || dialog === 'rename'} title={dialog === 'new' ? 'New playlist' : dialog === 'crate' ? 'New crate' : 'Rename'} onclose={() => (dialog = null)}>
   <label class="amp-help" for="pl-name">Name</label>
   <input id="pl-name" class="amp-field" bind:value={nameField} maxlength="120"
-    onkeydown={e => e.key === 'Enter' && (dialog === 'new' ? create() : rename())} />
+    onkeydown={e => e.key === 'Enter' && (dialog === 'new' ? create() : dialog === 'crate' ? createCrate() : rename())} />
+  {#if dialog === 'crate'}<p class="amp-help">A crate holds songs and whole playlists. It plays them in order, marks each one played, and stops when they've all played.</p>{/if}
+  {#if note && dialog}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
-    <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={() => (dialog === 'new' ? create() : rename())}>{dialog === 'new' ? 'Create' : 'Rename'}</button>
+    <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={() => (dialog === 'new' ? create() : dialog === 'crate' ? createCrate() : rename())}>{dialog === 'rename' ? 'Rename' : 'Create'}</button>
   {/snippet}
 </Dialog>
+
+<SmartEditor open={smartOpen} initial={smartEdit?.value ?? null} editId={smartEdit?.id ?? null} {lists}
+  onclose={() => { smartOpen = false; smartEdit = null }} onsaved={smartSaved} />
+
+<Dialog open={dialog === 'addlist'} title="Add a playlist to this crate" onclose={() => (dialog = null)}>
+  <p class="amp-help">The crate plays the playlist's songs in order. Songs added to that playlist later are in the crate too.</p>
+  <ul class="pick">
+    {#each lists.filter(l => kindOf(l) !== 'crate') as l (l.id)}
+      <li><button class="amp-btn" disabled={busy} onclick={() => addList(l.id)}>{l.name}{#if kindOf(l) === 'smart'} · Smart{/if}</button></li>
+    {:else}<li class="amp-help">No playlists yet.</li>{/each}
+  </ul>
+  {#if note}<p class="amp-error">{note}</p>{/if}
+  {#snippet actions()}<button class="amp-btn" onclick={() => (dialog = null)}>Done</button>{/snippet}
+</Dialog>
+
+{#if selected && kind === 'crate'}
+  <CrateSettings open={dialog === 'crateset'} id={selected.id} limit={details?.crate?.play_limit ?? 1} reset={details?.crate?.auto_reset ?? 'Off'}
+    onclose={() => { dialog = null; void loadDetails(selectedId) }} />
+{/if}
 
 <Dialog open={dialog === 'delete'} title="Delete playlist" onclose={() => (dialog = null)}>
   <p>Delete <b>{selected?.name}</b>? The songs stay in your library.</p>
@@ -188,21 +331,34 @@
 <style>
   .screen { flex: 1 1 600px; min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 18px; padding: 20px; }
   .lists { flex: 1 1 260px; max-width: 340px; display: flex; flex-direction: column; gap: 12px; }
-  .tools { display: flex; gap: 8px; }
-  .tools :global(label) { flex: 1; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tools :global(label) { flex: 1 1 180px; min-width: 0; }
   ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  ul button {
+  .lists ul button {
     width: 100%; display: flex; align-items: center; gap: 8px; padding: 11px 12px; border: 0; border-radius: var(--amp-radius);
     background: none; color: var(--amp-text-soft); font: 600 15px var(--amp-font); text-align: left; cursor: pointer;
   }
-  ul button:hover { background: var(--amp-raised-low); color: var(--amp-text); }
-  ul button.current { background: var(--amp-selected); color: var(--amp-text); }
+  .lists ul button:hover { background: var(--amp-raised-low); color: var(--amp-text); }
+  .lists ul button.current { background: var(--amp-selected); color: var(--amp-text); }
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail { flex: 999 1 420px; min-width: 0; background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 20px; display: flex; flex-direction: column; gap: 14px; }
   header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
   .cover { width: 88px; height: 88px; border-radius: 14px; display: grid; place-items: center; font: 800 36px var(--amp-font-display); color: var(--amp-on-accent); background: linear-gradient(135deg, var(--amp-accent), var(--amp-accent-violet)); }
   .head { flex: 1 1 200px; min-width: 0; }
   h1 { margin: 2px 0; font-size: 28px; }
+  .actions { flex-wrap: wrap; }
+  .opt { font-size: 13px; }
+  .opt.on { border-color: var(--amp-accent); color: var(--amp-text); }
+  .rows li.played .title, .rows li.played .artist { color: var(--amp-text-dim); }
+  .plays { font-size: 12px; color: var(--amp-text-muted); white-space: nowrap; }
+  .pick { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; }
+  .pick button { width: 100%; text-align: left; }
+  .banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: var(--amp-radius); background: var(--amp-raised-low); border: 1px solid var(--amp-accent); }
+  .sugg { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+  .sugg ul { list-style: none; margin: 0; padding: 0; }
+  .sugg li button { flex: none; }
+  .sugg li { display: flex; align-items: center; gap: 12px; padding: 8px 6px; border-top: 1px solid var(--amp-line); }
+  .smart-how { font-size: 13px; color: var(--amp-text-soft); }
   .meta { color: var(--amp-text-muted); font-size: 13px; }
   .actions { display: flex; gap: 8px; align-items: center; }
   .rows { list-style: none; margin: 0; padding: 0; }

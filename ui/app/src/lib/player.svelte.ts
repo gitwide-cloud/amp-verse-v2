@@ -3,7 +3,8 @@
 import { call, listen } from './engine'
 
 type Status = 'playing' | 'paused' | 'stopped'
-interface State { state: Status, song: string | null, queue_index: number | null }
+export type Repeat = 'off' | 'all' | 'one'
+interface State { state: Status, song: string | null, queue_index: number | null, shuffle?: boolean, repeat?: Repeat, repeat_all_available?: boolean }
 interface Position { seconds: number, duration: number }
 interface Queue { ids: string[], start: number | null }
 export interface NowPlaying { id: string, title: string, artist: string, art: string | null, kind: 'song' | 'episode' }
@@ -18,6 +19,10 @@ class PlayerStore {
   volume = $state(1)
   now: NowPlaying | null = $state(null)
   available = $state(true)
+  /** Shuffle and repeat live in the player (issue 130); older engines don't send them. */
+  shuffle = $state(false)
+  repeat: Repeat = $state('off')
+  repeatAll = $state(true)
   private started = false
   private titles = new Map<string, NowPlaying>()
 
@@ -33,6 +38,18 @@ class PlayerStore {
     void this.refresh()
   }
 
+  async setShuffle(on: boolean) {
+    const was = this.shuffle; this.shuffle = on
+    try { await call('player', 'set_shuffle', { on }) } catch (e) { this.shuffle = was; throw e }
+  }
+  /** Off → All → One → Off (All is skipped while a smart playlist plays: it never runs out). */
+  async cycleRepeat() {
+    const order: Repeat[] = this.repeatAll ? ['off', 'all', 'one'] : ['off', 'one']
+    const was = this.repeat, next = order[(order.indexOf(this.repeat) + 1) % order.length] ?? 'off'
+    this.repeat = next
+    try { await call('player', 'set_repeat', { mode: next }) } catch (e) { this.repeat = was; throw e }
+  }
+
   async refresh() {
     try {
       const [s, p, q, settings] = await Promise.all([
@@ -46,6 +63,9 @@ class PlayerStore {
 
   private async applyState(s: State) {
     this.status = s.state; this.queueIndex = s.queue_index
+    if (s.shuffle !== undefined) this.shuffle = s.shuffle
+    if (s.repeat !== undefined) this.repeat = s.repeat
+    this.repeatAll = s.repeat_all_available ?? true
     if (s.song === this.song) return
     this.song = s.song
     this.now = s.song ? await this.describe(s.song, s.queue_index === null) : null

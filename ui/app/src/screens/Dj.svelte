@@ -14,14 +14,16 @@
 
   interface Summary { id: string, name: string, smart: boolean }
   const STYLES: { id: Style, name: string, about: string }[] = [
-    { id: 'hype', name: 'Hype', about: 'Builds energy and keeps it high' },
-    { id: 'steady', name: 'Steady', about: 'Holds the room at an even level' },
-    { id: 'chill', name: 'Chill', about: 'Smooth, low-key mixes' },
+    { id: 'hype', name: 'Hype', about: 'Quick, punchy mixes on the drop' },
+    { id: 'steady', name: 'Steady', about: 'Smooth mixes on the phrase' },
+    { id: 'chill', name: 'Chill', about: 'Long, gentle fades, softer highs' },
   ]
   // Hype, Steady and Chill are the player's modes; the DJ add-on adds the three Amped⚡ modes from v1.
-  // The engine side is #123.
+  // A vibe shapes how songs mix (cues, filters, loudness, tricks). It never picks the next song:
+  // playlists play in order, and only a smart playlist picks by energy, following the vibe (issue 128).
+  // The engine side is issue 123.
   const AMPED: { id: Style, name: string, about: string }[] = [
-    { id: 'basic', name: 'Basic', about: 'Plain fades, no tricks' },
+    { id: 'basic', name: 'Basic', about: 'Whole songs, beat-matched fades' },
     { id: 'mashup', name: 'Mashup', about: 'Vocals over a beat when stems allow' },
     { id: 'festival', name: 'Festival', about: 'Matches drops, short vocal calls' },
   ]

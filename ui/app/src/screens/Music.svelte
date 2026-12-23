@@ -21,9 +21,10 @@
   ]
   import { installed } from '../lib/modules.svelte'
 
-  // The player's three mixing modes (the DJ add-on adds three Amped⚡ ones). Today each sets the
-  // crossfade, like v1's quick mixes (Hype 3 s, Steady 6 s, Chill 10 s); player.set_mix_style picks
-  // songs by energy once the engine has it (#126). Off plays gapless.
+  // The player's three mixing modes (the DJ add-on adds three Amped⚡ ones). A mode shapes how songs
+  // mix: crossfade length (Hype 3 s, Steady 6 s, Chill 10 s, like v1), and with player.set_mix_style
+  // (issue 126) the mix-in cues, filters and loudness. It never picks songs: playlists play in order,
+  // and a smart playlist picks the next song by energy to fit this mode (issue 128). Off plays gapless.
   type Mix = 'off' | 'hype' | 'steady' | 'chill'
   const MIXES: { id: Mix, name: string, fade: number }[] = [
     { id: 'off', name: 'Off', fade: 0 }, { id: 'hype', name: 'Hype', fade: 3 },
