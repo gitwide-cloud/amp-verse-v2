@@ -118,11 +118,15 @@ dependencies = [
 
 [[package]]
 name = "amp-android"
-version = "2.0.0-alpha.18"
+version = "2.0.0-alpha.19"
 dependencies = [
  "amp-api",
  "amp-common",
  "amp-core",
+ "amp-engine-sdk",
+ "amp-updater",
+ "async-trait",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tokio",
@@ -214,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.18"
+version = "2.0.0-alpha.19"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -520,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.18"
+version = "2.0.0-alpha.19"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -612,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "amp-updater"
-version = "2.0.0-alpha.18"
+version = "2.0.0-alpha.19"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",

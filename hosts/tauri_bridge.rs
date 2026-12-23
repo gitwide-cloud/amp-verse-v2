@@ -31,7 +31,7 @@ pub fn run() {
                 taskbar::set_taskbar_icon
             ]);
     #[cfg(target_os = "android")]
-    let builder = builder.invoke_handler(tauri::generate_handler![api_send]);
+    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send]);
     builder
         .manage(Topics::default())
         .setup(|app| {
@@ -43,6 +43,8 @@ pub fn run() {
             #[cfg(not(target_os = "android"))]
             let core =
                 tauri::async_runtime::block_on(amp_common::start(amp_common::Host::Desktop))?;
+            #[cfg(target_os = "android")]
+            tauri::async_runtime::block_on(mobile::register(app.handle(), &core))?;
             #[cfg(all(windows, target_arch = "x86_64"))]
             tauri::async_runtime::block_on(updates::register(app.handle(), &core))?;
             let mut events = core.subscribe();

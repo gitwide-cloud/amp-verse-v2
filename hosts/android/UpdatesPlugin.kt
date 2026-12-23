@@ -1,0 +1,61 @@
+package cloud.gitwide.ampverse.v2
+
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.content.FileProvider
+import app.tauri.annotation.Command
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.Plugin
+import java.io.File
+
+class UpdateProvider : FileProvider()
+
+@TauriPlugin
+class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
+    @Command
+    fun installed(invoke: Invoke) {
+        val pm = activity.packageManager
+        val rows = pm.queryIntentServices(Intent("cloud.gitwide.ampverse.ADDON"), PackageManager.GET_META_DATA)
+            .mapNotNull { match ->
+                val service = match.serviceInfo
+                val id = service.packageName.removePrefix("cloud.gitwide.ampverse.v2.addon.")
+                if (service.metaData?.getInt("amp.addon.api") != 1 ||
+                    !service.exported || !id.matches(Regex("[a-z][a-z0-9]{0,31}"))) return@mapNotNull null
+                val pkg = try { pm.getPackageInfo(service.packageName, 0) }
+                    catch (_: PackageManager.NameNotFoundException) { return@mapNotNull null }
+                mapOf("id" to id, "name" to service.loadLabel(pm).toString().take(96),
+                    "version" to (pkg.versionName ?: ""), "publisher" to mapOf("name" to service.packageName),
+                    "enabled" to false, "official" to false, "description" to "Installed Android service",
+                    "state" to "stopped", "runs_on" to "Android", "size_bytes" to 0,
+                    "trust" to "Discovery only", "uses" to emptyMap<String,String>(),
+                    "permissions" to emptyList<String>(), "needs" to emptyList<String>(),
+                    "provides" to emptyList<String>(), "skin_parts" to emptyList<String>(),
+                    "skin_tokens" to emptyList<String>(), "warnings" to listOf("Service control is unavailable."))
+            }.distinctBy { it["id"] }
+        invoke.resolveObject(rows)
+    }
+
+    @Suppress("DEPRECATION")
+    @Command
+    fun install(invoke: Invoke) {
+        try {
+            val apk = File(activity.filesDir, "amp-updates/pending.apk")
+            require(apk.isFile && apk.canonicalPath == File(invoke.getArgs().getString("path")).canonicalPath)
+            val pm = activity.packageManager
+            val current = pm.getPackageInfo(activity.packageName, PackageManager.GET_SIGNATURES)
+            val update = requireNotNull(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES))
+            require(update.packageName == current.packageName && update.versionCode > current.versionCode)
+            val installedSigner = requireNotNull(current.signatures?.singleOrNull())
+            require(update.signatures?.singleOrNull() == installedSigner)
+            val uri = FileProvider.getUriForFile(activity, activity.packageName + ".updates", apk)
+            activity.startActivity(Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            invoke.resolve()
+        } catch (_: Exception) {
+            invoke.reject("Cannot open Android update.")
+        }
+    }
+}

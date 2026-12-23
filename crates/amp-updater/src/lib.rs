@@ -76,6 +76,16 @@ impl Installer {
     pub fn tag(&self) -> &str {
         &self.update.tag
     }
+    #[cfg(target_os = "android")]
+    pub fn stage_android(self, dir: &std::path::Path) -> Result<std::path::PathBuf, ApiError> {
+        self.verify()?;
+        std::fs::create_dir_all(dir).map_err(disk)?;
+        let dest = dir.join("pending.apk");
+        self.file
+            .persist(&dest)
+            .map_err(|_| fail("Cannot stage Android update."))?;
+        Ok(dest)
+    }
     fn verify(&self) -> Result<(), ApiError> {
         let mut file = std::fs::File::open(&self.file).map_err(disk)?;
         if file.metadata().map_err(disk)?.len() != self.update.size {
@@ -111,7 +121,11 @@ async fn download(ctx: &Ctx, update: Update) -> Result<Installer, ApiError> {
     tokio::fs::create_dir_all(&dir).await.map_err(disk)?;
     let (file, path) = tempfile::Builder::new()
         .prefix("amp-update-")
-        .suffix(".exe")
+        .suffix(if cfg!(target_os = "android") {
+            ".apk"
+        } else {
+            ".exe"
+        })
         .tempfile_in(dir)
         .map_err(disk)?
         .into_parts();
@@ -210,6 +224,7 @@ impl Engine for Updater {
             .into_iter()
             .map(|name| {
                 let mut m = MethodSpec::local(name);
+                m.allowed.push(OriginKind::Engine);
                 m.timeout_ms = match name {
                     "install" => 330000,
                     "check" => 25000,
@@ -220,7 +235,7 @@ impl Engine for Updater {
             .collect();
         Manifest {
             id: "updater".parse().unwrap(),
-            module: Some("settings".parse().unwrap()),
+            module: Some("addons".parse().unwrap()),
             version: env!("CARGO_PKG_VERSION").into(),
             methods,
             topics: vec!["updater.available".into(), "updater.progress".into()],
@@ -232,6 +247,14 @@ impl Engine for Updater {
         Ok(())
     }
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        if !matches!(&req.origin, Origin::LocalUi)
+            && !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="addons")
+        {
+            return Outcome::error(
+                ErrorCode::Denied,
+                "Only Manage add-ons can manage app updates.",
+            );
+        }
         match self.run(req, ctx).await {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),
@@ -243,6 +266,37 @@ impl Engine for Updater {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn manager_routes_only_local_app_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = std::sync::Arc::new(FakeCore::default());
+        let ctx = core.ctx("addons".parse().unwrap(), dir.path().into());
+        let mut req = Request {
+            id: 1,
+            engine: "addons".parse().unwrap(),
+            origin: Origin::LocalUi,
+            method: "update".into(),
+            params: json!({"tag":"v2.0.0-alpha.18"}),
+        };
+        assert!(app_updates::route(&req, &ctx).await.is_none());
+        for method in app_updates::methods() {
+            req.method = method.name;
+            let _ = app_updates::route(&req, &ctx).await.unwrap();
+            let calls = core.calls.lock().unwrap();
+            let call = calls.last().unwrap();
+            assert_eq!(call.engine.as_str(), "updater");
+            assert_eq!(call.method, req.method.strip_prefix("app_").unwrap());
+            assert_eq!(call.params, req.params);
+        }
+        req.origin = Origin::Guest {
+            session: "test".into(),
+        };
+        assert!(
+            matches!(app_updates::route(&req,&ctx).await,Some(Outcome::Error(e)) if e.code==ErrorCode::Denied)
+        );
+        assert_eq!(core.calls.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
     async fn channel_and_install_gate() {
         let dir = tempfile::tempdir().unwrap();
         let core = std::sync::Arc::new(FakeCore::default());
@@ -253,7 +307,7 @@ mod tests {
                 .manifest()
                 .methods
                 .iter()
-                .all(|m| m.allowed == [OriginKind::LocalUi])
+                .all(|m| m.allowed == [OriginKind::LocalUi, OriginKind::Engine])
         );
         let req = |method: &str, params| Request {
             id: 1,
@@ -262,6 +316,17 @@ mod tests {
             method: method.into(),
             params,
         };
+        let mut other = req("status", json!({}));
+        other.origin = Origin::Engine {
+            engine: "demo".parse().unwrap(),
+        };
+        assert!(
+            matches!(updater.handle(other.clone(),&ctx).await,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+        other.origin = Origin::Engine {
+            engine: "addons".parse().unwrap(),
+        };
+        assert!(matches!(updater.handle(other, &ctx).await, Outcome::Ok(_)));
         updater
             .run(req("set_channel", json!({"channel":"stable"})), &ctx)
             .await
