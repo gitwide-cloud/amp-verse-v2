@@ -157,7 +157,35 @@ fn drives() -> Vec<(String, PathBuf, PlaceKind)> {
         })
         .collect()
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+fn drives() -> Vec<(String, PathBuf, PlaceKind)> {
+    let mut roots = vec![
+        (
+            "Music".into(),
+            PathBuf::from("/storage/emulated/0/Music"),
+            PlaceKind::Music,
+        ),
+        (
+            "Downloads".into(),
+            PathBuf::from("/storage/emulated/0/Download"),
+            PlaceKind::Downloads,
+        ),
+        (
+            "Phone storage".into(),
+            PathBuf::from("/storage/emulated/0"),
+            PlaceKind::Drive,
+        ),
+    ];
+    for e in fs::read_dir("/storage").into_iter().flatten().flatten() {
+        if !matches!(e.file_name().to_str(), Some("self" | "emulated"))
+            && e.file_type().is_ok_and(|t| t.is_dir())
+        {
+            roots.push(("SD card".into(), e.path(), PlaceKind::Drive));
+        }
+    }
+    roots
+}
+#[cfg(not(any(windows, target_os = "android")))]
 fn drives() -> Vec<(String, PathBuf, PlaceKind)> {
     let mut roots = vec![("/".into(), PathBuf::from("/"), PlaceKind::Root)];
     #[cfg(target_os = "linux")]
@@ -208,6 +236,9 @@ fn places(folders: &Folders, music: Option<PathBuf>) -> Vec<Place> {
             true,
         )
     }
+    #[cfg(target_os = "android")]
+    let _ = music;
+    #[cfg(not(target_os = "android"))]
     for (name, path, kind) in [
         ("Music", music, PlaceKind::Music),
         ("Home", dirs::home_dir(), PlaceKind::Home),

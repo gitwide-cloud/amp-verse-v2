@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
@@ -12,8 +14,29 @@ import java.io.File
 
 class UpdateProvider : FileProvider()
 
-@TauriPlugin
+@TauriPlugin(permissions = [
+    Permission(strings = ["android.permission.READ_MEDIA_AUDIO"], alias = "music"),
+    Permission(strings = ["android.permission.READ_EXTERNAL_STORAGE"], alias = "legacyMusic")
+])
 class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
+    private fun allowed(): Boolean {
+        val permission = if (android.os.Build.VERSION.SDK_INT >= 33)
+            "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
+        return activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @Command
+    fun mediaPermission(invoke: Invoke) {
+        if (allowed()) return musicResult(invoke)
+        val alias = if (android.os.Build.VERSION.SDK_INT >= 33) "music" else "legacyMusic"
+        requestPermissionForAlias(alias, invoke, "musicResult")
+    }
+
+    @PermissionCallback
+    fun musicResult(invoke: Invoke) {
+        invoke.resolveObject(if (allowed()) "granted" else "denied")
+    }
+
     @Command
     fun installed(invoke: Invoke) {
         val pm = activity.packageManager

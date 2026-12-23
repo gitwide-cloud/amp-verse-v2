@@ -1,6 +1,6 @@
 pub use amp_engine_sdk::Engine as DynEngine;
 use amp_engine_sdk::*;
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -242,8 +242,31 @@ impl Core {
                         if let Some(signal) = ready.take() {
                             let _ = signal.send(Ok(()));
                         }
-                        while let Some((req, reply)) = rx.recv().await {
+                        let mut reads = FuturesUnordered::new();
+                        loop {
+                            let (req, reply) = tokio::select! {
+                                biased;
+                                _ = reads.next(), if !reads.is_empty() => continue,
+                                item = rx.recv() => match item {Some(item)=>item,None=>break},
+                            };
                             if reply.is_closed() {
+                                continue;
+                            }
+                            if let Some(read) = engine.read_task(&req, &ctx) {
+                                if reads.len() >= 8 {
+                                    let _ = reply.send(Outcome::error(
+                                        ErrorCode::Busy,
+                                        "Too many reads in progress.",
+                                    ));
+                                } else {
+                                    reads.push(async move {
+                                        let mut reply = reply;
+                                        tokio::select! {
+                                            _=reply.closed()=>(),
+                                            result=read=>{let _=reply.send(result);}
+                                        }
+                                    });
+                                }
                                 continue;
                             }
                             job = Some(reply);

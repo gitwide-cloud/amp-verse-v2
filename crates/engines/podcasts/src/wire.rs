@@ -2,6 +2,18 @@ pub use crate::feed::Episode;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 #[derive(Deserialize, TS)]
+pub struct Search {
+    pub query: String,
+}
+#[derive(Clone, Serialize, Deserialize, TS)]
+pub struct Found {
+    pub title: String,
+    pub author: String,
+    pub artwork: String,
+    pub feed_url: String,
+    pub url: String,
+}
+#[derive(Deserialize, TS)]
 pub struct Subscribe {
     pub url: String,
 }

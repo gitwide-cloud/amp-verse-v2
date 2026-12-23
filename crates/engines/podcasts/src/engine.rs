@@ -27,6 +27,7 @@ struct State {
 #[derive(Default)]
 pub struct Podcasts {
     data: State,
+    pub(crate) suggestions: Option<(std::time::Instant, Vec<Found>)>,
     #[cfg(test)]
     pub(crate) fixtures: BTreeMap<String, String>,
 }
@@ -176,6 +177,11 @@ impl Podcasts {
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         let p = req.params;
         match req.method.as_str() {
+            "search" => {
+                let args: Search = parse(p)?;
+                return Ok(json!(self.search(&args.query).await?));
+            }
+            "suggested" => return Ok(json!(self.suggested().await?)),
             "list" => {
                 let query = parse::<Option<List>>(p)?.and_then(|v| v.query);
                 return Ok(json!(
@@ -306,6 +312,8 @@ impl Engine for Podcasts {
             id: "podcasts".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "search",
+                "suggested",
                 "subscribe",
                 "unsubscribe",
                 "list",
@@ -322,6 +330,7 @@ impl Engine for Podcasts {
                 let mut spec = MethodSpec::local(name);
                 spec.timeout_ms = match name {
                     "download" | "play" => 3600000,
+                    "search" | "suggested" => 65000,
                     "refresh" => 600000,
                     "subscribe" | "delete_download" => 120000,
                     _ => 5000,

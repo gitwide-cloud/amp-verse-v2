@@ -12,6 +12,13 @@ async fn api_send(
     window: tauri::WebviewWindow,
 ) -> Result<(), &'static str> {
     if let Some(req) = topics.receive(envelope)? {
+        #[cfg(target_os="android")]
+        if req.engine.as_str()=="library"
+            && matches!(req.method.as_str(),"browse"|"add_folder"|"rescan")
+            && mobile::request_media_permission(window.app_handle().clone()).await!="granted" {
+            let reply=amp_api::Reply{id:req.id,outcome:amp_api::Outcome::error(amp_api::ErrorCode::Denied,"AMP Verse isn't allowed to read music on this phone.")};
+            return window.emit("api",Envelope::Reply(reply)).map_err(|_| "Failed to deliver reply");
+        }
         window
             .emit("api", local_request(&core, req).await)
             .map_err(|_| "Failed to deliver reply")?;
@@ -31,7 +38,7 @@ pub fn run() {
                 taskbar::set_taskbar_icon
             ]);
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send]);
+    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, mobile::request_media_permission]);
     builder
         .manage(Topics::default())
         .setup(|app| {

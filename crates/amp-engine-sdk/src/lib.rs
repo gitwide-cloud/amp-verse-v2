@@ -15,6 +15,14 @@ pub trait Engine: Send + 'static {
     fn manifest(&self) -> Manifest;
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError>;
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome;
+    /// Stateless reads may opt in to bounded concurrency under Core supervision.
+    fn read_task(
+        &self,
+        _req: &Request,
+        _ctx: &Ctx,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Outcome> + Send>>> {
+        None
+    }
     async fn stop(&mut self);
 }
 

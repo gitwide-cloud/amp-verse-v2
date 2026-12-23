@@ -67,21 +67,6 @@ fn track_id(root: &Path, t: &data::Track) -> Result<String> {
         .map(str::to_owned)
         .unwrap_or_else(|| data::song_registry::legacy_id(&owner.join(rel).to_string_lossy())))
 }
-fn members(
-    root: &Path,
-    rule: &SmartPlaylist,
-    lib: &data::Library,
-    limit: usize,
-) -> Result<Members> {
-    let song_ids = lib
-        .tracks
-        .iter()
-        .filter(|t| show::eligible(rule, t))
-        .take(limit)
-        .map(|t| track_id(root, t))
-        .collect::<Result<_>>()?;
-    Ok(Members { song_ids })
-}
 fn prefix(root: &Path, smart: bool) -> String {
     format!(
         "{}:{}:",
@@ -120,33 +105,92 @@ fn resolve<'a>(roots: &'a [PathBuf], id: &'a str) -> Result<(&'a Path, bool, &'a
     }
     Err(missing())
 }
-fn detail(root: &Path, smart: bool, key: &str, lib: &data::Library) -> Result<Details> {
-    if smart {
-        let p = settings(root)?
-            .playlists
-            .into_iter()
-            .find(|p| p.id == key)
-            .ok_or_else(missing)?;
-        let m = members(root, &p, lib, usize::MAX)?;
-        return Ok(Details {
-            playlist: summary(root, true, key, p.name),
-            song_ids: m.song_ids,
-            filters: p.filters,
-        });
+async fn indexed(ctx: &Ctx, roots: Vec<PathBuf>, method: String, params: Value) -> Result<Value> {
+    let play = method == "play";
+    let shuffle = play && parse::<Play>(params.clone())?.shuffle.unwrap_or(false);
+    let (playlist, filters, query, manual_total) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let id = params["id"].as_str().ok_or_else(bad)?;
+            let (root, smart, key) = resolve(&roots, id)?;
+            let (offset, limit) = if play {
+                (0, usize::MAX)
+            } else {
+                let page: Get = parse(params.clone())?;
+                (page.offset.unwrap_or(0), page.limit.unwrap_or(usize::MAX))
+            };
+            if smart {
+                let rule = settings(root)?
+                    .playlists
+                    .into_iter()
+                    .find(|p| p.id == key)
+                    .ok_or_else(missing)?;
+                let sort = (key == "demo").then_some("energy_then_bpm");
+                let query =
+                    json!({"folder":root,"rule":rule,"sort":sort,"offset":offset,"limit":limit});
+                Ok((
+                    summary(root, true, key, rule.name),
+                    rule.filters,
+                    query,
+                    None,
+                ))
+            } else {
+                let p = store::load(root, key)?;
+                let total = p.tracks.len();
+                let paths = p
+                    .tracks
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .collect::<Vec<_>>();
+                Ok((
+                    summary(root, false, key, p.name),
+                    vec![],
+                    json!({"folder":root,"paths":paths}),
+                    Some(total),
+                ))
+            }
+        })
+        .await
+        .map_err(|_| failed())??;
+    let (mut song_ids, total) = if let Some(total) = manual_total {
+        let mut data = ask(ctx, "library", "ids_for_paths", query).await?;
+        let ids: Vec<Option<String>> = parse(data["ids"].take())?;
+        (
+            ids.into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(missing)?,
+            total,
+        )
+    } else {
+        let mut data = ask(ctx, "library", "match", query).await?;
+        (
+            parse(data["song_ids"].take())?,
+            parse(data["total"].take())?,
+        )
+    };
+    if !play {
+        return Ok(json!(Details {
+            playlist,
+            filters,
+            song_ids,
+            total
+        }));
     }
-    let p = store::load(root, key)?;
-
-    let by_path: HashMap<_, _> = lib.tracks.iter().map(|t| (&t.path, t)).collect();
-    let song_ids = p
-        .tracks
-        .iter()
-        .map(|path| track_id(root, by_path.get(path).ok_or_else(missing)?))
-        .collect::<Result<_>>()?;
-    Ok(Details {
-        playlist: summary(root, false, key, p.name),
-        song_ids,
-        filters: vec![],
-    })
+    if song_ids.is_empty() {
+        return Err(bad());
+    }
+    if shuffle {
+        song_ids.sort_by_cached_key(|_| coordination::token());
+    }
+    ask(
+        ctx,
+        "player",
+        "set_queue",
+        json!({"ids":song_ids,"start":0}),
+    )
+    .await?;
+    ask(ctx, "player", "play", json!({"queue_index":0})).await?;
+    Ok(json!(Members { song_ids }))
 }
 fn edit(root: &Path, key: &str, method: &str, params: Value) -> Result<()> {
     let mut p = store::load(root, key)?;
@@ -206,7 +250,7 @@ fn record(root: &Path, id: &str, event: &Event, base: Option<f64>) -> Result<boo
 enum Action {
     Reply(Value),
     Changed(String),
-    Play(Vec<String>),
+    Preview(Value),
 }
 fn reply(val: impl Serialize) -> Result<Action> {
     Ok(Action::Reply(json!(val)))
@@ -260,29 +304,15 @@ fn run(method: &str, params: Value, mut roots: Vec<PathBuf>) -> Result<Action> {
         }
         "smart_preview" => {
             let args: Preview = parse(params)?;
-            return reply(members(
-                root,
-                &rule("Preview".into(), args.filters)?,
-                &scan(root)?,
-                args.limit,
-            )?);
+            return Ok(Action::Preview(
+                json!({"folder":root,"rule":rule("Preview".into(),args.filters)?,"limit":args.limit}),
+            ));
         }
         _ => {}
     }
     let id = params["id"].as_str().ok_or_else(bad)?.to_string();
     let (root, smart, key) = resolve(&roots, &id)?;
     match method {
-        "get" => return reply(detail(root, smart, key, &scan(root)?)?),
-        "play" => {
-            let mut ids = detail(root, smart, key, &scan(root)?)?.song_ids;
-            if ids.is_empty() {
-                return Err(bad());
-            }
-            if parse::<Play>(params)?.shuffle.unwrap_or(false) {
-                ids.sort_by_cached_key(|_| coordination::token())
-            }
-            return Ok(Action::Play(ids));
-        }
         "export" => {
             let args: Export = parse(params)?;
             let p = if smart {
@@ -308,18 +338,26 @@ fn run(method: &str, params: Value, mut roots: Vec<PathBuf>) -> Result<Action> {
         "record_play" => {
             let a: RecordPlay = parse(params)?;
             let lib = scan(root)?;
-            if a.minute < 0.
-                || a.energy.is_some_and(|e| !(1.0..=10.0).contains(&e))
-                || !detail(root, smart, key, &lib)?.song_ids.contains(&a.song)
-            {
+            if a.minute < 0. || a.energy.is_some_and(|e| !(1.0..=10.0).contains(&e)) {
                 return Err(bad());
             }
             let song = lib
                 .tracks
                 .iter()
                 .find(|t| track_id(root, t).is_ok_and(|id| id == a.song))
-                .map(show::song_id)
                 .ok_or_else(missing)?;
+            let member = if smart {
+                settings(root)?
+                    .playlists
+                    .iter()
+                    .any(|p| p.id == key && show::eligible(p, song))
+            } else {
+                store::load(root, key)?.tracks.contains(&song.path)
+            };
+            if !member {
+                return Err(bad());
+            }
+            let song = show::song_id(song);
             let event = if a.skipped.unwrap_or(false) {
                 Event::Skipped {
                     song,
@@ -364,27 +402,21 @@ async fn ask(ctx: &Ctx, engine: &str, method: &str, params: Value) -> Result<Val
     }
 }
 async fn dispatch(req: Request, ctx: &Ctx) -> Result<Value> {
-    let paths: Vec<PathBuf> = parse(ask(ctx, "library", "folders", json!({})).await?)?;
-    let action = tokio::task::spawn_blocking(move || {
-        let roots = paths
-            .into_iter()
-            .filter_map(|p| p.canonicalize().ok())
-            .collect();
-        run(&req.method, req.params, roots)
-    })
-    .await
-    .map_err(|_| failed())??;
+    let roots: Vec<PathBuf> =
+        parse(ask(ctx, "library", "folders", json!({"canonical":true})).await?)?;
+    if matches!(req.method.as_str(), "get" | "play") {
+        return indexed(ctx, roots, req.method, req.params).await;
+    }
+    let action = tokio::task::spawn_blocking(move || run(&req.method, req.params, roots))
+        .await
+        .map_err(|_| failed())??;
     match action {
         Action::Reply(v) => Ok(v),
         Action::Changed(id) => {
             ctx.announce("playlists.changed", Changed { id: id.clone() });
             Ok(json!(Saved { id }))
         }
-        Action::Play(ids) => {
-            ask(ctx, "player", "set_queue", json!({"ids":ids,"start":0})).await?;
-            ask(ctx, "player", "play", json!({"queue_index":0})).await?;
-            Ok(json!(Members { song_ids: ids }))
-        }
+        Action::Preview(query) => ask(ctx, "library", "match", query).await,
     }
 }
 #[async_trait]
@@ -436,6 +468,19 @@ impl Engine for Playlists {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),
         }
+    }
+    fn read_task(
+        &self,
+        req: &Request,
+        ctx: &Ctx,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Outcome> + Send>>> {
+        if req.method != "get" {
+            return None;
+        }
+        let (req, ctx) = (req.clone(), ctx.clone());
+        Some(Box::pin(async move {
+            Playlists::default().handle(req, &ctx).await
+        }))
     }
     async fn stop(&mut self) {}
 }

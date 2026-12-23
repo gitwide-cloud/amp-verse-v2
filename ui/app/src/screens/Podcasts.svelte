@@ -211,6 +211,8 @@
   .pod > :global(*) { flex: none; }
   .top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .tabs { display: flex; gap: 4px; flex: 1; overflow-x: auto; scrollbar-width: none; }
+  /* On phones the four tabs get their own row so Discover and Downloads aren't scrolled out of sight. */
+  @media (max-width: 560px) { .tabs { flex: 1 1 100%; } .tabs button { flex: 1; padding: 9px 6px; } }
   .tabs button { padding: 9px 14px; border: 0; border-radius: var(--amp-radius-pill); background: none; color: var(--amp-text-soft); font: 700 14px var(--amp-font); cursor: pointer; white-space: nowrap; }
   .tabs button:hover { background: var(--amp-raised-low); }
   .tabs button.on { background: var(--amp-text); color: var(--amp-on-text); }
