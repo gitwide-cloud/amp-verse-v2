@@ -1,65 +1,73 @@
 <script lang="ts">
   // Control your AMP Verse PC or server from this device (the phone app, or another PC).
-  // Pair once with the code the server shows (Remote → Add a phone or PC), unlock with the control
-  // password, then play, pause, skip, change the volume, run DJ⚡Ai's requests and start playlists there.
-  // Everything goes through server.control, which the server checks against its allowlist.
+  // The server may have no screen of its own, so being on the same Wi-Fi is what pairing needs:
+  // servers on the network show up by themselves, tap Pair, done. A paired device can play, pause, skip,
+  // change the volume, handle requests and start playlists. Managing the server (settings, devices,
+  // updates) needs its admin password; the first device to pair sets it if the server has none yet.
+  // Pairing codes are only for partner servers (Settings → Partner servers); circles go through Discord.
   import { onMount } from 'svelte'
   import { Icon } from '@amp/kit'
   import { call, EngineError } from '../../lib/engine'
 
-  interface Status { host: boolean, paired: boolean, address: string | null }
+  interface Status { host: boolean, paired: boolean, address: string | null, name?: string, admin_set?: boolean, admin?: boolean }
+  interface Found { name: string, address: string, fingerprint: string, version: string }
   interface PlayerState { state: 'playing' | 'paused' | 'stopped', song: string | null, queue_index: number | null }
   interface Pos { seconds: number, duration: number }
   interface Req { id: string, song: string, from?: string }
   interface List { id: string, name: string }
   let { say }: { say: (t: string) => void } = $props()
 
-  let status: Status | null = $state(null)
-  let pairing = $state('')
-  let connecting = $state(false)
-  let password = $state('')
-  let unlocked = $state(false)
-  let unlocking = $state(false)
-  let st: PlayerState | null = $state(null)
-  let pos: Pos | null = $state(null)
+  let status = $state<Status | null>(null)
+  let found: Found[] = $state([])
+  let looking = $state(false)
+  let discoverMissing = $state(false)
+  let pairingWith: string | null = $state(null)
+  let st = $state<PlayerState | null>(null)
+  let pos = $state<Pos | null>(null)
   let volume = $state(0.8)
   let titles: Record<string, string> = $state({})
   let requests: Req[] = $state([])
   let lists: List[] = $state([])
   let showLists = $state(false)
   let lost = $state(false)
+  let adminOpen = $state(false)
+  let pw1 = $state('')
+  let pw2 = $state('')
+  let admin = $state(false)
 
+  const paired = $derived(!!status?.paired)
   onMount(() => {
     load()
-    const t = setInterval(() => { if (unlocked) refresh() }, 2000)
+    const t = setInterval(() => { if (paired) refresh() }, 2000)
     return () => clearInterval(t)
   })
   async function load() {
-    try { status = await call<Status>('server', 'remote_status') } catch { status = null }
+    try { status = await call<Status>('server', 'remote_status'); admin = !!status.admin } catch { status = null }
+    if (status && !status.host && !status.paired) void discover()
+    if (status?.paired) { await refresh(); void loadLists() }
   }
 
-  // The pairing text is what the server's QR code holds: {"address","certificate","code"}.
-  async function connect() {
-    let p: { address?: string, certificate?: string, code?: string }
-    try { p = JSON.parse(pairing.trim()) } catch { say('That isn\'t the pairing text. On your server open Remote → Add a phone or PC, then copy the pairing text.'); return }
-    if (!p.address || !p.certificate || !p.code) { say('That pairing text is incomplete. Copy all of it from your server.'); return }
-    connecting = true
-    try { await call('server', 'connect', { address: p.address, certificate: p.certificate, code: p.code }); pairing = ''; await load(); say('Connected. Unlock it with the control password you set on the server.') }
-    catch (e) {
-      say(e instanceof EngineError && e.code === 'denied' ? 'This app can\'t connect to a server yet. It arrives with the next update.' : 'Couldn\'t connect. Make sure both are on the same Wi-Fi and the code is less than 10 minutes old.')
-    }
-    connecting = false
+  // Servers on this network announce themselves.
+  async function discover() {
+    looking = true
+    try { found = await call<Found[]>('server', 'discover'); discoverMissing = false }
+    catch (e) { found = []; discoverMissing = e instanceof EngineError && ['not_implemented', 'not_found', 'denied'].includes(e.code) }
+    looking = false
+  }
+  // Being on the same Wi-Fi is the permission: tap Pair and it's done.
+  async function pair(s: Found) {
+    pairingWith = s.address
+    try { await call('server', 'pair_lan', { address: s.address, fingerprint: s.fingerprint }); await load(); say(`Paired with ${s.name}.`) }
+    catch (e) { say(e instanceof EngineError && e.code === 'not_implemented' ? 'Pairing by tapping arrives with the next update.' : 'Couldn\'t pair. Make sure both are on the same Wi-Fi.') }
+    pairingWith = null
+  }
+  async function unpair() {
+    try { await call('server', 'unpair'); await load() } catch { say('Couldn\'t forget the server.') }
   }
 
-  // Every command carries the control password; it stays in this page only, never saved.
+  // Playback commands need no password from a paired device on the same Wi-Fi.
   async function ctl<T>(engine: string, method: string, params: unknown = {}): Promise<T> {
-    return call<T>('server', 'control', { engine, method, params, password })
-  }
-  async function unlock() {
-    unlocking = true
-    try { await ctl('player', 'state'); unlocked = true; lost = false; await refresh(); void loadLists() }
-    catch (e) { say(e instanceof EngineError && e.code === 'denied' ? 'The server didn\'t accept that. Check the control password, and that control is on there (Remote → Control this device).' : 'Couldn\'t reach your server. Is it on, and on the same Wi-Fi?') }
-    unlocking = false
+    return call<T>('server', 'control', { engine, method, params })
   }
   async function refresh() {
     try {
@@ -82,6 +90,18 @@
     volume = v; clearTimeout(volTimer)
     volTimer = setTimeout(() => act('player', 'set_volume', { volume: v }, 'Couldn\'t change the volume.'), 150)
   }
+
+  // Admin: set the server's admin password (only while it has none), or unlock with it.
+  const pwProblem = $derived(pw1 && pw1.length < 12 ? 'Use 12 or more characters.' : '')
+  async function setAdmin() {
+    try { await call('server', 'admin_claim', { password: pw1 }); admin = true; pw1 = pw2 = ''; adminOpen = false; await load(); say('This device is now the server\'s admin. Keep that password somewhere safe.') }
+    catch (e) { say(e instanceof EngineError && e.code === 'denied' ? 'This server already has an admin password. Unlock with it instead.' : notYet(e) ? 'Managing the server from here arrives with the next update.' : 'Couldn\'t reach the server.') }
+  }
+  async function unlockAdmin() {
+    try { await call('server', 'admin_unlock', { password: pw1 }); admin = true; pw1 = ''; adminOpen = false }
+    catch (e) { say(e instanceof EngineError && e.code === 'denied' ? 'That isn\'t the server\'s admin password.' : notYet(e) ? 'Managing the server from here arrives with the next update.' : 'Couldn\'t reach the server.') }
+  }
+  const notYet = (e: unknown) => e instanceof EngineError && ['not_implemented', 'not_found'].includes(e.code)
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 </script>
 
@@ -90,23 +110,24 @@
     <div class="shead">
       <span class="ico"><Icon name="server" size={18} /></span>
       <div class="titles">
-        <h2 id="srv">Your AMP Verse server</h2>
-        <span class="meta">{!status.paired ? 'Not connected' : !unlocked ? 'Connected · locked' : lost ? 'Can\'t reach it right now' : 'Connected'}</span>
+        <h2 id="srv">{paired ? status.name ?? 'Your AMP Verse server' : 'Your AMP Verse server'}</h2>
+        <span class="meta">{!paired ? 'Not paired' : lost ? 'Can\'t reach it right now' : admin ? 'Paired · admin' : 'Paired'}</span>
       </div>
-      {#if unlocked}<button class="amp-btn small" onclick={() => { unlocked = false; password = '' }}>Lock</button>{/if}
+      {#if paired}<button class="amp-btn small" onclick={unpair}>Forget</button>{/if}
     </div>
 
-    {#if !status.paired}
-      <p class="hint">Control the music on your PC or server from here. On the server open <b>Remote → Add a phone or PC</b>, copy the pairing text it shows, and paste it below. Both need to be on the same Wi-Fi.</p>
-      <textarea bind:value={pairing} rows="3" placeholder={'{"address": "192.168.1.20:…", "certificate": "…", "code": "…"}'} aria-label="Pairing text from your server"></textarea>
-      <button class="amp-btn primary" disabled={!pairing.trim() || connecting} onclick={connect}>{connecting ? 'Connecting…' : 'Connect'}</button>
-
-    {:else if !unlocked}
-      <p class="hint">Type the control password you set on the server. It's kept on this screen only.</p>
-      <form class="row" onsubmit={e => { e.preventDefault(); unlock() }}>
-        <input type="password" autocomplete="current-password" bind:value={password} placeholder="Control password" aria-label="Control password for your server" />
-        <button class="amp-btn primary" disabled={!password || unlocking}>{unlocking ? 'Unlocking…' : 'Unlock'}</button>
-      </form>
+    {#if !paired}
+      <div class="lhead"><span class="amp-label">On your Wi-Fi</span><button class="amp-btn small" disabled={looking} onclick={discover}>{looking ? 'Looking…' : 'Look again'}</button></div>
+      {#if found.length}
+        <ul class="rows">
+          {#each found as s (s.address)}
+            <li><span class="ico small"><Icon name="server" size={16} /></span><div class="txt"><b>{s.name}</b><span class="meta">AMP Verse {s.version}</span></div>
+              <button class="amp-btn small primary" disabled={!!pairingWith} onclick={() => pair(s)}>{pairingWith === s.address ? 'Pairing…' : 'Pair'}</button></li>
+          {/each}
+        </ul>
+      {:else if !looking}
+        <p class="hint">{discoverMissing ? 'Finding servers by itself arrives with the next update.' : 'No AMP Verse server found on this Wi-Fi.'} Make sure this phone and the server are on the same Wi-Fi, and that the server lets other devices use it.</p>
+      {/if}
 
     {:else}
       <div class="now">
@@ -143,21 +164,47 @@
           {:else}<li class="dim">No playlists on the server.</li>{/each}
         </ul>
       {/if}
+
+      <div class="admin">
+        <div class="titles"><b>Manage this server</b><span class="meta">{admin ? 'Settings, folders, devices and updates' : status.admin_set === false ? 'This server has no admin yet' : 'Needs the server\'s admin password'}</span></div>
+        {#if admin}<a class="amp-btn small" href="#/settings">Server settings</a>
+        {:else}<button class="amp-btn small" aria-expanded={adminOpen} onclick={() => (adminOpen = !adminOpen)}>{status.admin_set === false ? 'Become admin' : 'Unlock admin'}</button>{/if}
+      </div>
+      {#if adminOpen && !admin}
+        {#if status.admin_set === false}
+          <p class="hint">Set the server's admin password. Anyone who wants to change its settings will need it, and this device stays admin.</p>
+          <form class="row col" onsubmit={e => { e.preventDefault(); setAdmin() }}>
+            <input type="password" autocomplete="new-password" bind:value={pw1} placeholder="New admin password (12 or more characters)" aria-label="New admin password for the server" />
+            <input type="password" autocomplete="new-password" bind:value={pw2} placeholder="Type it again" aria-label="Type the admin password again" />
+            <button class="amp-btn primary" disabled={!pw1 || !!pwProblem || pw1 !== pw2}>Become admin</button>
+          </form>
+          {#if pwProblem}<p class="fine">{pwProblem}</p>{/if}
+        {:else}
+          <form class="row" onsubmit={e => { e.preventDefault(); unlockAdmin() }}>
+            <input type="password" autocomplete="current-password" bind:value={pw1} placeholder="Server admin password" aria-label="Server admin password" />
+            <button class="amp-btn primary" disabled={!pw1}>Unlock</button>
+          </form>
+        {/if}
+      {/if}
     {/if}
   </section>
 {/if}
 
 <style>
   .panel { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--amp-radius-lg); background: var(--amp-panel); border: 1px solid color-mix(in srgb, var(--amp-accent) 50%, transparent); min-width: 0; }
-  .shead { display: flex; align-items: center; gap: 12px; }
+  .shead, .lhead, .admin { display: flex; align-items: center; gap: 12px; }
+  .lhead { justify-content: space-between; }
   .ico { width: 38px; height: 38px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: var(--amp-radius); background: var(--amp-raised-low); color: var(--amp-accent); }
+  .ico.small { width: 32px; height: 32px; }
   .titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   h2 { margin: 0; font: 700 18px var(--amp-font-display); }
   .meta { font-size: 12px; color: var(--amp-text-muted); }
   .hint { margin: 0; font-size: 13px; color: var(--amp-text-soft); }
   .dim { margin: 0; font-size: 13px; color: var(--amp-text-dim); }
-  textarea, input[type=password] { box-sizing: border-box; width: 100%; font: 13px var(--amp-font); padding: 9px 11px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); resize: vertical; }
+  .fine { margin: 0; font-size: 12px; color: var(--amp-text-dim); }
+  input[type=password] { box-sizing: border-box; width: 100%; font: 13px var(--amp-font); padding: 9px 11px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); resize: vertical; }
   .row { display: flex; gap: 8px; margin: 0; }
+  .row.col { flex-direction: column; }
   .row input { flex: 1; }
   .now b { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bar { height: 4px; margin-top: 6px; border-radius: 2px; background: var(--amp-raised); overflow: hidden; }
@@ -171,4 +218,7 @@
   .rows li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--amp-radius-md); background: var(--amp-raised-low); flex-wrap: wrap; }
   .txt { flex: 1 1 140px; min-width: 0; display: flex; flex-direction: column; }
   .txt b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .admin { padding-top: 10px; border-top: 1px solid var(--amp-line); }
+  .admin a { text-decoration: none; }
+  .link { align-self: flex-start; background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
 </style>
