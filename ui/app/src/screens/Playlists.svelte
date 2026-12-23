@@ -4,6 +4,7 @@
   import { call, listen, EngineError } from '../lib/engine'
   import { songInfos, type SongInfo } from '../lib/songs'
   import SmartEditor, { type Smart } from '../components/SmartEditor.svelte'
+  import { librarySongs, markSeen, newSongIds, scoreSuggestions } from '../lib/suggest'
   import CrateSettings, { type AutoReset } from '../components/CrateSettings.svelte'
 
   type Kind = 'playlist' | 'smart' | 'crate'
@@ -124,13 +125,29 @@
   let sugg: { song_id: string, reason: string, info?: SongInfo }[] = $state([])
   let suggOk = $state(true)
   let suggNew = $state(false)
+  // Until the engine has it, this screen works suggestions out from the library itself
+  // (playlists and crates; a smart playlist's rules need the engine).
+  let localNew = $state(0)
   async function loadSugg(id: string | null, newOnly = false) {
-    sugg = []; if (!id) return
+    sugg = []; localNew = 0; if (!id) return
+    let r: { song_id: string, reason: string }[]
     try {
-      const r = await call<{ song_id: string, reason: string }[]>('playlists', 'suggest', { id, limit: 8, ...(newOnly ? { new_only: true } : {}) })
-      const infos = await songInfos(r.map(x => x.song_id))
-      if (id === selectedId) { sugg = r.map((x, i) => ({ ...x, info: infos[i] })); suggOk = true; suggNew = newOnly }
-    } catch { suggOk = false }
+      r = await call<{ song_id: string, reason: string }[]>('playlists', 'suggest', { id, limit: 8, ...(newOnly ? { new_only: true } : {}) })
+    } catch {
+      const d = await waitDetails(id)
+      if (!d || kindOf(d.playlist) === 'smart') { suggOk = false; return }
+      const rows = await librarySongs()
+      const fresh = newSongIds(rows)
+      r = scoreSuggestions(rows, d.song_ids, newOnly ? { only: fresh } : {})
+      if (newOnly) markSeen(rows)
+      else localNew = fresh.size ? scoreSuggestions(rows, d.song_ids, { only: fresh, limit: 99 }).length : 0
+    }
+    const infos = await songInfos(r.map(x => x.song_id))
+    if (id === selectedId) { sugg = r.map((x, i) => ({ ...x, info: infos[i] })); suggOk = true; suggNew = newOnly }
+  }
+  async function waitDetails(id: string): Promise<Details | null> {
+    for (let i = 0; i < 40 && details?.playlist.id !== id; i++) await new Promise(res => setTimeout(res, 150))
+    return details?.playlist.id === id ? details : null
   }
   $effect(() => { void loadSugg(selectedId) })
   const addSugg = (song: string) => selected && act(async () => {
@@ -239,8 +256,9 @@
         <div class="banner" role="status"><span><b>{details.update_available} new {details.update_available === 1 ? 'song fits' : 'songs fit'}</b> this smart playlist.</span>
           <button class="amp-btn primary" disabled={busy} onclick={smartUpdate}>Update</button></div>
       {/if}
-      {#if details?.new_suggestions && !suggNew}
-        <div class="banner" role="status"><span><b>{details.new_suggestions} new {details.new_suggestions === 1 ? 'song' : 'songs'}</b> in your library might fit here.</span>
+      {#if (details?.new_suggestions ?? localNew) && !suggNew}
+        {@const n = details?.new_suggestions ?? localNew}
+        <div class="banner" role="status"><span><b>{n} new {n === 1 ? 'song' : 'songs'}</b> in your library might fit here.</span>
           <button class="amp-btn" onclick={() => loadSugg(selectedId, true)}>Show</button></div>
       {/if}
       {#if details?.crate && details.crate.remaining === 0 && details.crate.total > 0}
