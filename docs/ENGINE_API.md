@@ -219,24 +219,16 @@ Internal only, routed through Core:
 
 ## Phase H — Stems
 
-Local UI methods have a 5 s request timeout. Preparation runs after the reply, one song at a time. Lite waits two seconds before starting each song. Nothing schedules a library scan or prepares songs on startup.
+Live stems use only the current decoded track in RAM. No analysis job prepares stems. The lightweight centered vocal estimate may include centered instruments. Backing is the original minus that estimate. Custom aligned tracks can be selected explicitly. Lab owns detailed preparation.
+
+All methods below are LocalUi with a 5 s timeout.
 
 | Method | Params | Reply |
 | --- | --- | --- |
-| stems.prepare | song_ids, 1 to 1,000 unique Library IDs | Progress |
-| stems.prepare_playlist | playlist_id | Progress after Core resolves playlists.get |
-| stems.status | {} | Progress |
-| stems.cancel | {} | null, cancellation requested |
-| stems.cache | {} | size and cap in bytes, quality |
-| stems.set_cache_cap | gb, 0.001 to 10,000 decimal GB | null, oldest entries evicted first |
-| stems.clear_cache | {} | null, only managed entries removed |
-| stems.set_quality | quality, compact or standard or high | null, applies to future preparations |
-| stems.render | id, part (vocals or instrumental) | temporary WAV path, Player and DJ engines only, 120 s |
-| player.set_stem | part, original or vocals or instrumental | null, current library track only, LocalUi, 120 s |
-
-stems.progress includes running, cancelled, total, completed, failed and the current song ID or null. player.state includes part. Compact (default) and standard store vocals at 48 and 96 kbps respectively. Instrumental is computed from the source at playback. High stores both at 128 kbps per part. The cache defaults to 10 GB. The temporary playback WAV is separate from the compressed cache.
-
-Use a trusted installed ONNX Runtime 1.22 library at the absolute path in ORT_DYLIB_PATH and the verified FP16 vocals file from STEMS_MODELS.md at AMP_STEMS_MODEL. The model loads only during preparation. CMake is required to build libopus.
+| stems.status | {} | Idle Progress, running false |
+| stems.cache | {} | Legacy bytes, cap 0, quality live |
+| stems.clear_cache | {} | null, removes recognized legacy AMPSTEM1 files only |
+| player.set_stem | part, original or vocals or instrumental | null, switches the current library track in place |
 
 ## Phase I — DJ and DJ⚡Ai
 
@@ -252,8 +244,8 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | brake | deck, duration_ms (integer 10–5000). Slows a playing deck linearly to a stop with descending pitch and a final 5 ms fade. Repeated triggers during braking leave the original stop time intact. Pause or seek cancels braking. Play after stopping resumes at the saved tempo and key lock. |
 | set_key_lock | deck, on |
 | set_eq | deck, low, mid, high in dB from −24 to 12 |
-| load_stems | deck, song, vocals?, drums? (Library IDs). LocalUi, 120 s. Uses prepared vocals from stems.render if vocals is omitted. Supply an aligned drums track for three channels. Replaces the deck only after all parts load and match the original length. |
-| set_stem_gains | deck, vocals, backing, drums? (0–1). Include drums exactly when loaded. The deck reports stem_gains in that order, empty for an ordinary track. Backing is the original minus the supplied parts. |
+| load_stems | deck, song, vocals?, drums? (Library IDs). LocalUi, 120 s. Estimates vocals live if vocals is omitted. Supply an aligned drums track for three channels or include drums in set_stem_gains to estimate percussion from live attacks. Omit drums for two live channels. Replaces the deck only after all parts load and match the original length. |
+| set_stem_gains | deck, vocals, backing, drums? (0–1). Include drums for a custom drums track or to enable live percussion. The deck reports stem_gains in that order, empty for an ordinary track. Backing is the original minus the supplied parts. |
 | filters | {} returns the ordered method names for the DJ Filters panel. Read-only, leaves automatic mode active. Use this response for availability. The generated filters and FilterMethod exports in ui/api/dj.ts describe all supported controls. EQ, bipolar filter, Echo and Brake are native. Installing Lab adds Auto-Tune, Robot, Lo-Fi, Flanger and Reverb. |
 | set_auto_tune | deck, strength (0 bypasses through 1 for full correction). Uses the Camelot key of the loaded song, or nearest chromatic note without a key. The deck reports auto_tune_strength and auto_tune_key. Designed for a single pitched voice. |
 | set_filter | deck and either filter (Lab knob from −1 to 1) or hz (existing low-pass cutoff 20–20000). Negative sweeps low-pass down to 80 Hz, positive sweeps high-pass up to 12000 Hz, zero bypasses. Read filter_hz and filter_high_pass on each deck. |

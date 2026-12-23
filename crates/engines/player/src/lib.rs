@@ -40,38 +40,13 @@ impl Clip {
     }
 }
 async fn load(ctx: &Ctx, id: &str) -> Result<Clip, ApiError> {
-    load_part(ctx, id, StemPart::Original).await
-}
-async fn load_part(ctx: &Ctx, id: &str, part: StemPart) -> Result<Clip, ApiError> {
-    let response = if part == StemPart::Original {
-        ctx.ask("library", "song", json!({"id":id})).await
-    } else {
-        ctx.ask("stems", "render", json!({"id":id,"part":part}))
-            .await
-    };
+    let response = ctx.ask("library", "song", json!({"id":id})).await;
     let result = match response {
         Outcome::Ok(song) => song,
         Outcome::Error(e) => return Err(e),
     };
-    let mut path = std::path::PathBuf::from(result["path"].as_str().ok_or_else(failed)?);
-    let player_dir = ctx.data_dir();
+    let path = std::path::PathBuf::from(result["path"].as_str().ok_or_else(failed)?);
     tokio::task::spawn_blocking(move || {
-        if part != StemPart::Original {
-            let root = player_dir
-                .parent()
-                .ok_or_else(failed)?
-                .canonicalize()
-                .map_err(|_| failed())?
-                .join("stems")
-                .join("render");
-            path = path.canonicalize().map_err(|_| failed())?;
-            if path.parent() != Some(root.as_path())
-                || path.extension().is_none_or(|ext| ext != "wav")
-                || !path.is_file()
-            {
-                return Err(failed());
-            }
-        }
         let samples = decode::decode(&path).map_err(|_| failed())?;
         if samples.len() < 2 {
             return Err(failed());
@@ -207,10 +182,16 @@ impl Mixer {
             let overlap = self.next.as_ref().map_or(0, |n| {
                 fade.min(c.frames()).min(n.frames().saturating_sub(1))
             });
-            let mut pair = [
-                c.samples[self.frame * 2] * gain,
-                c.samples[self.frame * 2 + 1] * gain,
-            ];
+            let mut pair = [c.samples[self.frame * 2], c.samples[self.frame * 2 + 1]];
+            if self.part != StemPart::Original {
+                let vocal = decode::live::vocal(&c.samples, self.frame);
+                pair = if self.part == StemPart::Vocals {
+                    [vocal; 2]
+                } else {
+                    pair.map(|s| s - vocal)
+                };
+            }
+            pair = pair.map(|s| s * gain);
             if remaining <= overlap
                 && let Some(next) = &self.next
             {
@@ -407,36 +388,15 @@ impl Player {
                 | "set_volume"
         )
     }
-    async fn set_stem(&mut self, ctx: &Ctx, part: StemPart) -> Result<Value, ApiError> {
-        let (index, id) = {
-            let m = self.mixer.lock().unwrap();
-            if m.current.is_none() || m.status == Status::Stopped {
-                return Err(bad());
-            }
-            if m.part == part {
-                return Ok(Value::Null);
-            }
-            (m.index, m.ids.get(m.index).ok_or_else(bad)?.clone())
-        };
-        // Keep the current audio flowing during render. A crossfade may advance the queue.
-        let clip = load_part(ctx, &id, part).await?;
+    fn set_stem(&mut self, ctx: &Ctx, part: StemPart) -> Result<Value, ApiError> {
         let mut m = self.mixer.lock().unwrap();
-        if m.status == Status::Stopped || m.index != index || m.ids.get(index) != Some(&id) {
-            return Err(ApiError::new(
-                ErrorCode::Busy,
-                "The song changed while loading the stem.",
-            ));
+        if m.current.is_none() || m.episode.is_some() || m.status == Status::Stopped {
+            return Err(bad());
         }
-        let frame = m.frame;
-        if frame >= clip.frames() {
-            return Err(failed());
+        if m.part != part {
+            m.part = part;
+            m.changed(ctx, false);
         }
-        let previous = m.current.replace(clip);
-        m.part = part;
-        m.rewind(frame);
-        m.changed(ctx, false);
-        drop(m);
-        drop(previous);
         Ok(Value::Null)
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
@@ -452,7 +412,7 @@ impl Player {
         let p = req.params;
         let name = req.method.as_str();
         match name {
-            "set_stem" => return self.set_stem(ctx, parse::<SetStem>(p)?.part).await,
+            "set_stem" => return self.set_stem(ctx, parse::<SetStem>(p)?.part),
             "play_episode" => {
                 if !matches!(req.origin, Origin::Engine { engine } if engine.as_str() == "podcasts")
                 {
@@ -733,9 +693,6 @@ impl Engine for Player {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if name == "set_stem" {
-                    spec.timeout_ms = 120000;
-                }
                 if matches!(name, "play" | "seek" | "pause" | "next") {
                     spec.allowed.push(OriginKind::Companion)
                 }

@@ -301,7 +301,7 @@
   .places { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
   .dim { color: var(--amp-text-dim); }
   .toast {
-    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 40; padding: 10px 16px;
+    position: fixed; left: 50%; bottom: calc(96px + var(--amp-safe-bottom, 0px)); transform: translateX(-50%); z-index: 40; padding: 10px 16px;
     border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text); box-shadow: var(--amp-shadow-menu);
     font-size: 14px; animation: rise var(--amp-dur) var(--amp-ease-out);
   }

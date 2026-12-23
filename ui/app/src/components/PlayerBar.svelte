@@ -70,7 +70,7 @@
   .transport .mode { color: var(--amp-text-dim); }
   .transport .mode.on { color: var(--amp-accent); }
   .skipped {
-    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px;
+    position: fixed; left: 50%; bottom: calc(96px + var(--amp-safe-bottom, 0px)); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px;
     padding: 8px 8px 8px 16px; border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text);
     box-shadow: var(--amp-shadow-menu); font-size: 14px; animation: rise var(--amp-dur) var(--amp-ease-out);
   }
@@ -79,7 +79,7 @@
   @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px) } }
   .bar {
     position: sticky; bottom: 0; z-index: 15; display: grid; grid-template-columns: minmax(180px, 1fr) minmax(280px, 2fr) minmax(140px, 1fr);
-    align-items: center; gap: 16px; padding: 10px 18px; background: var(--amp-panel); border-top: 1px solid var(--amp-line);
+    align-items: center; gap: 16px; padding: 10px 18px calc(10px + var(--amp-safe-bottom, 0px)); background: var(--amp-panel); border-top: 1px solid var(--amp-line);
   }
   .now { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .art-slot { display: flex; flex: none; }
@@ -112,10 +112,14 @@
   .thin { display: none; }
 
   @media (max-width: 720px) {
-    .bar { grid-template-columns: 1fr auto; padding: 8px 12px 10px; gap: 10px; }
-    img, .tile { width: 40px; height: 40px; }
+    /* Phones: a taller bar, about a tenth of the screen, that stays clear of the navigation buttons. */
+    .bar { grid-template-columns: 1fr auto; gap: 12px; padding: 10px 14px calc(10px + var(--amp-safe-bottom, 0px)); min-height: calc(clamp(76px, 11vh, 120px) + var(--amp-safe-bottom, 0px)); box-sizing: border-box; }
+    img, .tile { width: clamp(48px, 7vh, 72px); height: clamp(48px, 7vh, 72px); border-radius: 10px; }
+    .transport button.main { width: clamp(48px, 6.5vh, 64px); height: clamp(48px, 6.5vh, 64px); border-radius: 50%; }
+    .title { font-size: 16px; }
+    .artist { font-size: 14px; }
     .seek, .volume, .transport button:not(.main) { display: none; }
     .middle { order: 2; }
-    .thin { display: block; position: absolute; left: 0; bottom: 0; height: 3px; background: var(--amp-accent); }
+    .thin { display: block; position: absolute; left: 0; top: 0; height: 3px; background: var(--amp-accent); }
   }
 </style>
