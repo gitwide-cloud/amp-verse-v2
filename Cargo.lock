@@ -585,6 +585,7 @@ dependencies = [
  "amp-core",
  "axum",
  "mime_guess",
+ "reqwest",
  "rust-embed",
  "serde_json",
  "tauri-winres",
