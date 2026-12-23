@@ -515,3 +515,9 @@ The desktop and server fetch the official GitHub release index and its detached 
 - playlists.get accepts optional offset and limit and returns total alongside song_ids. Manual paths and smart rules resolve against the in-memory Library index. Concurrent page reads are capped at eight per engine.
 - podcasts.search accepts {query} and podcasts.suggested accepts {}. Both return up to 25 discovery results with title, author, artwork, feed_url and url. Local UI, 65 seconds. Suggestions cache for a day.
 - Android asks for music access on folder browsing, adding or rescanning. addons.catalog reports published Android packages and distinguishes an empty catalog from a connection error.
+
+### Library folder discovery
+
+- LocalUi can call library.find_music {} with a 60 second timeout. It returns { folders: [{ path, songs, added }], partial }. At most 20 results, with counts capped at 999. Network drives have a null count. A partial result means the 30 second search budget expired.
+- Desktop and Android expose pick_folder { title, start } through Tauri. Cancellation returns null. On Android the selection must be an external storage document tree and audio access must be granted.
+- Add-on manifests, list and catalog rows support optional icon_letter with one or two uppercase ASCII letters or digits.

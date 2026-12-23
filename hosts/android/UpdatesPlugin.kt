@@ -1,6 +1,9 @@
 package cloud.gitwide.ampverse.v2
 
 import android.app.Activity
+import android.provider.DocumentsContract
+import androidx.activity.result.ActivityResult
+import app.tauri.annotation.ActivityCallback
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
@@ -19,6 +22,39 @@ class UpdateProvider : FileProvider()
     Permission(strings = ["android.permission.READ_EXTERNAL_STORAGE"], alias = "legacyMusic")
 ])
 class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
+    @Command
+    fun pickFolder(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        val start = invoke.getArgs().optString("start", "")
+        if (android.os.Build.VERSION.SDK_INT >= 26 && start.startsWith("/storage/emulated/0/")) {
+            val id = "primary:" + start.removePrefix("/storage/emulated/0/")
+            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", id))
+        }
+        startActivityForResult(invoke, intent, "pickedFolder")
+    }
+
+    @ActivityCallback
+    fun pickedFolder(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK) return invoke.resolveObject("")
+        try {
+            val uri = requireNotNull(result.data?.data)
+            require(uri.scheme == "content" && uri.authority == "com.android.externalstorage.documents")
+            val id = DocumentsContract.getTreeDocumentId(uri)
+            require(':' in id)
+            val volume = id.substringBefore(':')
+            val base = if (volume == "primary") "/storage/emulated/0" else {
+                require(volume.matches(Regex("[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*")))
+                "/storage/$volume"
+            }
+            val relative = id.substringAfter(':')
+            require(relative.isEmpty() || relative.split('/').all { it.isNotEmpty() && it != "." && it != ".." && '\u0000' !in it })
+            invoke.resolveObject(if (relative.isEmpty()) base else "$base/$relative")
+        } catch (_: IllegalArgumentException) {
+            invoke.reject("Pick a folder on the phone or SD card.")
+        }
+    }
+
     private fun allowed(): Boolean {
         val permission = if (android.os.Build.VERSION.SDK_INT >= 33)
             "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
