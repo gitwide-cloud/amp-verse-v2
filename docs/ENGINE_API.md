@@ -521,3 +521,7 @@ The desktop and server fetch the official GitHub release index and its detached 
 - LocalUi can call library.find_music {} with a 60 second timeout. It returns { folders: [{ path, songs, added }], partial }. At most 20 results, with counts capped at 999. Network drives have a null count. A partial result means the 30 second search budget expired.
 - Desktop and Android expose pick_folder { title, start } through Tauri. Cancellation returns null. On Android the selection must be an external storage document tree and audio access must be granted.
 - Add-on manifests, list and catalog rows support optional icon_letter with one or two uppercase ASCII letters or digits.
+
+### DJ automation
+
+dj.ai.resume {} returns the updated plan after a manual takeover. LocalUi or Engine, 120 seconds. It requires the previous song playing on exactly one active deck with no transition in progress. It preserves the queue without issuing play.
