@@ -525,3 +525,9 @@ The desktop and server fetch the official GitHub release index and its detached 
 ### DJ automation
 
 dj.ai.resume {} returns the updated plan after a manual takeover. LocalUi or Engine, 120 seconds. It requires the previous song playing on exactly one active deck with no transition in progress. It preserves the queue without issuing play.
+
+### Cast, Remote and Updates
+
+- cast.set_volume {output, volume} accepts a gain from 0 to 1, saves it by output ID and returns the outputs list. LocalUi, five seconds. cast.outputs and cast.state include kind, volume and nullable note.
+- remote.control_status {} reports on and last_connection (Unix milliseconds or null since start). LocalUi, five seconds. session_status includes started for live sessions. Standalone waiting requests carry via (qr or discord), at in Unix milliseconds and nullable fit.
+- addons.list supplies update with version, notes and new_permissions for update_ready rows. Other rows have null. Only signed catalog data can create an update offer.
