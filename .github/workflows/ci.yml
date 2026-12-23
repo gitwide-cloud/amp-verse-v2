@@ -154,6 +154,20 @@ jobs:
           $setup = "$stage\AMP-Verse-Server-v$version-x64-setup.exe"
           & $nsis.FullName /V2 "/DVERSION=$version" "/DBINARY=$stage\amp-server.exe" "/DOUTPUT=$setup" hosts/server/windows.nsi
           if ($LASTEXITCODE) { throw 'Server packaging failed' }
+          $locked = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/server update test"
+          $target = Join-Path $locked.FullName 'amp-server.exe'
+          Set-Content -LiteralPath $target -Value 'Previous version'
+          $before = (Get-FileHash $target).Hash
+          $handle = [IO.File]::OpenRead($target)
+          try {
+            $install = Start-Process -FilePath $setup -ArgumentList "/S /D=$($locked.FullName)" -PassThru -WindowStyle Hidden
+            if (!$install.WaitForExit(30000) -or $install.ExitCode -ne 2) { throw 'Locked update must abort' }
+          } finally {
+            $handle.Dispose()
+          }
+          if ((Get-FileHash $target).Hash -ne $before -or (Test-Path "$locked/Uninstall.exe")) {
+            throw 'Locked update changed the installation'
+          }
           7z e $setup amp-server.exe "-o$env:RUNNER_TEMP\server-check" -y
           if ($LASTEXITCODE -or (Get-FileHash "$stage\amp-server.exe").Hash -ne (Get-FileHash "$env:RUNNER_TEMP\server-check\amp-server.exe").Hash) {
             throw 'Server installer payload mismatch'
