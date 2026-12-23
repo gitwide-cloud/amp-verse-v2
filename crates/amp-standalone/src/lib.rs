@@ -130,6 +130,7 @@ async fn start(
     let core = Core::new(dir)?;
     let (calls, calls_rx) = mpsc::channel(32);
     for (engine, methods) in [
+        ("lab", "filters"),
         ("genius", "result"),
         ("library", "song songs stats artwork"),
         (
@@ -187,6 +188,53 @@ mod tests {
         assert!(
             matches!(call("lab.filters","list").await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
         );
+        core.stop().await;
+    }
+
+    #[tokio::test]
+    async fn dj_discovers_optional_labs_through_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, mut calls) = start(
+            tmp.path().into(),
+            &json!({"uses":{"lab":"*"}}),
+            vec![|| Box::new(amp_dj::Dj::with_filters("lab", amp_lab_dsp::deck_filters))],
+        )
+        .await
+        .unwrap();
+        for enabled in [false, true, false] {
+            let reply = core.request(
+                Request {
+                    id: 1,
+                    engine: "dj".parse().unwrap(),
+                    method: "filters".into(),
+                    params: json!({}),
+                    origin: Origin::LocalUi,
+                },
+                Origin::LocalUi,
+            );
+            let parent = async {
+                let (r, tx) = calls.recv().await.unwrap();
+                assert_eq!(r.engine.as_str(), "lab");
+                assert_eq!(r.method, "filters");
+                tx.send(if enabled {
+                    Outcome::Ok(json!(["set_robot"]))
+                } else {
+                    Outcome::error(ErrorCode::NotInstalled, "Labs is off.")
+                })
+                .unwrap();
+            };
+            let (reply, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(reply, parent)
+            })
+            .await
+            .unwrap();
+            let Outcome::Ok(v) = reply.outcome else {
+                panic!("filters unavailable")
+            };
+            let list = v.as_array().unwrap();
+            assert!(list.contains(&json!("set_echo")));
+            assert_eq!(list.contains(&json!("set_robot")), enabled);
+        }
         core.stop().await;
     }
 }

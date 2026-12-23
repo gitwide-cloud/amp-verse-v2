@@ -16,3 +16,6 @@ crate-type = ["cdylib", "rlib"]
 amp-standalone = { path = "../../crates/amp-standalone" }
 amp-dj = { path = "../../crates/engines/dj" }
 amp-dj-ai = { path = "../../crates/engines/dj-ai" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+amp-lab-dsp = { path = "../../crates/engines/lab/dsp" }

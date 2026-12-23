@@ -18,3 +18,5 @@ jni = "0.21"
 [dev-dependencies]
 tempfile="3"
 amp-lab={path="../engines/lab"}
+amp-dj={path="../engines/dj"}
+amp-lab-dsp={path="../engines/lab/dsp"}

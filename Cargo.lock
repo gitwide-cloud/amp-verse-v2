@@ -453,6 +453,7 @@ version = "2.0.0-alpha.23"
 dependencies = [
  "amp-dj",
  "amp-dj-ai",
+ "amp-lab-dsp",
  "amp-standalone",
 ]
 
@@ -639,8 +640,10 @@ version = "2.0.0-alpha.23"
 dependencies = [
  "amp-addon-runtime",
  "amp-core",
+ "amp-dj",
  "amp-engine-sdk",
  "amp-lab",
+ "amp-lab-dsp",
  "async-trait",
  "jni 0.21.1",
  "serde_json",

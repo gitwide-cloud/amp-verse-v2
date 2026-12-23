@@ -112,6 +112,7 @@ fn metadata(id: &str) -> Option<Value> {
     let mut info: Value = serde_json::from_str(raw).ok()?;
     if id == "dj" {
         info["uses"]["genius"] = json!("*");
+        info["uses"]["lab"] = json!("*");
         info["permissions"].as_array_mut()?.extend([
             json!({"name":"playlists.read","why":"Choose tracks for DJ AI."}),
             json!({"name":"genius.read","why":"Use beat grids and mix points for DJ AI."}),
@@ -171,6 +172,11 @@ async fn connect(
             .uses
             .insert(key.parse().ok()?, v.as_str()?.parse().ok()?);
     }
+    // Only the signed DJ can discover the active Labs controls. No audio crosses Binder.
+    if name == "dj" {
+        access.requested.insert("lab.filters".into());
+        access.grants.insert("lab.filters".into());
+    }
     for mut manifest in list {
         manifest
             .methods
@@ -178,6 +184,18 @@ async fn connect(
         for spec in &mut manifest.methods {
             spec.allowed
                 .retain(|origin| matches!(origin, OriginKind::LocalUi | OriginKind::Engine));
+        }
+        if name == "lab"
+            && let Some(spec) = manifest.methods.iter_mut().find(|m| m.name == "filters")
+        {
+            spec.allowed.push(OriginKind::Addon);
+            spec.permission = Some("lab.filters".into());
+            spec.addon_doc = Some(AddonDoc {
+                params: json!({"type":"object","additionalProperties":false}),
+                reply: json!({"type":"array","items":{"type":"string"}}),
+                params_example: json!({}),
+                reply_example: json!(["set_robot"]),
+            });
         }
         manifest.depends_on.clear();
         manifest.module = Some(owner.clone());

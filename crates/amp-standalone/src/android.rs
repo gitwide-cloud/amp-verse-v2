@@ -52,6 +52,7 @@ pub fn boot(
     let mut manifest: Value = serde_json::from_str(data).ok()?;
     if manifest["id"] == "dj" {
         manifest["uses"]["genius"] = json!("*");
+        manifest["uses"]["lab"] = json!("*");
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
