@@ -182,6 +182,9 @@
                 <div class="song">
                   <span class="art" style:background={art(s)}></span>
                   <div><div class="title">{s.title}</div><div class="artist">{s.artist}</div></div>
+                  {#if s.analysis !== 'failed'}<span class={['dia', s.analysis === 'waiting' || s.analysis === 'running' ? 'pending' : 'got']}
+                    title={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}
+                    aria-label={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}></span>{/if}
                 </div>
               </td>
               <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
@@ -313,6 +316,10 @@
   .newrow { display: flex; gap: 8px; }
   .closer, .scrim { display: none; }
   /* Phones: title and ☰ only; the list takes the whole width and a tapped song's details open as a sheet. */
+  /* Phones show one small diamond per song instead of the Analysis column: orange while it waits, blue once received. */
+  .dia { display: none; flex: none; width: 9px; height: 9px; margin-left: auto; margin-right: 4px; transform: rotate(45deg); border-radius: 2px; }
+  .dia.pending { background: var(--amp-warn); }
+  .dia.got { background: var(--amp-info); }
   @media (max-width: 720px) {
     main { flex: 1 1 100%; padding: 12px; }
     aside { display: none; }
@@ -325,5 +332,6 @@
     .scrim { display: block; position: fixed; inset: 0; z-index: 59; border: 0; background: var(--amp-scrim); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
     table { min-width: 0; }
     th:nth-child(n+2):nth-child(-n+7), td:nth-child(n+2):nth-child(-n+7) { display: none; }
+    .dia { display: block; }
   }
 </style>

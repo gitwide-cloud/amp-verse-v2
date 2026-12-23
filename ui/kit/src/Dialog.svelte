@@ -1,5 +1,6 @@
 <script lang="ts">
   // A centred dialog. Grows from 0.95, steps the stage back, closes on Escape or the scrim.
+  // The title and the buttons stay in place; only the middle scrolls, so buttons never hide.
   import type { Snippet } from 'svelte'
   import { fade } from 'svelte/transition'
   import { DUR, POP_SCALE, easeOut, focusStage, reducedMotion } from './motion'
@@ -46,10 +47,11 @@
   .box {
     position: relative; width: 100%; background: var(--amp-panel); border: 1px solid var(--amp-border);
     border-radius: var(--amp-radius-lg); box-shadow: var(--amp-shadow-menu); padding: 20px;
-    display: flex; flex-direction: column; gap: 14px; max-height: calc(100vh - 32px); overflow: auto;
+    display: flex; flex-direction: column; gap: 14px; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: hidden;
   }
+  .body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; margin: 0 -20px; padding: 0 20px; }
   .head { display: flex; align-items: center; gap: 12px; }
   h2 { flex: 1; margin: 0; font-size: 20px; }
   .x { width: 34px; height: 34px; border: 0; border-radius: 10px; background: var(--amp-raised-low); color: var(--amp-text-soft); cursor: pointer; }
-  .actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+  .actions { flex: none; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding-top: 12px; margin-top: -2px; border-top: 1px solid var(--amp-line); }
 </style>
