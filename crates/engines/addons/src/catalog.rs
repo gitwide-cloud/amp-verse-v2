@@ -30,6 +30,9 @@ pub struct Asset {
 }
 #[derive(Serialize, Deserialize, TS)]
 pub struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    icon_letter: Option<String>,
     id: String,
     name: String,
     version: String,
@@ -80,6 +83,10 @@ fn validate(bytes: &[u8]) -> Result<Vec<Entry>, &'static str> {
         let version = &item.version;
         if !ids.insert(id)
             || !official_id(id)
+            || item
+                .icon_letter
+                .as_deref()
+                .is_some_and(|v| !crate::package::valid_letter(v))
             || item.name.trim().is_empty()
             || item.size == 0
             || item.size > MAX_PACKAGE
@@ -179,6 +186,7 @@ impl Entry {
     fn matches(&self, p: &crate::package::Package, platform: &str) -> bool {
         self.id == p.id.as_str()
             && self.name == p.name
+            && self.icon_letter == p.icon_letter
             && self.version == p.version
             && self.min_app == p.min_app
             && p.entry.contains_key(platform)

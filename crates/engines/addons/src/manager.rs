@@ -102,6 +102,7 @@ impl Manager {
             warnings: p.warnings.clone(),
             id: p.id.clone(),
             name: p.name.clone(),
+            icon_letter: p.icon_letter.clone(),
             version: p.version.clone(),
             publisher: p.publisher.clone(),
             description: p.description.clone(),

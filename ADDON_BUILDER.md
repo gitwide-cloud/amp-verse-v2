@@ -879,6 +879,7 @@ Package a ZIP with addon.json at its root, README.md, a 256×256 icon.png, bin/<
 
 - api is 1. id is community.publisher.name in lowercase letters and digits, up to 64 characters including dots. Plain IDs are reserved.
 - name is the display name. title is the compact heading. description explains the purpose. publisher contains name and an optional url.
+- Optional icon_letter requests one or two uppercase ASCII letters or digits for the launcher mark. Official marks take priority.
 - version and min_app are semantic versions of the package and minimum host.
 - provides lists kinds. Use ["engine"] for this preview. entry maps each supported platform to its relative executable path. web identifies the HTML entry if packaging screen.web assets.
 - uses maps engine IDs to semantic version requirements, for example {"library":">=1"}. Only declare engines you require. Missing engines prevent installation.

@@ -58,6 +58,9 @@ pub enum AddonState {
 
 #[derive(Serialize, TS)]
 pub struct AddonInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub icon_letter: Option<String>,
     pub warnings: Vec<String>,
     pub id: EngineId,
     pub name: String,
