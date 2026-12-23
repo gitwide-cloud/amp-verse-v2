@@ -162,16 +162,76 @@ async fn serve(mut socket: WebSocket, core: Core) {
     }
 }
 
+async fn health(headers: HeaderMap) -> Response {
+    if !allowed(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(serde_json::json!({
+            "app": "amp-verse-v2-server",
+            "version": env!("CARGO_PKG_VERSION")
+        })),
+    )
+        .into_response()
+}
+
+async fn existing_server(url: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(response) = client.get(url).send().await else {
+        return false;
+    };
+    if response.status() != StatusCode::OK || !matches!(response.content_length(), Some(1..=512)) {
+        return false;
+    }
+    let Ok(bytes) = response.bytes().await else {
+        return false;
+    };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .is_ok_and(|value| value["app"] == "amp-verse-v2-server")
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:18790").await?;
+    let listener = match tokio::net::TcpListener::bind("127.0.0.1:18790").await {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            if existing_server("http://127.0.0.1:18790/api/health").await {
+                println!("AMP Verse Server is already running at http://127.0.0.1:18790/");
+                #[cfg(windows)]
+                if std::env::var_os("AMP_TEST_PROFILE").is_none() {
+                    std::process::Command::new("explorer.exe")
+                        .arg("http://127.0.0.1:18790/")
+                        .status()?;
+                }
+                return Ok(());
+            }
+            return Err(std::io::Error::new(
+                e.kind(),
+                "AMP Verse Server couldn't start: another program is using port 18790.",
+            ));
+        }
+        Err(e) => return Err(e),
+    };
     let core = amp_common::start(amp_common::Host::Server).await?;
     let app = Router::new()
+        .route("/api/health", get(health))
         .route("/api", get(api))
         .route("/_amp/skin.css", get(skin_css))
         .route("/_amp/kit.css", get(kit_css))
         .fallback(get(asset))
         .with_state(core.clone());
+    println!(
+        "AMP Verse Server {}\nOpen http://127.0.0.1:18790/\nSettings http://127.0.0.1:18790/#/settings\nPress Ctrl+C to stop.",
+        env!("CARGO_PKG_VERSION")
+    );
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
@@ -190,4 +250,35 @@ fn rejects_foreign_origins_and_hosts() {
     assert!(!allowed(&headers));
     headers.insert(header::HOST, "example.org".parse().unwrap());
     assert!(!allowed(&headers));
+}
+
+#[tokio::test]
+async fn identifies_only_amp_server() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, "127.0.0.1:18790".parse().unwrap());
+    assert_eq!(health(headers.clone()).await.status(), StatusCode::OK);
+    headers.insert(header::HOST, "192.168.1.1:18790".parse().unwrap());
+    assert_eq!(health(headers).await.status(), StatusCode::FORBIDDEN);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route(
+            "/real",
+            get(move || async move {
+                let mut h = HeaderMap::new();
+                h.insert(header::HOST, "localhost:18790".parse().unwrap());
+                health(h).await
+            }),
+        )
+        .route("/other", get(|| async { "another service" }))
+        .route(
+            "/redirect",
+            get(|| async { axum::response::Redirect::temporary("/real") }),
+        );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    assert!(existing_server(&format!("{base}/real")).await);
+    for path in ["other", "redirect", "missing"] {
+        assert!(!existing_server(&format!("{base}/{path}")).await);
+    }
+    task.abort();
 }
