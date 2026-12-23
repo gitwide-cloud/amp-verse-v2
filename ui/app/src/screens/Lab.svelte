@@ -1,14 +1,16 @@
 <script lang="ts">
-  // Lab: recordings (microphone, renders, and later library songs), a multitrack project editor
-  // (place, trim, fade, gain, split), effects rendered into a new recording, and WAV export.
+  // Lab, laid out like the "Lab" mockup: the project's name and a row of tools on top; tracks with
+  // coloured clips and a playhead; the whole mix with IN/OUT, transport and fades underneath; the
+  // selected clip and the effects on the right; your recordings to drag in at the bottom.
   import { onMount } from 'svelte'
-  import { Pill } from '@amp/kit'
+  import { Dialog, MenuButton, SearchField, type MenuItem } from '@amp/kit'
   import type { Clip, Project, Render, Timeline } from '@amp/api/lab'
+  import type { SongRow } from '@amp/api/library'
   import Fader from '../components/dj/Fader.svelte'
   import Toggle from '../components/Toggle.svelte'
   import Wave from '../components/lab/Wave.svelte'
   import { call, EngineError } from '../lib/engine'
-  import { RATE, clock, play, recordMic, saveWav } from '../lib/lab'
+  import { RATE, clock, play, playMix, recordMic, saveWav } from '../lib/lab'
 
   // Lab keeps ids only; names live in this browser.
   const NAMES = 'amp.lab.names'
@@ -30,16 +32,26 @@
   let level = $state(0)
   let now = $state(Date.now())
   let rendering = $state(false)
+  let snap = $state(0.1) // seconds; 0 = off
+  let extraTracks = $state(0)
+  let inAt = $state<number | null>(null)
+  let outAt = $state<number | null>(null)
+  let loop = $state(false)
+  let onlySelection = $state(false)
+  let picking = $state(false)
 
   const nameOf = (id: string, kind = 'Recording') => names[id] ?? `${kind} ${id.slice(0, 4)}`
   const frames = (id: string) => waves[id]?.frames ?? 0
+  // Each track has its own colour, from the skin.
+  const TONES = ['var(--amp-deck-a)', 'var(--amp-accent-cyan)', 'var(--amp-accent-violet)', 'var(--amp-ok)', 'var(--amp-info)', 'var(--amp-warn)']
+  const tone = (t: number) => TONES[t % TONES.length]
 
   async function load() {
     try {
       ;[recordings, projects] = await Promise.all([call<string[]>('lab', 'recordings'), call<string[]>('lab', 'projects')])
       phase = 'ready'
       for (const r of recordings) if (!waves[r]) wave(r)
-    } catch (e) { phase = e instanceof EngineError && e.missing ? 'error' : 'error' }
+    } catch { phase = 'error' }
   }
   async function wave(id: string) { try { waves[id] = await call<Timeline>('lab', 'timeline', { recording: id }) } catch { /* shown without a waveform */ } }
   onMount(() => { load(); const t = setInterval(() => (now = Date.now()), 250); return () => { clearInterval(t); playing?.stop(); recording?.stop() } })
@@ -51,20 +63,28 @@
   async function toggleMic() {
     if (recording) {
       const r = recording; recording = null; level = 0
-      try { const id = await r.stop(); rename(id, `Microphone ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`); await load() }
-      catch { say('The recording couldn\'t be saved.') }
+      try {
+        const id = await r.stop(); rename(id, `Microphone ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`); await load()
+        if (project) { await wave(id); addClip(id, nextTrack()) }
+      } catch { say('The recording couldn\'t be saved.') }
       return
     }
     try { recording = { stop: await recordMic(v => (level = Math.max(v, level * 0.85))), since: Date.now() } }
     catch (e) { say(/denied|permission|NotAllowed/i.test(String(e)) ? 'AMP Verse isn\'t allowed to use the microphone. Allow it in your browser or system settings.' : 'Couldn\'t start recording. Is a microphone connected?') }
   }
-  async function importSong() {
-    say('Bringing a library song into Lab comes with the next engine update.')
+  async function importSong(row: SongRow) {
+    picking = false
+    try {
+      const r = await call<{ recording: string }>('lab', 'import_song', { song: row.id })
+      rename(r.recording, `${row.title}${row.artist ? ` · ${row.artist}` : ''}`)
+      await load(); await wave(r.recording)
+      if (project) addClip(r.recording, nextTrack())
+      say(`“${row.title}” is in Lab.`)
+    } catch (e) { say(e instanceof EngineError && e.code === 'not_implemented' ? 'Bringing a library song into Lab comes with the next Lab update.' : 'Couldn\'t bring that song into Lab.') }
   }
   function listen(id: string, from = 0) {
     if (playing) { const same = playing.id === id; playing.stop(); playing = null; if (same) return }
-    const stop = play(id, from, f => { if (project) playhead = f }, () => (playing = null))
-    playing = { id, stop }
+    playing = { id, stop: play(id, from, undefined, () => (playing = null)) }
   }
   async function exportWav(id: string) {
     try { await saveWav(id, nameOf(id).replace(/[^\p{L}\p{N} _.-]/gu, '')) } catch { say('Couldn\'t save that recording as a WAV file.') }
@@ -72,16 +92,25 @@
 
   // Projects
   async function newProject() {
-    try { project = await call<Project>('lab', 'project_create'); rename(project.project, `Project ${projects.length + 1}`); selected = null; playhead = 0; await load() }
+    try { project = await call<Project>('lab', 'project_create'); rename(project.project, `Project ${projects.length + 1}`); reset(); await load() }
     catch { say('Couldn\'t create a project.') }
   }
   async function open(id: string) {
-    try { project = await call<Project>('lab', 'project_get', { project: id }); selected = null; playhead = 0 } catch { say('Couldn\'t open that project.') }
+    try { project = await call<Project>('lab', 'project_get', { project: id }); reset() } catch { say('Couldn\'t open that project.') }
   }
+  function reset() { selected = null; playhead = 0; inAt = outAt = null; history = []; extraTracks = 0 }
+  const projectMenu = (): MenuItem[] => [
+    { label: 'New project', onselect: newProject },
+    ...projects.map((p, i) => ({ label: nameOf(p, 'Project'), hint: project?.project === p ? 'Open' : undefined, divider: i === 0, onselect: () => open(p) })),
+  ]
+
+  // Edits: each change is saved shortly after, and can be undone.
+  let history: Clip[][] = $state([])
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   let saved = $state(true)
-  function change(clips: Clip[]) {
+  function change(clips: Clip[], undoable = true) {
     if (!project) return
+    if (undoable) history = [...history.slice(-49), $state.snapshot(project.clips) as Clip[]]
     project = { ...project, clips }
     saved = false
     clearTimeout(saveTimer)
@@ -91,72 +120,170 @@
       catch { say('That change isn\'t allowed (a clip can\'t run past its recording, or fades are longer than the clip). It wasn\'t saved.') }
     }, 400)
   }
-  const tracks = $derived(project ? Math.max(4, ...project.clips.map(c => c.track + 1)) : 4)
+  function undo() {
+    const last = history.at(-1)
+    if (!last || !project) return
+    history = history.slice(0, -1)
+    change(last, false)
+    if (selected != null && selected >= last.length) selected = null
+  }
+  const used = $derived(project ? Math.max(0, ...project.clips.map(c => c.track + 1)) : 0)
+  const tracks = $derived(Math.max(3, used + extraTracks))
+  const nextTrack = () => (project && selected != null ? project.clips[selected].track : used)
   const end = $derived(project ? Math.max(RATE * 30, ...project.clips.map(c => c.start + c.frames)) : RATE * 30)
+  const length = $derived(project?.clips.length ? Math.max(...project.clips.map(c => c.start + c.frames)) : 0)
   const px = (f: number) => (f / RATE) * zoom
-  const LANE = 90 // track names column, in pixels
-  let addTrack = $state(0)
-  function addClip(id: string) {
+  const LANE = 170 // track headers, in pixels
+  const snapTo = (f: number) => snap ? Math.round(f / (snap * RATE)) * snap * RATE : Math.round(f)
+
+  function addClip(id: string, track = nextTrack()) {
     if (!project) return
     const total = frames(id)
     if (!total) { say('That recording is still loading. Try again in a moment.'); return }
-    const track = addTrack
     const start = Math.max(0, ...project.clips.filter(c => c.track === track).map(c => c.start + c.frames))
     change([...project.clips, { recording: id, track, start, offset: 0, frames: total, gain: 1, fade_in: 0, fade_out: 0 }])
     selected = project.clips.length - 1
   }
-  function edit(patch: Partial<Clip>) {
-    if (!project || selected == null) return
-    change(project.clips.map((c, i) => i === selected ? { ...c, ...patch } : c))
+  function edit(patch: Partial<Clip>, i = selected) {
+    if (!project || i == null) return
+    change(project.clips.map((c, j) => j === i ? { ...c, ...patch } : c))
   }
   function removeClip() {
     if (!project || selected == null) return
     change(project.clips.filter((_, i) => i !== selected)); selected = null
   }
   async function split() {
-    if (!project || selected == null) return
+    if (!project || selected == null) { say('Pick a clip, put the playhead inside it, then Split.'); return }
     await call('lab', 'project_save', $state.snapshot(project)).catch(() => {})
+    history = [...history.slice(-49), $state.snapshot(project.clips) as Clip[]]
     try { project = await call<Project>('lab', 'project_split', { project: project.project, index: selected, frame: Math.round(playhead) }); saved = true }
-    catch { say('Put the playhead inside the selected clip, away from its fades, to split it.') }
+    catch { history = history.slice(0, -1); say('Put the playhead inside the selected clip, away from its fades, to split it.') }
   }
-  // Drag a clip sideways to move it; snaps to 1/10 s.
+  // Trim: keep only the part of the selected clip between IN and OUT.
+  function trim() {
+    if (!clip || selected == null) { say('Pick a clip first.'); return }
+    if (inAt == null || outAt == null) { say('Set IN and OUT under the whole mix, then Trim keeps only that part of the clip.'); return }
+    const a = Math.max(inAt, clip.start), b = Math.min(outAt, clip.start + clip.frames)
+    if (b - a < RATE / 10) { say('IN and OUT don\'t cover the selected clip.'); return }
+    edit({ start: Math.round(a), offset: Math.round(clip.offset + (a - clip.start)), frames: Math.round(b - a), fade_in: 0, fade_out: 0 })
+  }
+  function fade() {
+    if (!clip) { say('Pick a clip first.'); return }
+    const f = Math.min(RATE, Math.floor(clip.frames / 2))
+    edit({ fade_in: f, fade_out: f })
+  }
+  // Crossfade: overlap the selected clip with the one before it on its track, fading one into the other.
+  function crossfade() {
+    if (!project || !clip || selected == null) { say('Pick the second clip of the two to crossfade.'); return }
+    const prev = project.clips.map((c, i) => ({ c, i })).filter(({ c, i }) => i !== selected && c.track === clip.track && c.start < clip.start).sort((a, b) => b.c.start - a.c.start)[0]
+    if (!prev) { say('Put another clip before this one on the same track to crossfade.'); return }
+    const want = Math.min(2 * RATE, Math.floor(prev.c.frames / 2), Math.floor(clip.frames / 2))
+    const prevEnd = prev.c.start + prev.c.frames
+    const start = Math.max(prev.c.start + 1, Math.min(clip.start, prevEnd - want))
+    const overlap = Math.min(want, prevEnd - start)
+    change(project.clips.map((c, i) => i === selected ? { ...c, start, fade_in: overlap } : i === prev.i ? { ...c, fade_out: overlap } : c))
+  }
+  function copy() {
+    if (!project || !clip) { say('Pick a clip to copy.'); return }
+    change([...project.clips, { ...clip, start: clip.start + clip.frames }])
+    selected = project.clips.length - 1
+  }
+  // Drag a clip sideways to move it (snapped) or up and down to another track.
   function drag(e: PointerEvent, i: number) {
     if (!project) return
     selected = i
-    const c = project.clips[i], x0 = e.clientX, s0 = c.start
+    const c = project.clips[i], x0 = e.clientX, y0 = e.clientY, s0 = c.start, t0 = c.track
+    const before = $state.snapshot(project.clips) as Clip[]
     const el = e.currentTarget as HTMLElement
     el.setPointerCapture(e.pointerId)
+    let moved = false
     const move = (m: PointerEvent) => {
-      const delta = ((m.clientX - x0) / zoom) * RATE
-      const start = Math.max(0, Math.round((s0 + delta) / (RATE / 10)) * (RATE / 10))
-      if (project) project = { ...project, clips: project.clips.map((x, j) => j === i ? { ...x, start } : x) }
+      const start = Math.max(0, snapTo(s0 + ((m.clientX - x0) / zoom) * RATE))
+      const track = Math.max(0, Math.min(31, t0 + Math.round((m.clientY - y0) / 88)))
+      if (start !== s0 || track !== t0) moved = true
+      if (project) project = { ...project, clips: project.clips.map((x, j) => j === i ? { ...x, start, track } : x) }
     }
-    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); if (project) change(project.clips) }
+    const up = () => {
+      el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up)
+      if (project && moved) { history = [...history.slice(-49), before]; change(project.clips, false) }
+    }
     el.addEventListener('pointermove', move); el.addEventListener('pointerup', up)
   }
   let timeline: HTMLElement | undefined = $state()
-  // Clicking the timeline, or a clip, puts the playhead there.
   function seek(e: MouseEvent) {
     if (!timeline) return
     const box = timeline.getBoundingClientRect()
     playhead = Math.max(0, ((e.clientX - box.left + timeline.scrollLeft - LANE) / zoom) * RATE)
   }
-  const clip = $derived(project && selected != null ? project.clips[selected] : null)
+  const clip = $derived(project && selected != null ? project.clips[selected] ?? null : null)
+  const ruler = $derived.by(() => {
+    const step = zoom >= 80 ? 1 : zoom >= 30 ? 5 : 10
+    const out: number[] = []
+    for (let s = 0; s * RATE <= end; s += step) out.push(s)
+    return out
+  })
 
-  // Render with effects
+  // The whole mix: one bar per column, coloured by the loudest track there.
+  const COLS = 160
+  const mix = $derived.by(() => {
+    if (!project || !length) return [] as { h: number, t: number }[]
+    const cols = Array.from({ length: COLS }, () => ({ sum: 0, max: 0, t: 0 }))
+    for (const c of project.clips) {
+      const w = waves[c.recording]; if (!w || !w.peaks.length) continue
+      for (let k = 0; k < COLS; k++) {
+        const at = (k + 0.5) / COLS * length
+        if (at < c.start || at >= c.start + c.frames) continue
+        const pos = c.offset + (at - c.start)
+        const peak = w.peaks[Math.min(w.peaks.length - 1, Math.floor(pos / w.frames * w.peaks.length))] / 32768
+        const into = at - c.start, left = c.start + c.frames - at
+        const env = Math.min(1, c.fade_in ? into / c.fade_in : 1, c.fade_out ? left / c.fade_out : 1)
+        const v = peak * c.gain * env
+        cols[k].sum += v
+        if (v > cols[k].max) { cols[k].max = v; cols[k].t = c.track }
+      }
+    }
+    const top = Math.max(0.01, ...cols.map(c => c.sum))
+    return cols.map(c => ({ h: Math.max(0.03, c.sum / top), t: c.t }))
+  })
+  const frac = (f: number | null) => f == null || !length ? 0 : Math.min(1, f / length)
+
+  // Transport: play the whole mix from the playhead (or IN), stop at OUT when asked, loop the region.
+  function playAll(from = onlySelection && inAt != null ? inAt : playhead) {
+    if (!project) return
+    if (playing) { playing.stop(); playing = null }
+    if (!project.clips.length) { say('Add a recording to the project first.'); return }
+    const stopAt = (onlySelection || loop) && outAt != null ? outAt : Infinity
+    let stop = () => {}
+    stop = playMix(project.project, Math.round(from), undefined, f => {
+      playhead = f
+      if (f >= stopAt) {
+        stop(); playing = null
+        if (loop && inAt != null) playAll(inAt)
+      }
+    }, () => (playing = null))
+    playing = { id: 'mix', stop }
+  }
+  function toggleMix() { if (playing?.id === 'mix') { playing.stop(); playing = null } else playAll() }
+  function stopAll() { playing?.stop(); playing = null; playhead = inAt ?? 0 }
+  function nudge(seconds: number) { playhead = Math.max(0, Math.min(length, playhead + seconds * RATE)); if (playing?.id === 'mix') playAll(playhead) }
+  const FADES: [string, number][] = [['Off', 0], ['½', 0.5], ['1', 1], ['2', 2], ['4', 4]]
+
+  // Effects, rendered over the whole mix into a new recording.
   let fx = $state({ low: 0, mid: 0, high: 0, filter: 0, vocals: 0, drums: 0, bass: 0 })
   let echo = $state({ on: false, delay_ms: 375, decay: 0.4, repeats: 3 })
   let reverb = $state({ on: false, decay_ms: 1500, mix: 0.3 })
   let robot = $state({ on: false, hz: 120, mix: 0.6 })
   let lofi = $state({ on: false, bits: 8, hold_frames: 4 })
   let tune = $state({ on: false, key: '', strength: 0.8 })
+  let filterOn = $state(false)
+  let more = $state(false)
   async function render() {
     if (!project) return
     if (!project.clips.length) { say('Add a recording to the project first.'); return }
     rendering = true
     const params: Render = {
       project: project.project,
-      fx: { stems: [fx.vocals, fx.drums, fx.bass], eq_db: [fx.low, fx.mid, fx.high], filter: fx.filter },
+      fx: { stems: [fx.vocals, fx.drums, fx.bass], eq_db: [fx.low, fx.mid, fx.high], filter: filterOn ? fx.filter || -0.4 : 0 },
       ...(echo.on ? { echo: { delay_ms: echo.delay_ms, decay: echo.decay, repeats: echo.repeats } } : {}),
       ...(reverb.on ? { reverb: { decay_ms: reverb.decay_ms, mix: reverb.mix } } : {}),
       ...(robot.on ? { robot: { hz: robot.hz, mix: robot.mix } } : {}),
@@ -168,203 +295,343 @@
       const r = await call<{ recording: string } | string>('lab', 'project_render', params)
       const id = typeof r === 'string' ? r : r.recording
       rename(id, `${nameOf(project.project, 'Project')} mix`)
-      await load(); say(`Rendered “${nameOf(id)}”. It's in Recordings.`)
+      await load(); say(`Rendered “${nameOf(id)}”. It's in your recordings.`)
     } catch { say('Couldn\'t render the project. Check the effect settings and try again.') }
     rendering = false
   }
   const KEYS = ['', 'C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', 'Cm', 'C#m', 'Dm', 'D#m', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'A#m', 'Bm']
+
+  // Picking a library song to bring in.
+  let query = $state('')
+  let songs: SongRow[] = $state([])
+  $effect(() => {
+    if (!picking) return
+    const q = query
+    const t = setTimeout(() => call<{ songs: SongRow[] }>('library', 'songs', { query: q.trim() || undefined, offset: 0, limit: 40 }).then(p => (songs = p.songs)).catch(() => (songs = [])), 180)
+    return () => clearTimeout(t)
+  })
+  const trackName = (t: number) => names[`${project?.project}:t${t}`] ?? `Track ${t + 1}`
+  const trackSource = (t: number) => { const c = project?.clips.find(x => x.track === t); return c ? nameOf(c.recording) : 'Empty · drop a recording here' }
 </script>
 
 <div class="lab">
+  <header class="head">
+    <div class="titles">
+      {#if project}
+        <input class="title" value={nameOf(project.project, 'Project')} aria-label="Project name" onchange={e => rename(project!.project, e.currentTarget.value)} />
+        <p class="sub">{used} {used === 1 ? 'track' : 'tracks'} · {clock(length).replace(/\.\d$/, '')} · <span>{saved ? 'Saved' : 'Saving…'}</span></p>
+      {:else}
+        <h1>Lab</h1>
+        <p class="sub">Mashups, clips, samples and your microphone</p>
+      {/if}
+    </div>
+    <div class="hacts">
+      <button class="amp-btn rec" class:on={!!recording} onclick={toggleMic} aria-label={recording ? undefined : 'Record microphone'} aria-pressed={!!recording}>
+        <span class="dot" class:live={!!recording}></span>{recording ? `Stop · ${clock(((now - recording.since) / 1000) * RATE)}` : 'Record'}
+      </button>
+      {#if project}
+        <button class="amp-btn" aria-pressed={loop} class:onbtn={loop} onclick={() => { loop = !loop; if (loop && (inAt == null || outAt == null)) say('Set IN and OUT under the whole mix to choose the loop.') }}>Loop region</button>
+        <label class="amp-btn snap">Snap: <select bind:value={snap} aria-label="Snap">
+          <option value={0}>off</option><option value={0.1}>0.1 s</option><option value={0.5}>0.5 s</option><option value={1}>1 s</option></select></label>
+      {/if}
+      <MenuButton label="Projects" title="Projects" items={projectMenu} />
+    </div>
+  </header>
+  {#if recording}<div class="meter" aria-hidden="true"><span style:width="{Math.min(100, level * 100)}%"></span></div>{/if}
+
+  {#if project}
+    <div class="tools" role="toolbar" aria-label="Tools">
+      <button class="tool on" aria-pressed="true">Select</button>
+      <button class="tool" aria-label="Split at playhead" onclick={split}>Split</button>
+      <button class="tool" onclick={trim} title="Keep only the part between IN and OUT">Trim</button>
+      <button class="tool" onclick={fade} title="Fade the selected clip in and out over a second">Fade</button>
+      <button class="tool" onclick={crossfade} title="Overlap the selected clip with the one before it and fade between them">Crossfade</button>
+      <button class="tool" disabled title="Comes with a later Lab update">Blend 2 songs</button>
+      <button class="tool" onclick={copy}>Copy</button>
+      <button class="tool" onclick={() => (picking = true)}>Add a song</button>
+      <button class="tool" onclick={toggleMic}>{recording ? 'Stop mic' : 'Mic record'}</button>
+      <button class="tool" disabled={!history.length} onclick={undo}>Undo</button>
+    </div>
+  {/if}
+
   {#if note}<p class="note" role="status">{note}</p>{/if}
+
   {#if phase === 'loading'}<p class="dim">Loading Lab…</p>
   {:else if phase === 'error'}<p class="dim">Couldn't reach Lab. <button class="link" onclick={load}>Try again</button></p>
   {:else}
-  <div class="cols">
-    <aside class="side">
-      <section class="panel" aria-labelledby="recs">
-        <header><h2 id="recs">Recordings</h2></header>
-        <div class="row">
-          <button class="amp-btn" class:rec={recording} onclick={toggleMic} aria-pressed={!!recording}>
-            {#if recording}<span class="dot"></span>Stop · {clock(((now - recording.since) / 1000) * RATE)}{:else}Record microphone{/if}
-          </button>
-          <button class="amp-btn" onclick={importSong}>Add a song</button>
-        </div>
-        {#if recording}<div class="meter" aria-hidden="true"><span style:width="{Math.min(100, level * 100)}%"></span></div>{/if}
-        <ul class="list">
-          {#each recordings as r (r)}
-            <li class:on={playing?.id === r}>
-              <div class="wave">{#if waves[r]}<Wave peaks={waves[r].peaks} />{/if}</div>
-              <div class="meta"><input class="name" value={nameOf(r)} aria-label="Recording name" onchange={e => rename(r, e.currentTarget.value)} /><span>{waves[r] ? clock(waves[r].frames) : '…'}</span></div>
-              <div class="acts">
-                <button class="amp-btn small" onclick={() => listen(r)}>{playing?.id === r ? 'Stop' : 'Play'}</button>
-                {#if project}<button class="amp-btn small" onclick={() => addClip(r)} title="Add to track {addTrack + 1} of the open project">Add</button>{/if}
-                <button class="amp-btn small ghost" onclick={() => exportWav(r)}>Save WAV</button>
+    <div class="cols" class:solo={!project}>
+      <div class="left">
+        {#if !project}
+          <section class="panel empty">
+            <b>Open or start a project</b>
+            <span>Put recordings and songs on tracks, trim, fade and crossfade them, then render the mix with effects into a new recording.</span>
+            <div class="row"><button class="amp-btn primary" onclick={newProject}>New project</button>
+              {#if projects.length}<MenuButton label="Open a project" title="Projects" items={projectMenu} />{/if}</div>
+          </section>
+        {:else}
+          <section class="panel tl" aria-label="Tracks">
+            <div class="timeline" role="presentation" bind:this={timeline} onclick={seek}>
+              <div class="lanes" style:width="{px(end) + LANE + 120}px">
+                <div class="ruler" aria-hidden="true">
+                  {#each ruler as s}<span style:left="{px(s * RATE) + LANE}px">{s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : s}</span>{/each}
+                </div>
+                {#each Array(tracks) as _, t}
+                  <div class="lane">
+                    <div class="lhead" style:--tone={tone(t)}>
+                      <input class="tname" value={trackName(t)} aria-label="Track {t + 1} name" onclick={e => e.stopPropagation()} onchange={e => rename(`${project!.project}:t${t}`, e.currentTarget.value)} />
+                      <span class="tsrc">{trackSource(t)}</span>
+                    </div>
+                  </div>
+                {/each}
+                {#each project.clips as c, i (i)}
+                  <div class="clip" class:sel={selected === i} role="button" tabindex="0" aria-label="{nameOf(c.recording)} on track {c.track + 1} at {clock(c.start)}"
+                    style:--tone={tone(c.track)} style:left="{px(c.start) + LANE}px" style:width="{Math.max(10, px(c.frames))}px" style:top="{c.track * 88 + 30}px"
+                    onpointerdown={e => { e.stopPropagation(); drag(e, i) }} onclick={e => { e.stopPropagation(); seek(e) }}
+                    onkeydown={e => { if (e.key === 'Delete' || e.key === 'Backspace') { selected = i; removeClip() } }}>
+                    <small>{nameOf(c.recording)}</small>
+                    <div class="cw">{#if waves[c.recording]}<Wave peaks={waves[c.recording].peaks} from={c.offset / frames(c.recording)} to={(c.offset + c.frames) / frames(c.recording)} />{/if}</div>
+                    {#if c.fade_in}<span class="fade in" style:width="{px(c.fade_in)}px"></span>{/if}
+                    {#if c.fade_out}<span class="fade out" style:width="{px(c.fade_out)}px"></span>{/if}
+                  </div>
+                {/each}
+                <div class="playhead" style:left="{px(playhead) + LANE}px" aria-hidden="true"></div>
               </div>
-            </li>
-          {:else}<li class="dim">No recordings yet. Record the microphone to start.</li>{/each}
-        </ul>
-      </section>
-      <section class="panel" aria-labelledby="projs">
-        <header><h2 id="projs">Projects</h2><span class="grow"></span><button class="amp-btn small primary" onclick={newProject}>New project</button></header>
-        <ul class="list">
-          {#each projects as p (p)}
-            <li class:on={project?.project === p}><button class="open" onclick={() => open(p)}>{nameOf(p, 'Project')}</button></li>
-          {:else}<li class="dim">No projects yet.</li>{/each}
-        </ul>
-      </section>
-    </aside>
-
-    <section class="panel editor" aria-label="Project editor">
-      {#if !project}
-        <div class="empty"><b>Open or start a project</b><span>Put recordings on tracks, trim and fade them, then render the mix with effects into a new recording.</span><button class="amp-btn primary" onclick={newProject}>New project</button></div>
-      {:else}
-        <header>
-          <input class="title" value={nameOf(project.project, 'Project')} aria-label="Project name" onchange={e => rename(project!.project, e.currentTarget.value)} />
-          <Pill tone={saved ? 'muted' : 'info'}>{saved ? 'Saved' : 'Saving…'}</Pill>
-          <span class="grow"></span>
-          <span class="dim">Playhead {clock(playhead)}</span>
-          <label class="dim">Zoom <input type="range" min="10" max="200" bind:value={zoom} aria-label="Zoom" /></label>
-        </header>
-        <div class="timeline" role="presentation" bind:this={timeline} onclick={seek}>
-          <div class="lanes" style:width="{px(end) + 200}px">
-            {#each Array(tracks) as _, t}
-              <div class="lane" class:target={addTrack === t}>
-                <button class="lane-name" onclick={e => { e.stopPropagation(); addTrack = t }} title="Add recordings to this track">Track {t + 1}</button>
-              </div>
-            {/each}
-            {#each project.clips as c, i (i)}
-              <div class="clip" class:sel={selected === i} role="button" tabindex="0" aria-label="{nameOf(c.recording)} on track {c.track + 1} at {clock(c.start)}"
-                style:left="{px(c.start) + LANE}px" style:width="{Math.max(8, px(c.frames))}px" style:top="{c.track * 64 + 6}px"
-                onpointerdown={e => { e.stopPropagation(); drag(e, i) }} onclick={e => { e.stopPropagation(); seek(e) }}
-                onkeydown={e => { if (e.key === 'Delete' || e.key === 'Backspace') { selected = i; removeClip() } }}>
-                {#if waves[c.recording]}<Wave peaks={waves[c.recording].peaks} from={c.offset / frames(c.recording)} to={(c.offset + c.frames) / frames(c.recording)} />{/if}
-                {#if c.fade_in}<span class="fade in" style:width="{px(c.fade_in)}px"></span>{/if}
-                {#if c.fade_out}<span class="fade out" style:width="{px(c.fade_out)}px"></span>{/if}
-                <small>{nameOf(c.recording)}</small>
-              </div>
-            {/each}
-            <div class="playhead" style:left="{px(playhead) + LANE}px" aria-hidden="true"></div>
-          </div>
-        </div>
-        <p class="fine">Click the timeline or a clip to move the playhead. Drag clips to move them. Pick a track name, then Add a recording from the list.</p>
-
-        {#if clip}
-          {@const max = frames(clip.recording)}
-          <div class="inspector" aria-label="Selected clip">
-            <b>{nameOf(clip.recording)}</b>
-            <div class="grid">
-              <label>Track <select value={clip.track} onchange={e => edit({ track: Number(e.currentTarget.value) })}>{#each Array(Math.min(32, tracks + 1)) as _, t}<option value={t}>{t + 1}</option>{/each}</select></label>
-              <Fader label="Gain" min={0} max={2} step={0.01} home={1} value={clip.gain} show={v => `${Math.round(v * 100)}%`} oninput={v => edit({ gain: v })} />
-              <Fader label="Trim start" min={0} max={Math.max(0, clip.offset + clip.frames - RATE / 10)} step={RATE / 100} value={clip.offset} show={v => clock(v)}
-                oninput={v => { const off = Math.round(v); const keepEnd = clip.offset + clip.frames; edit({ offset: off, frames: keepEnd - off, fade_in: Math.min(clip.fade_in, keepEnd - off), fade_out: Math.min(clip.fade_out, keepEnd - off) }) }} />
-              <Fader label="Length" min={RATE / 10} max={Math.max(RATE / 10, max - clip.offset)} step={RATE / 100} value={clip.frames} show={v => clock(v)}
-                oninput={v => { const f = Math.round(v); edit({ frames: f, fade_in: Math.min(clip.fade_in, f), fade_out: Math.min(clip.fade_out, f) }) }} />
-              <Fader label="Fade in" min={0} max={clip.frames} step={RATE / 100} value={clip.fade_in} show={v => clock(v)} oninput={v => edit({ fade_in: Math.round(v) })} />
-              <Fader label="Fade out" min={0} max={clip.frames} step={RATE / 100} value={clip.fade_out} show={v => clock(v)} oninput={v => edit({ fade_out: Math.round(v) })} />
             </div>
-            <div class="row">
-              <button class="amp-btn small" onclick={() => listen(clip.recording, clip.offset)}>{playing?.id === clip.recording ? 'Stop' : 'Play clip'}</button>
-              <button class="amp-btn small" onclick={split}>Split at playhead</button>
-              <button class="amp-btn small ghost danger" onclick={removeClip}>Remove clip</button>
+            <div class="tlfoot">
+              <button class="amp-btn small" onclick={() => (extraTracks += 1)}>+ Track</button>
+              <button class="amp-btn small" onclick={toggleMic}>{recording ? 'Stop mic' : '+ Record mic'}</button>
+              <label class="zoom">Zoom <input type="range" min="10" max="200" bind:value={zoom} aria-label="Zoom" /></label>
+              <span class="hint">Drag clips to move them, up or down to change track. Click to move the playhead.</span>
             </div>
-          </div>
+          </section>
+
+          <section class="panel whole" aria-label="Whole mix">
+            <div class="whead"><span class="amp-label">Whole mix</span><span class="meta">all tracks together · colours show which track is loudest</span>
+              <span class="grow"></span>{#if inAt != null && outAt != null}<span class="meta">Selection: {clock(inAt)}–{clock(outAt)}</span>{/if}</div>
+            <div class="mixwave" role="presentation" onclick={e => { const b = (e.currentTarget as HTMLElement).getBoundingClientRect(); playhead = ((e.clientX - b.left) / b.width) * length }}>
+              {#each mix as m}<span style:height="{m.h * 100}%" style:background={tone(m.t)}></span>{/each}
+              {#if inAt != null}<i class="mark in" style:left="{frac(inAt) * 100}%">IN</i>{/if}
+              {#if outAt != null}<i class="mark out" style:left="{frac(outAt) * 100}%">OUT</i>{/if}
+              {#if inAt != null && outAt != null}<i class="sel" style:left="{frac(inAt) * 100}%" style:width="{(frac(outAt) - frac(inAt)) * 100}%"></i>{/if}
+              <i class="head" style:left="{frac(playhead) * 100}%"></i>
+            </div>
+            <div class="transport">
+              <button class="tbtn" aria-label="Back to the start" onclick={() => { playhead = 0; if (playing?.id === 'mix') playAll(0) }}>⏮</button>
+              <button class="tbtn" aria-label="Back 5 seconds" onclick={() => nudge(-5)}>⏪</button>
+              <button class="tplay" aria-label={playing?.id === 'mix' ? 'Pause the mix' : 'Play the mix'} onclick={toggleMix}>{playing?.id === 'mix' ? '❚❚' : '▶'}</button>
+              <button class="tbtn" aria-label="Forward 5 seconds" onclick={() => nudge(5)}>⏩</button>
+              <button class="tbtn" aria-label="Stop" onclick={stopAll}>■</button>
+              <span class="time"><b>{clock(playhead)}</b> / {clock(length)}</span>
+              <span class="grow"></span>
+              <button class="amp-btn small" aria-pressed={onlySelection} class:onbtn={onlySelection} onclick={() => (onlySelection = !onlySelection)}>Play selection only</button>
+            </div>
+            <div class="fades">
+              <button class="amp-btn small inb" onclick={() => { inAt = Math.round(playhead); if (outAt != null && outAt <= inAt) outAt = null }}>⇤ Set IN</button>
+              <button class="amp-btn small outb" onclick={() => { outAt = Math.round(playhead); if (inAt != null && inAt >= outAt) inAt = null }}>Set OUT ⇥</button>
+              {#if inAt != null || outAt != null}<button class="amp-btn small" onclick={() => (inAt = outAt = null)}>Clear</button>{/if}
+              <span class="sep"></span>
+              <span class="meta">Fade in</span>
+              {#each FADES as [l, s]}<button class="chip" class:on={clip && Math.abs(clip.fade_in - s * RATE) < 10} disabled={!clip} onclick={() => edit({ fade_in: Math.min(clip!.frames, Math.round(s * RATE)) })}>{l}{s ? ' s' : ''}</button>{/each}
+              <span class="meta">Fade out</span>
+              {#each FADES as [l, s]}<button class="chip" class:on={clip && Math.abs(clip.fade_out - s * RATE) < 10} disabled={!clip} onclick={() => edit({ fade_out: Math.min(clip!.frames, Math.round(s * RATE)) })}>{l}{s ? ' s' : ''}</button>{/each}
+            </div>
+          </section>
         {/if}
 
-        <details class="fx" open>
-          <summary>Render the mix with effects</summary>
-          <div class="grid">
-            <Fader label="Low" min={-24} max={12} step={0.5} home={0} value={fx.low} show={v => `${v} dB`} oninput={v => (fx.low = v)} />
-            <Fader label="Mid" min={-24} max={12} step={0.5} home={0} value={fx.mid} show={v => `${v} dB`} oninput={v => (fx.mid = v)} />
-            <Fader label="High" min={-24} max={12} step={0.5} home={0} value={fx.high} show={v => `${v} dB`} oninput={v => (fx.high = v)} />
-            <Fader label="Filter" min={-1} max={1} step={0.01} home={0} value={fx.filter} show={v => Math.abs(v) < 0.02 ? 'Off' : v < 0 ? 'Low-pass' : 'High-pass'} oninput={v => (fx.filter = Math.abs(v) < 0.03 ? 0 : v)} />
-            <Fader label="Vocals" min={-1} max={1} step={0.01} home={0} value={fx.vocals} show={v => v.toFixed(2)} oninput={v => (fx.vocals = v)} />
-            <Fader label="Drums" min={-1} max={1} step={0.01} home={0} value={fx.drums} show={v => v.toFixed(2)} oninput={v => (fx.drums = v)} />
-            <Fader label="Bass" min={-1} max={1} step={0.01} home={0} value={fx.bass} show={v => v.toFixed(2)} oninput={v => (fx.bass = v)} />
-          </div>
-          <div class="effects">
-            <div class="effect"><Toggle on={echo.on} label="Echo" onchange={v => (echo.on = v)} /><b>Echo</b>
-              {#if echo.on}<Fader label="Delay" min={1} max={2000} step={1} value={echo.delay_ms} show={v => `${v} ms`} oninput={v => (echo.delay_ms = Math.round(v))} />
-              <Fader label="Decay" min={0} max={1} step={0.01} value={echo.decay} show={v => v.toFixed(2)} oninput={v => (echo.decay = v)} />
-              <Fader label="Repeats" min={1} max={8} step={1} value={echo.repeats} show={v => `${v}`} oninput={v => (echo.repeats = Math.round(v))} />{/if}</div>
-            <div class="effect"><Toggle on={reverb.on} label="Reverb" onchange={v => (reverb.on = v)} /><b>Reverb</b>
-              {#if reverb.on}<Fader label="Room" min={100} max={5000} step={10} value={reverb.decay_ms} show={v => `${(v / 1000).toFixed(1)} s`} oninput={v => (reverb.decay_ms = Math.round(v))} />
-              <Fader label="Mix" min={0} max={1} step={0.01} value={reverb.mix} show={v => `${Math.round(v * 100)}%`} oninput={v => (reverb.mix = v)} />{/if}</div>
-            <div class="effect"><Toggle on={robot.on} label="Robot" onchange={v => (robot.on = v)} /><b>Robot</b>
-              {#if robot.on}<Fader label="Pitch" min={20} max={2000} step={1} value={robot.hz} show={v => `${v} Hz`} oninput={v => (robot.hz = Math.round(v))} />
-              <Fader label="Mix" min={0} max={1} step={0.01} value={robot.mix} show={v => `${Math.round(v * 100)}%`} oninput={v => (robot.mix = v)} />{/if}</div>
-            <div class="effect"><Toggle on={lofi.on} label="Lo-fi" onchange={v => (lofi.on = v)} /><b>Lo-fi</b>
-              {#if lofi.on}<Fader label="Bits" min={2} max={16} step={1} value={lofi.bits} show={v => `${v}`} oninput={v => (lofi.bits = Math.round(v))} />
-              <Fader label="Crunch" min={1} max={48} step={1} value={lofi.hold_frames} show={v => `${v}`} oninput={v => (lofi.hold_frames = Math.round(v))} />{/if}</div>
-            <div class="effect"><Toggle on={tune.on} label="Auto-tune" onchange={v => (tune.on = v)} /><b>Auto-tune</b>
-              {#if tune.on}<label class="dim">Key <select bind:value={tune.key}>{#each KEYS as k}<option value={k}>{k || 'Detect'}</option>{/each}</select></label>
-              <Fader label="Strength" min={0} max={1} step={0.01} value={tune.strength} show={v => `${Math.round(v * 100)}%`} oninput={v => (tune.strength = v)} />{/if}</div>
-          </div>
-          <button class="amp-btn primary" disabled={rendering} onclick={render}>{rendering ? 'Rendering…' : 'Render to a new recording'}</button>
-        </details>
+        <section class="panel bin" aria-labelledby="recs">
+          <div class="whead"><h2 id="recs">Your recordings</h2><span class="grow"></span>
+            <button class="amp-btn small" onclick={() => (picking = true)}>Add a song</button></div>
+          <ul class="list">
+            {#each recordings as r (r)}
+              <li class:on={playing?.id === r}>
+                <div class="wave">{#if waves[r]}<Wave peaks={waves[r].peaks} />{/if}</div>
+                <div class="rmeta"><input class="name" value={nameOf(r)} aria-label="Recording name" onchange={e => rename(r, e.currentTarget.value)} /><span>{waves[r] ? clock(waves[r].frames) : '…'}</span></div>
+                <div class="acts">
+                  <button class="amp-btn small" onclick={() => listen(r)}>{playing?.id === r ? 'Stop' : 'Play'}</button>
+                  {#if project}<button class="amp-btn small" onclick={() => addClip(r)} title="Add to {clip ? `track ${clip.track + 1}` : 'a new track'}">Add</button>{/if}
+                  <button class="amp-btn small ghost" onclick={() => exportWav(r)}>Save WAV</button>
+                </div>
+              </li>
+            {:else}<li class="dim">No recordings yet. Press Record, or Add a song from your library.</li>{/each}
+          </ul>
+        </section>
+      </div>
+
+      {#if project}
+        <aside class="right">
+          <section class="panel" aria-label="Selected clip">
+            <span class="amp-label">Selected clip</span>
+            {#if clip}
+              {@const max = frames(clip.recording)}
+              <h2>{nameOf(clip.recording)}</h2>
+              <span class="meta">Track {clip.track + 1} · starts {clock(clip.start)} · {clock(clip.frames)} long</span>
+              <div class="stack">
+                <Fader label="Gain" min={0} max={2} step={0.01} home={1} value={clip.gain} show={v => `${Math.round(v * 100)}%`} oninput={v => edit({ gain: v })} />
+                <Fader label="Trim start" min={0} max={Math.max(0, clip.offset + clip.frames - RATE / 10)} step={RATE / 100} value={clip.offset} show={v => clock(v)}
+                  oninput={v => { const off = Math.round(v); const keepEnd = clip.offset + clip.frames; edit({ offset: off, frames: keepEnd - off, fade_in: Math.min(clip.fade_in, keepEnd - off), fade_out: Math.min(clip.fade_out, keepEnd - off) }) }} />
+                <Fader label="Length" min={RATE / 10} max={Math.max(RATE / 10, max - clip.offset)} step={RATE / 100} value={clip.frames} show={v => clock(v)}
+                  oninput={v => { const f = Math.round(v); edit({ frames: f, fade_in: Math.min(clip.fade_in, f), fade_out: Math.min(clip.fade_out, f) }) }} />
+              </div>
+              <div class="pair">
+                <button class="amp-btn small" onclick={() => listen(clip.recording, clip.offset)}>{playing?.id === clip.recording ? 'Stop' : 'Play clip'}</button>
+                <button class="amp-btn small danger" onclick={removeClip}>Remove clip</button>
+              </div>
+              <p class="fine">Stems (vocals, drums, bass, melody) for a song clip come with a later Lab update.</p>
+            {:else}<p class="dim">Pick a clip on a track to trim, fade or change its volume.</p>{/if}
+          </section>
+
+          <section class="panel" aria-labelledby="fxh">
+            <div class="whead"><span class="amp-label" id="fxh">Effects on the mix</span><span class="grow"></span><button class="amp-btn small" aria-expanded={more} onclick={() => (more = !more)}>{more ? 'Less' : 'EQ and stems'}</button></div>
+            <div class="fxrow"><Toggle on={tune.on} label="Auto-Tune" onchange={v => (tune.on = v)} /><div class="fxt"><b>Auto-Tune</b><span>Key {tune.key || 'detected'} · the robot-pop sound</span></div>
+              <input type="range" min="0" max="1" step="0.01" bind:value={tune.strength} aria-label="Auto-Tune strength" /></div>
+            {#if tune.on}<label class="sub2">Key <select bind:value={tune.key}>{#each KEYS as k}<option value={k}>{k || 'Detect'}</option>{/each}</select></label>{/if}
+            <div class="fxrow"><Toggle on={filterOn} label="Filter" onchange={v => (filterOn = v)} /><div class="fxt"><b>Filter</b><span>{fx.filter < 0 ? 'Low-pass' : fx.filter > 0 ? 'High-pass' : 'Low-pass'}</span></div>
+              <input type="range" min="-1" max="1" step="0.01" bind:value={fx.filter} aria-label="Filter: left low-pass, right high-pass" /></div>
+            <div class="fxrow"><Toggle on={echo.on} label="Echo" onchange={v => (echo.on = v)} /><div class="fxt"><b>Echo</b><span>{echo.delay_ms} ms · {Math.round(echo.decay * 100)}% feedback</span></div>
+              <input type="range" min="0" max="0.95" step="0.01" bind:value={echo.decay} aria-label="Echo feedback" /></div>
+            {#if echo.on}<div class="sub2"><Fader label="Delay" min={1} max={2000} step={1} value={echo.delay_ms} show={v => `${v} ms`} oninput={v => (echo.delay_ms = Math.round(v))} />
+              <Fader label="Repeats" min={1} max={8} step={1} value={echo.repeats} show={v => `${v}`} oninput={v => (echo.repeats = Math.round(v))} /></div>{/if}
+            <div class="fxrow"><Toggle on={reverb.on} label="Reverb" onchange={v => (reverb.on = v)} /><div class="fxt"><b>Reverb</b><span>{(reverb.decay_ms / 1000).toFixed(1)} s room</span></div>
+              <input type="range" min="0" max="1" step="0.01" bind:value={reverb.mix} aria-label="Reverb mix" /></div>
+            <div class="fxrow"><Toggle on={robot.on} label="Robot" onchange={v => (robot.on = v)} /><div class="fxt"><b>Robot</b><span>Vocoder voice</span></div>
+              <input type="range" min="0" max="1" step="0.01" bind:value={robot.mix} aria-label="Robot mix" /></div>
+            <div class="fxrow"><Toggle on={lofi.on} label="Lo-fi" onchange={v => (lofi.on = v)} /><div class="fxt"><b>Lo-fi</b><span>Bit crush · {lofi.bits} bits</span></div>
+              <input type="range" min="2" max="16" step="1" bind:value={lofi.bits} aria-label="Lo-fi bits" /></div>
+            {#if more}
+              <div class="sub2">
+                <Fader label="Low" min={-24} max={12} step={0.5} home={0} value={fx.low} show={v => `${v} dB`} oninput={v => (fx.low = v)} />
+                <Fader label="Mid" min={-24} max={12} step={0.5} home={0} value={fx.mid} show={v => `${v} dB`} oninput={v => (fx.mid = v)} />
+                <Fader label="High" min={-24} max={12} step={0.5} home={0} value={fx.high} show={v => `${v} dB`} oninput={v => (fx.high = v)} />
+                <Fader label="Vocals" min={-1} max={1} step={0.01} home={0} value={fx.vocals} show={v => v.toFixed(2)} oninput={v => (fx.vocals = v)} />
+                <Fader label="Drums" min={-1} max={1} step={0.01} home={0} value={fx.drums} show={v => v.toFixed(2)} oninput={v => (fx.drums = v)} />
+                <Fader label="Bass" min={-1} max={1} step={0.01} home={0} value={fx.bass} show={v => v.toFixed(2)} oninput={v => (fx.bass = v)} />
+              </div>
+            {/if}
+            <button class="amp-btn primary" disabled={rendering} onclick={render}>{rendering ? 'Rendering…' : 'Render to a new recording'}</button>
+            <p class="fine">Effects apply to the whole mix when you render. Your clips aren't changed.</p>
+          </section>
+        </aside>
       {/if}
-    </section>
-  </div>
+    </div>
   {/if}
 </div>
 
+<Dialog open={picking} title="Add a song from your library" onclose={() => (picking = false)} width={560}>
+  <SearchField bind:value={query} placeholder="Search songs or artists" label="Search songs to add" />
+  <ul class="pick">
+    {#each songs as r (r.id)}
+      <li><div class="txt"><b>{r.title}</b><span>{r.artist ?? 'Unknown artist'}{r.bpm ? ` · ${Math.round(r.bpm)} BPM` : ''}{r.key ? ` · ${r.key}` : ''}</span></div>
+        <button class="amp-btn small primary" onclick={() => importSong(r)} aria-label="Add {r.title} to Lab">Add</button></li>
+    {:else}<li class="dim">{query ? `No songs match “${query}”.` : 'Your library is empty. Add music in Library first.'}</li>{/each}
+  </ul>
+  {#snippet actions()}<button class="amp-btn" onclick={() => (picking = false)}>Close</button>{/snippet}
+</Dialog>
+
 <style>
-  .lab { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; padding: 20px 24px 32px; min-width: 0; }
+  .lab { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .lab { padding: 12px 12px 24px; } }
-  .cols { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: 14px; align-items: start; }
-  @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
-  .side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-  .panel { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--amp-radius-lg); background: var(--amp-panel); border: 1px solid var(--amp-line); min-width: 0; }
-  header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  h2 { margin: 0; font-size: 15px; }
-  .grow { flex: 1; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; }
-  .rec { border-color: var(--amp-danger); color: var(--amp-danger-soft); }
-  .dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--amp-danger); animation: blink 1s infinite; }
+  .head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .head .titles { flex: 1 1 320px; min-width: 0; }
+  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  .title { width: 100%; max-width: 560px; font: 700 30px/1.15 var(--amp-font-display); color: var(--amp-text); background: transparent; border: 1px solid transparent; border-radius: var(--amp-radius-sm); padding: 0 4px; margin-left: -5px; }
+  .title:hover, .title:focus { border-color: var(--amp-border); outline: none; }
+  .sub { margin: 4px 0 0; color: var(--amp-text-muted); font-size: 14px; }
+  .hacts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .rec { border-color: color-mix(in srgb, var(--amp-danger) 70%, transparent); color: var(--amp-danger-soft); }
+  .rec.on { background: color-mix(in srgb, var(--amp-danger) 16%, transparent); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--amp-danger); }
+  .dot.live { animation: blink 1s infinite; }
   @keyframes blink { 50% { opacity: .3 } }
-  .meter { height: 6px; border-radius: 3px; background: var(--amp-raised); overflow: hidden; }
-  .meter span { display: block; height: 100%; background: var(--amp-accent); }
-  .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-  .list li { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: var(--amp-radius-sm); background: var(--amp-bg); }
-  .list li.on { outline: 1px solid var(--amp-accent); }
-  .wave { height: 28px; color: var(--amp-accent); opacity: .8; }
-  .meta { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--amp-text-dim); }
-  .name, .title { flex: 1; min-width: 0; font: inherit; font-weight: 600; color: var(--amp-text); background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; }
-  .name { font-size: 13px; }
-  .title { font-size: 16px; flex: 0 1 280px; }
-  .name:hover, .name:focus, .title:hover, .title:focus { border-color: var(--amp-border); outline: none; }
+  .onbtn { background: var(--amp-selected); border-color: var(--amp-accent); color: var(--amp-accent); }
+  .snap { gap: 4px; }
+  .snap select { border: 0; background: transparent; color: var(--amp-text); font: 700 14px var(--amp-font); }
+  .meter { height: 4px; border-radius: 2px; background: var(--amp-raised); overflow: hidden; }
+  .meter span { display: block; height: 100%; background: var(--amp-danger); }
+  .tools { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tool { height: 36px; padding: 0 14px; border-radius: var(--amp-radius-pill); border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text); font: 700 14px var(--amp-font); cursor: pointer; }
+  .tool:hover:not(:disabled) { background: var(--amp-raised-low); }
+  .tool.on { border: 0; background: var(--amp-accent); color: var(--amp-on-accent); }
+  .tool:disabled { opacity: .45; cursor: default; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 330px); gap: 16px; align-items: start; }
+  .cols.solo { grid-template-columns: minmax(0, 1fr); }
+  @media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+  .left, .right { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .panel { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--amp-radius-lg); background: var(--amp-panel); border: 1px solid var(--amp-line); min-width: 0; }
+  h2 { margin: 0; font: 700 18px var(--amp-font-display); }
+  .meta { font-size: 12px; color: var(--amp-text-muted); }
+  .grow { flex: 1; }
+  .row, .pair { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .empty { align-items: flex-start; padding: 28px 18px; }
+  .empty span { color: var(--amp-text-soft); font-size: 13px; max-width: 560px; }
+
+  .timeline { position: relative; overflow-x: auto; cursor: text; }
+  .lanes { position: relative; min-width: 100%; padding-top: 24px; }
+  .ruler { position: absolute; top: 0; left: 0; right: 0; height: 22px; }
+  .ruler span { position: absolute; top: 4px; font-size: 11px; color: var(--amp-text-dim); transform: translateX(-50%); }
+  .lane { height: 88px; display: flex; align-items: stretch; border-top: 1px solid var(--amp-line); }
+  .lhead { position: sticky; left: 0; z-index: 2; width: 162px; margin: 4px 8px 4px 0; padding: 8px 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; border-radius: var(--amp-radius); border-left: 3px solid var(--tone); background: var(--amp-raised-low); }
+  .tname { width: 100%; font: 700 14px var(--amp-font); color: var(--amp-text); background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0 2px; }
+  .tname:hover, .tname:focus { border-color: var(--amp-border); outline: none; }
+  .tsrc { font-size: 12px; color: var(--amp-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .clip { position: absolute; height: 80px; box-sizing: border-box; border-radius: 6px; background: color-mix(in srgb, var(--tone) 32%, var(--amp-panel)); border: 1px solid var(--tone); color: var(--tone); overflow: hidden; cursor: grab; touch-action: none; display: flex; flex-direction: column; }
+  .clip.sel { outline: 2px solid var(--amp-text); outline-offset: 1px; }
+  .clip small { flex: none; padding: 2px 6px; background: var(--tone); color: var(--amp-bg-deep); font: 700 11px var(--amp-font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+  .cw { flex: 1; min-height: 0; padding: 2px 0; }
+  .fade { position: absolute; top: 18px; bottom: 0; pointer-events: none; }
+  .fade.in { left: 0; background: linear-gradient(to right, var(--amp-bg-deep), transparent); opacity: .7; }
+  .fade.out { right: 0; background: linear-gradient(to left, var(--amp-bg-deep), transparent); opacity: .7; }
+  .playhead { position: absolute; top: 20px; bottom: 0; width: 2px; background: var(--amp-text); pointer-events: none; z-index: 3; }
+  .tlfoot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .zoom { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--amp-text-dim); }
+  .hint { margin-left: auto; font-size: 12px; color: var(--amp-text-dim); }
+
+  .whead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .mixwave { position: relative; height: 84px; display: flex; align-items: center; gap: 2px; cursor: text; }
+  .mixwave span { flex: 1; min-height: 3px; border-radius: 1px; opacity: .85; }
+  .mixwave i { position: absolute; top: 0; bottom: 0; font-style: normal; pointer-events: none; }
+  .mixwave .head { width: 2px; background: var(--amp-text); }
+  .mixwave .sel { background: color-mix(in srgb, var(--amp-text) 10%, transparent); border-left: 1px solid var(--amp-ok); border-right: 1px solid var(--amp-danger); }
+  .mark { top: -2px !important; bottom: auto !important; padding: 1px 5px; border-radius: 3px; font: 700 10px var(--amp-font); transform: translateX(-50%); }
+  .mark.in { background: var(--amp-ok); color: var(--amp-bg-deep); }
+  .mark.out { background: var(--amp-danger); color: var(--amp-text); }
+  .transport { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tbtn { width: 40px; height: 40px; border: 1px solid var(--amp-border); border-radius: var(--amp-radius); background: transparent; color: var(--amp-text); font-size: 13px; cursor: pointer; }
+  .tplay { width: 52px; height: 52px; border: 0; border-radius: 50%; background: var(--amp-accent); color: var(--amp-on-accent); font-size: 16px; cursor: pointer; }
+  .time { font-size: 13px; color: var(--amp-text-muted); font-variant-numeric: tabular-nums; }
+  .time b { font-size: 16px; color: var(--amp-text); }
+  .fades { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 8px; border-top: 1px solid var(--amp-line); }
+  .inb { border-color: color-mix(in srgb, var(--amp-ok) 60%, transparent); color: var(--amp-ok-soft); }
+  .outb { border-color: color-mix(in srgb, var(--amp-danger) 60%, transparent); color: var(--amp-danger-soft); }
+  .sep { width: 1px; height: 22px; background: var(--amp-line); margin: 0 4px; }
+  .chip { min-width: 32px; height: 30px; padding: 0 8px; border: 1px solid var(--amp-border); border-radius: var(--amp-radius-sm); background: transparent; color: var(--amp-text); font: 700 12px var(--amp-font); cursor: pointer; }
+  .chip.on { border: 0; background: var(--amp-gold); color: var(--amp-bg-deep); }
+  .chip:disabled { opacity: .4; cursor: default; }
+
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+  .fxrow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--amp-radius-md); background: var(--amp-raised-low); }
+  .fxt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .fxt b { font-size: 14px; }
+  .fxt span { font-size: 11px; color: var(--amp-text-muted); }
+  .fxrow input[type=range] { width: 90px; accent-color: var(--amp-accent-violet); }
+  .sub2 { display: flex; flex-direction: column; gap: 6px; padding: 0 4px; font-size: 12px; color: var(--amp-text-dim); }
+  select { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); }
+
+  .bin .list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+  .bin li { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: var(--amp-radius); background: var(--amp-raised-low); }
+  .bin li.on { outline: 1px solid var(--amp-accent); }
+  .wave { height: 26px; color: var(--amp-accent); opacity: .8; }
+  .rmeta { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--amp-text-dim); }
+  .name { flex: 1; min-width: 0; font: 600 13px var(--amp-font); color: var(--amp-text); background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; }
+  .name:hover, .name:focus { border-color: var(--amp-border); outline: none; }
   .acts { display: flex; gap: 6px; flex-wrap: wrap; }
-  .open { all: unset; cursor: pointer; font-size: 14px; font-weight: 600; }
   .ghost { background: transparent; }
   .danger { color: var(--amp-danger-soft); }
-  .editor { min-height: 420px; }
-  .empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 40px 10px; }
-  .empty span { color: var(--amp-text-soft); font-size: 13px; max-width: 520px; }
-  .timeline { position: relative; overflow-x: auto; border-radius: var(--amp-radius); background: var(--amp-bg-deep, var(--amp-bg)); cursor: text; }
-  .lanes { position: relative; min-width: 100%; }
-  .lane { height: 64px; border-bottom: 1px solid var(--amp-line); display: flex; align-items: center; }
-  .lane.target { background: color-mix(in srgb, var(--amp-accent) 8%, transparent); }
-  .lane-name { position: sticky; left: 0; z-index: 2; width: 84px; height: 100%; border: 0; border-right: 1px solid var(--amp-line); background: var(--amp-panel); color: var(--amp-text-soft); font: inherit; font-size: 12px; cursor: pointer; }
-  .lane.target .lane-name { color: var(--amp-accent); font-weight: 700; }
-  .clip { position: absolute; height: 52px; border-radius: 6px; background: color-mix(in srgb, var(--amp-accent) 30%, var(--amp-panel)); border: 1px solid var(--amp-accent); color: var(--amp-accent); overflow: hidden; cursor: grab; touch-action: none; }
-  .clip.sel { outline: 2px solid var(--amp-text); }
-  .clip small { position: absolute; left: 6px; top: 3px; font-size: 11px; color: var(--amp-text); text-shadow: 0 1px 2px rgb(0 0 0 / .6); pointer-events: none; }
-  .fade { position: absolute; top: 0; bottom: 0; pointer-events: none; }
-  .fade.in { left: 0; background: linear-gradient(to right, rgb(0 0 0 / .45), transparent); }
-  .fade.out { right: 0; background: linear-gradient(to left, rgb(0 0 0 / .45), transparent); }
-  .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--amp-danger); pointer-events: none; z-index: 3; }
-  .inspector { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: var(--amp-radius); background: var(--amp-bg); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 16px; align-items: center; }
-  .grid label, .effect label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--amp-text-dim); }
-  select { font: inherit; font-size: 13px; padding: 5px 8px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); }
-  .fx { display: flex; flex-direction: column; gap: 12px; }
-  .fx summary { cursor: pointer; font-weight: 700; font-size: 14px; margin-bottom: 10px; }
-  .effects { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
-  .effect { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: var(--amp-radius-sm); background: var(--amp-bg); }
-  .effect b { width: 80px; font-size: 13px; }
-  .effect :global(.fader) { flex: 1 1 160px; }
+  .pick { list-style: none; margin: 10px 0 0; padding: 0; max-height: 50vh; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+  .pick li { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: var(--amp-radius-sm); background: var(--amp-raised-low); }
+  .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .txt span { font-size: 12px; color: var(--amp-text-muted); }
   .note { margin: 0; padding: 10px 12px; border-radius: var(--amp-radius); background: color-mix(in srgb, var(--amp-info) 14%, transparent); font-size: 13px; }
-  .dim { margin: 0; color: var(--amp-text-dim); font-size: 12px; }
+  .dim { margin: 0; color: var(--amp-text-dim); font-size: 13px; }
   .fine { margin: 0; font-size: 12px; color: var(--amp-text-dim); }
   .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
 </style>

@@ -12,6 +12,15 @@ export function clock(frames: number) {
 
 /** Plays a recording from `from` frames, a second at a time (read_audio). Returns stop(). */
 export function play(recording: string, from = 0, onpos?: (frame: number) => void, onend?: () => void): () => void {
+  return stream(offset => call<Pcm>('lab', 'read_audio', { recording, offset }), from, onpos, onend)
+}
+
+/** Plays a project's whole mix from `from` frames (project_read), with optional effects. Returns stop(). */
+export function playMix(project: string, from = 0, fx?: unknown, onpos?: (frame: number) => void, onend?: () => void): () => void {
+  return stream(offset => call<Pcm>('lab', 'project_read', { project, offset, ...(fx ? { fx } : {}) }), from, onpos, onend)
+}
+
+function stream(read: (offset: number) => Promise<Pcm>, from: number, onpos?: (frame: number) => void, onend?: () => void): () => void {
   const ctx = new AudioContext({ sampleRate: RATE })
   let stopped = false
   let at = ctx.currentTime + 0.15
@@ -21,7 +30,7 @@ export function play(recording: string, from = 0, onpos?: (frame: number) => voi
   async function pump(offset: number) {
     while (!stopped) {
       let chunk: Pcm
-      try { chunk = await call<Pcm>('lab', 'read_audio', { recording, offset }) } catch { break }
+      try { chunk = await read(offset) } catch { break }
       const frames = chunk.samples.length / 2
       if (!frames) break
       const buf = ctx.createBuffer(2, frames, RATE)
