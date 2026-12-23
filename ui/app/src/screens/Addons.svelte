@@ -2,7 +2,7 @@
   // Manage add-ons: what's installed (on/off, details, update, remove), the official list to get
   // more, and importing a package file. Every install and new permission is shown before it happens.
   import { onMount } from 'svelte'
-  import { Dialog, Pill } from '@amp/kit'
+  import { AddonMark, Dialog, Pill, addonLetters } from '@amp/kit'
   import type { AddonInfo, Catalog, Entry, InstallResult } from '@amp/api/addons'
   import Toggle from '../components/Toggle.svelte'
   import Permissions from '../components/addons/Permissions.svelte'
@@ -63,6 +63,12 @@
   const builtIn = (id: string) => installed.engines.has(id) && !listedIds.has(id)
   // Add-ons that came with this build (Podcasts, Lab, Downloader on Full): shown, not removable here.
   const bundled = $derived(installed.list.filter(m => m.kind === 'addon' && !listedIds.has(m.id)))
+  // Each add-on's icon letter (first letter, or its second if another add-on has the first).
+  const letters = $derived(addonLetters(
+    [...list, ...bundled, ...((catalog as Catalog | null)?.addons ?? [])].filter((a, i, all) => all.findIndex(b => b.id === a.id) === i),
+    Object.fromEntries(list.map(a => [a.id, (a as AddonInfo & { icon_letter?: string }).icon_letter])),
+  ))
+  const letter = (id: string, name: string) => letters.get(id) ?? name.charAt(0).toUpperCase()
   const catalogNote = (w: string | null, cached: boolean) =>
     w && /signing key/i.test(w) ? 'The official add-on list isn\'t available in this build yet. You can still add one from a file.'
       : w ?? (cached ? 'Showing the list saved last time; the add-on index couldn\'t be reached.' : '')
@@ -155,6 +161,7 @@
         {#each list as a (a.id)}
           {@const st = stateText(a)}
           <li class="card" data-addon={a.id}>
+            <AddonMark letter={letter(a.id, a.name)} />
             <div class="info">
               <div class="name"><b>{a.name}</b><Pill tone={st.tone}>{st.text}</Pill></div>
               <span class="desc">{a.description}</span>
@@ -171,6 +178,7 @@
         {/each}
         {#each bundled as m (m.id)}
           <li class="card" data-addon={m.id}>
+            <AddonMark letter={letter(m.id, m.name)} />
             <div class="info">
               <div class="name"><b>{m.name}</b><Pill tone={m.state === 'running' ? 'ok' : 'muted'}>{m.state === 'running' ? 'On' : m.state}</Pill></div>
               <span class="trust official">Official · comes with AMP Verse {installed.edition ?? ''}</span>
@@ -190,6 +198,7 @@
       <ul class="cards">
         {#each catalog.addons as e (e.id)}
           <li class="card">
+            <AddonMark letter={letter(e.id, e.name)} />
             <div class="info">
               <div class="name"><b>{e.name}</b>{#if listedIds.has(e.id)}<Pill tone="ok">Installed</Pill>{:else if builtIn(e.id)}<Pill>Included</Pill>{/if}</div>
               <span class="trust official">Official · version {e.version}{e.size ? ` · ${size(e.size)}` : ''}</span>
@@ -219,7 +228,7 @@
   {/if}
 </div>
 
-<AddonDetails addon={shown} onclose={() => (details = null)} onupdate={startUpdate} onremove={a => { keepData = true; removing = a }} onchanged={load} />
+<AddonDetails letter={details ? letter(details, list.find(x => x.id === details)?.name ?? '') : ''} addon={shown} onclose={() => (details = null)} onupdate={startUpdate} onremove={a => { keepData = true; removing = a }} onchanged={load} />
 
 <Dialog open={!!review} title={review ? (review.kind === 'update' ? `Update ${review.info.name} to ${review.info.version}?` : `Install ${review.info.name}?`) : ''} onclose={() => (review = null)} width={520}>
   {#if review}
