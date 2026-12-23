@@ -640,9 +640,11 @@ dependencies = [
  "amp-addon-runtime",
  "amp-core",
  "amp-engine-sdk",
+ "amp-lab",
  "async-trait",
  "jni 0.21.1",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

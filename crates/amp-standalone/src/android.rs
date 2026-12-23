@@ -43,46 +43,68 @@ pub fn boot(
     service: JObject,
     dir: JString,
     data: &str,
-    engines: Vec<Box<dyn Engine>>,
+    engines: Vec<Factory>,
 ) -> Option<()> {
     if SESSION.get().is_some() {
         return Some(());
     }
     let path: String = env.get_string(&dir).ok()?.into();
-    let manifest: Value = serde_json::from_str(data).ok()?;
+    let mut manifest: Value = serde_json::from_str(data).ok()?;
+    if manifest["id"] == "dj" {
+        manifest["uses"]["genius"] = json!("*");
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .ok()?;
-    let manifests = engines.iter().map(|e| e.manifest()).collect();
+    let manifests = engines.iter().map(|e| e().manifest()).collect();
     let (core, mut calls) = runtime
         .block_on(start(path.into(), &manifest, engines))
         .ok()?;
     let vm = Arc::new(env.get_java_vm().ok()?);
     let target = env.new_global_ref(service).ok()?;
     let mut events = core.subscribe();
-    runtime.spawn(async move{
- loop{
- let (msg,reply)=tokio::select!{
- Some((r,tx))=calls.recv()=>(Envelope::Request(r),Some(tx)),
- event=events.recv()=>match event{Ok(a)=>(Envelope::Announcement(a),None),Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>continue,Err(_)=>break}
- };
- let send=||->Option<Outcome>{
- let bytes=serde_json::to_vec(&msg).ok()?;
- if bytes.len()>LIMIT{return None}
- let mut env=vm.attach_current_thread().ok()?;
- let arg=env.byte_array_from_slice(&bytes).ok()?;
- let result=env.call_method(&target,"forward","([B)[B",&[JValue::Object(&arg)]).ok()?.l().ok()?;
- if result.is_null(){return None}
- let data=env.convert_byte_array(JByteArray::from(result)).ok()?;
- let Envelope::Reply(r)=serde_json::from_slice(&data).ok()? else{return None};
- Some(r.outcome)
- };
- let result=send();
- if let Some(tx)=reply{let _=tx.send(result.unwrap_or_else(||Outcome::error(ErrorCode::Failed,"Host unavailable.")));}
- }
- });
+    runtime.spawn(async move {
+        loop {
+            let (msg, reply) = tokio::select! {
+                Some((r,tx)) = calls.recv() => (Envelope::Request(r),Some(tx)),
+                event = events.recv() => match event {
+                    Ok(a) => (Envelope::Announcement(a),None),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            };
+            let send = || -> Option<Outcome> {
+                let bytes = serde_json::to_vec(&msg).ok()?;
+                if bytes.len() > LIMIT {
+                    return None;
+                }
+                let mut env = vm.attach_current_thread().ok()?;
+                let arg = env.byte_array_from_slice(&bytes).ok()?;
+                let result = env
+                    .call_method(&target, "forward", "([B)[B", &[JValue::Object(&arg)])
+                    .ok()?
+                    .l()
+                    .ok()?;
+                if result.is_null() {
+                    return None;
+                }
+                let data = env.convert_byte_array(JByteArray::from(result)).ok()?;
+                let Envelope::Reply(r) = serde_json::from_slice(&data).ok()? else {
+                    return None;
+                };
+                Some(r.outcome)
+            };
+            let result = send();
+            if let Some(tx) = reply {
+                let _ = tx.send(
+                    result
+                        .unwrap_or_else(|| Outcome::error(ErrorCode::Failed, "Host unavailable.")),
+                );
+            }
+        }
+    });
     SESSION
         .set(Session {
             manifests,

@@ -133,12 +133,14 @@ impl Core {
         &self,
         make: impl Fn() -> E + Send + 'static,
     ) -> Result<(), ApiError> {
-        self.spawn(
-            Box::new(make()),
-            Some(Box::new(move || Box::new(make()))),
-            None,
-        )
-        .await
+        self.install_factory(move || Box::new(make())).await
+    }
+    /// Compiled-in engine factories only. External proxies use install_addon.
+    pub async fn install_factory(
+        &self,
+        make: impl Fn() -> Box<dyn Engine> + Send + 'static,
+    ) -> Result<(), ApiError> {
+        self.spawn(make(), Some(Box::new(make)), None).await
     }
     pub async fn install_dyn(&self, engine: Box<dyn DynEngine>) -> Result<(), ApiError> {
         self.spawn(engine, None, None).await
@@ -441,6 +443,7 @@ impl Core {
                 "music" => ("player", "Music", MenuGroup::Main, 0),
                 "library" => ("library", "Library", MenuGroup::Main, 1),
                 "dj" => ("dj", "DJ", MenuGroup::Main, 2),
+                "lab" => ("lab", "Labs", MenuGroup::Addons, 100),
                 "settings" => ("ui", "Settings", MenuGroup::Bottom, 1000),
                 "cast" if entry.removal.is_none() => ("cast", "Cast", MenuGroup::Main, 3),
                 "remote" if entry.removal.is_none() => ("remote", "Remote", MenuGroup::Main, 4),

@@ -55,6 +55,7 @@ try {
     Copy-Item -LiteralPath UpdatesPlugin.kt -Destination $kotlin -Force
     if (!$xml.Contains("cloud.gitwide.ampverse.v2.UpdateProvider")) {
         $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <permission android:name="cloud.gitwide.ampverse.v2.permission.ADDON" android:protectionLevel="signature" />
     <uses-permission android:name="cloud.gitwide.ampverse.v2.permission.ADDON" />
     <queries><intent><action android:name="cloud.gitwide.ampverse.ADDON" /></intent></queries>

@@ -28,6 +28,12 @@ for arch in aarch64 x86_64; do
   export "CARGO_TARGET_${arch^^}_LINUX_ANDROID_LINKER=$bin/${target}26-clang"
   cargo build --target "$target" --locked --release --lib "${args[@]}"
   mkdir -p "$out/lib/$abi"
+  for id in $ids; do
+    "$bin/llvm-nm" -D "target/$target/release/libamp_addon_$id.so" > "$out/$id.symbols"
+    for method in boot dispatch; do
+      grep -F "Java_cloud_gitwide_ampverse_addon_AmpAddonService_$method" "$out/$id.symbols"
+    done
+  done
   for id in $ids; do cp "target/$target/release/libamp_addon_$id.so" "$out/lib/$abi/"; done
 done
 for id in $ids; do

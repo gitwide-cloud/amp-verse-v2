@@ -141,6 +141,20 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                         val hello = """{"kind":"request","engine":"$id","method":"hello","params":{},"id":0}"""
                         val result = service.call(hello.toByteArray())
                         require(result.size <= limit)
+                        // Exercise a read-only method before reporting the service as running.
+                        val method = when (id) {
+                            "dj" -> "ai.plan"
+                            "lab" -> "filters"
+                            "cast" -> "outputs"
+                            "remote" -> "control_status"
+                            "podcasts" -> "list"
+                            "downloader" -> "providers"
+                            else -> error("Unknown service")
+                        }
+                        val test = """{"kind":"request","engine":"$id","method":"$method","params":{},"id":1}"""
+                        val probe = org.json.JSONObject(String(service.call(test.toByteArray()), Charsets.UTF_8))
+                        require(probe.getLong("id") == 1L && probe.has("ok"))
+                        android.util.Log.i("AmpAddons", "$id ready")
                         if (connections[id] === this && finished.compareAndSet(false,true)) {
                             services[id] = service
                             invoke.resolveObject(String(result, Charsets.UTF_8))
@@ -193,23 +207,54 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun addonStaging(invoke: Invoke) {
+        invoke.resolveObject(File(activity.filesDir, "amp-updates").canonicalPath)
+    }
+
+    @Command
+    fun removeAddon(invoke: Invoke) {
+        val service = discover()[invoke.getArgs().getString("id")] ?: return invoke.reject("Missing add-on.")
+        startActivityForResult(invoke, Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:" + service.packageName))
+            .putExtra(Intent.EXTRA_RETURN_RESULT, true), "addonResult")
+    }
+
+    @ActivityCallback
+    fun addonResult(invoke: Invoke, result: ActivityResult) {
+        invoke.resolveObject(result.resultCode == Activity.RESULT_OK)
+    }
+
     @Suppress("DEPRECATION")
     @Command
     fun install(invoke: Invoke) {
         try {
-            val apk = File(activity.filesDir, "amp-updates/pending.apk")
+            val id = invoke.getArgs().optString("addon", "")
+            require(id.isEmpty() || id in setOf("cast","dj","lab","remote","podcasts","downloader"))
+            val apk = File(activity.filesDir, if (id.isEmpty()) "amp-updates/pending.apk" else "amp-updates/$id/pending.apk")
             require(apk.isFile && apk.canonicalPath == File(invoke.getArgs().getString("path")).canonicalPath)
             val pm = activity.packageManager
             val current = pm.getPackageInfo(activity.packageName, PackageManager.GET_SIGNATURES)
             val update = requireNotNull(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES))
-            require(update.packageName == current.packageName && update.versionCode > current.versionCode)
+            if (id.isEmpty()) {
+                require(update.packageName == current.packageName && update.versionCode > current.versionCode)
+            } else {
+                require(update.packageName == current.packageName + ".addon." + id)
+                val prior = try { pm.getPackageInfo(update.packageName, 0).versionCode }
+                    catch (_: PackageManager.NameNotFoundException) { 0 }
+                require(update.versionCode > prior)
+            }
             val installedSigner = requireNotNull(current.signatures?.singleOrNull())
             require(update.signatures?.singleOrNull() == installedSigner)
             val uri = FileProvider.getUriForFile(activity, activity.packageName + ".updates", apk)
-            activity.startActivity(Intent(Intent.ACTION_VIEW)
+            val intent = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-            invoke.resolve()
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (id.isEmpty()) {
+                activity.startActivity(intent)
+                invoke.resolve()
+            } else {
+                startActivityForResult(invoke, intent.putExtra(Intent.EXTRA_RETURN_RESULT, true), "addonResult")
+            }
         } catch (_: Exception) {
             invoke.reject("Cannot open Android update.")
         }

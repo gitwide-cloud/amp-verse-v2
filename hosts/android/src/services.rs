@@ -109,21 +109,27 @@ fn metadata(id: &str) -> Option<Value> {
         "downloader" => include_str!("../../../addons/downloader/addon.json"),
         _ => return None,
     };
-    serde_json::from_str(raw).ok()
+    let mut info: Value = serde_json::from_str(raw).ok()?;
+    if id == "dj" {
+        info["uses"]["genius"] = json!("*");
+        info["permissions"].as_array_mut()?.extend([
+            json!({"name":"playlists.read","why":"Choose tracks for DJ AI."}),
+            json!({"name":"genius.read","why":"Use beat grids and mix points for DJ AI."}),
+        ]);
+    }
+    Some(info)
 }
 pub fn built_in(id: &str) -> bool {
     cfg!(feature = "full") && matches!(id, "cast" | "remote" | "podcasts")
 }
-async fn connect(core: &Core, native: &PluginHandle<Wry>, name: &str) -> Option<()> {
+async fn connect(
+    core: &Core,
+    native: &PluginHandle<Wry>,
+    name: &str,
+    settings: &Value,
+) -> Option<()> {
     let owner: EngineId = name.parse().ok()?;
-    let mut info = metadata(name)?;
-    if name == "dj" {
-        info["uses"]["genius"] = json!("*");
-        info["permissions"].as_array_mut()?.extend([
-            json!({"name":"playlists.read"}),
-            json!({"name":"genius.read"}),
-        ]);
-    }
+    let info = metadata(name)?;
     let hello = native
         .run_mobile_plugin_async::<String>("connectAddon", json!({"id":name}))
         .await
@@ -153,7 +159,11 @@ async fn connect(core: &Core, native: &PluginHandle<Wry>, name: &str) -> Option<
         .collect();
     let mut access = AddonAccess {
         uses: BTreeMap::new(),
-        grants: requested.clone(),
+        grants: requested
+            .iter()
+            .filter(|p| settings[name]["grants"][p.as_str()] == true)
+            .cloned()
+            .collect(),
         requested,
     };
     for (key, v) in info["uses"].as_object()? {
@@ -162,6 +172,13 @@ async fn connect(core: &Core, native: &PluginHandle<Wry>, name: &str) -> Option<
             .insert(key.parse().ok()?, v.as_str()?.parse().ok()?);
     }
     for mut manifest in list {
+        manifest
+            .methods
+            .retain(|spec| spec.allowed.contains(&OriginKind::LocalUi));
+        for spec in &mut manifest.methods {
+            spec.allowed
+                .retain(|origin| matches!(origin, OriginKind::LocalUi | OriginKind::Engine));
+        }
         manifest.depends_on.clear();
         manifest.module = Some(owner.clone());
         let primary = manifest.id == owner;
@@ -200,53 +217,197 @@ async fn disconnect(core: &Core, native: &PluginHandle<Wry>, name: &str) {
         .run_mobile_plugin_async::<bool>("disconnectAddon", json!({"id":name}))
         .await;
 }
-pub fn start(core: Core, native: PluginHandle<Wry>) {
-    if HOST.set(core.clone()).is_err() {
-        return;
+
+pub fn init(core: Core) {
+    let _ = HOST.set(core);
+}
+
+fn failed() -> ApiError {
+    ApiError::new(ErrorCode::Failed, "Android service unavailable. Try again.")
+}
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::BadParams, "Choose an Android add-on.")
+}
+fn details(row: &mut Value, settings: &Value) -> Result<(), ApiError> {
+    let id = row["id"].as_str().ok_or_else(bad)?.to_owned();
+    let info = metadata(&id).ok_or_else(bad)?;
+    row["uses"] = info["uses"].clone();
+    row["permissions"] = info["permissions"].clone();
+    for p in row["permissions"].as_array_mut().ok_or_else(bad)? {
+        let key = p["name"].as_str().ok_or_else(bad)?.to_owned();
+        p["label"] = p["why"].clone();
+        p["granted"] = json!(settings[&id]["grants"][&key] == true);
+        p["new"] = json!(false);
     }
-    tauri::async_runtime::spawn(async move {
-        let mut active = BTreeSet::<String>::new();
-        let mut retried = BTreeSet::new();
-        loop {
-            if let Ok(rows) = native
-                .run_mobile_plugin_async::<Vec<Value>>("installed", json!({}))
-                .await
-            {
-                let mut seen = BTreeSet::new();
-                for row in rows {
-                    let Some(name) = row["id"].as_str() else {
-                        continue;
-                    };
-                    if built_in(name) || metadata(name).is_none() {
-                        continue;
-                    }
-                    seen.insert(name.to_string());
-                    if active.contains(name) && row["enabled"] == true {
-                        continue;
-                    }
-                    if active.remove(name) {
-                        disconnect(&core, &native, name).await;
-                        if !retried.insert(name.to_owned()) {
-                            continue;
-                        }
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                    } else if retried.contains(name) {
-                        continue;
-                    }
-                    if connect(&core, &native, name).await.is_some() {
-                        active.insert(name.to_owned());
-                    } else {
-                        disconnect(&core, &native, name).await;
-                        retried.insert(name.to_owned());
-                    }
-                }
-                for name in active.difference(&seen) {
-                    disconnect(&core, &native, name).await
-                }
-                active.retain(|n| seen.contains(n));
-                retried.retain(|n| seen.contains(n));
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
+    row["update"] = Value::Null;
+    if row["enabled"] != true && settings[&id]["enabled"] == true {
+        row["state"] = json!("unavailable")
+    }
+    Ok(())
+}
+
+pub async fn manage(
+    native: &PluginHandle<Wry>,
+    ctx: &Ctx,
+    req: Request,
+    retried: &mut BTreeSet<String>,
+) -> Result<Value, ApiError> {
+    let core = HOST.get().ok_or_else(failed)?;
+    let mut settings = ctx.settings().get();
+    let mut rows = native
+        .run_mobile_plugin_async::<Vec<Value>>("installed", json!({}))
+        .await
+        .map_err(|_| failed())?;
+    rows.retain(|row| {
+        row["id"]
+            .as_str()
+            .is_some_and(|name| !built_in(name) && metadata(name).is_some())
     });
+    for row in &mut rows {
+        details(row, &settings)?;
+    }
+    let method = req.method.as_str();
+    if method == "refresh_services" {
+        if !matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="addons") {
+            return Err(bad());
+        }
+        for name in ["cast", "remote", "dj", "lab", "downloader", "podcasts"] {
+            if built_in(name) || settings[name]["enabled"] != true {
+                continue;
+            }
+            let id: EngineId = name.parse().map_err(|_| bad())?;
+            let found = rows.iter().find(|r| r["id"] == name);
+            if found.is_some_and(|r| r["enabled"] == true) {
+                continue;
+            }
+            if core.engine_status(&id).is_some() {
+                disconnect(core, native, name).await;
+                if found.is_none() {
+                    settings[name] = Value::Null;
+                    ctx.settings().set(settings.clone())?;
+                    continue;
+                }
+                if !retried.insert(name.to_owned()) {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            } else if retried.contains(name) || found.is_none() {
+                continue;
+            }
+            if connect(core, native, name, &settings).await.is_none() {
+                disconnect(core, native, name).await;
+                retried.insert(name.to_owned());
+            }
+            ctx.announce("addons.changed", json!({"id":name}));
+        }
+        return Ok(Value::Null);
+    }
+    if method == "list" {
+        return Ok(Value::Array(rows));
+    }
+    if method == "catalog" || method == "inspect" {
+        let mut catalog = amp_updater::android_catalog(&rows).await?;
+        let entries = catalog["addons"].as_array_mut().ok_or_else(failed)?;
+        entries.retain(|r| r["id"].as_str().is_some_and(|n| !built_in(n)));
+        if method == "catalog" {
+            return Ok(catalog);
+        }
+        let entry = entries
+            .iter()
+            .find(|e| e["id"] == req.params["id"])
+            .ok_or_else(bad)?;
+        let mut info = json!({"id":entry["id"],"name":entry["name"],"version":entry["version"],"publisher":{"name":"AMP Verse"},"official":true,"size_bytes":entry["size"],"enabled":false,"state":"stopped","runs_on":"Android","provides":["engine"],"needs":[],"skin_tokens":[],"skin_parts":[],"warnings":[],"trust":"Android will check the APK signature and ask for confirmation.","description":"Download and install (Android will ask to confirm)"});
+        details(&mut info, &settings)?;
+        return Ok(info);
+    }
+    let name = req.params["id"]
+        .as_str()
+        .filter(|n| !built_in(n) && metadata(n).is_some())
+        .ok_or_else(bad)?;
+    let id: EngineId = name.parse().map_err(|_| bad())?;
+    let row = rows.iter().find(|r| r["id"] == name);
+    let args = json!({"id":name});
+    if matches!(method, "install" | "update") {
+        let dir = std::path::PathBuf::from(
+            native
+                .run_mobile_plugin_async::<String>("addonStaging", json!({}))
+                .await
+                .map_err(|_| failed())?,
+        );
+        let apk = amp_updater::android_addon(ctx, name)
+            .await?
+            .stage_android(&dir.join(name))?;
+        let result = native
+            .run_mobile_plugin_async::<bool>("install", json!({"path":apk,"addon":name}))
+            .await;
+        let _ = tokio::fs::remove_file(apk).await;
+        if !result.map_err(|_| failed())? {
+            return Err(ApiError::new(
+                ErrorCode::Failed,
+                "Not installed. You can try again any time.",
+            ));
+        }
+        ctx.announce("addons.changed", args);
+        let mut current = native
+            .run_mobile_plugin_async::<Vec<Value>>("installed", json!({}))
+            .await
+            .map_err(|_| failed())?
+            .into_iter()
+            .find(|r| r["id"] == name)
+            .ok_or_else(failed)?;
+        details(&mut current, &settings)?;
+        return Ok(current);
+    }
+    let row = row.ok_or_else(bad)?;
+    match method {
+        "log" => return Ok(json!(core.addon_log(&id).map_err(|_| failed())?)),
+        "grant" => {
+            let key = req.params["permission"].as_str().ok_or_else(bad)?;
+            let on = req.params["on"].as_bool().ok_or_else(bad)?;
+            if !row["permissions"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|v| v["name"] == key))
+            {
+                return Err(bad());
+            }
+            settings[name]["grants"][key] = json!(on);
+            ctx.settings().set(settings)?;
+            if core.engine_status(&id).is_some() {
+                core.grant(&id, key, on)?
+            }
+        }
+        "enable" | "retry" => {
+            retried.remove(name);
+            if core.engine_status(&id).is_none()
+                && connect(core, native, name, &settings).await.is_none()
+            {
+                disconnect(core, native, name).await;
+                return Err(failed());
+            }
+            settings[name]["enabled"] = json!(true);
+            if let Err(err) = ctx.settings().set(settings) {
+                disconnect(core, native, name).await;
+                return Err(err);
+            }
+        }
+        "disable" | "remove" => {
+            if method == "remove" {
+                if !native
+                    .run_mobile_plugin_async::<bool>("removeAddon", args.clone())
+                    .await
+                    .map_err(|_| failed())?
+                {
+                    return Err(ApiError::new(ErrorCode::Failed, "Removal cancelled."));
+                }
+                settings[name] = Value::Null;
+            } else {
+                settings[name]["enabled"] = json!(false);
+            }
+            disconnect(core, native, name).await;
+            ctx.settings().set(settings)?;
+        }
+        _ => return Err(bad()),
+    }
+    ctx.announce("addons.changed", args);
+    Ok(json!({"id":name}))
 }

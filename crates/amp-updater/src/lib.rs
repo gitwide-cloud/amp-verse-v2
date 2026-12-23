@@ -119,6 +119,46 @@ fn apk_catalog(releases: &[release::Release], installed: &[Value]) -> Value {
     json!({"addons":rows,"cached":false,"warning":warning})
 }
 
+fn addon_asset(releases: &[release::Release], id: &str) -> Result<Update, ApiError> {
+    let catalog = apk_catalog(releases, &[]);
+    let row = catalog["addons"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+        .ok_or_else(mismatch)?;
+    let url = row["apk_url"].as_str().ok_or_else(mismatch)?;
+    let (tag, name) = url
+        .strip_prefix(BASE)
+        .and_then(|u| u.strip_prefix('/'))
+        .and_then(|u| u.split_once('/'))
+        .ok_or_else(mismatch)?;
+    let release = releases
+        .iter()
+        .find(|r| r.tag_name == tag && !r.draft)
+        .ok_or_else(mismatch)?;
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == name)
+        .ok_or_else(mismatch)?;
+    let hash = asset
+        .digest
+        .as_deref()
+        .and_then(|h| h.strip_prefix("sha256:"))
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(mismatch)?;
+    Ok(Update {
+        tag: tag.into(),
+        name: name.into(),
+        size: asset.size,
+        sha256: hash.to_ascii_lowercase(),
+        notes: String::new(),
+    })
+}
+pub async fn android_addon(ctx: &Ctx, id: &str) -> Result<Installer, ApiError> {
+    let update = addon_asset(&releases().await?, id)?;
+    download(ctx, update).await
+}
+
 pub struct Installer {
     file: tempfile::TempPath,
     update: Update,
@@ -340,6 +380,13 @@ mod tests {
             })
             .to_vec(),
         };
+        assert!(addon_asset(std::slice::from_ref(&r), "lab").is_err());
+        let mut r = r;
+        r.assets[0].digest = Some(format!("sha256:{}", "a".repeat(64)));
+        assert!(addon_asset(std::slice::from_ref(&r), "lab").is_ok());
+        for id in ["lab.filters", "dj.ai", "other", "../lab"] {
+            assert!(addon_asset(std::slice::from_ref(&r), id).is_err());
+        }
         let result = apk_catalog(&[r], &[json!({"id":"lab"})]);
         let rows = result["addons"].as_array().unwrap();
         assert_eq!(rows.len(), 1);

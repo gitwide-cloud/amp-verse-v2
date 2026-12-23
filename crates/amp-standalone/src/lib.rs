@@ -1,4 +1,4 @@
-pub use amp_engine_sdk::Engine;
+pub type Factory = fn() -> Box<dyn Engine>;
 #[cfg(target_os = "android")]
 pub mod android;
 use amp_addon_runtime::{Reader, send};
@@ -57,14 +57,14 @@ impl Engine for Parent {
 fn invalid() -> io::Error {
     io::Error::other("Invalid add-on session")
 }
-pub fn run(name: &str, engines: Vec<Box<dyn Engine>>) -> io::Result<()> {
+pub fn run(name: &str, engines: Vec<Factory>) -> io::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(session(name, engines))
 }
-async fn session(name: &str, engines: Vec<Box<dyn Engine>>) -> io::Result<()> {
+async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
     let id = env::var("AMP_ADDON_ID").map_err(|_| invalid())?;
     let dir = PathBuf::from(env::var_os("AMP_ADDON_DATA").ok_or_else(invalid)?);
     let manifest: Value = serde_json::from_slice(&std::fs::read("addon.json")?)?;
@@ -125,7 +125,7 @@ async fn session(name: &str, engines: Vec<Box<dyn Engine>>) -> io::Result<()> {
 async fn start(
     dir: PathBuf,
     manifest: &Value,
-    engines: Vec<Box<dyn Engine>>,
+    engines: Vec<Factory>,
 ) -> io::Result<(Core, mpsc::Receiver<Call>)> {
     let core = Core::new(dir)?;
     let (calls, calls_rx) = mpsc::channel(32);
@@ -149,7 +149,44 @@ async fn start(
         }
     }
     for engine in engines {
-        core.install_dyn(engine).await.map_err(|_| invalid())?;
+        core.install_factory(engine).await.map_err(|_| invalid())?;
     }
     Ok((core, calls_rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn lab_routes_to_private_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = start(
+            tmp.path().into(),
+            &json!({"uses":{}}),
+            vec![|| Box::new(amp_lab::Filters), || {
+                Box::new(amp_lab::Lab::default())
+            }],
+        )
+        .await
+        .unwrap();
+        let call = |engine: &str, method: &str| {
+            core.request(
+                Request {
+                    id: 1,
+                    origin: Origin::LocalUi,
+                    engine: engine.parse().unwrap(),
+                    method: method.into(),
+                    params: json!({}),
+                },
+                Origin::LocalUi,
+            )
+        };
+        assert!(
+            matches!(call("lab","filters").await.outcome,Outcome::Ok(v) if v.as_array().unwrap().contains(&json!("set_robot")))
+        );
+        assert!(
+            matches!(call("lab.filters","list").await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+        core.stop().await;
+    }
 }
