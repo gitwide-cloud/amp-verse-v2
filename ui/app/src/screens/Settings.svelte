@@ -4,6 +4,10 @@
   import { BUILT_IN } from '@amp/kit/skin-contract'
   import { call } from '../lib/engine'
   import PartnersPanel from '../components/partners/PartnersPanel.svelte'
+  import { isAndroidApp, navMode, setNavMode, type NavMode } from '../lib/safe-area'
+  const android = isAndroidApp()
+  let nav: NavMode = $state(navMode())
+  function pickNav(m: NavMode) { nav = m; setNavMode(m) }
   import { skin, SYSTEM, type SkinInfo } from '../lib/skin.svelte'
 
   const looks = [{ id: SYSTEM, name: 'Follow the system', about: 'Modern black at night, Light by day.' }, ...BUILT_IN]
@@ -73,6 +77,16 @@
         <button class="amp-btn small ghost" onclick={() => (removing = skin.installed.find(s => s.id === skin.chosen) ?? null)}>Remove this skin…</button>
       {/if}
     </div>
+    {#if android}
+      <div class="navpick">
+        <span class="navl">Phone navigation</span>
+        <div class="themes" role="radiogroup" aria-label="Phone navigation">
+          <button role="radio" aria-checked={nav === 'classic'} class:on={nav === 'classic'} onclick={() => pickNav('classic')}>Classic buttons</button>
+          <button role="radio" aria-checked={nav === 'gestures'} class:on={nav === 'gestures'} onclick={() => pickNav('gestures')}>Swipe gestures</button>
+        </div>
+        <p class="amp-help">Match how you move around your phone, so the player bar sits just above the back, home and recents buttons, or the swipe bar.</p>
+      </div>
+    {/if}
     <p class="amp-help">{skin.engine ? 'Skins only change how AMP Verse looks. They can\'t run code, so any skin is safe to try. Winamp 2 classic skins (.wsz) work too.' : 'Importing skins arrives with the next update. The built-in looks work now.'}</p>
   </section>
 
@@ -121,6 +135,8 @@
 </Dialog>
 
 <style>
+  .navpick { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--amp-line); }
+  .navl { font-weight: 700; font-size: 14px; }
   .screen { flex: 1 1 600px; min-width: 0; max-width: 760px; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
   h1 { margin: 0; font-size: 28px; }
   section { background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
