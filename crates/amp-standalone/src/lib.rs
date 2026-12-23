@@ -196,7 +196,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (core, mut calls) = start(
             tmp.path().into(),
-            &json!({"uses":{"lab":"*"}}),
+            &json!({"uses":{"library":"*","lab":"*"}}),
             vec![|| Box::new(amp_dj::Dj::with_filters("lab", amp_lab_dsp::deck_filters))],
         )
         .await
