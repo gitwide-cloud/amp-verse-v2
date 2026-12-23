@@ -20,6 +20,25 @@
     { id: 'podcasts', name: 'Podcasts' }, { id: 'queue', name: 'Up next', hint: 'The play queue' },
   ]
   import { installed } from '../lib/modules.svelte'
+
+  // The player's three mixing modes (the DJ add-on adds three Amped⚡ ones). A mode shapes how songs
+  // mix: crossfade length (Hype 3 s, Steady 6 s, Chill 10 s, like v1), and with player.set_mix_style
+  // (issue 126) the mix-in cues, filters and loudness. It never picks songs: playlists play in order,
+  // and a smart playlist picks the next song by energy to fit this mode (issue 128). Off plays gapless.
+  type Mix = 'off' | 'hype' | 'steady' | 'chill'
+  const MIXES: { id: Mix, name: string, fade: number }[] = [
+    { id: 'off', name: 'Off', fade: 0 }, { id: 'hype', name: 'Hype', fade: 3 },
+    { id: 'steady', name: 'Steady', fade: 6 }, { id: 'chill', name: 'Chill', fade: 10 },
+  ]
+  const MIX_KEY = 'amp.player.mix'
+  let mix: Mix = $state(readMix())
+  function readMix(): Mix { try { const v = localStorage.getItem(MIX_KEY); return MIXES.some(m => m.id === v) ? v as Mix : 'off' } catch { return 'off' } }
+  async function setMix(m: Mix) {
+    mix = m
+    try { localStorage.setItem(MIX_KEY, m) } catch { /* private mode */ }
+    try { await call('player', 'set_crossfade', { seconds: MIXES.find(x => x.id === m)!.fade }) } catch { note = 'Couldn\'t change how songs mix.' }
+    call('player', 'set_mix_style', { style: m }).catch(() => { /* older engines: the crossfade is enough */ })
+  }
   let view: View = $state('songs')
   // Podcasts has its own add-on screen; its episodes still play in this same player.
   const shownViews = views.filter(v => v.id !== 'podcasts')
@@ -82,6 +101,11 @@
     <div class="bar">
       <ViewSwitch label="Show" value={view} options={shownViews} onchange={switchView} />
       {#if view !== 'queue'}<SearchField bind:value={query} placeholder="Search {views.find(v => v.id === view)?.name.toLowerCase()}" label="Search" />{/if}
+      <label class="mix" title="How songs flow into each other">Mix
+        <select class="amp-field" value={mix} onchange={e => setMix(e.currentTarget.value as Mix)} aria-label="Mix mode">
+          {#each MIXES as m}<option value={m.id}>{m.name}</option>{/each}
+        </select>
+      </label>
       <a class="more" href="#/library/{view === 'queue' ? 'songs' : view}">Open in Library ›</a>
     </div>
     {#if note}<p class="amp-error" role="status">{note}</p>{/if}
@@ -148,6 +172,8 @@
 </main>
 
 <style>
+  .mix { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--amp-text-muted); }
+  .mix select { font-size: 13px; padding: 6px 8px; }
   .music { flex: 1 1 600px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 18px; }
   .browser { background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
   .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

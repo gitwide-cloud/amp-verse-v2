@@ -1,0 +1,12 @@
+import { chromium } from '/home/claude/amp-verse-v2/ui/node_modules/.pnpm/node_modules/playwright/index.mjs'
+const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1243/chrome-linux64/chrome' })
+const page = await b.newPage({ viewport: { width: 1366, height: 700 }, colorScheme: 'dark' })
+let lib = 0; page.on('websocket', ws => ws.on('framesent', f => { if (String(f.payload).includes('"method":"song"')) lib++ }))
+const t0 = Date.now()
+await page.goto('http://127.0.0.1:18790/#/library/playlists')
+await page.getByText(/Showing 100 of/).waitFor({ timeout: 60000 })
+console.log('opened in', Date.now() - t0, 'ms; song lookups', lib)
+await page.screenshot({ path: '/tmp/pl.png' })
+await page.getByRole('button', { name: /Show 100 more/ }).click(); await page.getByText(/Showing 200 of/).waitFor()
+console.log('after more, lookups', lib)
+await b.close()

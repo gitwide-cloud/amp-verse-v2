@@ -14,9 +14,18 @@
 
   interface Summary { id: string, name: string, smart: boolean }
   const STYLES: { id: Style, name: string, about: string }[] = [
-    { id: 'hype', name: 'Hype', about: 'Builds energy and keeps it high' },
-    { id: 'steady', name: 'Steady', about: 'Holds the room at an even level' },
-    { id: 'chill', name: 'Chill', about: 'Smooth, low-key mixes' },
+    { id: 'hype', name: 'Hype', about: 'Quick, punchy mixes on the drop' },
+    { id: 'steady', name: 'Steady', about: 'Smooth mixes on the phrase' },
+    { id: 'chill', name: 'Chill', about: 'Long, gentle fades, softer highs' },
+  ]
+  // Hype, Steady and Chill are the player's modes; the DJ add-on adds the three Amped⚡ modes from v1.
+  // A vibe shapes how songs mix (cues, filters, loudness, tricks). It never picks the next song:
+  // playlists play in order, and only a smart playlist picks by energy, following the vibe (issue 128).
+  // The engine side is issue 123.
+  const AMPED: { id: Style, name: string, about: string }[] = [
+    { id: 'basic', name: 'Basic', about: 'Whole songs, beat-matched fades' },
+    { id: 'mashup', name: 'Mashup', about: 'Vocals over a beat when stems allow' },
+    { id: 'festival', name: 'Festival', about: 'Matches drops, short vocal calls' },
   ]
   let picking = $state(false)
   let target: 'a' | 'b' = $state('a')
@@ -32,7 +41,7 @@
   const six = $derived(pro && dj.prefs.six)
   const master = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) : undefined)
   const bpm = $derived(master && dj.state![master].bpm ? (dj.state![master].bpm! * dj.state![master].rate).toFixed(1) : '–')
-  const styleName = $derived(STYLES.find(s => s.id === dj.prefs.style)?.name ?? 'Steady')
+  const styleName = $derived([...STYLES, ...AMPED].find(s => s.id === dj.prefs.style)?.name ?? 'Steady')
 
   onMount(() => {
     const stop = dj.start()
@@ -131,11 +140,18 @@
       {#each lists as l}<option value={l.id}>{l.name}{l.smart ? ' (smart)' : ''}</option>{/each}
     </select>
   </label>
-  <div class="styles" role="radiogroup" aria-label="Energy">
+  <div class="styles" role="radiogroup" aria-label="Mixing mode">
     {#each STYLES as s}
       <button role="radio" aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
     {/each}
+    <span class="amp-label adv">Amped<span class="bolt">⚡</span></span>
+    {#each AMPED as s}
+      <button role="radio" aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
+    {/each}
   </div>
+  {#if dj.prefs.style === 'mashup' || dj.prefs.style === 'festival'}
+    <p class="amp-help">Uses stems when both songs have them. Without stems you hear the original vocals, with a fade when needed.</p>
+  {/if}
   {#snippet actions()}
     {#if !dj.auto}<button class="amp-btn primary" disabled={!dj.prefs.playlist} onclick={async () => { vibe = false; await dj.handBack() }}>Start DJ⚡Ai</button>{/if}
     <button class="amp-btn" onclick={() => (vibe = false)}>Done</button>
@@ -172,6 +188,8 @@
   .styles button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px; text-align: left; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font: inherit; cursor: pointer; }
   .styles button.on { border-color: var(--amp-accent); background: var(--amp-selected); }
   .styles small { font-size: 11px; color: var(--amp-text-dim); }
+  .styles .adv { grid-column: 1 / -1; margin-top: 6px; }
+  .styles .bolt { color: var(--amp-gold); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   @media (max-width: 720px) { .bar { padding: 10px 12px; gap: 8px; } .bpm, .out, .rec { display: none; } }
 </style>
