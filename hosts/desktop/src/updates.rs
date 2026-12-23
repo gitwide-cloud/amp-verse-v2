@@ -32,8 +32,8 @@ async fn call(core: &Core, method: &str, params: Value) -> Outcome {
     core.request(
         Request {
             id: 1,
-            engine: "updater".parse().unwrap(),
-            method: method.into(),
+            engine: "addons".parse().unwrap(),
+            method: format!("app_{method}"),
             params,
             origin: Origin::LocalUi,
         },

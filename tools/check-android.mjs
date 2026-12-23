@@ -14,7 +14,7 @@ for (const edition of ['lite', 'full']) {
     '--no-default-features', '--features', edition, '-e', 'normal,build', '--prefix', 'none'
   ], { encoding: 'utf8' })
   const packages = new Set(tree.split(/\r?\n/).map(line => line.split(' ')[0]))
-  for (const dep of ['tauri','amp-common','amp-player','amp-ui','amp-library','amp-playlists','amp-stems','amp-genius','amp-server-engine']) {
+  for (const dep of ['tauri','amp-updater','amp-common','amp-player','amp-ui','amp-library','amp-playlists','amp-stems','amp-genius','amp-server-engine']) {
     assert(packages.has(dep), edition + ' missing ' + dep)
   }
   const bundled = [...editions[edition].modules, ...editions[edition].addons]

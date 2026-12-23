@@ -1,19 +1,24 @@
 [package]
 name = "amp-updater"
-version = "2.0.0-alpha.18"
+version = "2.0.0-alpha.19"
 edition = "2024"
 publish = false
 
 [dependencies]
 amp-engine-sdk = { path = "../amp-engine-sdk" }
 async-trait = "0.1"
-reqwest = { version="0.13", default-features=false, features=["native-tls"] }
 serde = { version="1", features=["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 ts-rs = "12"
 tokio = { version="1", features=["fs","io-util"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { version="0.13", default-features=false, features=["native-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version="0.13", default-features=false, features=["native-tls-vendored"] }
 
 [dev-dependencies]
 tokio = { version="1", features=["macros","rt-multi-thread"] }
