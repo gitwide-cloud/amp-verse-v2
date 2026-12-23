@@ -51,7 +51,8 @@
       } else if (view === 'podcasts' && !openShow) {
         shows = await call<typeof shows>('podcasts', 'list', q ? { query: q } : {})
       } else if (view === 'queue') {
-        queueRows = await songInfos(player.queue)
+        // Titles for the first 200 only: a whole 20,000-song playlist in the queue kept the Library busy.
+        queueRows = await songInfos(player.queue.slice(0, 200))
       }
     } catch (e) { fail(e) }
   }
@@ -62,7 +63,7 @@
 
   const playSong = (i: number) => player.playSongs(songs.map(s => s.id), i).catch(fail)
   async function showList(l: { id: string, name: string }) {
-    try { const d = await call<{ song_ids: string[] }>('playlists', 'get', { id: l.id }); openList = { id: l.id, name: l.name, ids: d.song_ids, rows: await songInfos(d.song_ids) } } catch (e) { fail(e) }
+    try { const d = await call<{ song_ids: string[] }>('playlists', 'get', { id: l.id }); openList = { id: l.id, name: l.name, ids: d.song_ids, rows: await songInfos(d.song_ids.slice(0, 200)) } } catch (e) { fail(e) }
   }
   async function showShow(s: { id: string, title: string, artwork: string }) {
     try { openShow = { ...s, items: await call('podcasts', 'episodes', { id: s.id }) } } catch (e) { fail(e) }
@@ -108,6 +109,7 @@
               <span class="n">{i + 1}</span><span class="t"><span class="title">{r.title}</span><span class="sub">{r.artist}</span></span></button></li>
           {/each}
         </ul>
+        {#if openList.ids.length > openList.rows.length}<p class="calm">…and {(openList.ids.length - openList.rows.length).toLocaleString()} more. Open it in Library → Playlists to see them all.</p>{/if}
       {:else}
         {#if !lists.length}<p class="calm">No playlists yet. Make one in Library → Playlists.</p>{/if}
         <ul class="tiles" data-part="card">
@@ -140,6 +142,7 @@
             <button class="x" aria-label="Remove {r.title} from the queue" onclick={() => call('player', 'remove', { queue_index: i }).catch(fail)}>✕</button></li>
         {/each}
       </ol>
+      {#if player.queue.length > queueRows.length}<p class="calm">…and {(player.queue.length - queueRows.length).toLocaleString()} more in the queue.</p>{/if}
     {/if}
   </section>
 </main>

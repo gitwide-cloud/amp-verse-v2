@@ -12,7 +12,7 @@
   let selectedId: string | null = $state(null)
   let details: Details | null = $state(null)
   let rows: SongInfo[] = $state([])
-  let status: 'loading' | 'ready' | 'missing' | 'error' = $state('loading')
+  let status: 'loading' | 'slow' | 'ready' | 'missing' | 'error' = $state('loading')
   let problem = $state('')
   let dialog: 'new' | 'rename' | 'delete' | null = $state(null)
   let nameField = $state('')
@@ -21,28 +21,47 @@
 
   const selected = $derived(lists.find(l => l.id === selectedId) ?? null)
 
+  // A big smart playlist on a network drive can keep the Playlists engine busy for a while,
+  // and other requests wait behind it. Try the list again a few times before giving up.
+  const slow = (e: unknown) => /timed out|busy/i.test((e as Error)?.message ?? '')
+  let listTries = 0
   async function loadLists() {
     try {
       lists = await call<Summary[]>('playlists', 'list', query.trim() ? { query: query.trim() } : {})
-      status = 'ready'
+      status = 'ready'; listTries = 0
       if (!selectedId || !lists.some(l => l.id === selectedId)) selectedId = lists[0]?.id ?? null
     } catch (e) {
       if (e instanceof EngineError && e.missing) status = 'missing'
-      else { status = 'error'; problem = (e as Error).message }
+      else if (slow(e) && listTries++ < 3) { status = 'slow'; setTimeout(loadLists, 3000) }
+      else { status = 'error'; problem = slow(e) ? 'Playlists are taking too long. The library may still be scanning.' : (e as Error).message }
     }
+  }
+  // Show songs a page at a time: looking up 20,000 titles at once kept the Library busy for minutes.
+  const PAGE = 100
+  let shown = $state(PAGE)
+  let loadingRows = $state(false)
+  async function more() {
+    if (!details || loadingRows) return
+    loadingRows = true
+    const mine = ticket
+    const next = await songInfos(details.song_ids.slice(rows.length, shown + PAGE))
+    if (mine === ticket) { rows = [...rows, ...next]; shown += PAGE }
+    loadingRows = false
   }
   let ticket = 0
   async function loadDetails(id: string | null) {
     const mine = ++ticket
-    details = null; rows = []
+    details = null; rows = []; shown = PAGE; note = ''
     if (!id) return
     try {
       const d = await call<Details>('playlists', 'get', { id })
       if (mine !== ticket) return
       details = d
-      const infos = await songInfos(d.song_ids)
+      const infos = await songInfos(d.song_ids.slice(0, PAGE))
       if (mine === ticket) rows = infos
-    } catch (e) { if (mine === ticket) note = (e as Error).message }
+    } catch (e) {
+      if (mine === ticket) note = slow(e) ? 'This playlist is taking too long to open. Big smart playlists on a network drive are slow until the next update.' : (e as Error).message
+    }
   }
 
   $effect(() => { void loadDetails(selectedId) })
@@ -94,8 +113,10 @@
     </div>
     {#if status === 'missing'}
       <p class="calm">The Playlists engine isn't in this build.</p>
+    {:else if status === 'slow'}
+      <p class="calm">Still loading playlists…</p>
     {:else if status === 'error'}
-      <p class="amp-error">{problem}</p>
+      <p class="amp-error">{problem} <button class="link" onclick={() => { listTries = 0; status = 'loading'; loadLists() }}>Try again</button></p>
     {:else if status === 'ready' && lists.length === 0}
       <div class="calm"><b>No playlists yet.</b><p>Add a music folder first, then press + New.</p></div>
     {/if}
@@ -115,7 +136,7 @@
         <div class="head">
           <div class="amp-label">{selected.smart ? 'SMART PLAYLIST' : 'PLAYLIST'}</div>
           <h1 class="amp-display">{selected.name}</h1>
-          <div class="meta">{details ? `${details.song_ids.length} ${details.song_ids.length === 1 ? 'song' : 'songs'}` : 'Loading…'}</div>
+          <div class="meta">{details ? `${details.song_ids.length.toLocaleString()} ${details.song_ids.length === 1 ? 'song' : 'songs'}` : note ? '' : 'Loading…'}</div>
         </div>
         <div class="actions">
           <button class="amp-btn primary" disabled={busy || !details?.song_ids.length} onclick={() => play()}>Play</button>
@@ -123,7 +144,7 @@
           <MenuButton label="Playlist options" title={selected.name} items={listMenu()} />
         </div>
       </header>
-      {#if note}<p class="amp-help" role="status">{note}</p>{/if}
+      {#if note}<p class="amp-help" role="status">{note}{#if !details} <button class="link" onclick={() => loadDetails(selectedId)}>Try again</button>{/if}</p>{/if}
       {#if details && details.song_ids.length === 0}
         <div class="calm"><b>This playlist is empty.</b><p>In Music, open a song's ☰ and pick "Add to playlist…".</p></div>
       {/if}
@@ -136,6 +157,10 @@
           </li>
         {/each}
       </ol>
+      {#if details && rows.length < details.song_ids.length}
+        <div class="more"><span>Showing {rows.length.toLocaleString()} of {details.song_ids.length.toLocaleString()}</span>
+          <button class="amp-btn" disabled={loadingRows} onclick={more}>{loadingRows ? 'Loading…' : `Show ${Math.min(PAGE, details.song_ids.length - rows.length)} more`}</button></div>
+      {/if}
     {:else if status === 'ready' && lists.length}
       <p class="calm">Pick a playlist.</p>
     {/if}
@@ -181,6 +206,8 @@
   .meta { color: var(--amp-text-muted); font-size: 13px; }
   .actions { display: flex; gap: 8px; align-items: center; }
   .rows { list-style: none; margin: 0; padding: 0; }
+  .more { display: flex; align-items: center; gap: 12px; padding: 12px 6px; font-size: 13px; color: var(--amp-text-dim); }
+  .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
   .rows li { display: flex; align-items: center; gap: 12px; padding: 8px 6px; border-top: 1px solid var(--amp-line); }
   .rows li.missing .title { color: var(--amp-danger); }
   .n { width: 26px; text-align: right; color: var(--amp-text-dim); font-size: 13px; font-variant-numeric: tabular-nums; }
