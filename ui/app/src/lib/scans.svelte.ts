@@ -5,6 +5,8 @@ import { call, listen } from './engine'
 
 export interface ScanJob {
   folder: string
+  /** When the engine last said anything about it (ms). */
+  seen?: number
   state: 'counting' | 'reading' | 'done' | 'failed' | 'cancelled'
   done: number | null
   total: number | null
@@ -18,12 +20,20 @@ class Scans {
   finished: ScanJob | null = $state(null)
   private started = false
   private clear: ReturnType<typeof setTimeout> | undefined
+  private sweep: ReturnType<typeof setInterval> | undefined
+  /** A scan the engine hasn't mentioned for this long is hidden (its next progress brings it back). */
+  static readonly QUIET_MS = 3 * 60_000
 
   get running() { return this.jobs.filter(j => j.state === 'counting' || j.state === 'reading') }
 
   start() {
     if (this.started) return
     this.started = true
+    // A missed "done" (a reconnect, a phone asleep) must not leave the chip spinning forever.
+    this.sweep = setInterval(() => {
+      const now = Date.now()
+      if (this.jobs.some(j => now - (j.seen ?? now) > Scans.QUIET_MS)) this.jobs = this.jobs.filter(j => now - (j.seen ?? now) <= Scans.QUIET_MS)
+    }, 15_000)
     listen(['library.scan'], ev => {
       const d = ev.data as Record<string, unknown>
       // New engine (#50): per-file progress for one folder. Old engine: { completed, total } folders.
@@ -56,8 +66,10 @@ class Scans {
     this.update(key, { state: 'reading', done: null, total: null, added: null, message: null })
     try {
       const r = await call<Record<string, unknown>>('library', 'rescan', folder ? { folder } : {})
-      // Old engine replies when the scan is over (with stats); new one replies at once with a job.
+      // Old engine replies when the scan is over (with stats); new one replies at once with a job
+      // and then reports each folder by its own name, so "All folders" has nothing left to show.
       if (!r || typeof r.job !== 'string') this.update(key, { state: 'done', done: null, total: null, added: null, message: null })
+      else if (!folder) this.jobs = this.jobs.filter(j => j.folder !== key)
     } catch (e) {
       this.update(key, { state: 'failed', done: null, total: null, added: null, message: (e as Error).message })
     }
@@ -65,7 +77,7 @@ class Scans {
 
   private update(folder: string, patch: Omit<ScanJob, 'folder'>) {
     const i = this.jobs.findIndex(j => j.folder === folder)
-    const job = { folder, ...patch }
+    const job = { folder, ...patch, seen: Date.now() }
     if (patch.state === 'done' || patch.state === 'failed' || patch.state === 'cancelled') {
       if (i >= 0) this.jobs.splice(i, 1)
       this.finished = job
