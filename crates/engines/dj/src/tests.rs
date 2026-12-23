@@ -670,18 +670,19 @@ async fn basic_stems_mix_in_dj_without_lab() {
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(FakeCore::default());
     let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
-    for m in ["library.song", "stems.render"] {
-        core.replies
-            .lock()
-            .unwrap()
-            .insert(m.into(), Outcome::Ok(json!({"path":file.path()})));
-    }
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":file.path()})),
+    );
     let mut dj = Dj::default();
-    for three in [false, true] {
+    for (three, custom) in [(false, false), (true, false), (true, true)] {
         let mut p = json!({"deck":"a","song":"original"});
         let mut gains = json!({"deck":"a","vocals":0,"backing":0});
-        if three {
+        if custom {
+            p["vocals"] = json!("vocals");
             p["drums"] = json!("drums");
+        }
+        if three {
             gains["drums"] = json!(1);
         }
         dj.run(request(false, "load_stems", p), &ctx).await.unwrap();
@@ -704,6 +705,6 @@ async fn basic_stems_mix_in_dj_without_lab() {
             .lock()
             .unwrap()
             .iter()
-            .all(|r| r.engine.as_str() != "lab")
+            .all(|r| r.engine.as_str() == "library")
     );
 }
