@@ -60,7 +60,7 @@ export const TOKENS: Entry[] = [
   { name: '--amp-shadow-art', about: 'Shadow under the big cover art.' },
   { name: '--amp-scrim', about: 'Dim layer behind dialogs and menus.' },
   { name: '--amp-focus-blur', about: 'How much the page blurs behind an open menu. 0px turns it off.' },
-  { name: '--amp-focus-scale', about: 'How far the page steps back behind an open menu. 1 turns it off.' },
+  { name: '--amp-focus-scale', about: 'No longer used: the page no longer steps back behind an open menu. Kept so older skins still load.' },
   { name: '--amp-ease-in-out', about: 'Easing for movement.' },
   { name: '--amp-ease-out', about: 'Easing for things appearing.' },
   { name: '--amp-ease-in', about: 'Easing for things leaving.' },

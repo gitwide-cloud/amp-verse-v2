@@ -176,7 +176,7 @@
     .chevron { width: 16px; height: 16px; fill: none; stroke: var(--amp-text-muted); stroke-width: 2.6; stroke-linecap: round; transition: transform var(--amp-dur) var(--amp-ease-in-out); }
     .chevron.open { transform: rotate(180deg); }
     .here { margin-left: auto; font-weight: 700; color: var(--amp-text-soft); }
-    .scrim { display: block; position: fixed; inset: 0; z-index: 29; border: 0; background: var(--amp-scrim); animation: fade-in var(--amp-dur) var(--amp-ease-out); }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 29; border: 0; background: var(--amp-scrim); animation: fade-in var(--amp-dur) var(--amp-ease-out); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
     nav {
       position: fixed; top: calc(var(--amp-topbar-h) + var(--amp-safe-top)); left: 0; right: 0; z-index: 30; min-height: 0;
       max-height: calc(85vh - var(--amp-topbar-h) - var(--amp-safe-top)); overflow-y: auto; padding: 14px 14px 18px;
