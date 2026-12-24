@@ -60,7 +60,8 @@ pub struct Catalog {
 pub(crate) fn official_id(id: &str) -> bool {
     matches!(
         id,
-        "podcasts"
+        "bookshelf"
+            | "podcasts"
             | "lab"
             | "downloader"
             | "server"

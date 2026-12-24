@@ -1,0 +1,17 @@
+[package]
+name = "amp-package-bookshelf"
+version = "2.0.0-alpha.27"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "bookshelf"
+path = "src/main.rs"
+
+[lib]
+name = "amp_addon_bookshelf"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+amp-standalone = { path = "../../crates/amp-standalone" }
+amp-bookshelf = { path = "../../crates/engines/bookshelf" }

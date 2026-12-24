@@ -1,0 +1,175 @@
+use super::*;
+struct Track {
+    path: PathBuf,
+    title: String,
+    album: Option<String>,
+    author: Option<String>,
+    number: Option<u32>,
+    seconds: f64,
+}
+fn natural(name: &Path) -> String {
+    let mut out = String::new();
+    let mut digits = String::new();
+    for ch in name.to_string_lossy().to_lowercase().chars().chain(['\0']) {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+            continue;
+        }
+        if !digits.is_empty() {
+            out.push_str(&format!("{digits:0>20}"));
+            digits.clear();
+        }
+        out.push(ch);
+    }
+    out
+}
+fn read(path: PathBuf) -> Option<Track> {
+    let file = lofty::read_from_path(&path).ok()?;
+    let seconds = file.properties().duration().as_secs_f64();
+    if seconds <= 0. {
+        return None;
+    }
+    let tag = file.primary_tag().or_else(|| file.first_tag());
+    Some(Track {
+        title: tag
+            .and_then(|t| t.title())
+            .map(|t| t.into_owned())
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            }),
+        album: tag.and_then(|t| t.album()).map(|v| v.into_owned()),
+        author: tag.and_then(|t| t.artist()).map(|v| v.into_owned()),
+        number: tag.and_then(|t| t.track()),
+        seconds,
+        path,
+    })
+}
+type Batch = (Vec<PathBuf>, Vec<(V, V)>);
+fn collect(dir: &Path) -> std::io::Result<Batch> {
+    let mut children = vec![];
+    let mut tracks = vec![];
+    let mut records = vec![];
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let path = entry.path();
+        if ty.is_dir() {
+            children.push(path);
+            continue;
+        }
+        if !ty.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        match ext.as_str() {
+            "aax" | "aaxc" => records.push(record(&path, &[], true)),
+            "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "m4b" => {
+                if let Some(track) = read(path) {
+                    if matches!(ext.as_str(), "m4a" | "m4b") {
+                        records.push(record(&track.path, std::slice::from_ref(&track), false));
+                    } else {
+                        tracks.push(track)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !tracks.is_empty() {
+        tracks.sort_by_cached_key(|t| (t.number.unwrap_or(u32::MAX), natural(&t.path)));
+        records.push(record(dir, &tracks, false));
+    }
+    Ok((children, records))
+}
+fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
+    let id = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    let first = tracks.first();
+    let title = first.and_then(|t| t.album.clone()).unwrap_or_else(|| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
+    let mut duration = 0.;
+    let mut chapters = vec![];
+    let mut files = vec![];
+    for track in tracks {
+        let mut start = duration;
+        files.push(json!({"path":track.path,"start":start}));
+        duration += track.seconds;
+        while start < duration {
+            let end = if tracks.len() == 1 {
+                (start + 1200.).min(duration)
+            } else {
+                duration
+            };
+            let index = chapters.len();
+            let label = if tracks.len() == 1 && duration > 1200. {
+                format!("Chapter {}", index + 1)
+            } else {
+                track.title.clone()
+            };
+            chapters
+                .push(json!({"index":index,"title":label,"start":start,"end":end,"source":"file"}));
+            start = end;
+        }
+    }
+    let book = json!({"id":id,"title":title,"kind":"audiobook","author":first.and_then(|t|t.author.clone()),"series":null,"series_index":null,"narrator":null,"cover":null,"duration":duration,"position":0,"last_played":null,"finished":false,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
+    (
+        json!({"book":book,"chapters":chapters,"bookmarks":[]}),
+        json!(files),
+    )
+}
+pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
+    let mut found = 0;
+    let mut dirs = vec![path.clone()];
+    let event = |state: &str, n: usize| {
+        c.announce(
+            "bookshelf.scan",
+            json!({"path":path,"state":state,"books_found":n,"job":job}),
+        )
+    };
+    event("running", 0);
+    let mut failed = false;
+    while let Some(dir) = dirs.pop() {
+        let Ok(Ok((children, books))) = tokio::task::spawn_blocking(move || collect(&dir)).await
+        else {
+            failed = true;
+            continue;
+        };
+        dirs.extend(children);
+        if books.is_empty() {
+            continue;
+        }
+        let Ok(db) = Connection::open(dbpath(&c)) else {
+            failed = true;
+            break;
+        };
+        for (data, tracks) in books {
+            if db
+                .execute(
+                    "INSERT INTO books VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
+                    rusqlite::params![
+                        data["book"]["id"].as_str(),
+                        data.to_string(),
+                        tracks.to_string()
+                    ],
+                )
+                .is_err()
+            {
+                failed = true;
+                continue;
+            }
+            found += 1;
+        }
+        event("running", found);
+    }
+    event(if failed { "failed" } else { "done" }, found);
+}
