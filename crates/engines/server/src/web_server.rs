@@ -78,10 +78,10 @@ impl Gateway {
                         let state=state.clone();
                         jobs.spawn(async move {
                             let Ok(Ok(stream))=timeout(Duration::from_secs(5),tls.accept(stream)).await else{return};
-                            let service=service_fn(move |req| {
+                            let service=service_fn(move |req:hyper::Request<Incoming>| {
                                 let state=state.clone();
                                 async move {
-                                    let reply=state.handle(req,peer.ip()).await;
+                                    let reply=state.handle(req.into_parts().0,peer.ip()).await;
                                     Ok::<_,std::convert::Infallible>(protect(reply,state.address))
                                 }
                             });
@@ -124,9 +124,9 @@ impl Site {
     fn session(&self, cookie: &str, ip: IpAddr) -> Option<Session> {
         self.grants.lock().ok()?.get(cookie, ip, Instant::now())
     }
-    async fn handle(&self, req: hyper::Request<Incoming>, ip: IpAddr) -> Response {
+    async fn handle(&self, mut parts: hyper::http::request::Parts, ip: IpAddr) -> Response {
         let forbidden = || StatusCode::FORBIDDEN.into_response();
-        let (mut parts, _) = req.into_parts();
+
         let h = &parts.headers;
         if parts.method != "GET" || !same_origin(h, self.address, parts.uri.path() == "/api") {
             return forbidden();
@@ -273,11 +273,11 @@ impl Site {
             if (engine, method) == ("library", "song")
                 && let Outcome::Ok(Value::Object(song)) = &mut result
             {
-                song.remove("path");
+                song.insert("path".into(), Value::String(String::new()));
             }
             return result;
         }
-        if s.admin && admin_allowed(engine, method) {
+        if s.admin && admin_allowed(engine, method, &req.params) {
             return self.ctx.ask("server","web_admin",json!({"device":s.device,"ip":ip,"engine":engine,"method":method,"params":req.params})).await;
         }
         Outcome::Error(denied())
@@ -360,7 +360,10 @@ fn member_allowed(engine: &str, method: &str) -> bool {
             | ("dj.ai", "requests" | "plan")
     )
 }
-fn admin_allowed(engine: &str, method: &str) -> bool {
+fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
+    if engine == "core" && !matches!(params["engine"].as_str(), Some("ui" | "player")) {
+        return false;
+    }
     matches!(
         (engine, method),
         ("core", "settings.get" | "settings.set")
@@ -448,5 +451,100 @@ fn playback_session_never_gives_administration() {
     ] {
         assert!(!member_allowed(engine, method));
     }
-    assert!(!admin_allowed("server", "incoming"));
+    for (engine, method) in [
+        ("server", "incoming"),
+        ("server", "set_desktop_keys"),
+        ("server", "offer_key"),
+        ("genius", "setup"),
+        ("genius", "key_exchange"),
+        ("addons", "app_install"),
+    ] {
+        assert!(!member_allowed(engine, method));
+        assert!(!admin_allowed(engine, method, &Value::Null));
+    }
+    for engine in ["server", "genius", "addons", "remote", "discord", "core"] {
+        assert!(!admin_allowed(
+            "core",
+            "settings.get",
+            &json!({"engine":engine})
+        ));
+        assert!(!admin_allowed(
+            "core",
+            "settings.set",
+            &json!({"engine":engine})
+        ));
+    }
+    assert!(admin_allowed(
+        "core",
+        "settings.get",
+        &json!({"engine":"ui"})
+    ));
+}
+
+#[tokio::test]
+async fn web_exchange_strips_ticket_and_denies_admin_and_replays() {
+    let profile = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), profile.path().to_path_buf());
+    let address = "192.168.1.1:18793".parse().unwrap();
+    let site = Site {
+        ctx,
+        address,
+        grants: Default::default(),
+    };
+    let ip = "192.168.1.2".parse().unwrap();
+    let (ticket, proof) = site
+        .grants
+        .lock()
+        .unwrap()
+        .issue("phone".into(), ip, false, Instant::now())
+        .unwrap();
+    let redeem = |proof: &str| {
+        hyper::Request::get(format!("/?session={ticket}"))
+            .header("host", address.to_string())
+            .header("x-amp-proof", proof)
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0
+    };
+    assert_eq!(
+        site.handle(redeem(""), ip).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = site.handle(redeem(&proof), ip).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    let cookie = header(response.headers(), "set-cookie").unwrap();
+    for attr in ["Secure", "HttpOnly", "SameSite=Strict", "Max-Age=43200"] {
+        assert!(cookie.contains(attr))
+    }
+    let raw = cookie
+        .strip_prefix("__Host-amp_view=")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let session = site.session(raw, ip).unwrap();
+    let req = Request {
+        id: 1,
+        engine: "core".parse().unwrap(),
+        method: "settings.get".into(),
+        params: json!({"engine":"server"}),
+        origin: Origin::LocalUi,
+    };
+    assert!(matches!(
+        site.dispatch(&session, req, ip).await,
+        Outcome::Error(ApiError {
+            code: ErrorCode::Denied,
+            ..
+        })
+    ));
+    assert!(fake.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        site.handle(redeem(&proof), ip).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    site.grants.lock().unwrap().revoke("phone");
+    assert!(site.session(raw, ip).is_none());
 }
