@@ -214,7 +214,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             .mapNotNull { match ->
                 val s = match.serviceInfo
                 val id = s.metaData?.getString("amp.addon.id") ?: return@mapNotNull null
-                if (id !in setOf("cast","dj","lab","remote","podcasts","downloader") ||
+                if (id !in setOf("cast","dj","lab","remote","podcasts","downloader","bookshelf") ||
                     s.packageName != "$app.addon.$id" || s.name != "cloud.gitwide.ampverse.addon.AmpAddonService" ||
                     s.permission != "$app.permission.ADDON" || !s.exported ||
                     s.metaData.getInt("amp.addon.api") != 1 ||
@@ -266,7 +266,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                             "lab" -> "filters"
                             "cast" -> "outputs"
                             "remote" -> "control_status"
-                            "podcasts" -> "list"
+                            "podcasts", "bookshelf" -> "list"
                             "downloader" -> "providers"
                             else -> error("Unknown service")
                         }
@@ -324,7 +324,21 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             try {
                 val data = args.getString("data").toByteArray()
                 require(data.size <= limit)
-                val result = requireNotNull(services[args.getString("id")]).call(data)
+                val id = args.getString("id")
+                if (id == "bookshelf") {
+                    val req = org.json.JSONObject(args.getString("data"))
+                    val permission = if (android.os.Build.VERSION.SDK_INT >= 33)
+                        "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
+                    if (req.optString("method") == "add_folder" &&
+                        activity.packageManager.checkPermission(permission, activity.packageName + ".addon.bookshelf") != PackageManager.PERMISSION_GRANTED) {
+                        val error = org.json.JSONObject().put("code","denied")
+                            .put("message","Open Android Settings → Apps → AMP Verse Bookshelf → Permissions and allow Music and audio or Storage, then add the folder again.")
+                        val reply = org.json.JSONObject().put("kind","reply").put("id",req.getLong("id")).put("error",error)
+                        invoke.resolveObject(reply.toString())
+                        return@execute
+                    }
+                }
+                val result = requireNotNull(services[id]).call(data)
                 require(result.size <= limit)
                 invoke.resolveObject(String(result, Charsets.UTF_8))
             } catch (_: IllegalArgumentException) { invoke.reject("too_large") }
@@ -354,7 +368,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     fun install(invoke: Invoke) {
         try {
             val id = invoke.getArgs().optString("addon", "")
-            require(id.isEmpty() || id in setOf("cast","dj","lab","remote","podcasts","downloader"))
+            require(id.isEmpty() || id in setOf("cast","dj","lab","remote","podcasts","downloader","bookshelf"))
             val apk = File(activity.filesDir, if (id.isEmpty()) "amp-updates/pending.apk" else "amp-updates/$id/pending.apk")
             require(apk.isFile && apk.canonicalPath == File(invoke.getArgs().getString("path")).canonicalPath)
             val pm = activity.packageManager

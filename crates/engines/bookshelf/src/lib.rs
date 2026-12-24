@@ -13,11 +13,17 @@ use std::{
 };
 mod chapters;
 mod cover;
+#[cfg(not(target_os = "android"))]
+mod jobs;
 mod quicktime;
 mod scan;
-const METHODS: &str = "add_folder list get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+mod search;
+mod transcript;
+const METHODS: &str = "add_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
+    #[cfg(not(target_os = "android"))]
+    worker: Option<jobs::Worker>,
     db: Option<Connection>,
     scan: Option<tokio::task::JoinHandle<()>>,
 }
@@ -48,11 +54,24 @@ impl Engine for Bookshelf {
         Manifest {
             id: "bookshelf".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
-            methods: METHODS.split_whitespace().map(MethodSpec::local).collect(),
+            methods: METHODS
+                .split_whitespace()
+                .chain(
+                    "transcribe jobs job cancel"
+                        .split_whitespace()
+                        .filter(|_| !cfg!(target_os = "android")),
+                )
+                .map(MethodSpec::local)
+                .collect(),
             module: None,
-            topics: ["bookshelf.scan", "bookshelf.changed", "bookshelf.progress"]
-                .map(String::from)
-                .into(),
+            topics: [
+                "bookshelf.scan",
+                "bookshelf.changed",
+                "bookshelf.progress",
+                "bookshelf.job",
+            ]
+            .map(String::from)
+            .into(),
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
@@ -61,12 +80,23 @@ impl Engine for Bookshelf {
         std::fs::create_dir_all(c.data_dir()).map_err(fail)?;
         let db = Connection::open(dbpath(&c)).map_err(fail)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, data TEXT NOT NULL, tracks TEXT NOT NULL);").map_err(fail)?;
+        search::install(&db)?;
+        db.execute_batch(include_str!("transcript.sql"))
+            .map_err(fail)?;
+        #[cfg(not(target_os = "android"))]
+        {
+            self.worker = Some(jobs::start(&db, c)?);
+        }
         self.db = Some(db);
         Ok(())
     }
     async fn stop(&mut self) {
         if let Some(task) = self.scan.take() {
             task.abort();
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            self.worker = None;
         }
         self.db = None;
     }
@@ -124,6 +154,10 @@ impl Bookshelf {
     }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
         let db = self.db.as_ref().ok_or_else(|| fail(()))?;
+        #[cfg(not(target_os = "android"))]
+        if matches!(m, "transcribe" | "jobs" | "job" | "cancel") {
+            return jobs::call(db, m, &p, c);
+        }
         if m == "add_folder" {
             if self.scan.as_ref().is_some_and(|t| !t.is_finished()) {
                 return Err(ApiError::new(
@@ -145,12 +179,19 @@ impl Bookshelf {
             self.scan = Some(tokio::spawn(scan::run(path, ctx, job)));
             return Ok(result);
         }
+        if m == "search" {
+            return search::search(db, &p);
+        }
         if m == "list" {
             let mut stmt=db.prepare("SELECT json_extract(data,'$.book') FROM books ORDER BY (json_extract(data,'$.book.position')>0 AND NOT json_extract(data,'$.book.finished')) DESC,json_extract(data,'$.book.last_played') DESC,json_extract(data,'$.book.added') DESC,id").map_err(fail)?;
             let q = p["query"].as_str().unwrap_or_default().to_lowercase();
             let mut out = vec![];
             // Reserve room for metadata inside the 1 MiB add-on frame. get always carries the cover.
-            let mut artwork_budget = 512 * 1024usize;
+            let mut artwork_budget = if cfg!(target_os = "android") {
+                192
+            } else {
+                512
+            } * 1024usize;
             for row in stmt
                 .query_map([], |r| r.get::<_, String>(0))
                 .map_err(fail)?
@@ -176,7 +217,10 @@ impl Bookshelf {
             }
             return Ok(V::Array(out));
         }
-        let id = p["id"].as_str().ok_or_else(bad)?;
+        let id = p["id"]
+            .as_str()
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(bad)?;
         let raw: String = db
             .query_row("SELECT data FROM books WHERE id=?", [id], |r| r.get(0))
             .optional()
@@ -193,7 +237,21 @@ impl Bookshelf {
         };
         match m {
             "get" => return Ok(data),
+            "transcript" => {
+                return transcript::page(
+                    db,
+                    id,
+                    p["from"].as_f64().unwrap_or_default(),
+                    p["to"].as_f64().unwrap_or(duration),
+                );
+            }
+            "set_transcript" => {
+                transcript::save(db, id, &p, c)?;
+                c.announce("bookshelf.changed", json!({"id":id}));
+                return Ok(V::Null);
+            }
             "remove" => {
+                transcript::forget(c, id)?;
                 db.execute("DELETE FROM books WHERE id=?", [id])
                     .map_err(fail)?;
             }
@@ -241,7 +299,7 @@ impl Bookshelf {
                 let key: i64 = db
                     .query_row("SELECT random()", [], |r| r.get(0))
                     .map_err(fail)?;
-                result = json!({"at":at,"id":key.to_string(),"note":p["note"].as_str().unwrap_or(""),"quote":"","created":now()});
+                result = json!({"at":at,"id":key.to_string(),"note":p["note"].as_str().unwrap_or(""),"quote":transcript::quote(db,id,at)?,"created":now()});
                 let marks = data["bookmarks"].as_array_mut().ok_or_else(bad)?;
                 marks.push(result.clone());
                 marks.sort_by(|a, b| {
@@ -390,7 +448,44 @@ mod tests {
                 .call("set_chapter", json!({"id":id,"index":2,"start":10}), &ctx)
                 .is_err()
         );
+        let segments = json!([{"start":0.,"end":3.,"text":"First"},{"start":3.,"end":6.,"text":"Hello there","words":[{"w":"Hello","t":3.2},{"w":"there","t":5.}]},{"start":6.,"end":10.,"text":"Last"}]);
+        shelf
+            .call("set_transcript", json!({"id":id,"segments":segments}), &ctx)
+            .unwrap();
+        let book = shelf.call("get", json!({"id":id}), &ctx).unwrap();
+        assert_eq!(book["bookmarks"][0]["quote"], "First Hello");
+        assert_eq!(
+            shelf
+                .call("search", json!({"query":"hello"}), &ctx)
+                .unwrap()[0]["text"],
+            "First Hello there Last"
+        );
+        assert!(
+            shelf
+                .call(
+                    "set_transcript",
+                    json!({"id":id,"segments":[{"start":2,"end":19,"text":"invalid"}]}),
+                    &ctx
+                )
+                .is_err()
+        );
+        assert_eq!(
+            shelf
+                .call("transcript", json!({"id":id,"from":3,"to":5}), &ctx)
+                .unwrap()["segments"],
+            json!([segments[1]])
+        );
+        let path = ctx
+            .data_dir()
+            .join("transcripts")
+            .join(format!("{}.txt", id.as_str().unwrap()));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("[00:00:03] Hello there")
+        );
         shelf.call("remove", json!({"id":id}), &ctx).unwrap();
+        assert!(!path.exists());
         assert!(dir.join("Part 1.wav").exists());
     }
 }

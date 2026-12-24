@@ -45,10 +45,15 @@ for id in $ids; do
   cp "addons/$id/addon.json" "$stage/res/raw/addon.json"
   name=$(jq -r .name "$stage/res/raw/addon.json")
   if [[ $id == lab ]]; then name=Labs; fi
+  permissions='<uses-permission android:name="android.permission.INTERNET"/>'
+  if [[ $id == bookshelf ]]; then
+    permissions='<uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>'
+  fi
   cat >"$stage/AndroidManifest.xml" <<EOF
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cloud.gitwide.ampverse.v2.addon.$id" android:versionName="$version" android:versionCode="$code">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37"/>
-  <uses-permission android:name="android.permission.INTERNET"/>
+  $permissions
   <queries><package android:name="cloud.gitwide.ampverse.v2"/></queries>
   <application android:allowBackup="false" android:extractNativeLibs="true" android:icon="@mipmap/ic_launcher" android:label="AMP Verse $name">
     <service android:name="cloud.gitwide.ampverse.addon.AmpAddonService" android:exported="true" android:permission="cloud.gitwide.ampverse.v2.permission.ADDON">
@@ -66,6 +71,12 @@ EOF
   (cd "$out" && zip -q "$apk" classes.dex lib/{arm64-v8a,x86_64}/libamp_addon_"$id".so)
   unzip -tq "$apk"
   test "$(unzip -Z1 "$apk" | grep -c '/libamp_addon_')" = 2
+  if [[ "$id" == bookshelf ]]; then
+    aapt dump permissions "$apk" > "$stage/permissions"
+    grep -F "android.permission.READ_MEDIA_AUDIO" "$stage/permissions"
+    grep -F "android.permission.READ_EXTERNAL_STORAGE" "$stage/permissions"
+    if grep -F "android.permission.INTERNET" "$stage/permissions"; then exit 1; fi
+  fi
   aapt dump badging "$apk" > "$stage/badging"
   grep -F "name='cloud.gitwide.ampverse.v2.addon.$id' versionCode='$code'" "$stage/badging"
 done
