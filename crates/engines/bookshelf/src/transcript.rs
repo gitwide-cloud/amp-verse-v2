@@ -54,22 +54,23 @@ pub(super) fn quote(db: &Connection, id: &str, at: f64) -> Result<String, ApiErr
     }
     Ok(parts.join(" ").chars().take(2000).collect())
 }
-pub(super) fn save(
-    db: &Connection,
-    id: &str,
-    data: &mut V,
-    p: &V,
-    ctx: &Ctx,
-) -> Result<(), ApiError> {
+pub(super) fn save(db: &Connection, id: &str, p: &V, ctx: &Ctx) -> Result<(), ApiError> {
     let segments = p["segments"]
         .as_array()
         .filter(|s| !s.is_empty())
         .ok_or_else(bad)?;
+    let transaction =
+        rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
+            .map_err(fail)?;
+    let raw: String = db
+        .query_row("SELECT data FROM books WHERE id=?", [id], |r| r.get(0))
+        .map_err(fail)?;
+    let mut data: V = serde_json::from_str(&raw).map_err(fail)?;
     if data["book"]["locked"] == true {
         return Err(ApiError::new(ErrorCode::Denied, "Locked by Audible."));
     }
     let duration = data["book"]["duration"].as_f64().ok_or_else(bad)?;
-    let transaction = db.unchecked_transaction().map_err(fail)?;
+
     db.execute("DELETE FROM transcript WHERE book=?", [id])
         .map_err(fail)?;
     db.execute(

@@ -13,6 +13,8 @@ use std::{
 };
 mod chapters;
 mod cover;
+#[cfg(not(target_os = "android"))]
+mod jobs;
 mod quicktime;
 mod scan;
 mod search;
@@ -20,6 +22,8 @@ mod transcript;
 const METHODS: &str = "add_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
+    #[cfg(not(target_os = "android"))]
+    worker: Option<jobs::Worker>,
     db: Option<Connection>,
     scan: Option<tokio::task::JoinHandle<()>>,
 }
@@ -50,11 +54,24 @@ impl Engine for Bookshelf {
         Manifest {
             id: "bookshelf".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
-            methods: METHODS.split_whitespace().map(MethodSpec::local).collect(),
+            methods: METHODS
+                .split_whitespace()
+                .chain(
+                    "transcribe jobs job cancel"
+                        .split_whitespace()
+                        .filter(|_| !cfg!(target_os = "android")),
+                )
+                .map(MethodSpec::local)
+                .collect(),
             module: None,
-            topics: ["bookshelf.scan", "bookshelf.changed", "bookshelf.progress"]
-                .map(String::from)
-                .into(),
+            topics: [
+                "bookshelf.scan",
+                "bookshelf.changed",
+                "bookshelf.progress",
+                "bookshelf.job",
+            ]
+            .map(String::from)
+            .into(),
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
@@ -66,12 +83,20 @@ impl Engine for Bookshelf {
         search::install(&db)?;
         db.execute_batch(include_str!("transcript.sql"))
             .map_err(fail)?;
+        #[cfg(not(target_os = "android"))]
+        {
+            self.worker = Some(jobs::start(&db, c)?);
+        }
         self.db = Some(db);
         Ok(())
     }
     async fn stop(&mut self) {
         if let Some(task) = self.scan.take() {
             task.abort();
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            self.worker = None;
         }
         self.db = None;
     }
@@ -129,6 +154,10 @@ impl Bookshelf {
     }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
         let db = self.db.as_ref().ok_or_else(|| fail(()))?;
+        #[cfg(not(target_os = "android"))]
+        if matches!(m, "transcribe" | "jobs" | "job" | "cancel") {
+            return jobs::call(db, m, &p, c);
+        }
         if m == "add_folder" {
             if self.scan.as_ref().is_some_and(|t| !t.is_finished()) {
                 return Err(ApiError::new(
@@ -217,7 +246,7 @@ impl Bookshelf {
                 );
             }
             "set_transcript" => {
-                transcript::save(db, id, &mut data, &p, c)?;
+                transcript::save(db, id, &p, c)?;
                 c.announce("bookshelf.changed", json!({"id":id}));
                 return Ok(V::Null);
             }

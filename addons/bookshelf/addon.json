@@ -18,6 +18,10 @@
   },
   "uses": {"player":"*"},
   "exports": [
+    {"name":"transcribe","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"jobs","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"job","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"cancel","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"transcript","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"set_transcript","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"search","params":{"type":"object"},"reply":{},"callers":[]},

@@ -15,3 +15,9 @@ The service indexes existing files in place. It has no Internet permission and d
 Use set_transcript with a book id and segments of up to 20 seconds each. Each segment has start, end and text, and may include words with t and w fields. All times are seconds on the original book timeline. Replacing the transcript refreshes quotes and the search index. Use transcript with id and optional from/to. A non-null next is the inclusive from time for the following page.
 
 This interface accepts prepared data. It does not run speech recognition. The engine stores its transcript cache under transcripts in the private profile and removes those files when the book is forgotten.
+
+## Local transcription worker for desktop and server
+
+The transcribe method takes a book id. It returns a job id. Use jobs, job and cancel to inspect or cancel work. The job event reports progress in source seconds. Four-minute checkpoints let an interrupted run continue. Removing a book removes its jobs. Temporary audio stays inside the private profile.
+
+A transcription-enabled build needs the verified whisper.cpp executable in assets/whisper-cli (whisper-cli.exe on Windows) and approved model weights in the engine data directory under models/ggml-<model>.bin. The model setting accepts base.en, small.en, medium and large-v3-turbo. Current packages do not include the executable or download weights. Missing components return not_installed before queuing. Android excludes this worker.
