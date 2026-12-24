@@ -378,6 +378,7 @@ impl Player {
         matches!(
             name,
             "state"
+                | "settings"
                 | "position"
                 | "queue"
                 | "pause"

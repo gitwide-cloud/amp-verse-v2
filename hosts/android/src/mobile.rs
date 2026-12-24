@@ -39,6 +39,10 @@ pub fn plugin() -> TauriPlugin<Wry> {
         .setup(|app, api| {
             let native =
                 api.register_android_plugin("cloud.gitwide.ampverse.v2", "UpdatesPlugin")?;
+            let vault = native.clone();
+            amp_common::register_vault(move |args| {
+                vault.run_mobile_plugin::<String>("deviceKey", args).ok()
+            });
             app.manage(native);
             Ok(())
         })

@@ -303,6 +303,13 @@ impl LibraryEngine {
             }
             return self.analysis_request(&req.method, req.params, ctx).await;
         }
+        if matches!(
+            req.method.as_str(),
+            "add_folder" | "remove_folder" | "rescan"
+        ) && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="server")
+        {
+            return Err(ApiError::new(ErrorCode::Denied, "Access was denied."));
+        }
         self.pump(ctx);
         let p = req.params;
         match req.method.as_str() {
@@ -713,7 +720,16 @@ impl Engine for LibraryEngine {
                     spec.permission = Some("library.read".into());
                     spec.addon_doc = Some(doc);
                 }
-                if matches!(name, "song" | "folders" | "songs") {
+                if matches!(
+                    name,
+                    "song"
+                        | "folders"
+                        | "songs"
+                        | "artwork"
+                        | "add_folder"
+                        | "remove_folder"
+                        | "rescan"
+                ) {
                     spec.allowed.push(OriginKind::Engine);
                 }
                 if matches!(name, "apply_analysis" | "undo_analysis") {

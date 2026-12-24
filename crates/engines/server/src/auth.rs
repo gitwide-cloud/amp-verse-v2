@@ -90,6 +90,7 @@ impl Auth {
                 id TEXT PRIMARY KEY, public BLOB NOT NULL UNIQUE,
                 paired_at INTEGER NOT NULL, last_sync INTEGER NOT NULL,
                 last_seen INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS controllers(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS used(
                 device TEXT NOT NULL,nonce TEXT NOT NULL,expires INTEGER NOT NULL,
                 PRIMARY KEY(device,nonce));
@@ -157,6 +158,29 @@ impl Auth {
             }
             return Err(denied());
         }
+        self.register(device_key, None, now)
+    }
+    pub(super) fn controller(&self, id: &str) -> Result<Option<String>> {
+        self.connect()?
+            .query_row("SELECT role FROM controllers WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(unavailable)
+    }
+    pub(super) fn set_role(&self, id: &str, role: &str) -> Result<()> {
+        if !matches!(role, "control" | "admin") {
+            return Err(bad());
+        }
+        if self.connect()?.execute("UPDATE controllers SET role=?1 WHERE id=?2 AND EXISTS(SELECT 1 FROM devices WHERE id=?2 AND revoked=0)",params![role,id]).map_err(unavailable)? != 1{return Err(denied())}
+        Ok(())
+    }
+    pub(super) fn register(
+        &self,
+        device_key: &str,
+        name: Option<&str>,
+        now: u64,
+    ) -> Result<String> {
         if device_key.len() != 44 {
             return Err(bad());
         }
@@ -164,20 +188,33 @@ impl Auth {
         let key = public(&raw)?;
         let id = format!("{:x}", Sha256::digest(key.as_bytes()));
         // Retain revoked rows so a new invitation cannot resurrect a lost device.
-        let inserted=self.connect()?.execute(
+        let mut db = self.connect()?;
+        let tx = db.transaction().map_err(unavailable)?;
+        let inserted=tx.execute(
             "INSERT OR IGNORE INTO devices(id,public,paired_at,last_sync,last_seen) VALUES(?1,?2,?3,?3,?3)",
             params![&id,&raw,now]
         ).map_err(unavailable)?;
         if inserted != 1 {
             return Err(denied());
         }
+        if let Some(name) = name {
+            if name.is_empty() || name.len() > 192 || name.chars().any(char::is_control) {
+                return Err(bad());
+            }
+            tx.execute(
+                "INSERT INTO controllers VALUES(?1,?2,'control')",
+                params![id, name],
+            )
+            .map_err(unavailable)?;
+        }
+        tx.commit().map_err(unavailable)?;
         Ok(id)
     }
 
     fn list(&self) -> Result<Vec<Value>> {
         let db = self.connect()?;
         let mut stmt = db
-            .prepare("SELECT id,paired_at,last_sync,revoked FROM devices ORDER BY paired_at,id")
+            .prepare("SELECT id,paired_at,last_sync,revoked,last_seen,COALESCE(name,''),COALESCE(role,'partner') FROM devices LEFT JOIN controllers USING(id) ORDER BY paired_at,id")
             .map_err(unavailable)?;
         let rows = stmt
             .query_map([], |row| {
@@ -185,7 +222,10 @@ impl Auth {
                 let paired: u64 = row.get(1)?;
                 let sync: u64 = row.get(2)?;
                 let revoked: bool = row.get(3)?;
-                Ok(json!({"id":id,"paired_at":paired,"last_sync":sync,"revoked":revoked}))
+                let last:u64=row.get(4)?;
+                let name:String=row.get(5)?;
+                let role:String=row.get(6)?;
+                Ok(json!({"id":id,"paired_at":paired,"last_sync":sync,"revoked":revoked,"name":name,"role":role,"last_seen":last}))
             })
             .map_err(unavailable)?;
         rows.collect::<rusqlite::Result<_>>().map_err(unavailable)

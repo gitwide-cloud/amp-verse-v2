@@ -421,6 +421,15 @@ impl Engine for Manager {
                 m
             })
             .chain(app_updates::methods())
+            .map(|mut spec| {
+                if matches!(
+                    spec.name.as_str(),
+                    "app_status" | "app_check" | "app_install" | "list" | "enable" | "disable"
+                ) {
+                    spec.allowed.push(OriginKind::Engine);
+                }
+                spec
+            })
             .collect(),
             topics: vec![
                 "addons.changed".into(),
@@ -448,6 +457,9 @@ impl Engine for Manager {
         Ok(())
     }
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="server") {
+            return Outcome::error(ErrorCode::Denied, "Access was denied.");
+        }
         if let Some(reply) = app_updates::route(&req, ctx).await {
             return reply;
         }
