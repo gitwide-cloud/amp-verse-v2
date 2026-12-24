@@ -81,10 +81,20 @@
   // The chosen add-on: the one tapped, else the first.
   const chosen = $derived(list.find(a => a.id === sel) ?? (bundled.some(m => m.id === sel) ? null : list[0] ?? null))
   const chosenBundled = $derived(chosen ? null : bundled.find(m => m.id === sel) ?? bundled[0] ?? null)
+  // What the add-on itself prints (issue 187): shown here instead of a console window on Windows.
+  let output: { t: number, text: string }[] = $state([])
+  let outputMissing = $state(false)
   $effect(() => {
-    const a = chosen; calls = []
-    if (a && showLog) call<AddonCall[]>('addons', 'log', { id: a.id }).then(c => (calls = c.slice(-30).reverse())).catch(() => {})
+    const a = chosen; calls = []; output = []; outputMissing = false
+    if (a && showLog) {
+      call<AddonCall[]>('addons', 'log', { id: a.id }).then(c => (calls = c.slice(-30).reverse())).catch(() => {})
+      call<{ lines: { t: number, text: string }[] }>('addons', 'output', { id: a.id, lines: 200 }).then(o => (output = o.lines)).catch(() => (outputMissing = true))
+    }
   })
+  onMount(() => listen(['addons.output'], ev => {
+    const d = ev.data as { id: string, line: { t: number, text: string } }
+    if (showLog && d.id === chosen?.id) output = [...output.slice(-199), d.line]
+  }))
 
   type Tag = { text: string, kind: 'official' | 'community' | 'builtin' | 'update' }
   const tagOf = (a: AddonInfo): Tag => a.state === 'update_ready' ? { text: 'Update', kind: 'update' }
@@ -296,6 +306,10 @@
                   {#each calls as c}<li><span>{new Date(c.unix_ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</span><b>{c.method}</b><span class:badtxt={c.outcome !== 'ok'}>{c.outcome}</span><span>{c.elapsed_ms} ms</span></li>{/each}
                 </ol>
               {:else}<p class="dim">Nothing yet.</p>{/if}
+              <h3 class="amp-label">What it printed</h3>
+              {#if output.length}
+                <pre class="out" aria-label="{a.name} output">{output.map(l => `${new Date(l.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}  ${l.text}`).join('\n')}</pre>
+              {:else}<p class="dim">{outputMissing ? 'Its output shows here after the next update (instead of a separate window).' : 'Nothing printed.'}</p>{/if}
             {/if}
 
             <div class="dacts">
@@ -451,6 +465,7 @@
   .mine { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
   .row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--amp-panel); border: 1px solid var(--amp-line); border-radius: var(--amp-radius-md); transition: background var(--amp-dur-fast) var(--amp-ease-out), border-color var(--amp-dur-fast) var(--amp-ease-out); }
+  .out { margin: 0; max-height: 240px; overflow: auto; padding: 10px; border-radius: var(--amp-radius); background: var(--amp-field); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--amp-text-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
   .row.cur { background: var(--amp-selected); border-color: color-mix(in srgb, var(--amp-accent) 45%, transparent); }
   .pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
