@@ -113,7 +113,7 @@
     }
   }
 
-  const pwProblem = $derived(!pw1 ? '' : pw1.length < 12 ? 'Use at least 12 characters.' : pw2 && pw1 !== pw2 ? 'The two passwords don\'t match.' : '')
+  const pwProblem = $derived(!pw1 ? '' : pw1.length < 6 ? 'Use at least 6 characters.' : pw2 && pw1 !== pw2 ? 'The two passwords don\'t match.' : '')
   async function setControl() {
     if (pwProblem || pw1 !== pw2) return
     try { await call('remote', 'enable_control', { password: pw1 }); controlNote = 'Control from other devices is on. They\'ll ask for this password.'; pw1 = ''; pw2 = ''; controlOn = true; controlForm = false }
@@ -214,7 +214,7 @@
         {#if controlForm}
           <p class="hint">Your own phone or another computer on this network can then control AMP Verse fully. Setting a new password replaces the old one.</p>
           <div class="pw">
-            <input type="password" autocomplete="new-password" bind:value={pw1} placeholder="New password (12 or more characters)" aria-label="New password for control from other devices" />
+            <input type="password" autocomplete="new-password" bind:value={pw1} placeholder="New password (6 or more characters)" aria-label="New password for control from other devices" />
             <input type="password" autocomplete="new-password" bind:value={pw2} placeholder="Type it again" aria-label="Type the password again" />
             <button class="amp-btn primary" disabled={!pw1 || !!pwProblem || pw1 !== pw2} onclick={setControl}>Turn on</button>
           </div>

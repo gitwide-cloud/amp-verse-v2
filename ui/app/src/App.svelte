@@ -21,6 +21,7 @@
   import { scans } from './lib/scans.svelte'
   import ScanChip from './components/ScanChip.svelte'
   import OpenedFile from './components/OpenedFile.svelte'
+  import FirstRun from './components/FirstRun.svelte'
   import ConnectionCover from './components/ConnectionCover.svelte'
   import { taskbarIcon } from './lib/taskbar.svelte'
 
@@ -142,6 +143,7 @@
   {#if route !== 'music'}<PlayerBar />{/if}
 <ScanChip />
 <OpenedFile />
+<FirstRun />
 <ConnectionCover />
 </div>
 
