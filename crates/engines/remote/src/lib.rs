@@ -319,9 +319,11 @@ impl Remote {
             let engine = cmd["engine"].as_str().ok_or_else(bad)?;
             let method = cmd["method"].as_str().ok_or_else(bad)?;
             let allowed = match engine {
+                "library" => method == "song",
                 "player" => matches!(
                     method,
                     "state"
+                        | "settings"
                         | "position"
                         | "queue"
                         | "play"
@@ -358,7 +360,26 @@ impl Remote {
                 return Err(denied());
             }
             self.authenticate(ctx, ip, cmd["password"].as_str().ok_or_else(denied)?)?;
-            return ok(ctx.ask(engine, method, &cmd["params"]).await);
+            let result = ok(ctx.ask(engine, method, &cmd["params"]).await)?;
+            if engine == "library" {
+                // Never forward filesystem paths, raw tags or preparation data.
+                let art = ok(ctx
+                    .ask(
+                        "library",
+                        "artwork",
+                        json!({"id":cmd["params"]["id"],"size":256}),
+                    )
+                    .await)
+                .ok()
+                .filter(|v| {
+                    v.as_str()
+                        .is_some_and(|s| s.starts_with("data:image/png;base64,"))
+                });
+                return Ok(
+                    json!({"title":result["title"].as_str(),"artist":result["tags"]["artist"].as_str(),"art":art}),
+                );
+            }
+            return Ok(result);
         }
         match &r.origin {
             Origin::LocalUi if !matches!(m, "discord_command" | "guest_command") => {}
