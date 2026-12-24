@@ -601,6 +601,107 @@ fn mobile_vault_rejects_wrong_device_and_corrupt_secrets() {
 }
 
 #[tokio::test]
+async fn controller_media_requires_a_local_grant_on_every_page_and_chunk() {
+    let profile = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), profile.path().to_owned());
+    ctx.settings()
+        .set(json!({"remote":{"mode":"direct"}}))
+        .unwrap();
+    let mut host = Server::new(true);
+    host.auth = Some(auth::Auth::open(profile.path()).unwrap());
+    let key = auth::device_key().unwrap();
+    let id = host
+        .registry()
+        .unwrap()
+        .register(
+            &STANDARD.encode(key.verifying_key().to_bytes()),
+            Some("Fixture"),
+            now(),
+        )
+        .unwrap();
+    let addr = "192.168.0.2:18791".parse().unwrap();
+    let packet = |method: &str, params: Value| auth::sign(&key, &id, method, params, now());
+    let sync = || packet("sync", json!({"since":0,"catalog_offset":0}));
+    let stream = || packet("stream", json!({"id":"song","offset":0}));
+    let grant = |on: bool| Request {
+        id: 1,
+        engine: "server".parse().unwrap(),
+        method: "set_controller_media".into(),
+        params: json!({"device":id,"on":on}),
+        origin: Origin::LocalUi,
+    };
+    let tone = amp_pcm::tone();
+    fake.replies.lock().unwrap().extend([
+        ("library.song".into(),Outcome::Ok(json!({"path":tone.path()}))),
+        ("library.share_catalog".into(),Outcome::Ok(json!({"revision":"one","total":1,"songs":[{"id":"song","title":"Tone","size":16044}]}))),
+        ("remote.apply_control".into(),Outcome::Ok(Value::Null)),
+    ]);
+    assert_eq!(host.registry().unwrap().devices()[0]["media_access"], false);
+    host.registry().unwrap().set_role(&id, "admin").unwrap();
+    for denied_packet in [
+        sync(),
+        stream(),
+        packet("set_controller_media", grant(true).params),
+    ] {
+        assert_eq!(
+            host.incoming(&ctx, addr, &denied_packet)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
+    let mut untrusted = grant(true);
+    untrusted.origin = Origin::Engine {
+        engine: "remote".parse().unwrap(),
+    };
+    assert!(host.run(&ctx, untrusted).await.is_err());
+    assert!(Server::new(false).run(&ctx, grant(true)).await.is_err());
+    host.run(&ctx, grant(true)).await.unwrap();
+    host.auth = Some(auth::Auth::open(profile.path()).unwrap());
+    assert_eq!(host.registry().unwrap().devices()[0]["media_access"], true);
+    let reply = host.incoming(&ctx, addr, &sync()).await.unwrap();
+    assert!(reply.get("remote").is_none());
+    assert_eq!(reply["catalog"]["songs"][0]["title"], "Tone");
+    let reply = host.incoming(&ctx, addr, &stream()).await.unwrap();
+    assert_eq!(
+        STANDARD.decode(reply["data"].as_str().unwrap()).unwrap(),
+        std::fs::read(tone.path()).unwrap()
+    );
+    for packet in [sync(), stream()] {
+        assert!(
+            host.incoming(&ctx, "203.0.113.2:1234".parse().unwrap(), &packet)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        host.incoming(&ctx, addr, &packet("has_song", json!({"id":"song"})))
+            .await
+            .is_err()
+    );
+    host.run(&ctx, grant(false)).await.unwrap();
+    assert!(host.incoming(&ctx, addr, &stream()).await.is_err());
+    assert!(host.incoming(&ctx, addr, &sync()).await.is_err());
+    host.incoming(
+        &ctx,
+        addr,
+        &packet(
+            "control",
+            json!({"engine":"player","method":"pause","params":{}}),
+        ),
+    )
+    .await
+    .unwrap();
+    host.run(&ctx, grant(true)).await.unwrap();
+    host.registry().unwrap().revoke(&id).unwrap();
+    assert_eq!(host.registry().unwrap().devices()[0]["media_access"], false);
+    assert!(host.run(&ctx, grant(true)).await.is_err());
+    assert!(host.incoming(&ctx, addr, &stream()).await.is_err());
+}
+
+#[tokio::test]
 async fn signed_controller_and_admin_are_distinct_and_revocable() {
     let profile = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());
@@ -702,4 +803,20 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
         18790
     );
     core.stop().await;
+}
+
+#[tokio::test]
+async fn android_lan_permission_waits_for_approval_and_fails_closed() {
+    for reply in [None, Some("denied"), Some("ok")] {
+        let err = request_lan_permission(move || reply.map(str::to_owned))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Denied);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pending = tokio::spawn(request_lan_permission(move || rx.recv().ok()));
+    tokio::task::yield_now().await;
+    assert!(!pending.is_finished());
+    tx.send("granted".to_owned()).unwrap();
+    pending.await.unwrap().unwrap();
 }

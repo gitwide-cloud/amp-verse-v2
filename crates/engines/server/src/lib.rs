@@ -26,6 +26,22 @@ type Result<T> = std::result::Result<T, ApiError>;
 fn bad() -> ApiError {
     ApiError::new(ErrorCode::BadParams, "Check the server parameters.")
 }
+#[cfg(any(test, target_os = "android"))]
+async fn request_lan_permission(
+    prompt: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Result<()> {
+    // The Android callback waits for a human. Keep Tokio workers and multicast free.
+    let response = tokio::task::spawn_blocking(prompt)
+        .await
+        .map_err(|_| failed())?;
+    if response.as_deref() == Some("granted") {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        ErrorCode::Denied,
+        "Allow Local network in Android Settings → Apps → AMP Verse → Permissions, then try again.",
+    ))
+}
 fn denied() -> ApiError {
     ApiError::new(ErrorCode::Denied, "Access was denied.")
 }
@@ -314,6 +330,17 @@ impl Server {
                 "admin_claim" | "admin_unlock" | "admin" => {
                     return self.admin_action(ctx, &device, peer.ip(), method, p).await;
                 }
+                "sync" | "stream" if self.registry()?.controller_media(&device)? => {
+                    // A controller never gains the partner's other routes or remote addresses.
+                    if method == "stream" {
+                        return stream(ctx, p).await;
+                    }
+                    let mut page = sync_page(ctx, parse(p)?).await?;
+                    if let Some(fields) = page.as_object_mut() {
+                        fields.remove("remote");
+                    }
+                    return Ok(page);
+                }
                 "control" => {}
                 _ => return Err(denied()),
             }
@@ -578,6 +605,11 @@ impl Server {
         if !matches!(r.origin, Origin::LocalUi) {
             return Err(denied());
         }
+        #[cfg(target_os = "android")]
+        if !self.host && matches!(m, "discover" | "pair_lan" | "connect") {
+            let plugin = MOBILE_VAULT.get().ok_or_else(failed)?;
+            request_lan_permission(move || plugin(json!({"lanPermission":true}))).await?;
+        }
         match m {
             "discover" if !self.host => {
                 #[cfg(target_os = "android")]
@@ -642,6 +674,13 @@ impl Server {
                 json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":if self.host{json!(ctx.data_dir().join("admin.phc").exists())}else{ctx.settings().get()["admin_set"].clone()},"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
             ),
             _ if !self.host => Err(denied()),
+            // Keep this out of manage(), which also serves network admin requests.
+            "set_controller_media" => {
+                let grant: Grant = parse(p)?;
+                self.registry()?
+                    .set_controller_media(&grant.device, grant.on)?;
+                Ok(Value::Null)
+            }
             "launcher_status" => self.launcher_status(ctx),
             "set_launcher" => self.set_launcher(ctx, p).await,
             "pair_start" => self.invite(ctx).await,
@@ -770,6 +809,7 @@ impl Engine for Server {
                 "discover",
                 "unpair",
                 "set_role",
+                "set_controller_media",
                 "admin",
                 "admin_claim",
                 "admin_unlock",
@@ -797,7 +837,11 @@ impl Engine for Server {
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
-                s.timeout_ms = if m == "discover" { 4000 } else { 130000 };
+                s.timeout_ms = if m == "discover" && !cfg!(target_os = "android") {
+                    4000
+                } else {
+                    130000
+                };
                 if matches!(
                     m,
                     "incoming"

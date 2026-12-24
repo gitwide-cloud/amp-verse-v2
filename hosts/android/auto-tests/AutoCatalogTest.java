@@ -14,6 +14,7 @@ public final class AutoCatalogTest {
         calls.add(call+":"+params.optString("id",params.optString("episode","")));
         switch(call){
             case "core.manifest":return manifest;
+            case "library.song":return obj("title","Background27");
             case "library.auto_page":return obj("total",songs.length(),"songs",songs);
             case "playlists.list":
                 return new JSONArray().put(obj("id","p","name","Friday Night"))
@@ -31,6 +32,22 @@ public final class AutoCatalogTest {
 
     public static void main(String[] args){
         AutoCatalog model=new AutoCatalog(AutoCatalogTest::core);
+        AutoProjection projection=new AutoProjection();
+        assert !projection.join("com.android.systemui","phone");
+        assert !projection.active();
+        assert projection.join(AutoProjection.PACKAGE,"car");
+        long token=projection.generation();
+        assert !projection.join(AutoProjection.PACKAGE,"browser");
+        assert !projection.leave("car");
+        assert projection.current(token);
+        assert projection.leave("browser");
+        assert !projection.current(token);
+        assert projection.join(AutoProjection.PACKAGE,"again");
+        assert !projection.current(token);
+        assert model.playbackTitle(obj("song","tone"),"").equals("Background27");
+        assert model.playbackTitle(obj("song","tone"),"tone").isEmpty();
+        assert model.playbackTitle(obj("song","file:7","title","From file"),"").equals("From file");
+        assert model.playbackTitle(obj("song","tone","book",obj()),"").isEmpty();
         assert model.root().size()==2;
         for(String id:Arrays.asList("podcasts","bookshelf","dj.ai")) manifest.put(obj("id",id));
         assert model.root().size()==4;

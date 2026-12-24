@@ -30,10 +30,27 @@ import java.util.concurrent.ConcurrentHashMap
 class UpdateProvider : FileProvider()
 
 @TauriPlugin(permissions = [
+    Permission(strings = ["android.permission.ACCESS_LOCAL_NETWORK"], alias = "lan"),
     Permission(strings = ["android.permission.READ_MEDIA_AUDIO"], alias = "music"),
     Permission(strings = ["android.permission.READ_EXTERNAL_STORAGE"], alias = "legacyMusic")
 ])
 class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
+    private fun lanAllowed() =
+        android.os.Build.VERSION.SDK_INT < 37 || activity.applicationInfo.targetSdkVersion < 37 ||
+            activity.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") ==
+                PackageManager.PERMISSION_GRANTED
+
+    @Command
+    fun lanPermission(invoke: Invoke) {
+        if (lanAllowed()) return lanResult(invoke)
+        requestPermissionForAlias("lan", invoke, "lanResult")
+    }
+
+    @PermissionCallback
+    fun lanResult(invoke: Invoke) {
+        invoke.resolveObject(if (lanAllowed()) "granted" else "denied")
+    }
+
     private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
     @Command
     fun deviceKey(invoke: Invoke) {
