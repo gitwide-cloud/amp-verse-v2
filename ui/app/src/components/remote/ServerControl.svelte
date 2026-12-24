@@ -8,6 +8,7 @@
   import { onMount } from 'svelte'
   import { Icon } from '@amp/kit'
   import { call, EngineError } from '../../lib/engine'
+  import { hostCommand, inApp } from '@amp/api'
 
   interface Status { host: boolean, paired: boolean, address: string | null, name?: string, admin_set?: boolean, admin?: boolean }
   interface Found { name: string, address: string, fingerprint: string, version: string }
@@ -61,6 +62,24 @@
     catch (e) { say(e instanceof EngineError && e.code === 'not_implemented' ? 'Pairing by tapping arrives with the next update.' : 'Couldn\'t pair. Make sure both are on the same Wi-Fi.') }
     pairingWith = null
   }
+  // The server's own screens, inside this app: everything you'd see sitting at the server (issue 207).
+  // The server hands out a short-lived sign-in for its web screens; the app opens them in its own
+  // window and checks the server's certificate against the one it paired with.
+  let opening = $state(false)
+  async function openServer() {
+    opening = true
+    try {
+      const s = await call<{ url: string, fingerprint: string }>('server', 'ui_session', {})
+      const name = status?.name ?? 'Your server'
+      if (inApp()) await hostCommand('open_server_ui', { url: s.url, fingerprint: s.fingerprint, name })
+      else window.open(s.url, '_blank', 'noopener')
+    } catch (e) {
+      say(e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code)
+        ? 'Opening the server\'s screens from here arrives with the next update.'
+        : (e as Error).message || 'Couldn\'t open the server.')
+    }
+    opening = false
+  }
   async function unpair() {
     try { await call('server', 'unpair'); await load() } catch { say('Couldn\'t forget the server.') }
   }
@@ -113,7 +132,10 @@
         <h2 id="srv">{paired ? status.name ?? 'Your AMP Verse server' : 'Your AMP Verse server'}</h2>
         <span class="meta">{!paired ? 'Not paired' : lost ? 'Can\'t reach it right now' : admin ? 'Paired · admin' : 'Paired'}</span>
       </div>
-      {#if paired}<button class="amp-btn small" onclick={unpair}>Forget</button>{/if}
+      {#if paired}
+        <button class="amp-btn small primary" disabled={opening || lost} onclick={openServer}>{opening ? 'Opening…' : `Open ${status.name ?? 'server'}`}</button>
+        <button class="amp-btn small" onclick={unpair}>Forget</button>
+      {/if}
     </div>
 
     {#if !paired}
