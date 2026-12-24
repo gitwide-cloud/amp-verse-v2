@@ -177,6 +177,11 @@ pub struct Scan {
     pub updated: usize,
     pub removed: usize,
     pub queued: usize,
+    pub skipped_folders: usize,
+    pub skipped_paths: Vec<String>,
+    pub skipped_files: usize,
+    #[ts(type = "string | null")]
+    pub code: Option<amp_engine_sdk::ErrorCode>,
     pub message: Option<String>,
 }
 #[derive(Deserialize, TS)]
