@@ -408,3 +408,121 @@ async fn queue_excludes_skips_but_explicit_single_still_plays() {
     assert_eq!(call(&mut p, &ctx, "state", json!({})).await["song"], "b");
     p.stop().await;
 }
+
+#[test]
+fn seeded_order_preserves_duplicates_and_restores_current_occurrence() {
+    use rand::{SeedableRng, rngs::StdRng};
+    let mut rng = StdRng::seed_from_u64(130);
+    let ids: Vec<String> = ["one", "two", "three", "four", "five"]
+        .map(String::from)
+        .into();
+    let mut m = Mixer {
+        ids: ids.clone(),
+        ..Default::default()
+    };
+    m.settings.shuffle = true;
+    m.reorder(true, &mut rng);
+    assert_ne!(m.ids, ids);
+    let mut order = m.original.clone();
+    order.sort();
+    assert_eq!(order, [0, 1, 2, 3, 4]);
+    m.index = 2;
+    let current = m.ids[m.index].clone();
+    m.settings.shuffle = false;
+    m.reorder(false, &mut rng);
+    assert_eq!(m.ids, ids);
+    assert_eq!(m.ids[m.index], current);
+    m.ids = vec!["a".into(), "b".into(), "a".into(), "c".into()];
+    m.index = 1;
+    m.settings.shuffle = true;
+    m.reorder(false, &mut rng);
+    assert_eq!(&m.ids[..2], ["a", "b"]);
+    m.index = m.original.iter().position(|i| *i == 2).unwrap();
+    m.settings.shuffle = false;
+    m.reorder(false, &mut rng);
+    assert_eq!(m.index, 2);
+    assert_eq!(m.ids, ["a", "b", "a", "c"]);
+}
+#[test]
+fn automatic_repeat_wraps_and_loops_in_audio_callback() {
+    let tone = || Clip {
+        samples: vec![0.1; 32],
+        lufs: None,
+    };
+    let mut m = Mixer {
+        ids: (1..=5).map(|i| i.to_string()).collect(),
+        index: 4,
+        status: Status::Playing,
+        current: Some(tone()),
+        ..Default::default()
+    };
+    assert_eq!(m.successor(), None);
+    m.settings.crossfade = 0.;
+    m.settings.repeat = Repeat::All;
+    m.next = Some(tone());
+    m.render(&mut [0.; 32]);
+    assert_eq!(m.index, 0);
+    m.settings.repeat = Repeat::One;
+    m.render(&mut [0.; 70]);
+    assert_eq!((m.index, m.frame), (0, 3));
+}
+#[tokio::test]
+async fn modes_survive_restart_and_announce() {
+    let core = Arc::new(FakeCore::default());
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    call(&mut p, &ctx, "set_shuffle", json!({"on":true})).await;
+    call(&mut p, &ctx, "set_repeat", json!({"mode":"all"})).await;
+    assert_eq!(
+        core.events.lock().unwrap().last().unwrap().data["repeat"],
+        "all"
+    );
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    let state = call(&mut p, &ctx, "state", json!({})).await;
+    assert_eq!(state["shuffle"], true);
+    assert_eq!(state["repeat"], "all");
+}
+
+#[tokio::test]
+async fn list_modes_never_reintroduce_skipped_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.skipped".into(), Outcome::Ok(json!(["b"])));
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("playlists.set_options".into(), Outcome::Ok(Value::Null));
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    let req = Request {
+        id: 1,
+        origin: Origin::Engine {
+            engine: "playlists".parse().unwrap(),
+        },
+        engine: "player".parse().unwrap(),
+        method: "set_queue".into(),
+        params: json!({"list_id":"example","smart":false,"ids":["a","b","c","d"],"start":0,"shuffle":true,"repeat":"all"}),
+    };
+    p.run(req, &ctx).await.unwrap();
+    let first = call(&mut p, &ctx, "state", json!({})).await;
+    assert_eq!(first["repeat"], "all");
+    assert_eq!(first["shuffle"], true);
+    call(&mut p, &ctx, "set_shuffle", json!({"on":false})).await;
+    let q = call(&mut p, &ctx, "queue", json!({})).await;
+    assert_eq!(q["ids"], json!(["a", "c", "d"]));
+    assert_eq!(
+        q["ids"][q["start"].as_u64().unwrap() as usize],
+        first["song"]
+    );
+    assert_eq!(
+        core.calls.lock().unwrap().last().unwrap().params["id"],
+        "example"
+    );
+}

@@ -78,8 +78,27 @@ pub enum Status {
     #[default]
     Stopped,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+#[derive(Deserialize, TS)]
+pub struct SetShuffle {
+    pub on: bool,
+}
+#[derive(Deserialize, TS)]
+pub struct SetRepeat {
+    pub mode: Repeat,
+}
 #[derive(Serialize, TS)]
 pub struct State {
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub repeat_all_available: bool,
     pub state: Status,
     pub part: StemPart,
     pub song: Option<String>,
@@ -98,6 +117,8 @@ pub struct Queue {
 #[derive(Serialize, Deserialize, Clone, TS)]
 #[serde(default)]
 pub struct Settings {
+    pub shuffle: bool,
+    pub repeat: Repeat,
     pub volume: f32,
     pub device_id: String,
     pub crossfade: f64,
@@ -107,6 +128,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            shuffle: false,
+            repeat: Repeat::Off,
             volume: 1.,
             device_id: "default".into(),
             crossfade: 8.,

@@ -532,6 +532,7 @@ dependencies = [
  "async-trait",
  "cpal",
  "ebur128",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "tempfile",

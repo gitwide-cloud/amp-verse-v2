@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+rand="0.8"
 amp-engine-sdk = { path="../../amp-engine-sdk" }
 async-trait = "0.1"
 serde = { version="1", features=["derive"] }
