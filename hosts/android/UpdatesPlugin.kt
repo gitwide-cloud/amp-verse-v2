@@ -123,6 +123,26 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolveObject(if (allowed()) "granted" else "denied")
     }
 
+    @Command
+    fun mediaEvent(invoke: Invoke) {
+        val args=invoke.getArgs()
+        val topic=args.getString("topic")
+        val data=args.getJSONObject("data")
+        mainHandler.post {
+            AmpPlaybackService.event(activity.applicationContext,topic,data)
+            if (topic=="player.state" && data.optString("state")=="playing" &&
+                android.os.Build.VERSION.SDK_INT >= 33 && !activity.isFinishing &&
+                activity.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                val prefs=activity.getSharedPreferences("amp-media",Activity.MODE_PRIVATE)
+                if(!prefs.getBoolean("asked",false)) {
+                    prefs.edit().putBoolean("asked",true).apply()
+                    activity.requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"),127)
+                }
+            }
+        }
+        invoke.resolveObject(true)
+    }
+
     private val services = ConcurrentHashMap<String, IAmpAddon>()
     private val connections = ConcurrentHashMap<String, ServiceConnection>()
     private val worker = java.util.concurrent.Executors.newFixedThreadPool(4)
