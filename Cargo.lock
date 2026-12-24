@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "amp-bookshelf"
-version = "2.0.0-alpha.28"
+version = "2.0.0-alpha.27"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",
@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-bookshelf"
-version = "2.0.0-alpha.28"
+version = "2.0.0-alpha.27"
 dependencies = [
  "amp-bookshelf",
  "amp-standalone",
