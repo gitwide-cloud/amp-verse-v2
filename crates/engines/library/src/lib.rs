@@ -852,6 +852,7 @@ impl Engine for LibraryEngine {
                 if matches!(
                     name,
                     "song"
+                        | "stats"
                         | "folders"
                         | "songs"
                         | "artwork"

@@ -7,10 +7,19 @@ use std::{
 
 pub trait LauncherHost: Send + std::marker::Sync {
     fn snapshot(&self) -> Value;
+    fn web_asset(&self, _path: &str) -> Option<(String, Vec<u8>)> {
+        None
+    }
     fn startup(&self, set: Option<bool>) -> std::io::Result<bool>;
     fn replace(&self, listener: TcpListener);
 }
 static HOST: OnceLock<std::sync::Arc<dyn LauncherHost>> = OnceLock::new();
+pub(super) fn web_asset(path: &str) -> Option<(String, Vec<u8>)> {
+    HOST.get()?.web_asset(path)
+}
+pub(super) fn has_web_assets() -> bool {
+    web_asset("index.html").is_some()
+}
 pub fn register_launcher(host: std::sync::Arc<dyn LauncherHost>) {
     let _ = HOST.set(host);
 }
@@ -131,10 +140,12 @@ impl Server {
             ctx.settings().set(cfg)?;
             if lan_changed && change.lan_enabled == Some(true) {
                 self.advertisement = None;
+                self.web = None;
                 self.listener = None;
                 self.listen(ctx).await?;
             } else if change.lan_enabled == Some(false) {
                 self.advertisement = None;
+                self.web = None;
                 self.listener = None;
             } else if renamed
                 && let (Some(ad), Some(listener)) = (&self.advertisement, &self.listener)

@@ -634,3 +634,11 @@ Only the local UI of the server host can request these methods. The ordinary adm
 
 On Windows use --background for a hidden launcher or --console for console diagnostics. AMP_CONSOLE=1 also enables console logging. The current UTC log is logs/server.log. Daily archives use server.YYYY-MM-DD.log, retained for seven days including today. Linux builds for desktop sessions can opt into the GTK tray with --features linux-tray. The ordinary Linux package runs headless without GTK.
 On paired clients, server.remote_status refreshes admin_set over signed, pinned LAN requests at most once every 30 seconds. Offline or older servers retain the last known value. The flag is informational and grants no admin access.
+
+### Paired in-app server view
+
+From a paired LAN client, call `server.ui_session {}` and pass its `{url, fingerprint}` to the native `open_server_ui` command with `name`. The fragment may change to another in-app route. Never save, log, or open the URL in a browser. The URL is useless without the separate proof held by the native client. Opening a new link invalidates the previous pending client handoff.
+
+The server starts its dedicated LAN TLS listener at 18793 on demand, only when LAN access is enabled and the web host is installed. The pairing connection conveys a per-install constrained CA, server leaf pin and single-use proof. The native adapter validates the authority, address and SHA-256 leaf before each LAN HTTP and WSS connection. A 60-second ticket binds to the peer, IP and proof. Redemption redirects to the clean home URL with a 12-hour Secure HttpOnly SameSite=Strict cookie held inside Rust. Revoking or changing the device role invalidates its tickets and sessions. Disabling LAN closes the listener.
+
+Native windows reach a per-view loopback adapter with a one-time launch URL. Local app commands are disabled there. The adapter forwards no credentials from the browser and sends no pairing credentials back to it. Settings and management calls are denied by default. An admin session can use the allowlisted settings, folder and backup operations with the existing admin checks. Add-on installs, arbitrary file input, shell control and local server lifecycle calls are unavailable. The standalone PWA pairing, setup pages and media endpoints remain separate #132 work.

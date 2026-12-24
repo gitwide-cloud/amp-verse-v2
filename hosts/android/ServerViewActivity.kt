@@ -1,0 +1,66 @@
+package cloud.gitwide.ampverse.v2
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+
+// This activity has no Tauri bridge. Rust pins the leaf before HTTP and WebSocket traffic.
+class ServerViewActivity : Activity() {
+    private var browser: WebView? = null
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val address = intent.getStringExtra("view") ?: return finish()
+        val uri = android.net.Uri.parse(address)
+        if (uri.scheme != "http" || uri.host != "127.0.0.1" || uri.port !in 1024..65535 || uri.userInfo != null) return finish()
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
+        }
+        val bar = LinearLayout(this)
+        bar.addView(TextView(this).apply { text = intent.getStringExtra("title") }, LinearLayout.LayoutParams(0,-2,1f))
+        bar.addView(Button(this).apply {
+            text = "Done"
+            setOnClickListener { finish() }
+        })
+        column.addView(bar)
+        val view = WebView(this)
+        browser = view
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = false
+            allowFileAccess = false
+            allowContentAccess = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+        }
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                request.url.scheme != uri.scheme || request.url.encodedAuthority != uri.encodedAuthority
+        }
+        column.addView(view,LinearLayout.LayoutParams(-1,0,1f))
+        setContentView(column)
+        view.loadUrl(address)
+    }
+
+    @Deprecated("Support older devices")
+    override fun onBackPressed() {
+        val view = browser
+        if (view?.canGoBack() == true) view.goBack() else finish()
+    }
+    override fun onDestroy() {
+        browser?.stopLoading()
+        browser?.destroy()
+        browser = null
+        super.onDestroy()
+    }
+}

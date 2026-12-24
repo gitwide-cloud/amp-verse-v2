@@ -21,6 +21,43 @@ async fn pick_folder(app: tauri::AppHandle, title: String, start: Option<String>
     }).await.map_err(|_| "Couldn't open the folder picker.")?
 }
 
+#[cfg_attr(target_os="android",allow(unexpected_cfgs))]
+#[tauri::command]
+async fn open_server_ui(
+    window: tauri::WebviewWindow,
+    url: String,
+    fingerprint: String,
+    name: String,
+) -> Result<(), String> {
+    if window.label() != "main" { return Err("This view cannot open another server.".into()) }
+    #[cfg(not(any(target_os="android",feature="server",feature="full")))]
+    {
+        let _=(url,fingerprint,name);
+        Err("Server views require the Server feature.".into())
+    }
+    #[cfg(any(target_os="android",feature="server",feature="full"))]
+    {
+        let view=amp_common::open_server_view(&url,&fingerprint).await.map_err(|e|e.message)?;
+        let title:String=name.chars().filter(|c| !c.is_control()).take(48).collect();
+        #[cfg(target_os="android")]
+        {
+            use tauri::{Wry,plugin::PluginHandle};
+            window.state::<PluginHandle<Wry>>().run_mobile_plugin_async::<String>("openServerView",serde_json::json!({"view":view,"title":title}))
+                .await.map(|_|()).map_err(|_|"Could not open the server view.".to_owned())
+        }
+        #[cfg(not(target_os="android"))]
+        {
+            let local=tauri::Url::parse(&view).map_err(|_|"Invalid view URL.")?;
+            let origin=local.origin();
+            let label=format!("server-view-{}",local.port().ok_or("Invalid view URL.")?);
+            tauri::WebviewWindowBuilder::new(window.app_handle(),label,tauri::WebviewUrl::External(local))
+                .title(title).incognito(true)
+                .on_navigation(move |next| next.origin()==origin)
+                .build().map(|_|()).map_err(|_|"Could not open the server view.".to_owned())
+        }
+    }
+}
+
 #[tauri::command]
 async fn api_send(
     envelope: Envelope,
@@ -28,6 +65,7 @@ async fn api_send(
     topics: State<'_, Topics>,
     window: tauri::WebviewWindow,
 ) -> Result<(), &'static str> {
+    if window.label() != "main" { return Err("Local API access denied.") }
     if let Some(req) = topics.receive(envelope)? {
         #[cfg(target_os="android")]
         if req.engine.as_str()=="library"
@@ -51,13 +89,22 @@ pub fn run() {
         builder
             .plugin(tauri_plugin_dialog::init())
             .manage(taskbar::Frames::default())
-            .invoke_handler(tauri::generate_handler![
-                api_send, opened::take_opened_file,
+            .invoke_handler({
+            let main=tauri::generate_handler![
+                api_send, open_server_ui, opened::take_opened_file,
                 pick_folder,
                 taskbar::set_taskbar_icon
-            ]);
+            ];
+            move |invoke:tauri::ipc::Invoke<tauri::Wry>| {
+                if invoke.message.webview_ref().label()!="main" {
+                    invoke.resolver.reject("Host commands are unavailable here.");
+                    return true;
+                }
+                main(invoke)
+            }
+        });
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, opened::take_opened_file, opened::take_pair_link, mobile::pick_folder, mobile::request_media_permission]);
+    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, open_server_ui, opened::take_opened_file, opened::take_pair_link, mobile::pick_folder, mobile::request_media_permission]);
     builder
         .manage(Topics::default())
         .setup(|app| {
@@ -79,7 +126,7 @@ pub fn run() {
                 loop {
                     match events.recv().await {
                         Ok(event) if handle.state::<Topics>().accepts(&event.topic) => {
-                            if handle.emit("api", Envelope::Announcement(event)).is_err() {
+                            if handle.emit_to("main","api", Envelope::Announcement(event)).is_err() {
                                 break;
                             }
                         }

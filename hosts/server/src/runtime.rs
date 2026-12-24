@@ -35,6 +35,18 @@ pub struct Shared {
 }
 #[cfg(any(feature = "server", feature = "full"))]
 impl amp_common::launcher::LauncherHost for Shared {
+    fn web_asset(&self, path: &str) -> Option<(String, Vec<u8>)> {
+        if path.contains("..") || path.contains('\\') || path.starts_with('/') {
+            return None;
+        }
+        let file = Assets::get(path)?;
+        Some((
+            mime_guess::from_path(path)
+                .first_or_octet_stream()
+                .to_string(),
+            file.data.into_owned(),
+        ))
+    }
     fn snapshot(&self) -> Value {
         self.info.lock().unwrap().clone()
     }

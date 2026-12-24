@@ -77,7 +77,7 @@ try {
         }
     }
     Copy-Item generated-aidl/cloud/gitwide/ampverse/addon/*.java -Destination $kotlin -Force
-    Copy-Item -LiteralPath UpdatesPlugin.kt,AmpPlaybackService.kt,OpenedFile.kt,PairDiscovery.kt -Destination $kotlin -Force
+    Copy-Item -LiteralPath UpdatesPlugin.kt,AmpPlaybackService.kt,OpenedFile.kt,PairDiscovery.kt,ServerViewActivity.kt -Destination $kotlin -Force
     $allowDj=($Edition -eq "full").ToString().ToLowerInvariant()
     "package cloud.gitwide.ampverse.v2`ninternal const val allowDj = $allowDj" | Set-Content "$kotlin/OpenEdition.kt" -Encoding utf8NoBOM
     if (!$xml.Contains(".OpenPlayer")) {
@@ -163,6 +163,14 @@ android.defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJ
     </application>')
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
+    if (!$xml.Contains("cloud.gitwide.ampverse.v2.ServerViewActivity")) {
+        $xml=$xml.Replace("</application>", '<activity android:name="cloud.gitwide.ampverse.v2.ServerViewActivity" android:exported="false" android:excludeFromRecents="true" /></application>')
+        if (!$xml.Contains("android:networkSecurityConfig")) {
+            $xml=$xml.Replace("<application ", '<application android:networkSecurityConfig="@xml/amp_network" ')
+        }
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
+    '<network-security-config><base-config cleartextTrafficPermitted="false"/><domain-config cleartextTrafficPermitted="true"><domain>127.0.0.1</domain></domain-config></network-security-config>' | Set-Content -LiteralPath "gen/android/app/src/main/res/xml/amp_network.xml" -Encoding utf8NoBOM
     [xml]$parsed=Get-Content -LiteralPath $manifest -Raw
     if (!$parsed.manifest.application) { throw "Invalid Android application manifest" }
     $media = @($parsed.manifest.application.service | Where-Object { $_.name -eq 'cloud.gitwide.ampverse.v2.AmpPlaybackService' })

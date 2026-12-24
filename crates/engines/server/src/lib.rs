@@ -7,6 +7,10 @@ mod commands;
 mod companion;
 mod discovery;
 mod pair_link;
+mod web_ca;
+mod web_grants;
+mod web_server;
+pub mod web_view;
 pub use pair_link::parse_pair_link;
 pub mod launcher;
 pub mod transport;
@@ -102,6 +106,7 @@ pub struct Server {
     sessions: std::collections::HashSet<String>,
     admin: access::Guard,
     peer: Option<Peer>,
+    web: Option<web_server::Gateway>,
     admin_status: Option<(std::time::Instant, Value)>,
     key: Option<SigningKey>,
     profile: PathBuf,
@@ -358,6 +363,9 @@ impl Server {
         if grant.is_some() {
             return Err(denied());
         }
+        if method == "ui_session" {
+            return self.issue_view(ctx, device, peer.ip()).await;
+        }
         if method == "admin_status" {
             if !local {
                 return Err(denied());
@@ -523,6 +531,9 @@ impl Server {
                 self.registry()?
                     .set_role(id, p["role"].as_str().ok_or_else(bad)?)?;
                 self.sessions.remove(id);
+                if let Some(web) = &self.web {
+                    web.revoke(id);
+                }
                 Ok(Value::Null)
             }
             "devices" => {
@@ -537,6 +548,9 @@ impl Server {
                 self.registry()?.revoke(&device)?;
                 self.sessions.remove(&device);
                 self.commands.revoke(&device);
+                if let Some(web) = &self.web {
+                    web.revoke(&device);
+                }
                 Ok(Value::Null)
             }
             "backups" => backup::list(&self.profile),
@@ -552,6 +566,14 @@ impl Server {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
+        if m == "web_admin" && caller == "server" && self.host {
+            let device = p["device"].as_str().ok_or_else(denied)?.to_owned();
+            let ip: IpAddr = parse(p["ip"].clone())?;
+            if !discovery::same_lan(ip) {
+                return Err(denied());
+            }
+            return self.admin_action(ctx, &device, ip, "admin", p).await;
+        }
         if m == "incoming" && caller == "server" && self.host {
             let addr: SocketAddr = parse(p["peer"].clone())?;
             let reply = self.incoming(ctx, addr, &p["packet"]).await;
@@ -571,6 +593,7 @@ impl Server {
                             | "admin_claim"
                             | "admin_unlock"
                             | "admin_status"
+                            | "ui_session"
                             | "stream"
                             | "genius_request"
                             | "has_song"
@@ -656,6 +679,21 @@ impl Server {
             request_lan_permission(move || plugin(json!({"lanPermission":true}))).await?;
         }
         match m {
+            "ui_session" if !self.host => {
+                let peer = self.peer.as_ref().ok_or_else(denied)?;
+                if !discovery::same_lan(peer.address.ip()) {
+                    return Err(denied());
+                }
+                let packet = auth::sign(
+                    self.key.as_ref().ok_or_else(denied)?,
+                    &peer.device,
+                    m,
+                    json!({}),
+                    now(),
+                );
+                let answer = transport::send(peer.address, &peer.certificate, packet).await?;
+                web_view::remember(peer.address.ip(), answer)
+            }
             "resolve_pair_link" if !self.host => self.cache.resolve(parse(p)?).await,
             "discover" if !self.host => {
                 #[cfg(target_os = "android")]
@@ -739,6 +777,7 @@ impl Server {
                 config["lan"] = json!(on);
                 ctx.settings().set(config)?;
                 self.advertisement = None;
+                self.web = None;
                 self.listener = None;
                 if on {
                     self.listen(ctx).await?;
@@ -856,6 +895,8 @@ impl Engine for Server {
                 "pair_lan",
                 "discover",
                 "resolve_pair_link",
+                "web_admin",
+                "ui_session",
                 "unpair",
                 "set_role",
                 "set_controller_media",
@@ -894,6 +935,7 @@ impl Engine for Server {
                 if matches!(
                     m,
                     "incoming"
+                        | "web_admin"
                         | "catalog_source"
                         | "fetch_catalog"
                         | "genius_request"
@@ -956,6 +998,7 @@ impl Engine for Server {
     async fn stop(&mut self) {
         self.poller = None;
         self.advertisement = None;
+        self.web = None;
         self.listener = None;
         self.key = None
     }
