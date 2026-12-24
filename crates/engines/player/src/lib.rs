@@ -411,6 +411,35 @@ impl Player {
         }
         let p = req.params;
         let name = req.method.as_str();
+        if name == "set_queue" {
+            let SetQueue {
+                mut ids,
+                mut start,
+                source,
+            } = parse(p)?;
+            if start >= ids.len().max(1) || ids.iter().any(String::is_empty) {
+                return Err(bad());
+            }
+            if !ids.is_empty() && source.as_deref() != Some("single") {
+                let skip: std::collections::HashSet<String> =
+                    match ctx.ask("library", "skipped", json!({"ids":ids})).await {
+                        Outcome::Ok(value) => parse(value)?,
+                        Outcome::Error(e) => return Err(e),
+                    };
+                start = ids[..start].iter().filter(|id| !skip.contains(*id)).count();
+                ids.retain(|id| !skip.contains(id));
+                if start >= ids.len() {
+                    start = 0
+                }
+            }
+            let mut m = self.mixer.lock().unwrap();
+            m.reset();
+            m.ids = ids;
+            m.index = start;
+            m.next = None;
+            m.changed(ctx, true);
+            return Ok(Value::Null);
+        }
         match name {
             "set_stem" => return self.set_stem(ctx, parse::<SetStem>(p)?.part),
             "play_episode" => {
@@ -533,16 +562,6 @@ impl Player {
                 }
                 m.rewind((seconds * RATE as f64).round() as usize);
                 ctx.announce("player.position", m.position())
-            }
-            "set_queue" => {
-                let SetQueue { ids, start } = parse(p)?;
-                if start >= ids.len().max(1) || ids.iter().any(String::is_empty) {
-                    return Err(bad());
-                }
-                m.reset();
-                m.ids = ids;
-                m.index = start;
-                queue = true
             }
             "enqueue" => {
                 let Enqueue { ids, position } = parse(p)?;

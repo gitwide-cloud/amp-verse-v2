@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 #[derive(Deserialize, TS)]
+pub struct SetSkip {
+    pub ids: Vec<String>,
+    pub skip: bool,
+}
+#[derive(Deserialize, TS)]
 pub struct FolderParams {
     pub path: String,
 }
@@ -12,6 +17,9 @@ pub struct Rescan {
 }
 #[derive(schemars::JsonSchema, Deserialize, TS)]
 pub struct Songs {
+    #[ts(optional)]
+    #[schemars(skip)]
+    pub skip: Option<bool>,
     #[ts(optional)]
     pub query: Option<String>,
     #[ts(optional)]
@@ -60,6 +68,8 @@ pub enum Match {
 }
 #[derive(schemars::JsonSchema, Serialize, TS)]
 pub struct SongRow {
+    #[schemars(skip)]
+    pub skip: bool,
     pub artist: Option<String>,
     pub bpm: Option<f64>,
     pub key: Option<String>,
@@ -184,6 +194,8 @@ pub struct ShareCatalog {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
+    #[serde(default)]
+    pub skip: bool,
     pub id: String,
     pub title: String,
     pub artist: Option<String>,

@@ -162,6 +162,21 @@ async fn folder_scan_search_edit_and_reopen() {
     saved.extensions.insert("energy".into(), json!(0.5));
     saved.extensions.insert("artwork_id".into(), json!(key));
     data::preparation::save(&root, Path::new("Tone 09.wav"), &saved).unwrap();
+    let ids: Vec<_> = e
+        .index
+        .locations
+        .iter()
+        .filter(|l| l.id != *id)
+        .take(2)
+        .map(|l| l.id.clone())
+        .chain([id.as_str().unwrap().to_owned()])
+        .collect();
+    let skip = json!({"ids":ids,"skip":true});
+    assert_eq!(
+        call(&mut e, &c, "set_skip", skip.clone()).await["changed"],
+        3
+    );
+    assert_eq!(call(&mut e, &c, "set_skip", skip).await["changed"], 0);
     let mut e = LibraryEngine::default();
     e.start(c.clone()).await.unwrap();
     finish_scan(&mut e, &c).await;
@@ -173,6 +188,22 @@ async fn folder_scan_search_edit_and_reopen() {
     )
     .await;
     let row = &page["songs"][0];
+    assert_eq!(row["skip"], true);
+    let allowed = call(
+        &mut e,
+        &c,
+        "songs",
+        json!({"skip":false,"offset":0,"limit":20}),
+    )
+    .await;
+    assert_eq!(allowed["total"], 17);
+    assert!(
+        allowed["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["skip"] == false)
+    );
     assert_eq!(row["artist"], "Synth");
     assert_eq!(row["key"], "8A");
     assert_eq!(row["bpm"], 128.);

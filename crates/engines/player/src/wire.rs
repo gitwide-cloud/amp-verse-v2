@@ -32,6 +32,8 @@ pub struct Seconds {
 }
 #[derive(Deserialize, TS)]
 pub struct SetQueue {
+    #[ts(optional)]
+    pub source: Option<String>,
     pub ids: Vec<String>,
     pub start: usize,
 }

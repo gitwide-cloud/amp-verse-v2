@@ -523,3 +523,9 @@ dj.ai.resume {} returns the updated plan after a manual takeover. LocalUi or Eng
 - cast.set_volume {output, volume} accepts a gain from 0 to 1, saves it by output ID and returns the outputs list. LocalUi, five seconds. cast.outputs and cast.state include kind, volume and nullable note.
 - remote.control_status {} reports on and last_connection (Unix milliseconds or null since start). LocalUi, five seconds. session_status includes started for live sessions. Standalone waiting requests carry via (qr or discord), at in Unix milliseconds and nullable fit.
 - addons.list supplies update with version, notes and new_permissions for update_ready rows. Other rows have null. Only signed catalog data can create an update offer.
+
+### Skipping songs (#159)
+
+Local UI can set `library.set_skip {ids, skip}` for 1–20,000 local song IDs. The engine validates the entire batch before committing, returns `{changed}`, and announces one `library.changed` with affected IDs if a value changed. The `library.songs` skip filter is optional. False returns playable rows, true returns skipped rows. Omit it to browse both. Results and paired catalog pages contain a boolean skip flag.
+
+Player calls `library.skipped {ids}` through Core when building a queue. `player.set_queue {ids,start,source}` accepts optional source. Use single for explicit playback of an individual song, including a skipped song. Other values or an omitted source filter skipped IDs and adjust start. Smart playlist selection and crate matching also exclude skipped IDs. A change applies to subsequently built queues.

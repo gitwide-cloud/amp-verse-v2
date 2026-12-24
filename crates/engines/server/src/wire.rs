@@ -51,6 +51,8 @@ pub struct Sync {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
+    #[serde(default)]
+    pub skip: bool,
     pub id: String,
     pub title: String,
     pub artist: Option<String>,

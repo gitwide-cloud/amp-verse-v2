@@ -117,6 +117,10 @@ async fn call(p: &mut Player, c: &Ctx, method: &str, params: Value) -> Value {
 async fn transport_uses_core_and_null_device() {
     let file = decode::tone();
     let core = Arc::new(FakeCore::default());
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.skipped".into(), Outcome::Ok(json!([])));
     let ctx = core.ctx(
         "player".parse().unwrap(),
         file.path().parent().unwrap().into(),
@@ -236,6 +240,10 @@ fn four_seconds_of_audible_overlap() {
 async fn remote_play_now_preserves_the_existing_queue() {
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(FakeCore::default());
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.skipped".into(), Outcome::Ok(json!([])));
     let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
     let wav = decode::tone();
     core.replies.lock().unwrap().insert(
@@ -274,4 +282,46 @@ async fn remote_play_now_preserves_the_existing_queue() {
     player.run(req("remote", "next"), &ctx).await.unwrap();
     assert_eq!(player.mixer.lock().unwrap().index, 2);
     player.stop().await;
+}
+
+#[tokio::test]
+async fn queue_excludes_skips_but_explicit_single_still_plays() {
+    let file = decode::tone();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx(
+        "player".parse().unwrap(),
+        file.path().parent().unwrap().into(),
+    );
+    core.replies.lock().unwrap().insert(
+        "library.skipped".into(),
+        Outcome::Ok(json!(["a", "b", "c"])),
+    );
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":file.path()})),
+    );
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    call(&mut p, &ctx, "set_output", json!({"device_id":"null"})).await;
+    call(
+        &mut p,
+        &ctx,
+        "set_queue",
+        json!({"ids":["a","b","keep","c","next"],"start":4,"source":"all"}),
+    )
+    .await;
+    assert_eq!(
+        call(&mut p, &ctx, "queue", json!({})).await,
+        json!({"ids":["keep","next"],"start":1})
+    );
+    call(
+        &mut p,
+        &ctx,
+        "set_queue",
+        json!({"ids":["b"],"start":0,"source":"single"}),
+    )
+    .await;
+    call(&mut p, &ctx, "play", json!({})).await;
+    assert_eq!(call(&mut p, &ctx, "state", json!({})).await["song"], "b");
+    p.stop().await;
 }
