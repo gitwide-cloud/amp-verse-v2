@@ -101,7 +101,7 @@ impl Book {
             .map_or(self.duration, |ch| ch.start)
     }
     pub fn label(&self, t: f64) -> Value {
-        json!({"title":self.title,"chapter":self.chapters[self.chapter(t)].title,"start":self.chapters[self.chapter(t)].start,"end":self.chapter_end(t)})
+        json!({"rate":self.voice.rate,"position":t,"title":self.title,"chapter":self.chapters[self.chapter(t)].title,"start":self.chapters[self.chapter(t)].start,"end":self.chapter_end(t)})
     }
     pub fn save(&self, ctx: &Ctx, position: f64) {
         let ctx = ctx.clone();

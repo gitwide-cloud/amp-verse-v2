@@ -298,6 +298,7 @@ impl Player {
         self.tick = Some(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(250));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut chapter_end = None;
             let mut last_save = tokio::time::Instant::now();
             let mut pending = None;
             loop {
@@ -321,6 +322,11 @@ impl Player {
                     }
                     m.dirty = true;
                 }
+                let boundary = m.book().map(|b| b.chapter_end(m.position().seconds));
+                if chapter_end.is_some() && boundary != chapter_end {
+                    m.dirty = true;
+                }
+                chapter_end = boundary;
                 if m.dirty {
                     if m.status != Status::Playing {
                         m.checkpoint(&ctx);
