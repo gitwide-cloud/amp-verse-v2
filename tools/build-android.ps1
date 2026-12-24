@@ -170,7 +170,7 @@ android.defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJ
         }
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
-    '<network-security-config><base-config cleartextTrafficPermitted="false"/><domain-config cleartextTrafficPermitted="true"><domain>127.0.0.1</domain></domain-config></network-security-config>' | Set-Content -LiteralPath "gen/android/app/src/main/res/xml/amp_network.xml" -Encoding utf8NoBOM
+    '<network-security-config><base-config cleartextTrafficPermitted="false"/><domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="false">127.0.0.1</domain></domain-config></network-security-config>' | Set-Content -LiteralPath "gen/android/app/src/main/res/xml/amp_network.xml" -Encoding utf8NoBOM
     [xml]$parsed=Get-Content -LiteralPath $manifest -Raw
     if (!$parsed.manifest.application) { throw "Invalid Android application manifest" }
     $media = @($parsed.manifest.application.service | Where-Object { $_.name -eq 'cloud.gitwide.ampverse.v2.AmpPlaybackService' })
