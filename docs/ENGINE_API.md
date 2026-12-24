@@ -91,6 +91,8 @@ All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Rem
 | next | {} | Play the next queue entry |
 | previous | {} | Play the preceding entry |
 | queue | {} | Queue with ids and current index under start |
+| set_shuffle | {on} | Shuffle remaining entries or restore the original order while keeping the current occurrence. |
+| set_repeat | {mode} | off, all (wrap after last) or one (loop the current song). Manual Next and Previous ignore one. |
 | set_queue | {ids, start} | Replace the queue and stop. Call play to start. Empty ids with start 0 clears it. |
 | enqueue | {ids, position} | Insert next or append at end |
 | remove | {queue_index} | Remove one occurrence. Removing the current track stops it. |
@@ -104,7 +106,7 @@ All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Rem
 | position | {} | Seconds and duration |
 | settings | {} | Volume, device ID, crossfade and loudness settings |
 
-The player emits player.state with State on transport changes, player.position with Position at 4 Hz during playback and on seek, and player.queue with Queue on edits. Device and DSP preferences persist in Core settings.
+The player emits player.state with State on transport changes, player.position with Position at 4 Hz during playback and on seek, and player.queue with Queue on edits. Device, DSP, shuffle and repeat preferences persist in Core settings. State adds shuffle, repeat and repeat_all_available. Smart playlists randomize the first pick only and restart their ordered results automatically. Repeat all is unavailable there. A list applies its saved modes (default off/off), with a one-play shuffle override. Player bar changes also save to the active list. Playlists and Player synchronize through Core using the list ID.
 
 ## Playlists · alpha.4
 
@@ -126,6 +128,7 @@ A playlist belongs to one registered Library root. IDs are opaque and include th
 | smart_preview | {filters, limit, folder?} | {song_ids} in library order |
 | import | {path, folder?} | {id} of matched songs from an absolute UTF-8 M3U, M3U8, PLS or TXT file up to 4 MiB. Unmatched entries are skipped. |
 | export | {id, format, path} | {ok: true} for a new absolute path matching m3u, m3u8, pls or txt. Existing files are refused. |
+| set_options | {id, shuffle?, repeat?} | Save list options in profile settings and announce playlists.changed. Applies to the active list immediately. |
 | play | {id, shuffle?} | {song_ids} after player.set_queue and player.play succeed through Core |
 | record_play | {id, song, minute, energy?, skipped?} | {id} after updating the v1 learning file unless learning is frozen. Song is a member ID and energy ranges from 1 to 10. |
 

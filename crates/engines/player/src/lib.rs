@@ -58,6 +58,9 @@ async fn load(ctx: &Ctx, id: &str) -> Result<Clip, ApiError> {
     .map_err(|_| failed())?
 }
 struct Mixer {
+    original: Vec<usize>,
+    list: Option<String>,
+    smart: bool,
     ids: Vec<String>,
     index: usize,
     status: Status,
@@ -75,6 +78,9 @@ struct Mixer {
 impl Default for Mixer {
     fn default() -> Self {
         Self {
+            original: vec![],
+            list: None,
+            smart: false,
             ids: vec![],
             index: 0,
             status: Status::Stopped,
@@ -92,8 +98,66 @@ impl Default for Mixer {
     }
 }
 impl Mixer {
+    fn successor(&self) -> Option<usize> {
+        if self.ids.is_empty() {
+            return None;
+        }
+        if self.settings.repeat == Repeat::One {
+            return Some(self.index);
+        }
+        if self.index + 1 < self.ids.len() {
+            return Some(self.index + 1);
+        }
+        (self.settings.repeat == Repeat::All || self.smart).then_some(0)
+    }
+    fn reorder(&mut self, initial_list: bool, rng: &mut impl rand::Rng) {
+        use rand::seq::SliceRandom;
+        if self.ids.is_empty() {
+            return;
+        }
+        if self.settings.shuffle {
+            if self.smart {
+                if initial_list {
+                    let i = rng.gen_range(0..self.ids.len());
+                    self.ids[..=i].rotate_right(1);
+                }
+                return;
+            }
+            self.original = (0..self.ids.len()).collect();
+            let start = if initial_list { 0 } else { self.index + 1 };
+            self.original[start..].shuffle(rng);
+            self.ids = self.original.iter().map(|&i| self.ids[i].clone()).collect();
+        } else if !self.original.is_empty() {
+            self.index = self.original[self.index];
+            let mut restored = vec![String::new(); self.ids.len()];
+            for (i, id) in self.original.drain(..).zip(self.ids.drain(..)) {
+                restored[i] = id
+            }
+            self.ids = restored;
+        }
+        self.next = None;
+    }
+    fn insert(&mut self, at: usize, ids: Vec<String>) {
+        if !self.original.is_empty() {
+            let pos = if at == self.ids.len() {
+                at
+            } else {
+                self.original[self.index] + 1
+            };
+            for rank in &mut self.original {
+                if *rank >= pos {
+                    *rank += ids.len()
+                }
+            }
+            self.original.splice(at..at, pos..pos + ids.len());
+        }
+        self.ids.splice(at..at, ids);
+    }
     fn state(&self) -> State {
         State {
+            shuffle: self.settings.shuffle,
+            repeat: self.settings.repeat,
+            repeat_all_available: !self.smart,
             state: self.status,
             part: self.part,
             song: self
@@ -208,11 +272,14 @@ impl Mixer {
                     .map(dsp::limit),
             );
             self.frame += 1;
-            if remaining == 1 && self.next.is_some() {
+            if remaining == 1 && self.successor() == Some(self.index) {
+                self.frame = 0;
+                self.dirty = true;
+            } else if remaining == 1 && self.next.is_some() {
                 self.retired = self.current.take();
                 self.current = self.next.take();
                 self.part = StemPart::Original;
-                self.index += 1;
+                self.index = self.successor().unwrap_or(self.index);
                 self.frame = overlap;
                 gain = next_gain;
                 self.dirty = true;
@@ -285,7 +352,11 @@ impl Player {
                 if m.episode.is_some() {
                     continue;
                 }
-                let want = m.ids.get(m.index + 1).cloned();
+                let want = m
+                    .successor()
+                    .filter(|&i| i != m.index)
+                    .and_then(|i| m.ids.get(i))
+                    .cloned();
                 if let Some(id) = want.as_ref()
                     && m.next.is_none()
                     && pending.as_ref() != Some(id)
@@ -297,7 +368,12 @@ impl Player {
                     tokio::spawn(async move {
                         if let Ok(clip) = load(&ctx, &id).await {
                             let mut m = mixer.lock().unwrap();
-                            if m.ids.get(m.index + 1) == Some(&id) && m.current.is_some() {
+                            if m.successor()
+                                .filter(|&i| i != m.index)
+                                .and_then(|i| m.ids.get(i))
+                                == Some(&id)
+                                && m.current.is_some()
+                            {
                                 m.next = Some(clip)
                             }
                         }
@@ -358,9 +434,12 @@ impl Player {
                 m.reset();
                 if replace && insert_request {
                     let at = (m.index + 1).min(m.ids.len());
-                    m.ids.insert(at, id);
+                    m.insert(at, vec![id]);
                     m.index = at;
                 } else if replace {
+                    m.list = None;
+                    m.smart = false;
+                    m.original.clear();
                     m.ids = vec![id];
                     m.index = 0
                 } else {
@@ -411,6 +490,93 @@ impl Player {
         }
         let p = req.params;
         let name = req.method.as_str();
+        let from_list =
+            matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists");
+        if matches!(name, "set_shuffle" | "set_repeat") {
+            let (list, smart, mut settings) = {
+                let m = self.mixer.lock().unwrap();
+                (m.list.clone(), m.smart, m.settings.clone())
+            };
+            if matches!(req.origin, Origin::Engine { .. }) {
+                if !from_list {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Playlists may apply list options.",
+                    ));
+                }
+                if list.is_none() || list.as_deref() != p["id"].as_str() {
+                    return Ok(Value::Null);
+                }
+            }
+            let mut update = json!({"id":list});
+            if name == "set_shuffle" {
+                settings.shuffle = parse::<SetShuffle>(p)?.on;
+                update["shuffle"] = json!(settings.shuffle);
+            } else {
+                settings.repeat = parse::<SetRepeat>(p)?.mode;
+                if smart && settings.repeat == Repeat::All {
+                    return Err(bad());
+                }
+                update["repeat"] = json!(settings.repeat);
+            }
+            if list.is_some()
+                && !from_list
+                && let Outcome::Error(e) = ctx.ask("playlists", "set_options", update).await
+            {
+                return Err(e);
+            }
+            ctx.settings().set(json!(settings))?;
+            let mut m = self.mixer.lock().unwrap();
+            let reorder = m.settings.shuffle != settings.shuffle;
+            m.settings = settings;
+            if reorder {
+                m.reorder(false, &mut rand::thread_rng())
+            }
+            m.next = None;
+            m.changed(ctx, reorder);
+            return Ok(Value::Null);
+        }
+        if name == "set_queue" {
+            let mut p = p;
+            let input: SetQueue = parse(json!({"ids":p["ids"].take(),"start":p["start"].take()}))?;
+            if input.start >= input.ids.len().max(1) || input.ids.iter().any(String::is_empty) {
+                return Err(bad());
+            }
+            let list = if from_list && let Some(id) = p["list_id"].as_str() {
+                let mut settings = self.mixer.lock().unwrap().settings.clone();
+                settings.shuffle = p["shuffle"].as_bool().ok_or_else(bad)?;
+                settings.repeat = parse(p["repeat"].clone())?;
+                let smart = p["smart"] == true;
+                if smart && settings.repeat == Repeat::All {
+                    return Err(bad());
+                }
+                if input.start != 0 || input.ids.is_empty() {
+                    return Err(bad());
+                }
+                ctx.settings().set(json!(settings))?;
+                Some((id.to_owned(), smart, settings))
+            } else {
+                None
+            };
+            let mut m = self.mixer.lock().unwrap();
+            m.reset();
+            m.ids = input.ids;
+            m.index = input.start;
+            m.original.clear();
+            m.smart = false;
+            m.list = None;
+            if let Some((id, smart, settings)) = list {
+                m.list = Some(id);
+                m.smart = smart;
+                m.settings = settings;
+            }
+            if m.settings.shuffle {
+                let initial_list = m.list.is_some();
+                m.reorder(initial_list, &mut rand::thread_rng());
+            }
+            m.changed(ctx, true);
+            return Ok(Value::Null);
+        }
         match name {
             "set_stem" => return self.set_stem(ctx, parse::<SetStem>(p)?.part),
             "play_episode" => {
@@ -470,11 +636,20 @@ impl Player {
                     .await;
             }
             "next" | "previous" => {
-                let i = self.mixer.lock().unwrap().index;
-                let index = if name == "next" {
-                    i + 1
-                } else {
-                    i.checked_sub(1).ok_or_else(bad)?
+                let index = {
+                    let m = self.mixer.lock().unwrap();
+                    let wraps = m.settings.repeat == Repeat::All || m.smart;
+                    if name == "next" {
+                        if wraps && m.index + 1 == m.ids.len() {
+                            0
+                        } else {
+                            m.index + 1
+                        }
+                    } else if wraps && m.index == 0 {
+                        m.ids.len().checked_sub(1).ok_or_else(bad)?
+                    } else {
+                        m.index.checked_sub(1).ok_or_else(bad)?
+                    }
                 };
                 return self
                     .play(
@@ -534,16 +709,6 @@ impl Player {
                 m.rewind((seconds * RATE as f64).round() as usize);
                 ctx.announce("player.position", m.position())
             }
-            "set_queue" => {
-                let SetQueue { ids, start } = parse(p)?;
-                if start >= ids.len().max(1) || ids.iter().any(String::is_empty) {
-                    return Err(bad());
-                }
-                m.reset();
-                m.ids = ids;
-                m.index = start;
-                queue = true
-            }
             "enqueue" => {
                 let Enqueue { ids, position } = parse(p)?;
                 if ids.iter().any(String::is_empty) {
@@ -553,13 +718,21 @@ impl Player {
                     Placement::Next => (m.index + 1).min(m.ids.len()),
                     Placement::End => m.ids.len(),
                 };
-                m.ids.splice(at..at, ids);
+                m.insert(at, ids);
                 queue = true
             }
             "remove" => {
                 let i = parse::<Remove>(p)?.queue_index;
                 if i >= m.ids.len() {
                     return Err(bad());
+                }
+                if !m.original.is_empty() {
+                    let removed = m.original.remove(i);
+                    for rank in &mut m.original {
+                        if *rank > removed {
+                            *rank -= 1
+                        }
+                    }
                 }
                 m.ids.remove(i);
                 if i == m.index {
@@ -574,6 +747,10 @@ impl Player {
                 let Move { from, to } = parse(p)?;
                 if from >= m.ids.len() || to >= m.ids.len() {
                     return Err(bad());
+                }
+                if !m.original.is_empty() {
+                    let rank = m.original.remove(from);
+                    m.original.insert(to, rank);
                 }
                 let id = m.ids.remove(from);
                 m.ids.insert(to, id);
@@ -678,6 +855,8 @@ impl Engine for Player {
                 "previous",
                 "queue",
                 "set_queue",
+                "set_shuffle",
+                "set_repeat",
                 "enqueue",
                 "remove",
                 "move",
@@ -703,7 +882,12 @@ impl Engine for Player {
                 if matches!(name, "play" | "next" | "previous") {
                     spec.timeout_ms = 60000
                 }
-                if Self::remote_only(name) || matches!(name, "play" | "set_queue" | "enqueue") {
+                if Self::remote_only(name)
+                    || matches!(
+                        name,
+                        "play" | "set_queue" | "enqueue" | "set_shuffle" | "set_repeat"
+                    )
+                {
                     spec.allowed.push(OriginKind::Engine)
                 }
                 expose_to_addons(&mut spec);

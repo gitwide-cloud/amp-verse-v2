@@ -28,7 +28,12 @@ fn fixture() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
     let ctx = core.ctx("playlists".parse().unwrap(), root.clone());
     let mut r = core.replies.lock().unwrap();
     r.insert("library.folders".into(), Outcome::Ok(json!([root])));
-    for key in ["player.set_queue", "player.play"] {
+    for key in [
+        "player.set_queue",
+        "player.play",
+        "player.set_shuffle",
+        "player.set_repeat",
+    ] {
         r.insert(key.into(), Outcome::Ok(json!({})));
     }
     drop(r);
@@ -85,15 +90,38 @@ async fn edit_play_and_learn() {
     );
     let result = call(&c, "get", key.clone()).await;
     assert_eq!(result["playlist"]["name"], "New");
+    assert_eq!(result["options"], json!({"shuffle":false,"repeat":"off"}));
+    call(
+        &c,
+        "set_options",
+        json!({"id":id,"shuffle":true,"repeat":"one"}),
+    )
+    .await;
+    assert_eq!(
+        call(&c, "get", key.clone()).await["options"],
+        json!({"shuffle":true,"repeat":"one"})
+    );
     assert_eq!(result["song_ids"], json!([ids[1]]));
     call(&c, "play", key.clone()).await;
     {
         let calls = core.calls.lock().unwrap();
         let q = &calls[calls.len() - 2];
         assert_eq!(q.method, "set_queue");
-        assert_eq!(q.params, json!({"ids":[ids[1]],"start":0}));
+        assert_eq!(
+            q.params,
+            json!({"ids":[ids[1]],"start":0,"list_id":id,"shuffle":true,"repeat":"one","smart":false})
+        );
         assert!(matches!(q.origin, Origin::Engine { .. }));
     }
+    call(&c, "play", json!({"id":id,"shuffle":false})).await;
+    {
+        let calls = core.calls.lock().unwrap();
+        assert_eq!(calls[calls.len() - 2].params["shuffle"], false);
+    }
+    assert_eq!(
+        call(&c, "get", key.clone()).await["options"]["shuffle"],
+        true
+    );
     call(&c, "record_play", json!({"id":id,"song":ids[1],"minute":3})).await;
     let raw = id.as_str().unwrap().rsplit(':').next().unwrap();
     let v1_id = show::song_id(&scan(&root).unwrap().tracks[1]);

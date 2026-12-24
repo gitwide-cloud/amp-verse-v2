@@ -107,7 +107,11 @@ fn resolve<'a>(roots: &'a [PathBuf], id: &'a str) -> Result<(&'a Path, bool, &'a
 }
 async fn indexed(ctx: &Ctx, roots: Vec<PathBuf>, method: String, params: Value) -> Result<Value> {
     let play = method == "play";
-    let shuffle = play && parse::<Play>(params.clone())?.shuffle.unwrap_or(false);
+    let explicit = if play {
+        parse::<Play>(params.clone())?.shuffle
+    } else {
+        None
+    };
     let (playlist, filters, query, manual_total) =
         tokio::task::spawn_blocking(move || -> Result<_> {
             let id = params["id"].as_str().ok_or_else(bad)?;
@@ -152,7 +156,7 @@ async fn indexed(ctx: &Ctx, roots: Vec<PathBuf>, method: String, params: Value) 
         })
         .await
         .map_err(|_| failed())??;
-    let (mut song_ids, total) = if let Some(total) = manual_total {
+    let (song_ids, total) = if let Some(total) = manual_total {
         let mut data = ask(ctx, "library", "ids_for_paths", query).await?;
         let ids: Vec<Option<String>> = parse(data["ids"].take())?;
         (
@@ -168,8 +172,10 @@ async fn indexed(ctx: &Ctx, roots: Vec<PathBuf>, method: String, params: Value) 
             parse(data["total"].take())?,
         )
     };
+    let options = options(ctx, &playlist.id)?;
     if !play {
         return Ok(json!(Details {
+            options,
             playlist,
             filters,
             song_ids,
@@ -179,14 +185,12 @@ async fn indexed(ctx: &Ctx, roots: Vec<PathBuf>, method: String, params: Value) 
     if song_ids.is_empty() {
         return Err(bad());
     }
-    if shuffle {
-        song_ids.sort_by_cached_key(|_| coordination::token());
-    }
+    let shuffle = explicit.unwrap_or(options.shuffle);
     ask(
         ctx,
         "player",
         "set_queue",
-        json!({"ids":song_ids,"start":0}),
+        json!({"ids":song_ids,"start":0,"list_id":playlist.id,"smart":playlist.smart,"shuffle":shuffle,"repeat":options.repeat}),
     )
     .await?;
     ask(ctx, "player", "play", json!({"queue_index":0})).await?;
@@ -401,7 +405,74 @@ async fn ask(ctx: &Ctx, engine: &str, method: &str, params: Value) -> Result<Val
         Outcome::Error(e) => Err(e),
     }
 }
+fn options(ctx: &Ctx, id: &str) -> Result<Options> {
+    let value = ctx.settings().get()["options"][id].take();
+    if value.is_null() {
+        Ok(Options::default())
+    } else {
+        parse(value)
+    }
+}
+async fn set_options(ctx: &Ctx, req: Request) -> Result<Value> {
+    let from_player = matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="player");
+    if !from_player && !matches!(req.origin, Origin::LocalUi) {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "Only Player may save playback options.",
+        ));
+    }
+    let SetOptions {
+        id,
+        shuffle,
+        repeat,
+    } = parse(req.params)?;
+    if shuffle.is_none() && repeat.is_none() {
+        return Err(bad());
+    }
+    if !from_player {
+        let roots: Vec<PathBuf> =
+            parse(ask(ctx, "library", "folders", json!({"canonical":true})).await?)?;
+        let smart = tokio::task::spawn_blocking({
+            let id = id.clone();
+            move || {
+                list(&roots)?
+                    .into_iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.smart)
+                    .ok_or_else(missing)
+            }
+        })
+        .await
+        .map_err(|_| failed())??;
+        if smart && repeat == Some(Repeat::All) {
+            return Err(bad());
+        }
+    }
+    let mut saved = options(ctx, &id)?;
+    if let Some(on) = shuffle {
+        saved.shuffle = on
+    }
+    if let Some(mode) = repeat {
+        saved.repeat = mode
+    }
+    let mut settings = ctx.settings().get();
+    settings["options"][&id] = json!(saved);
+    ctx.settings().set(settings)?;
+    ctx.announce("playlists.changed", Changed { id: id.clone() });
+    if !from_player {
+        if let Some(on) = shuffle {
+            ask(ctx, "player", "set_shuffle", json!({"id":id,"on":on})).await?;
+        }
+        if let Some(mode) = repeat {
+            ask(ctx, "player", "set_repeat", json!({"id":id,"mode":mode})).await?;
+        }
+    }
+    Ok(json!(saved))
+}
 async fn dispatch(req: Request, ctx: &Ctx) -> Result<Value> {
+    if req.method == "set_options" {
+        return set_options(ctx, req).await;
+    }
     let roots: Vec<PathBuf> =
         parse(ask(ctx, "library", "folders", json!({"canonical":true})).await?)?;
     if matches!(req.method.as_str(), "get" | "play") {
@@ -439,7 +510,7 @@ impl Engine for Playlists {
                 "import",
                 "export",
                 "play",
-                "record_play",
+                "record_play","set_options",
             ]
             .into_iter()
             .map(|name| {
@@ -457,7 +528,7 @@ impl Engine for Playlists {
                 if name == "play" {
                     spec.allowed.push(OriginKind::Companion)
                 }
-                if matches!(name, "get" | "list" | "play" | "record_play") {
+                if matches!(name, "get" | "list" | "play" | "record_play"|"set_options") {
                     spec.allowed.push(OriginKind::Engine)
                 }
                 spec.timeout_ms = 120000;
