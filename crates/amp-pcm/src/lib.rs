@@ -177,6 +177,83 @@ pub fn tone() -> tempfile::NamedTempFile {
     std::fs::write(file.path(), bytes).unwrap();
     file
 }
+/// Decode an explicit Open With selection without enrolling it in Library.
+pub struct Opened {
+    pub id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    pub samples: Vec<f32>,
+}
+pub fn opened(path: &Path) -> Result<Opened, String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use symphonia::core::meta::StandardTagKey;
+    if !path.is_absolute() || !path.is_file() {
+        return Err(INVALID.into());
+    }
+    let samples = decode(path)?;
+    if samples.len() < 2 {
+        return Err(INVALID.into());
+    }
+    let mut hash = DefaultHasher::new();
+    for pair in samples.chunks(1024) {
+        pair[0].to_bits().hash(&mut hash);
+    }
+    samples.len().hash(&mut hash);
+    path.hash(&mut hash);
+    let mut track = Opened {
+        id: format!("file:{:016x}", hash.finish()),
+        title: path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Audio")
+            .into(),
+        artist: None,
+        bpm: None,
+        key: None,
+        samples,
+    };
+    let file = File::open(path).map_err(|_| INVALID)?;
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        hint.with_extension(ext);
+    }
+    if let Ok(mut media) = get_probe().format(
+        &hint,
+        stream,
+        &FormatOptions::default(),
+        &MetadataOptions::default(),
+    ) {
+        let mut tags = |revision: &symphonia::core::meta::MetadataRevision| {
+            for tag in revision.tags() {
+                let value: String = tag.value.to_string().chars().take(512).collect();
+                match tag.std_key {
+                    Some(StandardTagKey::TrackTitle) => track.title = value,
+                    Some(StandardTagKey::Artist) => track.artist = Some(value),
+                    Some(StandardTagKey::Bpm) => {
+                        track.bpm = value.parse().ok().filter(|v| (20.0..=400.0).contains(v))
+                    }
+                    _ if tag.key.eq_ignore_ascii_case("initialkey") || tag.key == "TKEY" => {
+                        track.key = Some(value)
+                    }
+                    _ => {}
+                }
+            }
+        };
+        if let Some(meta) = media.metadata.get()
+            && let Some(rev) = meta.current()
+        {
+            tags(rev)
+        }
+        if let Some(rev) = media.format.metadata().current() {
+            tags(rev)
+        }
+    }
+    Ok(track)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

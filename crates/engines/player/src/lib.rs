@@ -4,6 +4,7 @@ pub mod dsp;
 mod episode;
 mod voice;
 use amp_output as output;
+mod outside;
 pub mod wire;
 use amp_engine_sdk::*;
 use serde::de::DeserializeOwned;
@@ -66,6 +67,8 @@ enum Sleep {
 }
 struct Mixer {
     sleep: Option<Sleep>,
+    preview: Option<outside::Preview>,
+    file: Option<Value>,
     ids: Vec<String>,
     index: usize,
     status: Status,
@@ -83,6 +86,8 @@ struct Mixer {
 impl Default for Mixer {
     fn default() -> Self {
         Self {
+            preview: None,
+            file: None,
             ids: vec![],
             index: 0,
             status: Status::Stopped,
@@ -152,6 +157,8 @@ impl Mixer {
     }
     fn reset(&mut self) {
         self.sleep = None;
+        self.preview = None;
+        self.file = None;
         self.current = None;
         self.part = StemPart::Original;
         self.episode = None;
@@ -166,6 +173,9 @@ impl Mixer {
     }
     fn render(&mut self, out: &mut [f32]) {
         out.fill(0.);
+        if self.render_preview(out) {
+            return;
+        }
         if self.status != Status::Playing {
             return;
         }
@@ -262,7 +272,7 @@ impl Mixer {
         if queue {
             ctx.announce("player.queue", self.queue())
         }
-        ctx.announce("player.state", self.state_json());
+        ctx.announce("player.state", self.report());
     }
 }
 #[derive(Default)]
@@ -310,6 +320,7 @@ impl Player {
                 drop(device);
                 let mut m = mixer.lock().unwrap();
                 m.retired = None;
+                m.preview_tick(&ctx);
                 if broken {
                     m.reset();
                     m.changed(&ctx, false);
@@ -540,6 +551,18 @@ impl Player {
                 return Ok(Value::Null);
             }
         }
+        if matches!(
+            name,
+            "play_file" | "preview" | "preview_control" | "preview_stop"
+        ) {
+            return self.outside(ctx, name, p).await;
+        }
+        if matches!(
+            name,
+            "play" | "play_episode" | "stop" | "set_queue" | "next" | "previous"
+        ) {
+            self.mixer.lock().unwrap().stop_preview(ctx, false);
+        }
         match name {
             "set_stem" => return self.set_stem(ctx, parse::<SetStem>(p)?.part),
             "play_episode" | "play" if name == "play_episode" || p.get("book").is_some() => {
@@ -651,7 +674,7 @@ impl Player {
         let mut m = self.mixer.lock().unwrap();
         let mut queue = false;
         match name {
-            "state" => return Ok(m.state_json()),
+            "state" => return Ok(m.report()),
             "position" => return Ok(json!(m.position())),
             "queue" => return Ok(json!(m.queue())),
             "settings" => return Ok(json!(m.settings)),
@@ -813,6 +836,10 @@ impl Engine for Player {
                 "sleep",
                 "set_voice",
                 "set_speed",
+                "preview",
+                "preview_control",
+                "preview_stop",
+                "play_file",
                 "set_stem",
                 "pause",
                 "stop",
@@ -843,7 +870,7 @@ impl Engine for Player {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 60000;
                 }
-                if matches!(name, "play" | "next" | "previous") {
+                if matches!(name, "play" | "next" | "previous" | "play_file" | "preview") {
                     spec.timeout_ms = 60000
                 }
                 if Self::remote_only(name) || matches!(name, "play" | "set_queue" | "enqueue") {
@@ -854,14 +881,20 @@ impl Engine for Player {
             })
             .collect(),
             topics: vec![
+                "player.preview".into(),
                 "player.state".into(),
                 "player.position".into(),
                 "player.queue".into(),
             ],
             module: Some("music".parse().unwrap()),
-            topic_permissions: ["player.state", "player.position", "player.queue"]
-                .map(|s| (s.to_owned(), "player.read".into()))
-                .into(),
+            topic_permissions: [
+                "player.state",
+                "player.position",
+                "player.queue",
+                "player.preview",
+            ]
+            .map(|s| (s.to_owned(), "player.read".into()))
+            .into(),
             depends_on: vec!["library".parse().unwrap()],
         }
     }

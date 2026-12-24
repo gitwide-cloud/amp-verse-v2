@@ -353,3 +353,42 @@ async fn book_transport_requires_official_identity_and_saves_progress() {
     );
     player.stop().await;
 }
+
+#[tokio::test]
+async fn preview_preserves_external_queue_and_resumes_only_when_requested() {
+    let file = decode::tone();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx(
+        "player".parse().unwrap(),
+        file.path().parent().unwrap().into(),
+    );
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    call(&mut p, &ctx, "set_output", json!({"device_id":"null"})).await;
+    let params = json!({"path":file.path()});
+    call(&mut p, &ctx, "play_file", params.clone()).await;
+    let ids = p.mixer.lock().unwrap().ids.clone();
+    assert!(ids[0].starts_with("file:"));
+    for resume in [true, false] {
+        call(&mut p, &ctx, "preview", params.clone()).await;
+        let paused = p.mixer.lock().unwrap().position().seconds;
+        for action in ["pause", "seek", "resume"] {
+            call(
+                &mut p,
+                &ctx,
+                "preview_control",
+                json!({"action":action,"seconds":0.5}),
+            )
+            .await;
+        }
+        {
+            let m = p.mixer.lock().unwrap();
+            assert!(m.status == Status::Paused);
+            assert_eq!(paused, m.position().seconds);
+            assert_eq!(m.ids, ids);
+        }
+        call(&mut p, &ctx, "preview_stop", json!({"resume_main":resume})).await;
+        assert_eq!(p.mixer.lock().unwrap().status == Status::Playing, resume);
+    }
+    p.stop().await;
+}

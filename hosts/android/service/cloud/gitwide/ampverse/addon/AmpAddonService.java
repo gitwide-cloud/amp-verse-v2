@@ -65,6 +65,17 @@ public final class AmpAddonService extends Service {
         return new IAmpAddon.Stub() {
             public void subscribe(IAmpHost client) { checkCaller(); host = client; }
             public void stop() { checkCaller(); host = null; stopSelf(); }
+            public byte[] callFile(byte[] data, android.os.ParcelFileDescriptor file) {
+                checkCaller();
+                try (file) {
+                    if (data == null || data.length > LIMIT) throw new IllegalArgumentException();
+                    JSONObject request = new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
+                    if (!"dj".equals(request.getString("engine")) || !"load_file".equals(request.getString("method")))
+                        throw new IllegalArgumentException();
+                    request.getJSONObject("params").put("path", "/proc/self/fd/" + file.getFd());
+                    return call(request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                } catch(Exception e) { throw new IllegalArgumentException("Cannot open selected audio"); }
+            }
             public byte[] call(byte[] data) {
                 checkCaller();
                 if (data == null || data.length > LIMIT) throw new IllegalArgumentException("too_large");

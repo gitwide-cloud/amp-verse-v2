@@ -1,6 +1,7 @@
 pub mod dj_match;
 mod mixer;
 use amp_output as output;
+mod outside;
 pub mod wire;
 
 use amp_engine_sdk::*;
@@ -255,6 +256,7 @@ impl Dj {
         if matches!(
             method,
             "load"
+                | "load_file"
                 | "load_stems"
                 | "play"
                 | "pause"
@@ -329,6 +331,25 @@ impl Dj {
             _ => {}
         }
         let audio = match method {
+            "load_file" => {
+                let path = std::path::PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
+                let (file, bpm, offset) = tokio::task::spawn_blocking(move || {
+                    let file = amp_pcm::opened(&path)?;
+                    let (bpm, offset) = outside::grid(&file.samples, file.bpm);
+                    Ok::<_, String>((file, bpm, offset))
+                })
+                .await
+                .map_err(|_| failed())?
+                .map_err(|_| failed())?;
+                Some(Audio {
+                    parts: None,
+                    song: file.id,
+                    samples: Arc::new(file.samples),
+                    key: file.key,
+                    bpm,
+                    cues: vec![(0, offset)],
+                })
+            }
             "load_stems" => {
                 let spec: LoadStems = parse(p.clone())?;
                 let vocals = match spec.vocals {
@@ -407,6 +428,36 @@ impl Dj {
                 parts.three = f.drums.is_some();
                 parts.gains = gains;
             }
+            "load_file" => {
+                let i = match p["deck"].as_str() {
+                    Some("A") => 0,
+                    Some("B") => 1,
+                    Some("empty") => m
+                        .decks
+                        .iter()
+                        .position(|d| d.audio.is_none())
+                        .or_else(|| {
+                            m.decks.iter().enumerate().position(|(i, d)| {
+                                !d.playing
+                                    && (d.fader == 0.
+                                        || (i == 0 && m.cross == 1.)
+                                        || (i == 1 && m.cross == -1.))
+                            })
+                        })
+                        .ok_or_else(|| ApiError::new(ErrorCode::Busy, "Both decks are busy"))?,
+                    _ => return Err(bad()),
+                };
+                m.cancel();
+                m.manual = true;
+                m.decks[i].load(audio.ok_or_else(bad)?);
+                let state = m.state();
+                if let Some(tx) = &self.live {
+                    notify(tx, m.live());
+                }
+                drop(m);
+                ctx.announce("dj.decks", state);
+                return Ok(json!({"deck":if i==0{"A"}else{"B"}}));
+            }
             "load" | "load_stems" => {
                 let i = parse::<SelectDeck>(p)?.deck as usize;
                 if ai && m.decks[i].playing {
@@ -470,12 +521,26 @@ impl Dj {
                     .ok_or_else(bad)?;
                 let matched =
                     amp_dj_policy::tempo_match(bpm, reference.rate, target, 0.2).ok_or_else(bad)?;
-                let reference_phase = reference.pos / RATE * bpm / 60.;
+                let offset = |a: &Audio| {
+                    if a.song.starts_with("file:") {
+                        a.cues.first().map_or(0., |(_, s)| s * RATE)
+                    } else {
+                        0.
+                    }
+                };
+                let reference_phase =
+                    ((reference.pos - offset(reference.audio.as_ref().unwrap())) / RATE * bpm
+                        / 60.)
+                        .rem_euclid(1.);
                 let d = &mut m.decks[i];
                 let pulse = RATE * 60. / (target * matched.pulse_factor);
-                let aligned = ((d.pos / pulse - reference_phase.fract()).round().max(0.)
-                    + reference_phase.fract())
-                    * pulse;
+                let start = offset(d.audio.as_ref().unwrap());
+                let aligned = start
+                    + (((d.pos - start) / pulse - reference_phase.fract())
+                        .round()
+                        .max(0.)
+                        + reference_phase.fract())
+                        * pulse;
                 if aligned >= d.audio.as_ref().unwrap().frames() as f64 {
                     return Err(bad());
                 }
@@ -622,6 +687,7 @@ impl Engine for Dj {
         let methods = [
             "load",
             "load_stems",
+            "load_file",
             "set_stem_gains",
             "play",
             "pause",
@@ -660,7 +726,10 @@ impl Engine for Dj {
             if matches!(name, "set_auto" | "transition" | "cancel_transition") {
                 s.allowed = vec![OriginKind::Engine];
             }
-            if matches!(name, "load" | "load_stems" | "sample_load" | "preview") {
+            if matches!(
+                name,
+                "load" | "load_file" | "load_stems" | "sample_load" | "preview"
+            ) {
                 s.timeout_ms = 120000;
             }
             s

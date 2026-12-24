@@ -1,0 +1,32 @@
+<aliases>
+<activity-alias android:name=".OpenPlayer" android:targetActivity=".MainActivity" android:exported="true" android:label="AMP Player" android:icon="@drawable/open_player" android:enabled="true">
+ <meta-data android:name="amp.open_mode" android:value="player"/>
+ <intent-filter>
+  <action android:name="android.intent.action.VIEW"/>
+  <category android:name="android.intent.category.DEFAULT"/>
+  <category android:name="android.intent.category.BROWSABLE"/>
+  <data android:mimeType="audio/*" android:scheme="content"/>
+  <data android:mimeType="audio/*" android:scheme="file"/>
+ </intent-filter>
+</activity-alias>
+<activity-alias android:name=".OpenPreview" android:targetActivity=".MainActivity" android:exported="true" android:label="AMP Preview" android:icon="@drawable/open_preview" android:enabled="true">
+ <meta-data android:name="amp.open_mode" android:value="preview"/>
+ <intent-filter>
+  <action android:name="android.intent.action.VIEW"/>
+  <category android:name="android.intent.category.DEFAULT"/>
+  <category android:name="android.intent.category.BROWSABLE"/>
+  <data android:mimeType="audio/*" android:scheme="content"/>
+  <data android:mimeType="audio/*" android:scheme="file"/>
+ </intent-filter>
+</activity-alias>
+<activity-alias android:name=".OpenDj" android:targetActivity=".MainActivity" android:exported="true" android:label="Load to DJ" android:icon="@drawable/open_dj" android:enabled="false">
+ <meta-data android:name="amp.open_mode" android:value="dj"/>
+ <intent-filter>
+  <action android:name="android.intent.action.VIEW"/>
+  <category android:name="android.intent.category.DEFAULT"/>
+  <category android:name="android.intent.category.BROWSABLE"/>
+  <data android:mimeType="audio/*" android:scheme="content"/>
+  <data android:mimeType="audio/*" android:scheme="file"/>
+ </intent-filter>
+</activity-alias>
+</aliases>

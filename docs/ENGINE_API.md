@@ -539,3 +539,17 @@ The paired catalog, existence check and stream exclude private tracks. Partner a
 Local UI uses server.set_lan with {on:boolean} on a host. Enable only on a trusted private subnet. Any device there may pair while enabled, and the first paired controller to claim an unset admin password becomes admin. The listener uses port 18791 unless configured otherwise. On the client, server.discover takes no parameters and returns name, address, fingerprint and version per server after a three-second browse (four-second deadline). server.pair_lan accepts a discovered address and fingerprint, verifies the pinned TLS connection and registers the device key. server.unpair takes no parameters and revokes the device before clearing the active local pairing. Codes remain for partner connections.
 
 Signed LAN controllers call server.control with engine, method and params. Password fallback remains for existing partner connections. server.admin_claim and server.admin_unlock take a password. Unlock grants access until host restart, role change or revocation. server.admin takes engine, method and params for permitted settings, folders, backups, devices and add-on actions. server.set_role takes device and role (control or admin). Device list entries include name, role and last_seen. Remote status includes name, admin_set and admin. These methods use the existing 130-second server deadline except discovery.
+
+## Open With
+
+The local app receives the initial selection once via Tauri command `take_opened_file`. Subsequent selections arrive as `host.open_file` on the api channel. Each selection has `mode` (player, preview or dj), `name` and a local `path`. On Android the path references a retained descriptor. Never persist or sync this path. DJ uses a duplicate descriptor passed through Binder.
+
+| LocalUi method | Params | Reply | Timeout |
+| --- | --- | --- | --- |
+| player.play_file | path | null | 60 s |
+| player.preview | path | null | 60 s |
+| player.preview_control | action (pause, resume or seek), seconds for seek | null | 5 s |
+| player.preview_stop | resume_main (boolean) | null | 5 s |
+| dj.load_file | path, deck (empty, A or B) | deck (A or B) in an object | 120 s |
+
+Play replaces the queue with one ephemeral file ID and sends title and artist on player.state. Preview keeps the queue and frame position, announces player.preview with state, seconds and duration every 250 ms and when stopped, and resumes previously active playback on completion. DJ chooses an empty deck first, then a stopped off-air deck. If neither is available the automatic choice returns busy. These methods do not register files in Library.

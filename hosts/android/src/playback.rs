@@ -193,6 +193,15 @@ pub fn start(core: Core, native: PluginHandle<Wry>) {
                 continue;
             }
             let id = current.clone();
+            if id.as_str().is_some_and(|id| id.starts_with("file:")) {
+                publish(
+                    &native,
+                    "metadata",
+                    json!({"song":id,"title":data["title"],"artist":data["artist"]}),
+                )
+                .await;
+                continue;
+            }
             let native = native.clone();
             let core = core.clone();
             tauri::async_runtime::spawn(async move {

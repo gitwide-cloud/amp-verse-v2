@@ -16,6 +16,7 @@ full = ["amp-common/full"]
 server = ["amp-common/server"]
 
 [dependencies]
+serde_json = "1"
 tauri-plugin-dialog = "2"
 image = { version="0.25", default-features=false, features=["png"] }
 amp-api = { path = "../../crates/amp-api" }
@@ -29,5 +30,4 @@ tauri-build = { version = "2", features = [] }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 amp-updater = { path = "../../crates/amp-updater" }
-serde_json = "1"
 windows-sys = { version="0.61", features=["Win32_UI_WindowsAndMessaging"] }
