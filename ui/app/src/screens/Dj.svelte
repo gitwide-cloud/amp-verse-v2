@@ -140,6 +140,7 @@
     <select class="amp-field" value={dj.phonesOut} onchange={e => dj.setPhones(e.currentTarget.value)}>
       {#each outputs.length ? sortOutputs(outputs) : ['default'] as o}<option value={o}>{djOutName(o)}</option>{/each}
     </select></label>
+  <p class="amp-help">Automatic follows what's connected: earbuds, the car, a USB controller. Pick a device to stay on it.</p>
   <p class="amp-help">Preview and the cue buttons play on the headphones output, so you can listen ahead without the room hearing it. Use two different outputs for that, such as the speaker and your earbuds, or a USB DJ controller's two outputs.</p>
   {#if outputs.length <= 1}<p class="amp-help">Only one output is showing. Plug in or connect headphones, then reopen this.</p>{/if}
   {#snippet actions()}<button class="amp-btn primary" onclick={() => (outsOpen = false)}>Done</button>{/snippet}

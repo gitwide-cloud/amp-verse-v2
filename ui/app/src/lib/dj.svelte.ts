@@ -332,7 +332,7 @@ function write(s: State, key: string, value: number) {
   else if (field === 'eq' && band) d.eq[Number(band) as 0 | 1 | 2] = value
 }
 
-export const outName = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : /earpiece/i.test(o) ? `${o} · quiet, for calls` : o
+export const outName = (o: string) => o === 'default' ? 'Automatic (follows what\'s connected)' : o === 'null' ? 'No sound' : /earpiece/i.test(o) ? `${o} · quiet, for calls` : o
 /** Outputs in a sensible order: the phone's call earpiece last, since it's too quiet for music. */
 export const sortOutputs = (list: string[]) => [...list].sort((a, b) => Number(/earpiece/i.test(a)) - Number(/earpiece/i.test(b)))
 function readOut(k: string) { try { return localStorage.getItem(`amp.dj.out.${k}`) ?? 'default' } catch { return 'default' } }
