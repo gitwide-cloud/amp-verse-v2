@@ -82,6 +82,7 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
         return Err(invalid());
     }
     let (core, mut calls_rx) = start(dir, &manifest, engines).await?;
+    let mut events = core.subscribe();
     let mut pending = std::collections::BTreeMap::<u64, oneshot::Sender<Outcome>>::new();
     let mut serial = 0;
     let mut tasks = tokio::task::JoinSet::new();
@@ -95,6 +96,11 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
     .await?;
     loop {
         tokio::select! {
+        event=events.recv(), if id=="bookshelf"=>{
+           if let Ok(a)=event && a.engine.as_str()==id{
+              send(&mut output,&Envelope::Announcement(a)).await?;
+           }
+        }
         frame=input.receive()=>match frame? {
         Envelope::Request(r) if r.method=="stop" && r.id==u64::MAX =>break,
         Envelope::Request(mut r) if r.engine.as_str()==id && tasks.len()<16=>{

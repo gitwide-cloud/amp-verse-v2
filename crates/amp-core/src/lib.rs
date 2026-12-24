@@ -71,7 +71,13 @@ impl Core {
                 "settings.set",
                 "log.tail",
             ]
-            .map(MethodSpec::local)
+            .map(|name| {
+                let mut spec = MethodSpec::local(name);
+                if matches!(name, "settings.get" | "settings.set") {
+                    spec.allowed.push(OriginKind::Engine);
+                }
+                spec
+            })
             .into(),
             topics: vec!["core.engines".into()],
             module: None,
@@ -477,6 +483,9 @@ impl Core {
         modules
     }
     fn builtin(&self, req: Request) -> Outcome {
+        if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="server") {
+            return Outcome::error(ErrorCode::Denied, "Access was denied.");
+        }
         let p = req.params;
         match req.method.as_str() {
             "modules" => Outcome::Ok(json!(self.modules())),

@@ -392,7 +392,11 @@ fn places(folders: &Folders, music: Option<PathBuf>) -> Vec<Place> {
                 .map(|v| v.to_string_lossy().into_owned())
                 .unwrap_or_else(|| display(path)),
             path.clone(),
-            PlaceKind::Music,
+            if network::network(&display(path)) {
+                PlaceKind::Network
+            } else {
+                PlaceKind::Music
+            },
             true,
         )
     }
@@ -430,11 +434,17 @@ fn list(input: &str, folders: &Folders, profile: &Path) -> Result<BrowseResult, 
         return Err(bad());
     }
     for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        if link(&part.symlink_metadata().map_err(error)?) {
+        if link(
+            &part
+                .symlink_metadata()
+                .map_err(|e| network::error(input, e, error))?,
+        ) {
             return Err(denied());
         }
     }
-    let path = path.canonicalize().map_err(error)?;
+    let path = path
+        .canonicalize()
+        .map_err(|e| network::error(input, e, error))?;
     let protected = profile
         .canonicalize()
         .unwrap_or_else(|_| profile.to_owned());
@@ -451,7 +461,7 @@ fn list(input: &str, folders: &Folders, profile: &Path) -> Result<BrowseResult, 
     result.path = Some(display(&path));
     result.parent = path.parent().map(display);
     let mut rows = Vec::new();
-    for entry in fs::read_dir(&path).map_err(error)? {
+    for entry in fs::read_dir(&path).map_err(|e| network::error(input, e, error))? {
         let entry = entry.map_err(error)?;
         let child = entry.path();
         let Ok(meta) = entry.metadata() else {

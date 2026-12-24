@@ -11,6 +11,8 @@
   import NowPlaying from '../components/NowPlaying.svelte'
   import { call, listen } from '../lib/engine'
   import { player } from '../lib/player.svelte'
+  import { skips } from '../lib/skips.svelte'
+  import PlayAllBar from '../components/PlayAllBar.svelte'
   import { songInfos, type SongInfo } from '../lib/songs'
   import { tileColor } from '../lib/library'
 
@@ -80,7 +82,7 @@
   $effect(() => { view; query; player.queue; if (first) { first = false; void load(); return } const t = setTimeout(load, 160); return () => clearTimeout(t) })
   onMount(() => listen(['library.changed', 'playlists.changed', 'podcasts.changed'], () => load()))
 
-  const playSong = (i: number) => player.playSongs(songs.map(s => s.id), i).catch(fail)
+  const playSong = (i: number) => { const ids = skips.playable(songs.map(s => s.id), songs[i]!.id); return player.playSongs(ids, Math.max(0, ids.indexOf(songs[i]!.id))).catch(fail) }
   async function showList(l: { id: string, name: string }) {
     try { const d = await call<{ song_ids: string[] }>('playlists', 'get', { id: l.id }); openList = { id: l.id, name: l.name, ids: d.song_ids, rows: await songInfos(d.song_ids.slice(0, 200)) } } catch (e) { fail(e) }
   }
@@ -111,6 +113,7 @@
     {#if note}<p class="amp-error" role="status">{note}</p>{/if}
 
     {#if view === 'songs'}
+      {#if songs.length}<PlayAllBar {query} onerror={m => (note = m)} />{/if}
       {#if !songs.length}<p class="calm">{query ? `Nothing matches “${query}”.` : 'No music yet. Add a folder in Library → Folders.'}</p>{/if}
       <ul class="rows" data-part="list">
         {#each opened ? songs : songs.slice(0, FIRST_ROWS) as s, i (s.id)}
@@ -118,6 +121,7 @@
             <span class="tile" style:background={s.art ? `center/cover url("${s.art}")` : tileColor(s.id)}></span>
             <span class="t"><span class="title">{s.title}</span><span class="sub">{s.artist ?? 'Unknown artist'}</span></span>
             {#if player.song === s.id}<span class="eq" aria-label="Playing">▮▮▮</span>{/if}
+            {#if skips.has(s.id)}<span class="skipped">Skipped</span>{/if}
           </button></li>
         {/each}
       </ul>
@@ -172,6 +176,7 @@
 </main>
 
 <style>
+  .skipped { flex: none; font-size: 11px; font-weight: 700; color: var(--amp-warn); }
   .mix { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--amp-text-muted); }
   .mix select { font-size: 13px; padding: 6px 8px; }
   .music { flex: 1 1 600px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 18px; }

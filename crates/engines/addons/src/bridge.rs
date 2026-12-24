@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 type Call = (Request, oneshot::Sender<Outcome>);
 
+const BOOK_TOPICS: [&str; 3] = ["bookshelf.scan", "bookshelf.changed", "bookshelf.progress"];
 struct Proxy {
     package: Package,
     calls: mpsc::Sender<Call>,
@@ -48,7 +49,11 @@ impl Engine for Proxy {
             module: Some(p.id.clone()),
             version: p.version.clone(),
             methods,
-            topics: vec![],
+            topics: if p.id.as_str() == "bookshelf" {
+                BOOK_TOPICS.map(String::from).into()
+            } else {
+                vec![]
+            },
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
@@ -199,6 +204,9 @@ async fn serve(
                     if let Some(target)=pending.take(){let _=target.send(reply.outcome);}
                 }
                 Envelope::Reply(reply) if reply.id<serial && reply.id!=0=>continue,
+                Envelope::Announcement(a) if id.as_str()=="bookshelf" && &a.engine==id && BOOK_TOPICS.contains(&a.topic.as_str())=>{
+                    core.announce(id,&a.topic,a.data);
+                }
                 Envelope::Request(req)=>{
                     if incoming.len()>=32 {
                         let reply=Reply{id:req.id,outcome:Outcome::error(ErrorCode::Busy,"Too many pending requests.")};

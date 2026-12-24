@@ -39,6 +39,10 @@ pub fn plugin() -> TauriPlugin<Wry> {
         .setup(|app, api| {
             let native =
                 api.register_android_plugin("cloud.gitwide.ampverse.v2", "UpdatesPlugin")?;
+            let vault = native.clone();
+            amp_common::register_vault(move |args| {
+                vault.run_mobile_plugin::<String>("deviceKey", args).ok()
+            });
             app.manage(native);
             Ok(())
         })
@@ -146,6 +150,7 @@ pub async fn register(app: &AppHandle, core: &Core) -> std::io::Result<()> {
     .await
     .map_err(|_| std::io::Error::other("Android updater failed to start"))?;
     crate::services::init(core.clone());
+    crate::playback::start(core.clone(), mobile.0.clone());
     core.install(move || mobile.clone())
         .await
         .map_err(|_| std::io::Error::other("Android manager failed to start"))?;

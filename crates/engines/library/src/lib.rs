@@ -3,8 +3,10 @@ mod browse;
 mod catalog;
 mod journal;
 mod metadata;
+mod network;
 mod scans;
 mod search;
+mod visibility;
 pub mod wire;
 use amp_engine_sdk::*;
 use amp_library_data as data;
@@ -57,6 +59,7 @@ struct Location {
     modified: Option<SystemTime>,
 }
 struct Index {
+    privacy: visibility::Policy,
     docs: Vec<amp_search::Doc>,
     library: data::Library,
     locations: Vec<Location>,
@@ -76,6 +79,7 @@ impl Default for Index {
             locations: vec![],
             docs: vec![],
             ids: HashMap::new(),
+            privacy: Default::default(),
         }
     }
 }
@@ -162,6 +166,7 @@ impl Index {
         let p = &track.preparation;
         let artist = search::track_columns::cell(track, "artist");
         SongRow {
+            visibility: self.privacy.songs.get(&loc.id).copied(),
             artist: (!artist.trim().is_empty()).then_some(artist),
             bpm: p.bpm,
             key: camelot(p),
@@ -186,6 +191,7 @@ impl Index {
     }
     fn replace(&mut self, folder: &Path, tracks: Vec<(data::Track, Location)>) -> Changed {
         let old = std::mem::take(self);
+        self.privacy = old.privacy;
         let mut previous = HashMap::new();
         for (track, loc) in old.library.tracks.into_iter().zip(old.locations) {
             if loc.folder == folder {
@@ -297,9 +303,19 @@ impl LibraryEngine {
             }
             return self.analysis_request(&req.method, req.params, ctx).await;
         }
+        if matches!(
+            req.method.as_str(),
+            "add_folder" | "remove_folder" | "rescan"
+        ) && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="server")
+        {
+            return Err(ApiError::new(ErrorCode::Denied, "Access was denied."));
+        }
         self.pump(ctx);
         let p = req.params;
         match req.method.as_str() {
+            "connect_share" => tokio::task::spawn_blocking(move || network::connect(p))
+                .await
+                .map_err(|_| failed())?,
             "find_music" => browse::find_music(self.folders.clone(), ctx.data_dir()).await,
             "browse" => browse::browse(parse(p)?, self.folders.clone(), ctx).await,
             "scan_apply" if matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="library") => {
@@ -340,7 +356,14 @@ impl LibraryEngine {
                 if !Path::new(&path).is_absolute() {
                     return Err(bad());
                 }
-                let folder = Path::new(&path).canonicalize().map_err(|_| missing())?;
+                let path = network::mapped(path);
+                let folder = Path::new(&path)
+                    .canonicalize()
+                    .map_err(|e| network::error(&path, e, |_| missing()))?;
+                if network::network(&path) {
+                    std::fs::read_dir(&folder)
+                        .map_err(|e| network::error(&path, e, |_| missing()))?;
+                }
                 if !folder.is_dir()
                     || self
                         .folders
@@ -385,7 +408,18 @@ impl LibraryEngine {
                     Some(f) => vec![self.folder(&f)?],
                     None => self.folders.keys().cloned().collect(),
                 };
+                for root in &roots {
+                    let path = &self.folders[root];
+                    if network::network(path) || cfg!(windows) {
+                        std::fs::read_dir(root)
+                            .map_err(|e| network::error(path, e, |_| missing()))?;
+                    }
+                }
                 Ok(self.enqueue(roots, ctx))
+            }
+            "visibility_default" => Ok(json!({"visibility":self.index.privacy.default})),
+            "set_visibility" | "set_visibility_default" => {
+                self.change_visibility(ctx, &req.method, p)
             }
             "share_catalog" => {
                 if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
@@ -404,7 +438,14 @@ impl LibraryEngine {
                     let (order, _) = search::indices(&self.index.library, &self.index.docs, "", "");
                     // Opaque generation identifier, never used for authorization.
                     let generation = RandomState::new().hash_one(0_u64).to_string();
-                    (generation, order.into_iter().map(|(i, _)| i).collect())
+                    (
+                        generation,
+                        order
+                            .into_iter()
+                            .map(|(i, _)| i)
+                            .filter(|&i| self.index.privacy.shared(&self.index.locations[i].id))
+                            .collect(),
+                    )
                 });
                 if expected.as_ref().is_some_and(|value| value != revision) {
                     return Err(ApiError::new(
@@ -489,6 +530,12 @@ impl LibraryEngine {
                 let SongParams { id } = parse(p)?;
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
+                // Server uses song for both paired-device existence checks and streaming.
+                if matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server")
+                    && !self.index.privacy.shared(&id)
+                {
+                    return Err(missing());
+                }
                 let mut result = metadata::read(&l.root, &l.relative).map_err(|_| failed())?;
                 let row = self.index.row(i);
                 result["id"] = json!(row.id);
@@ -638,6 +685,7 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "connect_share",
                 "find_music",
                 "browse",
                 "add_folder",
@@ -652,6 +700,9 @@ impl Engine for LibraryEngine {
                 "songs",
                 "share_catalog",
                 "song",
+                "visibility_default",
+                "set_visibility",
+                "set_visibility_default",
                 "set_tags",
                 "set_cues",
                 "artwork",
@@ -669,7 +720,16 @@ impl Engine for LibraryEngine {
                     spec.permission = Some("library.read".into());
                     spec.addon_doc = Some(doc);
                 }
-                if matches!(name, "song" | "folders" | "songs") {
+                if matches!(
+                    name,
+                    "song"
+                        | "folders"
+                        | "songs"
+                        | "artwork"
+                        | "add_folder"
+                        | "remove_folder"
+                        | "rescan"
+                ) {
                     spec.allowed.push(OriginKind::Engine);
                 }
                 if matches!(name, "apply_analysis" | "undo_analysis") {
@@ -704,14 +764,24 @@ impl Engine for LibraryEngine {
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
         #[cfg(not(test))]
         data::coordination::set_profile(ctx.data_dir()).map_err(|_| failed())?;
+        self.index.privacy = visibility::Policy::load(&ctx)?;
         let settings = ctx.settings().get();
         if let Some(paths) = settings.get("folders") {
+            let mut changed = false;
             for path in parse::<Vec<String>>(paths.clone())? {
+                let original = path.clone();
+                let path = network::mapped(path);
+                #[cfg(windows)]
+                network::reconnect(&path);
                 let root = PathBuf::from(&path);
                 if !root.is_absolute() {
                     return Err(bad());
                 }
+                changed |= original != path;
                 self.folders.insert(root, path);
+            }
+            if changed {
+                self.save(&ctx)?;
             }
             self.enqueue(self.folders.keys().cloned().collect(), &ctx);
         }

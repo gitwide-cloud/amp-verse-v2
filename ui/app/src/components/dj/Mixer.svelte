@@ -48,8 +48,7 @@
   const db = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(0)} dB`
   const filt = (v: number) => Math.abs(v) < 0.02 ? 'Off' : v < 0 ? `Low-pass ${Math.round(-v * 100)}%` : `High-pass ${Math.round(v * 100)}%`
   const name = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : o
-  let phones = $state('default')
-  async function setPhones() { await dj.act('dj', 'set_preview_output', { device_id: phones }, `Couldn't switch headphones to “${name(phones)}”.`) }
+
   async function mixNow() {
     if (dj.auto) await dj.skip()
     else await dj.manualMix()
@@ -169,7 +168,7 @@
       <p class="mnote">Listen to songs before they play with Preview in the browser below.</p>
       <label class="dev">
         <span class="sr">Headphones output</span>
-        <select bind:value={phones} onchange={setPhones}>{#each outputs.length ? outputs : ['default'] as o}<option value={o}>Headphones: {name(o)}</option>{/each}</select>
+        <select value={dj.phonesOut} onchange={e => dj.setPhones(e.currentTarget.value)}>{#each outputs.length ? outputs : ['default'] as o}<option value={o}>Headphones: {name(o)}</option>{/each}</select>
       </label>
     </div>
   </div>

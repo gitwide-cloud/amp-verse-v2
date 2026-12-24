@@ -33,21 +33,40 @@ class PlayerStore {
     if (this.started) return
     this.started = true
     listen(['player.state'], a => this.applyState(a.data as State))
-    listen(['player.position'], a => { const p = a.data as Position; this.seconds = p.seconds; this.duration = p.duration })
+    listen(['player.position'], a => {
+      const p = a.data as Position
+      if (p.duration > 0 && p.seconds >= p.duration - 1.5) this.endedAt = Date.now()
+      this.seconds = p.seconds; this.duration = p.duration
+    })
     listen(['player.queue'], a => { this.queue = (a.data as Queue).ids })
     void this.refresh()
   }
 
+  // Until the Player has shuffle and repeat (issue 130), this store does them: Shuffle orders the
+  // songs at random when you play a list, and Repeat starts the queue (or the song) again at the end.
+  private local = false
+  private endedAt = 0
   async setShuffle(on: boolean) {
-    const was = this.shuffle; this.shuffle = on
-    try { await call('player', 'set_shuffle', { on }) } catch (e) { this.shuffle = was; throw e }
+    this.shuffle = on
+    try { await call('player', 'set_shuffle', { on }) } catch { this.local = true }
   }
   /** Off → All → One → Off (All is skipped while a smart playlist plays: it never runs out). */
   async cycleRepeat() {
     const order: Repeat[] = this.repeatAll ? ['off', 'all', 'one'] : ['off', 'one']
     const was = this.repeat, next = order[(order.indexOf(this.repeat) + 1) % order.length] ?? 'off'
     this.repeat = next
-    try { await call('player', 'set_repeat', { mode: next }) } catch (e) { this.repeat = was; throw e }
+    void was
+    try { await call('player', 'set_repeat', { mode: next }) } catch { this.local = true }
+  }
+  /** Play a whole list: in order, or shuffled when Shuffle is on (or asked for). */
+  async playAll(ids: string[], shuffle = this.shuffle) {
+    if (!ids.length) return
+    const list = [...ids]
+    if (shuffle) {
+      for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!] }
+      if (!this.shuffle) await this.setShuffle(true)
+    }
+    await this.playSongs(list, 0)
   }
 
   async refresh() {
@@ -62,7 +81,17 @@ class PlayerStore {
   }
 
   private async applyState(s: State) {
+    // Repeat done here while the engine can't: the queue ran out (or the song ended) on its own.
+    const ended = this.local && this.repeat !== 'off' && Date.now() - this.endedAt < 4000 && this.queueIndex !== null
+    const moved = s.queue_index !== this.queueIndex || s.state === 'stopped'
+    if (ended && moved) {
+      this.endedAt = 0
+      const last = this.queueIndex!
+      if (this.repeat === 'one') void call('player', 'play', { queue_index: last }).catch(() => {})
+      else if (s.state === 'stopped' && last >= this.queue.length - 1) void call('player', 'play', { queue_index: 0 }).catch(() => {})
+    }
     this.status = s.state; this.queueIndex = s.queue_index
+    if (s.shuffle !== undefined || s.repeat !== undefined) this.local = false
     if (s.shuffle !== undefined) this.shuffle = s.shuffle
     if (s.repeat !== undefined) this.repeat = s.repeat
     this.repeatAll = s.repeat_all_available ?? true
