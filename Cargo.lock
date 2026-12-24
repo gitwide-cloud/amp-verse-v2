@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "amp-bookshelf"
-version = "2.0.0-alpha.27"
+version = "2.0.0-alpha.35"
 dependencies = [
  "amp-engine-sdk",
  "amp-pcm",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-bookshelf"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.35"
 dependencies = [
  "amp-bookshelf",
  "amp-standalone",
