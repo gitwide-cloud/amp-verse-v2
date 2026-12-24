@@ -150,7 +150,11 @@ impl Bookshelf {
             let q = p["query"].as_str().unwrap_or_default().to_lowercase();
             let mut out = vec![];
             // Reserve room for metadata inside the 1 MiB add-on frame. get always carries the cover.
-            let mut artwork_budget = 512 * 1024usize;
+            let mut artwork_budget = if cfg!(target_os = "android") {
+                192
+            } else {
+                512
+            } * 1024usize;
             for row in stmt
                 .query_map([], |r| r.get::<_, String>(0))
                 .map_err(fail)?
