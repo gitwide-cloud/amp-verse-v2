@@ -33,6 +33,11 @@ try {
         $xml=$xml.Replace("<application",'<uses-feature android:name="android.hardware.touchscreen" android:required="false" />'+"`n    <application")
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
+    if (!$xml.Contains("android.permission.ACCESS_NETWORK_STATE")) {
+        $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <application')
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
     if (!$xml.Contains("android.permission.ACCESS_LOCAL_NETWORK")) {
         $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <application')

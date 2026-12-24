@@ -103,16 +103,18 @@ async fn phone_cache_and_outbox_survive_restart() {
         g.dispatch(req("result", p.clone()), &c).await.unwrap(),
         result
     );
+    f.replies
+        .lock()
+        .unwrap()
+        .insert("server.has_songs".into(), Outcome::Ok(json!([true])));
     g.dispatch(
         req("analyze", json!({"ids":["track"],"priority":"deck"})),
         &c,
     )
     .await
     .unwrap();
-    assert_eq!(
-        f.calls.lock().unwrap().last().unwrap().params["method"],
-        "analyze"
-    );
+    assert_eq!(g.jobs[0].stage, "running");
+    assert_eq!(f.calls.lock().unwrap().last().unwrap().method, "has_songs");
     f.replies.lock().unwrap().clear();
     for (method, params) in [
         ("set_key", json!({"id":"track","key":"99X"})),
@@ -160,7 +162,7 @@ async fn connected_desktop_only_runs_local_songs() {
         f.replies
             .lock()
             .unwrap()
-            .insert("server.has_song".into(), Outcome::Ok(json!(present)));
+            .insert("server.has_songs".into(), Outcome::Ok(json!([present])));
         g.dispatch(req("need", json!({"ids":["track"],"within_s":5})), &c)
             .await
             .unwrap();
@@ -317,4 +319,84 @@ async fn priorities_and_live_pause() {
         .await
         .unwrap();
     assert!(g.jobs.is_empty());
+}
+
+#[tokio::test]
+async fn desktop_checks_a_large_library_in_batches() {
+    let (_dir, f, c) = fixture();
+    let mut g = Genius::new(Role::Desktop);
+    g.start(c.clone()).await.unwrap();
+    g.paired = true;
+    f.replies.lock().unwrap().insert(
+        "server.has_songs".into(),
+        Outcome::Ok(json!(vec![false; 2000])),
+    );
+    let ids: Vec<_> = (0..20000).map(|i| i.to_string()).collect();
+    let reply = g
+        .dispatch(req("analyze", json!({"ids":ids,"priority":"normal"})), &c)
+        .await
+        .unwrap();
+    assert_eq!(reply["queued"], 20000);
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.len(), 10);
+    assert!(
+        calls
+            .iter()
+            .all(|r| r.method == "has_songs" && r.params["ids"].as_array().unwrap().len() == 2000)
+    );
+}
+#[tokio::test]
+async fn uploads_resume_at_the_last_verified_device_offset_and_reject_overflow() {
+    use sha2::{Digest, Sha256};
+    let (_dir, _f, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    let hash = format!("{:x}", Sha256::digest(b"abc"));
+    let audio = json!({"size":3,"sha256":hash});
+    let start = json!({"audio":audio});
+    let chunk = json!({"audio":audio,"offset":0,"data":"YQ=="});
+    let mut oversize = start.clone();
+    oversize["audio"]["size"] = json!(128 * 1024 * 1024 + 1);
+    assert!(g.input(&c, "first", "upload", &oversize).is_err());
+    assert_eq!(g.input(&c, "first", "upload", &start).unwrap()["offset"], 0);
+    assert_eq!(g.input(&c, "first", "upload", &chunk).unwrap()["offset"], 1);
+    assert!(g.input(&c, "first", "upload", &chunk).is_err());
+    assert_eq!(g.input(&c, "first", "upload", &start).unwrap()["offset"], 1);
+    assert_eq!(
+        g.input(&c, "another", "upload", &start).unwrap()["offset"],
+        0
+    );
+    assert!(g.input(&c, "another", "analyze", &start).is_err());
+    assert!(
+        g.input(
+            &c,
+            "first",
+            "upload",
+            &json!({"audio":audio,"offset":1,"data":"YWJj"})
+        )
+        .is_err()
+    );
+    g.input(
+        &c,
+        "first",
+        "upload",
+        &json!({"audio":audio,"offset":1,"data":"YWE="}),
+    )
+    .unwrap();
+    assert!(
+        g.input(
+            &c,
+            "first",
+            "analyze",
+            &json!({"audio":audio,"priority":"normal"})
+        )
+        .is_err()
+    );
+    assert!(g.jobs.is_empty());
+    assert_eq!(g.inputs.len(), 1);
+    g.stop().await;
+    assert_eq!(
+        fs::read_dir(c.data_dir().join("incoming")).unwrap().count(),
+        0
+    );
 }

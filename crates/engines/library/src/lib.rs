@@ -313,6 +313,27 @@ impl LibraryEngine {
             .ok_or_else(missing)
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        if req.method == "has_songs" {
+            if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server") {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Only Server may check shared songs.",
+                ));
+            }
+            let ids = req.params["ids"]
+                .as_array()
+                .filter(|ids| ids.len() <= 2000)
+                .ok_or_else(bad)?;
+            let mut present = Vec::with_capacity(ids.len());
+            for id in ids {
+                let id = id
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 512)
+                    .ok_or_else(bad)?;
+                present.push(self.index.lookup(id).is_ok() && self.index.privacy.shared(id));
+            }
+            return Ok(json!(present));
+        }
         if matches!(req.method.as_str(), "apply_analysis" | "undo_analysis") {
             if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="genius") {
                 return Err(ApiError::new(
@@ -838,6 +859,7 @@ impl Engine for LibraryEngine {
                 "stats",
                 "sync_catalog",
                 "cached_catalog",
+                "has_songs",
                 "apply_analysis",
                 "undo_analysis",
             ]
@@ -869,7 +891,12 @@ impl Engine for LibraryEngine {
                 }
                 if matches!(
                     name,
-                    "skipped" | "share_catalog" | "scan_apply" | "match" | "ids_for_paths"
+                    "has_songs"
+                        | "skipped"
+                        | "share_catalog"
+                        | "scan_apply"
+                        | "match"
+                        | "ids_for_paths"
                 ) {
                     spec.allowed = vec![OriginKind::Engine];
                 }

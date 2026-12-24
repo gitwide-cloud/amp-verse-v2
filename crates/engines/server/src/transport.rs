@@ -447,7 +447,10 @@ async fn send_routed(
         transmit(&mut tls, &packet).await?;
         match receive::<Outcome>(&mut tls).await? {
             Outcome::Ok(value) => Ok(value),
-            Outcome::Error(e) => Err(ApiError::new(e.code, "The server declined the request.")),
+            Outcome::Error(e) if e.message.trim().is_empty() => {
+                Err(ApiError::new(e.code, "The server declined the request."))
+            }
+            Outcome::Error(e) => Err(e),
         }
     })
     .await

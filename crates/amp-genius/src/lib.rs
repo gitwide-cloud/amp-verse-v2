@@ -1,4 +1,5 @@
 mod learning;
+mod transfer;
 mod vault;
 pub mod wire;
 mod work;
@@ -40,6 +41,8 @@ pub struct Genius {
     jobs: Vec<wire::Job>,
     task: Option<tokio::task::JoinHandle<()>>,
     serial: u64,
+    inputs: BTreeMap<String, transfer::Input>,
+    phone_done: usize,
     live: bool,
     paired: bool,
 }
@@ -87,6 +90,8 @@ impl Engine for Genius {
                 "relay",
                 "set_live",
                 "complete",
+                "upload",
+                "expire_input",
             ]
             .into_iter()
             .map(|m| {
@@ -104,7 +109,11 @@ impl Engine for Genius {
                 spec.timeout_ms = 125000;
                 match m {
                     "relay" | "set_live" | "complete" => spec.allowed = vec![OriginKind::Engine],
-                    "setup" | "setup_status" | "undo" => {}
+                    "upload"=>spec.allowed=vec![OriginKind::PairedDevice],
+                    "expire_input"=>spec.allowed=vec![OriginKind::Engine],
+                    "setup"=>spec.allowed.push(OriginKind::Engine),
+                    "setup_status"=>spec.allowed.push(OriginKind::PairedDevice),
+                    "undo" => {}
                     _ => spec.allowed.push(OriginKind::Engine),
                 }
                 if matches!(
@@ -132,6 +141,9 @@ impl Engine for Genius {
     }
     async fn start(&mut self, ctx: Ctx) -> Result<()> {
         fs::create_dir_all(ctx.data_dir()).map_err(|_| failed())?;
+        if self.role == Role::Server {
+            transfer::clean_interrupted(&ctx.data_dir())?;
+        }
         self.db = Some(learning::Db::open(&ctx.data_dir())?);
         self.paired = ctx.settings().get()["paired"] == true;
         Ok(())
@@ -141,6 +153,7 @@ impl Engine for Genius {
             t.abort()
         }
         self.jobs.clear();
+        self.inputs.clear();
         self.db = None
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
@@ -168,6 +181,8 @@ impl Genius {
             jobs: vec![],
             task: None,
             serial: 0,
+            inputs: BTreeMap::new(),
+            phone_done: 0,
             live: false,
             paired: false,
         }
@@ -213,7 +228,23 @@ impl Genius {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
+        if let Origin::PairedDevice { device } = &r.origin
+            && p["audio"].is_object()
+        {
+            return self.input(ctx, device, m, &p);
+        }
+        if p["id"].as_str().is_some_and(transfer::uploaded) && m != "expire_input"
+            || p["ids"].as_array().is_some_and(|ids| {
+                ids.iter()
+                    .any(|v| v.as_str().is_some_and(transfer::uploaded))
+            })
+        {
+            return Err(denied());
+        }
         match m {
+            "expire_input" if caller == "genius" => {
+                return Ok(json!(self.expire(p["id"].as_str().ok_or_else(bad)?)));
+            }
             "complete" => {
                 if caller != "genius" {
                     return Err(denied());
@@ -241,6 +272,10 @@ impl Genius {
                 }
                 if let Some(b) = p["paired"].as_bool() {
                     self.paired = b;
+                    if !b && self.role == Role::Phone {
+                        self.interrupt(ctx).await;
+                        self.jobs.clear();
+                    }
                     let mut s = ctx.settings().get();
                     s["paired"] = json!(b);
                     ctx.settings().set(s)?;
@@ -251,10 +286,15 @@ impl Genius {
                 }
                 return self.flush(ctx).await;
             }
-            "setup_status" => return Ok(vault::status(ctx, self.role)),
+            "setup_status" if !self.paired && self.role != Role::Phone => {
+                return Ok(vault::status(ctx, self.role));
+            }
             "setup" => {
-                if self.paired {
+                if !caller.is_empty() && (caller != "server" || self.role != Role::Server) {
                     return Err(denied());
+                }
+                if self.paired || self.role == Role::Phone {
+                    return forward(ctx, m, p).await;
                 }
                 return vault::configure(ctx, self.role, p).await;
             }
@@ -262,40 +302,66 @@ impl Genius {
             _ => {}
         }
         if self.role == Role::Phone || self.paired {
-            if self.role == Role::Desktop
-                && m == "cancel"
-                && self.jobs.iter().any(|j| p["id"] == j.id)
-            {
+            if self.role == Role::Phone && m == "queue" && !self.jobs.is_empty() {
+                return Ok(json!(self.jobs));
+            }
+            if m == "cancel" && self.jobs.iter().any(|j| p["id"] == j.id) {
                 if p["id"] == self.jobs[0].id {
                     self.interrupt(ctx).await
                 }
                 self.jobs.retain(|j| p["id"] != j.id);
                 return Ok(json!(true));
             }
-            if self.role == Role::Desktop && matches!(m, "analyze" | "need") {
+            if matches!(m, "analyze" | "need") {
+                let ids = parse::<Vec<String>>(p["ids"].clone())?;
+                if ids.len() > 50000 || ids.iter().any(|s| s.trim().is_empty() || s.len() > 512) {
+                    return Err(bad());
+                }
+                let priority = if m == "need" {
+                    Priority::Deck
+                } else {
+                    parse(p["priority"].clone())?
+                };
                 let mut local = vec![];
                 let mut remote = vec![];
-                for id in parse::<Vec<String>>(p["ids"].clone())? {
-                    let v = ask(ctx, "server", "has_song", json!({"id":id})).await?;
-                    if v == false {
-                        local.push(id)
-                    } else {
-                        remote.push(id)
+                for batch in ids.chunks(2000) {
+                    let flags: Vec<bool> =
+                        parse(ask(ctx, "server", "has_songs", json!({"ids":batch})).await?)?;
+                    if flags.len() != batch.len() {
+                        return Err(failed());
+                    }
+                    for (id, known) in batch.iter().zip(flags) {
+                        if known {
+                            remote.push(id.clone())
+                        } else {
+                            local.push(id.clone())
+                        }
                     }
                 }
-                if !remote.is_empty() {
+                if self.role == Role::Phone {
+                    if self.jobs.is_empty() {
+                        self.phone_done = 0;
+                    }
+                    let missing: std::collections::HashSet<_> = local.into_iter().collect();
+                    let reply = self.enqueue(ids, priority)?;
+                    for j in &mut self.jobs {
+                        if j.stage == "quick" {
+                            j.stage = if missing.contains(&j.id) {
+                                "uploading"
+                            } else {
+                                "running"
+                            }
+                            .into();
+                        }
+                    }
+                    return Ok(reply);
+                }
+                for batch in remote.chunks(2000) {
                     let mut q = p.clone();
-                    q["ids"] = json!(remote);
+                    q["ids"] = json!(batch);
                     forward(ctx, m, q).await?;
                 }
-                return self.enqueue(
-                    local,
-                    if m == "need" {
-                        Priority::Deck
-                    } else {
-                        parse(p["priority"].clone())?
-                    },
-                );
+                return self.enqueue(local, priority);
             }
             return self.client(ctx, m, p).await;
         }
@@ -318,6 +384,9 @@ impl Genius {
                 }
                 self.jobs.retain(|j| j.id != id);
                 Ok(json!(true))
+            }
+            "result" if p["wait"] == true && self.jobs.iter().any(|j| j.id == p["id"]) => {
+                Ok(json!({"pending":true}))
             }
             "result" => self.db()?.read(&parse::<wire::SongId>(p)?.id),
             "learning.status" => self.db()?.status(),
@@ -376,6 +445,13 @@ impl Genius {
                 Ok(v) => Ok(v),
                 Err(_) => Ok(json!({"queued":true})),
             };
+        }
+        if m == "result" && self.role == Role::Phone {
+            let id = p["id"].as_str().ok_or_else(bad)?;
+            let cached = self.db()?.read(id)?;
+            if cached.as_object().is_some_and(|v| !v.is_empty()) {
+                return Ok(cached);
+            }
         }
         let response = forward(ctx, m, p.clone()).await;
         if m == "result" {
