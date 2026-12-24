@@ -132,7 +132,16 @@ pub fn start(core: Core, native: PluginHandle<Wry>) {
                 }
             };
             publish(&native, &topic, data.clone()).await;
-            if topic != "player.state" || current == data["song"] {
+            if topic != "player.state" {
+                continue;
+            }
+            // set_queue announces a selected song before playback creates the service.
+            // Fetch its metadata only once the session can accept it, including replays.
+            if data["state"] == "stopped" {
+                current = Value::Null;
+                continue;
+            }
+            if current == data["song"] {
                 continue;
             }
             current = data["song"].clone();

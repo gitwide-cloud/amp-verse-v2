@@ -27,16 +27,18 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         private const val MIX = "amp.mix"
         private var instance: AmpPlaybackService? = null
         private var starting = false
+        private var runningMix = false
         private val pending = mutableMapOf<String, JSONObject>()
 
         // Called on the main looper, including during asynchronous service startup.
         fun event(context: Context, topic: String, data: JSONObject) {
+            if (topic == "dj.ai.plan") runningMix = data.optBoolean("running")
             instance?.let { it.receive(topic,data); return }
             if (topic == "remote.state") {
                 remote(context,data)
                 return
             }
-            if (topic == "dj.ai.plan" || starting || topic == "player.state") pending[topic] = data
+            if (starting || topic == "player.state") pending[topic] = data
             if (topic == "player.state" && data.optString("state") == "playing" && !starting) {
                 starting = true
                 try {
@@ -126,7 +128,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private var duration = 0L
     private var position = 0L
     private var status = "stopped"
-    private var mix = false
+    private var mix = runningMix
     private var focused = false
     private var resumeAfterLoss = false
     private var focusRequest:AudioFocusRequest? = null
@@ -219,6 +221,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         metadata()
         session.setPlaybackState(state(status,position,mix))
         if(status=="stopped" && topic=="player.state") {
+            resumeAfterLoss=false
             stopSelf()
         } else startForeground(ID,notification())
     }

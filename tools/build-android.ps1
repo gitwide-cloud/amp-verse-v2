@@ -85,6 +85,10 @@ try {
     }
     [xml]$parsed=Get-Content -LiteralPath $manifest -Raw
     if (!$parsed.manifest.application) { throw "Invalid Android application manifest" }
+    $media = @($parsed.manifest.application.service | Where-Object { $_.name -eq 'cloud.gitwide.ampverse.v2.AmpPlaybackService' })
+    if ($media.Count -ne 1 -or $media[0].exported -ne 'false' -or $media[0].foregroundServiceType -ne 'mediaPlayback') {
+        throw 'Expected a private mediaPlayback service'
+    }
     $config = Get-Content tauri.conf.json -Raw | ConvertFrom-Json
     $version = $config.version
     $code = $config.bundle.android.versionCode
