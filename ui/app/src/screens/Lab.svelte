@@ -79,10 +79,17 @@
     try {
       const r = await call<{ recording: string }>('lab', 'import_song', { song: row.id })
       rename(r.recording, `${row.title}${row.artist ? ` · ${row.artist}` : ''}`)
-      await load(); await wave(r.recording)
+      await load()
+      // Issue 237: on Android an import could vanish. Say so instead of showing it and losing it.
+      if (!recordings.includes(r.recording)) { say(`“${row.title}” didn't save in Lab. Try again; if it keeps happening, it's being fixed.`); return }
+      await wave(r.recording)
       if (project) addClip(r.recording, nextTrack())
       say(`“${row.title}” is in Lab.`)
-    } catch (e) { say(e instanceof EngineError && e.code === 'not_implemented' ? 'Bringing a library song into Lab comes with the next Lab update.' : 'Couldn\'t bring that song into Lab.') }
+    } catch (e) {
+      say(e instanceof EngineError && e.code === 'not_implemented' ? 'Bringing a library song into Lab comes with the next Lab update.'
+        : row.id.startsWith('server:') ? `“${row.title}” is on your server. Keep it on this device first (song menu › Keep on this device), then add it to Lab.`
+        : `Couldn't bring “${row.title}” into Lab${(e as Error).message ? `: ${(e as Error).message}` : '.'}`)
+    }
   }
   function listen(id: string, from = 0) {
     if (playing) { const same = playing.id === id; playing.stop(); playing = null; if (same) return }
