@@ -25,3 +25,14 @@ export async function songInfos(ids: string[]): Promise<SongInfo[]> {
 }
 
 export function forget(id: string) { cache.delete(id) }
+
+/** Every song id in the library (or those matching a search), a page of 1,000 at a time, up to 20,000. */
+export async function allSongIds(query = ''): Promise<string[]> {
+  const out: string[] = []
+  for (let offset = 0; offset < 20_000; offset += 1000) {
+    const page = await call<{ songs: { id: string }[], total: number }>('library', 'songs', { query, offset, limit: 1000 })
+    out.push(...page.songs.map(s => s.id))
+    if (out.length >= page.total || !page.songs.length) break
+  }
+  return out
+}
