@@ -119,7 +119,7 @@ impl Bookshelf {
             return Err(bad());
         }
         Ok(
-            json!({"book":{"source":format!("book:{id}"),"title":book["title"],"duration":duration,"tracks":tracks,"chapters":data["chapters"],"seconds":seconds}}),
+            json!({"book":{"source":format!("book:{id}"),"title":book["title"],"speed":book["speed"].as_f64().unwrap_or(1.),"duration":duration,"tracks":tracks,"chapters":data["chapters"],"seconds":seconds}}),
         )
     }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
@@ -206,6 +206,7 @@ impl Bookshelf {
                     "kind",
                     "visibility",
                     "series_index",
+                    "speed",
                 ] {
                     if let Some(v) = p.get(k) {
                         let ok = match k {
@@ -217,6 +218,7 @@ impl Bookshelf {
                             "visibility" => {
                                 matches!(v.as_str(), Some("public" | "private" | "unlisted"))
                             }
+                            "speed" => v.as_f64().is_some_and(|x| (0.5..=3.).contains(&x)),
                             "series_index" => v.is_null() || v.is_number(),
                             _ => v.is_null() || v.is_string(),
                         };

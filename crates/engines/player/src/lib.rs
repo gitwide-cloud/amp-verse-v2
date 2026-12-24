@@ -3,6 +3,7 @@ mod book;
 pub mod dsp;
 mod episode;
 mod output;
+mod voice;
 pub mod wire;
 use amp_engine_sdk::*;
 use serde::de::DeserializeOwned;
@@ -58,7 +59,13 @@ async fn load(ctx: &Ctx, id: &str) -> Result<Clip, ApiError> {
     .await
     .map_err(|_| failed())?
 }
+#[derive(Clone, Copy)]
+enum Sleep {
+    Time(std::time::SystemTime),
+    Chapter(usize),
+}
 struct Mixer {
+    sleep: Option<Sleep>,
     ids: Vec<String>,
     index: usize,
     status: Status,
@@ -85,6 +92,7 @@ impl Default for Mixer {
             episode: None,
             next: None,
             retired: None,
+            sleep: None,
             settings: Settings::default(),
             limiter: dsp::LookaheadLimiter::new(RATE as u32),
             dirty: false,
@@ -98,6 +106,13 @@ impl Mixer {
     }
     fn state_json(&self) -> Value {
         let mut state = json!(self.state());
+        state["sleep"] = match self.sleep {
+            None => Value::Null,
+            Some(Sleep::Chapter(_)) => json!({"chapter_end":true}),
+            Some(Sleep::Time(t)) => {
+                json!({"ends_at":t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()})
+            }
+        };
         if let Some(book) = self.book() {
             state["book"] = book.label(self.position().seconds);
         }
@@ -136,6 +151,7 @@ impl Mixer {
         }
     }
     fn reset(&mut self) {
+        self.sleep = None;
         self.current = None;
         self.part = StemPart::Original;
         self.episode = None;
@@ -157,11 +173,17 @@ impl Mixer {
         let next_gain = self.next.as_ref().map_or(1., |c| c.gain(&self.settings));
         let fade = (self.settings.crossfade * RATE as f64).round() as usize;
         for frame in out.as_chunks_mut::<2>().0 {
+            if matches!(self.sleep,Some(Sleep::Chapter(at)) if self.frame>=at) {
+                self.sleep = None;
+                self.status = Status::Paused;
+                self.dirty = true;
+                break;
+            }
             if let Some(stream) = &mut self.episode {
                 use tokio::sync::mpsc::error::TryRecvError;
                 let pair = match stream.pull() {
                     Ok(pair) => {
-                        self.frame += 1;
+                        self.frame = stream.position();
                         pair
                     }
                     Err(TryRecvError::Empty) => break,
@@ -292,8 +314,15 @@ impl Player {
                     m.changed(&ctx, false);
                     break;
                 }
+                if matches!(m.sleep,Some(Sleep::Time(at)) if std::time::SystemTime::now()>=at) {
+                    m.sleep = None;
+                    if m.status == Status::Playing {
+                        m.status = Status::Paused
+                    }
+                    m.dirty = true;
+                }
                 if m.dirty {
-                    if m.status == Status::Stopped {
+                    if m.status != Status::Playing {
                         m.checkpoint(&ctx);
                     }
                     m.changed(&ctx, false)
@@ -435,13 +464,54 @@ impl Player {
         }
         let p = req.params;
         let name = req.method.as_str();
-        if matches!(name, "seek" | "previous" | "next") {
+        if name == "sleep" {
+            let mut m = self.mixer.lock().unwrap();
+            m.sleep = if p["off"] == true {
+                None
+            } else if p["at"] == "chapter_end" {
+                let book = m.book().ok_or_else(bad)?;
+                Some(Sleep::Chapter(
+                    (book.chapter_end(m.position().seconds) * RATE as f64).round() as usize,
+                ))
+            } else {
+                let minutes = p["minutes"]
+                    .as_u64()
+                    .filter(|v| (1..=1440).contains(v))
+                    .ok_or_else(bad)?;
+                Some(Sleep::Time(
+                    std::time::SystemTime::now() + Duration::from_secs(minutes * 60),
+                ))
+            };
+            m.changed(ctx, false);
+            return Ok(Value::Null);
+        }
+        if matches!(
+            name,
+            "seek" | "previous" | "next" | "jump" | "set_voice" | "set_speed"
+        ) {
             let current = {
                 let m = self.mixer.lock().unwrap();
                 m.book().map(|book| (book.clone(), m.position().seconds))
             };
-            if let Some((book, t)) = current {
-                let target = if name == "seek" {
+            if let Some((mut book, t)) = current {
+                let target = if name == "set_speed" {
+                    Arc::make_mut(&mut book).voice.rate = p["rate"]
+                        .as_f64()
+                        .filter(|n| (0.5..=3.).contains(n))
+                        .ok_or_else(bad)?;
+                    t
+                } else if name == "set_voice" {
+                    let voice = &mut Arc::make_mut(&mut book).voice;
+                    voice.skip_silence = p["skip_silence"].as_bool().ok_or_else(bad)?;
+                    voice.boost = p["boost"].as_bool().ok_or_else(bad)?;
+                    t
+                } else if name == "jump" {
+                    let n = p["seconds"]
+                        .as_i64()
+                        .filter(|n| matches!(*n, -30 | -15 | 15 | 30))
+                        .ok_or_else(bad)?;
+                    (t + n as f64).clamp(0., (book.duration - 1. / RATE as f64).max(0.))
+                } else if name == "seek" {
                     parse::<Seconds>(p)?.seconds
                 } else {
                     book.target(t, name == "next")?
@@ -450,7 +520,12 @@ impl Player {
                 let mut m = self.mixer.lock().unwrap();
                 m.rewind((target * RATE as f64).round() as usize);
                 m.episode = Some(stream);
-                if name != "seek" {
+                if matches!(m.sleep, Some(Sleep::Chapter(_))) {
+                    m.sleep = m.book().map(|b| {
+                        Sleep::Chapter((b.chapter_end(target) * RATE as f64).round() as usize)
+                    });
+                }
+                if matches!(name, "previous" | "next") {
                     m.status = Status::Playing;
                 }
                 m.changed(ctx, false);
@@ -727,6 +802,10 @@ impl Engine for Player {
             methods: [
                 "play",
                 "play_episode",
+                "jump",
+                "sleep",
+                "set_voice",
+                "set_speed",
                 "set_stem",
                 "pause",
                 "stop",

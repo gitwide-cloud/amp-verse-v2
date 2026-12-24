@@ -316,6 +316,27 @@ async fn book_transport_requires_official_identity_and_saves_progress() {
     let state = call(&mut player, &ctx, "state", json!({})).await;
     assert_eq!(state["song"], source);
     assert_eq!(state["book"]["chapter"], "Two");
+    call(&mut player, &ctx, "sleep", json!({"at":"chapter_end"})).await;
+    assert_eq!(
+        call(&mut player, &ctx, "state", json!({})).await["sleep"]["chapter_end"],
+        true
+    );
+    call(&mut player, &ctx, "sleep", json!({"off":true})).await;
+    call(&mut player, &ctx, "pause", json!({})).await;
+    call(&mut player, &ctx, "set_speed", json!({"rate":1.5})).await;
+    call(
+        &mut player,
+        &ctx,
+        "set_voice",
+        json!({"skip_silence":true,"boost":true}),
+    )
+    .await;
+    call(&mut player, &ctx, "jump", json!({"seconds":-15})).await;
+    assert_eq!(
+        call(&mut player, &ctx, "position", json!({})).await["seconds"],
+        0.
+    );
+    call(&mut player, &ctx, "next", json!({})).await;
     call(&mut player, &ctx, "previous", json!({})).await;
     call(&mut player, &ctx, "pause", json!({})).await;
     call(&mut player, &ctx, "seek", json!({"seconds":1.25})).await;

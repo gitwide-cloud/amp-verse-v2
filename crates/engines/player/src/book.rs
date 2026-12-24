@@ -1,7 +1,7 @@
 use super::*;
 use std::path::PathBuf;
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub(super) struct Book {
     pub source: String,
     tracks: Vec<Track>,
@@ -9,13 +9,15 @@ pub(super) struct Book {
     pub duration: f64,
     pub seconds: f64,
     pub title: String,
+    #[serde(skip)]
+    pub voice: voice::Settings,
 }
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 struct Track {
     path: PathBuf,
     start: f64,
 }
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 struct Chapter {
     start: f64,
     title: String,
@@ -29,7 +31,13 @@ impl Book {
                 "Only Bookshelf may open a book.",
             ));
         }
-        let b: Self = parse(p)?;
+        let rate = p
+            .get("speed")
+            .map_or(Some(1.), Value::as_f64)
+            .filter(|r| (0.5..=3.).contains(r))
+            .ok_or_else(bad)?;
+        let mut b: Self = parse(p)?;
+        b.voice.rate = rate;
         let id = b.source.strip_prefix("book:").ok_or_else(bad)?;
         if id.len() != 64
             || !id.bytes().all(|x| x.is_ascii_hexdigit())
@@ -87,8 +95,13 @@ impl Book {
         let index = if next { i + 1 } else { i.saturating_sub(1) };
         self.chapters.get(index).map(|ch| ch.start).ok_or_else(bad)
     }
+    pub fn chapter_end(&self, t: f64) -> f64 {
+        self.chapters
+            .get(self.chapter(t) + 1)
+            .map_or(self.duration, |ch| ch.start)
+    }
     pub fn label(&self, t: f64) -> Value {
-        json!({"title":self.title,"chapter":self.chapters[self.chapter(t)].title})
+        json!({"title":self.title,"chapter":self.chapters[self.chapter(t)].title,"start":self.chapters[self.chapter(t)].start,"end":self.chapter_end(t)})
     }
     pub fn save(&self, ctx: &Ctx, position: f64) {
         let ctx = ctx.clone();

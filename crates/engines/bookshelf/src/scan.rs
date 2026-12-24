@@ -151,7 +151,7 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
         .iter()
         .find_map(|t| t.cover.clone())
         .or_else(|| first?.path.parent().and_then(super::cover::folder));
-    let book = json!({"id":id,"title":title,"kind":"audiobook","author":first.and_then(|t|t.author.clone()),"series":first.and_then(|t|t.series.as_ref()),"series_index":null,"narrator":first.and_then(|t|t.narrator.as_ref()),"cover":cover,"duration":duration,"position":0,"last_played":null,"finished":false,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
+    let book = json!({"id":id,"title":title,"kind":"audiobook","author":first.and_then(|t|t.author.clone()),"series":first.and_then(|t|t.series.as_ref()),"series_index":null,"narrator":first.and_then(|t|t.narrator.as_ref()),"cover":cover,"duration":duration,"position":0,"last_played":null,"finished":false,"speed":1.0,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
     (
         json!({"book":book,"chapters":chapters,"bookmarks":[]}),
         json!(files),
