@@ -45,13 +45,13 @@ test('Remote starts a guest session with a QR code, changes a switch, and ends i
   await expect(page.getByRole('img', { name: 'QR code to join the party session' })).toHaveCount(0)
 })
 
-test('Remote control password needs 12 characters and matching entries', async ({ page }) => {
+test('Remote control password needs 6 characters and matching entries', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/#/remote')
   test.skip(!(await has(page, 'remote')), 'This build has no Remote')
   await page.getByRole('switch', { name: 'Control this device from another device' }).click()
   const on = page.getByRole('button', { name: 'Turn on' })
   await page.getByLabel('New password for control from other devices').fill('short')
-  await expect(page.getByText('Use at least 12 characters.')).toBeVisible()
+  await expect(page.getByText('Use at least 6 characters.')).toBeVisible()
   await expect(on).toBeDisabled()
   await page.getByLabel('New password for control from other devices').fill('fixture-password-1')
   await page.getByLabel('Type the password again').fill('fixture-password-2')
