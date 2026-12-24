@@ -314,6 +314,17 @@ impl Server {
                 "admin_claim" | "admin_unlock" | "admin" => {
                     return self.admin_action(ctx, &device, peer.ip(), method, p).await;
                 }
+                "sync" | "stream" if self.registry()?.controller_media(&device)? => {
+                    // A controller never gains the partner's other routes or remote addresses.
+                    if method == "stream" {
+                        return stream(ctx, p).await;
+                    }
+                    let mut page = sync_page(ctx, parse(p)?).await?;
+                    if let Some(fields) = page.as_object_mut() {
+                        fields.remove("remote");
+                    }
+                    return Ok(page);
+                }
                 "control" => {}
                 _ => return Err(denied()),
             }
@@ -642,6 +653,13 @@ impl Server {
                 json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":if self.host{json!(ctx.data_dir().join("admin.phc").exists())}else{ctx.settings().get()["admin_set"].clone()},"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
             ),
             _ if !self.host => Err(denied()),
+            // Keep this out of manage(), which also serves network admin requests.
+            "set_controller_media" => {
+                let grant: Grant = parse(p)?;
+                self.registry()?
+                    .set_controller_media(&grant.device, grant.on)?;
+                Ok(Value::Null)
+            }
             "launcher_status" => self.launcher_status(ctx),
             "set_launcher" => self.set_launcher(ctx, p).await,
             "pair_start" => self.invite(ctx).await,
@@ -770,6 +788,7 @@ impl Engine for Server {
                 "discover",
                 "unpair",
                 "set_role",
+                "set_controller_media",
                 "admin",
                 "admin_claim",
                 "admin_unlock",

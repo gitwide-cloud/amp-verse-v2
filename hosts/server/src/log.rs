@@ -11,6 +11,10 @@ pub fn write(state: &Shared, text: &str) {
     }
     let _ = append(&state.profile.join("logs"), text, OffsetDateTime::now_utc());
 }
+#[cfg(feature = "lite")]
+pub fn warning(root: &Path, line: &str) {
+    let _ = append(root, &format!("WARN {line}"), OffsetDateTime::now_utc());
+}
 fn append(root: &Path, text: &str, now: OffsetDateTime) -> io::Result<()> {
     fs::create_dir_all(root)?;
     let path = root.join("server.log");

@@ -91,6 +91,9 @@ impl Auth {
                 paired_at INTEGER NOT NULL, last_sync INTEGER NOT NULL,
                 last_seen INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS controllers(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS controller_media(id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0);
+            CREATE TRIGGER IF NOT EXISTS clear_controller_media AFTER UPDATE OF revoked ON devices
+            WHEN NEW.revoked=1 BEGIN DELETE FROM controller_media WHERE id=NEW.id; END;
             CREATE TABLE IF NOT EXISTS used(
                 device TEXT NOT NULL,nonce TEXT NOT NULL,expires INTEGER NOT NULL,
                 PRIMARY KEY(device,nonce));
@@ -175,6 +178,32 @@ impl Auth {
         if self.connect()?.execute("UPDATE controllers SET role=?1 WHERE id=?2 AND EXISTS(SELECT 1 FROM devices WHERE id=?2 AND revoked=0)",params![role,id]).map_err(unavailable)? != 1{return Err(denied())}
         Ok(())
     }
+    pub(super) fn set_controller_media(&self, id: &str, on: bool) -> Result<()> {
+        // The same statement verifies eligibility and writes the grant.
+        let changed = self
+            .connect()?
+            .execute(
+                "INSERT INTO controller_media(id,enabled)
+             SELECT id,?2 FROM devices JOIN controllers USING(id) WHERE id=?1 AND revoked=0
+             ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled",
+                params![id, on],
+            )
+            .map_err(unavailable)?;
+        if changed != 1 {
+            return Err(denied());
+        }
+        Ok(())
+    }
+    pub(super) fn controller_media(&self, id: &str) -> Result<bool> {
+        self.connect()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM controller_media JOIN devices USING(id)
+             JOIN controllers USING(id) WHERE id=?1 AND enabled=1 AND revoked=0)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(unavailable)
+    }
     pub(super) fn register(
         &self,
         device_key: &str,
@@ -214,7 +243,7 @@ impl Auth {
     fn list(&self) -> Result<Vec<Value>> {
         let db = self.connect()?;
         let mut stmt = db
-            .prepare("SELECT id,paired_at,last_sync,revoked,last_seen,COALESCE(name,''),COALESCE(role,'partner') FROM devices LEFT JOIN controllers USING(id) ORDER BY paired_at,id")
+            .prepare("SELECT id,paired_at,last_sync,revoked,last_seen,COALESCE(name,''),COALESCE(role,'partner'),COALESCE(enabled,0) FROM devices LEFT JOIN controllers USING(id) LEFT JOIN controller_media USING(id) ORDER BY paired_at,id")
             .map_err(unavailable)?;
         let rows = stmt
             .query_map([], |row| {
@@ -225,7 +254,8 @@ impl Auth {
                 let last:u64=row.get(4)?;
                 let name:String=row.get(5)?;
                 let role:String=row.get(6)?;
-                Ok(json!({"id":id,"paired_at":paired,"last_sync":sync,"revoked":revoked,"name":name,"role":role,"last_seen":last}))
+                let media_access:bool=row.get(7)?;
+                Ok(json!({"id":id,"paired_at":paired,"last_sync":sync,"revoked":revoked,"name":name,"role":role,"last_seen":last,"media_access":media_access}))
             })
             .map_err(unavailable)?;
         rows.collect::<rusqlite::Result<_>>().map_err(unavailable)

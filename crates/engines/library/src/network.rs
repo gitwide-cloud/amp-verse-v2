@@ -98,12 +98,52 @@ pub fn error(path: &str, e: io::Error, other: impl FnOnce(io::Error) -> ApiError
         return ApiError::new(
             ErrorCode::NotFound,
             format!(
-                r"{} is a mapped drive the server can't see. Add it as \\NAS\share instead.",
+                r"{} is a mapped drive the server can't see. Add it as \\NAS\Music instead.",
                 &path[..2]
             ),
         );
     }
     other(e)
+}
+
+pub fn scan_error(path: &str, e: io::Error) -> ApiError {
+    if let Some((server, name)) = share(path) {
+        if e.kind() == io::ErrorKind::PermissionDenied
+            || matches!(e.raw_os_error(), Some(86 | 1326 | 1219))
+        {
+            return ApiError::new(
+                ErrorCode::Denied,
+                format!(r"The server isn't allowed into \\{server}\{name}. Sign in to the share."),
+            );
+        }
+        if e.kind() == io::ErrorKind::NotFound
+            && !matches!(e.raw_os_error(), Some(53 | 67 | 1231))
+            && !path.trim_end_matches('\\').ends_with(&format!(r"\{name}"))
+        {
+            return ApiError::new(
+                ErrorCode::NotFound,
+                "That folder doesn't exist on the server.",
+            );
+        }
+    }
+    let clean = path
+        .strip_prefix(r"\\?\")
+        .filter(|s| drive(s))
+        .unwrap_or(path);
+    error(clean, e, |e| match e.kind() {
+        io::ErrorKind::PermissionDenied => ApiError::new(
+            ErrorCode::Denied,
+            "The server isn't allowed into that folder.",
+        ),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => ApiError::new(
+            ErrorCode::NotFound,
+            "That folder doesn't exist on the server.",
+        ),
+        _ => ApiError::new(
+            ErrorCode::Failed,
+            "The server couldn't read that folder. Check the server log.",
+        ),
+    })
 }
 
 #[cfg(not(windows))]
@@ -186,6 +226,22 @@ pub fn reconnect(path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scan_errors_keep_private_paths_out_of_messages() {
+        let path = r"\\?\UNC\NAS\Music\private";
+        let denied = scan_error(path, io::ErrorKind::PermissionDenied.into());
+        assert_eq!(denied.code, ErrorCode::Denied);
+        assert_eq!(
+            denied.message,
+            r"The server isn't allowed into \\NAS\Music. Sign in to the share."
+        );
+        let lost = scan_error(path, io::ErrorKind::TimedOut.into());
+        assert_eq!(lost.code, ErrorCode::NotFound);
+        assert_eq!(
+            lost.message,
+            "Can't reach NAS. Is it on and on this network?"
+        );
+    }
     #[test]
     fn maps_drive_and_only_reports_share() {
         let unc = resolve(r"V:\Private Folder".into(), |_| {

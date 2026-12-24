@@ -157,6 +157,13 @@ async fn session(state: &Arc<Shared>, rx: &mut UnboundedReceiver<Command>) -> io
         }
         Err(e) => return Err(e),
     };
+    #[cfg(feature = "lite")]
+    {
+        let logs = state.profile.join("logs");
+        amp_common::set_scan_logger(move |line| {
+            log::warning(&logs, line);
+        });
+    }
     let core = amp_common::start_at(amp_common::Host::Server, state.profile.clone()).await?;
     let mut serving = http(listener, core.clone());
     let mut status = tokio::time::interval(Duration::from_secs(3));
