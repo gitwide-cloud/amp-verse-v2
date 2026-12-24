@@ -55,7 +55,10 @@ mod tests {
                 .unwrap()
         };
         insert("a");
-        db.execute_batch(r#"INSERT INTO books VALUES('broken','{'),('bad-item','{"chapters":["invalid"]}')"#).unwrap();
+        db.execute_batch(
+            r#"INSERT INTO books VALUES('broken','{'),('bad-item','{"chapters":["invalid"]}')"#,
+        )
+        .unwrap();
         install(&db).unwrap();
         insert("b");
         install(&db).unwrap();

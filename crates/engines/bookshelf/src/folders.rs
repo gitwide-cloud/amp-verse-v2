@@ -13,8 +13,8 @@ pub(super) fn install(db: &Connection, c: &Ctx) -> Result<(), ApiError> {
     {
         let mut old = tx
             .prepare(
-                "SELECT id,tracks ->> '$[0].path' FROM books
-            WHERE NOT EXISTS(SELECT 1 FROM book_folders WHERE book=books.id)",
+                "SELECT id, CASE WHEN json_valid(tracks) THEN CASE WHEN json_type(tracks,'$[0].path')='text' THEN tracks ->> '$[0].path' END END FROM books
+            WHERE typeof(id)='text' AND NOT EXISTS(SELECT 1 FROM book_folders WHERE book=books.id)",
             )
             .map_err(fail)?;
         let mut add = tx
@@ -114,7 +114,8 @@ mod tests {
             [json!([{"path":dir.join("b1.mp3")}]).to_string()],
         )
         .unwrap();
-        db.execute("INSERT INTO books VALUES('broken','{')", []).unwrap();
+        db.execute("INSERT INTO books VALUES('broken','{')", [])
+            .unwrap();
         install(&db, &ctx).unwrap();
         install(&db, &ctx).unwrap();
         assert_eq!(json!(list(&db).unwrap()), json!([dir]));
