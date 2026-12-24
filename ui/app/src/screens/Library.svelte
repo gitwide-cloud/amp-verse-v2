@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import VisibilityDots from '../components/VisibilityDots.svelte'
   import { onMount } from 'svelte'
   import { Chip, EnergyBars, Icon, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import Visibility from '../components/partners/Visibility.svelte'
@@ -139,12 +140,14 @@
   call<{ visibility: Level }>('library', 'visibility_default', {}).then(d => { if (d?.visibility) defaultLevel = d.visibility }).catch(() => {})
   let bulk = $state(false)
   let bulkLevel: Level = $state('public')
-  async function setLevel(ids: string[], visibility: Level) {
+  // null = back to following the library default.
+  async function setLevel(ids: string[], visibility: Level | null) {
     try {
       await call('library', 'set_visibility', { ids, visibility })
-      for (const s of songs) if (ids.includes(s.id)) (s as SongRow & { visibility?: Level }).visibility = visibility
+      for (const s of songs) if (ids.includes(s.id)) (s as SongRow & { visibility?: Level | null }).visibility = visibility
       songs = [...songs]
-      say(ids.length === 1 ? `Now ${LEVELS.find(l => l.id === visibility)?.name}` : `${ids.length.toLocaleString()} songs are now ${LEVELS.find(l => l.id === visibility)?.name}`)
+      const name = visibility ? LEVELS.find(l => l.id === visibility)?.name : `following the default (${LEVELS.find(l => l.id === defaultLevel)?.name})`
+      say(ids.length === 1 ? `Now ${name}` : `${ids.length.toLocaleString()} songs are now ${name}`)
     } catch (e) { say(e instanceof EngineError && e.missing ? 'Saving who can see songs arrives with the next update.' : (e as Error).message) }
   }
 
@@ -193,7 +196,10 @@
       {#if stats.analysed !== null}· {stats.analysed.toLocaleString()} analysed{/if}
       {#if stats.waiting}· <span class="accent">{stats.waiting} waiting for analysis</span>{/if}
     </div>
-    {#if stats.songs}<PlayAllBar {query} onerror={say} />{/if}
+    {#if stats.songs}<PlayAllBar {query} onerror={say} />
+      {#if !picking}<div class="bulk"><button class="amp-btn small" onclick={() => startPicking()}>Select songs…</button>
+        <span class="dim">Change who can see, skip, add to a playlist or analyse many songs at once. Tip: right-click or long-press a song.</span></div>{/if}
+    {/if}
   {/if}
 
   {#if didYouMean && query}
@@ -212,7 +218,7 @@
     <div class="table-wrap" aria-busy={status === 'loading'}>
       <table data-part="song-table">
         <thead><tr>
-          <th class="first">Title</th><th>On</th><th>BPM</th><th>Key</th><th>Energy</th><th>Cues</th><th>Analysis</th>
+          <th class="first">Title</th><th>Visibility</th><th>Skip</th><th>Location</th><th>BPM</th><th>Key</th><th>Energy</th><th>Cues</th><th>Analysis</th>
           <th class="menu-col"><span class="sr">Options</span></th>
         </tr></thead>
         <tbody>
@@ -225,13 +231,17 @@
                   {#if picking}<span class={['tick', picked.has(s.id) && 'on']} aria-hidden="true">{picked.has(s.id) ? '✓' : ''}</span>{/if}
                   <span class="art" style:background={art(s)}></span>
                   <div><div class="title">{s.title}</div><div class="artist">{s.artist}</div></div>
-                  <button class={['skip', skips.has(s.id) && 'on']} role="switch" aria-checked={skips.has(s.id)}
-                    aria-label="Skip {s.title} in Play all and Shuffle" title={skips.has(s.id) ? 'Skipped in Play all and Shuffle' : 'Skip in Play all and Shuffle'}
-                    onclick={e => { e.stopPropagation(); skips.toggle(s.id) }} onpointerdown={e => e.stopPropagation()}><span></span></button>
                   {#if s.analysis !== 'failed'}<span class={['dia', s.analysis === 'waiting' || s.analysis === 'running' ? 'pending' : 'got']}
                     title={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}
                     aria-label={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}></span>{/if}
                 </div>
+              </td>
+              <td class="vis"><VisibilityDots value={levelOf(s)} inherited={defaultLevel} title={s.title}
+                onchange={v => void setLevel(picked.has(s.id) && picked.size > 1 ? [...picked] : [s.id], v)} /></td>
+              <td class="skipcol">
+                <button class={['skip', skips.has(s.id) && 'on']} role="switch" aria-checked={skips.has(s.id)}
+                  aria-label="Skip {s.title} in Play all and Shuffle" title={skips.has(s.id) ? 'Skipped in Play all and Shuffle' : 'Skip in Play all and Shuffle'}
+                  onclick={e => { e.stopPropagation(); skips.toggle(s.id) }} onpointerdown={e => e.stopPropagation()}><span></span></button>
               </td>
               <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
               <td class="soft">{s.bpm ? Math.round(s.bpm) : '—'}</td>
@@ -256,6 +266,8 @@
       <button class="amp-btn small" onclick={() => (picked = new Set(shown.map(s => s.id)))}>All</button>
       <button class="amp-btn small primary" disabled={!picked.size} onclick={() => { bulkIds = [...picked]; bulk = true }}>Who can see…</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={() => openPicker([...picked])}>Add to playlist…</button>
+      <button class="amp-btn small" disabled={!picked.size} onclick={() => { for (const id of picked) if (!skips.has(id)) skips.toggle(id); say(`${picked.size.toLocaleString()} songs are skipped in Play all and Shuffle`) }}>Skip</button>
+      <button class="amp-btn small" disabled={!picked.size} onclick={() => { for (const id of picked) if (skips.has(id)) skips.toggle(id); say(`${picked.size.toLocaleString()} songs play in Play all and Shuffle again`) }}>Don't skip</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={analysePicked}>Analyse</button>
       <button class="amp-btn small" onclick={stopPicking}>Done</button>
     </div>
@@ -378,7 +390,9 @@
   /* Phones: title and ☰ only; the list takes the whole width and a tapped song's details open as a sheet. */
   /* Phones show one small diamond per song instead of the Analysis column: orange while it waits, blue once received. */
   /* Skip switch: on = this song is left out of Play all and Shuffle. */
-  .skip { flex: none; margin-left: auto; width: 34px; height: 20px; border-radius: 10px; border: 0; padding: 2px; background: var(--amp-field); cursor: pointer; display: flex; }
+  .skipcol { width: 52px; }
+  .bulk { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+  .skip { flex: none; width: 34px; height: 20px; border-radius: 10px; border: 0; padding: 2px; background: var(--amp-field); cursor: pointer; display: flex; }
   .skip span { width: 16px; height: 16px; border-radius: 8px; background: var(--amp-text-dim); transition: transform var(--amp-dur) var(--amp-ease-out); }
   .skip.on { background: var(--amp-warn); }
   .skip.on span { transform: translateX(14px); background: var(--amp-on-accent); }
@@ -412,7 +426,8 @@
     .closer { display: inline-flex; align-self: flex-end; }
     .scrim { display: block; position: fixed; inset: 0; z-index: 59; border: 0; background: var(--amp-scrim); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
     table { min-width: 0; }
-    th:nth-child(n+2):nth-child(-n+7), td:nth-child(n+2):nth-child(-n+7) { display: none; }
+    /* Phone: title, skip and the menu. */
+    th:nth-child(2), td:nth-child(2), th:nth-child(n+4):nth-child(-n+9), td:nth-child(n+4):nth-child(-n+9) { display: none; }
     .dia { display: block; }
   }
 </style>
