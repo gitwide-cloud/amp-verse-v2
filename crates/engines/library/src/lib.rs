@@ -542,6 +542,25 @@ impl LibraryEngine {
                 }
                 Ok(json!({"changed":changed.len()}))
             }
+            "auto_page" => {
+                // Project only this page. Sorting the entire library for every page
+                // turns a cold car connection into an O(n² log n) operation.
+                let Songs { offset, limit, .. } = parse(p)?;
+                if !(1..=1000).contains(&limit) {
+                    return Err(bad());
+                }
+                let total = self.index.library.tracks.len();
+                let mut songs = Vec::with_capacity(limit);
+                for i in offset..offset.saturating_add(limit).min(total) {
+                    let row = json!(self.index.row(i));
+                    let album = search::track_columns::cell(&self.index.library.tracks[i], "album");
+                    songs.push(json!({
+                        "id":row["id"], "title":row["title"], "artist":row["artist"],
+                        "album":album, "skip":row["skip"]==true
+                    }));
+                }
+                Ok(json!({"songs":songs,"total":total}))
+            }
             "songs" => {
                 let Songs {
                     skip,
@@ -755,6 +774,7 @@ impl Engine for LibraryEngine {
                 "skipped",
                 "set_skip",
                 "songs",
+                "auto_page",
                 "share_catalog",
                 "song",
                 "visibility_default",

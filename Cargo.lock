@@ -458,6 +458,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-output"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "cpal",
+ "ndk",
+]
+
+[[package]]
 name = "amp-package-bookshelf"
 version = "2.0.0-alpha.27"
 dependencies = [
@@ -517,14 +525,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "amp-output"
-version = "2.0.0-alpha.1"
-dependencies = [
- "cpal",
- "ndk",
-]
-
-[[package]]
 name = "amp-pcm"
 version = "2.0.0-alpha.10"
 dependencies = [
@@ -540,6 +540,7 @@ dependencies = [
  "amp-output",
  "amp-pcm",
  "async-trait",
+ "base64 0.22.1",
  "ebur128",
  "rand 0.8.8",
  "serde",

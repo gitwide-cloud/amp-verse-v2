@@ -10,7 +10,11 @@ use tokio::sync::broadcast::error::RecvError;
 static DJ_SESSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST: OnceLock<Core> = OnceLock::new();
 
-async fn call(core: &Core, engine: &str, method: &str, params: Value) -> Option<Value> {
+pub(super) fn attached() -> bool {
+    HOST.get().is_some()
+}
+
+pub(super) async fn call(core: &Core, engine: &str, method: &str, params: Value) -> Option<Value> {
     let req = Request {
         id: 0,
         engine: engine.parse().ok()?,
@@ -37,7 +41,9 @@ pub extern "system" fn Java_cloud_gitwide_ampverse_v2_AmpPlaybackService_transpo
     ms: i64,
     remote: jni::sys::jboolean,
 ) {
-    let Some(core) = HOST.get() else { return };
+    let Some(core) = HOST.get().or_else(super::auto::existing) else {
+        return;
+    };
     let (engine, method, params) = match command {
         0 => ("player", "stop", json!({})),
         1 => ("player", "play", json!({})),

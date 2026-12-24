@@ -554,10 +554,27 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
     );
     let first = server.run(&ctx, source()).await.unwrap();
     assert_eq!(first.as_str().unwrap().len(), 64);
+    let chunk = || json!({"source":first,"id":"fixture","offset":0});
+    assert_eq!(
+        server
+            .run(&ctx, request("library", "stream_read", chunk()))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
     server.peer.as_mut().unwrap().address.set_port(2);
     assert_eq!(first, server.run(&ctx, source()).await.unwrap());
     server.peer.as_mut().unwrap().certificate = "second".into();
     assert_ne!(first, server.run(&ctx, source()).await.unwrap());
+    assert_eq!(
+        server
+            .run(&ctx, request("player", "stream_read", chunk()))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
     assert_eq!(
         server
             .run(

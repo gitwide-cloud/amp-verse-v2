@@ -583,3 +583,19 @@ The local app receives the initial selection once via Tauri command `take_opened
 | dj.load_file | path, deck (empty, A or B) | deck (A or B) in an object | 120 s |
 
 Play replaces the queue with one ephemeral file ID and sends title and artist on player.state. Preview keeps the queue and frame position, announces player.preview with state, seconds and duration every 250 ms and when stopped, and resumes previously active playback on completion. DJ chooses an empty deck first, then a stopped off-air deck. If neither is available the automatic choice returns busy. These methods do not register files in Library.
+
+## Android Auto (#174)
+
+`library.auto_page {offset, limit}` is a LocalUi-only projection for the car browser, using the default five-second timeout. The result contains `total` and `songs` with id, title, artist, album and skip. No paths or image payloads are returned. The host sorts once per refresh and exposes at most 50 entries per MediaBrowser page.
+
+`player.set_speed {rate}` also applies to downloaded podcast episodes and survives seeking within the same episode. The supported range is 0.5–3. The Android Auto action cycles through 1, 1.25, 1.5 and 2.
+
+Read the optional boolean `resume_on_connect` with `core.settings.get {"engine":"auto"}`. When absent, books and podcasts resume by default and music waits for Play. Preserve unrelated keys on save. The car browser uses content URIs for artwork and preserves the source tab in hierarchical media IDs and metadata. The car host controls how it displays tabs and restores navigation.
+
+The Android build stages `AutoBrowserTest` under androidTest and a private fake media service under debug. Use an isolated emulator for instrumentation and DHU. Release builds exclude the fake service. The catalog fixture uses a generated list and a fake Core and can run on a JVM with org.json and assertions enabled.
+
+### Paired audio from Android Auto
+
+`server.auto_catalog {offset, revision?, source?}` is a LocalUi-only client operation. A signed sync probes the paired server with a three-second network deadline. It returns a catalog page with a locally derived source ID tied to the pinned certificate. Use Library's cached pages only for the same revision and server. If the server cannot be reached, browse the phone's own library.
+
+`player.play` and queue methods also accept an ID in the form `server:<source>:<song-id>`. The player opens a seekable stream from Core via `server.stream_read {source,id,offset}`. Only the Player engine may call it. The reply contains offset, total length and at most 256 KiB of audio as Base64. The decoder retains one compressed chunk and a bounded PCM read-ahead buffer. It creates no file on the phone. Queued streams advance via `player.advance_stream {song,index}`, a private self-call that checks the stopped stream still matches. Playback of a stale ID fails after switching servers.

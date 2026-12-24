@@ -14,6 +14,7 @@ tokio = { version="1", features=["rt","time","sync"] }
 ts-rs = { version="12", features=["serde-json-impl"] }
 ebur128 = "0.1"
 amp-output = { path="../../amp-output" }
+base64 = "0.22"
 amp-pcm={path="../../amp-pcm"}
 
 [dev-dependencies]
