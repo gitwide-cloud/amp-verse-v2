@@ -63,12 +63,18 @@ impl Stream {
         if !(0.0..usize::MAX as f64 / RATE as f64).contains(&seconds) {
             return Err(bad());
         }
-        let input = paired::Reader::open(ctx, &id).await?;
         let request = PlayEpisode {
             episode: id,
             path: String::new(),
             seconds,
         };
+        if let Outcome::Ok(Value::String(path)) = ctx
+            .ask("library", "download_path", json!({"id":request.episode}))
+            .await
+        {
+            return Self::decode(request, None, vec![(path.into(), seconds)], 1., None).await;
+        }
+        let input = paired::Reader::open(ctx, &request.episode).await?;
         Self::decode(request, None, Vec::new(), 1., Some(input)).await
     }
     async fn decode(

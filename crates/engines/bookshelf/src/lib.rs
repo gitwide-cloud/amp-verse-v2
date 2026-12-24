@@ -25,9 +25,10 @@ mod jobs;
 mod quicktime;
 mod scan;
 mod search;
+mod shelf;
 mod silence;
 mod transcript;
-const METHODS: &str = "find_chapters export settings set_auto_transcribe add_folder folders remove_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     #[cfg(not(target_os = "android"))]
@@ -270,40 +271,8 @@ impl Bookshelf {
         if m == "search" {
             return search::search(db, &p);
         }
-        if m == "list" {
-            let mut stmt=db.prepare("SELECT json_extract(data,'$.book') FROM books ORDER BY (json_extract(data,'$.book.position')>0 AND NOT json_extract(data,'$.book.finished')) DESC,json_extract(data,'$.book.last_played') DESC,json_extract(data,'$.book.added') DESC,id").map_err(fail)?;
-            let q = p["query"].as_str().unwrap_or_default().to_lowercase();
-            let mut out = vec![];
-            // Reserve room for metadata inside the 1 MiB add-on frame. get always carries the cover.
-            let mut artwork_budget = if cfg!(target_os = "android") {
-                192
-            } else {
-                512
-            } * 1024usize;
-            for row in stmt
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(fail)?
-            {
-                let mut b: V = serde_json::from_str(&row.map_err(fail)?).map_err(fail)?;
-                if (p["kind"].is_null() || p["kind"] == b["kind"])
-                    && ["title", "author", "series", "narrator"].iter().any(|k| {
-                        b[k].as_str()
-                            .unwrap_or_default()
-                            .to_lowercase()
-                            .contains(&q)
-                    })
-                {
-                    if let Some(url) = b["cover"].as_str() {
-                        if let Some(left) = artwork_budget.checked_sub(url.len()) {
-                            artwork_budget = left
-                        } else {
-                            b["cover"] = V::Null
-                        }
-                    }
-                    out.push(b)
-                }
-            }
-            return Ok(V::Array(out));
+        if matches!(m, "list" | "issues") {
+            return shelf::read(db, c, &p, m == "issues");
         }
         let id = p["id"]
             .as_str()
@@ -579,6 +548,52 @@ mod tests {
                 .len(),
             1
         );
+        shelf.stop().await;
+    }
+    #[tokio::test]
+    async fn damaged_records_do_not_hide_the_shelf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(FakeCore::default())
+            .ctx("bookshelf".parse().unwrap(), tmp.path().join("profile"));
+        let mut shelf = Bookshelf::default();
+        shelf.start(ctx.clone()).await.unwrap();
+        shelf
+            .db
+            .as_ref()
+            .unwrap()
+            .execute_batch(
+                r#"
+            DROP TRIGGER shelf_add;
+            DROP TRIGGER shelf_edit;
+            INSERT INTO books VALUES ('a','{}','[{"path":"/private/first.mp3"}]'),
+                ('b','{','[]'), ('c','{"book":{"title":"Third","id":33}}','[]'),
+                ('d','{"book":{"title":"Fourth","added":20}}','[]'),
+                ('e','{"book":{"title":"Fifth","position":1}}','[]');
+        "#,
+            )
+            .unwrap();
+        let list = shelf.call("list", json!({}), &ctx).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 2);
+        assert_eq!(list[0]["title"], "Fifth");
+        let issues = shelf
+            .call("issues", json!({"offset":1,"limit":1}), &ctx)
+            .unwrap();
+        assert_eq!(issues["total"], 3);
+        assert_eq!(issues["items"][0]["id"], "b");
+        let report = ctx.data_dir().join("Bookshelf-skipped.txt");
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert!(text.contains("first.mp3") && text.contains("Third") && !text.contains("/private"));
+        assert_eq!(shelf.db.as_ref().unwrap().execute("UPDATE books SET data='{\"book\":{\"title\":\"Restored\"}}' WHERE id IN ('a','b','c')",[]).unwrap(),3);
+        assert_eq!(
+            shelf
+                .call("list", json!({"query":"restored"}), &ctx)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(!report.exists());
         shelf.stop().await;
     }
     #[tokio::test]

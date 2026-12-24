@@ -353,13 +353,21 @@ impl Genius {
                 };
                 let mut local = vec![];
                 let mut remote = vec![];
-                for batch in ids.chunks(2000) {
+                // Phone catalog IDs already identify the owning server. A false
+                // has_songs response must never turn these rows into upload jobs.
+                let mut probe = Vec::new();
+                for id in &ids {
+                    if self.role != Role::Phone || catalog_id(id)?.is_none() {
+                        probe.push(id);
+                    }
+                }
+                for batch in probe.chunks(2000) {
                     let flags: Vec<bool> =
                         parse(ask(ctx, "server", "has_songs", json!({"ids":batch})).await?)?;
                     if flags.len() != batch.len() {
                         return Err(failed());
                     }
-                    for (id, known) in batch.iter().zip(flags) {
+                    for (&id, known) in batch.iter().zip(flags) {
                         if known {
                             remote.push(id.clone())
                         } else {
@@ -510,14 +518,38 @@ impl Genius {
         self.db()?.status()
     }
 }
+fn catalog_id(id: &str) -> Result<Option<(&str, &str)>> {
+    let Some(raw) = id.strip_prefix("server:") else {
+        return Ok(None);
+    };
+    let (source, song) = raw.split_once(':').ok_or_else(bad)?;
+    if source.len() != 64
+        || !source.bytes().all(|b| b.is_ascii_hexdigit())
+        || song.trim().is_empty()
+        || song.len() > 256
+        || transfer::uploaded(song)
+    {
+        return Err(bad());
+    }
+    Ok(Some((source, song)))
+}
+
 async fn forward(ctx: &Ctx, m: &str, p: Value) -> Result<Value> {
-    ask(
-        ctx,
-        "server",
-        "genius_request",
-        json!({"method":m,"params":p}),
-    )
-    .await
+    let mut packet = json!({"method":m,"params":p});
+    if let Some(id) = p["id"].as_str()
+        && let Some((source, song)) = catalog_id(id)?
+    {
+        packet["source"] = json!(source);
+        packet["params"]["id"] = json!(song);
+    } else if m == "analyze"
+        && p["ids"].as_array().is_some_and(|ids| ids.len() == 1)
+        && let Some(id) = p["ids"][0].as_str()
+        && let Some((source, song)) = catalog_id(id)?
+    {
+        packet["source"] = json!(source);
+        packet["params"]["ids"] = json!([song]);
+    }
+    ask(ctx, "server", "genius_request", packet).await
 }
 #[cfg(test)]
 mod tests;

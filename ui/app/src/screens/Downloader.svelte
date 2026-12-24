@@ -4,7 +4,8 @@
   // versions you picked in a playlist that you don't have yet. Sources are provider add-ons; AMP Verse
   // ships none. Until the engine resolves playlists (issue 103), a link or words are searched on the source.
   import { onMount } from 'svelte'
-  import { Chip, Icon } from '@amp/kit'
+  import { Chip, Dialog, Icon } from '@amp/kit'
+  import GUIDE_MD from '../lib/downloader-sources-guide.md?raw'
   import type { Job } from '@amp/api/downloader'
   import { call, EngineError } from '../lib/engine'
   import { tileColor } from '../lib/library'
@@ -54,6 +55,34 @@
       phase = 'ready'
     } catch { phase = 'error' }
   }
+  // Add source: import one (checked before it's added), or the guide to build one (issue 225).
+  const GUIDE_URL = 'https://github.com/gitwide-cloud/amp-verse-v2/blob/main/docs/DOWNLOADER_SOURCES.md'
+  let adding: 'menu' | 'import' | 'guide' | null = $state(null)
+  let srcPath = $state('')
+  let checking = $state(false)
+  let review = $state<{ name: string, description: string, hosts: string[], runtime: string, files: number, size: number } | null>(null)
+  async function checkSource() {
+    checking = true
+    try { review = await call('downloader', 'inspect_source', { path: srcPath.trim() }) }
+    catch (e) { say(e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code) && /method|unknown|implemented/i.test(e.message) ? 'Importing a source from here arrives with the next Downloader update.' : (e as Error).message || 'That isn\'t a source folder or .zip.') }
+    checking = false
+  }
+  async function addSource() {
+    try {
+      await call('downloader', 'add_source', { path: srcPath.trim() })
+      const name = review?.name ?? ''
+      say(`${name} added.`); review = null; adding = null; srcPath = ''
+      providers = await call<string[]>('downloader', 'providers'); provider = providers.includes(name) ? name : providers[0] ?? provider
+    } catch (e) { say((e as Error).message || 'Couldn\'t add that source.') }
+  }
+  async function copyGuide() { try { await navigator.clipboard.writeText(GUIDE_MD); say('Guide copied. Paste it into an AI chat and ask it to write a source for your site.') } catch { say('Couldn\'t copy. Use Save instead.') } }
+  function saveGuide() {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([GUIDE_MD], { type: 'text/markdown' })); a.download = 'AMP Verse - build a Downloader source.md'
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+  const kb = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`
+
   async function poll() { try { jobs = await call<Job[]>('downloader', 'queue') } catch { /* keep last */ } }
   async function loadWanted() {
     try { wanted = await call<Wanted[]>('library', 'wanted'); wantedNote = '' }
@@ -178,8 +207,8 @@
     <div class="sources">
       <span class="amp-label">Sources</span>
       {#each providers as p}<Chip selected={provider === p} onclick={() => { provider = p; playlist = null; results = [] }}>{p}</Chip>{/each}
-      <a class="addsrc" href="#/addons">+ Add source</a>
-      <span class="meta">Each source is a provider add-on</span>
+      <button type="button" class="addsrc" onclick={() => (adding = 'menu')}>+ Add source</button>
+      <span class="meta">A source is a small program you choose and trust</span>
     </div>
 
     <div class="split">
@@ -187,8 +216,8 @@
         {#if !providers.length}
           <section class="panel empty">
             <b>No download sources yet</b>
-            <span>Downloader gets music through sources: small programs you choose and trust. AMP Verse doesn't include any. Add one from Manage add-ons, or from your circles.</span>
-            <a class="amp-btn" href="#/addons">Add a source</a>
+            <span>Downloader gets music through sources: small programs you choose and trust. AMP Verse doesn't include any. Import one someone gave you, or build your own with the guide.</span>
+            <button type="button" class="amp-btn" onclick={() => (adding = 'menu')}>Add a source</button>
           </section>
 
         {:else if tab === 'link'}
@@ -325,7 +354,67 @@
   {/if}
 </div>
 
+<Dialog open={adding === 'menu'} title="Add a source" onclose={() => (adding = null)} width={520}>
+  <div class="choices">
+    <button type="button" class="choice" onclick={() => (adding = 'import')}>
+      <b>Import a source…</b><span>A source folder or .zip someone gave you. You'll see what it is before it's added.</span></button>
+    <button type="button" class="choice" onclick={() => (adding = 'guide')}>
+      <b>Build your own</b><span>The guide to write one, by hand or with an AI. Copy it, save it as a .md file, or open it on GitHub.</span></button>
+  </div>
+  {#snippet actions()}<button class="amp-btn" onclick={() => (adding = null)}>Close</button>{/snippet}
+</Dialog>
+
+<Dialog open={adding === 'import' && !review} title="Import a source" onclose={() => (adding = null)} width={520}>
+  <p>Type where the source's folder or .zip is on this computer.</p>
+  <input class="amp-field srcpath" bind:value={srcPath} placeholder="For example D:\Downloads\direct-link" aria-label="Path to the source folder or .zip"
+    onkeydown={e => e.key === 'Enter' && srcPath.trim() && checkSource()} />
+  <p class="fine">A source is a program. It runs with your permissions on this computer. Add sources only from people you trust, or read the code first.</p>
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (adding = 'menu')}>Back</button>
+    <button class="amp-btn primary" disabled={!srcPath.trim() || checking} onclick={checkSource}>{checking ? 'Checking…' : 'Check source'}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={!!review} title={review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
+  {#if review}
+    {@const r = review}
+    {#if r.description}<p>{r.description}</p>{/if}
+    <dl class="facts">
+      <dt>Sites</dt><dd>{r.hosts.includes('*') ? 'Any link' : r.hosts.join(', ')}</dd>
+      <dt>Runs as</dt><dd>{r.runtime === 'python' ? 'A Python script, with AMP Verse\'s own Python' : 'A program on this computer'}</dd>
+      <dt>Size</dt><dd>{r.files} {r.files === 1 ? 'file' : 'files'} · {kb(r.size)}</dd>
+    </dl>
+    <p class="fine">It can do anything you can on this computer. Only add it if you trust where it came from.</p>
+  {/if}
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (review = null)}>Cancel</button>
+    <button class="amp-btn primary" onclick={addSource}>Add source</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={adding === 'guide'} title="Build a Downloader source" onclose={() => (adding = null)} width={640}>
+  <p>A source is a small program: Downloader sends it one request as JSON and reads one JSON answer. The guide has the whole contract and a working example. Paste it into Claude, Gemini or another AI and ask it to write a source for your site.</p>
+  <p class="fine">Only for music you have the right to download. Sources must not remove DRM or get around a site's paywall or limits.</p>
+  <pre class="guide" tabindex="0" aria-label="The guide">{GUIDE_MD}</pre>
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (adding = 'menu')}>Back</button>
+    <a class="amp-btn" href={GUIDE_URL} target="_blank" rel="noreferrer noopener">Open on GitHub</a>
+    <button class="amp-btn" onclick={saveGuide}>Save .md</button>
+    <button class="amp-btn primary" onclick={copyGuide}>Copy guide</button>
+  {/snippet}
+</Dialog>
+
 <style>
+  .choices { display: flex; flex-direction: column; gap: 8px; }
+  .choice { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; text-align: left; border-radius: var(--amp-radius); border: 1px solid var(--amp-border); background: var(--amp-raised); color: var(--amp-text); font: inherit; cursor: pointer; }
+  .choice:hover { border-color: var(--amp-accent); }
+  .choice span { color: var(--amp-text-dim); font-size: 13px; }
+  .srcpath { width: 100%; box-sizing: border-box; }
+  .fine { font-size: 12px; color: var(--amp-text-dim); }
+  .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  .facts dt { color: var(--amp-text-dim); }
+  .facts dd { margin: 0; }
+  .guide { max-height: 40vh; overflow: auto; white-space: pre-wrap; font: 12px/1.5 var(--amp-mono, ui-monospace, monospace); background: var(--amp-field); padding: 12px; border-radius: var(--amp-radius); }
   .dl { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .dl { padding: 12px 12px 24px; } }
   h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
@@ -344,6 +433,8 @@
   .linkbox input { flex: 1; min-width: 0; border: 0; background: none; color: var(--amp-text); font: 15px var(--amp-font); outline: none; }
   .srctag { flex: none; padding: 3px 8px; border-radius: var(--amp-radius-pill); background: color-mix(in srgb, var(--amp-danger) 16%, transparent); color: var(--amp-danger-soft); font: 700 11px var(--amp-font); }
   .sources { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .addsrc { background: none; cursor: pointer;
+  }
   .addsrc { display: inline-flex; align-items: center; height: 34px; padding: 0 14px; border-radius: var(--amp-radius-pill); border: 1px dashed var(--amp-border); color: var(--amp-text); font: 600 13px var(--amp-font); text-decoration: none; }
   .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 300px); gap: 16px; align-items: start; }
   @media (max-width: 980px) { .split { grid-template-columns: minmax(0, 1fr); } }

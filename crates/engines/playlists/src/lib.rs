@@ -15,6 +15,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
+use store::Member;
 use wire::*;
 
 #[derive(Default, Clone)]
@@ -22,6 +23,7 @@ pub struct Playlists {
     locations: std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, PathBuf>>>,
 }
 struct Folder {
+    paired_only: bool,
     music: PathBuf,
     storage: PathBuf,
 }
@@ -69,7 +71,21 @@ impl Playlists {
                 }
                 local
             }).clone();
-            folders.push(Folder { music, storage });
+            folders.push(Folder {
+                music,
+                storage,
+                paired_only: false,
+            });
+        }
+        // A phone with only paired music has no writable music root.
+        let private = ctx.data_dir().join("paired-playlists");
+        if folders.is_empty() || private.is_dir() {
+            std::fs::create_dir_all(&private).map_err(save_error)?;
+            folders.push(Folder {
+                music: private.clone(),
+                storage: private,
+                paired_only: true,
+            });
         }
         Ok(folders)
     }
@@ -160,6 +176,9 @@ fn list(roots: &[Folder]) -> Result<Vec<Summary>> {
         for (id, n) in store::list(root)? {
             all.push(summary(root, false, &id, n))
         }
+        if root.paired_only {
+            continue;
+        }
         for p in settings(root)?.playlists {
             all.push(summary(root, true, &p.id, p.name))
         }
@@ -210,29 +229,37 @@ async fn indexed(ctx: &Ctx, roots: Vec<Folder>, method: String, params: Value) -
                     None,
                 ))
             } else {
-                let p = store::load(root, key)?;
-                let total = p.tracks.len();
-                let paths = p
-                    .tracks
-                    .into_iter()
-                    .skip(offset)
-                    .take(limit)
-                    .collect::<Vec<_>>();
+                let (p,entries)=store::members(root,key)?;
+                let total=entries.len();
+                let mut paths=Vec::new();
+                let mut page=Vec::new();
+                for entry in entries.into_iter().skip(offset).take(limit) {
+                    match entry{
+                       Member::Local(path)=>{paths.push(path);page.push(None)}
+                       Member::Server(id)=>page.push(Some(id))
+                    }
+                }
                 Ok((
                     summary(root, false, key, p.name),
                     vec![],
                     json!({"folder":root.music,"paths":paths}),
-                    Some(total),
+                    Some((total,page)),
                 ))
             }
         })
         .await
         .map_err(|_| failed())??;
-    let (song_ids, total) = if let Some(total) = manual_total {
-        let mut data = ask(ctx, "library", "ids_for_paths", query).await?;
-        let ids: Vec<Option<String>> = parse(data["ids"].take())?;
+    let (song_ids, total) = if let Some((total, mut page)) = manual_total {
+        if page.iter().any(Option::is_none) {
+            let mut data = ask(ctx, "library", "ids_for_paths", query).await?;
+            let ids: Vec<Option<String>> = parse(data["ids"].take())?;
+            let mut ids = ids.into_iter();
+            for entry in page.iter_mut().filter(|v| v.is_none()) {
+                *entry = ids.next().ok_or_else(missing)?
+            }
+        }
         (
-            ids.into_iter()
+            page.into_iter()
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(missing)?,
             total,
@@ -269,8 +296,7 @@ async fn indexed(ctx: &Ctx, roots: Vec<Folder>, method: String, params: Value) -
     Ok(json!(Members { song_ids }))
 }
 fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
-    let mut p = store::load(root, key)?;
-    let tracks = &mut p.tracks;
+    let (mut p, mut tracks) = store::members(root, key)?;
     match method {
         "rename" => p.name = name(parse::<Rename>(params)?.name)?,
         "add" => {
@@ -282,12 +308,24 @@ fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
                 return Err(bad());
             }
             let mut paths = HashMap::new();
-            for t in scan(root)?.tracks {
-                paths.insert(track_id(root, &t)?, t.path);
+            if song_ids.iter().any(|id| !id.starts_with("server:")) {
+                for t in scan(root)?.tracks {
+                    paths.insert(track_id(root, &t)?, t.path);
+                }
             }
             let add = song_ids
-                .iter()
-                .map(|id| paths.get(id).cloned().ok_or_else(missing))
+                .into_iter()
+                .map(|id| {
+                    if id.starts_with("server:") {
+                        Member::server(id)
+                    } else {
+                        paths
+                            .get(&id)
+                            .cloned()
+                            .map(Member::Local)
+                            .ok_or_else(missing)
+                    }
+                })
                 .collect::<Result<Vec<_>>>()?;
             tracks.splice(pos..pos, add);
         }
@@ -312,7 +350,14 @@ fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
         }
         _ => return Err(bad()),
     }
-    store::save(root, Some(key), &p)?;
+    let mut paired = Vec::new();
+    for (at, entry) in tracks.into_iter().enumerate() {
+        match entry {
+            Member::Local(path) => p.tracks.push(path),
+            Member::Server(id) => paired.push((at, id)),
+        }
+    }
+    store::write_members(root, Some(key), &p, &paired)?;
     Ok(())
 }
 fn record(root: &Path, id: &str, event: &Event, base: Option<f64>) -> Result<bool> {
@@ -357,6 +402,9 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
         return reply(ranked.into_iter().map(|(_, row)| row).collect::<Vec<_>>());
     }
     let root = roots.first().ok_or_else(missing)?;
+    if root.paired_only && matches!(method, "create_smart" | "smart_preview" | "import") {
+        return Err(missing());
+    }
     match method {
         "create" | "import" => {
             let p = if method == "import" {
@@ -413,7 +461,17 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
                     .collect();
                 p
             } else {
-                store::load(root, key)?
+                let (mut p, entries) = store::members(root, key)?;
+                for item in entries {
+                    let Member::Local(path) = item else {
+                        return Err(ApiError::new(
+                            ErrorCode::BadParams,
+                            "File playlists cannot include paired server songs.",
+                        ));
+                    };
+                    p.tracks.push(path);
+                }
+                p
             };
             exchange::export(root, Path::new(&args.path), &args.format, &p)?;
             return reply(Success { ok: true });

@@ -7,6 +7,7 @@ mod commands;
 mod companion;
 mod discovery;
 mod key_link;
+mod music_upload;
 mod pair_link;
 mod web_ca;
 mod web_grants;
@@ -95,6 +96,7 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    uploads: music_upload::Uploads,
     launcher_previous: Value,
     boot: Option<std::time::Instant>,
     commands: commands::Commands,
@@ -388,6 +390,17 @@ impl Server {
         if method == "ui_session" {
             return self.issue_view(ctx, device, peer.ip()).await;
         }
+        if method == "music_chunk" {
+            if !self.host || !local {
+                return Err(denied());
+            }
+            let name = if p["sha256"].is_string() {
+                self.registry()?.device_name(&device)?
+            } else {
+                String::new()
+            };
+            return self.uploads.receive(ctx, &device, &name, p).await;
+        }
         if method == "admin_status" {
             if !local {
                 return Err(denied());
@@ -432,6 +445,9 @@ impl Server {
                     if matches!(p["method"].as_str(), Some("analyze" | "need" | "result"))
                         && (p["params"]["audio"].is_object()
                             || self.registry()?.controller_media(&device)?) => {}
+                "genius_request"
+                    if p["method"] == "result"
+                        && music_upload::owned(ctx, &device, &p["params"]["id"])? => {}
                 "has_songs" => {}
                 "control" => {}
                 _ => return Err(denied()),
@@ -609,6 +625,7 @@ impl Server {
             "revoke" => {
                 let device = parse::<DeviceId>(p)?.device;
                 self.registry()?.revoke(&device)?;
+                self.uploads.cancel(&device);
                 self.sessions.remove(&device);
                 self.commands.revoke(&device);
                 if let Some(web) = &self.web {
@@ -648,6 +665,7 @@ impl Server {
                         "sync"
                             | "companion"
                             | "control"
+                            | "music_chunk"
                             | "command_next"
                             | "pair_finish"
                             | "pair_lan"
@@ -764,6 +782,15 @@ impl Server {
                     "Pair with your AMP Verse PC or server in Remote to analyse songs on this phone.",
                 ));
             }
+            if m == "genius_request"
+                && let Some(source) = p.get("source")
+            {
+                use sha2::{Digest, Sha256};
+                let peer = self.peer.as_ref().ok_or_else(denied)?;
+                if source != &json!(format!("{:x}", Sha256::digest(peer.certificate.as_bytes()))) {
+                    return Err(denied());
+                }
+            }
             #[cfg(target_os = "android")]
             if p["method"] == "upload"
                 && p["params"]["audio"].is_object()
@@ -865,6 +892,10 @@ impl Server {
                 self.poll(ctx)?;
                 Ok(Value::Null)
             }
+            "upload_song" if !self.host => self.upload_song(ctx, parse(p)?).await,
+            "uploads" if self.host => music_upload::list(ctx, parse(p)?),
+            "delete_upload" if self.host => music_upload::delete(ctx, parse(p)?).await,
+            "upload_song" | "uploads" | "delete_upload" => Err(denied()),
             "allow_companion" if self.host => self.allow(ctx, p),
             "sync" if !self.host => {
                 let result = self.send(ctx, m, p).await?;
@@ -1027,8 +1058,12 @@ impl Engine for Server {
                 "server.command".into(),
                 "server.launcher".into(),
                 "server.keys_changed".into(),
+                "server.upload_progress".into(),
             ],
             methods: [
+                "upload_song",
+                "uploads",
+                "delete_upload",
                 "launcher_status",
                 "set_launcher",
                 "pair_start",
@@ -1075,7 +1110,9 @@ impl Engine for Server {
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
-                s.timeout_ms = if m == "discover" && !cfg!(target_os = "android") {
+                s.timeout_ms = if m == "upload_song" {
+                    600000
+                } else if m == "discover" && !cfg!(target_os = "android") {
                     4000
                 } else {
                     130000
@@ -1152,6 +1189,7 @@ impl Engine for Server {
         }
     }
     async fn stop(&mut self) {
+        self.uploads = Default::default();
         self.poller = None;
         self.advertisement = None;
         self.sessions.clear();

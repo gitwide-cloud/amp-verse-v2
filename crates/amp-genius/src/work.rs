@@ -129,6 +129,9 @@ impl Genius {
             t.abort();
             self.serial += 1;
             let id = &self.jobs[0].id;
+            if self.role == Role::Phone && id.starts_with("server:") {
+                return;
+            }
             if self.jobs[0].stage == "deep" {
                 let _ = ctx.ask("deep", "cancel", json!({"id":id})).await;
             }
@@ -234,6 +237,9 @@ impl Genius {
                 )
             } else if let Err(e) = self.receive(&id, fields) {
                 Some(format!("Could not cache the analysis. {}", e.message))
+            } else if id.starts_with("server:") {
+                // The remote preparation file belongs to the server. Only cache on the phone.
+                None
             } else if let Err(e) = ask(
                 ctx,
                 "library",
