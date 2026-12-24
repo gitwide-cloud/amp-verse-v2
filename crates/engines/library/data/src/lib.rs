@@ -398,6 +398,14 @@ impl Playlist {
         Ok(())
     }
     pub fn load(path: &Path, root: &Path) -> io::Result<Self> {
+        Self::load_members(path, root, &mut Vec::new())
+    }
+    // Keep paired IDs separate from v1 paths. Only real files enter path validation and song identity.
+    pub fn load_members(
+        path: &Path,
+        root: &Path,
+        paired: &mut Vec<(usize, String)>,
+    ) -> io::Result<Self> {
         let bytes = if let Some(bytes) = catalog_db::read(path).map_err(io::Error::other)? {
             bytes
         } else {
@@ -413,6 +421,9 @@ impl Playlist {
         }
         coordination::adopt_legacy(&mut value).map_err(io::Error::other)?;
         song_registry::resolve_playlist_document(root, &mut value).map_err(io::Error::other)?;
+        if let Some(extra) = value.get_mut("_amp_server_songs") {
+            *paired = serde_json::from_value(extra.take()).map_err(io::Error::other)?;
+        }
         let mut list: Self = serde_json::from_value(value).map_err(io::Error::other)?;
         for path in &mut list.tracks {
             *path = PathBuf::from(path.to_string_lossy().replace('\\', "/"));
@@ -469,6 +480,15 @@ impl Playlist {
     }
     /// Resolve songs against the music folder and coordinate writes in storage.
     pub fn save_with_storage(&self, path: &Path, root: &Path, storage: &Path) -> io::Result<()> {
+        self.save_members(path, root, storage, &[])
+    }
+    pub fn save_members(
+        &self,
+        path: &Path,
+        root: &Path,
+        storage: &Path,
+        paired: &[(usize, String)],
+    ) -> io::Result<()> {
         let mut portable = self.clone();
         for path in &mut portable.tracks {
             *path = PathBuf::from(path.to_string_lossy().replace('\\', "/"));
@@ -478,6 +498,10 @@ impl Playlist {
         }
         let mut proposed = serde_json::to_value(&portable).map_err(io::Error::other)?;
         song_registry::attach_playlist_document(root, &mut proposed).map_err(io::Error::other)?;
+        if !paired.is_empty() {
+            proposed["_amp_server_songs"] =
+                serde_json::to_value(paired).map_err(io::Error::other)?;
+        }
         playlist_source::preserve(path, &mut proposed).map_err(io::Error::other)?;
         let result = (|| {
             let tracks: Vec<PathBuf> =

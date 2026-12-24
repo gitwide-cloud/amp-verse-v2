@@ -83,7 +83,54 @@ pub fn load(root: &Folder, id: &str) -> Result<Playlist, ApiError> {
     read(root, &existing(&root.storage, id)?)
 }
 
+pub fn members(root: &Folder, id: &str) -> Result<(Playlist, Vec<Member>), ApiError> {
+    let mut paired = Vec::new();
+    let mut p = Playlist::load_members(&existing(&root.storage, id)?, root, &mut paired)
+        .map_err(|_| failed())?;
+    let total = p.tracks.len().checked_add(paired.len()).ok_or_else(bad)?;
+    let mut local = std::mem::take(&mut p.tracks).into_iter();
+    let mut remote = paired.into_iter().peekable();
+    let mut entries = Vec::with_capacity(total);
+    for i in 0..total {
+        if let Some((_, id)) = remote.next_if(|(at, _)| *at == i) {
+            entries.push(Member::server(id)?);
+        } else {
+            entries.push(Member::Local(local.next().ok_or_else(bad)?))
+        }
+    }
+    Ok((p, entries))
+}
+
+pub enum Member {
+    Local(PathBuf),
+    Server(String),
+}
+impl Member {
+    pub fn server(id: String) -> Result<Self, ApiError> {
+        let (source, song) = id
+            .strip_prefix("server:")
+            .and_then(|s| s.split_once(':'))
+            .ok_or_else(bad)?;
+        if source.len() != 64
+            || !source.bytes().all(|c| c.is_ascii_hexdigit())
+            || song.is_empty()
+            || song.len() > 256
+            || song.chars().any(char::is_control)
+        {
+            return Err(bad());
+        }
+        Ok(Self::Server(id))
+    }
+}
 pub fn save(root: &Folder, id: Option<&str>, playlist: &Playlist) -> Result<String, ApiError> {
+    write_members(root, id, playlist, &[])
+}
+pub fn write_members(
+    root: &Folder,
+    id: Option<&str>,
+    playlist: &Playlist,
+    paired: &[(usize, String)],
+) -> Result<String, ApiError> {
     let (key, path) = if let Some(id) = id {
         (id.to_owned(), existing(&root.storage, id)?)
     } else {
@@ -92,7 +139,7 @@ pub fn save(root: &Folder, id: Option<&str>, playlist: &Playlist) -> Result<Stri
         (key, path)
     };
     playlist
-        .save_with_storage(&path, root, &root.storage)
+        .save_members(&path, root, &root.storage, paired)
         .map_err(save_error)?;
     Ok(key)
 }

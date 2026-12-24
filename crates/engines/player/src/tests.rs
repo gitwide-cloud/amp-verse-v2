@@ -661,3 +661,32 @@ async fn preview_preserves_external_queue_and_resumes_only_when_requested() {
     }
     p.stop().await;
 }
+
+#[tokio::test]
+async fn server_song_uses_offline_copy_for_playback_and_seek() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().join("player"));
+    let wav = decode::tone();
+    let audio = dir.path().join("offline");
+    std::fs::copy(wav.path(), &audio).unwrap();
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.download_path".into(), Outcome::Ok(json!(audio)));
+    let song = format!("server:{}:fixture", "d".repeat(64));
+    for seconds in [0., 0.5] {
+        let stream = episode::Stream::open_server(&ctx, song.clone(), seconds)
+            .await
+            .unwrap();
+        assert!((stream.duration - 1.).abs() < 0.01);
+        assert!((stream.position() - seconds).abs() < 0.01);
+    }
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.method == "download_path")
+    );
+}

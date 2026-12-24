@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader};
 pub(super) struct Paired {
     pub name: String,
     pub source: String,
+    pub saved: std::collections::HashSet<String>,
     tracks: Vec<CatalogTrack>,
     docs: Vec<Doc>,
     ids: HashMap<String, usize>,
@@ -13,6 +14,14 @@ pub(super) struct Paired {
 }
 impl Paired {
     pub fn load(dir: PathBuf, source: String, name: String) -> Result<Self, ApiError> {
+        Self::load_selected(dir, source, name, None)
+    }
+    fn load_selected(
+        dir: PathBuf,
+        source: String,
+        name: String,
+        selected: Option<&offline::Offline>,
+    ) -> Result<Self, ApiError> {
         let file = std::fs::File::open(dir.join(format!("catalog-{source}.json")))
             .map_err(|_| failed())?;
         let mut out = Self {
@@ -28,6 +37,9 @@ impl Paired {
                     return Err(failed());
                 }
                 track.id = format!("server:{}:{}", out.source, track.id);
+                if selected.is_some_and(|s| !s.saved.contains_key(&track.id)) {
+                    continue;
+                }
                 out.docs.push(Doc::new(
                     &track.title,
                     track.artist.as_deref().unwrap_or_default(),
@@ -42,6 +54,9 @@ impl Paired {
             }
         }
         Ok(out)
+    }
+    pub fn track(&self, id: &str) -> Option<&CatalogTrack> {
+        self.ids.get(id).map(|&i| &self.tracks[i])
     }
     fn row(&self, i: usize) -> SongRow {
         let t = &self.tracks[i];
@@ -59,7 +74,19 @@ impl Paired {
             } else {
                 Analysis::Waiting
             },
-            on: vec![self.name.clone()],
+            on: if self.saved.contains(&t.id) {
+                vec![
+                    if cfg!(target_os = "android") {
+                        "This phone"
+                    } else {
+                        "This PC"
+                    }
+                    .to_owned(),
+                    self.name.clone(),
+                ]
+            } else {
+                vec![self.name.clone()]
+            },
             art: None,
             matched: Match::Exact,
             id: t.id.clone(),
@@ -309,13 +336,22 @@ impl LibraryEngine {
                 let Ok(source) = catalog::source(&ctx).await else {
                     continue;
                 };
-                if catalog::sync(&ctx).await.is_err() {
+                let offline = catalog::sync(&ctx).await.is_err();
+                let saved = if offline {
+                    Some(offline::Offline::load(&ctx))
+                } else {
+                    None
+                };
+                if saved.as_ref().is_some_and(|s| s.saved.is_empty()) {
                     continue;
                 }
                 let dir = ctx.data_dir();
                 let label = name.clone();
-                let Ok(Ok(remote)) =
-                    tokio::task::spawn_blocking(move || Paired::load(dir, source, label)).await
+                let Ok(Ok(remote)) = tokio::task::spawn_blocking(move || match saved.as_ref() {
+                    Some(s) => Paired::load_selected(dir, source, label, Some(s)),
+                    None => Paired::load(dir, source, label),
+                })
+                .await
                 else {
                     continue;
                 };
@@ -334,7 +370,7 @@ impl LibraryEngine {
     }
 }
 
-fn file_hash(path: &Path) -> Option<String> {
+pub(super) fn file_hash(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     let mut file = std::fs::File::open(path).ok()?;
     let mut hash = Sha256::new();

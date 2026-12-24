@@ -664,3 +664,14 @@ The following Local UI calls use the default five-second reply deadline.
 - `bookshelf.settings {}` returns `{auto_transcribe: boolean}`. Desktop and server can call `bookshelf.set_auto_transcribe {on: boolean}` to update the Bookshelf setting `auto_transcribe`, which defaults to false. This queues newly scanned unlocked books only. The existing local speech worker and a model are required to complete those jobs.
 - `bookshelf.find_chapters {id}` returns `{state: "running"}`. On completion `bookshelf.changed` includes `{id, chapters: "done" | "failed"}`. A single file is decoded in blocks to find pauses of at least two seconds. Multiple files produce one chapter per file. A concurrent chapter edit takes precedence over background results.
 - `bookshelf.export {id, format, include?}` returns `{path}` on the machine running Bookshelf. TXT, Markdown and DOCX accept `format` values `txt`, `md`, and `docx`. Optional `include` booleans `transcript`, `notes`, `chapters` default to true. `srt` exports transcript subtitles only. Output goes under Downloads/AMP Verse/Bookshelf. PDF, summary generation and sending to Google Drive are outside this change.
+
+
+### Explicit offline songs and mixed playlists
+
+Only LocalUi may call these methods (five-second request deadline).
+
+- `library.download {id}` takes a paired Library row ID (`server:<pin>:<song>`). Returns `{"state":"downloading"}` or `{"state":"done"}`. One explicit song at a time, up to 2 GiB. Other songs return `busy`. Repeat the call after an interruption to resume. Ordinary playback streams without saving files.
+- `library.downloads {}` returns `{"ids":["server:…"],"active":null}` with completed IDs and the active ID, if any. `library.remove_download {id}` removes the local copy or partial download and returns `{"removed":true}` for a previously completed copy. It leaves the server file and playlist membership untouched.
+- `library.download` announces `{id,state,got,size}` in bytes, with states `downloading`, `done`, or `failed`. Refresh after `library.changed`. Saved rows include the local device in `on`. Use the same ID for Player, including offline seeks.
+- Engine-only calls use Core. Library asks Player for `download_chunk {source,id,offset}` (60 seconds) using the existing pinned stream protocol. Player asks Library for `download_path {id}` (five seconds, private path or null). Only Library itself may send `download_finished {id,track,ok}` (five seconds). Audio is published under the Library profile after size and SHA-256 verification.
+- Manual `playlists.add` accepts scoped server IDs mixed with local IDs. The local track array remains paths only. Optional `_amp_server_songs` stores ordered [zero-based position, scoped ID] pairs. With no music folders, create a manual list without a folder to use app storage. File-path export rejects mixed lists because a paired ID isn't a portable file.
