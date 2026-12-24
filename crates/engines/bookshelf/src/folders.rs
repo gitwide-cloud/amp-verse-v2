@@ -114,6 +114,7 @@ mod tests {
             [json!([{"path":dir.join("b1.mp3")}]).to_string()],
         )
         .unwrap();
+        db.execute("INSERT INTO books VALUES('broken','{')", []).unwrap();
         install(&db, &ctx).unwrap();
         install(&db, &ctx).unwrap();
         assert_eq!(json!(list(&db).unwrap()), json!([dir]));
