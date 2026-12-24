@@ -103,6 +103,10 @@ pub struct Device {
     pub paired_at: u64,
     pub last_sync: u64,
     pub revoked: bool,
+    pub name: String,
+    pub role: String,
+    pub last_seen: u64,
+    pub media_access: bool,
 }
 #[derive(Serialize, TS)]
 pub struct Backup {

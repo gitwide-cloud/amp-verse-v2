@@ -16,6 +16,7 @@ mod journal;
 mod metadata;
 mod network;
 mod scans;
+pub use scans::set_scan_logger;
 mod search;
 mod visibility;
 pub mod wire;
@@ -461,12 +462,15 @@ impl LibraryEngine {
                     Some(f) => vec![self.folder(&f)?],
                     None => self.folders.keys().cloned().collect(),
                 };
-                for root in &roots {
-                    let path = &self.folders[root];
-                    if network::network(path) || cfg!(windows) {
-                        std::fs::read_dir(root)
-                            .map_err(|e| network::error(path, e, |_| missing()))?;
-                    }
+                // Only an explicit single-folder request needs a synchronous
+                // credential prompt. One unreachable share must not block the others.
+                if let [root] = roots.as_slice()
+                    && (network::network(&self.folders[root]) || cfg!(windows))
+                {
+                    std::fs::read_dir(root).map_err(|e| {
+                        scans::warn(root, &e);
+                        network::scan_error(&self.folders[root], e)
+                    })?;
                 }
                 Ok(self.enqueue(roots, ctx))
             }
