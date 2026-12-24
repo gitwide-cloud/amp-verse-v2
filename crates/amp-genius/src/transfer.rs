@@ -259,13 +259,8 @@ pub(super) async fn phone(ctx: &Ctx, job: &wire::Job, done: usize, total: usize)
     }
     progress("running");
     forward(ctx, "analyze", p.clone()).await?;
-    ask(
-        ctx,
-        "library",
-        "apply_analysis",
-        json!({"id":id,"state":"running"}),
-    )
-    .await?;
+    // Running is transient. Publish progress without modifying the preparation
+    // file twice or leaving it marked running after a phone restart.
     for _ in 0..600 {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let v = forward(

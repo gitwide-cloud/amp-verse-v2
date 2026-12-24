@@ -225,28 +225,35 @@ impl Genius {
         if self.role == Role::Phone {
             self.phone_done += 1;
             let fields = &p["data"];
-            let success = fields.as_object().is_some_and(|v| !v.is_empty())
-                && self.receive(&id, fields).is_ok()
-                && ask(
-                    ctx,
-                    "library",
-                    "apply_analysis",
-                    json!({"id":id,"state":"done","fields":fields}),
+            let error = if fields.as_object().is_none_or(|v| v.is_empty()) {
+                Some(
+                    p["error"]
+                        .as_str()
+                        .unwrap_or("No analysis was returned.")
+                        .to_owned(),
                 )
-                .await
-                .is_ok();
-            if success {
-                ctx.announce("genius.done", json!({"id":id,"stage":"deep"}))
+            } else if let Err(e) = self.receive(&id, fields) {
+                Some(format!("Could not cache the analysis. {}", e.message))
+            } else if let Err(e) = ask(
+                ctx,
+                "library",
+                "apply_analysis",
+                json!({"id":id,"state":"done","fields":fields}),
+            )
+            .await
+            {
+                Some(format!(
+                    "Could not save the analysis in Library. {}",
+                    e.message
+                ))
             } else {
-                let _ = ctx
-                    .ask(
-                        "library",
-                        "apply_analysis",
-                        json!({"id":id,"state":"waiting"}),
-                    )
-                    .await;
+                None
+            };
+            let success = error.is_none();
+            if success {
+                ctx.announce("genius.done", json!({"id":id,"stage":"deep"}));
             }
-            ctx.announce("genius.progress",json!({"id":id,"done":self.phone_done,"total":self.phone_done+self.jobs.len(),"state":if !success{"failed"}else if self.jobs.is_empty(){"done"}else{"running"},"message":p["error"]}));
+            ctx.announce("genius.progress",json!({"id":id,"done":self.phone_done,"total":self.phone_done+self.jobs.len(),"state":if !success{"failed"}else if self.jobs.is_empty(){"done"}else{"running"},"message":error}));
             return Ok(json!(success));
         }
         let result = if p["data"].is_null() {
