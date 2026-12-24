@@ -200,6 +200,9 @@ async fn existing_server(url: &str) -> bool {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--setup")) {
+        return amp_common::setup::run(amp_common::Host::Server).await;
+    }
     let listener = match tokio::net::TcpListener::bind("127.0.0.1:18790").await {
         Ok(listener) => listener,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {

@@ -1,3 +1,5 @@
+const PASSWORD_FILE: &str = "admin.phc";
+#[path = "../../password_guard.rs"]
 mod access;
 mod auth;
 mod backup;
@@ -402,7 +404,10 @@ impl Server {
             {
                 ok(ctx.ask(engine, method, params).await)
             }
-            ("library", "folders" | "add_folder" | "remove_folder" | "rescan")
+            (
+                "library",
+                "folders" | "add_folder" | "remove_folder" | "rescan" | "home" | "set_home",
+            )
             | (
                 "addons",
                 "app_status" | "app_check" | "app_install" | "list" | "enable" | "disable",
@@ -602,6 +607,18 @@ impl Server {
                 if on {
                     self.listen(ctx).await?;
                 }
+                Ok(Value::Null)
+            }
+            "admin_claim" => {
+                if ctx
+                    .data_dir()
+                    .join(PASSWORD_FILE)
+                    .try_exists()
+                    .map_err(|_| failed())?
+                {
+                    return Err(denied());
+                }
+                access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
                 Ok(Value::Null)
             }
             "set_admin" => {

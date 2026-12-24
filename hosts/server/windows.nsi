@@ -12,7 +12,11 @@ OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\AMP Verse v2 Server\bin"
 ShowInstDetails show
 !define MUI_WELCOMEPAGE_TEXT "Install the local AMP Verse server and Start menu shortcuts for this account. Stop any running AMP Verse server with Ctrl+C before continuing. Your desktop application and profile are separate."
+!define AV_SERVER
+!include "..\setup.nsh"
 !insertmacro MUI_PAGE_WELCOME
+Page custom AvMusicPage AvMusicLeave
+Page custom AvAccessPage AvAccessLeave
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TEXT "Start AMP Verse v2 Server from the Start menu, then choose Open Server UI. Keep the server window open. Press Ctrl+C there to stop it before updating or uninstalling."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\amp-server.exe"
@@ -46,6 +50,8 @@ Section
   install_server:
   SetOverwrite on
   File /oname=amp-server.exe "${BINARY}"
+  StrCpy $AvExe "$INSTDIR\amp-server.exe"
+  Call AvApply
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\${APP}"
   CreateShortcut "$SMPROGRAMS\${APP}\Start AMP Verse v2 Server.lnk" "$INSTDIR\amp-server.exe"
@@ -68,6 +74,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP}\Start AMP Verse v2 Server.lnk"
   Delete "$SMPROGRAMS\${APP}\Open Server UI.url"
   RMDir "$SMPROGRAMS\${APP}"
+  DeleteRegValue HKCU "${AV_RUN_KEY}" "${AV_RUN}"
   DeleteRegKey HKCU "${KEY}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
