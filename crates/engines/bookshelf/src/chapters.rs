@@ -129,7 +129,7 @@ fn id3(f: &mut impl Read) -> Option<Marks> {
                 3 => String::from_utf8_lossy(&text[1..]).into_owned(),
                 1 | 2 => {
                     let le = text.starts_with(&[1, 255, 254]);
-                    let words = text[1..].chunks_exact(2).map(|w| {
+                    let words = text[1..].as_chunks::<2>().0.iter().map(|w| {
                         if le {
                             u16::from_le_bytes([w[0], w[1]])
                         } else {
