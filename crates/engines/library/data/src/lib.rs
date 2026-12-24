@@ -465,6 +465,10 @@ impl Playlist {
         )
     }
     pub fn save_in_library(&self, path: &Path, root: &Path) -> io::Result<()> {
+        self.save_with_storage(path, root, root)
+    }
+    /// Resolve songs against the music folder and coordinate writes in storage.
+    pub fn save_with_storage(&self, path: &Path, root: &Path, storage: &Path) -> io::Result<()> {
         let mut portable = self.clone();
         for path in &mut portable.tracks {
             *path = PathBuf::from(path.to_string_lossy().replace('\\', "/"));
@@ -481,7 +485,7 @@ impl Playlist {
             for track in &tracks {
                 resolve(root, track).map_err(|e| e.to_string())?;
             }
-            let library_id = coordination::library_id(root)?;
+            let library_id = coordination::library_id(storage)?;
             coordination::save_document(path, &proposed, &library_id)
         })();
         result.map_err(|e| {

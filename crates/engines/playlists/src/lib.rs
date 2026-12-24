@@ -17,8 +17,77 @@ use std::{
 };
 use wire::*;
 
-#[derive(Default)]
-pub struct Playlists {}
+#[derive(Default, Clone)]
+pub struct Playlists {
+    locations: std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, PathBuf>>>,
+}
+struct Folder {
+    music: PathBuf,
+    storage: PathBuf,
+}
+impl std::ops::Deref for Folder {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.music
+    }
+}
+fn writable(root: &Path) -> bool {
+    if cfg!(target_os = "android")
+        || (cfg!(unix) && root.metadata().is_ok_and(|m| m.permissions().readonly()))
+    {
+        return false;
+    }
+    let Ok(dir) = store::directory(root) else {
+        return false;
+    };
+    let probe = dir
+        .ancestors()
+        .take(3)
+        .find(|d| d.is_dir())
+        .unwrap_or(root)
+        .join(format!(".amp-test-{}", coordination::token()));
+    if std::fs::File::create_new(&probe).is_err() {
+        return false;
+    }
+    std::fs::remove_file(probe).is_ok()
+}
+impl Playlists {
+    fn folders(&self, ctx: &Ctx, roots: Vec<PathBuf>) -> Result<Vec<Folder>> {
+        let mut cache = self.locations.lock().map_err(|_| failed())?;
+        let mut folders = Vec::new();
+        for music in roots {
+            let storage = cache.entry(music.clone()).or_insert_with(|| {
+                let local = ctx.data_dir().join(data::song_registry::legacy_id(&music.to_string_lossy()));
+                // Keep private lists visible across restarts if a share later becomes writable.
+                if !local.is_dir() && writable(&music) {
+                    return music.clone();
+                }
+                if !cfg!(target_os = "android") {
+                    let folder = music.file_name().unwrap_or_default().to_string_lossy();
+                    let message = format!("Playlists for {folder} are kept in AMP Verse's own storage because the folder is read-only.");
+                    ctx.announce("playlists.notice", json!({"folder": folder, "message": message}));
+                }
+                local
+            }).clone();
+            folders.push(Folder { music, storage });
+        }
+        Ok(folders)
+    }
+}
+impl Folder {
+    fn prepare(&self) -> Result<()> {
+        if self.storage != self.music {
+            std::fs::create_dir_all(&self.storage).map_err(save_error)?;
+        }
+        Ok(())
+    }
+}
+fn save_error(e: std::io::Error) -> ApiError {
+    ApiError::new(
+        ErrorCode::Failed,
+        format!("Couldn't save the playlist: {}.", e.kind()),
+    )
+}
 type Result<T> = std::result::Result<T, ApiError>;
 fn bad() -> ApiError {
     ApiError::new(ErrorCode::BadParams, "Check the playlist parameters.")
@@ -27,7 +96,10 @@ fn missing() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "Playlist, folder or track not found.")
 }
 fn failed() -> ApiError {
-    ApiError::new(ErrorCode::Failed, "Could not access playlist data.")
+    ApiError::new(
+        ErrorCode::Failed,
+        "The playlist operation failed. Check the library and app storage.",
+    )
 }
 fn parse<T: DeserializeOwned>(p: Value) -> Result<T> {
     serde_json::from_value(p).map_err(|_| bad())
@@ -49,8 +121,8 @@ fn empty(name: String) -> Playlist {
         companion_available: false,
     }
 }
-fn settings(root: &Path) -> Result<Settings> {
-    Settings::load(root).map_err(|_| failed())
+fn settings(root: &Folder) -> Result<Settings> {
+    Settings::load(&root.storage).map_err(|_| failed())
 }
 fn rule(name: String, filters: Vec<Filter>) -> Result<SmartPlaylist> {
     if filters.len() > 64 || filters.iter().any(|f| f.validate().is_err()) {
@@ -82,7 +154,7 @@ fn summary(root: &Path, smart: bool, id: &str, name: String) -> Summary {
         folder: root.to_string_lossy().into_owned(),
     }
 }
-fn list(roots: &[PathBuf]) -> Result<Vec<Summary>> {
+fn list(roots: &[Folder]) -> Result<Vec<Summary>> {
     let mut all = vec![];
     for root in roots {
         for (id, n) in store::list(root)? {
@@ -95,7 +167,7 @@ fn list(roots: &[PathBuf]) -> Result<Vec<Summary>> {
     all.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     Ok(all)
 }
-fn resolve<'a>(roots: &'a [PathBuf], id: &'a str) -> Result<(&'a Path, bool, &'a str)> {
+fn resolve<'a>(roots: &'a [Folder], id: &'a str) -> Result<(&'a Folder, bool, &'a str)> {
     for root in roots {
         for smart in [true, false] {
             if let Some(key) = id.strip_prefix(&prefix(root, smart)) {
@@ -105,7 +177,7 @@ fn resolve<'a>(roots: &'a [PathBuf], id: &'a str) -> Result<(&'a Path, bool, &'a
     }
     Err(missing())
 }
-async fn indexed(ctx: &Ctx, roots: Vec<PathBuf>, method: String, params: Value) -> Result<Value> {
+async fn indexed(ctx: &Ctx, roots: Vec<Folder>, method: String, params: Value) -> Result<Value> {
     let play = method == "play";
     let shuffle = play && parse::<Play>(params.clone())?.shuffle.unwrap_or(false);
     let (playlist, filters, query, manual_total) =
@@ -126,7 +198,7 @@ async fn indexed(ctx: &Ctx, roots: Vec<PathBuf>, method: String, params: Value) 
                     .ok_or_else(missing)?;
                 let sort = (key == "demo").then_some("energy_then_bpm");
                 let query =
-                    json!({"folder":root,"rule":rule,"sort":sort,"offset":offset,"limit":limit});
+                    json!({"folder":root.music,"rule":rule,"sort":sort,"offset":offset,"limit":limit});
                 Ok((
                     summary(root, true, key, rule.name),
                     rule.filters,
@@ -145,7 +217,7 @@ async fn indexed(ctx: &Ctx, roots: Vec<PathBuf>, method: String, params: Value) 
                 Ok((
                     summary(root, false, key, p.name),
                     vec![],
-                    json!({"folder":root,"paths":paths}),
+                    json!({"folder":root.music,"paths":paths}),
                     Some(total),
                 ))
             }
@@ -192,7 +264,7 @@ async fn indexed(ctx: &Ctx, roots: Vec<PathBuf>, method: String, params: Value) 
     ask(ctx, "player", "play", json!({"queue_index":0})).await?;
     Ok(json!(Members { song_ids }))
 }
-fn edit(root: &Path, key: &str, method: &str, params: Value) -> Result<()> {
+fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
     let mut p = store::load(root, key)?;
     let tracks = &mut p.tracks;
     match method {
@@ -255,10 +327,10 @@ enum Action {
 fn reply(val: impl Serialize) -> Result<Action> {
     Ok(Action::Reply(json!(val)))
 }
-fn run(method: &str, params: Value, mut roots: Vec<PathBuf>) -> Result<Action> {
+fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
     if let Some(folder) = params.get("folder").and_then(Value::as_str) {
         let path = Path::new(folder).canonicalize().map_err(|_| missing())?;
-        roots.retain(|r| r == &path);
+        roots.retain(|r| r.music == path);
         if roots.is_empty() {
             return Err(missing());
         }
@@ -289,23 +361,30 @@ fn run(method: &str, params: Value, mut roots: Vec<PathBuf>) -> Result<Action> {
             } else {
                 empty(name(parse::<Create>(params)?.name)?)
             };
+            root.prepare()?;
             let key = store::save(root, None, &p)?;
             return Ok(Action::Changed(prefix(root, false) + &key));
         }
         "create_smart" => {
             let args: CreateSmart = parse(params)?;
+            root.prepare()?;
             let mut s = settings(root)?;
             let p = rule(name(args.name)?, args.filters)?;
             let id = prefix(root, true) + &p.id;
             s.playlists.push(p);
             s.version = s.version.max(s.required_version());
-            s.save(root).map_err(|_| failed())?;
+            s.save(&root.storage).map_err(|_| {
+                ApiError::new(
+                    ErrorCode::Failed,
+                    "Couldn't save the smart playlist. Check storage space and permissions.",
+                )
+            })?;
             return Ok(Action::Changed(id));
         }
         "smart_preview" => {
             let args: Preview = parse(params)?;
             return Ok(Action::Preview(
-                json!({"folder":root,"rule":rule("Preview".into(),args.filters)?,"limit":args.limit}),
+                json!({"folder":root.music,"rule":rule("Preview".into(),args.filters)?,"limit":args.limit}),
             ));
         }
         _ => {}
@@ -371,7 +450,7 @@ fn run(method: &str, params: Value, mut roots: Vec<PathBuf>) -> Result<Action> {
                     minute: a.minute,
                 }
             };
-            if !record(root, key, &event, None)? {
+            if !record(&root.storage, key, &event, None)? {
                 return reply(Saved { id });
             }
         }
@@ -387,7 +466,12 @@ fn run(method: &str, params: Value, mut roots: Vec<PathBuf>) -> Result<Action> {
             } else {
                 s.playlists[i].name = name(parse::<Rename>(params)?.name)?
             }
-            s.save(root).map_err(|_| failed())?;
+            s.save(&root.storage).map_err(|_| {
+                ApiError::new(
+                    ErrorCode::Failed,
+                    "Couldn't save the smart playlist. Check storage space and permissions.",
+                )
+            })?;
         }
         "delete" => store::delete(root, key)?,
         _ if smart => return Err(bad()),
@@ -401,9 +485,13 @@ async fn ask(ctx: &Ctx, engine: &str, method: &str, params: Value) -> Result<Val
         Outcome::Error(e) => Err(e),
     }
 }
-async fn dispatch(req: Request, ctx: &Ctx) -> Result<Value> {
+async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     let roots: Vec<PathBuf> =
         parse(ask(ctx, "library", "folders", json!({"canonical":true})).await?)?;
+    let context = ctx.clone();
+    let roots = tokio::task::spawn_blocking(move || engine.folders(&context, roots))
+        .await
+        .map_err(|_| failed())??;
     if matches!(req.method.as_str(), "get" | "play") {
         return indexed(ctx, roots, req.method, req.params).await;
     }
@@ -464,7 +552,7 @@ impl Engine for Playlists {
                 spec
             })
             .collect(),
-            topics: vec!["playlists.changed".into()],
+            topics: vec!["playlists.changed".into(),"playlists.notice".into()],
             module: Some("library".parse().unwrap()),
             topic_permissions: Default::default(),
             depends_on: vec!["library".parse().unwrap(), "player".parse().unwrap()],
@@ -474,7 +562,7 @@ impl Engine for Playlists {
         Ok(())
     }
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
-        match dispatch(req, ctx).await {
+        match dispatch(self.clone(), req, ctx).await {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),
         }
@@ -488,9 +576,8 @@ impl Engine for Playlists {
             return None;
         }
         let (req, ctx) = (req.clone(), ctx.clone());
-        Some(Box::pin(async move {
-            Playlists::default().handle(req, &ctx).await
-        }))
+        let mut engine = self.clone();
+        Some(Box::pin(async move { engine.handle(req, &ctx).await }))
     }
     async fn stop(&mut self) {}
 }
