@@ -20,6 +20,16 @@ final class AutoCatalog {
     private String notice="";
     private final Map<String,String> names=new HashMap<>();
     String title(String id){return names.get(id);}
+    String playbackTitle(JSONObject state,String previous){
+        String id=text(state,"song");
+        if(id.isEmpty() || id.equals(previous) || state.optJSONObject("book")!=null) return "";
+        String label=text(state,"title");
+        if(!label.isEmpty()) return label;
+        String cached=title(id);
+        if(cached!=null && !cached.isEmpty()) return cached;
+        if(id.startsWith("server:") || id.startsWith("file:")) return "";
+        return text(object(call("library","song","id",id)),"title");
+    }
     String takeNotice(){String message=notice;notice="";return message;}
     private long loaded;
     volatile boolean dj, books, podcasts;
