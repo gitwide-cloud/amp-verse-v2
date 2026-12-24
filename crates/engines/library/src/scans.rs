@@ -414,6 +414,7 @@ impl LibraryEngine {
             .index
             .locations
             .iter()
+            .chain(self.books.values().map(|(_, loc)| loc))
             .filter(|l| l.folder == folder)
             .map(|l| {
                 (
@@ -500,6 +501,10 @@ impl LibraryEngine {
                     p.files_done = done;
                     if self.folders.contains_key(&active.folder) {
                         for (track, loc, complete) in tracks {
+                            if self.book_roots.covers(&loc) {
+                                self.books.insert(loc.id.clone(), (track, loc));
+                                continue;
+                            }
                             if let Some(&i) = self.index.ids.get(&loc.id) {
                                 if self.index.locations[i].folder != active.folder {
                                     continue;
@@ -542,7 +547,8 @@ impl LibraryEngine {
                         p.skipped_folders = skipped.folders.len();
                         p.skipped_paths = skipped.paths;
                         p.skipped_files = skipped.files;
-                        if let Some(ids) = active.auto.take().filter(|ids| !ids.is_empty()) {
+                        if let Some(mut ids) = active.auto.take().filter(|ids| !ids.is_empty()) {
+                            ids.retain(|id| self.index.ids.contains_key(id));
                             let ctx = ctx.clone();
                             tokio::spawn(async move {
                                 for batch in ids.chunks(1000) {
@@ -560,6 +566,9 @@ impl LibraryEngine {
                             });
                         }
                         if !missing.is_empty() {
+                            self.books.retain(|id, (_, loc)| {
+                                loc.folder != active.folder || !missing.contains(id)
+                            });
                             let mut i = 0;
                             while i < self.index.locations.len() {
                                 let loc = &self.index.locations[i];

@@ -73,12 +73,12 @@ impl Engine for Proxy {
     async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
         if self.owner.as_str() == "bookshelf"
             && let Origin::Engine { engine } = &r.origin
-            && (engine.as_str() != "player" || r.method != "set_position")
+            && !matches!(
+                (engine.as_str(), r.method.as_str()),
+                ("player", "set_position") | ("library", "folders")
+            )
         {
-            return Outcome::error(
-                ErrorCode::Denied,
-                "Only Player can report reading progress.",
-            );
+            return Outcome::error(ErrorCode::Denied, "Access to Bookshelf was denied.");
         }
         let id = r.id;
         let Ok(data) = serde_json::to_string(&Envelope::Request(r)) else {
@@ -370,7 +370,7 @@ pub async fn manage(
         .ok_or_else(bad)?;
     let id: EngineId = name.parse().map_err(|_| bad())?;
     let row = rows.iter().find(|r| r["id"] == name);
-    let args = json!({"id":name});
+    let args = json!({"id":name,"removed":method=="remove"});
     if matches!(method, "install" | "update") {
         let dir = std::path::PathBuf::from(
             native

@@ -111,7 +111,10 @@ fn excluded(path: &Path, profile: &Path) -> bool {
                 .is_some_and(|p| p.eq_ignore_ascii_case("android")))
 }
 
-fn tally(root: &Path, depth: u8, end: Instant, profile: &Path) -> u32 {
+fn tally(root: &Path, depth: u8, end: Instant, profile: &Path, books: &books::Roots) -> u32 {
+    if books.contains(root) {
+        return 0;
+    }
     let mut n = 0;
     for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         if Instant::now() >= end || n >= 999 {
@@ -125,13 +128,19 @@ fn tally(root: &Path, depth: u8, end: Instant, profile: &Path) -> u32 {
         if meta.is_file() && audio(&path) {
             n += 1
         } else if depth < 4 && meta.is_dir() && !excluded(&path, profile) {
-            n += tally(&path, depth + 1, end, profile);
+            n += tally(&path, depth + 1, end, profile, books);
         }
     }
     n.min(999)
 }
 
-fn discover(roots: Vec<Place>, added: &Folders, profile: &Path, end: Instant) -> MusicSearch {
+fn discover(
+    roots: Vec<Place>,
+    added: &Folders,
+    profile: &Path,
+    end: Instant,
+    books: &books::Roots,
+) -> MusicSearch {
     let mut folders = Vec::<MusicCandidate>::new();
     let network: Vec<_> = roots
         .iter()
@@ -140,7 +149,10 @@ fn discover(roots: Vec<Place>, added: &Folders, profile: &Path, end: Instant) ->
         .collect();
     let registered: Vec<_> = added.keys().map(|p| PathBuf::from(display(p))).collect();
     let mut consider = |path: PathBuf, songs: Option<u32>| {
-        if songs.is_some_and(|n| n < 20) || folders.iter().any(|f| path.starts_with(&f.path)) {
+        if books.contains(&path)
+            || songs.is_some_and(|n| n < 20)
+            || folders.iter().any(|f| path.starts_with(&f.path))
+        {
             return;
         }
         folders.retain(|f| !Path::new(&f.path).starts_with(&path));
@@ -186,10 +198,10 @@ fn discover(roots: Vec<Place>, added: &Folders, profile: &Path, end: Instant) ->
                 {
                     continue;
                 }
-                consider(e.path(), Some(tally(&e.path(), 1, end, profile)));
+                consider(e.path(), Some(tally(&e.path(), 1, end, profile, books)));
             }
         } else {
-            let n = tally(&path, 1, end, profile);
+            let n = tally(&path, 1, end, profile, books);
             consider(path, Some(n));
         }
     }
@@ -201,7 +213,11 @@ fn discover(roots: Vec<Place>, added: &Folders, profile: &Path, end: Instant) ->
     }
 }
 
-pub(super) async fn find_music(added: Folders, data: PathBuf) -> Result<Value, ApiError> {
+pub(super) async fn find_music(
+    added: Folders,
+    data: PathBuf,
+    books: books::Roots,
+) -> Result<Value, ApiError> {
     let end = Instant::now() + Duration::from_secs(30);
     tokio::task::spawn_blocking(move || {
         let profile = data.ancestors().nth(2).unwrap_or(&data);
@@ -209,7 +225,8 @@ pub(super) async fn find_music(added: Folders, data: PathBuf) -> Result<Value, A
             places(&Folders::new(), dirs::audio_dir()),
             &added,
             profile,
-            end
+            end,
+            &books
         ))
     })
     .await
@@ -248,17 +265,28 @@ fn find_music_filters_and_counts() {
         &added,
         &home.join("profile"),
         Instant::now() + Duration::from_secs(10),
+        &books::Roots::default(),
     );
     assert_eq!(result.folders.len(), 1);
     assert_eq!(result.folders[0].songs, Some(25));
     assert!(result.folders[0].added);
-    assert!(discover(roots(), &added, home, Instant::now()).partial);
+    assert!(
+        discover(
+            roots(),
+            &added,
+            home,
+            Instant::now(),
+            &books::Roots::default()
+        )
+        .partial
+    );
 }
 
 fn count(path: &Path, end: Instant) -> Option<u32> {
     if Instant::now() >= end || link(&path.symlink_metadata().ok()?) {
         return None;
     }
+
     let mut n = 0;
     for entry in fs::read_dir(path).ok()? {
         if Instant::now() >= end {
@@ -274,7 +302,7 @@ fn count(path: &Path, end: Instant) -> Option<u32> {
     }
     (Instant::now() < end).then_some(n)
 }
-fn display(path: &Path) -> String {
+pub(super) fn display(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]
     {
@@ -419,10 +447,22 @@ fn places(folders: &Folders, music: Option<PathBuf>) -> Vec<Place> {
     out
 }
 
+#[cfg(test)]
 fn list(input: &str, folders: &Folders, profile: &Path) -> Result<BrowseResult, ApiError> {
+    list_music(input, folders, profile, &books::Roots::default())
+}
+fn list_music(
+    input: &str,
+    folders: &Folders,
+    profile: &Path,
+    books: &books::Roots,
+) -> Result<BrowseResult, ApiError> {
     let mut result = BrowseResult::default();
     if input.is_empty() {
         result.places = places(folders, dirs::audio_dir());
+        result
+            .places
+            .retain(|p| !books.contains(Path::new(&p.path)));
         return Ok(result);
     }
     let path = Path::new(input);
@@ -448,7 +488,8 @@ fn list(input: &str, folders: &Folders, profile: &Path) -> Result<BrowseResult, 
     let protected = profile
         .canonicalize()
         .unwrap_or_else(|_| profile.to_owned());
-    if path.starts_with(&protected)
+    if books.contains(&path)
+        || path.starts_with(&protected)
         || path.ancestors().filter_map(Path::file_name).any(|s| {
             matches!(
                 s.to_string_lossy().to_ascii_lowercase().as_str(),
@@ -468,7 +509,7 @@ fn list(input: &str, folders: &Folders, profile: &Path) -> Result<BrowseResult, 
             continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        if hidden(&name, &meta) || child == protected {
+        if books.contains(&child) || hidden(&name, &meta) || child == protected {
             continue;
         }
         if meta.is_dir() || link(&meta) {
@@ -494,6 +535,7 @@ fn list(input: &str, folders: &Folders, profile: &Path) -> Result<BrowseResult, 
 }
 pub(super) async fn browse(
     params: BrowseParams,
+    books: books::Roots,
     folders: Folders,
     ctx: &Ctx,
 ) -> Result<Value, ApiError> {
@@ -505,7 +547,7 @@ pub(super) async fn browse(
         .unwrap_or(&dir)
         .to_owned();
     let task = tokio::task::spawn_blocking(move || {
-        list(&params.path.unwrap_or_default(), &folders, &profile)
+        list_music(&params.path.unwrap_or_default(), &folders, &profile, &books)
     });
     let result = tokio::time::timeout(Duration::from_secs(3), task)
         .await

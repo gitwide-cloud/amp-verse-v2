@@ -157,13 +157,15 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
         json!(files),
     )
 }
-fn insert_folder(db: &Connection, books: Vec<(V, V)>) -> rusqlite::Result<usize> {
+fn insert_folder(db: &Connection, owner: &str, books: Vec<(V, V)>) -> rusqlite::Result<usize> {
     let count = books.len();
     let tx = db.unchecked_transaction()?;
     {
         let mut insert =
             tx.prepare("INSERT INTO books VALUES(?,?,?) ON CONFLICT(id) DO NOTHING")?;
+        let mut link = tx.prepare("INSERT OR IGNORE INTO book_folders VALUES(?,?)")?;
         for (data, tracks) in books {
+            link.execute(rusqlite::params![data["book"]["id"].as_str(), owner])?;
             insert.execute(rusqlite::params![
                 data["book"]["id"].as_str(),
                 data.to_string(),
@@ -201,8 +203,9 @@ pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
             continue;
         }
         // Keep filesystem work outside transactions and SQLite waits off the async executor.
+        let owner = path.to_string_lossy().into_owned();
         let Ok((connection, result)) = tokio::task::spawn_blocking(move || {
-            let result = insert_folder(&db, books);
+            let result = insert_folder(&db, &owner, books);
             (db, result)
         })
         .await

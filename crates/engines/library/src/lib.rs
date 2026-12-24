@@ -10,6 +10,7 @@ fn same_drive(a: &Path, b: &Path) -> bool {
     }
 }
 mod analysis;
+mod books;
 mod browse;
 mod catalog;
 mod journal;
@@ -264,6 +265,10 @@ fn camelot(p: &data::Preparation) -> Option<String> {
 }
 #[derive(Default)]
 pub struct LibraryEngine {
+    events: Option<tokio::sync::broadcast::Receiver<Announcement>>,
+    book_listener: tokio::task::JoinSet<()>,
+    book_roots: books::Roots,
+    books: HashMap<String, (data::Track, Location)>,
     scans: scans::Queue,
     cached_pages: catalog::PageIndex,
     shared_order: Option<(String, Vec<usize>)>,
@@ -332,11 +337,29 @@ impl LibraryEngine {
         self.pump(ctx);
         let p = req.params;
         match req.method.as_str() {
+            "book_roots" if matches!(req.origin, Origin::Engine{ref engine} if engine.as_str()=="library") => {
+                self.apply_roots(ctx, parse(p)?)
+            }
             "connect_share" => tokio::task::spawn_blocking(move || network::connect(p))
                 .await
                 .map_err(|_| failed())?,
-            "find_music" => browse::find_music(self.folders.clone(), ctx.data_dir()).await,
-            "browse" => browse::browse(parse(p)?, self.folders.clone(), ctx).await,
+            "find_music" => {
+                browse::find_music(
+                    self.folders.clone(),
+                    ctx.data_dir(),
+                    self.book_roots.clone(),
+                )
+                .await
+            }
+            "browse" => {
+                browse::browse(
+                    parse(p)?,
+                    self.book_roots.clone(),
+                    self.folders.clone(),
+                    ctx,
+                )
+                .await
+            }
             "scan_apply" if matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="library") => {
                 Ok(Value::Null)
             }
@@ -452,6 +475,7 @@ impl LibraryEngine {
                     return Err(e);
                 }
                 self.shared_order = None;
+                self.books.retain(|_, (_, loc)| loc.folder != folder);
                 self.cancel_scan(None, Some(&folder));
                 ctx.announce("library.changed", self.index.replace(&folder, vec![]));
                 Ok(Value::Null)
@@ -822,6 +846,7 @@ impl Engine for LibraryEngine {
                 "rescan",
                 "scan_cancel",
                 "scans",
+                "book_roots",
                 "scan_apply",
                 "skipped",
                 "set_skip",
@@ -869,7 +894,12 @@ impl Engine for LibraryEngine {
                 }
                 if matches!(
                     name,
-                    "skipped" | "share_catalog" | "scan_apply" | "match" | "ids_for_paths"
+                    "book_roots"
+                        | "skipped"
+                        | "share_catalog"
+                        | "scan_apply"
+                        | "match"
+                        | "ids_for_paths"
                 ) {
                     spec.allowed = vec![OriginKind::Engine];
                 }
@@ -895,6 +925,7 @@ impl Engine for LibraryEngine {
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
         #[cfg(not(test))]
         data::coordination::set_profile(ctx.data_dir()).map_err(|_| failed())?;
+        self.start_books(&ctx).await?;
         self.index.privacy = visibility::Policy::load(&ctx)?;
         let settings = ctx.settings().get();
         if let Some(ids) = settings.get("skipped") {
@@ -928,6 +959,7 @@ impl Engine for LibraryEngine {
         }
     }
     async fn stop(&mut self) {
+        self.book_listener.abort_all();
         self.scans = Default::default();
     }
 }

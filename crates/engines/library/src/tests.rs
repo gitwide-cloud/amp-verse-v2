@@ -755,3 +755,87 @@ async fn inaccessible_child_keeps_existing_rows() {
     assert_eq!(last.data["removed"], 0);
     assert_eq!(e.stats()["songs"], 2);
 }
+
+#[tokio::test]
+async fn book_roots_filter_library_and_phone_catalog_until_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("M");
+    let books = root.join("Books");
+    fs::create_dir_all(&books).unwrap();
+    fs::write(books.join("b1.wav"), tone(200.)).unwrap();
+    fs::write(root.join("song.wav"), tone(400.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), temp.path().join("profile"));
+    let (bus, events) = tokio::sync::broadcast::channel(16);
+    let mut e = LibraryEngine::with_events(events);
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    call(&mut e, &c, "rescan", json!({"folder":root})).await;
+    finish_scan(&mut e, &c).await;
+    let export = || Request {
+        id: 2,
+        engine: "library".parse().unwrap(),
+        method: "share_catalog".into(),
+        params: json!({"offset":0}),
+        origin: Origin::Engine {
+            engine: "server".parse().unwrap(),
+        },
+    };
+    assert_eq!(e.run(export(), &c).await.unwrap()["total"], 2);
+    bus.send(Announcement {
+        engine: "bookshelf".parse().unwrap(),
+        topic: "bookshelf.folders".into(),
+        seq: 1,
+        data: json!({"paths":[books]}),
+    })
+    .unwrap();
+    let change = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let Some(req) = fake
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|r| r.method == "book_roots")
+                .cloned()
+            {
+                break req;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    e.run(change, &c).await.unwrap();
+    let page = call(&mut e, &c, "songs", json!({"offset":0,"limit":10})).await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["songs"][0]["title"], "song");
+    let search = call(
+        &mut e,
+        &c,
+        "songs",
+        json!({"query":"b1","offset":0,"limit":10}),
+    )
+    .await;
+    assert_eq!(search["total"], 0);
+    let phone = e.run(export(), &c).await.unwrap();
+    assert_eq!(phone["total"], 1);
+    assert_eq!(phone["songs"][0]["title"], "song");
+    assert_eq!(e.stats()["songs"], 1);
+    let browse = call(&mut e, &c, "browse", json!({"path":root})).await;
+    assert_eq!(browse["dirs"], json!([]));
+    assert_eq!(browse["audio_here"], 1);
+    let ids = e
+        .index
+        .lookup_members("ids_for_paths", json!({"paths":[books.join("b1.wav")]}))
+        .unwrap();
+    assert_eq!(ids["ids"], json!([null]));
+    e.stop().await;
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    finish_scan(&mut e, &c).await;
+    assert_eq!(e.run(export(), &c).await.unwrap()["total"], 1);
+    e.apply_roots(&c, vec![]).unwrap();
+    assert_eq!(e.run(export(), &c).await.unwrap()["total"], 2);
+    assert!(books.join("b1.wav").is_file());
+}

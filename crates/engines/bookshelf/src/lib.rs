@@ -14,6 +14,7 @@ use std::{
 #[path = "../../chapters.rs"]
 mod chapters;
 mod cover;
+mod folders;
 #[cfg(not(target_os = "android"))]
 mod jobs;
 #[path = "../../quicktime.rs"]
@@ -21,7 +22,7 @@ mod quicktime;
 mod scan;
 mod search;
 mod transcript;
-const METHODS: &str = "add_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "add_folder folders remove_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     #[cfg(not(target_os = "android"))]
@@ -86,10 +87,17 @@ impl Engine for Bookshelf {
                         .split_whitespace()
                         .filter(|_| !cfg!(target_os = "android")),
                 )
-                .map(MethodSpec::local)
+                .map(|name| {
+                    let mut spec = MethodSpec::local(name);
+                    if name == "folders" {
+                        spec.allowed.push(OriginKind::Engine);
+                    }
+                    spec
+                })
                 .collect(),
             module: None,
             topics: [
+                "bookshelf.folders",
                 "bookshelf.scan",
                 "bookshelf.changed",
                 "bookshelf.progress",
@@ -106,6 +114,7 @@ impl Engine for Bookshelf {
         let db = open(&c)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, data TEXT NOT NULL, tracks TEXT NOT NULL);").map_err(fail)?;
         search::install(&db)?;
+        folders::install(&db, &c)?;
         db.execute_batch(include_str!("transcript.sql"))
             .map_err(fail)?;
         #[cfg(not(target_os = "android"))]
@@ -183,7 +192,10 @@ impl Bookshelf {
         if matches!(m, "transcribe" | "jobs" | "job" | "cancel") {
             return jobs::call(db, m, &p, c);
         }
-        if m == "add_folder" {
+        if m == "folders" {
+            return Ok(json!(folders::list(db)?));
+        }
+        if matches!(m, "add_folder" | "remove_folder") {
             if self.scan.as_ref().is_some_and(|t| !t.is_finished()) {
                 return Err(ApiError::new(
                     ErrorCode::Busy,
@@ -191,9 +203,17 @@ impl Bookshelf {
                 ));
             }
             let path = PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
-            if !path.is_absolute() || !path.is_dir() {
+            if !path.is_absolute() {
                 return Err(bad());
             }
+            if m == "remove_folder" {
+                return folders::remove(db, c, &path);
+            }
+            let path = path.canonicalize().map_err(|_| bad())?;
+            if !path.is_dir() {
+                return Err(bad());
+            }
+            folders::add(db, c, &path)?;
             let ctx = c.clone();
             let job = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

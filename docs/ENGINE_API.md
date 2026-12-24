@@ -625,3 +625,15 @@ Only the local UI of the server host can request these methods. The ordinary adm
 - The launcher window accepts restart_server, open_logs, open_in_browser {url}, hide_launcher and quit. The browser command only opens the local server UI, and a hide_launcher {probe:true} call is a no-op.
 
 On Windows use --background for a hidden launcher or --console for console diagnostics. AMP_CONSOLE=1 also enables console logging. The current UTC log is logs/server.log. Daily archives use server.YYYY-MM-DD.log, retained for seven days including today. Linux builds for desktop sessions can opt into the GTK tray with --features linux-tray. The ordinary Linux package runs headless without GTK.
+
+### Bookshelf folder ownership (#206)
+
+The official Bookshelf add-on exposes three folder methods with a default five-second timeout.
+
+- Local UI calls `bookshelf.add_folder {path}` with an absolute directory and gets `{job}`. The root is saved before scanning. Repeating it refreshes the scan.
+- Local UI and Library call `bookshelf.folders {}` to get a list of absolute paths. The `bookshelf.folders` event carries `{paths: string[]}` at startup and on changes.
+- Local UI calls `bookshelf.remove_folder {path}` and gets `{removed: number}`. Books still owned by another scanned root remain. Source files stay untouched. Folder changes during scanning return Busy.
+
+Library caches the roots in `book_roots.json` and filters the music index before search, playback, analysis and catalog export. Its internal `book_roots` method accepts only a request routed from Library. Disabling Bookshelf preserves its exclusions. Removing the add-on clears them. A file returns to the music index only if it also belongs to a music folder.
+
+Earlier Bookshelf versions kept track paths without the selected parent folder. Migration uses the immediate parent of each known track. For older locked AAX records without a track path, add their folder again.

@@ -4,7 +4,7 @@
   "name": "Bookshelf",
   "title": "BOOKSHELF",
   "icon_letter": "B",
-  "version": "2.0.0-alpha.29",
+  "version": "2.0.0-alpha.34",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -18,6 +18,8 @@
   },
   "uses": {"player":"*"},
   "exports": [
+    {"name":"folders","params":{"type":"object"},"reply":{"type":"array","items":{"type":"string"}},"callers":["library"]},
+    {"name":"remove_folder","params":{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}},"reply":{},"callers":[]},
     {"name":"transcribe","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"jobs","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"job","params":{"type":"object"},"reply":{},"callers":[]},
