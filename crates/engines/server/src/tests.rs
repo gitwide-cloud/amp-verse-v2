@@ -184,12 +184,13 @@ async fn two_process_sync_and_revocation() {
     call(&core, "set_remote", ip("192.0.2.100:18791"))
         .await
         .unwrap();
-    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "tests::client_process"])
-        .env("AMP_TEST_INVITE", invite.to_string())
-        .output()
-        .await
-        .unwrap();
+    let output =
+        tokio::process::Command::from(amp_process::command(std::env::current_exe().unwrap()))
+            .args(["--exact", "tests::client_process"])
+            .env("AMP_TEST_INVITE", invite.to_string())
+            .output()
+            .await
+            .unwrap();
     assert!(output.status.success());
     let devices = call(&core, "devices", json!({})).await.unwrap();
     assert_eq!(devices.as_array().unwrap().len(), 1);
@@ -321,9 +322,9 @@ async fn node_companion_end_to_end() {
  break
  }
  "#;
-    let mut child = tokio::process::Command::new(
+    let mut child = tokio::process::Command::from(amp_process::command(
         std::env::var_os("AMP_TEST_NODE").unwrap_or_else(|| "node".into()),
-    )
+    ))
     .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../integrations/companion"))
     .args(["--input-type=module", "-e", script])
     .kill_on_drop(true)

@@ -2,7 +2,7 @@
 use super::*;
 use rusqlite::params;
 use std::{
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -257,7 +257,7 @@ fn run(db: &Connection, c: &Ctx, key: &str, stop: &AtomicBool) -> Result<(), Api
             return Err(bad());
         }
         std::fs::write(&wav, wave(&mono)).map_err(fail)?;
-        let mut child = Command::new(&program)
+        let mut child = amp_process::command(&program)
             .arg("-m")
             .arg(&weights)
             .arg("-f")

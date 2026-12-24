@@ -18,6 +18,7 @@ full = ["amp-common/full"]
 server = ["amp-common/server", "dj"]
 
 [dependencies]
+amp-process = { path = "../../crates/amp-process" }
 semver = "1"
 time = "0.3"
 reqwest = { version = "0.13", default-features = false, features=["native-tls"] }

@@ -1621,7 +1621,7 @@ mod tests {
     #[test]
     fn process_recovery_keeps_fencing_generation() {
         let root = fixture();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let status = amp_process::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "coordination::tests::child_claim_and_exit",

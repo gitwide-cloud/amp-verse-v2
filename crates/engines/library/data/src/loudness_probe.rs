@@ -206,7 +206,7 @@ mod tests {
     #[tokio::test]
     async fn cancelling_a_blocked_meter_kills_its_actual_child_without_polling() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut command = amp_process::command(std::env::current_exe().unwrap());
         command
             .args([
                 "--exact",

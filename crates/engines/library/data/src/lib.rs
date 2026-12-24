@@ -514,17 +514,7 @@ pub fn command(name: &str) -> Command {
         })
         .filter(|p| p.is_file());
     let executable = bundled.as_deref().unwrap_or_else(|| Path::new(name));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let mut cmd = Command::new(executable);
-        cmd.creation_flags(0x08000000);
-        cmd
-    }
-    #[cfg(not(windows))]
-    {
-        Command::new(executable)
-    }
+    amp_process::command(executable)
 }
 pub fn cue_args(prep: &Preparation) -> Result<Vec<String>, String> {
     prep.validate()?;

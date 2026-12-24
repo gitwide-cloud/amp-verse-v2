@@ -200,7 +200,7 @@ impl Installer {
             .map_err(disk)?;
         self.verify()?;
         let path: &std::path::Path = self.file.as_ref();
-        std::process::Command::new(path)
+        amp_process::command(path)
             .args(["/UPDATE", "/P", "/R"])
             .spawn()
             .map_err(|_| fail("Windows could not launch the installer."))?;

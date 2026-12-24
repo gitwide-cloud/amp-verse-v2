@@ -64,6 +64,7 @@ jobs:
           pnpm -r lint
           pnpm -r test
           pnpm -r build
+      - run: node tools/check-hidden-commands.mjs
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace

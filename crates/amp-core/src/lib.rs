@@ -13,7 +13,9 @@ use std::{
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 mod access;
+mod output;
 pub use access::{AddonAccess, compatible};
+pub use amp_process as process;
 
 type Job = (Request, oneshot::Sender<Outcome>);
 struct Entry {
@@ -32,6 +34,7 @@ struct Inner {
     bus: broadcast::Sender<Announcement>,
     seq: Mutex<BTreeMap<EngineId, u64>>,
     log: Mutex<()>,
+    output: Mutex<BTreeMap<EngineId, output::History>>,
 }
 #[derive(Clone)]
 pub struct Core(Arc<Inner>);
@@ -110,6 +113,7 @@ impl Core {
             bus: broadcast::channel(1024).0,
             seq: Mutex::default(),
             log: Mutex::default(),
+            output: Mutex::default(),
         })))
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Announcement> {

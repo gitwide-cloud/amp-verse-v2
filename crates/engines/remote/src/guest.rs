@@ -81,7 +81,7 @@ impl Web {
             if !Path::new(&path).is_absolute() {
                 return Err(bad());
             }
-            let (child, url) = tunnel(Command::new(path), &local).await?;
+            let (child, url) = tunnel(Command::from(amp_process::command(path)), &local).await?;
             (Some(child), url)
         } else {
             (None, local)
@@ -198,13 +198,13 @@ fn filter_tunnel_hosts() {
 async fn fake_tunnel_process() {
     #[cfg(windows)]
     let cmd = {
-        let mut c = Command::new("cmd.exe");
+        let mut c = Command::from(amp_process::command("cmd.exe"));
         c.args(["/d", "/c", "echo https://fixture.trycloudflare.com 1>&2"]);
         c
     };
     #[cfg(not(windows))]
     let cmd = {
-        let mut c = Command::new("sh");
+        let mut c = Command::from(amp_process::command("sh"));
         c.args(["-c", "echo https://fixture.trycloudflare.com >&2"]);
         c
     };

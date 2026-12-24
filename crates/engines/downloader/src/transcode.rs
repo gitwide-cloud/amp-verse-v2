@@ -10,7 +10,7 @@ pub async fn convert(
     bitrate: &str,
     mp3: bool,
 ) -> Result<()> {
-    let mut command = Command::new(program);
+    let mut command = Command::from(amp_process::command(program));
     command
         .args([
             "-hide_banner",

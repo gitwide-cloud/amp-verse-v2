@@ -5,6 +5,7 @@ version="2.0.0-alpha.27"
 publish=false
 
 [dependencies]
+amp-process = { path = "../../amp-process" }
 amp-engine-sdk={path="../../amp-engine-sdk"}
 async-trait="0.1"
 rusqlite={version="0.41",features=["bundled"]}

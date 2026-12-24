@@ -10,7 +10,7 @@ use std::{env, path::Path, process::ExitCode};
 
 #[cfg(not(target_os = "android"))]
 fn release(script: &str, source: &Path, output: Option<&Path>) -> Result<(), String> {
-    let mut node = std::process::Command::new("node");
+    let mut node = amp_process::command("node");
     node.arg(script)
         .arg(source)
         .arg(env::current_exe().map_err(|_| "Cannot locate amp-addon")?);

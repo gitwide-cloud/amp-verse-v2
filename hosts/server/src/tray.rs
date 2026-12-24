@@ -76,7 +76,7 @@ fn open(target: impl AsRef<std::ffi::OsStr>) {
     } else {
         "xdg-open"
     };
-    if let Ok(mut process) = std::process::Command::new(tool).arg(target).spawn() {
+    if let Ok(mut process) = amp_process::command(tool).arg(target).spawn() {
         std::thread::spawn(move || {
             let _ = process.wait();
         });

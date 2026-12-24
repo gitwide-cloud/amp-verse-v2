@@ -78,6 +78,7 @@ dependencies = [
  "amp-pcm",
  "amp-player",
  "amp-playlists",
+ "amp-process",
  "axum",
  "png",
  "serde_json",
@@ -149,6 +150,7 @@ version = "2.0.0-alpha.27"
 dependencies = [
  "amp-engine-sdk",
  "amp-pcm",
+ "amp-process",
  "async-trait",
  "base64 0.22.1",
  "image",
@@ -217,6 +219,7 @@ version = "2.0.0-alpha.1"
 dependencies = [
  "amp-demo",
  "amp-engine-sdk",
+ "amp-process",
  "async-trait",
  "futures-util",
  "semver",
@@ -312,6 +315,7 @@ name = "amp-downloader"
 version = "2.0.0-alpha.14"
 dependencies = [
  "amp-engine-sdk",
+ "amp-process",
  "async-trait",
  "serde",
  "serde_json",
@@ -342,6 +346,7 @@ version = "2.0.0-alpha.9"
 dependencies = [
  "amp-core",
  "amp-engine-sdk",
+ "amp-process",
  "async-trait",
  "keyring",
  "rusqlite",
@@ -419,6 +424,7 @@ version = "2.0.0-alpha.2"
 dependencies = [
  "amp-engine-sdk",
  "amp-library-data",
+ "amp-process",
  "amp-search",
  "async-trait",
  "base64 0.22.1",
@@ -443,6 +449,7 @@ name = "amp-library-data"
 version = "1.0.22"
 dependencies = [
  "amp-dj-policy",
+ "amp-process",
  "amp-search",
  "ctor 0.4.3",
  "libc",
@@ -467,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-bookshelf"
-version = "2.0.0-alpha.27"
+version = "2.0.0-alpha.29"
 dependencies = [
  "amp-bookshelf",
  "amp-standalone",
@@ -475,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-cast"
-version = "2.0.0-alpha.23"
+version = "2.0.0-alpha.29"
 dependencies = [
  "amp-cast",
  "amp-standalone",
@@ -483,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-dj"
-version = "2.0.0-alpha.23"
+version = "2.0.0-alpha.29"
 dependencies = [
  "amp-dj",
  "amp-dj-ai",
@@ -493,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-downloader"
-version = "2.0.0-alpha.23"
+version = "2.0.0-alpha.29"
 dependencies = [
  "amp-downloader",
  "amp-standalone",
@@ -501,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-lab"
-version = "2.0.0-alpha.23"
+version = "2.0.0-alpha.29"
 dependencies = [
  "amp-lab",
  "amp-standalone",
@@ -509,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-podcasts"
-version = "2.0.0-alpha.23"
+version = "2.0.0-alpha.29"
 dependencies = [
  "amp-podcasts",
  "amp-standalone",
@@ -517,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-remote"
-version = "2.0.0-alpha.23"
+version = "2.0.0-alpha.29"
 dependencies = [
  "amp-discord",
  "amp-remote",
@@ -587,10 +594,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-process"
+version = "0.1.0"
+
+[[package]]
 name = "amp-remote"
 version = "2.0.0-alpha.14"
 dependencies = [
  "amp-engine-sdk",
+ "amp-process",
  "argon2",
  "async-trait",
  "axum",
@@ -620,6 +632,7 @@ dependencies = [
  "amp-api",
  "amp-common",
  "amp-core",
+ "amp-process",
  "axum",
  "image",
  "mime_guess",
@@ -648,6 +661,7 @@ dependencies = [
  "amp-library",
  "amp-pcm",
  "amp-player",
+ "amp-process",
  "amp-remote",
  "argon2",
  "async-trait",
@@ -733,6 +747,7 @@ name = "amp-updater"
 version = "2.0.0-alpha.30"
 dependencies = [
  "amp-engine-sdk",
+ "amp-process",
  "async-trait",
  "reqwest",
  "serde",
