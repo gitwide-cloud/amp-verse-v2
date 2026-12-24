@@ -7,6 +7,7 @@
   import { hostCommand, inApp } from '@amp/api'
   import Toggle from '../components/Toggle.svelte'
   import { call, listen, EngineError } from '../lib/engine'
+  import qrcode from 'qrcode-generator'
 
   interface Status {
     state: 'running' | 'starting' | 'error', message: string | null, version: string, uptime_s: number, songs: number, devices: number,
@@ -18,6 +19,16 @@
   let note = $state('')
   let port = $state('')
   let copied = $state('')
+  // The address whose QR code is shown full size, or null.
+  let qrFor: { label: string, url: string } | null = $state(null)
+  // Phones scan the network addresses; the "this PC" one only works on this PC, so it gets no code.
+  const scannable = (url: string) => !/^https?:\/\/(127\.0\.0\.1|localhost)\b/.test(url)
+  function qrSrc(url: string) { const q = qrcode(0, 'M'); q.addData(url); q.make(); return q.createDataURL(6, 2) }
+  // The server lists the same pairing address twice: by number and by name. Say which is which.
+  function label(a: { label: string, url: string }) {
+    if (!scannable(a.url)) return a.label
+    return /\.local(:\d+)?\/?$/.test(a.url) ? 'On your network · by name (keeps working if the number changes)' : 'On your network · by number'
+  }
   // The tray window has host commands; a plain browser doesn't.
   let host = $state(false)
 
@@ -84,12 +95,23 @@
       <ul class="addrs">
         {#each s.addresses as a (a.url)}
           <li>
-            <span class="t"><span class="lbl">{a.label}</span><a href={a.url} onclick={e => { e.preventDefault(); open(a.url) }}>{a.url}</a></span>
+            {#if scannable(a.url)}
+              <button class="qr" onclick={() => (qrFor = a)} aria-label="Show QR code for {a.url}"><img src={qrSrc(a.url)} alt="" width="56" height="56" /></button>
+            {/if}
+            <span class="t"><span class="lbl">{label(a)}</span><a href={a.url} onclick={e => { e.preventDefault(); open(a.url) }}>{a.url}</a></span>
             <button class="amp-btn small" onclick={() => copy(a.url)}>{copied === a.url ? 'Copied' : 'Copy'}</button>
           </li>
         {/each}
       </ul>
     </section>
+
+    {#if qrFor}
+      <button class="bigqr" onclick={() => (qrFor = null)} aria-label="Close the QR code">
+        <img src={qrSrc(qrFor.url)} alt="QR code for {qrFor.url}" />
+        <span>Scan with your phone's camera to open AMP Verse</span>
+        <small>{qrFor.url} · tap to close</small>
+      </button>
+    {/if}
 
     <section aria-labelledby="sw" class="sw">
       <h2 id="sw" class="amp-label">Server</h2>
@@ -141,6 +163,11 @@
   .addrs li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--amp-radius); background: var(--amp-panel); }
   .addrs .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .lbl { font-size: 12px; color: var(--amp-text-muted); }
+  .qr { flex: none; padding: 0; border: 0; background: none; cursor: zoom-in; }
+  .qr img, .bigqr img { display: block; background: #fff; padding: 4px; border-radius: var(--amp-radius); image-rendering: pixelated; }
+  .bigqr { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; border: 0; background: var(--amp-scrim); backdrop-filter: blur(6px); color: var(--amp-text); font: 600 15px var(--amp-font); cursor: zoom-out; }
+  .bigqr img { width: min(70vw, 60vh); height: auto; padding: 16px; }
+  .bigqr small { font-weight: 400; color: var(--amp-text-dim); overflow-wrap: anywhere; padding: 0 16px; }
   .addrs a { color: var(--amp-accent); font-size: 14px; overflow-wrap: anywhere; }
   .sw { display: flex; flex-direction: column; gap: 4px; }
   .row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--amp-line); }
