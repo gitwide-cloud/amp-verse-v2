@@ -18,3 +18,7 @@ export type Admin = { password: string, };
 export type Connection = { time: number, peer: string, allowed: boolean, operation: string, };
 export type Device = { id: string, paired_at: number, last_sync: number, revoked: boolean, name: string, role: string, last_seen: number, media_access: boolean, };
 export type Backup = { backup: string, created: number, bytes: number, };
+export type UploadSong = { id: string, };
+export type UploadPage = { offset?: number, limit?: number, };
+export type UploadedSong = { id: string, song_id: string, title: string, size: number, device: string, name: string, uploaded_at: number, };
+export type UploadReceipt = { id: string, song_id: string, analysis_queued: boolean, };
