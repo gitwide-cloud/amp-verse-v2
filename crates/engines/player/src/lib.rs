@@ -576,18 +576,25 @@ impl Player {
                 self.watch(ctx.clone());
                 return Ok(Value::Null);
             }
-            "seek" => {
-                let episode = self
-                    .mixer
-                    .lock()
-                    .unwrap()
-                    .episode
-                    .as_ref()
-                    .map(|s| s.request.clone());
-                if let Some(mut request) = episode {
-                    let seconds = parse::<Seconds>(p)?.seconds;
+            "seek" | "set_speed" => {
+                let episode = {
+                    let m = self.mixer.lock().unwrap();
+                    m.episode
+                        .as_ref()
+                        .map(|s| (s.request.clone(), s.rate, m.position().seconds))
+                };
+                if let Some((mut request, mut rate, position)) = episode {
+                    let seconds = if name == "set_speed" {
+                        rate = p["rate"]
+                            .as_f64()
+                            .filter(|v| (0.5..=3.).contains(v))
+                            .ok_or_else(bad)?;
+                        position
+                    } else {
+                        parse::<Seconds>(p)?.seconds
+                    };
                     request.seconds = seconds;
-                    let stream = episode::Stream::open(ctx, request).await?;
+                    let stream = episode::Stream::open_at_rate(ctx, request, rate).await?;
                     let mut m = self.mixer.lock().unwrap();
                     m.rewind((seconds * RATE as f64).round() as usize);
                     m.episode = Some(stream);

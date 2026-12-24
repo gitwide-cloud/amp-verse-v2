@@ -85,7 +85,12 @@ async fn downloaded_episode_requires_podcasts_and_streams_to_null() {
         Outcome::Ok(_)
     ));
     call(&mut player, &ctx, "pause", json!({})).await;
+    call(&mut player, &ctx, "set_speed", json!({"rate":1.5})).await;
     call(&mut player, &ctx, "seek", json!({"seconds":0.3})).await;
+    assert_eq!(
+        player.mixer.lock().unwrap().episode.as_ref().unwrap().rate,
+        1.5
+    );
     assert_eq!(
         call(&mut player, &ctx, "position", json!({})).await["seconds"],
         0.3

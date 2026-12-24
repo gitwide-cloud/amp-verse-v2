@@ -535,3 +535,13 @@ The paired catalog, existence check and stream exclude private tracks. Partner a
 Local UI uses server.set_lan with {on:boolean} on a host. Enable only on a trusted private subnet. Any device there may pair while enabled, and the first paired controller to claim an unset admin password becomes admin. The listener uses port 18791 unless configured otherwise. On the client, server.discover takes no parameters and returns name, address, fingerprint and version per server after a three-second browse (four-second deadline). server.pair_lan accepts a discovered address and fingerprint, verifies the pinned TLS connection and registers the device key. server.unpair takes no parameters and revokes the device before clearing the active local pairing. Codes remain for partner connections.
 
 Signed LAN controllers call server.control with engine, method and params. Password fallback remains for existing partner connections. server.admin_claim and server.admin_unlock take a password. Unlock grants access until host restart, role change or revocation. server.admin takes engine, method and params for permitted settings, folders, backups, devices and add-on actions. server.set_role takes device and role (control or admin). Device list entries include name, role and last_seen. Remote status includes name, admin_set and admin. These methods use the existing 130-second server deadline except discovery.
+
+## Android Auto (#174)
+
+`library.auto_page {offset, limit}` is a LocalUi-only projection for the car browser, using the default five-second timeout. The result contains `total` and `songs` with id, title, artist, album and skip. No paths or image payloads are returned. The host sorts once per refresh and exposes at most 50 entries per MediaBrowser page.
+
+`player.set_speed {rate}` also applies to downloaded podcast episodes and survives seeking within the same episode. The supported range is 0.5–3. The Android Auto action cycles through 1, 1.25, 1.5 and 2.
+
+Read the optional boolean `resume_on_connect` with `core.settings.get {"engine":"auto"}`. When absent, books and podcasts resume by default and music waits for Play. Preserve unrelated keys on save. The car browser uses content URIs for artwork and preserves the source tab in hierarchical media IDs and metadata. The car host controls how it displays tabs and restores navigation.
+
+The Android build stages `AutoBrowserTest` under androidTest and a private fake media service under debug. Use an isolated emulator for instrumentation and DHU. Release builds exclude the fake service. The catalog fixture uses a generated list and a fake Core and can run on a JVM with org.json and assertions enabled.

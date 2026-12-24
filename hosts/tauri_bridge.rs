@@ -61,10 +61,7 @@ pub fn run() {
         .manage(Topics::default())
         .setup(|app| {
             #[cfg(target_os = "android")]
-            let core = tauri::async_runtime::block_on(amp_common::start_at(
-                amp_common::Host::Desktop,
-                app.path().app_data_dir()?,
-            ))?;
+            let core = tauri::async_runtime::block_on(auto::shared(app.path().app_data_dir()?))?;
             #[cfg(not(target_os = "android"))]
             let core =
                 tauri::async_runtime::block_on(amp_common::start(amp_common::Host::Desktop))?;
