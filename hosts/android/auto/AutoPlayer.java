@@ -61,6 +61,19 @@ final class AutoPlayer extends SimpleBasePlayer {
         if(spoken()!=was || old!=rate || dj!=mixing)owner.actions();
         invalidateState();
     }
+    // Retire only the projection. Phone playback, focus and wake locks stay intact.
+    void disconnect(){
+        playing=book=mixing=false;
+        song="";
+        position=duration=chapter=0;
+        current=null;
+        selected=pending=null;
+        failure=null;
+        next=Collections.emptyList();
+        rate=1;
+        owner.actions();
+        invalidateState();
+    }
     void select(MediaItem entry,Row row){
         current=entry;
         pending=selected=row;

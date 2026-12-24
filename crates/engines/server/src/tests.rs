@@ -803,3 +803,19 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
     );
     core.stop().await;
 }
+
+#[tokio::test]
+async fn android_lan_permission_waits_for_approval_and_fails_closed() {
+    for reply in [None, Some("denied"), Some("ok")] {
+        let err = request_lan_permission(move || reply.map(str::to_owned))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Denied);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pending = tokio::spawn(request_lan_permission(move || rx.recv().ok()));
+    tokio::task::yield_now().await;
+    assert!(!pending.is_finished());
+    tx.send("granted".to_owned()).unwrap();
+    pending.await.unwrap().unwrap();
+}

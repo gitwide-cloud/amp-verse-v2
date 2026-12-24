@@ -18,7 +18,7 @@ import static androidx.media3.session.MediaConstants.*;
 
 /** Android Auto draws its own screens. This session projects Core's single transport. */
 public class AmpLibraryService extends MediaLibraryService {
-    private static final String AUTO="com.google.android.projection.gearhead";
+    private static final String AUTO=AutoProjection.PACKAGE;
     private static final String[] ACTIONS={"shuffle","repeat","mix","back","forward","speed"};
     private static volatile AmpLibraryService live;
     final Handler main=new Handler(Looper.getMainLooper());
@@ -28,7 +28,7 @@ public class AmpLibraryService extends MediaLibraryService {
     AutoCatalog catalog;
     AutoPlayer player;
     private SharedPreferences prefs;
-    private boolean connected;
+    private final AutoProjection projection=new AutoProjection();
     private String priorState="";
     private String priorSong="";
     private volatile String autoTarget;
@@ -47,7 +47,6 @@ public class AmpLibraryService extends MediaLibraryService {
         session=new MediaLibrarySession.Builder(this,player,new Browser()).build();
         live=this;
         actions();
-        if(core!=null) main.post(this::poll);
     }
 
     @Override public MediaLibrarySession onGetSession(ControllerInfo c){
@@ -65,18 +64,21 @@ public class AmpLibraryService extends MediaLibraryService {
 
     static void event(String topic,JSONObject data){
         AmpLibraryService current=live;
-        if(current!=null) current.player.receive(topic,data);
+        if(current!=null && current.projection.active()) current.player.receive(topic,data);
     }
 
-    private void poll(){
-        if(live!=this) return;
+    private boolean current(long token){return live==this && projection.current(token);}
+
+    private void poll(long token){
+        if(!current(token)) return;
+        String previous=priorSong;
         io.execute(()->{
             JSONObject state=object(catalog.call("player","state"));
             JSONObject position=object(catalog.call("player","position"));
             boolean cold=!core.attached;
-            String title=catalog.title(text(state,"song"));
+            String title=catalog.playbackTitle(state,previous);
             main.post(()->{
-                if(live!=this)return;
+                if(!current(token))return;
                 String song=text(state,"song"), status=text(state,"state");
                 boolean changed=!song.equals(priorSong)||!status.equals(priorState);
                 if(changed) {
@@ -84,17 +86,22 @@ public class AmpLibraryService extends MediaLibraryService {
                     priorState=status;
                     if(cold) AmpPlaybackService.carEvent(this,"player.state",state);
                     else if(!player.mixing) player.receive("player.state",state);
-                    if(title!=null) AmpPlaybackService.carEvent(this,"metadata",obj("song",song,"title",title));
+                    if(!title.isEmpty()){
+                        JSONObject metadata=obj("song",song,"title",title);
+                        if(cold) AmpPlaybackService.carEvent(this,"metadata",metadata);
+                        else if(!player.mixing) player.receive("metadata",metadata);
+                    }
                     refreshQueue();
                 }
                 if(cold) AmpPlaybackService.carEvent(this,"player.position",position);
                 else if(!player.mixing) player.receive("player.position",position);
-                main.postDelayed(this::poll,1000);
+                main.postDelayed(()->poll(token),1000);
             });
         });
     }
 
     void refreshQueue(){
+        long token=projection.generation();
         io.execute(()->{
             JSONObject queue=object(catalog.call("player","queue"));
             JSONArray ids=queue.optJSONArray("ids");
@@ -108,14 +115,14 @@ public class AmpLibraryService extends MediaLibraryService {
                     entries.add(media(row,autoTarget));
                 }
             }
-            main.post(()->{if(live==this) player.queue(entries,start);});
+            main.post(()->{if(current(token)) player.queue(entries,start);});
         });
     }
 
     void save(Row row){
         prefs.edit().putString("last",obj("kind",row.kind,"key",row.key,"title",row.title,"parent",row.parent).toString()).apply();
     }
-    private void restore(){
+    private void restore(long token){
         String last=prefs.getString("last","");
         if(last.isEmpty()) return;
         try{
@@ -126,7 +133,7 @@ public class AmpLibraryService extends MediaLibraryService {
             if("playing".equals(text(state,"state")))return;
             MediaItem selected=media(row,autoTarget);
             main.post(()->{
-                if(live!=this) return;
+                if(!current(token)) return;
                 player.select(selected,row);
                 if(resume) player.play();
             });
@@ -178,14 +185,19 @@ public class AmpLibraryService extends MediaLibraryService {
             return new ConnectionResult.AcceptedResultBuilder(s).setAvailableSessionCommands(cmds.build()).build();
         }
         @Override public void onPostConnect(MediaSession s,ControllerInfo c) {
-            if(AUTO.equals(c.getPackageName()) && !connected) {
-                connected=true;
+            if(projection.join(c.getPackageName(),c)) {
+                long token=projection.generation();
                 autoTarget=c.getPackageName();
-                io.execute(()->{catalog.root();restore();});
+                if(core!=null) poll(token);
+                io.execute(()->{catalog.root();restore(token);});
             }
         }
         @Override public void onDisconnected(MediaSession s,ControllerInfo c){
-            if(AUTO.equals(c.getPackageName())) connected=false;
+            if(projection.leave(c)){
+                autoTarget=null;
+                priorSong=priorState="";
+                player.disconnect();
+            }
         }
         @Override public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(MediaLibrarySession s,ControllerInfo c,LibraryParams params) {
             return Futures.immediateFuture(LibraryResult.ofItem(media(folder("","root","AMP Verse"),null).buildUpon().setMediaId("root").build(),params));
