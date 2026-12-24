@@ -1,16 +1,18 @@
 use super::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
 pub const RATE: f64 = 48000.;
+#[derive(Clone)]
 pub struct Parts {
-    pub vocals: Option<Vec<f32>>,
-    pub drums: Option<Vec<f32>>,
+    pub vocals: Option<Arc<Vec<f32>>>,
+    pub drums: Option<Arc<Vec<f32>>>,
     pub three: bool,
     pub gains: [f32; 3],
 }
+#[derive(Clone)]
 pub struct Audio {
     pub parts: Option<Parts>,
     pub song: String,
-    pub samples: Vec<f32>,
+    pub samples: Arc<Vec<f32>>,
     pub key: Option<String>,
     pub bpm: Option<f64>,
     pub cues: Vec<(u16, f64)>,

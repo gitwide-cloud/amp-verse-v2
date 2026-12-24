@@ -96,7 +96,7 @@ All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Rem
 | remove | {queue_index} | Remove one occurrence. Removing the current track stops it. |
 | move | {from, to} | Reorder without changing the selected occurrence |
 | set_volume | {volume} | Linear gain from 0 to 1 |
-| outputs | {} | Array of device ID strings including default and null |
+| outputs | {} | Array of selectable device ID strings, default first. The null test sink remains available by explicit ID. |
 | set_output | {device_id} | Open a device. The null sink advances in real time without audible output. |
 | set_crossfade | {seconds} | Overlap 0.5 to 30 seconds, or 0 for gapless handoff |
 | set_loudness | {on, target_lufs} | Apply integrated gain from −24 to −9 LUFS. Gain is bounded to −12 through +9 dB. |
@@ -262,6 +262,10 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | sample_load | pad from 0 to 8, song ID |
 | sample_trigger, sample_stop | pad |
 | state | {} returns a, b, manual, crossfader, scheduled, transitioning |
+
+Both Player and DJ accept the strings from outputs as device_id. The first entry is default (System default). Multi-channel outputs expose stereo channel pairs. Selecting the same physical route for both outputs fails. A stopped deck cue auditions through the selected headphones without starting the deck in the mix. A playing deck cue still seeks the live deck.
+
+Android calls dj.refresh_outputs {} on device changes. It returns null and announces dj.outputs_changed {outputs, main, preview}. Losing the main device reopens default and clears the headphone route. Losing only the headphones stops the preview. dj.audio {playing, resumable} covers decks, sampler and headphones. Android uses dj.media_transport {action} with play, pause or stop to suspend and resume only previously active voices. Both methods accept LocalUi, time out after 5 seconds and return null.
 
 dj.decks carries both decks at 10 Hz during playback. Each deck reports brake_remaining_ms rounded up to whole milliseconds (0 when inactive). Each deck reports robot_hz and robot_mix. Loading a track resets these to 100 Hz and zero mix. Seeking restarts oscillator phase. Tempo changes leave the modulation frequency unchanged. The deck fields lofi_bits, lofi_hold_frames and lofi_mix default to 8, 3 and 0 on load. A seek or a new lo-fi setting releases any held sample. The deck reports flanger_rate_hz, flanger_depth_ms and flanger_mix (defaults 0.5, 4 and 0). Seeking clears its history and resets the sweep. The deck reports reverb_decay_ms and reverb_mix (defaults 1000 and 0). The deck reports echo_delay_ms, echo_feedback and echo_mix (defaults 250, 0 and 0). Echo keeps the dry signal and adds the delayed signal at the selected mix. Each repeat is multiplied by feedback. Timing follows output frames regardless of tempo. Seeking, changing delay or loading a new track clears delay history. Pausing freezes the buffer and playback ending silences it. dj.ai may call load, play, pause and state. Only dj.ai can call set_auto {on}, transition {deck, at_seconds, duration, cue_seconds} and cancel_transition {}. Transition timing uses the outgoing track position and the incoming cue in seconds.
 

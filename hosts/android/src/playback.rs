@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use tauri::{Wry, plugin::PluginHandle};
 use tokio::sync::broadcast::error::RecvError;
 
+static DJ_SESSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST: OnceLock<Core> = OnceLock::new();
 
 async fn call(core: &Core, engine: &str, method: &str, params: Value) -> Option<Value> {
@@ -53,6 +54,11 @@ pub extern "system" fn Java_cloud_gitwide_ampverse_v2_AmpPlaybackService_transpo
         if remote != 0 {
             if watch_enabled(core).await {
                 control(core, method, params).await;
+            }
+        } else if command <= 2 && DJ_SESSION.load(std::sync::atomic::Ordering::Acquire) {
+            call(core, "dj", "media_transport", json!({"action":method})).await;
+            if command != 1 {
+                call(core, "player", method, json!({})).await;
             }
         } else {
             call(core, engine, method, params).await;
@@ -114,22 +120,58 @@ pub fn start(core: Core, native: PluginHandle<Wry>) {
     tauri::async_runtime::spawn(watch(core.clone(), native.clone()));
     tauri::async_runtime::spawn(async move {
         let mut current = Value::Null;
+        let mut dj_live = false;
+        let mut player = json!({"state":"stopped"});
         loop {
             let (topic, data) = match events.recv().await {
                 Ok(a)
-                    if matches!(
-                        a.topic.as_str(),
-                        "player.state" | "player.position" | "dj.ai.plan"
-                    ) =>
+                    if a.topic == "dj.audio"
+                        || (a.topic == "core.engines"
+                            && a.data["id"] == "dj"
+                            && a.data["state"] != "running") =>
                 {
+                    dj_live = a.data["playing"] == true;
+                    if dj_live {
+                        DJ_SESSION.store(true, std::sync::atomic::Ordering::Release);
+                        (
+                            "player.state".into(),
+                            json!({"state":"playing","song":null}),
+                        )
+                    } else {
+                        let mut state = player.clone();
+                        if a.data["resumable"] == true {
+                            state = json!({"state":"paused","song":null});
+                        } else {
+                            DJ_SESSION.store(false, std::sync::atomic::Ordering::Release);
+                        }
+                        ("player.state".into(), state)
+                    }
+                }
+                Ok(a) if a.topic == "player.state" => {
+                    player = a.data;
+                    if dj_live
+                        || (DJ_SESSION.load(std::sync::atomic::Ordering::Acquire)
+                            && player["state"] != "playing")
+                    {
+                        continue;
+                    }
+                    DJ_SESSION.store(false, std::sync::atomic::Ordering::Release);
+                    (a.topic, player.clone())
+                }
+                Ok(a) if a.topic == "player.position" && dj_live => continue,
+                Ok(a) if matches!(a.topic.as_str(), "player.position" | "dj.ai.plan") => {
                     (a.topic, a.data)
                 }
                 Ok(_) => continue,
                 Err(RecvError::Closed) => break,
                 Err(RecvError::Lagged(_)) => {
+                    if dj_live {
+                        continue;
+                    }
                     let Some(v) = call(&core, "player", "state", json!({})).await else {
                         continue;
                     };
+                    player = v.clone();
                     ("player.state".into(), v)
                 }
             };
