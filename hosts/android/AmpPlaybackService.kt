@@ -34,6 +34,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
         // Called on the main looper, including during asynchronous service startup.
         fun event(context: Context, topic: String, data: JSONObject) {
+            AmpLibraryService.event(topic,data)
             if (topic == "dj.ai.plan") runningMix = data.optBoolean("running")
             instance?.let { it.receive(topic,data); return }
             if (topic == "remote.state") {
@@ -51,6 +52,8 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             }
         }
 
+        @JvmStatic fun carTransport(command:Int, ms:Long) { transport(command,ms,false) }
+        @JvmStatic fun carEvent(context:Context, topic:String, data:JSONObject) = event(context,topic,data)
         @JvmStatic private external fun transport(command: Int, ms: Long, remote: Boolean)
         private var server: Session? = null
         private var serverName = ""

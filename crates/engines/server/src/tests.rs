@@ -63,6 +63,16 @@ async fn client_process() {
     .await
     .unwrap();
     assert_eq!(tail["songs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        page["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(tail["songs"].as_array().unwrap())
+            .filter(|row| row["skip"] == true)
+            .count(),
+        3
+    );
     assert!(tail["next_offset"].is_null());
     use sha2::{Digest, Sha256};
     let tracks: Vec<CatalogTrack> = parse(tail["songs"].clone()).unwrap();
@@ -149,6 +159,21 @@ async fn two_process_sync_and_revocation() {
     assert_eq!(
         request(&core, "library", "stats", json!({})).await.unwrap()["songs"],
         101
+    );
+    let batch = request(&core, "library", "songs", json!({"offset":0,"limit":3}))
+        .await
+        .unwrap();
+    let ids: Vec<_> = batch["songs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].clone())
+        .collect();
+    assert_eq!(
+        request(&core, "library", "set_skip", json!({"ids":ids,"skip":true}))
+            .await
+            .unwrap()["changed"],
+        3
     );
     let invite = call(&core, "pair_start", json!({})).await.unwrap();
     assert!(invite["qr_svg"].as_str().unwrap().contains("<svg"));
@@ -530,10 +555,27 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
     );
     let first = server.run(&ctx, source()).await.unwrap();
     assert_eq!(first.as_str().unwrap().len(), 64);
+    let chunk = || json!({"source":first,"id":"fixture","offset":0});
+    assert_eq!(
+        server
+            .run(&ctx, request("library", "stream_read", chunk()))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
     server.peer.as_mut().unwrap().address.set_port(2);
     assert_eq!(first, server.run(&ctx, source()).await.unwrap());
     server.peer.as_mut().unwrap().certificate = "second".into();
     assert_ne!(first, server.run(&ctx, source()).await.unwrap());
+    assert_eq!(
+        server
+            .run(&ctx, request("player", "stream_read", chunk()))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
     assert_eq!(
         server
             .run(
@@ -612,4 +654,52 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn launcher_requires_local_server_and_preserves_valid_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::new(dir.path().into()).unwrap();
+    core.install(|| Server::new(true)).await.unwrap();
+    let snapshot = call(&core, "launcher_status", json!({})).await.unwrap();
+    assert_eq!(snapshot["port"], 18790);
+    assert_eq!(
+        snapshot["addresses"],
+        json!([{"label":"On this PC","url":"http://127.0.0.1:18790/"}])
+    );
+    assert_eq!(snapshot["devices"], 0);
+    for invalid in [
+        json!({"port":80}),
+        json!({"port":65536}),
+        json!({"start_with_os":"false"}),
+        json!({"lan":true}),
+    ] {
+        assert_eq!(
+            call(&core, "set_launcher", invalid).await.unwrap_err().code,
+            ErrorCode::BadParams
+        );
+    }
+    let guest = Origin::Guest {
+        session: "fixture".into(),
+    };
+    for method in ["launcher_status", "set_launcher"] {
+        let reply = core
+            .request(
+                Request {
+                    id: 11,
+                    engine: "server".parse().unwrap(),
+                    method: method.into(),
+                    params: json!({}),
+                    origin: guest.clone(),
+                },
+                guest.clone(),
+            )
+            .await;
+        assert!(matches!(reply.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied));
+    }
+    assert_eq!(
+        call(&core, "launcher_status", json!({})).await.unwrap()["port"],
+        18790
+    );
+    core.stop().await;
 }

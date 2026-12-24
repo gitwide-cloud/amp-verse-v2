@@ -82,16 +82,52 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                     throw e
                 }
             }
-            val sealed = file.readFully()
-            require(sealed.size == 60)
-            cipher.init(javax.crypto.Cipher.DECRYPT_MODE,key,javax.crypto.spec.GCMParameterSpec(128,sealed,0,12))
-            invoke.resolveObject(android.util.Base64.encodeToString(cipher.doFinal(sealed,12,48),android.util.Base64.NO_WRAP))
+            invoke.resolveObject(AmpAutoCore.readExisting(key,file))
         } catch (_: Exception) {
             invoke.reject("Unable to access the device key.")
         }
     }
 
+
+    private external fun outputsChanged()
+    private val audioDevices = object: android.media.AudioDeviceCallback(){
+        override fun onAudioDevicesAdded(added:Array<out android.media.AudioDeviceInfo>){outputsChanged()}
+        override fun onAudioDevicesRemoved(removed:Array<out android.media.AudioDeviceInfo>){outputsChanged()}
+    }
+    private val opened=OpenedFile(activity)
+    private external fun openedFile(data:String)
+    private fun deliver(intent:Intent) {
+        if(intent.action!=Intent.ACTION_VIEW) return
+        worker.execute { runCatching { opened.read(intent)?.let { openedFile(it) } } }
+    }
+    private val packageEvents = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            if (intent.data?.schemeSpecificPart == "cloud.gitwide.ampverse.v2.addon.dj") {
+                opened.refresh(allowDj && discover().containsKey("dj"))
+            }
+        }
+    }
+    override fun onNewIntent(intent:Intent){deliver(intent)}
+    override fun onResume(activity:androidx.appcompat.app.AppCompatActivity) {
+        opened.refresh(allowDj && discover().containsKey("dj"))
+    }
+    override fun onDestroy(activity:androidx.appcompat.app.AppCompatActivity){
+        runCatching { activity.unregisterReceiver(packageEvents) }
+        activity.getSystemService(android.media.AudioManager::class.java)?.unregisterAudioDeviceCallback(audioDevices)
+        opened.close()
+    }
     override fun load(webView: WebView) {
+        activity.getSystemService(android.media.AudioManager::class.java)?.registerAudioDeviceCallback(audioDevices,Handler(Looper.getMainLooper()))
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            activity, packageEvents, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        deliver(activity.intent)
         webView.post {
             ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
                 publishInsets(webView, insets)
@@ -214,7 +250,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             .mapNotNull { match ->
                 val s = match.serviceInfo
                 val id = s.metaData?.getString("amp.addon.id") ?: return@mapNotNull null
-                if (id !in setOf("cast","dj","lab","remote","podcasts","downloader") ||
+                if (id !in setOf("cast","dj","lab","remote","podcasts","downloader","bookshelf") ||
                     s.packageName != "$app.addon.$id" || s.name != "cloud.gitwide.ampverse.addon.AmpAddonService" ||
                     s.permission != "$app.permission.ADDON" || !s.exported ||
                     s.metaData.getInt("amp.addon.api") != 1 ||
@@ -225,6 +261,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun installed(invoke: Invoke) {
+        opened.refresh(allowDj && discover().containsKey("dj"))
         val pm = activity.packageManager
         val rows = discover().mapNotNull { (id, s) ->
             val pkg = try { pm.getPackageInfo(s.packageName, 0) }
@@ -266,7 +303,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                             "lab" -> "filters"
                             "cast" -> "outputs"
                             "remote" -> "control_status"
-                            "podcasts" -> "list"
+                            "podcasts", "bookshelf" -> "list"
                             "downloader" -> "providers"
                             else -> error("Unknown service")
                         }
@@ -324,7 +361,26 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             try {
                 val data = args.getString("data").toByteArray()
                 require(data.size <= limit)
-                val result = requireNotNull(services[args.getString("id")]).call(data)
+                val id = args.getString("id")
+                if (id == "bookshelf") {
+                    val req = org.json.JSONObject(args.getString("data"))
+                    val permission = if (android.os.Build.VERSION.SDK_INT >= 33)
+                        "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
+                    if (req.optString("method") == "add_folder" &&
+                        activity.packageManager.checkPermission(permission, activity.packageName + ".addon.bookshelf") != PackageManager.PERMISSION_GRANTED) {
+                        val error = org.json.JSONObject().put("code","denied")
+                            .put("message","Open Android Settings → Apps → AMP Verse Bookshelf → Permissions and allow Music and audio or Storage, then add the folder again.")
+                        val reply = org.json.JSONObject().put("kind","reply").put("id",req.getLong("id")).put("error",error)
+                        invoke.resolveObject(reply.toString())
+                        return@execute
+                    }
+                }
+                val target=id
+                val service=requireNotNull(services[target])
+                val message=org.json.JSONObject(args.getString("data"))
+                val result=if(target=="dj" && message.optString("method")=="load_file"){
+                    opened.duplicate(message.getJSONObject("params").getString("path")).use { service.callFile(data,it) }
+                }else service.call(data)
                 require(result.size <= limit)
                 invoke.resolveObject(String(result, Charsets.UTF_8))
             } catch (_: IllegalArgumentException) { invoke.reject("too_large") }
@@ -354,7 +410,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     fun install(invoke: Invoke) {
         try {
             val id = invoke.getArgs().optString("addon", "")
-            require(id.isEmpty() || id in setOf("cast","dj","lab","remote","podcasts","downloader"))
+            require(id.isEmpty() || id in setOf("cast","dj","lab","remote","podcasts","downloader","bookshelf"))
             val apk = File(activity.filesDir, if (id.isEmpty()) "amp-updates/pending.apk" else "amp-updates/$id/pending.apk")
             require(apk.isFile && apk.canonicalPath == File(invoke.getArgs().getString("path")).canonicalPath)
             val pm = activity.packageManager

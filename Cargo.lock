@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "amp-android"
-version = "2.0.0-alpha.28"
+version = "2.0.0-alpha.30"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -149,6 +149,8 @@ name = "amp-bookshelf"
 version = "2.0.0-alpha.27"
 dependencies = [
  "amp-engine-sdk",
+ "amp-pcm",
+ "amp-process",
  "async-trait",
  "base64 0.22.1",
  "image",
@@ -276,9 +278,9 @@ dependencies = [
  "amp-engine-sdk",
  "amp-filter-api",
  "amp-lab-dsp",
+ "amp-output",
  "amp-pcm",
  "async-trait",
- "cpal",
  "serde",
  "serde_json",
  "tempfile",
@@ -462,6 +464,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-output"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "cpal",
+ "ndk",
+]
+
+[[package]]
 name = "amp-package-bookshelf"
 version = "2.0.0-alpha.29"
 dependencies = [
@@ -533,10 +543,12 @@ name = "amp-player"
 version = "2.0.0-alpha.3"
 dependencies = [
  "amp-engine-sdk",
+ "amp-output",
  "amp-pcm",
  "async-trait",
- "cpal",
+ "base64 0.22.1",
  "ebur128",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "tempfile",
@@ -565,6 +577,7 @@ name = "amp-podcasts"
 version = "2.0.0-alpha.5"
 dependencies = [
  "amp-engine-sdk",
+ "amp-pcm",
  "amp-search",
  "async-trait",
  "http",
@@ -613,19 +626,28 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.28"
+version = "2.0.0-alpha.30"
 dependencies = [
  "amp-api",
  "amp-common",
  "amp-core",
  "amp-process",
  "axum",
+ "image",
  "mime_guess",
  "reqwest",
+ "rfd",
  "rust-embed",
+ "semver",
  "serde_json",
+ "tao",
  "tauri-winres",
+ "time",
  "tokio",
+ "tray-icon",
+ "windows-sys 0.61.2",
+ "winreg",
+ "wry",
 ]
 
 [[package]]
@@ -721,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "amp-updater"
-version = "2.0.0-alpha.28"
+version = "2.0.0-alpha.30"
 dependencies = [
  "amp-engine-sdk",
  "amp-process",

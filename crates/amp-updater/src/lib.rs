@@ -91,6 +91,7 @@ fn apk_catalog(releases: &[release::Release], installed: &[Value]) -> Value {
                 continue;
             };
             let name = match id {
+                "bookshelf" => "Bookshelf",
                 "podcasts" => "Podcasts",
                 "dj" => "DJ",
                 "cast" => "Cast",
@@ -369,6 +370,7 @@ mod tests {
             body: None,
             assets: [
                 "lab-v2.0.0-alpha.20.apk",
+                "bookshelf-v2.0.0-alpha.20.apk",
                 "dj-1.0.0-unsigned.apk",
                 "lab-../../file.apk",
                 "other-1.0.0.apk",
@@ -389,7 +391,9 @@ mod tests {
         }
         let result = apk_catalog(&[r], &[json!({"id":"lab"})]);
         let rows = result["addons"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["id"], "bookshelf");
+        assert_eq!(rows[1]["name"], "Bookshelf");
         assert_eq!(rows[0]["installed"], true);
         assert_eq!(
             rows[0]["apk_url"],

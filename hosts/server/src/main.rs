@@ -1,3 +1,14 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod log;
+mod runtime;
+#[cfg(any(feature = "server", feature = "full"))]
+mod startup;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-tray")
+))]
+mod tray;
 use amp_api::Envelope;
 use amp_common::{Topics, local_request};
 use amp_core::Core;
@@ -20,7 +31,8 @@ struct Assets;
 fn allowed(headers: &HeaderMap) -> bool {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-    matches!(host, Some("127.0.0.1:18790" | "localhost:18790"))
+    let port = runtime::PORT.load(std::sync::atomic::Ordering::Acquire);
+    host.is_some_and(|v| v == format!("127.0.0.1:{port}") || v == format!("localhost:{port}"))
         && (!headers.contains_key(header::ORIGIN)
             || origin.and_then(|s| s.strip_prefix("http://")) == host)
 }
@@ -198,49 +210,13 @@ async fn existing_server(url: &str) -> bool {
         .is_ok_and(|value| value["app"] == "amp-verse-v2-server")
 }
 
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let listener = match tokio::net::TcpListener::bind("127.0.0.1:18790").await {
-        Ok(listener) => listener,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            if existing_server("http://127.0.0.1:18790/api/health").await {
-                println!("AMP Verse Server is already running at http://127.0.0.1:18790/");
-                #[cfg(windows)]
-                if std::env::var_os("AMP_TEST_PROFILE").is_none() {
-                    amp_process::command("explorer.exe")
-                        .arg("http://127.0.0.1:18790/")
-                        .status()?;
-                }
-                return Ok(());
-            }
-            return Err(std::io::Error::new(
-                e.kind(),
-                "AMP Verse Server couldn't start: another program is using port 18790.",
-            ));
-        }
-        Err(e) => return Err(e),
-    };
-    let core = amp_common::start(amp_common::Host::Server).await?;
-    let app = Router::new()
-        .route("/api/health", get(health))
-        .route("/api", get(api))
-        .route("/_amp/skin.css", get(skin_css))
-        .route("/_amp/kit.css", get(kit_css))
-        .fallback(get(asset))
-        .with_state(core.clone());
-    println!(
-        "AMP Verse Server {}\nOpen http://127.0.0.1:18790/\nSettings http://127.0.0.1:18790/#/settings\nPress Ctrl+C to stop.",
-        env!("CARGO_PKG_VERSION")
-    );
-    let result = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await;
-    core.stop().await;
-    result
+fn main() -> std::io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--setup")) {
+        return tokio::runtime::Runtime::new()?
+            .block_on(amp_common::setup::run(amp_common::Host::Server));
+    }
+    runtime::launch()
 }
-
 #[test]
 fn rejects_foreign_origins_and_hosts() {
     let mut headers = HeaderMap::new();

@@ -1,3 +1,14 @@
+fn same_drive(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((a.metadata(),b.metadata()),(Ok(a),Ok(b)) if a.dev()==b.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        a.components().next() == b.components().next()
+    }
+}
 mod analysis;
 mod browse;
 mod catalog;
@@ -60,6 +71,7 @@ struct Location {
 }
 struct Index {
     privacy: visibility::Policy,
+    skipped: std::collections::HashSet<String>,
     docs: Vec<amp_search::Doc>,
     library: data::Library,
     locations: Vec<Location>,
@@ -77,6 +89,7 @@ impl Default for Index {
                 },
             },
             locations: vec![],
+            skipped: Default::default(),
             docs: vec![],
             ids: HashMap::new(),
             privacy: Default::default(),
@@ -118,6 +131,9 @@ impl Index {
         }
         let mut matched = Vec::new();
         for (loc, t) in rows {
+            if self.skipped.contains(&loc.id) {
+                continue;
+            }
             let (energy, bpm) = if sort.is_some() {
                 let (Some(e), Some(b)) = (data::show::energy(&t.preparation), t.preparation.bpm)
                 else {
@@ -167,6 +183,7 @@ impl Index {
         let artist = search::track_columns::cell(track, "artist");
         SongRow {
             visibility: self.privacy.songs.get(&loc.id).copied(),
+            skip: self.skipped.contains(&loc.id),
             artist: (!artist.trim().is_empty()).then_some(artist),
             bpm: p.bpm,
             key: camelot(p),
@@ -192,6 +209,7 @@ impl Index {
     fn replace(&mut self, folder: &Path, tracks: Vec<(data::Track, Location)>) -> Changed {
         let old = std::mem::take(self);
         self.privacy = old.privacy;
+        self.skipped = old.skipped;
         let mut previous = HashMap::new();
         for (track, loc) in old.library.tracks.into_iter().zip(old.locations) {
             if loc.folder == folder {
@@ -305,7 +323,7 @@ impl LibraryEngine {
         }
         if matches!(
             req.method.as_str(),
-            "add_folder" | "remove_folder" | "rescan"
+            "add_folder" | "remove_folder" | "rescan" | "set_home" | "home"
         ) && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="server")
         {
             return Err(ApiError::new(ErrorCode::Denied, "Access was denied."));
@@ -342,6 +360,41 @@ impl LibraryEngine {
                     ));
                 }
                 self.index.lookup_members(&req.method, p)
+            }
+            "home" => {
+                let settings = ctx.settings().get();
+                let home = settings["home"]
+                    .as_str()
+                    .or_else(|| settings["folders"][0].as_str());
+                let same_drive_as = self
+                    .folders
+                    .values()
+                    .filter(|folder| {
+                        home.is_some_and(|h| same_drive(Path::new(h), Path::new(folder)))
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"path": home,"free_bytes":null,"same_drive_as":same_drive_as}))
+            }
+            "set_home" => {
+                let path = p["path"]
+                    .as_str()
+                    .filter(|s| Path::new(s).is_absolute())
+                    .ok_or_else(bad)?;
+                let path = network::mapped(path.to_owned());
+                let dir = Path::new(&path);
+                if !dir.is_dir() {
+                    return Err(missing());
+                }
+                let unwritable =
+                    |_| ApiError::new(ErrorCode::Failed, "AMP Verse can't write there.");
+                tempfile::NamedTempFile::new_in(dir)
+                    .map_err(unwritable)?
+                    .close()
+                    .map_err(unwritable)?;
+                let mut settings = ctx.settings().get();
+                settings["home"] = json!(path);
+                ctx.settings().set(settings)?;
+                Ok(Value::Null)
             }
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" => Ok(self.stats()),
@@ -459,6 +512,7 @@ impl LibraryEngine {
                 for &i in rows.iter().skip(offset).take(100) {
                     let row = self.index.row(i);
                     let track = CatalogTrack {
+                        skip: row.skip,
                         id: row.id,
                         title: row.title,
                         artist: row.artist,
@@ -493,8 +547,69 @@ impl LibraryEngine {
                     next_offset: (next < total).then_some(next)
                 }))
             }
+            "skipped" => {
+                if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="player") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Player can check queue skips.",
+                    ));
+                }
+                let mut ids: Vec<String> = parse(p["ids"].clone())?;
+                ids.retain(|id| self.index.skipped.contains(id));
+                Ok(json!(ids))
+            }
+            "set_skip" => {
+                let SetSkip { ids, skip } = parse(p)?;
+                if ids.is_empty() || ids.len() > 20000 {
+                    return Err(bad());
+                }
+                let mut next = self.index.skipped.clone();
+                let mut changed = Vec::new();
+                for id in ids {
+                    self.index.lookup(&id)?;
+                    if if skip {
+                        next.insert(id.clone())
+                    } else {
+                        next.remove(&id)
+                    } {
+                        changed.push(id);
+                    }
+                }
+                if !changed.is_empty() {
+                    let mut settings = ctx.settings().get();
+                    settings["skipped"] = json!(next);
+                    ctx.settings().set(settings)?;
+                    self.index.skipped = next;
+                    self.shared_order = None;
+                    ctx.announce(
+                        "library.changed",
+                        json!({"ids":changed,"changed":changed,"added":[],"removed":[]}),
+                    );
+                }
+                Ok(json!({"changed":changed.len()}))
+            }
+            "auto_page" => {
+                // Project only this page. Sorting the entire library for every page
+                // turns a cold car connection into an O(n² log n) operation.
+                let Songs { offset, limit, .. } = parse(p)?;
+                if !(1..=1000).contains(&limit) {
+                    return Err(bad());
+                }
+                let total = self.index.library.tracks.len();
+                let mut songs = Vec::with_capacity(limit);
+                for i in offset..offset.saturating_add(limit).min(total) {
+                    let row = json!(self.index.row(i));
+                    let album = search::track_columns::cell(&self.index.library.tracks[i], "album");
+                    songs.push(json!({
+                        "id":row["id"], "title":row["title"], "artist":row["artist"],
+                        "album":album, "skip":row["skip"]==true
+                    }));
+                }
+                Ok(json!({"songs":songs,"total":total}))
+            }
             "songs" => {
                 let Songs {
+                    skip,
                     query,
                     sort,
                     offset,
@@ -503,12 +618,17 @@ impl LibraryEngine {
                 if !(1..=1000).contains(&limit) {
                     return Err(bad());
                 }
-                let (rows, did_you_mean) = search::indices(
+                let (mut rows, did_you_mean) = search::indices(
                     &self.index.library,
                     &self.index.docs,
                     &query.unwrap_or_default(),
                     &sort.unwrap_or_default(),
                 );
+                if let Some(skip) = skip {
+                    rows.retain(|(i, _)| {
+                        self.index.skipped.contains(&self.index.locations[*i].id) == skip
+                    });
+                }
                 Ok(json!(Page {
                     did_you_mean,
                     total: rows.len(),
@@ -686,6 +806,8 @@ impl Engine for LibraryEngine {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
                 "connect_share",
+                "home",
+                "set_home",
                 "find_music",
                 "browse",
                 "add_folder",
@@ -697,7 +819,10 @@ impl Engine for LibraryEngine {
                 "scan_cancel",
                 "scans",
                 "scan_apply",
+                "skipped",
+                "set_skip",
                 "songs",
+                "auto_page",
                 "share_catalog",
                 "song",
                 "visibility_default",
@@ -726,6 +851,8 @@ impl Engine for LibraryEngine {
                         | "folders"
                         | "songs"
                         | "artwork"
+                        | "home"
+                        | "set_home"
                         | "add_folder"
                         | "remove_folder"
                         | "rescan"
@@ -738,7 +865,7 @@ impl Engine for LibraryEngine {
                 }
                 if matches!(
                     name,
-                    "share_catalog" | "scan_apply" | "match" | "ids_for_paths"
+                    "skipped" | "share_catalog" | "scan_apply" | "match" | "ids_for_paths"
                 ) {
                     spec.allowed = vec![OriginKind::Engine];
                 }
@@ -766,6 +893,9 @@ impl Engine for LibraryEngine {
         data::coordination::set_profile(ctx.data_dir()).map_err(|_| failed())?;
         self.index.privacy = visibility::Policy::load(&ctx)?;
         let settings = ctx.settings().get();
+        if let Some(ids) = settings.get("skipped") {
+            self.index.skipped = parse(ids.clone())?;
+        }
         if let Some(paths) = settings.get("folders") {
             let mut changed = false;
             for path in parse::<Vec<String>>(paths.clone())? {

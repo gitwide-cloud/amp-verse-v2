@@ -27,6 +27,7 @@ struct Entry {
 }
 struct Inner {
     edition: Edition,
+    server_profile: bool,
     profile: PathBuf,
     settings: Mutex<Value>,
     registry: Mutex<BTreeMap<EngineId, Entry>>,
@@ -54,6 +55,10 @@ impl Core {
         Self::with_edition(profile, Edition::Lite)
     }
     pub fn with_edition(profile: PathBuf, edition: Edition) -> io::Result<Self> {
+        let server = matches!(edition, Edition::Server);
+        Self::with_host(profile, edition, server)
+    }
+    pub fn with_host(profile: PathBuf, edition: Edition, server_profile: bool) -> io::Result<Self> {
         fs::create_dir_all(profile.join("logs"))?;
         let settings = match fs::read(profile.join("settings.json")) {
             Ok(bytes) => serde_json::from_slice::<Value>(&bytes)?,
@@ -70,6 +75,8 @@ impl Core {
                 "manifest",
                 "modules",
                 "ping",
+                "setup_status",
+                "set_setup_done",
                 "settings.get",
                 "settings.set",
                 "log.tail",
@@ -100,6 +107,7 @@ impl Core {
         Ok(Self(Arc::new(Inner {
             profile,
             edition,
+            server_profile,
             settings: Mutex::new(settings),
             registry: Mutex::new(registry),
             bus: broadcast::channel(1024).0,
@@ -492,6 +500,27 @@ impl Core {
         }
         let p = req.params;
         match req.method.as_str() {
+            "setup_status" | "set_setup_done" => {
+                let mut state = self.get(&core_id());
+                let folders = self.get(&"library".parse().unwrap())["folders"]
+                    .as_array()
+                    .is_some_and(|f| !f.is_empty());
+                let admin = !self.0.server_profile
+                    || self.0.profile.join("engines/server/admin.phc").is_file();
+                if req.method == "setup_status" {
+                    return Outcome::Ok(
+                        json!({"done":admin && state["setup_done"].as_bool().unwrap_or(folders)}),
+                    );
+                }
+                if !admin || !folders {
+                    return Outcome::error(ErrorCode::BadParams, "Finish setup first.");
+                }
+                state["setup_done"] = json!(true);
+                match self.set(&core_id(), state) {
+                    Ok(()) => Outcome::Ok(Value::Null),
+                    Err(e) => Outcome::Error(e),
+                }
+            }
             "modules" => Outcome::Ok(json!(self.modules())),
             "ping" => Outcome::Ok(json!("pong")),
             "manifest" => Outcome::Ok(Value::Array(
@@ -673,4 +702,61 @@ impl Backend for Core {
         *settings = next;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn setup_upgrade_and_local_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = |method: &str| Request {
+        id: 1,
+        engine: core_id(),
+        method: method.into(),
+        params: json!({}),
+        origin: Origin::LocalUi,
+    };
+    let server = Core::with_edition(dir.path().to_path_buf(), Edition::Server).unwrap();
+    let get = || server.request(status("setup_status"), Origin::LocalUi);
+    let ready = Outcome::Ok(json!({"done":true}));
+    let incomplete = Outcome::Ok(json!({"done":false}));
+    assert_eq!(get().await.outcome, incomplete);
+    server
+        .set(&"library".parse().unwrap(), json!({"folders":[dir.path()]}))
+        .unwrap();
+    assert_eq!(get().await.outcome, incomplete);
+    let desktop = Core::new(dir.path().to_path_buf()).unwrap();
+    assert_eq!(
+        desktop
+            .request(status("setup_status"), Origin::LocalUi)
+            .await
+            .outcome,
+        ready
+    );
+    let admin = dir.path().join("engines/server");
+    fs::create_dir_all(&admin).unwrap();
+    fs::File::create(admin.join("admin.phc")).unwrap();
+    assert_eq!(get().await.outcome, ready);
+    assert!(matches!(
+        server
+            .request(
+                status("set_setup_done"),
+                Origin::Guest {
+                    session: "test".into()
+                }
+            )
+            .await
+            .outcome,
+        Outcome::Error(ApiError {
+            code: ErrorCode::Denied,
+            ..
+        })
+    ));
+    assert_eq!(
+        server
+            .request(status("set_setup_done"), Origin::LocalUi)
+            .await
+            .outcome,
+        Outcome::Ok(Value::Null)
+    );
+    assert_eq!(server.get(&core_id())["setup_done"], true);
 }

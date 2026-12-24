@@ -19,6 +19,7 @@ mobile = ["lite", "dep:amp-genius", "dep:amp-server-engine"]
 mobile-full = ["mobile", "cast", "remote", "podcasts"]
 
 [dependencies]
+serde_json="1"
 amp-server-engine={path="../../crates/engines/server",optional=true}
 amp-dj={path="../../crates/engines/dj",optional=true}
 amp-dj-ai={path="../../crates/engines/dj-ai",optional=true}
@@ -48,4 +49,3 @@ amp-genius-deep = { path = "../../crates/amp-genius-deep", optional = true }
 
 [dev-dependencies]
 tempfile="3"
-serde_json="1"

@@ -131,7 +131,8 @@ jobs:
           python ../../tools/check-windows-icons.py "$release/amp-server.exe"
           if ($LASTEXITCODE) { throw "Windows icon validation failed" }
           foreach ($edition in 'full', 'lite') {
-            pnpm dlx @tauri-apps/cli@2.13.1 build --bundles nsis --features $edition -- --no-default-features
+            $installerConfig = if ($edition -eq 'lite') { @('--config','lite-installer.json') } else { @() }
+            pnpm dlx @tauri-apps/cli@2.13.1 build --bundles nsis --features $edition @installerConfig -- --no-default-features
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $installer = @(Get-ChildItem "$release/bundle/nsis/*_x64-setup.exe")
             if ($installer.Count -ne 1 -or $installer[0].Length -eq 0) { throw "Invalid $edition installer" }

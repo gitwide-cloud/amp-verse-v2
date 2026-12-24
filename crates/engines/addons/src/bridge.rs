@@ -17,7 +17,12 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 type Call = (Request, oneshot::Sender<Outcome>);
 
-const BOOK_TOPICS: [&str; 3] = ["bookshelf.scan", "bookshelf.changed", "bookshelf.progress"];
+const BOOK_TOPICS: [&str; 4] = [
+    "bookshelf.scan",
+    "bookshelf.changed",
+    "bookshelf.progress",
+    "bookshelf.job",
+];
 struct Proxy {
     package: Package,
     calls: mpsc::Sender<Call>,

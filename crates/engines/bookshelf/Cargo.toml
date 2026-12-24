@@ -5,6 +5,7 @@ version="2.0.0-alpha.27"
 publish=false
 
 [dependencies]
+amp-process = { path = "../../amp-process" }
 amp-engine-sdk={path="../../amp-engine-sdk"}
 async-trait="0.1"
 rusqlite={version="0.41",features=["bundled"]}
@@ -15,6 +16,10 @@ image={version="0.25",default-features=false,features=["jpeg","png","webp"]}
 sha2="0.10"
 tokio={version="1",features=["rt","time"]}
 
-[dev-dependencies]
 tempfile="3"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+amp-pcm = {path="../../amp-pcm"}
+
+[dev-dependencies]
 tokio={version="1",features=["macros"]}
