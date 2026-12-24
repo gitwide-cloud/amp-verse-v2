@@ -4,6 +4,7 @@
   import Music from './screens/Music.svelte'
   import LibraryHub, { tabs, type Tab } from './screens/LibraryHub.svelte'
   import Podcasts from './screens/Podcasts.svelte'
+  import Bookshelf from './screens/Bookshelf.svelte'
   import Settings from './screens/Settings.svelte'
   import Dj from './screens/Dj.svelte'
   import Addons from './screens/Addons.svelte'
@@ -24,7 +25,7 @@
 
   // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
   // them, then add-ons the user installed. Nothing that isn't installed shows up.
-  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'lab' | 'downloader' | 'addons' | 'settings' | 'addon'
+  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'bookshelf' | 'lab' | 'downloader' | 'addons' | 'settings' | 'addon'
   interface Item { id: Route, name: string, title: string, waiting?: string, href?: string, key?: string }
   const catalog: Record<Route, Item> = {
     music: { id: 'music', name: 'Music', title: 'PLAYER' },
@@ -33,6 +34,7 @@
     cast: { id: 'cast', name: 'Cast', title: 'CAST' },
     remote: { id: 'remote', name: 'Remote', title: 'REMOTE' },
     podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
+    bookshelf: { id: 'bookshelf', name: 'Bookshelf', title: 'BOOKSHELF' },
     lab: { id: 'lab', name: 'Lab', title: 'LAB' },
     downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER' },
     addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS' },
@@ -115,6 +117,8 @@
         <LibraryHub {tab} onstats={s => (waiting = s.waiting || null)} />
       {:else if route === 'podcasts'}
         <Podcasts />
+      {:else if route === 'bookshelf'}
+        <Bookshelf />
       {:else if route === 'addons'}
         <Addons />
       {:else if route === 'lab'}

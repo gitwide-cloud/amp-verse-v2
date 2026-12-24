@@ -7,6 +7,8 @@
   import Fader from '../components/dj/Fader.svelte'
   import Toggle from '../components/Toggle.svelte'
   import Wave from '../components/lab/Wave.svelte'
+  import MakeAudiobook from '../components/lab/MakeAudiobook.svelte'
+  import { installed } from '../lib/modules.svelte'
   import { call, EngineError } from '../lib/engine'
   import { RATE, clock, play, recordMic, saveWav } from '../lib/lab'
 
@@ -213,6 +215,8 @@
           {:else}<li class="dim">No projects yet.</li>{/each}
         </ul>
       </section>
+      <!-- Installing Bookshelf adds this to Lab (issue 145). -->
+      {#if installed.has('bookshelf')}<MakeAudiobook />{/if}
     </aside>
 
     <section class="panel editor" aria-label="Project editor">
