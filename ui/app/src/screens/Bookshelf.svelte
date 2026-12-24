@@ -17,6 +17,7 @@
   }
   interface Chapter { index: number, title: string, start: number, end: number }
   interface Bookmark { id: string, at: number, note: string, quote: string, created: number }
+  interface Job { job: string, id: string, state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled', done: number, total: number }
   interface Segment { start: number, end: number, text: string }
   interface Hit { book: string, at: number, text: string, kind: 'transcript' | 'note' | 'chapter' }
 
@@ -34,6 +35,57 @@
   let hits: Hit[] = $state([])
   let note = $state('')
   let adding = $state(false)
+
+  // What Bookshelf is doing in the background: the folder scan, and the transcribing queue.
+  let scan: { state: string, found: number } | null = $state(null)
+  let jobs: Job[] = $state([])
+  async function loadJobs() { try { jobs = await call<Job[]>('bookshelf', 'jobs', {}) } catch { jobs = [] } }
+  const running = $derived(jobs.find(j => j.state === 'running') ?? null)
+  const waiting = $derived(jobs.filter(j => j.state === 'queued').length)
+  const failedJobs = $derived(jobs.filter(j => j.state === 'failed').length)
+  async function cancelJob(j: Job) { try { await call('bookshelf', 'cancel', { job: j.job }); void loadJobs() } catch (e) { note = (e as Error).message } }
+  // Transcribe every book that isn't yet, oldest first; the engine works through them one at a time.
+  const untranscribed = $derived(books.filter(b => !b.locked && (b.transcript === 'none' || b.transcript === 'failed')))
+  let queueing = $state(false)
+  const searchable = $derived(books.filter(b => b.transcript === 'done' || b.transcript === 'aligned').length)
+  async function transcribeAll() {
+    queueing = true
+    let n = 0
+    for (const b of untranscribed) { try { await call('bookshelf', 'transcribe', { id: b.id }); n++ } catch (e) { note = (e as Error).message; break } }
+    queueing = false; dialog = null
+    if (n) note = `${n.toLocaleString()} ${n === 1 ? 'book is' : 'books are'} waiting to be transcribed. They're done one at a time, in the background.`
+    void loadJobs(); void load()
+  }
+
+  // Sorting, and volumes of one series shown as one card.
+  type Sort = 'recent' | 'added' | 'title' | 'author' | 'series'
+  const SORTS: { id: Sort, name: string }[] = [
+    { id: 'recent', name: 'Continue listening first' }, { id: 'added', name: 'Recently added' },
+    { id: 'title', name: 'Title' }, { id: 'author', name: 'Author' }, { id: 'series', name: 'Series' },
+  ]
+  let sort: Sort = $state((() => { try { return (localStorage.getItem('amp.shelf.sort') as Sort) || 'recent' } catch { return 'recent' } })())
+  let grouped = $state((() => { try { return localStorage.getItem('amp.shelf.group') !== '0' } catch { return true } })())
+  $effect(() => { try { localStorage.setItem('amp.shelf.sort', sort); localStorage.setItem('amp.shelf.group', grouped ? '1' : '0') } catch { /* private mode */ } })
+  let openSeries: string | null = $state(null)
+  // A book's series: its tag, or its title without "Volume 3", "Vol. 3", "Book 3", "Part 3" or a trailing number.
+  const VOL = /[\s,:\-–]*(?:\(|\[)?\s*(?:vol(?:ume)?\.?|book|part|#|no\.?)\s*(\d+(?:\.\d+)?)\s*(?:\)|\])?.*$|\s+(\d+(?:\.\d+)?)\s*$/i
+  const seriesOf = (b: Book) => b.series?.trim() || (VOL.test(b.title) ? b.title.replace(VOL, '').trim() : null) || null
+  const indexOf = (b: Book) => { if (b.series_index != null) return b.series_index; const m = b.title.match(VOL); return m ? Number(m[1] ?? m[2]) : null }
+  const added = (b: Book) => (b as Book & { added?: number }).added ?? 0
+  const byTitle = (a: Book, b: Book) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })
+  const inSeries = (a: Book, b: Book) => (indexOf(a) ?? 1e9) - (indexOf(b) ?? 1e9) || byTitle(a, b)
+  function ordered(list: Book[]): Book[] {
+    const l = [...list]
+    if (sort === 'added') return l.sort((a, b) => added(b) - added(a) || byTitle(a, b))
+    if (sort === 'title') return l.sort(byTitle)
+    if (sort === 'author') return l.sort((a, b) => (a.author ?? '\uffff').localeCompare(b.author ?? '\uffff') || byTitle(a, b))
+    if (sort === 'series') return l.sort((a, b) => (seriesOf(a) ?? a.title).localeCompare(seriesOf(b) ?? b.title, undefined, { sensitivity: 'base' }) || inSeries(a, b))
+    return l // the engine's order: in progress, then last played, then newest
+  }
+
+  // Reloading the whole shelf on every scan event fights the scan for the database; once every 3 s is plenty.
+  let reloadTimer: ReturnType<typeof setTimeout> | null = null
+  function reloadSoon() { if (!reloadTimer) reloadTimer = setTimeout(() => { reloadTimer = null; void load() }, 3000) }
 
   // The open book.
   let openId: string | null = $state(null)
@@ -65,21 +117,50 @@
     if (jump !== undefined) void play(jump)
   }
   onMount(() => {
-    void load()
-    return listen(['bookshelf.progress', 'bookshelf.changed', 'bookshelf.scan', 'bookshelf.job'], ev => {
-      const d = ev.data as { id?: string, position?: number, state?: string }
+    void load(); void loadJobs()
+    const stop = listen(['bookshelf.progress', 'bookshelf.changed', 'bookshelf.scan', 'bookshelf.job'], ev => {
+      const d = ev.data as { id?: string, position?: number, state?: string, books_found?: number }
       if (ev.topic === 'bookshelf.progress' && d.id && typeof d.position === 'number') { live[d.id] = d.position; return }
-      void load()
+      if (ev.topic === 'bookshelf.scan') {
+        scan = { state: d.state ?? 'running', found: d.books_found ?? 0 }
+        if (d.state === 'running') { reloadSoon(); return }
+      }
+      if (ev.topic === 'bookshelf.job') {
+        const j = ev.data as Job
+        jobs = jobs.some(x => x.job === j.job) ? jobs.map(x => (x.job === j.job ? j : x)) : [j, ...jobs]
+        if (j.state === 'running') return
+      }
+      reloadSoon()
       if (openId && (!d.id || d.id === openId)) void openBook(openId)
     })
+    return () => { stop(); if (reloadTimer) clearTimeout(reloadTimer) }
   })
 
   // Search: titles here, and inside transcripts and notes once the engine can.
-  const shown = $derived(books.filter(b => {
+  const filtered = $derived(books.filter(b => {
     if (filter === 'finished' ? !b.finished : filter !== 'all' && b.kind !== filter) return false
     const q = query.trim().toLowerCase()
     return !q || [b.title, b.author, b.narrator, b.series].some(v => v?.toLowerCase().includes(q))
   }))
+  // Cards: single books, or one card per series (2+ books) when grouping is on and nothing is searched.
+  type Card = { kind: 'book', book: Book } | { kind: 'series', name: string, books: Book[] }
+  const cards = $derived.by((): Card[] => {
+    const list = ordered(filtered)
+    if (!grouped || query.trim() || openSeries) return list.map(b => ({ kind: 'book', book: b }))
+    const groups = new Map<string, Book[]>()
+    for (const b of list) { const k = seriesOf(b); if (k) groups.set(k.toLowerCase(), [...(groups.get(k.toLowerCase()) ?? []), b]) }
+    const out: Card[] = []; const seen = new Set<string>()
+    for (const b of list) {
+      const k = seriesOf(b)?.toLowerCase()
+      const g = k ? groups.get(k)! : null
+      if (!g || g.length < 2) { out.push({ kind: 'book', book: b }); continue }
+      if (seen.has(k!)) continue
+      seen.add(k!); out.push({ kind: 'series', name: seriesOf(g[0])!, books: [...g].sort(inSeries) })
+    }
+    return out
+  })
+  const seriesBooks = $derived(openSeries ? ordered(filtered).filter(b => seriesOf(b)?.toLowerCase() === openSeries!.toLowerCase()).sort(inSeries) : [])
+  const shown = $derived(openSeries ? seriesBooks : filtered)
   const reading = $derived(books.filter(b => !b.finished && b.position > 30 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
   $effect(() => {
     const q = query.trim()
@@ -154,7 +235,7 @@
     try { await call('bookshelf', 'find_chapters', { id: book.id }); note = 'Looking for chapters in the background.' }
     catch (e) { note = notYet(e) ? soon('Finding chapters') : (e as Error).message }
   }
-  let dialog: 'align' | 'export' | 'edit' | 'remove' | null = $state(null)
+  let dialog: 'align' | 'export' | 'edit' | 'remove' | 'transcribe-all' | null = $state(null)
   let alignPath = $state('')
   async function align() {
     if (!book || !alignPath.trim()) return
@@ -227,6 +308,39 @@
     </div>
     {#if note}<p class="amp-help" role="status">{note}</p>{/if}
 
+    {#if (scan && scan.state === 'running') || running || waiting || failedJobs || (scan && scan.state === 'failed')}
+      <section class="activity" aria-label="What Bookshelf is doing">
+        {#if scan?.state === 'running'}
+          <div class="act"><span class="dot"></span><span class="what"><b>Finding books</b><small>{scan.found.toLocaleString()} found so far</small></span></div>
+        {:else if scan?.state === 'failed'}
+          <div class="act"><span class="what"><b>Some folders couldn't be read</b><small>{scan.found.toLocaleString()} books were added. Add the folder again to retry the rest.</small></span></div>
+        {/if}
+        {#if running}
+          <div class="act"><span class="dot"></span><span class="what"><b>Transcribing {titleOf(running.id)}</b>
+            <small>{running.total ? `${Math.floor((running.done / running.total) * 100)}%` : 'Starting…'}{waiting ? ` · ${waiting.toLocaleString()} more waiting` : ''}</small></span>
+            <span class="bar wide"><span style:width="{running.total ? (running.done / running.total) * 100 : 0}%"></span></span>
+            <button class="amp-btn small" onclick={() => cancelJob(running!)}>Stop</button></div>
+        {:else if waiting}
+          <div class="act"><span class="what"><b>{waiting.toLocaleString()} {waiting === 1 ? 'book' : 'books'} waiting to be transcribed</b><small>Starts when the computer has a moment.</small></span></div>
+        {/if}
+        {#if failedJobs}<div class="act"><span class="what"><b>{failedJobs.toLocaleString()} {failedJobs === 1 ? 'book' : 'books'} couldn't be transcribed</b><small>Open one and choose Transcribe to try again.</small></span></div>{/if}
+      </section>
+    {/if}
+
+    {#if books.length}
+      <div class="tools">
+        <label class="sort"><span class="amp-label">Sort</span>
+          <select class="amp-field" bind:value={sort} aria-label="Sort books">{#each SORTS as o (o.id)}<option value={o.id}>{o.name}</option>{/each}</select></label>
+        <Chip selected={grouped} onclick={() => (grouped = !grouped)}>Group series</Chip>
+        <span class="grow"></span>
+        <span class="dim count">{books.length.toLocaleString()} {books.length === 1 ? 'book' : 'books'}{searchable ? ` · ${searchable.toLocaleString()} searchable` : ''}</span>
+        {#if untranscribed.length}<button class="amp-btn small" onclick={() => (dialog = 'transcribe-all')}>Transcribe all…</button>{/if}
+      </div>
+    {/if}
+    {#if openSeries}
+      <div class="series-head"><button class="amp-btn small" onclick={() => (openSeries = null)}>‹ All books</button><b>{openSeries}</b><span class="dim">{seriesBooks.length} books</span></div>
+    {/if}
+
     {#if status === 'missing'}
       <div class="calm"><b>Bookshelf isn't installed yet.</b><p>It arrives as an add-on. Manage add-ons › Browse.</p></div>
     {:else if status === 'error'}
@@ -251,7 +365,7 @@
       </section>
     {/if}
 
-    {#if reading.length && !query && filter === 'all'}
+    {#if reading.length && !query && filter === 'all' && !openSeries}
       <section aria-label="Continue listening">
         <div class="amp-label">Continue listening</div>
         <div class="row">
@@ -267,14 +381,25 @@
     {/if}
 
     <ul class="grid" aria-label="Books">
-      {#each shown as b (b.id)}
+      {#each (openSeries ? seriesBooks.map(b => ({ kind: 'book' as const, book: b })) : cards) as c (c.kind === 'book' ? c.book.id : `s:${c.name}`)}
+        {#if c.kind === 'series'}
+          <li><button class="book" onclick={() => (openSeries = c.name)} title="{c.name}: {c.books.length} books">
+            <span class="cover stack" style:background={c.books[0].cover ? `center/cover url("${c.books[0].cover}")` : undefined}>{c.books[0].cover ? '' : c.name.slice(0, 1)}
+              <span class="vols">{c.books.length}</span></span>
+            <b class="name">{c.name}</b>
+            <span class="by">{c.books.length} books{c.books.filter(b => b.finished).length ? ` · ${c.books.filter(b => b.finished).length} finished` : ''}</span>
+          </button></li>
+        {:else}
+        {@const b = c.book}
         <li><button class="book" onclick={() => openBook(b.id)} disabled={b.locked} title={b.locked ? 'Locked by Audible. Only Audible\'s apps can play it.' : b.title}>
           <span class="cover" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}
             {#if b.finished}<span class="done" aria-label="Finished">✓</span>{/if}</span>
           <b class="name">{b.title}</b>
           <span class="by">{b.locked ? 'Locked by Audible' : b.author ?? KIND_NAME[b.kind]}</span>
+          {#if b.transcript === 'queued' || b.transcript === 'running' || b.transcript === 'failed'}<span class="tx {b.transcript}">{b.transcript === 'running' ? 'Transcribing…' : b.transcript === 'queued' ? 'Waiting to transcribe' : 'Transcribing failed'}</span>{/if}
           {#if b.position > 30 && !b.finished}<span class="bar"><span style:width="{pct(b)}%"></span></span>{/if}
         </button></li>
+        {/if}
       {/each}
     </ul>
   {:else}
@@ -413,6 +538,15 @@
   {/snippet}
 </Dialog>
 
+<Dialog open={dialog === 'transcribe-all'} title="Transcribe all books" onclose={() => (dialog = null)}>
+  <p>Transcribe {untranscribed.length.toLocaleString()} {untranscribed.length === 1 ? 'book' : 'books'} so you can search what's said in them and export the text?</p>
+  <p class="dim">It runs on this computer, one book at a time, and a long book can take a while. You can stop it any time.</p>
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={queueing} onclick={transcribeAll}>{queueing ? 'Adding…' : 'Transcribe all'}</button>
+  {/snippet}
+</Dialog>
+
 <Dialog open={dialog === 'remove'} title="Remove from Bookshelf" onclose={() => (dialog = null)}>
   <p>Remove <b>{book?.title}</b> from Bookshelf? Its files stay where they are. Your notes for it are removed.</p>
   {#snippet actions()}
@@ -426,6 +560,23 @@
   .top { display: flex; gap: 8px; flex-wrap: wrap; }
   .top :global(label) { flex: 1 1 220px; min-width: 0; }
   .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .activity { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--amp-radius); background: var(--amp-panel); }
+  .act { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .act .what { display: flex; flex-direction: column; min-width: 0; }
+  .act small { color: var(--amp-text-dim); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amp-accent); flex: none; animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .3 } }
+  @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+  .tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .sort { display: flex; align-items: center; gap: 8px; }
+  .grow { flex: 1; }
+  .count { font-size: 13px; }
+  .series-head { display: flex; align-items: center; gap: 10px; }
+  .stack { position: relative; box-shadow: 6px -6px 0 -1px var(--amp-panel), 6px -6px 0 0 var(--amp-line); }
+  .vols { position: absolute; right: 6px; bottom: 6px; min-width: 24px; padding: 2px 6px; border-radius: 12px; background: var(--amp-accent); color: var(--amp-on-accent); font: 700 12px var(--amp-font); text-align: center; }
+  .tx { font-size: 12px; color: var(--amp-text-dim); }
+  .tx.running { color: var(--amp-accent); }
+  .tx.failed { color: var(--amp-danger); }
   .row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x mandatory; }
   .cont { flex: none; width: 240px; scroll-snap-align: start; display: grid; grid-template-columns: 56px 1fr; gap: 4px 10px; align-items: center; padding: 10px; border-radius: var(--amp-radius); border: 1px solid var(--amp-line); background: var(--amp-panel); color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
   .cont .t { display: flex; flex-direction: column; min-width: 0; font-size: 13px; color: var(--amp-text-muted); }
