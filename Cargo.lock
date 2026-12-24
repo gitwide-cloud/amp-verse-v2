@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "amp-android"
-version = "2.0.0-alpha.28"
+version = "2.0.0-alpha.30"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.28"
+version = "2.0.0-alpha.30"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "amp-updater"
-version = "2.0.0-alpha.28"
+version = "2.0.0-alpha.30"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",
