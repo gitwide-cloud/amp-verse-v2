@@ -49,14 +49,70 @@ try {
         $aidl = Get-ChildItem "$env:ANDROID_HOME/build-tools/*/aidl.exe" | Sort-Object FullName -Descending | Select-Object -First 1
         New-Item -ItemType Directory -Force generated-aidl | Out-Null
         foreach ($file in Get-ChildItem service/cloud/gitwide/ampverse/addon/*.aidl) {
-            & $aidl.FullName -Iservice -ogenerated-aidl $file.FullName
+            $framework = Get-ChildItem "$env:ANDROID_HOME/platforms/*/framework.aidl" | Sort-Object FullName -Descending | Select-Object -First 1
+            & $aidl.FullName "-p$($framework.FullName)" -Iservice -ogenerated-aidl $file.FullName
         }
     }
     Copy-Item generated-aidl/cloud/gitwide/ampverse/addon/*.java -Destination $kotlin -Force
-    Copy-Item -LiteralPath UpdatesPlugin.kt,AmpPlaybackService.kt -Destination $kotlin -Force
+    Copy-Item -LiteralPath UpdatesPlugin.kt,AmpPlaybackService.kt,OpenedFile.kt -Destination $kotlin -Force
+    $allowDj=($Edition -eq "full").ToString().ToLowerInvariant()
+    "package cloud.gitwide.ampverse.v2`ninternal const val allowDj = $allowDj" | Set-Content "$kotlin/OpenEdition.kt" -Encoding utf8NoBOM
+    if (!$xml.Contains(".OpenPlayer")) {
+        $aliases=(Get-Content open-aliases.xml -Raw).Replace("<aliases>","").Replace("</aliases>","")
+        $xml=$xml.Replace("</application>", "$aliases`n</application>")
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
     $gradle='gen/android/app/build.gradle.kts'
     if (!(Select-String -LiteralPath $gradle -SimpleMatch 'androidx.media:media:')) {
         Add-Content -LiteralPath $gradle -Value 'dependencies { implementation("androidx.media:media:1.7.0") }'
+    }
+    Copy-Item -Path auto/*.java -Destination $kotlin -Force
+    $debug="gen/android/app/src/debug/java/cloud/gitwide/ampverse/v2"
+    $tests="gen/android/app/src/androidTest/java/cloud/gitwide/ampverse/v2"
+    New-Item -ItemType Directory -Force $debug,$tests | Out-Null
+    Copy-Item auto-tests/AutoFixtureService.java -Destination $debug -Force
+    Copy-Item auto-tests/AutoBrowserTest.java -Destination $tests -Force
+    $debugManifest="gen/android/app/src/debug/AndroidManifest.xml"
+    if (!(Test-Path $debugManifest)) {
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application></application></manifest>' | Set-Content $debugManifest
+    }
+    [xml]$dm=Get-Content -Raw $debugManifest
+    if (!$dm.SelectSingleNode("//service[@*[contains(., 'AutoFixtureService')]]")){
+        $app=$dm.SelectSingleNode('//application')
+        if (!$app) { $app=$dm.DocumentElement.AppendChild($dm.CreateElement('application')) }
+        $fixture=$app.AppendChild($dm.CreateElement('service'))
+        $ns='http://schemas.android.com/apk/res/android'
+        [void]$fixture.SetAttribute('name',$ns,'cloud.gitwide.ampverse.v2.AutoFixtureService')
+        [void]$fixture.SetAttribute('exported',$ns,'false')
+        $filterNode=$fixture.AppendChild($dm.CreateElement('intent-filter'))
+        $actionNode=$filterNode.AppendChild($dm.CreateElement('action'))
+        [void]$actionNode.SetAttribute('name',$ns,'androidx.media3.session.MediaLibraryService')
+        $dm.Save((Resolve-Path $debugManifest).Path)
+    }
+    if (!(Select-String -LiteralPath $gradle -SimpleMatch 'androidx.media3:media3-session:')) {
+        Add-Content -LiteralPath $gradle -Value 'dependencies {
+    implementation("androidx.media3:media3-session:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+}
+android.defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"'
+    }
+    if ($xml.Contains('@bool/amp_auto_enabled')) {
+        $xml=$xml.Replace(' android:enabled="@bool/amp_auto_enabled"', '')
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
+    if (!$xml.Contains("AmpLibraryService")) {
+        $xml=$xml.Replace("</application>", '<meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+        <meta-data android:name="com.google.android.gms.car.notification.SmallIcon" android:resource="@drawable/ic_stat_amp" />
+        <service android:name="cloud.gitwide.ampverse.v2.AmpLibraryService" android:exported="true" android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+        <provider android:name="cloud.gitwide.ampverse.v2.AmpArtworkProvider" android:authorities="cloud.gitwide.ampverse.v2.artwork" android:exported="false" android:grantUriPermissions="true" />
+    </application>')
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
     if (!$xml.Contains("AmpPlaybackService")) {
         $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

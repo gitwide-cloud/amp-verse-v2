@@ -1,4 +1,32 @@
 pub use crate::feed::Episode;
+#[derive(Clone, Copy, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum AdMode {
+    #[default]
+    Default,
+    On,
+    Off,
+}
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct GlobalSettings {
+    #[ts(optional)]
+    pub skip_ads: Option<bool>,
+}
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ShowSettings {
+    pub id: String,
+    #[ts(optional)]
+    pub skip_ads: Option<AdMode>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct AdSegment {
+    pub start: f64,
+    pub end: f64,
+    pub source: String,
+    pub confidence: f64,
+}
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 #[derive(Deserialize, TS)]

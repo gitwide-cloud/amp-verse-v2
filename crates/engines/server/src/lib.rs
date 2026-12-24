@@ -1,9 +1,12 @@
+const PASSWORD_FILE: &str = "admin.phc";
+#[path = "../../password_guard.rs"]
 mod access;
 mod auth;
 mod backup;
 mod commands;
 mod companion;
 mod discovery;
+pub mod launcher;
 pub mod transport;
 pub mod wire;
 use amp_engine_sdk::*;
@@ -69,6 +72,8 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    launcher_previous: Value,
+    boot: Option<std::time::Instant>,
     commands: commands::Commands,
     poller: Option<companion::Poll>,
     host: bool,
@@ -91,12 +96,23 @@ type MobileVault = Box<dyn Fn(Value) -> Option<String> + Send + std::marker::Syn
 #[cfg(target_os = "android")]
 static MOBILE_VAULT: std::sync::OnceLock<MobileVault> = std::sync::OnceLock::new();
 #[cfg(target_os = "android")]
+static AUTO_VAULT: std::sync::OnceLock<MobileVault> = std::sync::OnceLock::new();
+#[cfg(target_os = "android")]
+pub fn register_auto_vault(
+    f: impl Fn(Value) -> Option<String> + Send + std::marker::Sync + 'static,
+) {
+    let _ = AUTO_VAULT.set(Box::new(f));
+}
+#[cfg(target_os = "android")]
 pub fn register_vault(f: impl Fn(Value) -> Option<String> + Send + std::marker::Sync + 'static) {
     let _ = MOBILE_VAULT.set(Box::new(f));
 }
 #[cfg(target_os = "android")]
 fn mobile_key(peer: &Peer, key: Option<&SigningKey>) -> Result<SigningKey> {
-    let encoded = MOBILE_VAULT.get().ok_or_else(failed)?(
+    let encoded = MOBILE_VAULT
+        .get()
+        .or_else(|| AUTO_VAULT.get().filter(|_| key.is_none()))
+        .ok_or_else(failed)?(
         json!({"device":peer.device,"save":key.map(|k|STANDARD.encode(k.to_bytes()))}),
     )
     .ok_or_else(failed)?;
@@ -402,7 +418,10 @@ impl Server {
             {
                 ok(ctx.ask(engine, method, params).await)
             }
-            ("library", "folders" | "add_folder" | "remove_folder" | "rescan")
+            (
+                "library",
+                "folders" | "add_folder" | "remove_folder" | "rescan" | "home" | "set_home",
+            )
             | (
                 "addons",
                 "app_status" | "app_check" | "app_install" | "list" | "enable" | "disable",
@@ -505,6 +524,39 @@ impl Server {
             }
             return reply;
         }
+        if !self.host && (m == "stream_read" || m == "auto_catalog") {
+            use sha2::{Digest, Sha256};
+            let peer = self.peer.as_ref().ok_or_else(denied)?;
+            let source = format!("{:x}", Sha256::digest(peer.certificate.as_bytes()));
+            if m == "stream_read" {
+                if caller != "player" || p["source"] != source {
+                    return Err(denied());
+                }
+                return self
+                    .send(ctx, "stream", json!({"id":p["id"],"offset":p["offset"]}))
+                    .await;
+            }
+            if !matches!(r.origin, Origin::LocalUi)
+                || (!p["source"].is_null() && p["source"] != source)
+            {
+                return Err(denied());
+            }
+            let offset = p["offset"].as_u64().ok_or_else(bad)?;
+            let request = self.send(
+                ctx,
+                "sync",
+                json!({"since":0,"catalog_offset":offset,"catalog_revision":p["revision"]}),
+            );
+            let mut page = tokio::time::timeout(std::time::Duration::from_secs(3), request)
+                .await
+                .map_err(|_| failed())??["catalog"]
+                .take();
+            if !page.is_object() {
+                return Err(failed());
+            }
+            page["source"] = json!(source);
+            return Ok(page);
+        }
         if !self.host && caller == "library" && matches!(m, "catalog_source" | "fetch_catalog") {
             use sha2::{Digest, Sha256};
             let peer = self.peer.as_ref().ok_or_else(denied)?;
@@ -590,6 +642,8 @@ impl Server {
                 json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":if self.host{json!(ctx.data_dir().join("admin.phc").exists())}else{ctx.settings().get()["admin_set"].clone()},"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
             ),
             _ if !self.host => Err(denied()),
+            "launcher_status" => self.launcher_status(ctx),
+            "set_launcher" => self.set_launcher(ctx, p).await,
             "pair_start" => self.invite(ctx).await,
             "pair_finish" => self.finish(p),
             "set_lan" => {
@@ -602,6 +656,18 @@ impl Server {
                 if on {
                     self.listen(ctx).await?;
                 }
+                Ok(Value::Null)
+            }
+            "admin_claim" => {
+                if ctx
+                    .data_dir()
+                    .join(PASSWORD_FILE)
+                    .try_exists()
+                    .map_err(|_| failed())?
+                {
+                    return Err(denied());
+                }
+                access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
                 Ok(Value::Null)
             }
             "set_admin" => {
@@ -693,8 +759,10 @@ impl Engine for Server {
             module: None,
             topic_permissions: Default::default(),
             depends_on: vec![],
-            topics: vec!["server.command".into()],
+            topics: vec!["server.command".into(), "server.launcher".into()],
             methods: [
+                "launcher_status",
+                "set_launcher",
                 "pair_start",
                 "pair_finish",
                 "connect",
@@ -722,6 +790,8 @@ impl Engine for Server {
                 "incoming",
                 "catalog_source",
                 "fetch_catalog",
+                "auto_catalog",
+                "stream_read",
                 "genius_request",
                 "has_song",
             ]
@@ -730,7 +800,12 @@ impl Engine for Server {
                 s.timeout_ms = if m == "discover" { 4000 } else { 130000 };
                 if matches!(
                     m,
-                    "incoming" | "catalog_source" | "fetch_catalog" | "genius_request" | "has_song"
+                    "incoming"
+                        | "catalog_source"
+                        | "fetch_catalog"
+                        | "genius_request"
+                        | "has_song"
+                        | "stream_read"
                 ) {
                     s.allowed = vec![OriginKind::Engine]
                 }
@@ -740,6 +815,7 @@ impl Engine for Server {
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<()> {
+        self.boot = Some(std::time::Instant::now());
         let dir = ctx.data_dir();
         std::fs::create_dir_all(&dir).map_err(|_| failed())?;
         self.profile = dir

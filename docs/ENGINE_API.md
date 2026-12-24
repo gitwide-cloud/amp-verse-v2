@@ -91,12 +91,14 @@ All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Rem
 | next | {} | Play the next queue entry |
 | previous | {} | Play the preceding entry |
 | queue | {} | Queue with ids and current index under start |
+| set_shuffle | {on} | Shuffle remaining entries or restore the original order while keeping the current occurrence. |
+| set_repeat | {mode} | off, all (wrap after last) or one (loop the current song). Manual Next and Previous ignore one. |
 | set_queue | {ids, start} | Replace the queue and stop. Call play to start. Empty ids with start 0 clears it. |
 | enqueue | {ids, position} | Insert next or append at end |
 | remove | {queue_index} | Remove one occurrence. Removing the current track stops it. |
 | move | {from, to} | Reorder without changing the selected occurrence |
 | set_volume | {volume} | Linear gain from 0 to 1 |
-| outputs | {} | Array of device ID strings including default and null |
+| outputs | {} | Array of IDs starting with default and null, followed by connected outputs. |
 | set_output | {device_id} | Open a device. The null sink advances in real time without audible output. |
 | set_crossfade | {seconds} | Overlap 0.5 to 30 seconds, or 0 for gapless handoff |
 | set_loudness | {on, target_lufs} | Apply integrated gain from −24 to −9 LUFS. Gain is bounded to −12 through +9 dB. |
@@ -104,7 +106,7 @@ All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Rem
 | position | {} | Seconds and duration |
 | settings | {} | Volume, device ID, crossfade and loudness settings |
 
-The player emits player.state with State on transport changes, player.position with Position at 4 Hz during playback and on seek, and player.queue with Queue on edits. Device and DSP preferences persist in Core settings.
+The player emits player.state with State on transport changes, player.position with Position at 4 Hz during playback and on seek, and player.queue with Queue on edits. Device, DSP, shuffle and repeat preferences persist in Core settings. State adds shuffle, repeat and repeat_all_available. Smart playlists randomize the first pick only and restart their ordered results automatically. Repeat all is unavailable there. A list applies its saved modes (default off/off), with a one-play shuffle override. Player bar changes also save to the active list. Playlists and Player synchronize through Core using the list ID.
 
 ## Playlists · alpha.4
 
@@ -126,6 +128,7 @@ A playlist belongs to one registered Library root. IDs are opaque and include th
 | smart_preview | {filters, limit, folder?} | {song_ids} in library order |
 | import | {path, folder?} | {id} of matched songs from an absolute UTF-8 M3U, M3U8, PLS or TXT file up to 4 MiB. Unmatched entries are skipped. |
 | export | {id, format, path} | {ok: true} for a new absolute path matching m3u, m3u8, pls or txt. Existing files are refused. |
+| set_options | {id, shuffle?, repeat?} | Save list options in profile settings and announce playlists.changed. Applies to the active list immediately. |
 | play | {id, shuffle?} | {song_ids} after player.set_queue and player.play succeed through Core |
 | record_play | {id, song, minute, energy?, skipped?} | {id} after updating the v1 learning file unless learning is frozen. Song is a member ID and energy ranges from 1 to 10. |
 
@@ -263,6 +266,12 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | sample_trigger, sample_stop | pad |
 | state | {} returns a, b, manual, crossfader, scheduled, transitioning |
 
+Player and DJ return strings from outputs. Send these IDs as device_id. Both also offer outputs_named {} returning [{id, name}]. The default ID follows the system media output. The null ID is the silent sink. Multi-channel outputs expose stereo pairs. An unavailable pinned device falls back to automatic and the original preference is retained for reconnection. player.output_changed {from, to, reason} and dj.output_changed {which, from, to, reason} use disconnected, reconnected or automatic. DJ identifies the mix or headphones. Android excludes the call earpiece.
+
+Automatic headphones prefer a separate connected headset. Otherwise the preview is summed into the mix. dj.set_cue_level {value} adjusts cue gain from 0 to 1, initially 0.5. A stopped deck cue auditions through the headphone route without starting the deck. A playing deck cue seeks the live deck. An explicit headphone choice that collides with the mix fails.
+
+Android calls player.refresh_outputs {} and dj.refresh_outputs {} on device changes. DJ announces dj.outputs_changed {outputs, main, preview}. dj.audio {playing, resumable} covers decks, sampler and headphones. Android uses dj.media_transport {action} with play, pause or stop to suspend and resume only previously active voices. These methods accept LocalUi, time out after 5 seconds and return null unless documented otherwise. DJ can also refresh its own outputs.
+
 dj.decks carries both decks at 10 Hz during playback. Each deck reports brake_remaining_ms rounded up to whole milliseconds (0 when inactive). Each deck reports robot_hz and robot_mix. Loading a track resets these to 100 Hz and zero mix. Seeking restarts oscillator phase. Tempo changes leave the modulation frequency unchanged. The deck fields lofi_bits, lofi_hold_frames and lofi_mix default to 8, 3 and 0 on load. A seek or a new lo-fi setting releases any held sample. The deck reports flanger_rate_hz, flanger_depth_ms and flanger_mix (defaults 0.5, 4 and 0). Seeking clears its history and resets the sweep. The deck reports reverb_decay_ms and reverb_mix (defaults 1000 and 0). The deck reports echo_delay_ms, echo_feedback and echo_mix (defaults 250, 0 and 0). Echo keeps the dry signal and adds the delayed signal at the selected mix. Each repeat is multiplied by feedback. Timing follows output frames regardless of tempo. Seeking, changing delay or loading a new track clears delay history. Pausing freezes the buffer and playback ending silences it. dj.ai may call load, play, pause and state. Only dj.ai can call set_auto {on}, transition {deck, at_seconds, duration, cue_seconds} and cancel_transition {}. Transition timing uses the outgoing track position and the incoming cue in seconds.
 
 dj.ai methods allow LocalUi and authorized engine callers, with a 120 s timeout. External guest sessions require Remote. Actions return null unless noted.
@@ -298,9 +307,9 @@ Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi o
 | remote_status | {} | host, paired, remote, address |
 | set_remote | mode (off, direct, manual, tailscale, tunnel), settings with optional address | null. Publishes the address on sync. Routing must already exist. |
 | connection_log | limit (up to 500) | last 500 entries persisted across restarts, newest first, with peer IP, operation, allowed and time |
-| set_admin | password (12 to 256 bytes) | null. Store Argon2id hash. |
+| set_admin | password (6 to 4,096 Unicode characters) | null. Store Argon2id hash. |
 
-A device signs each packet. Replay state and revocation survive restart. After seven days without sync only LAN access remains, and a LAN sync renews access. Network admin calls require an authenticated device on a private interface and an admin password. Five failed attempts lock that address for 15 minutes. Do not put a forwarding proxy in front of this endpoint. The server uses the actual TCP peer address for the LAN check.
+A device signs each packet. Replay state and revocation survive restart. After seven days without sync only LAN access remains, and a LAN sync renews access. Network admin calls require an authenticated device on a private interface and an admin password. Server and Remote each limit failed checks to five per IP in a rolling minute. From ten consecutive failures, lockout doubles from one minute to a maximum of 64 minutes. Do not put a forwarding proxy in front of this endpoint. The server uses the actual TCP peer address for the LAN check.
 
 Internal incoming takes peer and packet. has_song takes id and returns a boolean. genius_request takes method and params and routes with the authenticated device origin. A signed stream request takes id and offset and reads at most 256 KiB, returning Base64 data, offset and length. Local-only desktop analysis uploads are staged separately from server-owned results.
 
@@ -535,3 +544,76 @@ The paired catalog, existence check and stream exclude private tracks. Partner a
 Local UI uses server.set_lan with {on:boolean} on a host. Enable only on a trusted private subnet. Any device there may pair while enabled, and the first paired controller to claim an unset admin password becomes admin. The listener uses port 18791 unless configured otherwise. On the client, server.discover takes no parameters and returns name, address, fingerprint and version per server after a three-second browse (four-second deadline). server.pair_lan accepts a discovered address and fingerprint, verifies the pinned TLS connection and registers the device key. server.unpair takes no parameters and revokes the device before clearing the active local pairing. Codes remain for partner connections.
 
 Signed LAN controllers call server.control with engine, method and params. Password fallback remains for existing partner connections. server.admin_claim and server.admin_unlock take a password. Unlock grants access until host restart, role change or revocation. server.admin takes engine, method and params for permitted settings, folders, backups, devices and add-on actions. server.set_role takes device and role (control or admin). Device list entries include name, role and last_seen. Remote status includes name, admin_set and admin. These methods use the existing 130-second server deadline except discovery.
+### Skipping songs (#159)
+
+Local UI can set `library.set_skip {ids, skip}` for 1–20,000 local song IDs. The engine validates the entire batch before committing, returns `{changed}`, and announces one `library.changed` with affected IDs if a value changed. The `library.songs` skip filter is optional. False returns playable rows, true returns skipped rows. Omit it to browse both. Results and paired catalog pages contain a boolean skip flag.
+
+Player calls `library.skipped {ids}` through Core when building a queue. `player.set_queue {ids,start,source}` accepts optional source. Use single for explicit playback of an individual song, including a skipped song. Other values or an omitted source filter skipped IDs and adjust start. Smart playlist selection and crate matching also exclude skipped IDs. A change applies to subsequently built queues.
+
+### Podcast ad skipping (#175)
+
+Time values are seconds. Skipping starts off globally. Each show inherits the global setting until explicitly overridden. Unknown setting fields return `bad_params`.
+
+| Method | Params | Result | Origin | Timeout |
+| --- | --- | --- | --- | --- |
+| podcasts.settings | {} | {skip_ads: boolean} | LocalUi | 5 s |
+| podcasts.set_settings | {skip_ads?: boolean} | null | LocalUi | 5 s |
+| podcasts.show_settings | {id} | {skip_ads: "default" or "on" or "off"} | LocalUi | 5 s |
+| podcasts.set_show_settings | {id, skip_ads?: "default" or "on" or "off"} | null | LocalUi | 5 s |
+| podcasts.ad_segments | {episode} | [{start,end,source,confidence}] | LocalUi | 3600 s |
+| podcasts.analysis_done | {episode,analysis} | null | Engine podcasts | 5 s |
+| podcasts.transcript_ready | {episode,cues: [{start,text,topic_shift?}]} | null | Engine bookshelf | 5 s |
+| podcasts.set_progress | {episode,seconds} | null | LocalUi or Engine player | 5 s |
+| player.set_skip_segments | {episode?,segments: [{start,end,confidence}]} | null | Engine podcasts | 60 s |
+
+Podcasts caches a file before playback. A background job reads it without editing the audio. The file digest invalidates stale results even for equal-length replacements. Chapter markers (chapters, 0.95) take priority over repeated audio in the same show (repeat, 0.8), then sponsor cues (transcript, 0.7). Bookshelf can supply up to 10,000 timed cues after file analysis. The current Bookshelf engine has no speech producer. Only the inferred ranges are stored.
+
+Player skips segments of 10–180 seconds at confidence 0.7 or greater. After a jump it saves the new position and emits `player.skipped {start,end,reason:"ad"}`. Undo calls `player.seek {seconds:start}` to play that segment normally for the rest of this play.
+
+## Open With
+
+The local app receives the initial selection once via Tauri command `take_opened_file`. Subsequent selections arrive as `host.open_file` on the api channel. Each selection has `mode` (player, preview or dj), `name` and a local `path`. On Android the path references a retained descriptor. Never persist or sync this path. DJ uses a duplicate descriptor passed through Binder.
+
+| LocalUi method | Params | Reply | Timeout |
+| --- | --- | --- | --- |
+| player.play_file | path | null | 60 s |
+| player.preview | path | null | 60 s |
+| player.preview_control | action (pause, resume or seek), seconds for seek | null | 5 s |
+| player.preview_stop | resume_main (boolean) | null | 5 s |
+| dj.load_file | path, deck (empty, A or B) | deck (A or B) in an object | 120 s |
+
+Play replaces the queue with one ephemeral file ID and sends title and artist on player.state. Preview keeps the queue and frame position, announces player.preview with state, seconds and duration every 250 ms and when stopped, and resumes previously active playback on completion. DJ chooses an empty deck first, then a stopped off-air deck. If neither is available the automatic choice returns busy. These methods do not register files in Library.
+
+## Android Auto (#174)
+
+`library.auto_page {offset, limit}` is a LocalUi-only projection for the car browser, using the default five-second timeout. The result contains `total` and `songs` with id, title, artist, album and skip. No paths or image payloads are returned. The host sorts once per refresh and exposes at most 50 entries per MediaBrowser page.
+
+`player.set_speed {rate}` also applies to downloaded podcast episodes and survives seeking within the same episode. The supported range is 0.5–3. The Android Auto action cycles through 1, 1.25, 1.5 and 2.
+
+Read the optional boolean `resume_on_connect` with `core.settings.get {"engine":"auto"}`. When absent, books and podcasts resume by default and music waits for Play. Preserve unrelated keys on save. The car browser uses content URIs for artwork and preserves the source tab in hierarchical media IDs and metadata. The car host controls how it displays tabs and restores navigation.
+
+The Android build stages `AutoBrowserTest` under androidTest and a private fake media service under debug. Use an isolated emulator for instrumentation and DHU. Release builds exclude the fake service. The catalog fixture uses a generated list and a fake Core and can run on a JVM with org.json and assertions enabled.
+
+### Paired audio from Android Auto
+
+`server.auto_catalog {offset, revision?, source?}` is a LocalUi-only client operation. A signed sync probes the paired server with a three-second network deadline. It returns a catalog page with a locally derived source ID tied to the pinned certificate. Use Library's cached pages only for the same revision and server. If the server cannot be reached, browse the phone's own library.
+
+`player.play` and queue methods also accept an ID in the form `server:<source>:<song-id>`. The player opens a seekable stream from Core via `server.stream_read {source,id,offset}`. Only the Player engine may call it. The reply contains offset, total length and at most 256 KiB of audio as Base64. The decoder retains one compressed chunk and a bounded PCM read-ahead buffer. It creates no file on the phone. Queued streams advance via `player.advance_stream {song,index}`, a private self-call that checks the stopped stream still matches. Playback of a stale ID fails after switching servers.
+
+### Installation and first run (#179, #181)
+
+- `core.setup_status {}` returns `{done: boolean}`. `core.set_setup_done {}` persists completion and returns null. LocalUi only, 5 s. Existing profiles with folders count as configured. Servers also require a local admin credential.
+- `library.home {}` returns `{path,free_bytes,same_drive_as}`. The first folder is the default. Free space is null when unavailable. `library.set_home {path}` verifies write access with a disposable probe, stores a preference and returns null. Both accept LocalUi and authenticated server admin requests via the Server engine, 5 s. Existing audio and per-root metadata stay in place.
+- On the server, `server.admin_claim {password}` from LocalUi sets the first admin password only (130 s). The controller path retains LAN and signed-device checks. `remote.enable_control {password}` uses the same new password policy, LocalUi only. Both return null.
+- The Windows installer sends the folders, home, network choice and password to `--setup` over an anonymous UTF-16LE stdin pipe. Silent installs and upgrades defer to first run. Private desktop setup and Lite omit the password. The server applies its LAN switch. Desktop stores the preference for future hosting, without enabling Companion.
+
+## Server launcher (#177)
+
+Only the local UI of the server host can request these methods. The ordinary admin UI remains on loopback. Network access uses the authenticated TLS pairing listener, separate from the admin HTTP port. An ampverse:// address identifies the pairing endpoint, not a browser page. The LAN web player is tracked in #132.
+
+- server.launcher_status {} returns state, message, version, uptime_s, songs, devices, addresses [{label,url}], lan_enabled, port, start_with_os and update {available,version}. The device count uses non-revoked partners seen in the last 60 seconds because partner requests use short connections.
+- server.set_launcher {start_with_os?,lan_enabled?,port?} returns the updated status. The port must be between 1024 and 65535. A busy port leaves the running listener intact.
+- server.launcher announces status changes. Both methods use the server default timeout of 130 seconds.
+- The launcher window accepts restart_server, open_logs, open_in_browser {url}, hide_launcher and quit. The browser command only opens the local server UI, and a hide_launcher {probe:true} call is a no-op.
+
+On Windows use --background for a hidden launcher or --console for console diagnostics. AMP_CONSOLE=1 also enables console logging. The current UTC log is logs/server.log. Daily archives use server.YYYY-MM-DD.log, retained for seven days including today. Linux builds for desktop sessions can opt into the GTK tray with --features linux-tray. The ordinary Linux package runs headless without GTK.

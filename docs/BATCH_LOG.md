@@ -475,3 +475,8 @@ Combines DJ Resume (#92), folder discovery and native pickers (#93 and #94), and
 ### Alpha 22 candidate
 
 Integrates #98 and #100. Local tests passed for Cast (7), Remote (7), Add-ons (24) and catalog assembly (3). Per-output gain, Remote status and update details are available. Automatic installation, partner update reports, scheduled server updates and DJ fit labels remain open.
+
+### Setup and password policy (#179, #181)
+
+Control and admin passwords accept 6 to 4,096 Unicode characters. Both guards use Argon2id with a unique salt. Each allows five failed checks per IP per rolling minute. Consecutive failures trigger a growing lockout from failure ten. Existing short multibyte passwords can still unlock.
+Windows setup collects music folders, library home, startup and network choices. Existing profiles keep their settings. Desktop currently operates as a paired client and records its network preference for future hosting. Lite has no Remote engine and stays private.

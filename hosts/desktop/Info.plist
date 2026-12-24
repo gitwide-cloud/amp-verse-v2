@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleDocumentTypes</key>
+  <array><dict>
+    <key>CFBundleTypeName</key><string>Audio</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>CFBundleTypeExtensions</key>
+    <array><string>mp3</string><string>m4a</string><string>flac</string><string>wav</string><string>ogg</string><string>opus</string><string>aac</string></array>
+  </dict></array>
+</dict>
+</plist>

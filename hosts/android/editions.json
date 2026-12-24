@@ -1,5 +1,5 @@
 {
   "full": { "modules": ["player", "library", "cast", "remote"], "addons": ["podcasts"] },
   "lite": { "modules": ["player", "library"], "addons": [] },
-  "addon_apks": ["podcasts", "cast", "remote", "dj", "lab", "downloader"]
+  "addon_apks": ["podcasts", "cast", "remote", "dj", "lab", "downloader", "bookshelf"]
 }

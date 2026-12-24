@@ -98,5 +98,8 @@ fn guide_only_lists_public_methods() {
         caps["engines"]["player"]["events"]["player.position"]["permission"],
         "player.read"
     );
+    for topic in ["player.preview", "player.output_changed"] {
+        assert!(caps["engines"]["player"]["events"][topic].is_null());
+    }
     assert!(md.contains("--amp-bg-deep"));
 }
