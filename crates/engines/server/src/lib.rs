@@ -354,6 +354,16 @@ impl Server {
                     }
                     return Ok(page);
                 }
+                "genius_request"
+                    if matches!(
+                        p["method"].as_str(),
+                        Some("queue" | "setup_status" | "learning.status" | "setup" | "upload")
+                    ) => {}
+                "genius_request"
+                    if matches!(p["method"].as_str(), Some("analyze" | "need" | "result"))
+                        && (p["params"]["audio"].is_object()
+                            || self.registry()?.controller_media(&device)?) => {}
+                "has_songs" => {}
                 "control" => {}
                 _ => return Err(denied()),
             }
@@ -378,6 +388,16 @@ impl Server {
         }
         match method {
             "sync" => sync_page(ctx, parse(p)?).await,
+            "has_songs" => {
+                let ids = p["ids"]
+                    .as_array()
+                    .filter(|ids| ids.len() <= 2000)
+                    .ok_or_else(bad)?;
+                if role.is_some() && !self.registry()?.controller_media(&device)? {
+                    return Ok(json!(vec![false; ids.len()]));
+                }
+                ok(ctx.ask("library", "has_songs", p).await)
+            }
             "has_song" => match ctx.ask("library", "song", json!({"id":p["id"]})).await {
                 Outcome::Ok(_) => Ok(json!(true)),
                 Outcome::Error(e) if e.code == ErrorCode::NotFound => Ok(json!(false)),
@@ -386,7 +406,19 @@ impl Server {
             "stream" => stream(ctx, p).await,
             "genius_request" => {
                 let method = p["method"].as_str().ok_or_else(bad)?;
-                if method == "upload" {
+                if method == "setup" {
+                    if !local || !self.sessions.contains(&device) {
+                        return Err(ApiError::new(
+                            ErrorCode::Denied,
+                            "Unlock server administration to change Genius settings.",
+                        ));
+                    }
+                    return ok(ctx.ask("genius", "setup", &p["params"]).await);
+                }
+                if method == "upload" && !p["params"]["audio"].is_object() {
+                    if role.is_some() && !self.registry()?.controller_media(&device)? {
+                        return Err(denied());
+                    }
                     return self.upload(ctx, &device, &p["params"]);
                 }
                 let req = Request {
@@ -430,6 +462,7 @@ impl Server {
                 }
                 access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
                 self.registry()?.set_role(device, "admin")?;
+                self.sessions.insert(device.to_owned());
                 return Ok(Value::Null);
             }
             "admin_unlock" => {
@@ -542,6 +575,7 @@ impl Server {
                             | "stream"
                             | "genius_request"
                             | "has_song"
+                            | "has_songs"
                             | "revoke"
                             | "devices"
                             | "backup_now"
@@ -617,7 +651,30 @@ impl Server {
             let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
             return Ok(reply["catalog"].take());
         }
-        if !self.host && caller == "genius" && matches!(m, "genius_request" | "has_song") {
+        if !self.host
+            && caller == "genius"
+            && matches!(m, "genius_request" | "has_song" | "has_songs")
+        {
+            if self.peer.is_none() {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    "Pair with your AMP Verse PC or server in Remote to analyse songs on this phone.",
+                ));
+            }
+            #[cfg(target_os = "android")]
+            if p["method"] == "upload"
+                && p["params"]["audio"].is_object()
+                && MOBILE_VAULT
+                    .get()
+                    .and_then(|f| f(json!({"wifi":true})))
+                    .as_deref()
+                    != Some("wifi")
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Connect to Wi-Fi to send songs for analysis.",
+                ));
+            }
             return self.send(ctx, m, p).await;
         }
         if !matches!(r.origin, Origin::LocalUi) {
@@ -658,6 +715,10 @@ impl Server {
                     self.peer = None;
                     self.poller = None;
                     self.sessions.clear();
+                    let ctx = ctx.clone();
+                    tokio::spawn(async move {
+                        ctx.ask("genius", "relay", json!({"paired":false})).await;
+                    });
                 } else if matches!(m, "admin_unlock" | "admin_claim") {
                     self.sessions.insert(peer.device.clone());
                 }
@@ -869,6 +930,7 @@ impl Engine for Server {
                 "stream_read",
                 "genius_request",
                 "has_song",
+                "has_songs",
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
@@ -884,6 +946,7 @@ impl Engine for Server {
                         | "fetch_catalog"
                         | "genius_request"
                         | "has_song"
+                        | "has_songs"
                         | "stream_read"
                 ) {
                     s.allowed = vec![OriginKind::Engine]

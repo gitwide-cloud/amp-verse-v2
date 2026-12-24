@@ -218,7 +218,11 @@ Internal only, routed through Core:
 - Quick accepts only Genius. scan(id, priors) returns tempo, key, energy, loudness, silence, duration, hash and a transient fingerprint. identify(id, online, key?, fingerprint?, duration?, by_sound?) returns identify and candidates. validate_key(key) returns valid and a message. Timeout 120 s.
 - Deep accepts only Genius. analyze(id, priors, weights, quick) returns pending until the grid, sections, vocal map and mix points are ready. cancel(id) requests cancellation. Timeout 5 s per poll.
 - Library accepts apply_analysis(id, state, fields?, tags?, write_tags?, organize?) and undo_analysis({}) only from Genius. Both return id, path, state and announce library.changed. Timeout 120 s.
-- genius.set_live(live) is restricted to dj and dj.ai. It suspends non-deck Deep jobs. genius.complete(serial, stage, data, features?) acknowledges only manager callbacks. genius.relay(paired?, id?, fields?, stage?) accepts Server only and flushes queued corrections. Phase J must implement server.has_song(id) and server.genius_request(method, params), binding the authenticated device identity at transport level.
+- genius.set_live(live) is restricted to dj and dj.ai. It suspends non-deck Deep jobs. genius.complete(serial, stage, data, features?) acknowledges only manager callbacks. genius.relay(paired?, id?, fields?, stage?) accepts Server only and flushes queued corrections. Clients batch server.has_songs({ids}) calls into at most 2,000 ids per request. Server returns one boolean per input using library.has_songs (Server only), preserving order and hiding unshared ids. Controllers without media access receive all false. Desktop analyses missing songs locally.
+
+Phones send one missing song at a time over Wi-Fi. genius.progress includes done, total, current_title and state during uploading and running. Unpaired analysis returns not_found. The authenticated paired-device upload method takes audio {sha256,size} to obtain a resume offset. Additional requests include offset and Base64 data (192 KiB decoded per chunk, 128 MiB per file). Server limits incoming data to one file per device and four files overall. Partial uploads expire after 15 minutes of inactivity. The analyze and result methods use the same audio descriptor, scoped to the authenticated device. Quick and Deep read a temporary file in the Genius cache. Server removes the input after completion or failure and never indexes it. Phone applies the returned fields to its own library. Internal genius.expire_input({id}) only accepts Genius itself.
+
+Paired devices may read queue, setup_status and learning.status. Changing setup requires an unlocked LAN admin session. The transport preserves engine error codes and non-empty messages.
 
 ## Phase H — Stems
 
@@ -291,7 +295,7 @@ dj.ai.plan and dj.ai.requests mirror plan and requests. Request history is local
 
 ## Phase J — Server
 
-Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi only. Only server can call incoming, and only genius can call genius_request and has_song. The browser console remains loopback HTTP on port 18790. Device requests use a separate TLS 1.3 JSON Lines channel on 127.0.0.1:18791 unless AMP_PAIR_BIND selects a private interface and port. This protocol is not a public web endpoint. No router settings are changed.
+Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi only. Only server can call incoming, and only genius can call genius_request, has_song and has_songs. The browser console remains loopback HTTP on port 18790. Device requests use a separate TLS 1.3 JSON Lines channel on 127.0.0.1:18791 unless AMP_PAIR_BIND selects a private interface and port. This protocol is not a public web endpoint. No router settings are changed.
 
 | Server method | Input | Result |
 | --- | --- | --- |

@@ -98,12 +98,16 @@ impl Engine for Deep {
                 _ => Outcome::error(ErrorCode::Failed, "Unable to analyze this audio."),
             };
         }
-        let path = match ctx.ask("library", "song", json!({"id":id})).await {
-            Outcome::Ok(song) => match song["path"].as_str() {
-                Some(p) => p.to_owned(),
-                None => return Outcome::error(ErrorCode::NotFound, "Audio unavailable."),
-            },
-            e => return e,
+        let path = if let Some(input) = req.params["input"].as_str() {
+            input.to_owned()
+        } else {
+            match ctx.ask("library", "song", json!({"id":id})).await {
+                Outcome::Ok(song) => match song["path"].as_str() {
+                    Some(p) => p.to_owned(),
+                    None => return Outcome::error(ErrorCode::NotFound, "Audio unavailable."),
+                },
+                e => return e,
+            }
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();

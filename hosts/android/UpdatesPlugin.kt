@@ -56,6 +56,13 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     fun deviceKey(invoke: Invoke) {
         try {
             val args = invoke.getArgs()
+            if (args.has("wifi")) {
+                val manager = activity.getSystemService(android.net.ConnectivityManager::class.java)
+                val caps = manager?.let { it.getNetworkCapabilities(it.activeNetwork) }
+                val wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true &&
+                    !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                return invoke.resolveObject(if (wifi) "wifi" else "offline")
+            }
             if (args.has("multicast")) {
                 if (args.getBoolean("multicast")) {
                     val wifi = activity.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
