@@ -4,11 +4,11 @@ CREATE VIRTUAL TABLE shelf_search USING fts5(
 );
 CREATE VIEW shelf_entries AS
     SELECT c.value ->> '$.title' AS text, b.id AS book, c.value ->> '$.start' AS at, 'chapter' AS kind
-    FROM books b, json_each(b.data, '$.chapters') c
+    FROM books b, json_each(CASE WHEN json_valid(b.data) THEN b.data END, '$.chapters') c WHERE c.type='object'
     UNION ALL
     SELECT n.value ->> '$.note', b.id, n.value ->> '$.at', 'note'
-    FROM books b, json_each(b.data, '$.bookmarks') n
-    WHERE length(n.value ->> '$.note') > 0;
+    FROM books b, json_each(CASE WHEN json_valid(b.data) THEN b.data END, '$.bookmarks') n
+    WHERE CASE WHEN n.type='object' THEN length(n.value ->> '$.note') > 0 END;
 INSERT INTO shelf_search SELECT * FROM shelf_entries;
 CREATE TRIGGER shelf_add AFTER INSERT ON books BEGIN
     INSERT INTO shelf_search SELECT * FROM shelf_entries WHERE book=NEW.id;
