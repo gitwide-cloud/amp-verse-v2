@@ -73,12 +73,33 @@ fn dbpath(c: &Ctx) -> PathBuf {
     c.data_dir().join("bookshelf.db")
 }
 fn open(c: &Ctx) -> Result<Connection, ApiError> {
-    let db = Connection::open(dbpath(c)).map_err(fail)?;
-    db.busy_timeout(std::time::Duration::from_secs(5))
-        .map_err(fail)?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
-        .map_err(fail)?;
-    Ok(db)
+    let connect = || -> rusqlite::Result<Connection> {
+        let db = Connection::open(dbpath(c))?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        Ok(db)
+    };
+    connect().map_err(|error| {
+        // The add-on host redacts arbitrary stderr. Keep one path-free diagnostic in
+        // the engine profile, even if the database itself is damaged or locked.
+        if let rusqlite::Error::SqliteFailure(code, _) = &error
+            && let Ok(mut file) = tempfile::NamedTempFile::new_in(c.data_dir())
+        {
+            use std::io::Write;
+            if writeln!(
+                file,
+                "{} SQLite open {:?} ({})",
+                now(),
+                code.code,
+                code.extended_code
+            )
+            .is_ok()
+            {
+                let _ = file.persist(c.data_dir().join("bookshelf.log"));
+            }
+        }
+        fail(error)
+    })
 }
 #[async_trait]
 impl Engine for Bookshelf {
@@ -453,6 +474,24 @@ impl Bookshelf {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[tokio::test]
+    async fn failed_scan_open_keeps_only_a_path_free_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx(
+            "bookshelf".parse().unwrap(),
+            tmp.path().join("private-shelf-name"),
+        );
+        std::fs::create_dir_all(dbpath(&ctx)).unwrap();
+        scan::run(tmp.path().into(), ctx.clone(), "test".into()).await;
+        let log = std::fs::read_to_string(ctx.data_dir().join("bookshelf.log")).unwrap();
+        assert!(log.contains("SQLite open"));
+        assert!(!log.contains("private-shelf-name"));
+        assert_eq!(
+            fake.events.lock().unwrap().last().unwrap().data["state"],
+            "failed"
+        );
+    }
     #[tokio::test]
     async fn large_scan_allows_parallel_list_and_search() {
         let tmp = tempfile::tempdir().unwrap();
