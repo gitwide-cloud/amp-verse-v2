@@ -23,6 +23,10 @@ fn main() {
         Connection::decl(&c),
         Device::decl(&c),
         Backup::decl(&c),
+        UploadSong::decl(&c),
+        UploadPage::decl(&c),
+        UploadedSong::decl(&c),
+        UploadReceipt::decl(&c),
     ] {
         println!("export {t}")
     }
