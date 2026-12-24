@@ -1,19 +1,22 @@
 <script lang="ts">
-  // Podcasts add-on: the podcast window on top, the shared player bar underneath (App shows it).
-  // Episodes play through the Player. Features from issue #24 light up as the engine gains them.
+  // Podcasts, laid out like the "Podcasts" mockup: Continue cards on top, your shows as tiles on the left,
+  // the chosen show's episodes on the right (Discover and Downloads open there too, from the ☰ menu).
+  // Episodes play through the Player; the shared player bar sits underneath (App shows it).
   import { onMount } from 'svelte'
-  import { Dialog, HoldButton, MenuButton, SearchField, type MenuItem } from '@amp/kit'
+  import { Dialog, HoldButton, Icon, MenuButton, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { clock, player } from '../lib/player.svelte'
+  import { tileColor } from '../lib/library'
 
   interface Sub { id: string, url: string, title: string, description: string, author: string, categories: string[], artwork: string, count: number, funding?: { url: string, label: string }[] }
   interface Episode { id: string, title: string, url: string, date: string, mime: string, description: string, duration: string }
   interface Item { episode: Episode, seconds: number, downloaded: boolean, show?: Sub }
   interface Found { title: string, author: string, artwork: string, url: string, reason?: string, category?: string }
 
-  type Tab = 'new' | 'shows' | 'discover' | 'downloads'
-  const tabs: { id: Tab, name: string }[] = [{ id: 'new', name: 'New' }, { id: 'shows', name: 'Shows' }, { id: 'discover', name: 'Discover' }, { id: 'downloads', name: 'Downloads' }]
-  let tab: Tab = $state('new')
+  // What the right-hand panel shows: a show's episodes, Discover, or Downloads.
+  type View = 'show' | 'discover' | 'downloads'
+  let view: View = $state('show')
+  let all: Item[] = $state([])
   let subs: Sub[] = $state([])
   let fresh: Item[] = $state([])
   let downloads: Item[] = $state([])
@@ -23,7 +26,7 @@
   let found: Found[] = $state([])
   let suggested: Found[] = $state([])
   let discoverNote = $state('')
-  let status: 'loading' | 'ready' | 'missing' | 'error' = $state('loading')
+  let phase: 'loading' | 'ready' | 'missing' | 'error' = $state('loading')
   let note = $state('')
   let busy = $state(false)
   let progress: Record<string, number | null> = $state({})
@@ -51,16 +54,19 @@
   const subById = (id: string) => subs.find(s => s.id === id)
 
   async function loadSubs() {
-    try { subs = await call<Sub[]>('podcasts', 'list'); status = 'ready' }
-    catch (e) { if (e instanceof EngineError && e.missing) status = 'missing'; else { status = 'error'; note = (e as Error).message } }
+    try { subs = await call<Sub[]>('podcasts', 'list'); phase = 'ready' }
+    catch (e) { if (e instanceof EngineError && e.missing) phase = 'missing'; else { phase = 'error'; note = (e as Error).message } }
   }
   // "New": the latest unplayed episodes across every show, newest first.
   async function loadFresh() {
     const lists = await Promise.all(subs.map(async s => (await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => [])).slice(0, 10).map(it => ({ ...it, show: s }))))
-    fresh = lists.flat().filter(it => it.seconds < 5).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)).slice(0, 60)
+    all = lists.flat()
+    fresh = all.filter(isNew).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)).slice(0, 60)
+    if (!show && subs.length && view === 'show') void openShow(subs[0])
+    if (!subs.length) view = 'discover'
   }
   async function loadDownloads() { downloads = await call<Item[]>('podcasts', 'downloads').catch(() => []) }
-  async function openShow(s: Sub) { show = s; void loadShowSkip(s.id); showItems = await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => []) }
+  async function openShow(s: Sub) { show = s; view = 'show'; void loadShowSkip(s.id); showItems = await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => []) }
   async function loadSuggested() {
     try { suggested = await call<Found[]>('podcasts', 'suggested'); discoverNote = '' }
     catch (e) { suggested = []; if (notYet(e)) discoverNote = 'Suggestions and search arrive with the next Podcasts update. Meanwhile, add a show by its RSS link.' }
@@ -88,7 +94,7 @@
   }
   function download(it: Item) { progress[it.episode.id] = 0; return act(() => call('podcasts', 'download', { episode: it.episode.id })).finally(() => { delete progress[it.episode.id]; void loadDownloads() }) }
   async function subscribe(feed: string) {
-    await act(async () => { const s = await call<Sub>('podcasts', 'subscribe', { url: feed }); dialog = null; url = ''; await refreshAll(); tab = 'shows'; await openShow(s) }, 'Subscribed.')
+    await act(async () => { const s = await call<Sub>('podcasts', 'subscribe', { url: feed }); dialog = null; url = ''; await refreshAll(); await openShow(s) }, 'Subscribed.')
   }
   const itemMenu = (it: Item): MenuItem[] => [
     { label: 'Play', onselect: () => play(it) },
@@ -107,82 +113,137 @@
     })),
     { label: 'Unsubscribe…', danger: true, divider: true, onselect: () => (dialog = 'remove') },
   ]
+  // Episode length in seconds from the feed's duration ("52:10", "1:04:00" or "3130").
+  const secs = (d: string) => { if (!d) return 0; const p = d.split(':').map(Number); return p.some(Number.isNaN) ? 0 : p.reduce((a, b) => a * 60 + b, 0) }
+  const played = (it: Item) => { const d = secs(it.episode.duration); return it.seconds >= 1e6 || (d > 0 && it.seconds >= d - 30) }
+  const isNew = (it: Item) => it.seconds < 5 && Date.now() - Date.parse(it.episode.date) < 30 * 864e5
+  const part = (it: Item) => { const d = secs(it.episode.duration); return played(it) ? 1 : d ? Math.min(1, it.seconds / d) : 0 }
+  const left = (it: Item) => { const d = secs(it.episode.duration); return d ? `${Math.max(1, Math.round((d - it.seconds) / 60))} min left` : `${clock(it.seconds)} in` }
+  const minutes = (d: string) => { const n = secs(d); return !n ? d : n >= 3600 ? `${Math.floor(n / 3600)} h ${Math.round((n % 3600) / 60)} min` : `${Math.round(n / 60)} min` }
+  // Continue: episodes started but not finished, the most recent first.
+  const going = $derived(all.filter(it => it.seconds >= 5 && !played(it)).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)).slice(0, 2))
+  const newFor = (id: string) => fresh.filter(it => it.show?.id === id).length
+  const status = (it: Item): { text: string, tone: string } | null => {
+    const p = progress[it.episode.id]
+    if (p !== undefined) return { text: p === null ? 'Downloading' : `Downloading ${Math.round(p * 100)}%`, tone: 'info' }
+    if (played(it)) return { text: 'Played', tone: 'muted' }
+    if (it.downloaded) return { text: 'Downloaded', tone: 'ok' }
+    if (isNew(it)) return { text: 'New', tone: 'accent' }
+    return null
+  }
+  const topMenu = (): MenuItem[] => [
+    { label: 'Add by RSS link…', onselect: () => { url = ''; dialog = 'url' } },
+    { label: 'Discover podcasts', onselect: () => { view = 'discover'; show = null } },
+    { label: 'Downloads', hint: downloads.length ? `${downloads.length}` : undefined, onselect: () => { view = 'downloads'; show = null } },
+    { label: 'Check all for new episodes', divider: true, onselect: () => act(() => call('podcasts', 'refresh', {}).then(refreshAll), 'Up to date.') },
+    { label: 'Settings…', onselect: () => { void loadSettings(); dialog = 'settings' } },
+  ]
   const date = (d: string) => { const t = Date.parse(d); return Number.isNaN(t) ? d : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }
 </script>
 
+{#snippet art(s: Sub | undefined, cls: string)}
+  {#if s?.artwork}<img class={cls} src={s.artwork} alt="" />{:else}<span class="{cls} ph" style:background={tileColor(s?.id ?? '?')} aria-hidden="true">{(s?.title ?? '?').slice(0, 1)}</span>{/if}
+{/snippet}
+
 {#snippet episode(it: Item, withShow: boolean)}
-  {@const p = progress[it.episode.id]}
-  <li class="ep" class:now={player.song === it.episode.id}>
-    <button class="play" aria-label="Play {it.episode.title}" onclick={() => play(it)} disabled={busy}>▶</button>
-    {#if withShow && it.show}{#if it.show.artwork}<img class="mini" src={it.show.artwork} alt="" />{:else}<span class="mini">{it.show.title.slice(0, 1)}</span>{/if}{/if}
+  {@const st = status(it)}
+  <li class="ep" class:now={player.song === it.episode.id} class:done={played(it)}>
+    <button class="play" aria-label="Play {it.episode.title}" onclick={() => play(it)} disabled={busy}><Icon name="play" size={14} /></button>
+    {#if withShow}{@render art(it.show, 'mini')}{/if}
     <div class="t">
       <div class="title">{it.episode.title}</div>
-      <div class="sub">{withShow && it.show ? `${it.show.title} · ` : ''}{date(it.episode.date)}{it.episode.duration ? ` · ${it.episode.duration}` : ''}{it.seconds > 0 ? ` · ${clock(it.seconds)} in` : ''}{it.downloaded ? ' · ⤓' : ''}</div>
-      {#if p !== undefined}<div class="dl" role="progressbar" aria-label="Downloading"><span style:width={p === null ? '30%' : `${p * 100}%`} class:unknown={p === null}></span></div>{/if}
+      <div class="sub">{withShow && it.show ? `${it.show.title} · ` : ''}{date(it.episode.date)}{it.episode.duration ? ` · ${minutes(it.episode.duration)}` : ''}</div>
+      <div class="bar" aria-hidden="true"><span style:width="{part(it) * 100}%"></span></div>
     </div>
+    {#if st}<span class="pill {st.tone}">{st.text}</span>{/if}
     <MenuButton label="Options for {it.episode.title}" title={it.episode.title} items={itemMenu(it)} size={36} tone="ghost" />
   </li>
 {/snippet}
 
 {#snippet card(f: Found)}
   <li class="card">
-    {#if f.artwork}<img src={f.artwork} alt="" />{:else}<span class="art">{f.title.slice(0, 1)}</span>{/if}
+    {#if f.artwork}<img src={f.artwork} alt="" />{:else}<span class="art ph">{f.title.slice(0, 1)}</span>{/if}
     <div class="ct"><div class="title">{f.title}</div><div class="sub">{f.reason ?? f.author}</div></div>
     <button class="amp-btn small primary" disabled={busy || subs.some(s => s.url === f.url)} onclick={() => subscribe(f.url)}>{subs.some(s => s.url === f.url) ? 'Following' : 'Follow'}</button>
   </li>
 {/snippet}
 
 <main class="pod">
-  <header class="top">
-    <nav class="tabs" data-part="tabs" aria-label="Podcasts">
-      {#each tabs as t}<button class:on={tab === t.id} aria-pressed={tab === t.id} onclick={() => { tab = t.id; show = null }}>{t.name}{t.id === 'new' && fresh.length ? ` · ${fresh.length}` : ''}</button>{/each}
-    </nav>
-    <button class="amp-btn small" onclick={() => { url = ''; dialog = 'url' }}>+ Add by RSS link</button>
-    <button class="amp-btn small" onclick={() => { void loadSettings(); dialog = 'settings' }}>Settings</button>
+  <header class="head">
+    <div class="titles">
+      <h1>Podcasts</h1>
+      <p class="hsub">{subs.length} {subs.length === 1 ? 'show' : 'shows'}{fresh.length ? ` · ${fresh.length} new ${fresh.length === 1 ? 'episode' : 'episodes'}` : ''}</p>
+    </div>
+    <button class="amp-btn" onclick={() => { url = ''; dialog = 'url' }}>+ Add by RSS link</button>
+    <MenuButton label="Podcast options" title="Podcasts" items={topMenu} />
   </header>
   {#if note}<p class="amp-help" role="status">{note}</p>{/if}
-  {#if status === 'missing'}<p class="calm">The Podcasts add-on isn't installed.</p>{/if}
+  {#if phase === 'missing'}<p class="calm">The Podcasts add-on isn't installed.</p>{/if}
 
-  {#if show}
-    <section class="show">
-      <div class="show-head">
-        {#if show.artwork}<img src={show.artwork} alt="" />{:else}<span class="art big">{show.title.slice(0, 1)}</span>{/if}
-        <div class="sh">
-          <div class="amp-label">PODCAST · {show.author || 'Unknown host'}</div>
-          <h1 class="amp-display">{show.title}</h1>
-          {#if show.description}<p class="desc">{show.description}</p>{/if}
-          <div class="row"><button class="amp-btn small" onclick={() => (show = null)}>‹ Back</button>{#if show.funding?.[0]}<a class="amp-btn small" href={show.funding[0].url} target="_blank" rel="noopener noreferrer">♥ {show.funding[0].label || 'Support the show'} ↗</a>{/if}<MenuButton label="Show options" title={show.title} items={showMenu()} size={36} /></div>
-        </div>
-      </div>
-      <ul class="list" data-part="list">{#each showItems as it (it.episode.id)}{@render episode(it, false)}{/each}</ul>
-    </section>
-
-  {:else if tab === 'new'}
-    {#if status === 'ready' && !subs.length}
-      <div class="calm"><b>No shows yet.</b><p>Find some in Discover, or add one by its RSS link.</p><button class="amp-btn primary" onclick={() => (tab = 'discover')}>Discover podcasts</button></div>
-    {:else if !fresh.length}<p class="calm">You're all caught up.</p>{/if}
-    <ul class="list" data-part="list">{#each fresh as it (it.episode.id)}{@render episode(it, true)}{/each}</ul>
-
-  {:else if tab === 'shows'}
-    <ul class="grid" data-part="card">
-      {#each subs as s (s.id)}<li><button class="tile" onclick={() => openShow(s)}>{#if s.artwork}<img src={s.artwork} alt="" />{:else}<span class="art">{s.title.slice(0, 1)}</span>{/if}<span class="title">{s.title}</span><span class="sub">{s.count} episodes</span></button></li>{/each}
-    </ul>
-    {#if !subs.length}<p class="calm">No shows yet.</p>{/if}
-
-  {:else if tab === 'discover'}
-    <SearchField bind:value={query} placeholder="Search podcasts" label="Search podcasts" />
-    {#if discoverNote}<p class="amp-help">{discoverNote}</p>{/if}
-    {#if found.length}<h2>Results</h2><ul class="cards" data-part="card">{#each found as f (f.url)}{@render card(f)}{/each}</ul>{/if}
-    {#if !query.trim()}
-      <h2>Suggested for you</h2>
-      {#if suggested.length}<ul class="cards" data-part="card">{#each suggested as f (f.url)}{@render card(f)}{/each}</ul>
-      {:else}<p class="calm">Follow a few shows and suggestions based on what you listen to show up here.</p>{/if}
-    {/if}
-
-  {:else}
-    {#if !downloads.length}<p class="calm">Nothing downloaded. Downloads you keep for offline show here; played ones are cleaned up automatically once that arrives.</p>{/if}
-    <ul class="list" data-part="list">{#each downloads as it (it.episode.id)}{@render episode({ ...it, show: undefined }, false)}{/each}</ul>
+  {#if going.length}
+    <div class="continue">
+      {#each going as it (it.episode.id)}
+        <section class="panel cont" aria-label="Continue {it.episode.title}">
+          {@render art(it.show, 'cart')}
+          <div class="t">
+            <span class="amp-label">Continue</span>
+            <div class="title">{it.episode.title}</div>
+            <div class="sub">{it.show?.title ?? 'Podcast'} · {left(it)}</div>
+            <div class="bar"><span style:width="{part(it) * 100}%"></span></div>
+          </div>
+          <button class="big" aria-label="Continue {it.episode.title}" onclick={() => play(it)}><Icon name="play" size={18} /></button>
+        </section>
+      {/each}
+    </div>
   {/if}
+
+  <div class="split">
+    <aside class="shows" aria-label="Your shows">
+      {#if phase === 'ready' && !subs.length}
+        <div class="calm"><b>No shows yet.</b><p>Find some in Discover, or add one by its RSS link.</p></div>
+      {/if}
+      <ul class="grid" data-part="card">
+        {#each subs as s (s.id)}
+          {@const n = newFor(s.id)}
+          <li><button class="tile" class:cur={view === 'show' && show?.id === s.id} onclick={() => openShow(s)} aria-label="{s.title}{n ? `, ${n} new` : ''}">
+            <span class="tart">{@render art(s, 'timg')}{#if n}<span class="badge">{n} new</span>{/if}</span>
+            <span class="tname">{s.title}</span>
+          </button></li>
+        {/each}
+      </ul>
+      {#if subs.length}<button class="amp-btn small more" onclick={() => { view = 'discover'; show = null }}>Discover more</button>{/if}
+    </aside>
+
+    <section class="panel right" aria-label={view === 'show' && show ? show.title : view === 'discover' ? 'Discover' : 'Downloads'}>
+      {#if view === 'show' && show}
+        <div class="rhead">
+          {@render art(show, 'hart')}
+          <div class="t">
+            <h2>{show.title}</h2>
+            <div class="sub">{show.author || 'Unknown host'} · {show.count} episodes</div>
+          </div>
+          {#if show.funding?.[0]}<a class="amp-btn small" href={show.funding[0].url} target="_blank" rel="noopener noreferrer">♥ {show.funding[0].label || 'Support'}</a>{/if}
+          <MenuButton label="Show options" title={show.title} items={showMenu()} size={40} />
+        </div>
+        {#if show.description}<p class="desc">{show.description}</p>{/if}
+        <ul class="list" data-part="list">{#each showItems as it (it.episode.id)}{@render episode(it, false)}{/each}</ul>
+      {:else if view === 'downloads'}
+        <div class="rhead"><div class="t"><h2>Downloads</h2><div class="sub">Episodes kept for offline</div></div><button class="amp-btn small" onclick={() => { view = 'show'; if (subs[0]) void openShow(subs[0]) }}>Done</button></div>
+        {#if !downloads.length}<p class="calm">Nothing downloaded. Choose Download from an episode's ☰ menu.</p>{/if}
+        <ul class="list" data-part="list">{#each downloads as it (it.episode.id)}{@render episode({ ...it, show: undefined }, false)}{/each}</ul>
+      {:else}
+        <div class="rhead"><div class="t"><h2>Discover</h2><div class="sub">Find shows to follow</div></div>{#if subs.length}<button class="amp-btn small" onclick={() => { if (subs[0]) void openShow(subs[0]) }}>Done</button>{/if}</div>
+        <div class="search"><SearchField bind:value={query} placeholder="Search podcasts" label="Search podcasts" /></div>
+        {#if discoverNote}<p class="amp-help">{discoverNote}</p>{/if}
+        {#if found.length}<h3>Results</h3><ul class="cards" data-part="card">{#each found as f (f.url)}{@render card(f)}{/each}</ul>{/if}
+        {#if !query.trim()}
+          <h3>Suggested for you</h3>
+          {#if suggested.length}<ul class="cards" data-part="card">{#each suggested as f (f.url)}{@render card(f)}{/each}</ul>
+          {:else}<p class="calm">Follow a few shows and suggestions based on what you listen to show up here.</p>{/if}
+        {/if}
+      {/if}
+    </section>
+  </div>
 </main>
 
 <Dialog open={dialog === 'url'} title="Add a podcast by RSS link" onclose={() => (dialog = null)}>
@@ -207,48 +268,63 @@
 </Dialog>
 
 <style>
-  .pod { flex: 1 1 600px; min-width: 0; padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 12px; }
+  .pod { flex: 1 1 600px; min-width: 0; box-sizing: border-box; padding: 24px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
   .pod > :global(*) { flex: none; }
-  .top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .tabs { display: flex; gap: 4px; flex: 1; overflow-x: auto; scrollbar-width: none; }
-  /* On phones the four tabs get their own row so Discover and Downloads aren't scrolled out of sight. */
-  @media (max-width: 560px) { .tabs { flex: 1 1 100%; } .tabs button { flex: 1; padding: 9px 6px; } }
-  .tabs button { padding: 9px 14px; border: 0; border-radius: var(--amp-radius-pill); background: none; color: var(--amp-text-soft); font: 700 14px var(--amp-font); cursor: pointer; white-space: nowrap; }
-  .tabs button:hover { background: var(--amp-raised-low); }
-  .tabs button.on { background: var(--amp-text); color: var(--amp-on-text); }
-  h2 { margin: 8px 0 0; font-size: 15px; color: var(--amp-text-soft); }
-  .list { list-style: none; margin: 0; padding: 0; background: var(--amp-panel); border-radius: var(--amp-radius-lg); }
-  .ep { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--amp-line); }
+  .head { display: flex; align-items: flex-start; gap: 10px; }
+  .head .titles { flex: 1; min-width: 0; }
+  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  .hsub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
+  .panel { background: var(--amp-panel); border: 1px solid var(--amp-line); border-radius: var(--amp-radius-lg); }
+  .continue { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .cont { display: flex; align-items: center; gap: 14px; padding: 14px 16px; min-width: 0; }
+  .big { width: 48px; height: 48px; flex: none; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: var(--amp-accent); color: var(--amp-on-accent); cursor: pointer; }
+  .split { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; }
+  @media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr); } }
+  .shows { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 12px 10px; }
+  .tile { width: 100%; display: flex; flex-direction: column; gap: 6px; padding: 0; border: 0; background: none; color: var(--amp-text); text-align: left; cursor: pointer; font: 600 13px var(--amp-font); }
+  .tart { position: relative; display: block; border-radius: var(--amp-radius-md); outline: 2px solid transparent; outline-offset: 2px; transition: outline-color var(--amp-dur-fast) var(--amp-ease-out); }
+  .tile.cur .tart { outline-color: var(--amp-accent); }
+  .tile:hover .tart { outline-color: var(--amp-border); }
+  .tile.cur:hover .tart { outline-color: var(--amp-accent); }
+  .tname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { position: absolute; top: 6px; right: 6px; padding: 2px 7px; border-radius: var(--amp-radius-pill); background: var(--amp-bg-deep); color: var(--amp-accent); font: 700 11px var(--amp-font); }
+  .more { align-self: flex-start; }
+  .search { display: flex; }
+  .right { padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .rhead { display: flex; align-items: center; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--amp-line); }
+  h2 { margin: 0; font: 700 22px var(--amp-font-display); }
+  h3 { margin: 6px 0 0; font-size: 14px; color: var(--amp-text-soft); }
+  .desc { margin: 0; color: var(--amp-text-muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .list { list-style: none; margin: 0; padding: 0; }
+  .ep { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-top: 1px solid var(--amp-line); }
   .ep:first-child { border-top: 0; }
   .ep.now .title { color: var(--amp-accent); }
-  .play { width: 38px; height: 38px; flex: none; border: 0; border-radius: 19px; background: var(--amp-raised); color: var(--amp-text); cursor: pointer; }
-  .mini { width: 40px; height: 40px; flex: none; border-radius: 8px; object-fit: cover; display: grid; place-items: center; background: var(--amp-raised); font-weight: 800; }
-  .t { flex: 1; min-width: 0; }
-  .title { font-weight: 600; }
+  .ep.done .title, .ep.done .sub { color: var(--amp-text-dim); }
+  .play { width: 40px; height: 40px; flex: none; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: var(--amp-raised-low); color: var(--amp-text); cursor: pointer; }
+  .play:hover { background: var(--amp-raised); }
+  .t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sub { font-size: 12px; color: var(--amp-text-muted); }
-  .dl { margin-top: 6px; height: 4px; border-radius: 2px; background: var(--amp-raised); overflow: hidden; }
-  .dl span { display: block; height: 100%; background: var(--amp-accent); }
-  .dl span.unknown { animation: slide 1.2s var(--amp-ease-in-out) infinite; }
-  @keyframes slide { from { transform: translateX(-100%) } to { transform: translateX(340%) } }
-  .grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
-  .tile { width: 100%; display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 0; border-radius: var(--amp-radius); background: var(--amp-panel); color: var(--amp-text); text-align: left; cursor: pointer; font: 14px var(--amp-font); }
-  .tile:hover { background: var(--amp-raised-low); }
-  .tile img, .tile .art { width: 100%; aspect-ratio: 1; border-radius: 10px; object-fit: cover; }
-  .art { display: grid; place-items: center; background: linear-gradient(135deg, var(--amp-accent-violet), var(--amp-accent)); color: var(--amp-on-accent); font: 800 32px var(--amp-font-display); }
-  .cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
-  .card { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: var(--amp-radius); background: var(--amp-panel); }
-  .card img, .card .art { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; flex: none; font-size: 22px; }
+  .bar { margin-top: 6px; height: 3px; max-width: 560px; border-radius: 2px; background: var(--amp-raised); overflow: hidden; }
+  .bar span { display: block; height: 100%; background: var(--amp-accent); }
+  .pill { flex: none; padding: 3px 10px; border-radius: var(--amp-radius-pill); font: 700 12px var(--amp-font); }
+  .pill.accent { background: color-mix(in srgb, var(--amp-accent) 16%, transparent); color: var(--amp-accent); }
+  .pill.ok { background: color-mix(in srgb, var(--amp-ok) 16%, transparent); color: var(--amp-ok-soft); }
+  .pill.info { background: color-mix(in srgb, var(--amp-info) 18%, transparent); color: var(--amp-info-soft); }
+  .pill.muted { background: var(--amp-raised-low); color: var(--amp-text-dim); }
+  .ph, .timg.ph { display: grid; place-items: center; background: linear-gradient(135deg, var(--amp-accent-violet), var(--amp-accent)); color: var(--amp-text); font: 800 22px var(--amp-font-display); }
+  .timg { width: 100%; aspect-ratio: 1; display: block; border-radius: var(--amp-radius-md); object-fit: cover; }
+  .cart { width: 64px; height: 64px; flex: none; border-radius: var(--amp-radius); object-fit: cover; }
+  .hart { width: 56px; height: 56px; flex: none; border-radius: var(--amp-radius); object-fit: cover; }
+  .mini { width: 40px; height: 40px; flex: none; border-radius: 8px; object-fit: cover; font-size: 16px; }
+  .cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .card { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: var(--amp-radius); background: var(--amp-raised-low); }
+  .card img, .card .art { width: 52px; height: 52px; border-radius: 10px; object-fit: cover; flex: none; }
   .ct { flex: 1; min-width: 0; }
   .ct .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .show { display: flex; flex-direction: column; gap: 14px; }
-  .show-head { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
-  .show-head img, .art.big { width: 160px; height: 160px; border-radius: 16px; object-fit: cover; }
-  .sh { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  h1 { margin: 0; font-size: 28px; }
-  .desc { margin: 0; color: var(--amp-text-muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-  .row { display: flex; gap: 8px; align-items: center; }
   .check { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; }
-  .calm { color: var(--amp-text-muted); padding: 8px 4px; }
-  .calm p { margin: 4px 0 10px; }
-  @media (max-width: 720px) { .pod { padding: 12px; } .show-head img, .art.big { width: 110px; height: 110px; } }
+  .calm { color: var(--amp-text-muted); padding: 4px; margin: 0; }
+  .calm p { margin: 4px 0 0; }
+  @media (max-width: 720px) { .pod { padding: 12px; } h1 { font-size: 26px; } }
 </style>
