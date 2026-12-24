@@ -98,7 +98,7 @@ All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Rem
 | remove | {queue_index} | Remove one occurrence. Removing the current track stops it. |
 | move | {from, to} | Reorder without changing the selected occurrence |
 | set_volume | {volume} | Linear gain from 0 to 1 |
-| outputs | {} | Array of device ID strings including default and null |
+| outputs | {} | Array of IDs starting with default and null, followed by connected outputs. |
 | set_output | {device_id} | Open a device. The null sink advances in real time without audible output. |
 | set_crossfade | {seconds} | Overlap 0.5 to 30 seconds, or 0 for gapless handoff |
 | set_loudness | {on, target_lufs} | Apply integrated gain from −24 to −9 LUFS. Gain is bounded to −12 through +9 dB. |
@@ -265,6 +265,12 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | sample_load | pad from 0 to 8, song ID |
 | sample_trigger, sample_stop | pad |
 | state | {} returns a, b, manual, crossfader, scheduled, transitioning |
+
+Player and DJ return strings from outputs. Send these IDs as device_id. Both also offer outputs_named {} returning [{id, name}]. The default ID follows the system media output. The null ID is the silent sink. Multi-channel outputs expose stereo pairs. An unavailable pinned device falls back to automatic and the original preference is retained for reconnection. player.output_changed {from, to, reason} and dj.output_changed {which, from, to, reason} use disconnected, reconnected or automatic. DJ identifies the mix or headphones. Android excludes the call earpiece.
+
+Automatic headphones prefer a separate connected headset. Otherwise the preview is summed into the mix. dj.set_cue_level {value} adjusts cue gain from 0 to 1, initially 0.5. A stopped deck cue auditions through the headphone route without starting the deck. A playing deck cue seeks the live deck. An explicit headphone choice that collides with the mix fails.
+
+Android calls player.refresh_outputs {} and dj.refresh_outputs {} on device changes. DJ announces dj.outputs_changed {outputs, main, preview}. dj.audio {playing, resumable} covers decks, sampler and headphones. Android uses dj.media_transport {action} with play, pause or stop to suspend and resume only previously active voices. These methods accept LocalUi, time out after 5 seconds and return null unless documented otherwise. DJ can also refresh its own outputs.
 
 dj.decks carries both decks at 10 Hz during playback. Each deck reports brake_remaining_ms rounded up to whole milliseconds (0 when inactive). Each deck reports robot_hz and robot_mix. Loading a track resets these to 100 Hz and zero mix. Seeking restarts oscillator phase. Tempo changes leave the modulation frequency unchanged. The deck fields lofi_bits, lofi_hold_frames and lofi_mix default to 8, 3 and 0 on load. A seek or a new lo-fi setting releases any held sample. The deck reports flanger_rate_hz, flanger_depth_ms and flanger_mix (defaults 0.5, 4 and 0). Seeking clears its history and resets the sweep. The deck reports reverb_decay_ms and reverb_mix (defaults 1000 and 0). The deck reports echo_delay_ms, echo_feedback and echo_mix (defaults 250, 0 and 0). Echo keeps the dry signal and adds the delayed signal at the selected mix. Each repeat is multiplied by feedback. Timing follows output frames regardless of tempo. Seeking, changing delay or loading a new track clears delay history. Pausing freezes the buffer and playback ending silences it. dj.ai may call load, play, pause and state. Only dj.ai can call set_auto {on}, transition {deck, at_seconds, duration, cue_seconds} and cancel_transition {}. Transition timing uses the outgoing track position and the incoming cue in seconds.
 
@@ -563,3 +569,17 @@ Time values are seconds. Skipping starts off globally. Each show inherits the gl
 Podcasts caches a file before playback. A background job reads it without editing the audio. The file digest invalidates stale results even for equal-length replacements. Chapter markers (chapters, 0.95) take priority over repeated audio in the same show (repeat, 0.8), then sponsor cues (transcript, 0.7). Bookshelf can supply up to 10,000 timed cues after file analysis. The current Bookshelf engine has no speech producer. Only the inferred ranges are stored.
 
 Player skips segments of 10–180 seconds at confidence 0.7 or greater. After a jump it saves the new position and emits `player.skipped {start,end,reason:"ad"}`. Undo calls `player.seek {seconds:start}` to play that segment normally for the rest of this play.
+
+## Open With
+
+The local app receives the initial selection once via Tauri command `take_opened_file`. Subsequent selections arrive as `host.open_file` on the api channel. Each selection has `mode` (player, preview or dj), `name` and a local `path`. On Android the path references a retained descriptor. Never persist or sync this path. DJ uses a duplicate descriptor passed through Binder.
+
+| LocalUi method | Params | Reply | Timeout |
+| --- | --- | --- | --- |
+| player.play_file | path | null | 60 s |
+| player.preview | path | null | 60 s |
+| player.preview_control | action (pause, resume or seek), seconds for seek | null | 5 s |
+| player.preview_stop | resume_main (boolean) | null | 5 s |
+| dj.load_file | path, deck (empty, A or B) | deck (A or B) in an object | 120 s |
+
+Play replaces the queue with one ephemeral file ID and sends title and artist on player.state. Preview keeps the queue and frame position, announces player.preview with state, seconds and duration every 250 ms and when stopped, and resumes previously active playback on completion. DJ chooses an empty deck first, then a stopped off-air deck. If neither is available the automatic choice returns busy. These methods do not register files in Library.

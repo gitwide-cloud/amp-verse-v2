@@ -49,11 +49,19 @@ try {
         $aidl = Get-ChildItem "$env:ANDROID_HOME/build-tools/*/aidl.exe" | Sort-Object FullName -Descending | Select-Object -First 1
         New-Item -ItemType Directory -Force generated-aidl | Out-Null
         foreach ($file in Get-ChildItem service/cloud/gitwide/ampverse/addon/*.aidl) {
-            & $aidl.FullName -Iservice -ogenerated-aidl $file.FullName
+            $framework = Get-ChildItem "$env:ANDROID_HOME/platforms/*/framework.aidl" | Sort-Object FullName -Descending | Select-Object -First 1
+            & $aidl.FullName "-p$($framework.FullName)" -Iservice -ogenerated-aidl $file.FullName
         }
     }
     Copy-Item generated-aidl/cloud/gitwide/ampverse/addon/*.java -Destination $kotlin -Force
-    Copy-Item -LiteralPath UpdatesPlugin.kt,AmpPlaybackService.kt -Destination $kotlin -Force
+    Copy-Item -LiteralPath UpdatesPlugin.kt,AmpPlaybackService.kt,OpenedFile.kt -Destination $kotlin -Force
+    $allowDj=($Edition -eq "full").ToString().ToLowerInvariant()
+    "package cloud.gitwide.ampverse.v2`ninternal const val allowDj = $allowDj" | Set-Content "$kotlin/OpenEdition.kt" -Encoding utf8NoBOM
+    if (!$xml.Contains(".OpenPlayer")) {
+        $aliases=(Get-Content open-aliases.xml -Raw).Replace("<aliases>","").Replace("</aliases>","")
+        $xml=$xml.Replace("</application>", "$aliases`n</application>")
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
     $gradle='gen/android/app/build.gradle.kts'
     if (!(Select-String -LiteralPath $gradle -SimpleMatch 'androidx.media:media:')) {
         Add-Content -LiteralPath $gradle -Value 'dependencies { implementation("androidx.media:media:1.7.0") }'
