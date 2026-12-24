@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { analyseWaiting } from '../lib/analyse'
   // "Set up your library": the four steps Pedro asked for, in order (issue #52).
   // 1 Import (list only)  2 Choose where the library lives  3 Ask to analyse, basic, in the background  4 Offer to sort.
   // Each step waits for the one before. Steps whose engine method isn't there yet say so calmly.
@@ -62,7 +63,7 @@
   let needPartner = $state(false)
   async function analyse() {
     note = ''; needPartner = false
-    try { const r = await call<{ job: string, songs: number }>('genius', 'analyze', { scope: 'all_unanalysed', level: 'basic' }); job = { job: r.job, done: 0, total: r.songs, state: 'running' } }
+    try { const n = await analyseWaiting(); job = { job: 'genius', done: 0, total: n, state: n ? 'running' : 'done' } }
     catch (e) {
       if (phone) needPartner = true
       else if (notYet(e)) { analyseMissing = true; note = 'Asking before analysing arrives with the next update. Until then, Library → Analysis can analyse songs one batch at a time.' }

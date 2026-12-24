@@ -8,6 +8,7 @@
   import { onMount } from 'svelte'
   import { Icon } from '@amp/kit'
   import { call, EngineError } from '../../lib/engine'
+  import { hostCommand, inApp } from '@amp/api'
 
   interface Status { host: boolean, paired: boolean, address: string | null, name?: string, admin_set?: boolean, admin?: boolean }
   interface Found { name: string, address: string, fingerprint: string, version: string }
@@ -61,6 +62,25 @@
     catch (e) { say(e instanceof EngineError && e.code === 'not_implemented' ? 'Pairing by tapping arrives with the next update.' : 'Couldn\'t pair. Make sure both are on the same Wi-Fi.') }
     pairingWith = null
   }
+  // The server's own screens, inside this app: everything you'd see sitting at the server (issue 207).
+  // The server hands out a short-lived sign-in for its web screens; the app opens them in its own
+  // window and checks the server's certificate against the one it paired with.
+  let opening = $state(false)
+  async function openServer(screen = '') {
+    opening = true
+    try {
+      const s = await call<{ url: string, fingerprint: string }>('server', 'ui_session', {})
+      if (screen) s.url = s.url.replace(/#.*$/, '') + screen
+      const name = status?.name ?? 'Your server'
+      if (inApp()) await hostCommand('open_server_ui', { url: s.url, fingerprint: s.fingerprint, name })
+      else window.open(s.url, '_blank', 'noopener')
+    } catch (e) {
+      say(e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code)
+        ? 'Opening the server\'s screens from here arrives with the next update.'
+        : (e as Error).message || 'Couldn\'t open the server.')
+    }
+    opening = false
+  }
   async function unpair() {
     try { await call('server', 'unpair'); await load() } catch { say('Couldn\'t forget the server.') }
   }
@@ -95,7 +115,18 @@
   const pwProblem = $derived(pw1 && pw1.length < 6 ? 'Use 6 or more characters.' : '')
   async function setAdmin() {
     try { await call('server', 'admin_claim', { password: pw1 }); admin = true; pw1 = pw2 = ''; adminOpen = false; await load(); say('This device is now the server\'s admin. Keep that password somewhere safe.') }
-    catch (e) { say(e instanceof EngineError && e.code === 'denied' ? 'This server already has an admin password. Unlock with it instead.' : notYet(e) ? 'Managing the server from here arrives with the next update.' : 'Couldn\'t reach the server.') }
+    catch (e) {
+      if (e instanceof EngineError && e.code === 'denied') {
+        // Another device (your phone) set it since this one paired, so this device's "no admin yet" was
+        // out of date. Switch to Unlock, and try the password just typed: it's usually the same one.
+        if (status) status = { ...status, admin_set: true }
+        pw2 = ''
+        try { await call('server', 'admin_unlock', { password: pw1 }); admin = true; pw1 = ''; adminOpen = false; say('Unlocked: this device can now manage the server.') }
+        catch { say('This server already has an admin password, set from another device. Type that password to unlock.') }
+        return
+      }
+      say(notYet(e) ? 'Managing the server from here arrives with the next update.' : 'Couldn\'t reach the server.')
+    }
   }
   async function unlockAdmin() {
     try { await call('server', 'admin_unlock', { password: pw1 }); admin = true; pw1 = ''; adminOpen = false }
@@ -113,7 +144,10 @@
         <h2 id="srv">{paired ? status.name ?? 'Your AMP Verse server' : 'Your AMP Verse server'}</h2>
         <span class="meta">{!paired ? 'Not paired' : lost ? 'Can\'t reach it right now' : admin ? 'Paired · admin' : 'Paired'}</span>
       </div>
-      {#if paired}<button class="amp-btn small" onclick={unpair}>Forget</button>{/if}
+      {#if paired}
+        <button class="amp-btn small primary" disabled={opening || lost} onclick={() => openServer()}>{opening ? 'Opening…' : `Open ${status.name ?? 'server'}`}</button>
+        <button class="amp-btn small" onclick={unpair}>Forget</button>
+      {/if}
     </div>
 
     {#if !paired}
@@ -167,7 +201,7 @@
 
       <div class="admin">
         <div class="titles"><b>Manage this server</b><span class="meta">{admin ? 'Settings, folders, devices and updates' : status.admin_set === false ? 'This server has no admin yet' : 'Needs the server\'s admin password'}</span></div>
-        {#if admin}<a class="amp-btn small" href="#/settings">Server settings</a>
+        {#if admin}<button class="amp-btn small" disabled={opening || lost} onclick={() => openServer('#/settings')}>{opening ? 'Opening…' : 'Server settings'}</button>
         {:else}<button class="amp-btn small" aria-expanded={adminOpen} onclick={() => (adminOpen = !adminOpen)}>{status.admin_set === false ? 'Become admin' : 'Unlock admin'}</button>{/if}
       </div>
       {#if adminOpen && !admin}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { analyseWaiting } from '../lib/analyse'
   // Small progress chip while folders scan in the background; a short "done" line after.
   import { folderName, scans } from '../lib/scans.svelte'
   const job = $derived(scans.running[0])
@@ -19,8 +20,8 @@
   })
   async function analyse() {
     try {
-      const r = await call<{ songs: number }>('genius', 'analyze', { scope: 'all_unanalysed', level: 'basic' })
-      said = `Analysing ${fmt(r.songs ?? offer?.added ?? 0)} songs in the background.`
+      const n = await analyseWaiting()
+      said = n ? `Analysing ${fmt(n)} songs in the background.` : 'Everything is already analysed.'
     } catch (e) { said = phone ? 'Your AMP Verse PC or server analyses them when this phone syncs with it.' : (e as Error).message }
     setTimeout(() => (offer = null), 4000)
   }

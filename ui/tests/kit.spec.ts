@@ -15,7 +15,8 @@ test('☰ menu is anchored to its button', async ({ page }) => {
   const center = b.x + b.width / 2
   expect(s.x).toBeLessThan(center)
   expect(s.x + s.width).toBeGreaterThan(center)
-  expect(Math.abs(s.y - (b.y + b.height))).toBeLessThan(16)
+  // Below the button, or above it when there's no room below (the kit page grows as icons are added).
+  expect(Math.min(Math.abs(s.y - (b.y + b.height)), Math.abs(s.y + s.height - b.y))).toBeLessThan(16)
 
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
