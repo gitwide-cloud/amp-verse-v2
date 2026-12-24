@@ -563,6 +563,40 @@ mod tests {
     }
 
     #[test]
+    fn release_has_catalog_verification_key() {
+        PublicKey::decode(KEY).expect("Invalid add-on catalog public key");
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the published GitHub catalog and downloads platform packages"]
+    async fn published_catalog_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = load(dir.path()).await;
+        assert!(catalog.warning.is_none(), "{:?}", catalog.warning);
+        assert!(!catalog.addons.is_empty());
+        let platform = crate::process::platform().unwrap();
+        let mut checked = 0;
+        for entry in &catalog.addons {
+            if entry.platforms.contains_key(platform) {
+                catalog
+                    .inspect(&entry.id)
+                    .await
+                    .unwrap_or_else(|e| panic!("{}: {e}", entry.id));
+                println!("verified {}", entry.id);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+        let key = PublicKey::decode(KEY).unwrap();
+        assert_eq!(
+            cached(&key, &dir.path().join("addon-index.cache"))
+                .unwrap()
+                .len(),
+            catalog.addons.len()
+        );
+    }
+
+    #[test]
     fn restrict_catalog_assets() {
         let mut sample = json!({"schema":1,"generated":"2026-12-22T00:00:00Z","addons":[{"id":"lab","name":"Lab","version":"2.0.0","min_app":"2.0.0","permissions":["player.read"],"provides":["engine"],"size":100,"platforms":{"windows-x64":{"url":format!("{URL}/addon-lab-v2.0.0/lab-2.0.0-windows-x64.ampaddon"),"sha256":"a".repeat(64)}}}]});
         assert!(validate(sample.to_string().as_bytes()).is_ok());
