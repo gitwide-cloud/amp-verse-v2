@@ -4,6 +4,9 @@ struct Track {
     title: String,
     album: Option<String>,
     author: Option<String>,
+    narrator: Option<String>,
+    series: Option<String>,
+    cover: Option<String>,
     number: Option<u32>,
     seconds: f64,
 }
@@ -30,7 +33,14 @@ fn read(path: PathBuf) -> Option<Track> {
         return None;
     }
     let tag = file.primary_tag().or_else(|| file.first_tag());
+    use lofty::tag::ItemKey;
+    let field = |key| tag.and_then(|t| t.get_string(key)).map(str::to_owned);
     Some(Track {
+        narrator: field(ItemKey::Composer),
+        series: field(ItemKey::ContentGroup),
+        cover: tag
+            .and_then(|t| t.pictures().first())
+            .and_then(|p| super::cover::thumbnail(p.data())),
         title: tag
             .and_then(|t| t.title())
             .map(|t| t.into_owned())
@@ -41,7 +51,10 @@ fn read(path: PathBuf) -> Option<Track> {
                     .into_owned()
             }),
         album: tag.and_then(|t| t.album()).map(|v| v.into_owned()),
-        author: tag.and_then(|t| t.artist()).map(|v| v.into_owned()),
+        author: tag
+            .and_then(|t| t.artist())
+            .map(|v| v.into_owned())
+            .or_else(|| field(ItemKey::AlbumArtist)),
         number: tag.and_then(|t| t.track()),
         seconds,
         path,
@@ -134,7 +147,11 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
                 .collect();
         }
     }
-    let book = json!({"id":id,"title":title,"kind":"audiobook","author":first.and_then(|t|t.author.clone()),"series":null,"series_index":null,"narrator":null,"cover":null,"duration":duration,"position":0,"last_played":null,"finished":false,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
+    let cover = tracks
+        .iter()
+        .find_map(|t| t.cover.clone())
+        .or_else(|| first?.path.parent().and_then(super::cover::folder));
+    let book = json!({"id":id,"title":title,"kind":"audiobook","author":first.and_then(|t|t.author.clone()),"series":first.and_then(|t|t.series.as_ref()),"series_index":null,"narrator":first.and_then(|t|t.narrator.as_ref()),"cover":cover,"duration":duration,"position":0,"last_played":null,"finished":false,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
     (
         json!({"book":book,"chapters":chapters,"bookmarks":[]}),
         json!(files),

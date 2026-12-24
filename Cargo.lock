@@ -149,6 +149,8 @@ version = "2.0.0-alpha.27"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",
+ "base64 0.22.1",
+ "image",
  "lofty",
  "rusqlite",
  "serde_json",

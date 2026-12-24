@@ -12,6 +12,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod chapters;
+mod cover;
+mod quicktime;
 mod scan;
 const METHODS: &str = "add_folder list get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
@@ -147,11 +149,13 @@ impl Bookshelf {
             let mut stmt=db.prepare("SELECT json_extract(data,'$.book') FROM books ORDER BY (json_extract(data,'$.book.position')>0 AND NOT json_extract(data,'$.book.finished')) DESC,json_extract(data,'$.book.last_played') DESC,json_extract(data,'$.book.added') DESC,id").map_err(fail)?;
             let q = p["query"].as_str().unwrap_or_default().to_lowercase();
             let mut out = vec![];
+            // Reserve room for metadata inside the 1 MiB add-on frame. get always carries the cover.
+            let mut artwork_budget = 512 * 1024usize;
             for row in stmt
                 .query_map([], |r| r.get::<_, String>(0))
                 .map_err(fail)?
             {
-                let b: V = serde_json::from_str(&row.map_err(fail)?).map_err(fail)?;
+                let mut b: V = serde_json::from_str(&row.map_err(fail)?).map_err(fail)?;
                 if (p["kind"].is_null() || p["kind"] == b["kind"])
                     && ["title", "author", "series", "narrator"].iter().any(|k| {
                         b[k].as_str()
@@ -160,6 +164,13 @@ impl Bookshelf {
                             .contains(&q)
                     })
                 {
+                    if let Some(url) = b["cover"].as_str() {
+                        if let Some(left) = artwork_budget.checked_sub(url.len()) {
+                            artwork_budget = left
+                        } else {
+                            b["cover"] = V::Null
+                        }
+                    }
                     out.push(b)
                 }
             }

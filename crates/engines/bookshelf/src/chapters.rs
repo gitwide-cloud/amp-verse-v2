@@ -80,6 +80,12 @@ fn mp4(f: &mut (impl Read + Seek), limit: u64, depth: u8, budget: &mut usize) ->
         {
             return Some(m);
         }
+        if depth == 0 && &kind == b"moov" {
+            f.seek(SeekFrom::Start(pos)).ok()?;
+            if let Some(m) = super::quicktime::parse(f, end - pos) {
+                return Some(m);
+            }
+        }
         f.seek(SeekFrom::Start(end)).ok()?;
     }
     None
