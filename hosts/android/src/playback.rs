@@ -96,6 +96,7 @@ async fn control(core: &Core, method: &str, params: Value) -> Option<Value> {
 }
 async fn watch(core: Core, native: PluginHandle<Wry>) {
     let mut active = false;
+    let mut track = super::watch::Track::default();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(if active { 2 } else { 15 })).await;
         if watch_enabled(&core).await
@@ -107,14 +108,16 @@ async fn watch(core: Core, native: PluginHandle<Wry>) {
             let settings = call(&core, "core", "settings.get", json!({"engine":"server"}))
                 .await
                 .unwrap_or_default();
-            state["name"] = settings["peer"]["name"]
-                .as_str()
-                .or_else(|| settings["peer"]["address"].as_str())
-                .unwrap_or("Server")
-                .into();
+            if let Some(query) = track.request(&settings, &state)
+                && let Some(details) = call(&core, "server", "control", query).await
+            {
+                track.receive(&details);
+            }
+            track.project(&settings, &mut state);
             publish(&native, "remote.state", state).await;
             active = true;
         } else if active {
+            track = super::watch::Track::default();
             publish(&native, "remote.state", json!({})).await;
             active = false;
         }

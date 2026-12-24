@@ -57,11 +57,29 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         @JvmStatic private external fun transport(command: Int, ms: Long, remote: Boolean)
         private var server: Session? = null
         private var serverName = ""
+        private var serverCover: String? = null
+        private var serverArt: Bitmap? = null
+        private fun watchArt(uri: String?): Bitmap? {
+            if (serverCover == uri) return serverArt
+            serverCover = uri
+            serverArt = uri?.let {
+                runCatching {
+                    val bytes = Base64.decode(it.substringAfter(','), Base64.DEFAULT)
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                    if (options.outWidth in 1..512 && options.outHeight in 1..512)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    else null
+                }.getOrNull()
+            }
+            return serverArt
+        }
         private fun remote(context: Context, data: JSONObject) {
             val name = data.optString("name")
             if (name != serverName || data.optString("state") !in listOf("playing","paused")) {
                 server?.release()
                 server = null
+                watchArt(null)
                 if (name.isBlank() || data.optString("state") !in listOf("playing","paused")) return
             }
             serverName = name
@@ -74,8 +92,10 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             }
             val position = data.optJSONObject("position")
             session.setMetadata(Metadata.Builder()
-                .putString(Metadata.METADATA_KEY_TITLE, data.optString("title",label))
-                .putString(Metadata.METADATA_KEY_ARTIST,label)
+                .putString(Metadata.METADATA_KEY_TITLE, data.optString("title",label).ifBlank { label })
+                .putString(Metadata.METADATA_KEY_ARTIST, data.optString("artist",label).ifBlank { label })
+                .putString(Metadata.METADATA_KEY_ALBUM, label)
+                .putBitmap(Metadata.METADATA_KEY_ALBUM_ART, watchArt(data.optString("art").takeIf { it.startsWith("data:image/png;base64,") }))
                 .putLong(Metadata.METADATA_KEY_DURATION, millis(position,"duration")).build())
             session.setPlaybackState(state(data.optString("state"),millis(position,"seconds"),false))
         }
