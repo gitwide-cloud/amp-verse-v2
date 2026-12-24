@@ -102,7 +102,7 @@ fn fingerprint(window: &[f32]) -> u32 {
     // Relative short-time energy and zero crossings, independent of recording gain.
     let mut energy = [0.; 16];
     let mut crossings = 0;
-    for (i, chunk) in window.chunks_exact(3000).enumerate() {
+    for (i, chunk) in window.as_chunks::<3000>().0.iter().enumerate() {
         energy[i] = chunk.iter().map(|s| s * s).sum::<f32>();
         crossings += chunk
             .windows(2)
@@ -178,7 +178,7 @@ fn scan(
     let mut window = Vec::with_capacity(48000);
     let mut frames = 0u64;
     let _ = amp_pcm::blocks(path, 0., |block, _| {
-        for frame in block.chunks_exact(2) {
+        for frame in block.as_chunks::<2>().0 {
             window.push((frame[0] + frame[1]) * 0.5);
             frames += 1;
             if window.len() == 48000 {
