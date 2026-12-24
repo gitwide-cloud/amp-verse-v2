@@ -633,3 +633,4 @@ Only the local UI of the server host can request these methods. The ordinary adm
 - The launcher window accepts restart_server, open_logs, open_in_browser {url}, hide_launcher and quit. The browser command only opens the local server UI, and a hide_launcher {probe:true} call is a no-op.
 
 On Windows use --background for a hidden launcher or --console for console diagnostics. AMP_CONSOLE=1 also enables console logging. The current UTC log is logs/server.log. Daily archives use server.YYYY-MM-DD.log, retained for seven days including today. Linux builds for desktop sessions can opt into the GTK tray with --features linux-tray. The ordinary Linux package runs headless without GTK.
+On paired clients, server.remote_status refreshes admin_set over signed, pinned LAN requests at most once every 30 seconds. Offline or older servers retain the last known value. The flag is informational and grants no admin access.
