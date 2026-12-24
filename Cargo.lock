@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "amp-android"
-version = "2.0.0-alpha.34"
+version = "2.0.0-alpha.35"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.34"
+version = "2.0.0-alpha.35"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.34"
+version = "2.0.0-alpha.35"
 dependencies = [
  "amp-api",
  "amp-common",
