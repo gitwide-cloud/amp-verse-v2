@@ -17,7 +17,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 type Call = (Request, oneshot::Sender<Outcome>);
 
-const BOOK_TOPICS: [&str; 4] = [
+const BOOK_TOPICS: [&str; 5] = [
+    "bookshelf.folders",
     "bookshelf.scan",
     "bookshelf.changed",
     "bookshelf.progress",

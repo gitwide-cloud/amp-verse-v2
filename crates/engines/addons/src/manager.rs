@@ -399,7 +399,10 @@ impl Manager {
             }
             _ => return Err(bad()),
         }
-        ctx.announce("addons.changed", json!({"id":id}));
+        ctx.announce(
+            "addons.changed",
+            json!({"id":id,"removed":req.method=="remove"}),
+        );
         Ok(Value::Null)
     }
 }

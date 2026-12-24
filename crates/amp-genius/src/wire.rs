@@ -89,7 +89,7 @@ pub struct Field {
 }
 #[derive(Serialize, TS)]
 pub struct AnalysisResult(pub std::collections::BTreeMap<String, Field>);
-#[derive(Serialize, TS)]
+#[derive(Clone, Serialize, TS)]
 pub struct Job {
     pub id: String,
     pub priority: Priority,

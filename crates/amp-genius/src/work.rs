@@ -20,11 +20,15 @@ async fn run(
     role: Role,
     id: &str,
     stage: &str,
-    paired: bool,
+    input: Option<PathBuf>,
     weights: [f64; 4],
     fields: Value,
 ) -> Result<Value> {
-    let song = ask(ctx, "library", "song", json!({"id":id})).await?;
+    let song = if input.is_some() {
+        Value::Null
+    } else {
+        ask(ctx, "library", "song", json!({"id":id})).await?
+    };
     let folder = song["path"]
         .as_str()
         .and_then(|s| std::path::Path::new(s).parent());
@@ -32,14 +36,22 @@ async fn run(
         json!({"genre":song["tags"]["genre"],"artist":song["tags"]["artist"],"folder":folder});
     let priors = learning::Db::open(&ctx.data_dir())?.priors(&features)?;
     if stage == "quick" {
-        ask(
+        if input.is_none() {
+            ask(
+                ctx,
+                "library",
+                "apply_analysis",
+                json!({"id":id,"state":"running"}),
+            )
+            .await?;
+        }
+        let mut scan = ask(
             ctx,
-            "library",
-            "apply_analysis",
-            json!({"id":id,"state":"running"}),
+            "quick",
+            "scan",
+            json!({"id":id,"priors":priors,"input":input}),
         )
         .await?;
-        let mut scan = ask(ctx, "quick", "scan", json!({"id":id,"priors":priors})).await?;
         let fingerprint = scan
             .as_object_mut()
             .ok_or_else(failed)?
@@ -55,7 +67,7 @@ async fn run(
             return Err(failed());
         }
         scan["fingerprint"] = json!(fingerprint);
-        if paired {
+        if role == Role::Desktop && ctx.settings().get()["paired"] == true || input.is_some() {
             return Ok(json!({"identify":"offline"}));
         }
         return Ok(identify(ctx, role, id, &scan, false)
@@ -73,7 +85,7 @@ async fn run(
             ctx,
             "deep",
             "analyze",
-            json!({"id":id,"priors":priors,"weights":weights,"quick":quick}),
+            json!({"id":id,"priors":priors,"weights":weights,"quick":quick,"input":input}),
         )
         .await?;
         if v["pending"] != true {
@@ -146,8 +158,24 @@ impl Genius {
         self.serial += 1;
         let serial = self.serial;
         let role = self.role;
-        let paired = self.paired;
+        let path = self.input_path(&id);
         let ctx = ctx.clone();
+        if role == Role::Phone {
+            let job = self.jobs[0].clone();
+            let done = self.phone_done;
+            let total = done + self.jobs.len();
+            self.task = Some(tokio::spawn(async move {
+                let reply = transfer::phone(&ctx, &job, done, total).await;
+                let error = reply.as_ref().err().map(|e| e.message.clone());
+                ctx.ask(
+                    "genius",
+                    "complete",
+                    json!({"serial":serial,"stage":"received","data":reply.ok(),"error":error}),
+                )
+                .await;
+            }));
+            return;
+        }
         ctx.announce("genius.progress", json!({"id":id,"stage":stage}));
         let input = self.db().and_then(|db| {
             Ok((
@@ -161,7 +189,7 @@ impl Genius {
         });
         self.task = Some(tokio::spawn(async move {
             let data = match input {
-                Ok((weights, fields)) => run(&ctx, role, &id, &stage, paired, weights, fields)
+                Ok((weights, fields)) => run(&ctx, role, &id, &stage, path, weights, fields)
                     .await
                     .ok(),
                 Err(_) => None,
@@ -194,11 +222,48 @@ impl Genius {
         }
         self.task = None;
         let mut job = self.jobs.remove(0);
+        if self.role == Role::Phone {
+            self.phone_done += 1;
+            let fields = &p["data"];
+            let error = if fields.as_object().is_none_or(|v| v.is_empty()) {
+                Some(
+                    p["error"]
+                        .as_str()
+                        .unwrap_or("No analysis was returned.")
+                        .to_owned(),
+                )
+            } else if let Err(e) = self.receive(&id, fields) {
+                Some(format!("Could not cache the analysis. {}", e.message))
+            } else if let Err(e) = ask(
+                ctx,
+                "library",
+                "apply_analysis",
+                json!({"id":id,"state":"done","fields":fields}),
+            )
+            .await
+            {
+                Some(format!(
+                    "Could not save the analysis in Library. {}",
+                    e.message
+                ))
+            } else {
+                None
+            };
+            let success = error.is_none();
+            if success {
+                ctx.announce("genius.done", json!({"id":id,"stage":"deep"}));
+            }
+            ctx.announce("genius.progress",json!({"id":id,"done":self.phone_done,"total":self.phone_done+self.jobs.len(),"state":if !success{"failed"}else if self.jobs.is_empty(){"done"}else{"running"},"message":error}));
+            return Ok(json!(success));
+        }
         let result = if p["data"].is_null() {
             Err(failed())
         } else {
             self.merge(ctx, &id, stage, p["data"].clone()).await
         };
+        if result.is_err() || stage == "deep" {
+            self.inputs.remove(&id);
+        }
         if result.is_err() {
             let _ = ctx
                 .ask(
@@ -254,6 +319,11 @@ impl Genius {
                     .unwrap_or(0.5);
                 put(&mut fields, k, v, stage, c)
             }
+        }
+        if transfer::uploaded(id) {
+            return self
+                .db()?
+                .save(id, &fields, &json!({"complete":stage=="deep"}));
         }
         self.persist(
             ctx,

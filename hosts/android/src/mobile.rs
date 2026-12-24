@@ -43,6 +43,8 @@ pub fn plugin() -> TauriPlugin<Wry> {
             amp_common::register_vault(move |args| {
                 let command = if args["lanPermission"] == true {
                     "lanPermission"
+                } else if args["pairServices"] == true {
+                    "pairServices"
                 } else {
                     "deviceKey"
                 };

@@ -638,6 +638,24 @@ async fn controller_media_requires_a_local_grant_on_every_page_and_chunk() {
         ("remote.apply_control".into(),Outcome::Ok(Value::Null)),
     ]);
     assert_eq!(host.registry().unwrap().devices()[0]["media_access"], false);
+    let has = || packet("has_songs", json!({"ids":["song"]}));
+    assert_eq!(
+        host.incoming(&ctx, addr, &has()).await.unwrap(),
+        json!([false])
+    );
+    assert!(
+        host.incoming(
+            &ctx,
+            addr,
+            &packet("has_songs", json!({"ids":vec!["x";2001]}))
+        )
+        .await
+        .is_err()
+    );
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("library.has_songs".into(), Outcome::Ok(json!([true])));
     host.registry().unwrap().set_role(&id, "admin").unwrap();
     for denied_packet in [
         sync(),
@@ -661,6 +679,10 @@ async fn controller_media_requires_a_local_grant_on_every_page_and_chunk() {
     host.run(&ctx, grant(true)).await.unwrap();
     host.auth = Some(auth::Auth::open(profile.path()).unwrap());
     assert_eq!(host.registry().unwrap().devices()[0]["media_access"], true);
+    assert_eq!(
+        host.incoming(&ctx, addr, &has()).await.unwrap(),
+        json!([true])
+    );
     let reply = host.incoming(&ctx, addr, &sync()).await.unwrap();
     assert!(reply.get("remote").is_none());
     assert_eq!(reply["catalog"]["songs"][0]["title"], "Tone");
@@ -702,6 +724,42 @@ async fn controller_media_requires_a_local_grant_on_every_page_and_chunk() {
 }
 
 #[tokio::test]
+async fn paired_status_refreshes_over_pinned_lan_and_caches() {
+    let profile = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx(
+        "server".parse().unwrap(),
+        profile.path().join("engines/server"),
+    );
+    let (handle, certificate, address) =
+        transport::listen(ctx.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+    let mut client = Server::new(false);
+    client.peer = Some(Peer {
+        address,
+        certificate,
+        device: "fixture".into(),
+    });
+    client.key = Some(auth::device_key().unwrap());
+    let set = |value: bool| {
+        fake.replies.lock().unwrap().insert(
+            "server.incoming".into(),
+            Outcome::Ok(json!({"admin_set":value})),
+        );
+    };
+    set(false);
+    assert_eq!(client.current_admin_set(&ctx).await, false);
+    set(true);
+    assert_eq!(client.current_admin_set(&ctx).await, false);
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
+    client.admin_status.as_mut().unwrap().0 -= std::time::Duration::from_secs(31);
+    assert_eq!(client.current_admin_set(&ctx).await, true);
+    assert_eq!(fake.calls.lock().unwrap().len(), 2);
+    handle.abort();
+}
+
+#[tokio::test]
 async fn signed_controller_and_admin_are_distinct_and_revocable() {
     let profile = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());
@@ -736,6 +794,16 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
         .unwrap();
     assert_eq!(fake.calls.lock().unwrap()[0].params["controller"], true);
     let password = json!({"password":format!("test-{}",rand::random::<u128>())});
+    let status = || packet("admin_status", json!({}));
+    assert!(
+        host.incoming(&ctx, "203.0.113.7:18791".parse().unwrap(), &status())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        host.incoming(&ctx, addr, &status()).await.unwrap(),
+        json!({"admin_set":false})
+    );
     host.incoming(&ctx, addr, &packet("admin_claim", password.clone()))
         .await
         .unwrap();
@@ -743,6 +811,10 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
         host.incoming(&ctx, addr, &packet("admin_claim", password))
             .await
             .is_err()
+    );
+    assert_eq!(
+        host.incoming(&ctx, addr, &status()).await.unwrap(),
+        json!({"admin_set":true})
     );
     host.incoming(&ctx, addr, &packet("admin", settings))
         .await
@@ -769,8 +841,14 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
         json!([{"label":"On this PC","url":"http://127.0.0.1:18790/"}])
     );
     assert_eq!(snapshot["devices"], 0);
+    let renamed = call(&core, "set_launcher", json!({"name":"  Home  "}))
+        .await
+        .unwrap();
+    assert_eq!(renamed["server_name"], "Home");
     for invalid in [
         json!({"port":80}),
+        json!({"name":"   "}),
+        json!({"name":"a".repeat(41)}),
         json!({"port":65536}),
         json!({"start_with_os":"false"}),
         json!({"lan":true}),
@@ -819,4 +897,136 @@ async fn android_lan_permission_waits_for_approval_and_fails_closed() {
     assert!(!pending.is_finished());
     tx.send("granted".to_owned()).unwrap();
     pending.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paired_phone_uploads_temporary_analysis_input_only() {
+    use amp_genius::{Genius, Role};
+    // Library coordination owns one profile per process. Isolate both peers
+    // from each other and from the existing sync fixture in this test binary.
+    let child = || {
+        let mut command =
+            tokio::process::Command::from(amp_process::command(std::env::current_exe().unwrap()));
+        command.args([
+            "--exact",
+            "tests::paired_phone_uploads_temporary_analysis_input_only",
+            "--nocapture",
+        ]);
+        command
+    };
+    if std::env::var_os("AMP_TEST_ANALYSIS_HOST").is_none() {
+        let status = child()
+            .env("AMP_TEST_ANALYSIS_HOST", "1")
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let profile = tempfile::tempdir().unwrap();
+    let core = Core::new(profile.path().into()).unwrap();
+    let invite = std::env::var("AMP_TEST_ANALYSIS_INVITE");
+    let server = invite.is_err();
+    core.install(move || Server::new(server)).await.unwrap();
+    core.install(amp_library::LibraryEngine::default)
+        .await
+        .unwrap();
+    let Ok(invite) = invite else {
+        core.install(amp_genius_quick::Quick::default)
+            .await
+            .unwrap();
+        core.install(amp_genius_deep::Deep::default).await.unwrap();
+        core.install(|| Genius::new(Role::Server)).await.unwrap();
+        let invite = call(&core, "pair_start", json!({})).await.unwrap();
+        let status = child()
+            .env("AMP_TEST_ANALYSIS_INVITE", invite.to_string())
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            request(&core, "library", "stats", json!({})).await.unwrap()["songs"],
+            0
+        );
+        let cache = profile.path().join("engines/genius/incoming");
+        assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
+        core.stop().await;
+        return;
+    };
+    let phone = core;
+    phone.install(|| Genius::new(Role::Phone)).await.unwrap();
+    let audio = tempfile::tempdir().unwrap();
+    let mut wav = std::fs::read(amp_pcm::tone().path()).unwrap();
+    wav.truncate(44);
+    // 16 bars at 120 BPM, with a downbeat accent. Requires multiple upload frames.
+    for n in 0..(8000 * 32) {
+        let i = (n % 4000) as f32;
+        let accent = if n / 4000 % 4 == 0 { 25000. } else { 12000. };
+        let x = accent * (1. - i / 250.).max(0.) * (0.08 * i).sin() + 3000. * (0.173 * i).sin();
+        wav.extend((x as i16).to_le_bytes());
+    }
+    let bytes = wav.len() as u32;
+    wav[4..8].copy_from_slice(&(bytes - 8).to_le_bytes());
+    wav[40..44].copy_from_slice(&(bytes - 44).to_le_bytes());
+    std::fs::write(audio.path().join("Fixture.wav"), wav).unwrap();
+    let library = |m: &'static str, p: Value| request(&phone, "library", m, p);
+    let genius = |m: &'static str, p: Value| request(&phone, "genius", m, p);
+    library("add_folder", json!({"path":audio.path()}))
+        .await
+        .unwrap();
+    let wait = || tokio::time::sleep(std::time::Duration::from_millis(100));
+    let row = || library("songs", json!({"offset":0,"limit":1}));
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while library("scans", json!({})).await.unwrap() != json!([]) {
+            wait().await;
+        }
+    })
+    .await
+    .unwrap();
+    let id = row().await.unwrap()["songs"][0]["id"].clone();
+    assert!(id.is_string());
+    let analyze = || genius("analyze", json!({"ids":[id],"priority":"normal"}));
+    let unpaired = analyze().await.unwrap_err();
+    assert_eq!(unpaired.code, ErrorCode::NotFound);
+    assert!(unpaired.message.starts_with("Pair with your AMP Verse PC"));
+    call(&phone, "connect", serde_json::from_str(&invite).unwrap())
+        .await
+        .unwrap();
+    for m in ["setup_status", "learning.status", "queue"] {
+        genius(m, json!({})).await.unwrap();
+    }
+    let blocked = genius("setup", json!({})).await.unwrap_err();
+    assert_eq!(blocked.code, ErrorCode::Denied);
+    assert_eq!(
+        blocked.message,
+        "Unlock server administration to change Genius settings."
+    );
+    let mut events = phone.subscribe();
+    assert_eq!(analyze().await.unwrap()["queued"], 1);
+    let mut uploading = false;
+    let mut running = false;
+    tokio::time::timeout(std::time::Duration::from_secs(100), async {
+        loop {
+            while let Ok(event) = events.try_recv() {
+                if event.topic == "genius.progress" {
+                    let state = &event.data["state"];
+                    assert_ne!(state, "failed", "{}", event.data["message"]);
+                    uploading |= state == "uploading";
+                    running |= state == "running";
+                }
+            }
+            let state = row().await.unwrap()["songs"][0]["analysis"].clone();
+            if state == "done" {
+                break;
+            }
+            assert_ne!(state, "failed");
+            wait().await;
+        }
+    })
+    .await
+    .expect("phone row was never analysed");
+    assert!(uploading && running);
+    let fields = genius("result", json!({"id":id})).await.unwrap();
+    assert!(fields["bpm"]["value"].is_number());
+    phone.stop().await;
 }

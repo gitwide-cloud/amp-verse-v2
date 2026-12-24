@@ -160,7 +160,7 @@ fn finish(db: &Connection, c: &Ctx, key: &str, state: &str) -> Result<(), ApiErr
 }
 pub fn start(db: &Connection, c: Ctx) -> Result<Worker, ApiError> {
     db.execute_batch(SCHEMA).map_err(fail)?;
-    let db = Connection::open(dbpath(&c)).map_err(fail)?;
+    let db = open(&c)?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let thread = std::thread::Builder::new()

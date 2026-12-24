@@ -67,11 +67,15 @@ async fn scan(params: Value, ctx: &Ctx) -> Result<Value, ApiError> {
     let prior = params["priors"]["bpm"]
         .as_f64()
         .filter(|p| (70.0..=180.0).contains(p));
-    let song = match ctx.ask("library", "song", json!({"id":id})).await {
-        Outcome::Ok(value) => value,
-        Outcome::Error(error) => return Err(error),
+    let path = if let Some(input) = params["input"].as_str() {
+        input.to_owned()
+    } else {
+        let song = match ctx.ask("library", "song", json!({"id":id})).await {
+            Outcome::Ok(value) => value,
+            Outcome::Error(error) => return Err(error),
+        };
+        song["path"].as_str().ok_or_else(failed)?.to_owned()
     };
-    let path = song["path"].as_str().ok_or_else(failed)?.to_owned();
     tokio::task::spawn_blocking(move || scan_file(std::path::Path::new(&path), prior))
         .await
         .map_err(|_| failed())?
