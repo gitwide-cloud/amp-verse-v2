@@ -83,11 +83,11 @@ fn vault(peer: &Peer) -> Result<keyring::Entry> {
     keyring::Entry::new("cloud.gitwide.ampverse.device", &peer.device).map_err(|_| failed())
 }
 #[cfg(target_os = "android")]
-type MobileVault = Box<dyn Fn(Value) -> Option<String> + Send + Sync>;
+type MobileVault = Box<dyn Fn(Value) -> Option<String> + Send + std::marker::Sync>;
 #[cfg(target_os = "android")]
 static MOBILE_VAULT: std::sync::OnceLock<MobileVault> = std::sync::OnceLock::new();
 #[cfg(target_os = "android")]
-pub fn register_vault(f: impl Fn(Value) -> Option<String> + Send + Sync + 'static) {
+pub fn register_vault(f: impl Fn(Value) -> Option<String> + Send + std::marker::Sync + 'static) {
     let _ = MOBILE_VAULT.set(Box::new(f));
 }
 #[cfg(target_os = "android")]
