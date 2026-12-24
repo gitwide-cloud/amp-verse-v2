@@ -7,7 +7,7 @@ use std::{
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 // Resolve the local pin through Core even when the paired host is offline.
-async fn source(ctx: &Ctx) -> Result<String, ApiError> {
+pub(super) async fn source(ctx: &Ctx) -> Result<String, ApiError> {
     match ctx.ask("server", "catalog_source", json!({})).await {
         Outcome::Ok(Value::String(id))
             if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) =>

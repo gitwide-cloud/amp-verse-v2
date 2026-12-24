@@ -15,6 +15,7 @@ mod catalog;
 mod journal;
 mod metadata;
 mod network;
+mod paired;
 mod scans;
 pub use scans::set_scan_logger;
 mod search;
@@ -71,6 +72,7 @@ struct Location {
     modified: Option<SystemTime>,
 }
 struct Index {
+    label: Option<String>,
     privacy: visibility::Policy,
     skipped: std::collections::HashSet<String>,
     docs: Vec<amp_search::Doc>,
@@ -89,6 +91,7 @@ impl Default for Index {
                     tracks: vec![],
                 },
             },
+            label: None,
             locations: vec![],
             skipped: Default::default(),
             docs: vec![],
@@ -195,7 +198,13 @@ impl Index {
                     .iter()
                     .any(|c| c.extensions.get("manual") == Some(&Value::Bool(true))),
             analysis: analysis::state(p),
-            on: vec!["This PC".into()],
+            on: vec![self.label.clone().unwrap_or_else(|| {
+                if cfg!(target_os = "android") {
+                    "This phone".into()
+                } else {
+                    "This PC".into()
+                }
+            })],
             art: loc.art.as_deref().map(str::to_owned),
             matched: Match::Exact,
             id: loc.id.clone(),
@@ -264,6 +273,11 @@ fn camelot(p: &data::Preparation) -> Option<String> {
 }
 #[derive(Default)]
 pub struct LibraryEngine {
+    paired: paired::Paired,
+    generation: u64,
+    pending: Option<tokio::sync::oneshot::Receiver<paired::Paired>>,
+    comparison: Option<tokio::task::JoinHandle<()>>,
+    refresh: Option<tokio::task::JoinHandle<()>>,
     scans: scans::Queue,
     cached_pages: catalog::PageIndex,
     shared_order: Option<(String, Vec<usize>)>,
@@ -284,13 +298,20 @@ impl LibraryEngine {
             .filter(|s| matches!(s, Analysis::Done | Analysis::Yours | Analysis::NewCues))
             .count();
         let waiting = states.filter(|s| matches!(s, Analysis::Waiting)).count();
+        let (extra, bytes) = self.paired.totals(&self.index);
         json!(Stats {
-            devices: 1,
+            devices: 1 + usize::from(!self.paired.source.is_empty()),
             analysed: (analysed > 0).then_some(analysed),
             waiting,
             folders: self.folders.len(),
-            songs: self.index.locations.len(),
-            total_size: self.index.locations.iter().map(|l| l.size).sum(),
+            songs: self.index.locations.len() + extra,
+            total_size: self
+                .index
+                .locations
+                .iter()
+                .map(|l| l.size)
+                .sum::<u64>()
+                .saturating_add(bytes),
             last_scan: self.last_scan
         })
     }
@@ -338,6 +359,28 @@ impl LibraryEngine {
             "find_music" => browse::find_music(self.folders.clone(), ctx.data_dir()).await,
             "browse" => browse::browse(parse(p)?, self.folders.clone(), ctx).await,
             "scan_apply" if matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="library") => {
+                Ok(Value::Null)
+            }
+            "attach_catalog" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
+                self.attach(ctx, p)
+            }
+            "publish_copies" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library") => {
+                self.apply_copies(p, ctx)
+            }
+            "publish_catalog" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library") =>
+            {
+                if p["generation"] == self.generation
+                    && let Some(mut rx) = self.pending.take()
+                    && let Ok(remote) = rx.try_recv()
+                {
+                    self.paired = remote;
+                    self.compare_copies(ctx);
+                    self.cached_pages = Default::default();
+                    ctx.announce(
+                        "library.changed",
+                        json!({"added":[],"removed":[],"changed":[]}),
+                    );
+                }
                 Ok(Value::Null)
             }
             "scans" => Ok(self.jobs()),
@@ -611,6 +654,9 @@ impl LibraryEngine {
                 }
                 Ok(json!({"songs":songs,"total":total}))
             }
+            "songs" if !self.paired.source.is_empty() && matches!(req.origin, Origin::LocalUi) => {
+                self.paired.songs(&self.index, parse(p)?)
+            }
             "songs" => {
                 let Songs {
                     skip,
@@ -652,6 +698,11 @@ impl LibraryEngine {
             }
             "song" => {
                 let SongParams { id } = parse(p)?;
+                if matches!(req.origin, Origin::LocalUi)
+                    && let Some(row) = self.paired.song(&id)
+                {
+                    return Ok(row);
+                }
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
                 // Server uses song for both paired-device existence checks and streaming.
@@ -836,6 +887,9 @@ impl Engine for LibraryEngine {
                 "set_cues",
                 "artwork",
                 "stats",
+                "attach_catalog",
+                "publish_copies",
+                "publish_catalog",
                 "sync_catalog",
                 "cached_catalog",
                 "apply_analysis",
@@ -869,7 +923,14 @@ impl Engine for LibraryEngine {
                 }
                 if matches!(
                     name,
-                    "skipped" | "share_catalog" | "scan_apply" | "match" | "ids_for_paths"
+                    "attach_catalog"
+                        | "publish_copies"
+                        | "publish_catalog"
+                        | "skipped"
+                        | "share_catalog"
+                        | "scan_apply"
+                        | "match"
+                        | "ids_for_paths"
                 ) {
                     spec.allowed = vec![OriginKind::Engine];
                 }
@@ -928,6 +989,12 @@ impl Engine for LibraryEngine {
         }
     }
     async fn stop(&mut self) {
+        if let Some(task) = self.comparison.take() {
+            task.abort()
+        }
+        if let Some(job) = self.refresh.take() {
+            job.abort()
+        }
         self.scans = Default::default();
     }
 }

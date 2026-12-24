@@ -593,6 +593,9 @@ impl LibraryEngine {
                     ctx.announce("library.scan", event);
                     self.scans.active = None;
                     self.start_next(ctx);
+                    if self.scans.active.is_none() && !self.paired.source.is_empty() {
+                        self.compare_copies(ctx)
+                    }
                     return;
                 }
             }
