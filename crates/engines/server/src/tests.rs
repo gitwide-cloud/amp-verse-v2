@@ -544,3 +544,14 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
         ErrorCode::Denied
     );
 }
+
+#[test]
+fn mobile_vault_rejects_wrong_device_and_corrupt_secrets() {
+    use sha2::{Digest, Sha256};
+    let key = auth::device_key().unwrap();
+    let id = format!("{:x}", Sha256::digest(key.verifying_key().as_bytes()));
+    let encoded = STANDARD.encode(key.to_bytes());
+    assert!(restore_device_key(&id, encoded.clone()).is_ok());
+    assert!(restore_device_key("other", encoded).is_err());
+    assert!(restore_device_key(&id, "invalid".into()).is_err());
+}

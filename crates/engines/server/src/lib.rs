@@ -82,6 +82,32 @@ pub struct Server {
 fn vault(peer: &Peer) -> Result<keyring::Entry> {
     keyring::Entry::new("cloud.gitwide.ampverse.device", &peer.device).map_err(|_| failed())
 }
+#[cfg(target_os = "android")]
+type MobileVault = Box<dyn Fn(Value) -> Option<String> + Send + Sync>;
+#[cfg(target_os = "android")]
+static MOBILE_VAULT: std::sync::OnceLock<MobileVault> = std::sync::OnceLock::new();
+#[cfg(target_os = "android")]
+pub fn register_vault(f: impl Fn(Value) -> Option<String> + Send + Sync + 'static) {
+    let _ = MOBILE_VAULT.set(Box::new(f));
+}
+#[cfg(target_os = "android")]
+fn mobile_key(peer: &Peer, key: Option<&SigningKey>) -> Result<SigningKey> {
+    let encoded = MOBILE_VAULT.get().ok_or_else(failed)?(
+        json!({"device":peer.device,"save":key.map(|k|STANDARD.encode(k.to_bytes()))}),
+    )
+    .ok_or_else(failed)?;
+    restore_device_key(&peer.device, encoded)
+}
+#[cfg(any(test, target_os = "android"))]
+fn restore_device_key(device: &str, encoded: String) -> Result<SigningKey> {
+    use sha2::{Digest, Sha256};
+    let bytes = STANDARD.decode(encoded).map_err(|_| failed())?;
+    let restored = SigningKey::from_bytes(&bytes.try_into().map_err(|_| failed())?);
+    if format!("{:x}", Sha256::digest(restored.verifying_key().as_bytes())) != device {
+        return Err(failed());
+    }
+    Ok(restored)
+}
 impl Server {
     pub fn new(host: bool) -> Self {
         Self {
@@ -143,7 +169,7 @@ impl Server {
         Ok(json!({"device":device}))
     }
     async fn connect(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
-        if self.host || cfg!(target_os = "android") {
+        if self.host {
             return Err(denied());
         }
         let Connect {
@@ -168,6 +194,8 @@ impl Server {
             .set_secret(&key.to_bytes())
             .map_err(|_| failed())?;
         let mut s = ctx.settings().get();
+        #[cfg(target_os = "android")]
+        mobile_key(&peer, Some(&key))?;
         s["peer"] = json!(peer);
         // Pairing a different server invalidates the previous server's fallback.
         s["remote"] = Value::Null;
@@ -555,6 +583,13 @@ impl Engine for Server {
                 self.key = Some(SigningKey::from_bytes(
                     &bytes.try_into().map_err(|_| failed())?,
                 ));
+            }
+            #[cfg(target_os = "android")]
+            {
+                let Ok(key) = mobile_key(&peer, None) else {
+                    return Ok(());
+                };
+                self.key = Some(key);
             }
             self.peer = Some(peer);
         }
