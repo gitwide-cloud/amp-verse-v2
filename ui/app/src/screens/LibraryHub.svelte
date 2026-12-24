@@ -25,7 +25,7 @@
     {#each shown as t}<a href="#/library/{t.id}" class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
   </nav>
   <div class="body">
-    {#if tab === 'songs' || tab === 'folders'}<LibrarySetup />{/if}
+    {#if tab === 'songs'}<LibrarySetup />{/if}
     {#if tab === 'songs'}<Library {onstats} />
     {:else if tab === 'playlists'}<Playlists />
     {:else if tab === 'analysis'}<div class="pad"><Analysis /></div>
