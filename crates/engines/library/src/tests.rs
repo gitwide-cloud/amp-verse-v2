@@ -149,6 +149,22 @@ async fn folder_scan_search_edit_and_reopen() {
     first.params["offset"] = json!(0);
     let visible = e.run(first, &c).await.unwrap();
     assert_eq!(visible["total"], 17);
+    let mut browse = share("server");
+    browse.method = "songs".into();
+    browse.params = json!({"offset":0,"limit":50});
+    let page = e.run(browse, &c).await.unwrap();
+    assert_eq!(page["total"], 17);
+    assert!(
+        page["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["path"] == "")
+    );
+    let mut art = share("server");
+    art.method = "artwork".into();
+    art.params = json!({"id":hidden[0],"size":256});
+    assert_eq!(e.run(art, &c).await.unwrap_err().code, ErrorCode::NotFound);
     let mut stream = share("server");
     stream.method = "song".into();
     stream.params = json!({"id":hidden[0]});

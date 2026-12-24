@@ -628,13 +628,18 @@ impl LibraryEngine {
                     &query.unwrap_or_default(),
                     &sort.unwrap_or_default(),
                 );
+                let shared =
+                    matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
+                if shared {
+                    rows.retain(|(i, _)| self.index.privacy.shared(&self.index.locations[*i].id));
+                }
                 if let Some(skip) = skip {
                     rows.retain(|(i, _)| {
                         self.index.skipped.contains(&self.index.locations[*i].id) == skip
                     });
                 }
                 Ok(json!(Page {
-                    did_you_mean,
+                    did_you_mean: if shared { None } else { did_you_mean },
                     total: rows.len(),
                     songs: rows
                         .into_iter()
@@ -642,6 +647,9 @@ impl LibraryEngine {
                         .take(limit)
                         .map(|(i, score)| {
                             let mut row = self.index.row(i);
+                            if shared {
+                                row.path.clear();
+                            }
                             if score.fuzzy() {
                                 row.matched = Match::Fuzzy;
                             }
@@ -670,6 +678,11 @@ impl LibraryEngine {
             }
             "artwork" => {
                 let Artwork { id, size } = parse(p)?;
+                if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server")
+                    && !self.index.privacy.shared(&id)
+                {
+                    return Err(missing());
+                }
                 let i = self.index.lookup(&id)?;
                 if !(1..=1024).contains(&size) {
                     return Err(bad());

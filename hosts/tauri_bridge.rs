@@ -90,7 +90,7 @@ pub fn run() {
             .plugin(tauri_plugin_dialog::init())
             .manage(taskbar::Frames::default())
             .invoke_handler({
-            let main=tauri::generate_handler![
+            let main: fn(tauri::ipc::Invoke<tauri::Wry>)->bool=tauri::generate_handler![
                 api_send, open_server_ui, opened::take_opened_file,
                 pick_folder,
                 taskbar::set_taskbar_icon

@@ -179,11 +179,35 @@ impl Site {
         }
         StatusCode::NOT_FOUND.into_response()
     }
-    async fn serve(self, mut ws: WebSocket, cookie: String, ip: IpAddr) {
-        let mut tick = tokio::time::interval(Duration::from_millis(500));
+    async fn serve(self, ws: WebSocket, cookie: String, ip: IpAddr) {
+        tokio::select! {
+            _=self.messages(ws,&cookie,ip)=>{},
+            _=async {
+                while self.session(&cookie,ip).is_some(){tokio::time::sleep(Duration::from_millis(350)).await}
+            }=>{}
+        }
+    }
+    async fn messages(&self, mut ws: WebSocket, cookie: &str, ip: IpAddr) {
+        use tokio::sync::broadcast::error::RecvError;
+        let Some(mut events) = launcher::web_events() else {
+            return;
+        };
+        let mut topics = std::collections::HashSet::<String>::new();
+
         loop {
             let frame = tokio::select! {
-                _=tick.tick()=>{if self.session(&cookie,ip).is_none(){break} continue},
+                event=events.recv()=>{
+                    match event{
+                        Ok(event) if event_allowed(&event.topic,&topics)=>{
+                            if self.session(cookie,ip).is_none(){break}
+                            let Ok(data)=serde_json::to_string(&Envelope::Announcement(event)) else{break};
+                            if ws.send(Message::Text(data.into())).await.is_err(){break}
+                        }
+                        Err(RecvError::Closed)=>break,
+                        _=>{}
+                    }
+                    continue
+                },
                 frame=ws.recv()=>frame,
             };
             let Some(Ok(Message::Text(text))) = frame else {
@@ -191,15 +215,29 @@ impl Site {
             };
             let request = match serde_json::from_str::<Envelope>(&text) {
                 Ok(Envelope::Request(req)) => req,
-                Ok(Envelope::Subscribe { .. } | Envelope::Unsubscribe { .. }) => continue,
+                Ok(Envelope::Subscribe { topics: requested }) => {
+                    if topics.len() + requested.len() > 512
+                        || requested.iter().any(|s| s.len() > 128)
+                    {
+                        break;
+                    }
+                    topics.extend(requested);
+                    continue;
+                }
+                Ok(Envelope::Unsubscribe { topics: requested }) => {
+                    for topic in requested {
+                        topics.remove(&topic);
+                    }
+                    continue;
+                }
                 _ => break,
             };
-            let Some(session) = self.session(&cookie, ip) else {
+            let Some(session) = self.session(cookie, ip) else {
                 break;
             };
             let id = request.id;
             let result = self.dispatch(&session, request, ip).await;
-            if self.session(&cookie, ip).is_none() {
+            if self.session(cookie, ip).is_none() {
                 break;
             }
             let Ok(text) = serde_json::to_string(&Envelope::Reply(Reply {
@@ -216,14 +254,73 @@ impl Site {
     async fn dispatch(&self, s: &Session, req: Request, ip: IpAddr) -> Outcome {
         let engine = req.engine.as_str();
         let method = req.method.as_str();
+        // This view can never own the host's first-run setup.
+        if (engine, method) == ("core", "setup_status") {
+            return Outcome::Ok(json!({"done":true}));
+        }
+        if (engine, method) == ("server", "remote_status") {
+            return Outcome::Ok(
+                json!({"host":true,"paired":true,"admin":s.admin,"name":discovery::name(&self.ctx),"admin_set":self.ctx.data_dir().join(PASSWORD_FILE).exists()}),
+            );
+        }
         if member_allowed(engine, method) {
-            return self.ctx.ask(engine, method, req.params).await;
+            // Preserve the existing controller checks and Remote's narrow playback
+            // method list. Native files and credentials are never parameters here.
+            if matches!(engine, "dj" | "dj.ai") || (engine == "player" && method != "set_queue") {
+                return self.ctx.ask("remote","apply_control",json!({"ip":ip,"controller":true,"command":{"engine":engine,"method":method,"params":req.params}})).await;
+            }
+            let mut result = self.ctx.ask(engine, method, req.params).await;
+            if (engine, method) == ("library", "song")
+                && let Outcome::Ok(Value::Object(song)) = &mut result
+            {
+                song.remove("path");
+            }
+            return result;
         }
         if s.admin && admin_allowed(engine, method) {
             return self.ctx.ask("server","web_admin",json!({"device":s.device,"ip":ip,"engine":engine,"method":method,"params":req.params})).await;
         }
         Outcome::Error(denied())
     }
+}
+fn event_allowed(topic: &str, subscriptions: &std::collections::HashSet<String>) -> bool {
+    matches!(
+        topic,
+        "player.state"
+            | "player.position"
+            | "player.queue"
+            | "library.changed"
+            | "playlists.changed"
+            | "dj.decks"
+            | "dj.ai.plan"
+            | "dj.ai.requests"
+    ) && subscriptions.iter().any(|s| {
+        s == topic
+            || s.strip_suffix(".*").is_some_and(|prefix| {
+                topic
+                    .strip_prefix(prefix)
+                    .is_some_and(|end| end.starts_with('.'))
+            })
+    })
+}
+#[test]
+fn subscriptions_never_include_admin_or_host_messages() {
+    let patterns = [
+        "player.*",
+        "host.*",
+        "server.*",
+        "core.*",
+        "library.changed",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert!(event_allowed("player.position", &patterns));
+    assert!(event_allowed("library.changed", &patterns));
+    assert!(!event_allowed("server.launcher", &patterns));
+    assert!(!event_allowed("host.open_file", &patterns));
+    assert!(!event_allowed("core.engines", &patterns));
+    assert!(!event_allowed("dj.decks", &patterns));
 }
 fn member_allowed(engine: &str, method: &str) -> bool {
     matches!(
@@ -255,7 +352,7 @@ fn member_allowed(engine: &str, method: &str) -> bool {
                     | "cue"
                     | "sync"
                     | "set_tempo"
-                    | "set_key_lock"
+                    | "set_filter"
                     | "set_eq"
                     | "set_fader"
                     | "set_crossfader"
@@ -285,6 +382,9 @@ impl Server {
         {
             return Err(denied());
         }
+        // Only registered LAN controllers have passwordless control rights.
+        // A sync partner cannot escalate those rights by opening a web view.
+        let role = self.registry()?.controller(&device)?.ok_or_else(denied)?;
         let mut address = self.listener.as_ref().ok_or_else(failed)?.address;
         address.set_port(18793);
         if !discovery::same_lan(address.ip()) {
@@ -304,8 +404,7 @@ impl Server {
                     .map_err(|_| failed())??;
             self.web = Some(Gateway::start(ctx.clone(), address, identity).await?);
         }
-        let admin = self.sessions.contains(&device)
-            || self.registry()?.controller(&device)?.as_deref() == Some("admin");
+        let admin = self.sessions.contains(&device) || role == "admin";
         self.web
             .as_ref()
             .ok_or_else(failed)?

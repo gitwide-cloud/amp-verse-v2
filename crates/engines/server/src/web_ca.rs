@@ -137,6 +137,47 @@ fn per_install_authority_survives_restart_but_leaf_changes() {
     let second = issue(tmp.path(), "Office", ip).unwrap();
     assert_eq!(first.root, second.root);
     assert_ne!(first.leaf, second.leaf);
+    use tokio_rustls::rustls::{
+        RootCertStore,
+        client::{WebPkiServerVerifier, danger::ServerCertVerifier},
+        pki_types::{ServerName, UnixTime},
+    };
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(STANDARD.decode(&first.root).unwrap()))
+        .unwrap();
+    let verifier = WebPkiServerVerifier::builder_with_provider(
+        std::sync::Arc::new(roots),
+        transport::provider(),
+    )
+    .build()
+    .unwrap();
+    let leaf = CertificateDer::from(STANDARD.decode(&second.leaf).unwrap());
+    verifier
+        .verify_server_cert(
+            &leaf,
+            &[],
+            &ServerName::IpAddress(ip.into()),
+            &[],
+            UnixTime::now(),
+        )
+        .unwrap();
+    let ca = Authority::load(tmp.path(), "Office").unwrap();
+    let key = KeyPair::try_from(ca.key).unwrap();
+    let issuer = Authority::params(&ca.name, ca.created)
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let bad_name = CertificateParams::new(vec!["example.com".to_owned()])
+        .unwrap()
+        .signed_by(&KeyPair::generate().unwrap(), &issuer, &key)
+        .unwrap();
+    let public = ServerName::try_from("example.com").unwrap();
+    assert!(
+        verifier
+            .verify_server_cert(bad_name.der(), &[], &public, &[], UnixTime::now())
+            .is_err()
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

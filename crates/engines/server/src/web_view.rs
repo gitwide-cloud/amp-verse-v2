@@ -157,7 +157,7 @@ impl View {
             return false;
         }
         h.get(header::HOST)
-            .is_some_and(|v| v == self.local.to_string())
+            .is_some_and(|v| v == self.local.to_string().as_str())
     }
     fn authorized(&self, h: &HeaderMap) -> bool {
         self.local(h)
@@ -230,11 +230,7 @@ async fn file(State(view): State<Arc<View>>, h: HeaderMap, uri: Uri) -> Response
     response
 }
 async fn api(State(view): State<Arc<View>>, h: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    if !view.authorized(&h)
-        || !h
-            .get(header::ORIGIN)
-            .is_some_and(|v| v == format!("http://{}", view.local))
-    {
+    if !view.authorized(&h) || !h.contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade

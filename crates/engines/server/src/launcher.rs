@@ -7,6 +7,9 @@ use std::{
 
 pub trait LauncherHost: Send + std::marker::Sync {
     fn snapshot(&self) -> Value;
+    fn web_events(&self) -> Option<tokio::sync::broadcast::Receiver<Announcement>> {
+        None
+    }
     fn web_asset(&self, _path: &str) -> Option<(String, Vec<u8>)> {
         None
     }
@@ -14,6 +17,9 @@ pub trait LauncherHost: Send + std::marker::Sync {
     fn replace(&self, listener: TcpListener);
 }
 static HOST: OnceLock<std::sync::Arc<dyn LauncherHost>> = OnceLock::new();
+pub(super) fn web_events() -> Option<tokio::sync::broadcast::Receiver<Announcement>> {
+    HOST.get()?.web_events()
+}
 pub(super) fn web_asset(path: &str) -> Option<(String, Vec<u8>)> {
     HOST.get()?.web_asset(path)
 }
