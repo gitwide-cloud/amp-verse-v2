@@ -87,7 +87,9 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
         .await
         .map_err(|_| io::Error::other("Demo engine failed to start"))?;
     #[cfg(feature = "lite")]
-    core.install(amp_library::LibraryEngine::default)
+    let events = core.subscribe();
+    #[cfg(feature = "lite")]
+    core.install(move || amp_library::LibraryEngine::with_events(events.resubscribe()))
         .await
         .map_err(|_| io::Error::other("Library failed to start"))?;
     #[cfg(feature = "lite")]
