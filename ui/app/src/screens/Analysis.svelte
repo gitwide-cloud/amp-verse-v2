@@ -30,9 +30,14 @@
   async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done; await load() } catch (e) { note = (e as Error).message } finally { busy = false } }
   const analyzeAll = analyseWaiting
   const saveSetup = (online: boolean, extra: Record<string, unknown> = {}) => act(async () => {
+    try {
     const k = key.trim()
     setup = await call<Setup>('genius', 'setup', { online, write_tags: setup?.write_tags ?? false, organize: setup?.organize ?? false, ...(k ? { key: k } : {}), ...extra })
     key = ''
+    } catch (e) {
+      if (/invalid api key/i.test((e as Error).message)) throw new Error('AcoustID didn\'t accept that key. It needs an application key (Register an application below), not the key from your account page.')
+      throw e
+    }
   }, online && key.trim() ? 'Key works ✓' : 'Saved.')
 </script>
 
@@ -59,10 +64,11 @@
         {#if setup.online}
           <p class="amp-help">AcoustID key: <b>{setup.key === 'set' ? 'set ✓' : 'not set'}</b>. Without it, songs with good tags are still found; messy files need the key.</p>
           <div class="row">
-            <input class="amp-field" placeholder="Paste your AcoustID key" bind:value={key} autocomplete="off" />
+            <input class="amp-field" placeholder="Paste your AcoustID application key" type="password" bind:value={key} autocomplete="off" />
             <button class="amp-btn primary" disabled={busy || !key.trim()} onclick={() => saveSetup(true)}>Check and save</button>
           </div>
-          <a class="link" href={setup.registration_url} target="_blank" rel="noreferrer">Get a free key ↗</a>
+          <p class="amp-help">Use an <b>application</b> key: on AcoustID choose <i>Register an application</i>, name it "AMP Verse", and copy the key it gives you. The key on your AcoustID account page is a different one and won't work here.</p>
+          <a class="link" href={setup.registration_url} target="_blank" rel="noreferrer">Register an application (free) ↗</a>
           <label class="check"><input type="checkbox" checked={setup.write_tags} disabled={busy} onchange={e => saveSetup(true, { write_tags: e.currentTarget.checked })} /> Write tags into the files</label>
           <label class="check"><input type="checkbox" checked={setup.organize} disabled={busy} onchange={e => saveSetup(true, { organize: e.currentTarget.checked })} /> Rename and sort files</label>
         {/if}
