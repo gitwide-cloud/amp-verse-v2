@@ -17,6 +17,7 @@ full = ["amp-common/full"]
 server = ["amp-common/server", "dj"]
 
 [dependencies]
+amp-process = { path = "../../crates/amp-process" }
 reqwest = { version = "0.13", default-features = false }
 amp-api = { path = "../../crates/amp-api" }
 amp-core = { path = "../../crates/amp-core" }

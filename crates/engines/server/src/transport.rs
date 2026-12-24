@@ -88,11 +88,9 @@ mod storage {
 
     #[cfg(windows)]
     fn protect(path: &Path, directory: bool) -> Result<(), ApiError> {
-        use std::{os::windows::process::CommandExt, process::Command};
         let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(failed)?)
             .join("System32");
-        let who = Command::new(system.join("whoami.exe"))
-            .creation_flags(0x08000000)
+        let who = amp_process::command(system.join("whoami.exe"))
             .args(["/user", "/fo", "csv", "/nh"])
             .output()
             .map_err(|_| failed())?;
@@ -114,8 +112,7 @@ mod storage {
         } else {
             format!("*{sid}:F")
         };
-        let status = Command::new(system.join("icacls.exe"))
-            .creation_flags(0x08000000)
+        let status = amp_process::command(system.join("icacls.exe"))
             .arg(path)
             .args(["/inheritance:r", "/grant:r", &grant])
             .output()

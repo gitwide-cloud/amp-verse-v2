@@ -1,4 +1,4 @@
-use std::{fs, process::Command};
+use std::fs;
 
 #[test]
 fn pack_and_check_never_execute_or_overwrite() {
@@ -15,7 +15,7 @@ fn pack_and_check_never_execute_or_overwrite() {
         .write_image_data(&vec![0; 256 * 256])
         .unwrap();
     let out = temp.path().join("counter.ampaddon");
-    let run = || Command::new(env!("CARGO_BIN_EXE_amp-addon"));
+    let run = || amp_process::command(env!("CARGO_BIN_EXE_amp-addon"));
     let pack = || {
         run()
             .arg("pack")
@@ -79,7 +79,7 @@ fn pack_and_check_never_execute_or_overwrite() {
 fn starter_creates_a_new_project_only() {
     let dir = tempfile::tempdir().unwrap();
     let create = |id: &str| {
-        Command::new(env!("CARGO_BIN_EXE_amp-addon"))
+        amp_process::command(env!("CARGO_BIN_EXE_amp-addon"))
             .current_dir(dir.path())
             .args(["new", id, "--kind", "engine,screen.web"])
             .output()

@@ -82,6 +82,20 @@ pub async fn run(path: &Path, call: Option<(&str, Value)>) -> Result<(), String>
         }
         eprintln!("{}", amp_addons::permissions::TRUST_NOTICE);
         ask(&core, "addons", "enable", json!({"id":id})).await?;
+        if std::env::var_os("AMP_CI_CHECK_CONSOLE").is_some() {
+            let mut started = false;
+            for _ in 0..100 {
+                let output = ask(&core, "addons", "output", json!({"id":id})).await?;
+                if output["lines"][0]["text"] == "Starting add-on" {
+                    started = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            if !started {
+                return Err("Missing startup line".into());
+            }
+        }
         let reply = match call {
             Some((method, params)) => ask(&core, id, method, params).await,
             None => Ok(json!({"id":id,"running":true})),

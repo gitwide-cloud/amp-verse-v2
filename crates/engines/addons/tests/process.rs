@@ -20,6 +20,7 @@ async fn main() {
         assert_eq!(env::var("AMP_ADDON_API").unwrap(), "1");
         assert!(env::var_os("PATH").is_none());
         eprintln!("diagnostic-private-fixture");
+        eprintln!("Starting add-on");
         let data = std::path::PathBuf::from(env::var_os("AMP_ADDON_DATA").unwrap());
         let manifest: Value = serde_json::from_slice(&fs::read("addon.json").unwrap()).unwrap();
         let mut lines = io::stdin().lock().lines();
@@ -291,6 +292,19 @@ async fn manager_roundtrip(exe: &std::path::Path, entry: &str, mut manifest: ser
         .await
         .outcome;
     assert_eq!(outcome, Outcome::Ok(json!("denied")));
+    let lines = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let output = call(&core, "output", target.clone()).await;
+            if !output["lines"][1].is_null() {
+                break output;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(lines["lines"][0]["text"], "[redacted]");
+    assert_eq!(lines["lines"][1]["text"], "Starting add-on");
     let log = call(&core, "log", target.clone()).await;
     assert_eq!(log[0]["method"], "core.ping");
     assert_eq!(log[0]["outcome"], "denied");

@@ -11,7 +11,6 @@ fn secrets(dir: &Path) -> Result<PathBuf> {
 }
 #[cfg(windows)]
 fn restrict(dir: &Path) -> Result<()> {
-    use std::{os::windows::process::CommandExt, process::Command};
     let bin = PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(failed)?).join("System32");
     // /grant:r alone preserves explicit ACEs for other principals. Replace the DACL,
     // then re-read it before writing even a temporary credential.
@@ -31,8 +30,7 @@ if (!$actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or
     [int]$rules[0].InheritanceFlags -ne 3 -or [int]$rules[0].PropagationFlags -ne 0 -or
     $rules[0].FileSystemRights -ne 'FullControl') { exit 1 }
 "#;
-    let status = Command::new(bin.join(r"WindowsPowerShell\v1.0\powershell.exe"))
-        .creation_flags(0x08000000)
+    let status = amp_process::command(bin.join(r"WindowsPowerShell\v1.0\powershell.exe"))
         .env_remove("AMP_ACOUSTID_KEY")
         .env("AMP_KEY_DIRECTORY", dir)
         .args(["-NoProfile", "-NonInteractive", "-Command", script])

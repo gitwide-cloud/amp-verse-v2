@@ -51,27 +51,83 @@ impl Drop for Process {
     }
 }
 
-async fn drain(mut pipe: tokio::process::ChildStderr, core: amp_core::Core, id: EngineId) {
+async fn drain(mut pipe: tokio::process::ChildStderr, core: Option<amp_core::Core>, id: EngineId) {
     use tokio::io::AsyncReadExt;
     let mut buffer = [0; 8192];
-    let mut interval = tokio::time::interval(Duration::from_secs(1));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut line = Vec::new();
+    let mut last = None::<std::time::Instant>;
     let mut bytes = 0u64;
     loop {
-        tokio::select! {
-            n=pipe.read(&mut buffer)=>match n{
-                Ok(0)|Err(_)=>break,
-                Ok(n)=>bytes=bytes.saturating_add(n as u64),
-            },
-            _=interval.tick(),if bytes>0=>{
-                core.addon_stderr(&id,bytes);
-                bytes=0;
+        let count = pipe.read(&mut buffer).await.unwrap_or_default();
+        let mut lines = vec![];
+        for &byte in &buffer[..count] {
+            if byte == b'\n' {
+                lines.push(std::mem::take(&mut line));
+            } else if line.len() <= 1024 {
+                line.push(byte);
             }
         }
+        if count == 0 && !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        bytes += count as u64;
+        if let Some(core) = &core {
+            let metric = if bytes > 0
+                && (count == 0 || last.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)))
+            {
+                last = Some(std::time::Instant::now());
+                std::mem::take(&mut bytes)
+            } else {
+                0
+            };
+            if metric > 0 || !lines.is_empty() {
+                let core = core.clone();
+                let id = id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if metric > 0 {
+                        core.addon_stderr(&id, metric);
+                    }
+                    if !lines.is_empty() {
+                        core.record_output(&id, lines);
+                    }
+                })
+                .await;
+            }
+        }
+        if count == 0 {
+            break;
+        }
     }
-    if bytes > 0 {
-        core.addon_stderr(&id, bytes);
+}
+
+#[cfg(all(windows, debug_assertions))]
+fn check_windows(pid: u32) -> Result<(), &'static str> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(callback: extern "system" fn(isize, isize) -> i32, data: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetClassNameW(hwnd: isize, name: *mut u16, len: i32) -> i32;
     }
+    extern "system" fn inspect(hwnd: isize, target: isize) -> i32 {
+        let mut owner = 0;
+        let mut name = [0; 128];
+        // SAFETY: EnumWindows supplies a window handle and both outputs live for the call.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut owner);
+            if owner == target as u32 {
+                let n = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32);
+                if String::from_utf16_lossy(&name[..n as usize]) == "ConsoleWindowClass" {
+                    return 0;
+                }
+            }
+        }
+        1
+    }
+    // SAFETY: synchronous enumeration, no borrowed callback data.
+    if unsafe { EnumWindows(inspect, pid as isize) } == 0 {
+        return Err("Unexpected console window");
+    }
+    Ok(())
 }
 
 impl Process {
@@ -93,7 +149,6 @@ impl Process {
         core: Option<amp_core::Core>,
         official: Option<amp_api::EngineId>,
     ) -> Result<Self, &'static str> {
-        let capture = core.is_some();
         let platform = platform()?;
         let install = install.to_owned();
         let data = data.to_owned();
@@ -143,7 +198,7 @@ impl Process {
             {
                 return Err(INVALID);
             }
-            let mut command = Command::new(exe);
+            let mut command = Command::from(amp_core::process::command(exe));
             command
                 .current_dir(root)
                 .env_clear()
@@ -152,11 +207,7 @@ impl Process {
                 .env("AMP_ADDON_API", API.to_string())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(if capture {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                })
+                .stderr(Stdio::piped())
                 .kill_on_drop(true);
             Ok((command, package.id))
         })
@@ -166,8 +217,7 @@ impl Process {
         let diagnostics = child
             .stderr
             .take()
-            .zip(core)
-            .map(|(pipe, core)| tokio::spawn(drain(pipe, core, id.clone())));
+            .map(|pipe| tokio::spawn(drain(pipe, core, id.clone())));
         let input = child.stdin.take().ok_or(START)?;
         let output = Reader::new(BufReader::new(child.stdout.take().ok_or(START)?));
         let hello = request(
@@ -198,6 +248,10 @@ impl Process {
         timeout(Duration::from_secs(5), handshake)
             .await
             .map_err(|_| "Add-on handshake timed out")??;
+        #[cfg(all(windows, debug_assertions))]
+        if std::env::var_os("AMP_CI_CHECK_CONSOLE").is_some() {
+            check_windows(process.child.id().ok_or(START)?)?;
+        }
         Ok(process)
     }
 

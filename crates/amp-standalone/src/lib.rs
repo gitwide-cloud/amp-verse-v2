@@ -65,6 +65,7 @@ pub fn run(name: &str, engines: Vec<Factory>) -> io::Result<()> {
         .block_on(session(name, engines))
 }
 async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
+    eprintln!("Starting add-on");
     let id = env::var("AMP_ADDON_ID").map_err(|_| invalid())?;
     let dir = PathBuf::from(env::var_os("AMP_ADDON_DATA").ok_or_else(invalid)?);
     let manifest: Value = serde_json::from_slice(&std::fs::read("addon.json")?)?;
@@ -94,6 +95,7 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
         }),
     )
     .await?;
+    eprintln!("Ready");
     loop {
         tokio::select! {
         event=events.recv(), if id=="bookshelf"=>{
@@ -124,6 +126,7 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
         Some(result)=tasks.join_next()=>send(&mut output,&Envelope::Reply(result.map_err(|_|invalid())?)).await?,
         }
     }
+    eprintln!("Stopping add-on");
     core.stop().await;
     Ok(())
 }

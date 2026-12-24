@@ -445,7 +445,9 @@ The manager announces `addons.changed` with the affected id and `addons.unavaila
 
 #### Add-on call history
 
-`addons.log {id}` is LocalUi only with a 5000 ms deadline. It returns at most 500 retained calls for the installed add-on, newest first. Each AddonCall has unix_ms, method, outcome and elapsed_ms. Only registered built-in method names are recorded. Unrecognized targets appear as unlisted. The host counts stderr bytes and discards the text to keep private diagnostics out of logs. The shared logs/addons.log rotates at 5 MB with two older files.
+`addons.log {id}` is LocalUi only with a 5000 ms deadline. It returns at most 500 retained calls for the installed add-on, newest first. Each AddonCall has unix_ms, method, outcome and elapsed_ms. Only registered built-in method names are recorded. Unrecognized targets appear as unlisted. The host counts stderr bytes in the shared logs/addons.log, which rotates at 5 MB with two older files.
+
+`addons.output {id, lines?}` is LocalUi only with a 5000 ms deadline. It returns `{lines: [{t, text}]}` in chronological order for this host session. The default is the latest 200 lines and the maximum is 500 per installed add-on. Each t is Unix milliseconds. The `addons.output {id, line}` event carries one such record, at most ten per second per add-on. Refresh with the method for the full recent history. The host strips ANSI color escapes, retains only recognized lifecycle messages (Starting add-on, Ready, Stopping add-on, Startup failed), and replaces all other stderr lines with [redacted]. Sanitized JSON lines rotate under `logs/addons/<id>.log` at 1 MB with two older files.
 
 ### Testing community engines
 

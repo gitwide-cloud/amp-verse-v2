@@ -74,7 +74,7 @@ pub(crate) async fn call(provider: &Provider, request: Value) -> Result<Value> {
     }
     let (prog, args) = split(provider)?;
 
-    let mut command = Command::new(&prog);
+    let mut command = Command::from(amp_process::command(&prog));
     command.env_clear();
     for name in ["SystemRoot", "TEMP", "TMP", "LANG", "SSL_CERT_FILE"] {
         if let Some(value) = std::env::var_os(name) {

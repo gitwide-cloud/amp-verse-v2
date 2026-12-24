@@ -49,6 +49,7 @@ jobs:
         shell: bash
         env:
           ID: ${{ matrix.id }}
+          AMP_CI_CHECK_CONSOLE: "1"
         run: |
           cargo build --locked -p amp-addon-cli
           mkdir manual-tests

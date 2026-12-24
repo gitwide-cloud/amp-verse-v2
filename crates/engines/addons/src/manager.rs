@@ -283,6 +283,13 @@ impl Manager {
             .ok_or_else(|| ApiError::new(ErrorCode::NotInstalled, "Add-on is not installed."))?;
         let p = approved(item, &id)?;
         match req.method.as_str() {
+            "output" => {
+                let query: crate::wire::OutputRequest =
+                    serde_json::from_value(req.params).map_err(|_| bad())?;
+                return Ok(
+                    json!({"lines":self.core.addon_output(&query.id,query.lines.unwrap_or(200).min(500) as usize)}),
+                );
+            }
             "log" => {
                 let core = self.core.clone();
                 let calls = tokio::task::spawn_blocking(move || core.addon_log(&id))
@@ -406,7 +413,7 @@ impl Engine for Manager {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
                 "list", "catalog", "install", "inspect", "import", "enable", "disable", "retry",
-                "grant", "remove", "log", "update",
+                "grant", "remove", "log", "output", "update",
             ]
             .into_iter()
             .map(|name| {
@@ -433,6 +440,7 @@ impl Engine for Manager {
             .collect(),
             topics: vec![
                 "addons.changed".into(),
+                "addons.output".into(),
                 "addons.unavailable".into(),
                 "addons.progress".into(),
                 "addons.update_ready".into(),

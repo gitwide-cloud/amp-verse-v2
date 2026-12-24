@@ -12,6 +12,7 @@ default = []
 knowledge-order-check = ["serde_json/preserve_order"]
 
 [dependencies]
+amp-process = { path = "../../../amp-process" }
 amp-search = {path="../../../amp-search"}
 ts-rs = "12"
 amp-dj-policy = { path = "../../../amp-dj-policy" }

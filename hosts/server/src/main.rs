@@ -207,7 +207,7 @@ async fn main() -> std::io::Result<()> {
                 println!("AMP Verse Server is already running at http://127.0.0.1:18790/");
                 #[cfg(windows)]
                 if std::env::var_os("AMP_TEST_PROFILE").is_none() {
-                    std::process::Command::new("explorer.exe")
+                    amp_process::command("explorer.exe")
                         .arg("http://127.0.0.1:18790/")
                         .status()?;
                 }

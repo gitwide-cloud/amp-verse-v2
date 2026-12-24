@@ -6,6 +6,23 @@ use ts_rs::TS;
 
 #[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct OutputRequest {
+    pub id: EngineId,
+    #[ts(optional)]
+    pub lines: Option<u32>,
+}
+#[derive(Serialize, TS)]
+pub struct OutputLine {
+    pub t: u64,
+    pub text: String,
+}
+#[derive(Serialize, TS)]
+pub struct Output {
+    pub lines: Vec<OutputLine>,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct Grant {
     pub id: EngineId,
     pub permission: String,
