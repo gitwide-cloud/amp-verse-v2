@@ -76,7 +76,7 @@ The scan_apply and share_catalog methods are engine-only. The song, songs and fo
 
 Search matches all query words without case sensitivity across v1 columns. See [sort fields](../crates/engines/library/src/search/SOURCES.md). Prefix a field with a minus sign for descending order. Song IDs use the registered ID when available and a path-derived ID otherwise. Moving an unregistered file changes its ID.
 
-`library.scan` reports job, folder, state, files_done, files_total (nullable), added, updated, removed, queued and an optional message. Saved folders scan in the background at startup. `library.changed` carries added, changed and removed ID arrays. Engines receive a separate context for each build profile. Edits use the v1 revision guard so concurrent writes cannot silently replace a newer preparation.
+`library.scan` reports job, folder, state, files_done, files_total (nullable), added, updated, removed, queued, skipped_folders, skipped_paths, skipped_files, code and message. The final event also carries changed (the updated count). If a subfolder cannot be read, the first three skipped paths are included, readable songs are still indexed and existing rows under the skipped folder are retained. Root failures report state failed with denied, not_found or failed. The server writes OS errors and paths at WARN level to its own log. Saved folders scan in the background at startup. `library.changed` carries added, changed and removed ID arrays. Engines receive a separate context for each build profile. Edits use the v1 revision guard so concurrent writes cannot silently replace a newer preparation.
 
 ## Player
 

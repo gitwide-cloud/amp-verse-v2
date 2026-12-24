@@ -18,8 +18,8 @@ struct Input {
 }
 enum Event {
     Counted(usize),
-    Batch(usize, Vec<(data::Track, Location)>),
-    End(Result<HashSet<String>, ()>),
+    Batch(usize, Vec<(data::Track, Location, bool)>),
+    End(Result<Report, Failure>),
 }
 #[derive(Default)]
 pub(super) struct Queue {
@@ -43,30 +43,115 @@ impl Drop for Active {
     }
 }
 
+type Logger = Box<dyn Fn(&str) + Send + Sync>;
+static LOGGER: std::sync::OnceLock<Logger> = std::sync::OnceLock::new();
+
+/// Server only. Keep OS details out of announcements and the Core request log.
+pub fn set_scan_logger(log: impl Fn(&str) + Send + Sync + 'static) {
+    let _ = LOGGER.set(Box::new(log));
+}
+pub(super) fn warn(path: &Path, error: &std::io::Error) {
+    if let Some(log) = LOGGER.get() {
+        // Debug formatting escapes control characters in untrusted filenames.
+        log(&format!("Library scan {path:?}: {error:?}"));
+    }
+}
+
+enum Failure {
+    Root(PathBuf, std::io::Error),
+    Interrupted,
+    Worker,
+}
+impl Failure {
+    fn describe(self, folder: &str) -> ApiError {
+        match self {
+            Self::Root(path, e) => {
+                warn(&path, &e);
+                network::scan_error(folder, e)
+            }
+            Self::Interrupted => ApiError::new(ErrorCode::Failed, "The scan was interrupted."),
+            Self::Worker => ApiError::new(
+                ErrorCode::Failed,
+                "The library scanner stopped unexpectedly.",
+            ),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Skips {
+    folders: HashSet<PathBuf>,
+    paths: Vec<String>,
+    files: usize,
+    uncertain: bool,
+}
+impl Skips {
+    fn folder(&mut self, path: &Path, e: &std::io::Error) {
+        if self.folders.insert(path.to_owned()) {
+            warn(path, e);
+            if self.paths.len() < 3 {
+                self.paths.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    fn file(&mut self, path: &Path, e: &std::io::Error) {
+        warn(path, e);
+        self.files += 1;
+        self.uncertain = true;
+    }
+}
+struct Report {
+    missing: HashSet<String>,
+    skipped: Skips,
+}
 fn files(
     root: &Path,
     dir: &Path,
     selected: Option<&std::collections::BTreeSet<PathBuf>>,
     out: &mut Vec<Input>,
     stop: &AtomicBool,
-) -> Result<(), ()> {
-    for entry in std::fs::read_dir(dir).map_err(|_| ())? {
+    skipped: &mut Skips,
+    open: fn(&Path) -> std::io::Result<std::fs::ReadDir>,
+) -> std::io::Result<()> {
+    for entry in open(dir)? {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let entry = entry.map_err(|_| ())?;
-        let ty = entry.file_type().map_err(|_| ())?;
+        let entry = match entry {
+            Ok(x) => x,
+            Err(e) => {
+                // No path is available for an iterator error. Preserve old entries.
+                skipped.file(dir, &e);
+                continue;
+            }
+        };
         let path = entry.path();
+        let ty = match entry.file_type() {
+            Ok(ty) => ty,
+            Err(e) => {
+                skipped.file(&path, &e);
+                continue;
+            }
+        };
         if ty.is_symlink() {
             continue;
         }
         #[cfg(windows)]
-        {
+        let meta = {
             use std::os::windows::fs::MetadataExt;
-            if entry.metadata().map_err(|_| ())?.file_attributes() & 0x400 != 0 {
-                continue;
+            match entry.metadata() {
+                Ok(meta) if meta.file_attributes() & 0x400 != 0 => continue,
+                Ok(meta) => meta,
+                Err(e) => {
+                    if ty.is_dir() {
+                        skipped.folder(&path, &e)
+                    } else {
+                        skipped.file(&path, &e)
+                    }
+                    continue;
+                }
             }
-        }
+        };
         if ty.is_dir() {
             let name = entry.file_name();
             if name == "ampdj"
@@ -78,13 +163,25 @@ fn files(
             if selected.is_some_and(|set| !set.iter().any(|f| root.join(f).starts_with(&path))) {
                 continue;
             }
-            files(root, &path, selected, out, stop)?;
+            if let Err(e) = files(root, &path, selected, out, stop, skipped, open) {
+                skipped.folder(&path, &e);
+            }
         } else if ty.is_file() && data::supported(&path) {
-            let relative = path.strip_prefix(root).map_err(|_| ())?.to_owned();
+            let relative = path
+                .strip_prefix(root)
+                .map_err(std::io::Error::other)?
+                .to_owned();
             if selected.is_some_and(|set| !set.contains(&relative)) {
                 continue;
             }
-            let meta = entry.metadata().map_err(|_| ())?;
+            #[cfg(not(windows))]
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(e) => {
+                    skipped.file(&path, &e);
+                    continue;
+                }
+            };
             out.push(Input {
                 path,
                 root: root.into(),
@@ -100,29 +197,60 @@ fn read(
     folder: &Path,
     mut previous: HashMap<PathBuf, (String, Stamp)>,
     stop: &AtomicBool,
-    send: &impl Fn(Event) -> Result<(), ()>,
-) -> Result<HashSet<String>, ()> {
-    let root = folder.canonicalize().map_err(|_| ())?;
+    send: &impl Fn(Event) -> Result<(), Failure>,
+) -> Result<Report, Failure> {
+    let root = folder
+        .canonicalize()
+        .map_err(|e| Failure::Root(folder.into(), e))?;
     data::storage::register(&root);
     let mut inputs = Vec::new();
-    files(&root, &root, None, &mut inputs, stop)?;
-    for source in data::music_sources::list(&root).map_err(|_| ())? {
+    let mut skipped = Skips::default();
+    files(&root, &root, None, &mut inputs, stop, &mut skipped, |dir| {
+        std::fs::read_dir(dir)
+    })
+    .map_err(|e| Failure::Root(root.clone(), e))?;
+    let sources = data::music_sources::list(&root).unwrap_or_else(|_| {
+        // Never write to a broken or read-only v1 catalog to repair a scan.
+        skipped.file(
+            &root.join("ampdj/music-sources.json"),
+            &std::io::Error::other("Unavailable music source metadata"),
+        );
+        vec![]
+    });
+    for source in sources {
         if stop.load(Ordering::Relaxed) {
-            return Err(());
+            return Err(Failure::Interrupted);
         }
+        let base = match source.root.canonicalize() {
+            Err(e) => {
+                skipped.folder(&source.root, &e);
+                skipped.uncertain = true;
+                continue;
+            }
+            Ok(base) => base,
+        };
         if !data::music_sources::identity_matches(&source.root, &source.library_id) {
-            return Err(());
+            skipped.folder(
+                &base,
+                &std::io::Error::other("Linked library identity unavailable"),
+            );
+            skipped.uncertain = true;
+            continue;
         }
-        let base = source.root.canonicalize().map_err(|_| ())?;
         data::storage::register(&base);
-        files(
+        if let Err(e) = files(
             &base,
             &base,
             source.selected_files.as_ref(),
             &mut inputs,
             stop,
-        )?;
+            &mut skipped,
+            |dir| std::fs::read_dir(dir),
+        ) {
+            skipped.folder(&base, &e);
+        }
     }
+
     inputs.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     inputs.dedup_by(|a, b| a.path == b.path);
     let total = inputs.len();
@@ -133,7 +261,7 @@ fn read(
     for (i, input) in inputs.into_iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             send(Event::Batch(i, batch))?;
-            return Err(());
+            return Err(Failure::Interrupted);
         }
         let Input {
             path,
@@ -146,7 +274,22 @@ fn read(
             .as_ref()
             .is_some_and(|(_, s)| s == &stamp && stamp.1.is_some())
         {
-            let mut preparation = data::preparation::load(&path).map_err(|_| ())?;
+            let mut complete = true;
+            let mut preparation = match data::preparation::load(&path) {
+                Ok(value) => value,
+                Err(_) => {
+                    skipped.file(
+                        &path,
+                        &std::io::Error::other("Unreadable preparation metadata"),
+                    );
+                    // Keep a known row intact. New files can still be listed by tag.
+                    if old.is_some() {
+                        continue;
+                    }
+                    complete = false;
+                    Default::default()
+                }
+            };
             data::genres::read_embedded(&path, &mut preparation);
             let title = preparation
                 .extensions
@@ -181,7 +324,11 @@ fn read(
             let track_path = if root == base {
                 relative.clone()
             } else {
-                data::music_sources::relative(&root, &path).ok_or(())?
+                let Some(relative) = data::music_sources::relative(&root, &path) else {
+                    skipped.file(&path, &std::io::Error::other("Linked path unavailable"));
+                    continue;
+                };
+                relative
             };
             let track = data::Track {
                 path: track_path,
@@ -197,8 +344,9 @@ fn read(
                     relative,
                     id,
                     size: stamp.0,
-                    modified: stamp.1,
+                    modified: complete.then_some(stamp.1).flatten(),
                 },
+                complete,
             ));
         }
         let done = i + 1;
@@ -208,7 +356,17 @@ fn read(
             std::thread::yield_now();
         }
     }
-    Ok(previous.into_values().map(|(id, _)| id).collect())
+    let missing = previous
+        .into_iter()
+        .filter_map(|(path, (id, _))| {
+            (!skipped.uncertain
+                && !path
+                    .ancestors()
+                    .any(|parent| skipped.folders.contains(parent)))
+            .then_some(id)
+        })
+        .collect();
+    Ok(Report { missing, skipped })
 }
 
 impl LibraryEngine {
@@ -296,24 +454,27 @@ impl LibraryEngine {
                     libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
                 }
                 let send = |event| {
-                    tx.blocking_send(event).map_err(|_| ())?;
+                    tx.blocking_send(event).map_err(|_| Failure::Interrupted)?;
                     let _ = rt.block_on(worker.ask("library", "scan_apply", json!({})));
                     Ok(())
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     read(&folder, previous, &stop, &send)
                 }))
-                .unwrap_or(Err(()));
+                .unwrap_or(Err(Failure::Worker));
                 #[cfg(test)]
                 if let Some(gate) = before_end {
                     let _ = gate.recv();
                 }
                 let _ = send(Event::End(result));
             });
-        if spawn.is_err()
+        if let Err(error) = spawn
             && let Some(mut a) = self.scans.active.take()
         {
+            warn(&a.folder, &error);
             a.progress.state = "failed".into();
+            a.progress.code = Some(ErrorCode::Failed);
+            a.progress.message = Some("The library scanner could not start.".into());
             ctx.announce("library.scan", &a.progress);
             self.start_next(ctx);
         }
@@ -338,7 +499,7 @@ impl LibraryEngine {
                 Event::Batch(done, tracks) => {
                     p.files_done = done;
                     if self.folders.contains_key(&active.folder) {
-                        for (track, loc) in tracks {
+                        for (track, loc, complete) in tracks {
                             if let Some(&i) = self.index.ids.get(&loc.id) {
                                 if self.index.locations[i].folder != active.folder {
                                     continue;
@@ -348,7 +509,8 @@ impl LibraryEngine {
                                 self.index.library.tracks[i] = track;
                                 self.index.locations[i] = loc;
                             } else {
-                                if let Some(ids) = &mut active.auto
+                                if complete
+                                    && let Some(ids) = &mut active.auto
                                     && matches!(
                                         analysis::state(&track.preparation),
                                         Analysis::Waiting
@@ -374,8 +536,12 @@ impl LibraryEngine {
                 Event::End(result) => {
                     if active.stop.load(Ordering::Relaxed) {
                         p.state = "cancelled".into();
-                    } else if let Ok(missing) = result {
+                    } else if let Ok(Report { missing, skipped }) = result {
                         p.state = "done".into();
+                        p.files_done = p.files_total.unwrap_or(p.files_done);
+                        p.skipped_folders = skipped.folders.len();
+                        p.skipped_paths = skipped.paths;
+                        p.skipped_files = skipped.files;
                         if let Some(ids) = active.auto.take().filter(|ids| !ids.is_empty()) {
                             let ctx = ctx.clone();
                             tokio::spawn(async move {
@@ -415,9 +581,11 @@ impl LibraryEngine {
                         p.removed = change.removed.len();
                         self.last_scan =
                             Some(UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64);
-                    } else {
+                    } else if let Err(failure) = result {
+                        let error = failure.describe(&p.folder);
                         p.state = "failed".into();
-                        p.message = Some("Could not finish reading that folder.".into());
+                        p.code = Some(error.code);
+                        p.message = Some(error.message);
                     }
                     ctx.announce("library.changed", change);
                     let mut event = json!(&*p);
@@ -454,5 +622,44 @@ impl LibraryEngine {
         self.scans
             .waiting
             .retain(|(id, path)| Some(id.as_str()) != job && Some(path.as_path()) != folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+    #[test]
+    fn denied_children_do_not_hide_readable_files() {
+        fn open(dir: &Path) -> io::Result<std::fs::ReadDir> {
+            if dir
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("denied-"))
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            std::fs::read_dir(dir)
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for i in 0..5 {
+            std::fs::create_dir(root.join(format!("denied-{i}"))).unwrap();
+        }
+        std::fs::write(root.join("found.mp3"), []).unwrap();
+        let mut skipped = Skips::default();
+        let mut inputs = vec![];
+        files(
+            root,
+            root,
+            None,
+            &mut inputs,
+            &AtomicBool::new(false),
+            &mut skipped,
+            open,
+        )
+        .unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(skipped.folders.len(), 5);
+        assert_eq!(skipped.paths.len(), 3);
     }
 }
