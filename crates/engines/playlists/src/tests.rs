@@ -231,6 +231,7 @@ async fn server_only_playlist_without_local_folders_can_play_after_restart() {
         .lock()
         .unwrap()
         .insert("library.folders".into(), Outcome::Ok(json!([])));
+    assert_eq!(call(&ctx, "list", json!({})).await, json!([]));
     let id = call(&ctx, "create", json!({"name":"Paired"})).await["id"].clone();
     let song = format!("server:{}:fixture", "a".repeat(64));
     call(&ctx, "add", json!({"id":id,"song_ids":[song,song]})).await;

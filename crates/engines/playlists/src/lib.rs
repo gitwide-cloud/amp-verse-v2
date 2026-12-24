@@ -23,6 +23,7 @@ pub struct Playlists {
     locations: std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, PathBuf>>>,
 }
 struct Folder {
+    paired_only: bool,
     music: PathBuf,
     storage: PathBuf,
 }
@@ -70,7 +71,11 @@ impl Playlists {
                 }
                 local
             }).clone();
-            folders.push(Folder { music, storage });
+            folders.push(Folder {
+                music,
+                storage,
+                paired_only: false,
+            });
         }
         // A phone with only paired music has no writable music root.
         let private = ctx.data_dir().join("paired-playlists");
@@ -79,6 +84,7 @@ impl Playlists {
             folders.push(Folder {
                 music: private.clone(),
                 storage: private,
+                paired_only: true,
             });
         }
         Ok(folders)
@@ -169,6 +175,9 @@ fn list(roots: &[Folder]) -> Result<Vec<Summary>> {
     for root in roots {
         for (id, n) in store::list(root)? {
             all.push(summary(root, false, &id, n))
+        }
+        if root.paired_only {
+            continue;
         }
         for p in settings(root)?.playlists {
             all.push(summary(root, true, &p.id, p.name))
@@ -393,6 +402,9 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
         return reply(ranked.into_iter().map(|(_, row)| row).collect::<Vec<_>>());
     }
     let root = roots.first().ok_or_else(missing)?;
+    if root.paired_only && matches!(method, "create_smart" | "smart_preview" | "import") {
+        return Err(missing());
+    }
     match method {
         "create" | "import" => {
             let p = if method == "import" {
