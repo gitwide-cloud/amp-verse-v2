@@ -94,16 +94,16 @@ async fn check_update() -> Option<String> {
         .build()
         .ok()?;
     let response = client
-        .get("https://api.github.com/repos/gitwide-cloud/amp-verse-v2/releases?per_page=12")
+        .get("https://api.github.com/repos/gitwide-cloud/amp-verse-v2/releases?per_page=100")
         .send()
         .await
         .ok()?
         .error_for_status()
         .ok()?;
     let releases: Value = serde_json::from_slice(&response.bytes().await.ok()?).ok()?;
-    latest(&releases)
+    latest(&releases, std::env::consts::OS, std::env::consts::ARCH)
 }
-fn latest(releases: &Value) -> Option<String> {
+fn latest(releases: &Value, os: &str, arch: &str) -> Option<String> {
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
     releases
         .as_array()?
@@ -112,12 +112,16 @@ fn latest(releases: &Value) -> Option<String> {
         .filter_map(|r| {
             let tag = r["tag_name"].as_str()?;
             let v = semver::Version::parse(tag.strip_prefix('v')?).ok()?;
+            let installer = match (os, arch) {
+                ("windows", "x86_64") => format!("AMP-Verse-Server-{tag}-x64-setup.exe"),
+                ("linux", "x86_64") => format!("amp-server-{tag}-linux-x86_64.tar.gz"),
+                _ => return None,
+            };
             (v > current
-                && r["assets"].as_array()?.iter().any(|asset| {
-                    asset["name"].as_str().is_some_and(|s| {
-                        s.starts_with("AMP-Verse-Server-") || s.starts_with("amp-server-linux")
-                    })
-                }))
+                && r["assets"]
+                    .as_array()?
+                    .iter()
+                    .any(|asset| asset["name"] == installer.as_str()))
             .then_some(v)
         })
         .max()
@@ -356,10 +360,17 @@ mod tests {
     fn update_checks_ignore_addons_drafts_and_desktop_only_releases() {
         let feed = json!([
           {"tag_name":"addon-dj-v99","draft":false},
-          {"tag_name":"v100.0.0","draft":true,"assets":[{"name":"AMP-Verse-Server-setup.exe"}]},
-          {"tag_name":"v99.0.0","draft":false,"assets":[{"name":"desktop.exe"}]},
-          {"tag_name":"v98.0.0","draft":false,"assets":[{"name":"AMP-Verse-Server-v98.0.0-setup.exe"}]}
+          {"tag_name":"v100.0.0","draft":true,"assets":[{"name":"AMP-Verse-Server-v100.0.0-x64-setup.exe"}]},
+          {"tag_name":"v99.0.0","draft":false,"assets":[{"name":"AMP-Verse-v99.0.0-x64-setup.exe"}]},
+          {"tag_name":"v101.0.0","draft":false,"assets":[{"name":"AMP-Verse-Server-v98.0.0-x64-setup.exe"}]},
+          {"tag_name":"v98.0.0","draft":false,"assets":[{"name":"AMP-Verse-Server-v98.0.0-x64-setup.exe"}]},
+          {"tag_name":"v97.0.0","draft":false,"assets":[{"name":"amp-server-v97.0.0-linux-x86_64.tar.gz"}]}
         ]);
-        assert_eq!(latest(&feed).as_deref(), Some("98.0.0"));
+        assert_eq!(
+            latest(&feed, "windows", "x86_64").as_deref(),
+            Some("98.0.0")
+        );
+        assert_eq!(latest(&feed, "linux", "x86_64").as_deref(), Some("97.0.0"));
+        assert_eq!(latest(&feed, "linux", "aarch64"), None);
     }
 }
