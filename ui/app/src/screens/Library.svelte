@@ -76,7 +76,72 @@
   let first = true
   // Load straight away when the screen opens; wait for a pause while typing.
   $effect(() => { query; clearTimeout(typing); if (first) { first = false; void load() } else typing = setTimeout(load, 180) })
-  onMount(() => listen(['library.changed'], () => load()))
+  onMount(() => listen(['library.changed'], () => { load(); void loadOffline() }))
+
+  // Songs from your server: keep a copy on this device for offline (library.download), one at a time.
+  // Songs on this device: send a copy to your server (server.upload_song); the server analyses it.
+  const isServer = (id: string) => id.startsWith('server:')
+  let kept = $state(new Set<string>())
+  let getting = $state<Record<string, { got: number, size: number, state: string }>>({})
+  let sending = $state<Record<string, number>>({})
+  let offlineQueue: string[] = []
+  // Send to my server only makes sense on a device paired with a server, not on the server itself.
+  let canSend = $state(false)
+  async function loadOffline() {
+    try { const st = await call<{ host: boolean, paired: boolean }>('server', 'remote_status', {}); canSend = !st.host && st.paired } catch { canSend = false }
+    try { const d = await call<{ ids: string[], active: string | null }>('library', 'downloads', {}); kept = new Set(d.ids) } catch { /* not paired, or an older engine */ }
+  }
+  onMount(() => {
+    void loadOffline()
+    return listen(['library.download', 'server.upload_progress'], ev => {
+      if (ev.topic === 'library.download') {
+        const d = ev.data as { id: string, state: string, got: number, size: number }
+        getting = { ...getting, [d.id]: d }
+        if (d.state === 'done') { kept = new Set([...kept, d.id]); const { [d.id]: _, ...rest } = getting; getting = rest; void nextOffline() }
+        if (d.state === 'failed') { say('A download stopped. Choose Keep on this device again to resume it.'); offlineQueue = [] }
+      } else {
+        const d = ev.data as { id: string, bytes: number, total: number }
+        sending = { ...sending, [d.id]: d.total ? Math.floor((d.bytes / d.total) * 100) : 0 }
+      }
+    })
+  })
+  async function keepOffline(ids: string[]) {
+    const fresh = ids.filter(id => isServer(id) && !kept.has(id))
+    if (!fresh.length) { say(ids.some(isServer) ? 'Already on this device.' : 'Those songs are already on this device.'); return }
+    offlineQueue.push(...fresh.filter(id => !offlineQueue.includes(id)))
+    say(fresh.length === 1 ? 'Saving to this device…' : `Saving ${fresh.length.toLocaleString()} songs to this device, one at a time…`)
+    if (!Object.keys(getting).length) await nextOffline()
+  }
+  async function nextOffline() {
+    const id = offlineQueue.shift()
+    if (!id) return
+    try {
+      const r = await call<{ state: string }>('library', 'download', { id })
+      if (r.state === 'done') { kept = new Set([...kept, id]); void nextOffline() }
+    } catch (e) {
+      if (e instanceof EngineError && e.code === 'busy') { offlineQueue.unshift(id); return }
+      say((e as Error).message || 'Couldn\'t save that song.'); void nextOffline()
+    }
+  }
+  async function removeOffline(id: string) {
+    try { await call('library', 'remove_download', { id }); kept = new Set([...kept].filter(x => x !== id)); say('Removed from this device. It still plays from your server.') }
+    catch (e) { say((e as Error).message || 'Couldn\'t remove it.') }
+  }
+  async function sendToServer(ids: string[]) {
+    const local = ids.filter(id => !isServer(id))
+    let n = 0
+    for (const id of local) {
+      sending = { ...sending, [id]: 0 }
+      try { await call('server', 'upload_song', { id }); n++ }
+      catch (e) {
+        say(e instanceof EngineError && e.code === 'not_found' ? 'Pair with your AMP Verse server in Remote first.' : (e as Error).message || 'Couldn\'t send that song.')
+        const { [id]: _, ...rest } = sending; sending = rest; break
+      }
+      const { [id]: _, ...rest } = sending; sending = rest
+    }
+    if (n) say(n === 1 ? 'Sent to your server. It will be analysed there.' : `${n.toLocaleString()} songs sent to your server. They'll be analysed there.`)
+  }
+  const pctOf = (id: string) => { const g = getting[id]; return g && g.size ? Math.floor((g.got / g.size) * 100) : 0 }
 
   let addingFolder = $state(false)
   let pickFor: { title: string, ids: string[] } | null = $state(null)
@@ -160,16 +225,26 @@
     { label: 'Select songs…', hint: 'Or long-press a song', divider: true, onselect: () => startPicking() },
     { label: 'Who can see these songs…', hint: 'Public, Unlisted or Private', onselect: () => { bulkIds = null; bulk = true } },
   ]
-  const songItems = (s: SongRow): MenuItem[] => [
+  const songItems = (s: SongRow): MenuItem[] => ([
     { label: 'Play now', onselect: () => { const ids = skips.playable(shown.map(x => x.id), s.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
     { label: skips.has(s.id) ? 'Stop skipping this song' : 'Skip in Play all and Shuffle', onselect: () => skips.toggle(s.id) },
     { label: 'Play next', hint: 'After the current song', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'next' }), 'Plays next') },
     { label: 'Add to queue', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'end' }), 'Added to the queue') },
-    { label: 'Add to playlist…', divider: true, onselect: () => openPicker(s) },
+    { label: 'Add to playlist…', onselect: () => openPicker(s) },
+    isServer(s.id)
+      ? (kept.has(s.id)
+        ? { label: 'Remove from this device', hint: 'Keeps playing from your server', divider: true, onselect: () => void removeOffline(s.id) }
+        : getting[s.id]
+          ? { label: `Saving… ${pctOf(s.id)}%`, hint: 'One song at a time', divider: true, onselect: () => {} }
+          : { label: 'Keep on this device', hint: 'Plays without the server', divider: true, onselect: () => void keepOffline([s.id]) })
+      : !canSend ? null
+      : s.id in sending
+        ? { label: `Sending to server… ${sending[s.id]}%`, divider: true, onselect: () => {} }
+        : { label: 'Send to my server', hint: 'Your server keeps and analyses a copy', divider: true, onselect: () => void sendToServer([s.id]) },
     soon('Send to DJ⚡Ai', 'the DJ engine'),
     soon('Re-analyze', 'Genius'),
     soon('Edit cues & energy', 'Genius'),
-  ]
+  ] as (MenuItem | null)[]).filter((x): x is MenuItem => !!x)
   const subtitle = (s: SongRow) => [s.artist, s.bpm && `${Math.round(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')
   const art = (s: SongRow) => s.art ? `center/cover url("${s.art}")` : tileColor(s.id)
   const padColors = ['#ef4444', '#f59e0b', '#facc15', '#3ddc84', '#22d3ee', '#3b82f6', '#a78bfa', '#f472b6']
@@ -230,7 +305,7 @@
                 <div class="song">
                   {#if picking}<span class={['tick', picked.has(s.id) && 'on']} aria-hidden="true">{picked.has(s.id) ? '✓' : ''}</span>{/if}
                   <span class="art" style:background={art(s)}></span>
-                  <div><div class="title">{s.title}</div><div class="artist">{s.artist}</div></div>
+                  <div><div class="title">{s.title}</div><div class="artist">{s.artist}{#if getting[s.id]}<span class="xfer"> · Saving {pctOf(s.id)}%</span>{:else if kept.has(s.id)}<span class="xfer"> · On this device</span>{:else if s.id in sending}<span class="xfer"> · Sending {sending[s.id]}%</span>{/if}</div></div>
                   {#if s.analysis !== 'failed'}<span class={['dia', s.analysis === 'waiting' || s.analysis === 'running' ? 'pending' : 'got']}
                     title={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}
                     aria-label={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}></span>{/if}
@@ -268,6 +343,8 @@
       <button class="amp-btn small" disabled={!picked.size} onclick={() => openPicker([...picked])}>Add to playlist…</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={() => { for (const id of picked) if (!skips.has(id)) skips.toggle(id); say(`${picked.size.toLocaleString()} songs are skipped in Play all and Shuffle`) }}>Skip</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={() => { for (const id of picked) if (skips.has(id)) skips.toggle(id); say(`${picked.size.toLocaleString()} songs play in Play all and Shuffle again`) }}>Don't skip</button>
+      {#if [...picked].some(isServer)}<button class="amp-btn small" onclick={() => keepOffline([...picked])}>Keep on this device</button>{/if}
+      {#if canSend && [...picked].some(id => !isServer(id))}<button class="amp-btn small" onclick={() => sendToServer([...picked])}>Send to server</button>{/if}
       <button class="amp-btn small" disabled={!picked.size} onclick={analysePicked}>Analyse</button>
       <button class="amp-btn small" onclick={stopPicking}>Done</button>
     </div>
@@ -352,6 +429,7 @@
   .art { width: 36px; height: 36px; border-radius: 6px; flex: none; }
   .title { font-weight: 600; }
   .artist { color: var(--amp-text-muted); font-size: 13px; }
+  .xfer { color: var(--amp-accent); }
   .soft { color: var(--amp-text-soft); }
   .on { display: flex; gap: 4px; }
   .on span { font-size: 11px; font-weight: 700; padding: 3px 6px; border-radius: 5px; background: var(--amp-raised); color: var(--amp-text-soft); }
