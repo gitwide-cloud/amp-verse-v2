@@ -359,7 +359,9 @@ impl Remote {
             if !allowed {
                 return Err(denied());
             }
-            self.authenticate(ctx, ip, cmd["password"].as_str().ok_or_else(denied)?)?;
+            if p["controller"] != true {
+                self.authenticate(ctx, ip, cmd["password"].as_str().ok_or_else(denied)?)?;
+            }
             let result = ok(ctx.ask(engine, method, &cmd["params"]).await)?;
             if engine == "library" {
                 // Never forward filesystem paths, raw tags or preparation data.

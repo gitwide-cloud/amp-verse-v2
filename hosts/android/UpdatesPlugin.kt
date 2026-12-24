@@ -34,10 +34,24 @@ class UpdateProvider : FileProvider()
     Permission(strings = ["android.permission.READ_EXTERNAL_STORAGE"], alias = "legacyMusic")
 ])
 class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
+    private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
     @Command
     fun deviceKey(invoke: Invoke) {
         try {
             val args = invoke.getArgs()
+            if (args.has("multicast")) {
+                if (args.getBoolean("multicast")) {
+                    val wifi = activity.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+                    val lock = wifi.createMulticastLock("AMPVerse:discovery")
+                    lock.acquire()
+                    multicast = lock
+                    Handler(Looper.getMainLooper()).postDelayed({ if (lock.isHeld) lock.release() }, 5000)
+                } else {
+                    multicast?.let { if (it.isHeld) it.release() }
+                    multicast = null
+                }
+                return invoke.resolveObject("ok")
+            }
             val id = args.getString("device")
             require(id.matches(Regex("[0-9a-f]{64}")))
             val alias = "ampverse.v2.device.$id"
