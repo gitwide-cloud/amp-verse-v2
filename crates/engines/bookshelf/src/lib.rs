@@ -582,6 +582,52 @@ mod tests {
         shelf.stop().await;
     }
     #[tokio::test]
+    async fn damaged_records_do_not_hide_the_shelf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(FakeCore::default())
+            .ctx("bookshelf".parse().unwrap(), tmp.path().join("profile"));
+        let mut shelf = Bookshelf::default();
+        shelf.start(ctx.clone()).await.unwrap();
+        shelf
+            .db
+            .as_ref()
+            .unwrap()
+            .execute_batch(
+                r#"
+            DROP TRIGGER shelf_add;
+            DROP TRIGGER shelf_edit;
+            INSERT INTO books VALUES ('a','{}','[{"path":"/private/first.mp3"}]'),
+                ('b','{','[]'), ('c','{"book":{"title":"Third","id":33}}','[]'),
+                ('d','{"book":{"title":"Fourth","added":20}}','[]'),
+                ('e','{"book":{"title":"Fifth","position":1}}','[]');
+        "#,
+            )
+            .unwrap();
+        let list = shelf.call("list", json!({}), &ctx).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 2);
+        assert_eq!(list[0]["title"], "Fifth");
+        let issues = shelf
+            .call("issues", json!({"offset":1,"limit":1}), &ctx)
+            .unwrap();
+        assert_eq!(issues["total"], 3);
+        assert_eq!(issues["items"][0]["id"], "b");
+        let report = ctx.data_dir().join("Bookshelf-skipped.txt");
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert!(text.contains("first.mp3") && text.contains("Third") && !text.contains("/private"));
+        assert_eq!(shelf.db.as_ref().unwrap().execute("UPDATE books SET data='{\"book\":{\"title\":\"Restored\"}}' WHERE id IN ('a','b','c')",[]).unwrap(),3);
+        assert_eq!(
+            shelf
+                .call("list", json!({"query":"restored"}), &ctx)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(!report.exists());
+        shelf.stop().await;
+    }
+    #[tokio::test]
     async fn shelf_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("Training");
