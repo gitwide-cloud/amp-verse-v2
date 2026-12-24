@@ -15,6 +15,8 @@ pub mod engine;
 pub mod name_match;
 pub mod plugin_queue;
 pub mod provider;
+mod source;
+pub use source::{SourceInfo, SourceName, SourcePath};
 pub mod transcode;
 use std::path::PathBuf;
 #[derive(Deserialize, TS)]
@@ -70,16 +72,12 @@ impl Downloader {
             self.queue.cancel(id.into());
             return Ok(Value::Null);
         }
-        let Some(dir) = &self.providers else {
-            if m == "providers" {
-                return Ok(json!([]));
-            }
-            return Err(ApiError::new(
-                ErrorCode::NotInstalled,
-                "Install a download provider first.",
-            ));
-        };
-        let registry = provider::Registry::load(dir).map_err(|_| failed())?;
+        let root = source::root(ctx);
+        let registry =
+            provider::Registry::combined(self.providers.as_deref(), &root).map_err(|_| failed())?;
+        if source::methods(m) {
+            return source::manage(m, p, ctx, root, &registry, &self.queue).await;
+        }
         if m == "providers" {
             return Ok(json!(
                 registry.all().iter().map(|p| p.name()).collect::<Vec<_>>()
@@ -152,7 +150,7 @@ impl Downloader {
                     urls: vec![d.item],
                     local: None,
                     out: ctx.data_dir().join("downloads"),
-                    providers: dir.clone(),
+                    providers: selected.dir.parent().ok_or_else(failed)?.to_owned(),
                     converter,
                     format,
                     bitrate: "256".into(),
@@ -178,13 +176,22 @@ impl Engine for Downloader {
                 MethodSpec::local("providers"),
                 MethodSpec {
                     timeout_ms: 30000,
+                    ..MethodSpec::local("inspect_source")
+                },
+                MethodSpec {
+                    timeout_ms: 45000,
+                    ..MethodSpec::local("add_source")
+                },
+                MethodSpec::local("remove_source"),
+                MethodSpec {
+                    timeout_ms: 30000,
                     ..MethodSpec::local("search")
                 },
                 MethodSpec::local("download"),
                 MethodSpec::local("queue"),
                 MethodSpec::local("cancel"),
             ],
-            topics: vec!["downloader.queue".into()],
+            topics: vec!["downloader.queue".into(), "downloader.providers".into()],
             module: Some("downloader".parse().unwrap()),
             topic_permissions: Default::default(),
             depends_on: vec![],
@@ -195,6 +202,9 @@ impl Engine for Downloader {
         Ok(())
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
+        if source::methods(&r.method) && !matches!(r.origin, Origin::LocalUi) {
+            return Outcome::error(ErrorCode::Denied, "Only the local app can manage sources.");
+        }
         match self.run(&r.method, r.params, ctx).await {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),
@@ -204,5 +214,7 @@ impl Engine for Downloader {
         self.queue.cancel_all();
     }
 }
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 mod tests;

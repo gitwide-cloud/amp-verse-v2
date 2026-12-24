@@ -57,6 +57,54 @@
       },
       "reply": {},
       "callers": []
+    },
+    {
+      "name": "inspect_source",
+      "params": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "add_source",
+      "params": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "remove_source",
+      "params": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "reply": {},
+      "callers": []
     }
   ],
   "permissions": [

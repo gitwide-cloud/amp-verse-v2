@@ -24,6 +24,13 @@ const BOOK_TOPICS: [&str; 5] = [
     "bookshelf.progress",
     "bookshelf.job",
 ];
+fn event_topics(id: &str) -> &'static [&'static str] {
+    match id {
+        "bookshelf" => &BOOK_TOPICS,
+        "downloader" => &["downloader.queue", "downloader.providers"],
+        _ => &[],
+    }
+}
 struct Proxy {
     package: Package,
     calls: mpsc::Sender<Call>,
@@ -44,6 +51,11 @@ impl Engine for Proxy {
             .iter()
             .map(|export| {
                 let mut spec = MethodSpec::local(&export.name);
+                if p.id.as_str() == "downloader"
+                    && matches!(export.name.as_str(), "inspect_source" | "add_source")
+                {
+                    spec.timeout_ms = 50000;
+                }
                 if !export.callers.is_empty() {
                     spec.allowed.push(OriginKind::Engine);
                 }
@@ -55,11 +67,11 @@ impl Engine for Proxy {
             module: Some(p.id.clone()),
             version: p.version.clone(),
             methods,
-            topics: if p.id.as_str() == "bookshelf" {
-                BOOK_TOPICS.map(String::from).into()
-            } else {
-                vec![]
-            },
+            topics: event_topics(p.id.as_str())
+                .iter()
+                .copied()
+                .map(String::from)
+                .collect(),
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
@@ -210,7 +222,7 @@ async fn serve(
                     if let Some(target)=pending.take(){let _=target.send(reply.outcome);}
                 }
                 Envelope::Reply(reply) if reply.id<serial && reply.id!=0=>continue,
-                Envelope::Announcement(a) if id.as_str()=="bookshelf" && &a.engine==id && BOOK_TOPICS.contains(&a.topic.as_str())=>{
+                Envelope::Announcement(a) if &a.engine==id && event_topics(id.as_str()).contains(&a.topic.as_str())=>{
                     core.announce(id,&a.topic,a.data);
                 }
                 Envelope::Request(req)=>{

@@ -98,7 +98,7 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
     eprintln!("Ready");
     loop {
         tokio::select! {
-        event=events.recv(), if id=="bookshelf"=>{
+        event=events.recv(), if matches!(id.as_str(),"bookshelf"|"downloader")=>{
            if let Ok(a)=event && a.engine.as_str()==id{
               send(&mut output,&Envelope::Announcement(a)).await?;
            }

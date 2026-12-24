@@ -15,6 +15,16 @@ pub async fn request_media_permission(app: AppHandle) -> String {
 }
 
 #[tauri::command]
+pub async fn pick_source(app: AppHandle) -> Result<Option<String>, &'static str> {
+    let path = app
+        .state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>("pickSource", json!({}))
+        .await
+        .map_err(|_| "Choose a readable source ZIP no larger than 50 MB.")?;
+    Ok((!path.is_empty()).then_some(path))
+}
+
+#[tauri::command]
 pub async fn pick_folder(
     app: AppHandle,
     title: String,

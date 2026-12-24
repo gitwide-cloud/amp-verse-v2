@@ -391,6 +391,17 @@ The `downloader.queue` event sends `{job, phase}` on every job phase change. Ref
 
 No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.
 
+#### Downloader source imports (#225)
+
+The following calls accept only LocalUi. Remote, paired, guest and engine callers cannot import or delete a source. A source program runs with the user's account. The host constrains staging and protocol traffic but does not sandbox provider code.
+
+- `downloader.inspect_source {path}` takes an absolute folder or ZIP path, validates a fresh temporary copy, returns `{name,description,hosts,runtime,files,size}` (bytes) and never starts provider code. Timeout 30 seconds.
+- `downloader.add_source {path}` repeats validation, runs a single ping with a 10-second ceiling, and only publishes the copy when the provider returns `{"ok":true}`. Same reply as inspection. Timeout 45 seconds. The standalone proxy allows 50 seconds for either call.
+- `downloader.remove_source {name}` removes the managed copy and returns null. External trusted providers are read-only. Finish or cancel active downloads first. Timeout 5 seconds.
+- `downloader.providers` announces `{name,added}` after each change. The existing providers query lists both the trusted directory and installed sources.
+
+A package has up to 200 regular files and 50 MiB of payload. ZIPs may wrap the provider in one folder. Android's Tauri command `pick_source {}` returns the picked ZIP's app-cache path or null on cancellation. Pass that same path to inspect_source and add_source. Android transfers a read-only descriptor to the signed Downloader service. The picker does not supply a Python interpreter. Python sources require a runtime on the executing device.
+
 ### Lab filter management and add-on boundaries
 
 Lab owns lab.filters. Lab must be installed with that sub-engine. DJ can start without either one. The current local Full host includes both for testing.

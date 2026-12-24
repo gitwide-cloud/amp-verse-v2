@@ -55,6 +55,22 @@ pub struct Provider {
     pub manifest: Manifest,
 }
 
+impl Manifest {
+    pub(super) fn valid(&self) -> bool {
+        !self.hosts.is_empty()
+            && self.hosts.iter().all(|h| !h.trim().is_empty())
+            && !self.run.is_empty()
+            && self.amp_runtime.as_deref().is_none_or(|r| r == "python")
+            && !self.name.trim().is_empty()
+            && self.name.len() <= 80
+            && self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b' '))
+            && (1..=3600).contains(&self.timeout_secs.unwrap_or(180))
+    }
+}
+
 impl Provider {
     pub fn name(&self) -> &str {
         &self.manifest.name
@@ -146,20 +162,7 @@ impl Registry {
                     return Err(Error::Msg("manifest exceeds 64 KiB".into()));
                 }
                 let manifest: Manifest = serde_json::from_slice(&bytes)?;
-                if manifest.hosts.is_empty()
-                    || manifest.run.is_empty()
-                    || manifest
-                        .amp_runtime
-                        .as_deref()
-                        .is_some_and(|runtime| runtime != "python")
-                    || manifest.name.is_empty()
-                    || manifest.name.len() > 80
-                    || !manifest
-                        .name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    || !(1..=3600).contains(&manifest.timeout_secs.unwrap_or(180))
-                {
+                if !manifest.valid() {
                     return Err(Error::Msg(format!(
                         "invalid manifest in {}",
                         pdir.display()
@@ -176,13 +179,33 @@ impl Registry {
                 Err(_) => eprintln!("Skipping invalid download provider."),
             }
         }
-        providers.sort_by(|a, b| {
+        let mut registry = Self { providers };
+        registry.sort();
+        Ok(registry)
+    }
+    pub(super) fn combined(trusted: Option<&Path>, added: &Path) -> Result<Self> {
+        let mut result = Self::load(added)?;
+        if let Some(root) = trusted {
+            let mut original = Self::load(root)?;
+            result.providers.retain(|p| {
+                !original
+                    .providers
+                    .iter()
+                    .any(|o| o.name().eq_ignore_ascii_case(p.name()))
+            });
+            original.providers.extend(result.providers);
+            result = original;
+            result.sort();
+        }
+        Ok(result)
+    }
+    fn sort(&mut self) {
+        self.providers.sort_by(|a, b| {
             let catch_all = |p: &Provider| p.manifest.hosts.iter().any(|h| h == "*");
             catch_all(a)
                 .cmp(&catch_all(b))
                 .then_with(|| a.name().cmp(b.name()))
         });
-        Ok(Self { providers })
     }
 
     pub fn find(&self, url: &Url) -> Result<&Provider> {
