@@ -104,6 +104,73 @@ async fn folder_scan_search_edit_and_reopen() {
     assert_eq!(reused["songs"], json!([]));
     assert!(reused["reused_digest"].is_string());
     assert_eq!(shared["total"], 20);
+    let hidden: Vec<_> = e
+        .index
+        .locations
+        .iter()
+        .take(3)
+        .map(|l| l.id.clone())
+        .collect();
+    assert_eq!(
+        call(&mut e, &c, "visibility_default", json!({})).await["visibility"],
+        "unlisted"
+    );
+    let change = call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"ids":hidden,"visibility":"private"}),
+    )
+    .await;
+    assert_eq!(change["changed"], 3);
+    assert_eq!(
+        e.run(continuation(), &c).await.unwrap_err().code,
+        ErrorCode::Busy
+    );
+    let mut first = share("server");
+    first.params["offset"] = json!(0);
+    let visible = e.run(first, &c).await.unwrap();
+    assert_eq!(visible["total"], 17);
+    let mut stream = share("server");
+    stream.method = "song".into();
+    stream.params = json!({"id":hidden[0]});
+    assert_eq!(
+        e.run(stream, &c).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert!(
+        visible["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| !hidden.iter().any(|id| s["id"] == *id))
+    );
+    assert_eq!(e.index.row(0).visibility, Some(Visibility::Private));
+    let saved = visibility::Policy::load(&c).unwrap();
+    assert!(!saved.shared(&hidden[0]));
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"ids":hidden,"visibility":null}),
+    )
+    .await;
+    assert_eq!(e.index.row(0).visibility, None);
+    call(
+        &mut e,
+        &c,
+        "set_visibility_default",
+        json!({"visibility":"private"}),
+    )
+    .await;
+    assert_eq!(e.run(share("server"), &c).await.unwrap()["total"], 0);
+    call(
+        &mut e,
+        &c,
+        "set_visibility_default",
+        json!({"visibility":"unlisted"}),
+    )
+    .await;
     assert_eq!(shared["next_offset"], Value::Null);
     assert_eq!(shared["songs"].as_array().unwrap().len(), 1);
     for field in ["path", "art", "on", "cues"] {
@@ -494,4 +561,33 @@ async fn scan_keeps_the_actor_available_and_respects_cancel() {
     assert!(events.iter().any(|a| a.data["job"] == second["job"]
         && a.data["state"] == "done"
         && a.data["added"] == 1));
+}
+
+#[tokio::test]
+async fn visibility_batch_is_atomic_and_announces_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), dir.path().into());
+    let mut engine = LibraryEngine::default();
+    let ids: Vec<_> = (0..5000).map(|i| format!("song_{i:064x}")).collect();
+    engine.index.ids.extend(ids.iter().cloned().zip(0..));
+    let params = json!({"ids":ids,"visibility":"private"});
+    let started = std::time::Instant::now();
+    let response = call(&mut engine, &c, "set_visibility", params).await;
+    let elapsed = started.elapsed();
+    assert_eq!(response["changed"], 5000);
+    if std::env::var_os("CI").is_some() {
+        assert!(elapsed.as_secs_f32() < 1.0, "{elapsed:?}");
+    }
+    assert_eq!(fake.events.lock().unwrap().len(), 1);
+    assert!(
+        engine
+            .change_visibility(
+                &c,
+                "set_visibility",
+                json!({"ids":[ids[0],"missing"],"visibility":null})
+            )
+            .is_err()
+    );
+    assert!(!engine.index.privacy.shared(&ids[0]));
 }
