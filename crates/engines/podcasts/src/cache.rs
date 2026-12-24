@@ -127,6 +127,9 @@ fn fingerprint(path: &Path) -> Result<(u64, [u8; 32]), ApiError> {
 }
 
 impl Cache {
+    pub(crate) fn digest(&self, id: &str) -> Option<[u8; 32]> {
+        self.files.iter().find(|r| r.id == id).map(|r| r.digest)
+    }
     pub fn record(&mut self, path: &Path, id: &str, title: &str) -> Result<(), ApiError> {
         let directory = managed(path, id)?;
         let file = PathBuf::from(path.file_name().ok_or_else(bad)?);

@@ -63,6 +63,16 @@ async fn client_process() {
     .await
     .unwrap();
     assert_eq!(tail["songs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        page["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(tail["songs"].as_array().unwrap())
+            .filter(|row| row["skip"] == true)
+            .count(),
+        3
+    );
     assert!(tail["next_offset"].is_null());
     use sha2::{Digest, Sha256};
     let tracks: Vec<CatalogTrack> = parse(tail["songs"].clone()).unwrap();
@@ -149,6 +159,21 @@ async fn two_process_sync_and_revocation() {
     assert_eq!(
         request(&core, "library", "stats", json!({})).await.unwrap()["songs"],
         101
+    );
+    let batch = request(&core, "library", "songs", json!({"offset":0,"limit":3}))
+        .await
+        .unwrap();
+    let ids: Vec<_> = batch["songs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].clone())
+        .collect();
+    assert_eq!(
+        request(&core, "library", "set_skip", json!({"ids":ids,"skip":true}))
+            .await
+            .unwrap()["changed"],
+        3
     );
     let invite = call(&core, "pair_start", json!({})).await.unwrap();
     assert!(invite["qr_svg"].as_str().unwrap().contains("<svg"));

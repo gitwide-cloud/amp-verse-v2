@@ -23,9 +23,19 @@ struct State {
     progress: BTreeMap<String, f64>,
     offline: BTreeMap<String, Episode>,
     cache: Cache,
+    #[serde(default)]
+    skip_ads: bool,
+    #[serde(default)]
+    modes: BTreeMap<String, AdMode>,
+    #[serde(default)]
+    shows: BTreeMap<String, String>,
+    #[serde(default)]
+    analysis: BTreeMap<String, crate::ads::Analysis>,
 }
 #[derive(Default)]
 pub struct Podcasts {
+    playing: Option<String>,
+    analysis_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
     data: State,
     pub(crate) suggestions: Option<(std::time::Instant, Vec<Found>)>,
     #[cfg(test)]
@@ -162,6 +172,9 @@ impl Podcasts {
         })
         .await?;
         let mut state = self.data.clone();
+        if let Some(show) = self.show(&e.id) {
+            state.shows.insert(e.id.clone(), show.to_string());
+        }
         let file = path.clone();
         let episode = e.clone();
         let state = tokio::task::spawn_blocking(move || {
@@ -174,9 +187,180 @@ impl Podcasts {
         self.commit(ctx, state, vec![e.id.clone()]).await?;
         Ok(path)
     }
+    fn show(&self, id: &str) -> Option<&str> {
+        self.data.shows.get(id).map(String::as_str).or_else(|| {
+            self.data.feeds.iter().find_map(|(key, f)| {
+                f.episodes
+                    .iter()
+                    .any(|e| e.id == id)
+                    .then_some(key.as_str())
+            })
+        })
+    }
+    pub(crate) fn enabled(&self, id: &str) -> bool {
+        match self
+            .show(id)
+            .and_then(|k| self.data.modes.get(k))
+            .copied()
+            .unwrap_or_default()
+        {
+            AdMode::Default => self.data.skip_ads,
+            AdMode::Off => false,
+            AdMode::On => true,
+        }
+    }
+    fn segments(&self, id: &str) -> Vec<AdSegment> {
+        let Some(a) = self.data.analysis.get(id) else {
+            return vec![];
+        };
+        let show = self.show(id);
+        crate::ads::segments(
+            a,
+            self.data.analysis.iter().filter_map(|(k, other)| {
+                (k != id && show.is_some() && self.show(k) == show).then_some(other)
+            }),
+        )
+    }
+    async fn refresh_ads(&self, ctx: &Ctx) {
+        if let Some(id) = &self.playing {
+            let segments = if self.enabled(id) {
+                self.segments(id)
+            } else {
+                vec![]
+            };
+            let _ = ctx
+                .ask(
+                    "player",
+                    "set_skip_segments",
+                    json!({"episode":id,"segments":segments}),
+                )
+                .await;
+        }
+    }
+    fn analyze(&self, ctx: &Ctx, e: Episode, path: PathBuf) {
+        let Some(digest) = self.data.cache.digest(&e.id) else {
+            return;
+        };
+        if self
+            .data
+            .analysis
+            .get(&e.id)
+            .is_some_and(|a| a.digest == digest)
+        {
+            return;
+        }
+        let ctx = ctx.clone();
+        let gate = self.analysis_gate.clone();
+        tokio::spawn(async move {
+            let _permit = gate.lock().await;
+            let id = e.id.clone();
+            if let Some(result) = crate::ads::analyze(e, path, digest).await {
+                let _ = ctx
+                    .ask(
+                        "podcasts",
+                        "analysis_done",
+                        json!({"episode":id,"analysis":result}),
+                    )
+                    .await;
+            }
+        });
+    }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         let p = req.params;
         match req.method.as_str() {
+            "settings" if p.is_null() || p == json!({}) => {
+                return Ok(json!({"skip_ads":self.data.skip_ads}));
+            }
+            "settings" => return Err(bad()),
+            "set_settings" => {
+                if let Some(on) = parse::<GlobalSettings>(p)?.skip_ads {
+                    let mut state = self.data.clone();
+                    state.skip_ads = on;
+                    self.commit(ctx, state, vec![]).await?;
+                    self.refresh_ads(ctx).await;
+                }
+            }
+            "show_settings" | "set_show_settings" => {
+                if req.method == "show_settings" && p.get("skip_ads").is_some() {
+                    return Err(bad());
+                }
+                let ShowSettings { id, skip_ads } = parse(p)?;
+                if !self.data.feeds.contains_key(&id) {
+                    return Err(missing());
+                }
+                if req.method == "show_settings" {
+                    return Ok(
+                        json!({"skip_ads":self.data.modes.get(&id).copied().unwrap_or_default()}),
+                    );
+                }
+                if let Some(mode) = skip_ads {
+                    let mut state = self.data.clone();
+                    state.modes.insert(id.clone(), mode);
+                    self.commit(ctx, state, vec![id]).await?;
+                    self.refresh_ads(ctx).await;
+                }
+            }
+            "transcript_ready" => {
+                if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="bookshelf") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Bookshelf can share a transcript.",
+                    ));
+                }
+                let id = p["episode"].as_str().ok_or_else(bad)?.to_owned();
+                let cues = p["cues"]
+                    .as_array()
+                    .filter(|a| a.len() <= 10000)
+                    .ok_or_else(bad)?;
+                let mut state = self.data.clone();
+                let entry = state.analysis.get_mut(&id).ok_or_else(missing)?;
+                entry.transcript = crate::ads::transcript(cues, entry.duration);
+                self.commit(ctx, state, vec![id]).await?;
+                self.refresh_ads(ctx).await;
+            }
+            "analysis_done" => {
+                if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="podcasts") {
+                    return Err(bad());
+                }
+                let id = p["episode"].as_str().ok_or_else(bad)?.to_owned();
+                let a: crate::ads::Analysis = parse(p["analysis"].clone())?;
+                if self.data.cache.digest(&id) == Some(a.digest) {
+                    let mut state = self.data.clone();
+                    state.analysis.insert(id.clone(), a);
+                    self.commit(ctx, state, vec![id]).await?;
+                    self.refresh_ads(ctx).await;
+                }
+            }
+            "ad_segments" => {
+                let SelectEpisode { episode } = parse(p)?;
+                let e = self.episode(&episode)?;
+                let path = cache::target(&directory(ctx), &e);
+                let digest = self.data.cache.digest(&episode).ok_or_else(missing)?;
+                if self
+                    .data
+                    .analysis
+                    .get(&episode)
+                    .is_none_or(|a| a.digest != digest)
+                {
+                    if !self.data.cache.contains(&path, &episode) {
+                        return Err(missing());
+                    }
+                    let analysis = crate::ads::analyze(e, path, digest)
+                        .await
+                        .ok_or_else(failed)?;
+                    let mut state = self.data.clone();
+                    state.analysis.insert(episode.clone(), analysis);
+                    self.commit(ctx, state, vec![episode.clone()]).await?;
+                }
+                return Ok(json!(self.segments(&episode)));
+            }
+            "set_progress" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="player") =>
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Only Player may update listening progress.",
+                ));
+            }
             "search" => {
                 let args: Search = parse(p)?;
                 return Ok(json!(self.search(&args.query).await?));
@@ -268,6 +452,8 @@ impl Podcasts {
                 let SelectEpisode { episode } = parse(p)?;
                 let mut state = self.data.clone();
                 let e = state.offline.remove(&episode).ok_or_else(missing)?;
+                state.shows.remove(&episode);
+                state.analysis.remove(&episode);
                 let path = cache::target(&directory(ctx), &e);
                 let state = tokio::task::spawn_blocking(move || {
                     state.cache.delete(&path, &e.id)?;
@@ -281,6 +467,20 @@ impl Podcasts {
                 let SelectEpisode { episode } = parse(p)?;
                 let e = self.episode(&episode)?;
                 let path = self.ensure(ctx, &e).await?;
+                let early = if req.method == "play"
+                    && self.enabled(&episode)
+                    && self.data.analysis.get(&episode).map(|a| a.digest)
+                        != self.data.cache.digest(&episode)
+                {
+                    let local = path.clone();
+                    let source = e.clone();
+                    tokio::task::spawn_blocking(move || crate::ads::initial(&source, &local))
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                self.analyze(ctx, e, path.clone());
                 if req.method == "play" {
                     let seconds = self
                         .data
@@ -297,6 +497,17 @@ impl Podcasts {
                         .await
                     {
                         return Err(e);
+                    }
+                    self.playing = Some(episode.clone());
+                    if let Some(segments) = early {
+                        ctx.ask(
+                            "player",
+                            "set_skip_segments",
+                            json!({"episode":episode,"segments":segments}),
+                        )
+                        .await;
+                    } else if self.enabled(&episode) {
+                        self.refresh_ads(ctx).await
                     }
                 }
             }
@@ -324,12 +535,25 @@ impl Engine for Podcasts {
                 "delete_download",
                 "play",
                 "set_progress",
+                "settings",
+                "set_settings",
+                "show_settings",
+                "set_show_settings",
+                "ad_segments",
+                "analysis_done",
+                "transcript_ready",
             ]
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if matches!(name, "analysis_done" | "transcript_ready") {
+                    spec.allowed = vec![OriginKind::Engine]
+                }
+                if name == "set_progress" {
+                    spec.allowed.push(OriginKind::Engine)
+                }
                 spec.timeout_ms = match name {
-                    "download" | "play" => 3600000,
+                    "download" | "play" | "ad_segments" => 3600000,
                     "search" | "suggested" => 65000,
                     "refresh" => 600000,
                     "subscribe" | "delete_download" => 120000,

@@ -91,6 +91,8 @@ All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Rem
 | next | {} | Play the next queue entry |
 | previous | {} | Play the preceding entry |
 | queue | {} | Queue with ids and current index under start |
+| set_shuffle | {on} | Shuffle remaining entries or restore the original order while keeping the current occurrence. |
+| set_repeat | {mode} | off, all (wrap after last) or one (loop the current song). Manual Next and Previous ignore one. |
 | set_queue | {ids, start} | Replace the queue and stop. Call play to start. Empty ids with start 0 clears it. |
 | enqueue | {ids, position} | Insert next or append at end |
 | remove | {queue_index} | Remove one occurrence. Removing the current track stops it. |
@@ -104,7 +106,7 @@ All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Rem
 | position | {} | Seconds and duration |
 | settings | {} | Volume, device ID, crossfade and loudness settings |
 
-The player emits player.state with State on transport changes, player.position with Position at 4 Hz during playback and on seek, and player.queue with Queue on edits. Device and DSP preferences persist in Core settings.
+The player emits player.state with State on transport changes, player.position with Position at 4 Hz during playback and on seek, and player.queue with Queue on edits. Device, DSP, shuffle and repeat preferences persist in Core settings. State adds shuffle, repeat and repeat_all_available. Smart playlists randomize the first pick only and restart their ordered results automatically. Repeat all is unavailable there. A list applies its saved modes (default off/off), with a one-play shuffle override. Player bar changes also save to the active list. Playlists and Player synchronize through Core using the list ID.
 
 ## Playlists · alpha.4
 
@@ -126,6 +128,7 @@ A playlist belongs to one registered Library root. IDs are opaque and include th
 | smart_preview | {filters, limit, folder?} | {song_ids} in library order |
 | import | {path, folder?} | {id} of matched songs from an absolute UTF-8 M3U, M3U8, PLS or TXT file up to 4 MiB. Unmatched entries are skipped. |
 | export | {id, format, path} | {ok: true} for a new absolute path matching m3u, m3u8, pls or txt. Existing files are refused. |
+| set_options | {id, shuffle?, repeat?} | Save list options in profile settings and announce playlists.changed. Applies to the active list immediately. |
 | play | {id, shuffle?} | {song_ids} after player.set_queue and player.play succeed through Core |
 | record_play | {id, song, minute, energy?, skipped?} | {id} after updating the v1 learning file unless learning is frozen. Song is a member ID and energy ranges from 1 to 10. |
 
@@ -535,3 +538,28 @@ The paired catalog, existence check and stream exclude private tracks. Partner a
 Local UI uses server.set_lan with {on:boolean} on a host. Enable only on a trusted private subnet. Any device there may pair while enabled, and the first paired controller to claim an unset admin password becomes admin. The listener uses port 18791 unless configured otherwise. On the client, server.discover takes no parameters and returns name, address, fingerprint and version per server after a three-second browse (four-second deadline). server.pair_lan accepts a discovered address and fingerprint, verifies the pinned TLS connection and registers the device key. server.unpair takes no parameters and revokes the device before clearing the active local pairing. Codes remain for partner connections.
 
 Signed LAN controllers call server.control with engine, method and params. Password fallback remains for existing partner connections. server.admin_claim and server.admin_unlock take a password. Unlock grants access until host restart, role change or revocation. server.admin takes engine, method and params for permitted settings, folders, backups, devices and add-on actions. server.set_role takes device and role (control or admin). Device list entries include name, role and last_seen. Remote status includes name, admin_set and admin. These methods use the existing 130-second server deadline except discovery.
+### Skipping songs (#159)
+
+Local UI can set `library.set_skip {ids, skip}` for 1–20,000 local song IDs. The engine validates the entire batch before committing, returns `{changed}`, and announces one `library.changed` with affected IDs if a value changed. The `library.songs` skip filter is optional. False returns playable rows, true returns skipped rows. Omit it to browse both. Results and paired catalog pages contain a boolean skip flag.
+
+Player calls `library.skipped {ids}` through Core when building a queue. `player.set_queue {ids,start,source}` accepts optional source. Use single for explicit playback of an individual song, including a skipped song. Other values or an omitted source filter skipped IDs and adjust start. Smart playlist selection and crate matching also exclude skipped IDs. A change applies to subsequently built queues.
+
+### Podcast ad skipping (#175)
+
+Time values are seconds. Skipping starts off globally. Each show inherits the global setting until explicitly overridden. Unknown setting fields return `bad_params`.
+
+| Method | Params | Result | Origin | Timeout |
+| --- | --- | --- | --- | --- |
+| podcasts.settings | {} | {skip_ads: boolean} | LocalUi | 5 s |
+| podcasts.set_settings | {skip_ads?: boolean} | null | LocalUi | 5 s |
+| podcasts.show_settings | {id} | {skip_ads: "default" or "on" or "off"} | LocalUi | 5 s |
+| podcasts.set_show_settings | {id, skip_ads?: "default" or "on" or "off"} | null | LocalUi | 5 s |
+| podcasts.ad_segments | {episode} | [{start,end,source,confidence}] | LocalUi | 3600 s |
+| podcasts.analysis_done | {episode,analysis} | null | Engine podcasts | 5 s |
+| podcasts.transcript_ready | {episode,cues: [{start,text,topic_shift?}]} | null | Engine bookshelf | 5 s |
+| podcasts.set_progress | {episode,seconds} | null | LocalUi or Engine player | 5 s |
+| player.set_skip_segments | {episode?,segments: [{start,end,confidence}]} | null | Engine podcasts | 60 s |
+
+Podcasts caches a file before playback. A background job reads it without editing the audio. The file digest invalidates stale results even for equal-length replacements. Chapter markers (chapters, 0.95) take priority over repeated audio in the same show (repeat, 0.8), then sponsor cues (transcript, 0.7). Bookshelf can supply up to 10,000 timed cues after file analysis. The current Bookshelf engine has no speech producer. Only the inferred ranges are stored.
+
+Player skips segments of 10–180 seconds at confidence 0.7 or greater. After a jump it saves the new position and emits `player.skipped {start,end,reason:"ad"}`. Undo calls `player.seek {seconds:start}` to play that segment normally for the rest of this play.

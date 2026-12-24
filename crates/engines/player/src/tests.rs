@@ -117,6 +117,10 @@ async fn call(p: &mut Player, c: &Ctx, method: &str, params: Value) -> Value {
 async fn transport_uses_core_and_null_device() {
     let file = decode::tone();
     let core = Arc::new(FakeCore::default());
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.skipped".into(), Outcome::Ok(json!([])));
     let ctx = core.ctx(
         "player".parse().unwrap(),
         file.path().parent().unwrap().into(),
@@ -184,7 +188,12 @@ async fn transport_uses_core_and_null_device() {
         call(&mut p, &ctx, "settings", json!({})).await["target_lufs"],
         -14.
     );
-    assert_eq!(core.calls.lock().unwrap()[0].params, json!({"id":"first"}));
+    {
+        let calls = core.calls.lock().unwrap();
+        assert_eq!(calls[0].method, "skipped");
+        assert_eq!(calls[0].params, json!({"ids":["first","second"]}));
+        assert_eq!(calls[1].params, json!({"id":"first"}));
+    }
     for topic in ["player.position", "player.queue", "player.state"] {
         assert!(core.events.lock().unwrap().iter().any(|a| a.topic == topic))
     }
@@ -236,6 +245,10 @@ fn four_seconds_of_audible_overlap() {
 async fn remote_play_now_preserves_the_existing_queue() {
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(FakeCore::default());
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.skipped".into(), Outcome::Ok(json!([])));
     let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
     let wav = decode::tone();
     core.replies.lock().unwrap().insert(
@@ -352,4 +365,255 @@ async fn book_transport_requires_official_identity_and_saves_progress() {
                 && r.params["position"] == 1.25)
     );
     player.stop().await;
+}
+
+#[tokio::test]
+async fn queue_excludes_skips_but_explicit_single_still_plays() {
+    let file = decode::tone();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx(
+        "player".parse().unwrap(),
+        file.path().parent().unwrap().into(),
+    );
+    core.replies.lock().unwrap().insert(
+        "library.skipped".into(),
+        Outcome::Ok(json!(["a", "b", "c"])),
+    );
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":file.path()})),
+    );
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    call(&mut p, &ctx, "set_output", json!({"device_id":"null"})).await;
+    call(
+        &mut p,
+        &ctx,
+        "set_queue",
+        json!({"ids":["a","b","keep","c","next"],"start":4,"source":"all"}),
+    )
+    .await;
+    assert_eq!(
+        call(&mut p, &ctx, "queue", json!({})).await,
+        json!({"ids":["keep","next"],"start":1})
+    );
+    call(
+        &mut p,
+        &ctx,
+        "set_queue",
+        json!({"ids":["b"],"start":0,"source":"single"}),
+    )
+    .await;
+    call(&mut p, &ctx, "play", json!({})).await;
+    assert_eq!(call(&mut p, &ctx, "state", json!({})).await["song"], "b");
+    p.stop().await;
+}
+
+#[test]
+fn seeded_order_preserves_duplicates_and_restores_current_occurrence() {
+    use rand::{SeedableRng, rngs::StdRng};
+    let mut rng = StdRng::seed_from_u64(130);
+    let ids: Vec<String> = ["one", "two", "three", "four", "five"]
+        .map(String::from)
+        .into();
+    let mut m = Mixer {
+        ids: ids.clone(),
+        ..Default::default()
+    };
+    m.settings.shuffle = true;
+    m.reorder(true, &mut rng);
+    assert_ne!(m.ids, ids);
+    let mut order = m.original.clone();
+    order.sort();
+    assert_eq!(order, [0, 1, 2, 3, 4]);
+    m.index = 2;
+    let current = m.ids[m.index].clone();
+    m.settings.shuffle = false;
+    m.reorder(false, &mut rng);
+    assert_eq!(m.ids, ids);
+    assert_eq!(m.ids[m.index], current);
+    m.ids = vec!["a".into(), "b".into(), "a".into(), "c".into()];
+    m.index = 1;
+    m.settings.shuffle = true;
+    m.reorder(false, &mut rng);
+    assert_eq!(&m.ids[..2], ["a", "b"]);
+    m.index = m.original.iter().position(|i| *i == 2).unwrap();
+    m.settings.shuffle = false;
+    m.reorder(false, &mut rng);
+    assert_eq!(m.index, 2);
+    assert_eq!(m.ids, ["a", "b", "a", "c"]);
+}
+#[test]
+fn automatic_repeat_wraps_and_loops_in_audio_callback() {
+    let tone = || Clip {
+        samples: vec![0.1; 32],
+        lufs: None,
+    };
+    let mut m = Mixer {
+        ids: (1..=5).map(|i| i.to_string()).collect(),
+        index: 4,
+        status: Status::Playing,
+        current: Some(tone()),
+        ..Default::default()
+    };
+    assert_eq!(m.successor(), None);
+    m.settings.crossfade = 0.;
+    m.settings.repeat = Repeat::All;
+    m.next = Some(tone());
+    m.render(&mut [0.; 32]);
+    assert_eq!(m.index, 0);
+    m.settings.repeat = Repeat::One;
+    m.render(&mut [0.; 70]);
+    assert_eq!((m.index, m.frame), (0, 3));
+}
+#[tokio::test]
+async fn modes_survive_restart_and_announce() {
+    let core = Arc::new(FakeCore::default());
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    call(&mut p, &ctx, "set_shuffle", json!({"on":true})).await;
+    call(&mut p, &ctx, "set_repeat", json!({"mode":"all"})).await;
+    assert_eq!(
+        core.events.lock().unwrap().last().unwrap().data["repeat"],
+        "all"
+    );
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    let state = call(&mut p, &ctx, "state", json!({})).await;
+    assert_eq!(state["shuffle"], true);
+    assert_eq!(state["repeat"], "all");
+}
+
+#[tokio::test]
+async fn list_modes_never_reintroduce_skipped_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.skipped".into(), Outcome::Ok(json!(["b"])));
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("playlists.set_options".into(), Outcome::Ok(Value::Null));
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    let req = Request {
+        id: 1,
+        origin: Origin::Engine {
+            engine: "playlists".parse().unwrap(),
+        },
+        engine: "player".parse().unwrap(),
+        method: "set_queue".into(),
+        params: json!({"list_id":"example","smart":false,"ids":["a","b","c","d"],"start":0,"shuffle":true,"repeat":"all"}),
+    };
+    p.run(req, &ctx).await.unwrap();
+    let first = call(&mut p, &ctx, "state", json!({})).await;
+    assert_eq!(first["repeat"], "all");
+    assert_eq!(first["shuffle"], true);
+    call(&mut p, &ctx, "set_shuffle", json!({"on":false})).await;
+    let q = call(&mut p, &ctx, "queue", json!({})).await;
+    assert_eq!(q["ids"], json!(["a", "c", "d"]));
+    assert_eq!(
+        q["ids"][q["start"].as_u64().unwrap() as usize],
+        first["song"]
+    );
+    assert_eq!(
+        core.calls.lock().unwrap().last().unwrap().params["id"],
+        "example"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn podcast_ad_jump_and_undo_preserve_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("podcasts/downloads");
+    std::fs::create_dir_all(&root).unwrap();
+    let episode = "b".repeat(64);
+    let path = root.join(format!("{episode}.wav"));
+    let file = decode::tone();
+    let mut bytes = std::fs::read(file.path()).unwrap();
+    let audio = bytes[44..].to_vec();
+    for _ in 1..20 {
+        bytes.extend(&audio)
+    }
+    bytes[4..8].copy_from_slice(&320036u32.to_le_bytes());
+    bytes[40..44].copy_from_slice(&320000u32.to_le_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().join("player"));
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    call(&mut player, &ctx, "set_output", json!({"device_id":"null"})).await;
+    let req = |method: &str, params: Value| Request {
+        id: 1,
+        engine: "player".parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::Engine {
+            engine: "podcasts".parse().unwrap(),
+        },
+    };
+    player
+        .run(
+            req(
+                "play_episode",
+                json!({"episode":episode,"path":path,"seconds":0.}),
+            ),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let segments = json!({"episode":episode,"segments":[{"start":0.5,"end":12.5,"source":"chapters","confidence":0.95}]});
+    player
+        .run(req("set_skip_segments", segments.clone()), &ctx)
+        .await
+        .unwrap();
+    let skipped = || {
+        core.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.topic == "player.skipped" && e.data["reason"] == "ad")
+            .count()
+    };
+    tokio::time::timeout(Duration::from_secs(7), async {
+        while skipped() == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        call(&mut player, &ctx, "position", json!({})).await["seconds"]
+            .as_f64()
+            .unwrap()
+            >= 12.5
+    );
+    call(&mut player, &ctx, "seek", json!({"seconds":0.5})).await;
+    player
+        .run(req("set_skip_segments", segments), &ctx)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    assert_eq!(skipped(), 1);
+    assert!(
+        (0.5..4.).contains(
+            &call(&mut player, &ctx, "position", json!({})).await["seconds"]
+                .as_f64()
+                .unwrap()
+        )
+    );
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "set_progress" && r.params["seconds"] == 12.5)
+    );
+    player.stop().await;
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
 }

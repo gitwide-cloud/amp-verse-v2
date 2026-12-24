@@ -11,10 +11,12 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[path = "../../chapters.rs"]
 mod chapters;
 mod cover;
 #[cfg(not(target_os = "android"))]
 mod jobs;
+#[path = "../../quicktime.rs"]
 mod quicktime;
 mod scan;
 mod search;
