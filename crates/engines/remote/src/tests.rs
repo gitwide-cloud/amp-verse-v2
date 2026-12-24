@@ -260,3 +260,53 @@ async fn standalone_queue_keeps_limits_and_retries_failed_dispatch() {
             .all(|r| r.method != "add_request")
     );
 }
+
+#[tokio::test]
+async fn server_reads_only_public_song_fields_and_player_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("remote".parse().unwrap(), dir.path().into());
+    let mut remote = Remote::default();
+    let password = dir.path().display().to_string();
+    access::Guard::set(dir.path(), &password).unwrap();
+    let request = |engine: &str, method: &str, pass: &str| Request {
+        engine: "remote".parse().unwrap(),
+        origin: Origin::Engine {
+            engine: "server".parse().unwrap(),
+        },
+        id: 1,
+        method: "apply_control".into(),
+        params: json!({"ip":"192.168.1.5","command":{"engine":engine,"method":method,"password":pass,"params":{"id":"tone"}}}),
+    };
+    core.replies.lock().unwrap().extend([
+        ("library.song".into(),Outcome::Ok(json!({"title":"Tone","tags":{"artist":"Synth","comment":"private"},"path":"private.wav"}))),
+        ("library.artwork".into(),Outcome::Ok(json!("private.png"))),
+        ("player.settings".into(),Outcome::Ok(json!({"volume":0.4}))),
+    ]);
+    assert!(
+        remote
+            .run(request("library", "song", ""), &ctx)
+            .await
+            .is_err()
+    );
+    assert!(
+        remote
+            .run(request("library", "set_tags", &password), &ctx)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        remote
+            .run(request("library", "song", &password), &ctx)
+            .await
+            .unwrap(),
+        json!({"title":"Tone","artist":"Synth","art":null})
+    );
+    assert_eq!(
+        remote
+            .run(request("player", "settings", &password), &ctx)
+            .await
+            .unwrap(),
+        json!({"volume":0.4})
+    );
+}

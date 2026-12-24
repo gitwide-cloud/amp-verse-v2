@@ -19,6 +19,7 @@ try {
     node tools/check-android.mjs
     pnpm --dir ui install --frozen-lockfile
     pnpm --dir ui -r build
+    if ($IsLinux) { bash tools/android-aidl.sh hosts/android/generated-aidl }
     Set-Location hosts/android
     $manifest="gen/android/app/src/main/AndroidManifest.xml"
     if (!(Test-Path -LiteralPath $manifest)) {
@@ -33,7 +34,8 @@ try {
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
     if (!$xml.Contains("android.permission.READ_MEDIA_AUDIO")) {
-        $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+        $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <application')
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
@@ -43,9 +45,35 @@ try {
     if (!(Test-Path -LiteralPath gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png)) { throw "Launcher icon wasn't copied" }
     $kotlin="gen/android/app/src/main/java/cloud/gitwide/ampverse/v2"
     New-Item -ItemType Directory -Path $kotlin -Force | Out-Null
-    Copy-Item -LiteralPath UpdatesPlugin.kt -Destination $kotlin -Force
+    if (!$IsLinux) {
+        $aidl = Get-ChildItem "$env:ANDROID_HOME/build-tools/*/aidl.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+        New-Item -ItemType Directory -Force generated-aidl | Out-Null
+        foreach ($file in Get-ChildItem service/cloud/gitwide/ampverse/addon/*.aidl) {
+            & $aidl.FullName -Iservice -ogenerated-aidl $file.FullName
+        }
+    }
+    Copy-Item generated-aidl/cloud/gitwide/ampverse/addon/*.java -Destination $kotlin -Force
+    Copy-Item -LiteralPath UpdatesPlugin.kt,AmpPlaybackService.kt -Destination $kotlin -Force
+    $gradle='gen/android/app/build.gradle.kts'
+    if (!(Select-String -LiteralPath $gradle -SimpleMatch 'androidx.media:media:')) {
+        Add-Content -LiteralPath $gradle -Value 'dependencies { implementation("androidx.media:media:1.7.0") }'
+    }
+    if (!$xml.Contains("AmpPlaybackService")) {
+        $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <application')
+        $xml=$xml.Replace("</application>", '<service android:name="cloud.gitwide.ampverse.v2.AmpPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+    </application>')
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
     if (!$xml.Contains("cloud.gitwide.ampverse.v2.UpdateProvider")) {
         $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <permission android:name="cloud.gitwide.ampverse.v2.permission.ADDON" android:protectionLevel="signature" />
+    <uses-permission android:name="cloud.gitwide.ampverse.v2.permission.ADDON" />
     <queries><intent><action android:name="cloud.gitwide.ampverse.ADDON" /></intent></queries>
     <application')
         $xml=$xml.Replace("</application>", '<provider android:name="cloud.gitwide.ampverse.v2.UpdateProvider"
@@ -58,6 +86,10 @@ try {
     }
     [xml]$parsed=Get-Content -LiteralPath $manifest -Raw
     if (!$parsed.manifest.application) { throw "Invalid Android application manifest" }
+    $media = @($parsed.manifest.application.service | Where-Object { $_.name -eq 'cloud.gitwide.ampverse.v2.AmpPlaybackService' })
+    if ($media.Count -ne 1 -or $media[0].exported -ne 'false' -or $media[0].foregroundServiceType -ne 'mediaPlayback') {
+        throw 'Expected a private mediaPlayback service'
+    }
     $config = Get-Content tauri.conf.json -Raw | ConvertFrom-Json
     $version = $config.version
     $code = $config.bundle.android.versionCode

@@ -14,6 +14,8 @@
     try { folders = await call<string[]>('library', 'folders'); stats = await call('library', 'stats') } catch (e) { note = (e as Error).message }
   }
   onMount(load)
+  // Counts and the folder list change when a scan ends.
+  $effect(() => { if (scans.finished) void load() })
   async function act(fn: () => Promise<unknown>, done = '') { note = ''; try { await fn(); note = done; await load() } catch (e) { note = (e as Error).message } }
   const size = (b: number) => b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`
 </script>

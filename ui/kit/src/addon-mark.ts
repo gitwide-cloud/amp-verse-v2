@@ -3,7 +3,7 @@
 // Official add-ons keep a fixed letter, so their launcher icons and the in-app marks agree.
 
 export const OFFICIAL_LETTERS: Record<string, string> = {
-  cast: 'C', remote: 'R', lab: 'L', downloader: 'D', podcasts: 'P', dj: 'DJ',
+  cast: 'C', remote: 'R', lab: 'L', downloader: 'D', podcasts: 'P', dj: 'DJ', bookshelf: 'B',
 }
 
 export interface Named { id: string, name: string }
