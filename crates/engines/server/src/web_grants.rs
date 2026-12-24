@@ -89,6 +89,9 @@ impl Grants {
             .filter(|s| s.expires > at && s.ip == ip)
             .cloned()
     }
+    pub fn retire(&mut self, cookie: &str) {
+        self.live.remove(&digest(cookie));
+    }
     pub fn revoke(&mut self, id: &str) {
         self.pending.retain(|_, t| t.session.device != id);
         self.live.retain(|_, s| s.device != id);

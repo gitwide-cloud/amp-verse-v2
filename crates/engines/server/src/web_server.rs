@@ -128,7 +128,10 @@ impl Site {
         let forbidden = || StatusCode::FORBIDDEN.into_response();
 
         let h = &parts.headers;
-        if parts.method != "GET" || !same_origin(h, self.address, parts.uri.path() == "/api") {
+        let retire = parts.method == "DELETE" && parts.uri.path() == "/_amp/session";
+        if (parts.method != "GET" && !retire)
+            || !same_origin(h, self.address, parts.uri.path() == "/api")
+        {
             return forbidden();
         }
         let path = parts.uri.path();
@@ -160,6 +163,10 @@ impl Site {
         if self.session(&cookie, ip).is_none() {
             return forbidden();
         }
+        if retire {
+            self.retire(&cookie);
+            return StatusCode::NO_CONTENT.into_response();
+        }
         if path == "/api" {
             let Ok(ws) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
                 return forbidden();
@@ -179,6 +186,11 @@ impl Site {
         }
         StatusCode::NOT_FOUND.into_response()
     }
+    fn retire(&self, cookie: &str) {
+        if let Ok(mut grants) = self.grants.lock() {
+            grants.retire(cookie);
+        }
+    }
     async fn serve(self, ws: WebSocket, cookie: String, ip: IpAddr) {
         tokio::select! {
             _=self.messages(ws,&cookie,ip)=>{},
@@ -186,6 +198,7 @@ impl Site {
                 while self.session(&cookie,ip).is_some(){tokio::time::sleep(Duration::from_millis(350)).await}
             }=>{}
         }
+        self.retire(&cookie);
     }
     async fn messages(&self, mut ws: WebSocket, cookie: &str, ip: IpAddr) {
         use tokio::sync::broadcast::error::RecvError;
@@ -200,7 +213,7 @@ impl Site {
                     match event{
                         Ok(event) if event_allowed(&event.topic,&topics)=>{
                             if self.session(cookie,ip).is_none(){break}
-                            let Ok(data)=serde_json::to_string(&Envelope::Announcement(event)) else{break};
+                            let Ok(data)=serde_json::to_string(&Envelope::Announcement(public_event(event))) else{break};
                             if ws.send(Message::Text(data.into())).await.is_err(){break}
                         }
                         Err(RecvError::Closed)=>break,
@@ -282,6 +295,28 @@ impl Site {
         }
         Outcome::Error(denied())
     }
+}
+fn public_event(mut event: Announcement) -> Announcement {
+    // A deletion or a visibility switch can name tracks that are already private.
+    // The library screens use this topic solely as a signal to reload a filtered page.
+    if event.topic == "library.changed" {
+        event.data = json!({"added":[],"changed":[],"removed":[],"ids":[]});
+    }
+    event
+}
+#[test]
+fn library_change_notifications_do_not_report_private_identifiers() {
+    let event = public_event(Announcement {
+        engine: "library".parse().unwrap(),
+        topic: "library.changed".into(),
+        seq: 23,
+        data: json!({"removed":["private"],"ids":["private"],"title":"private"}),
+    });
+    assert_eq!(event.seq, 23);
+    assert_eq!(
+        event.data,
+        json!({"added":[],"changed":[],"removed":[],"ids":[]})
+    );
 }
 fn event_allowed(topic: &str, subscriptions: &std::collections::HashSet<String>) -> bool {
     matches!(
@@ -372,6 +407,11 @@ fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
     )
 }
 impl Server {
+    pub(super) fn web_unlocked(&mut self, device: &str) -> Result<bool> {
+        // A persistent controller role is not an active password session.
+        self.registry()?.controller(device)?.ok_or_else(denied)?;
+        Ok(self.sessions.contains(device))
+    }
     pub(super) async fn issue_view(
         &mut self,
         ctx: &Ctx,
@@ -387,7 +427,7 @@ impl Server {
         }
         // Only registered LAN controllers have passwordless control rights.
         // A sync partner cannot escalate those rights by opening a web view.
-        let role = self.registry()?.controller(&device)?.ok_or_else(denied)?;
+        let admin = self.web_unlocked(&device)?;
         let mut address = self.listener.as_ref().ok_or_else(failed)?.address;
         address.set_port(18793);
         if !discovery::same_lan(address.ip()) {
@@ -407,7 +447,7 @@ impl Server {
                     .map_err(|_| failed())??;
             self.web = Some(Gateway::start(ctx.clone(), address, identity).await?);
         }
-        let admin = self.sessions.contains(&device) || role == "admin";
+
         self.web
             .as_ref()
             .ok_or_else(failed)?
@@ -545,6 +585,16 @@ async fn web_exchange_strips_ticket_and_denies_admin_and_replays() {
         site.handle(redeem(&proof), ip).await.status(),
         StatusCode::FORBIDDEN
     );
-    site.grants.lock().unwrap().revoke("phone");
+    let close = hyper::Request::delete("/_amp/session")
+        .header("host", address.to_string())
+        .header("cookie", format!("__Host-amp_view={raw}"))
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0;
+    assert_eq!(
+        site.handle(close, ip).await.status(),
+        StatusCode::NO_CONTENT
+    );
     assert!(site.session(raw, ip).is_none());
 }

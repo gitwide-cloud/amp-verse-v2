@@ -164,7 +164,7 @@ android.defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJ
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
     if (!$xml.Contains("cloud.gitwide.ampverse.v2.ServerViewActivity")) {
-        $xml=$xml.Replace("</application>", '<activity android:name="cloud.gitwide.ampverse.v2.ServerViewActivity" android:exported="false" android:excludeFromRecents="true" /></application>')
+        $xml=$xml.Replace("</application>", '<activity android:name="cloud.gitwide.ampverse.v2.ServerViewActivity" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode" android:exported="false" android:excludeFromRecents="true" /></application>')
         if (!$xml.Contains("android:networkSecurityConfig")) {
             $xml=$xml.Replace("<application ", '<application android:networkSecurityConfig="@xml/amp_network" ')
         }

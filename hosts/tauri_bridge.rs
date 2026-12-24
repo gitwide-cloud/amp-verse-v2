@@ -42,18 +42,28 @@ async fn open_server_ui(
         #[cfg(target_os="android")]
         {
             use tauri::{Wry,plugin::PluginHandle};
-            window.state::<PluginHandle<Wry>>().run_mobile_plugin_async::<String>("openServerView",serde_json::json!({"view":view,"title":title}))
-                .await.map(|_|()).map_err(|_|"Could not open the server view.".to_owned())
+            let result=window.state::<PluginHandle<Wry>>().run_mobile_plugin_async::<String>("openServerView",serde_json::json!({"view":view,"title":title}))
+                .await.map(|_|()).map_err(|_|"Could not open the server view.".to_owned());
+            if result.is_err(){amp_common::close_server_view(&view);}
+            result
         }
         #[cfg(not(target_os="android"))]
         {
             let local=tauri::Url::parse(&view).map_err(|_|"Invalid view URL.")?;
             let origin=local.origin();
             let label=format!("server-view-{}",local.port().ok_or("Invalid view URL.")?);
-            tauri::WebviewWindowBuilder::new(window.app_handle(),label,tauri::WebviewUrl::External(local))
+            let built=tauri::WebviewWindowBuilder::new(window.app_handle(),label,tauri::WebviewUrl::External(local))
                 .title(title).incognito(true)
                 .on_navigation(move |next| next.origin()==origin)
-                .build().map(|_|()).map_err(|_|"Could not open the server view.".to_owned())
+                .build();
+            let Ok(opened)=built else{
+                amp_common::close_server_view(&view);
+                return Err("Could not open the server view.".to_owned())
+            };
+            opened.on_window_event(move |event|{
+                if matches!(event,tauri::WindowEvent::Destroyed){amp_common::close_server_view(&view);}
+            });
+            Ok(())
         }
     }
 }

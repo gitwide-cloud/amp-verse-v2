@@ -273,25 +273,38 @@ pub struct LibraryEngine {
 }
 impl LibraryEngine {
     fn stats(&self) -> Value {
-        let states = self
-            .index
-            .library
-            .tracks
-            .iter()
-            .map(|t| analysis::state(&t.preparation));
-        let analysed = states
-            .clone()
-            .filter(|s| matches!(s, Analysis::Done | Analysis::Yours | Analysis::NewCues))
-            .count();
-        let waiting = states.filter(|s| matches!(s, Analysis::Waiting)).count();
+        self.visible_stats(false)
+    }
+    fn visible_stats(&self, shared: bool) -> Value {
+        let mut folders = std::collections::HashSet::new();
+        let (mut songs, mut total_size, mut analysed, mut waiting) = (0, 0, 0, 0);
+        for (loc, track) in self.index.locations.iter().zip(&self.index.library.tracks) {
+            if shared {
+                if !self.index.privacy.shared(&loc.id) {
+                    continue;
+                }
+                folders.insert(&loc.folder);
+            }
+            songs += 1;
+            total_size += loc.size;
+            match analysis::state(&track.preparation) {
+                Analysis::Done | Analysis::Yours | Analysis::NewCues => analysed += 1,
+                Analysis::Waiting => waiting += 1,
+                _ => {}
+            }
+        }
         json!(Stats {
-            devices: 1,
+            devices: usize::from(!shared || songs > 0),
             analysed: (analysed > 0).then_some(analysed),
             waiting,
-            folders: self.folders.len(),
-            songs: self.index.locations.len(),
-            total_size: self.index.locations.iter().map(|l| l.size).sum(),
-            last_scan: self.last_scan
+            folders: if shared {
+                folders.len()
+            } else {
+                self.folders.len()
+            },
+            songs,
+            total_size,
+            last_scan: if shared { None } else { self.last_scan }
         })
     }
     fn save(&self, ctx: &Ctx) -> Result<(), ApiError> {
@@ -398,6 +411,9 @@ impl LibraryEngine {
                 Ok(Value::Null)
             }
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
+            "stats" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
+                Ok(self.visible_stats(true))
+            }
             "stats" => Ok(self.stats()),
             "sync_catalog" => {
                 let result = catalog::sync(ctx).await?;

@@ -316,6 +316,9 @@ impl Server {
                 && reply["admin_set"].is_boolean()
             {
                 value = reply["admin_set"].clone();
+                if reply["admin"] == false {
+                    self.sessions.remove(&peer.device);
+                }
             }
         }
         self.admin_status = Some((std::time::Instant::now(), value.clone()));
@@ -370,7 +373,9 @@ impl Server {
             if !local {
                 return Err(denied());
             }
-            return Ok(json!({"admin_set": ctx.data_dir().join(PASSWORD_FILE).exists()}));
+            return Ok(
+                json!({"admin_set": ctx.data_dir().join(PASSWORD_FILE).exists(),"admin":self.sessions.contains(&device)}),
+            );
         }
         let role = self.registry()?.controller(&device)?;
         if role.is_some() {
@@ -469,6 +474,7 @@ impl Server {
                 }
                 access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
                 self.registry()?.set_role(device, "admin")?;
+                self.sessions.insert(device.into());
                 return Ok(Value::Null);
             }
             "admin_unlock" => {
@@ -569,7 +575,7 @@ impl Server {
         if m == "web_admin" && caller == "server" && self.host {
             let device = p["device"].as_str().ok_or_else(denied)?.to_owned();
             let ip: IpAddr = parse(p["ip"].clone())?;
-            if !discovery::same_lan(ip) {
+            if !self.web_unlocked(&device)? || !discovery::same_lan(ip) {
                 return Err(denied());
             }
             return self.admin_action(ctx, &device, ip, "admin", p).await;
@@ -998,6 +1004,7 @@ impl Engine for Server {
     async fn stop(&mut self) {
         self.poller = None;
         self.advertisement = None;
+        self.sessions.clear();
         self.web = None;
         self.listener = None;
         self.key = None

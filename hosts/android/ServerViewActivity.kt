@@ -14,6 +14,7 @@ import android.webkit.WebViewClient
 // This activity has no Tauri bridge. Rust pins the leaf before HTTP and WebSocket traffic.
 class ServerViewActivity : Activity() {
     private var browser: WebView? = null
+    private external fun closeView(view: String)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,6 +59,7 @@ class ServerViewActivity : Activity() {
         if (view?.canGoBack() == true) view.goBack() else finish()
     }
     override fun onDestroy() {
+        if (!isChangingConfigurations) intent.getStringExtra("view")?.let { closeView(it) }
         browser?.stopLoading()
         browser?.destroy()
         browser = null

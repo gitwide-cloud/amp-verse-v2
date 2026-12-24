@@ -27,7 +27,7 @@ impl Host {
 pub use amp_server_engine::launcher;
 
 #[cfg(any(feature = "server", feature = "mobile"))]
-pub use amp_server_engine::web_view::open as open_server_view;
+pub use amp_server_engine::web_view::{close as close_server_view, open as open_server_view};
 
 pub fn profile(host: Host) -> io::Result<PathBuf> {
     std::env::var_os("AMP_TEST_PROFILE")

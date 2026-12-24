@@ -114,8 +114,9 @@ impl Target {
         .await
         .map_err(|_| failed())?
     }
-    async fn get(
+    async fn request(
         &self,
+        method: hyper::Method,
         path: &str,
         credential: (&'static str, &str),
     ) -> Result<hyper::Response<hyper::body::Incoming>> {
@@ -126,7 +127,9 @@ impl Target {
         tokio::spawn(async move {
             let _ = conn.await;
         });
-        let request = hyper::Request::get(path)
+        let request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
             .header(header::HOST, self.addr.to_string())
             .header(credential.0, credential.1)
             .body(Body::empty())
@@ -138,7 +141,23 @@ impl Target {
     }
 }
 
+type Active = std::collections::HashMap<[u8; 32], tokio::sync::watch::Sender<()>>;
+static VIEWS: std::sync::LazyLock<Mutex<Active>> = std::sync::LazyLock::new(Mutex::default);
+fn track(url: &str) -> Result<tokio::sync::watch::Receiver<()>> {
+    let (tx, rx) = tokio::sync::watch::channel(());
+    VIEWS
+        .lock()
+        .map_err(|_| failed())?
+        .insert(web_grants::digest(url), tx);
+    Ok(rx)
+}
+pub fn close(url: &str) {
+    if let Ok(mut views) = VIEWS.lock() {
+        views.remove(&web_grants::digest(url));
+    }
+}
 struct View {
+    lifetime: tokio::sync::watch::Receiver<()>,
     server: Target,
     local: SocketAddr,
     cookie: String,
@@ -148,7 +167,8 @@ struct View {
 impl View {
     fn local(&self, h: &HeaderMap) -> bool {
         let origin = format!("http://{}", self.local);
-        if h.get_all(header::HOST).iter().count() != 1
+        if self.lifetime.has_changed().is_err()
+            || h.get_all(header::HOST).iter().count() != 1
             || h.get_all(header::ORIGIN).iter().count() > 1
             || h.get(header::ORIGIN).is_some_and(|v| v != origin.as_str())
             || h.get("sec-fetch-site")
@@ -190,6 +210,7 @@ async fn file(State(view): State<Arc<View>>, h: HeaderMap, uri: Uri) -> Response
     }
     if !view.authorized(&h)
         || uri.query().is_some_and(|q| q.contains("session"))
+        || uri.path() == "/_amp/session"
         || uri.path().starts_with("//")
     {
         return StatusCode::FORBIDDEN.into_response();
@@ -197,11 +218,12 @@ async fn file(State(view): State<Arc<View>>, h: HeaderMap, uri: Uri) -> Response
     let Some(path) = uri.path_and_query() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Ok(data) = view
-        .server
-        .get(path.as_str(), ("cookie", &view.cookie))
-        .await
-    else {
+    let mut lifetime = view.lifetime.clone();
+    let result = tokio::select! {
+        _=lifetime.changed()=>return StatusCode::FORBIDDEN.into_response(),
+        data=view.server.request(hyper::Method::GET,path.as_str(),("cookie",&view.cookie))=>data
+    };
+    let Ok(data) = result else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     let status = data.status();
@@ -235,7 +257,13 @@ async fn api(State(view): State<Arc<View>>, h: HeaderMap, upgrade: WebSocketUpgr
     }
     upgrade
         .max_message_size(1024 * 1024)
-        .on_upgrade(move |socket| forward(view, socket))
+        .on_upgrade(move |socket| async move {
+            let mut lifetime = view.lifetime.clone();
+            tokio::select! {
+                _=lifetime.changed()=>{},
+                _=forward(view,socket)=>{}
+            }
+        })
 }
 async fn forward(view: Arc<View>, mut socket: WebSocket) {
     let Ok(stream) = view.server.connect().await else {
@@ -275,6 +303,17 @@ async fn forward(view: Arc<View>, mut socket: WebSocket) {
         }
     }
 }
+async fn serve_adapter(
+    listener: TcpListener,
+    app: Router,
+    mut lifetime: tokio::sync::watch::Receiver<()>,
+) {
+    tokio::select! {
+        _=lifetime.changed()=>{},
+        _=tokio::time::sleep(Duration::from_secs(43200))=>{},
+        _=axum::serve(listener,app).into_future()=>{}
+    }
+}
 pub async fn open(url: &str, fingerprint: &str) -> Result<String> {
     let pending = PENDING
         .lock()
@@ -308,7 +347,13 @@ pub async fn open(url: &str, fingerprint: &str) -> Result<String> {
     let path = base
         .strip_prefix(&format!("https://{}", server.addr))
         .ok_or_else(denied)?;
-    let reply = server.get(path, ("x-amp-proof", &pending.proof)).await?;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|_| failed())?;
+    let local = listener.local_addr().map_err(|_| failed())?;
+    let reply = server
+        .request(hyper::Method::GET, path, ("x-amp-proof", &pending.proof))
+        .await?;
     if reply.status() != StatusCode::SEE_OTHER {
         return Err(denied());
     }
@@ -320,14 +365,14 @@ pub async fn open(url: &str, fingerprint: &str) -> Result<String> {
         .filter(|s| s.strip_prefix("__Host-amp_view=").is_some_and(token))
         .ok_or_else(denied)?
         .to_owned();
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|_| failed())?;
-    let local = listener.local_addr().map_err(|_| failed())?;
+
     let path = format!("/{}", web_grants::secret());
     let launch_url = format!("http://{local}{path}#{fragment}");
     let browser = format!("amp_view_{}={}", local.port(), web_grants::secret());
+    let lifetime = track(&launch_url)?;
+    let key = web_grants::digest(&launch_url);
     let view = Arc::new(View {
+        lifetime: lifetime.clone(),
         server,
         cookie,
         local,
@@ -337,13 +382,21 @@ pub async fn open(url: &str, fingerprint: &str) -> Result<String> {
     let app = Router::new()
         .route("/api", get(api))
         .fallback(get(file))
-        .with_state(view);
+        .with_state(view.clone());
     tokio::spawn(async move {
-        let _ = timeout(
-            Duration::from_secs(43200),
-            axum::serve(listener, app).into_future(),
-        )
-        .await;
+        serve_adapter(listener, app, lifetime).await;
+        if let Ok(mut views) = VIEWS.lock() {
+            views.remove(&key);
+        }
+        // Remove the server cookie even if the window closed before its first WS.
+        let _ = view
+            .server
+            .request(
+                hyper::Method::DELETE,
+                "/_amp/session",
+                ("cookie", &view.cookie),
+            )
+            .await;
     });
     Ok(launch_url)
 }
@@ -354,6 +407,32 @@ mod tests {
         TlsAcceptor,
         rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
     };
+    #[tokio::test]
+    async fn window_close_ends_only_its_own_proxy() {
+        let first = web_grants::secret();
+        let other = web_grants::secret();
+        let mut stopped = track(&first).unwrap();
+        let active = track(&other).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(serve_adapter(listener, Router::new(), stopped.clone()));
+        tokio::task::yield_now().await;
+        close(&first);
+        close(&first);
+        assert!(
+            timeout(Duration::from_secs(1), stopped.changed())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        let _released = TcpListener::bind(addr).await.unwrap();
+        assert!(active.has_changed().is_ok());
+        close(&other);
+    }
     #[tokio::test]
     async fn trusted_tls_still_requires_exact_leaf_before_any_http() {
         let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
