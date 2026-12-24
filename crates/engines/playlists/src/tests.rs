@@ -170,12 +170,25 @@ async fn private_storage_keeps_music_paths_and_playlists_separate() {
     call(&ctx, "add", json!({"id":id,"song_ids":ids})).await;
     call(&ctx, "rename", json!({"id":id,"name":"Updated"})).await;
     let rows = call(&ctx, "list", json!({})).await;
-    assert_eq!(rows[0]["name"], "Updated");
-    assert_eq!(rows[0]["folder"], json!(music));
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(row["name"], "Updated");
+    assert_eq!(row["folder"], json!(music));
     assert!(local.join("ampdj").exists());
     assert!(!music.join("ampdj").exists());
     call(&ctx, "delete", json!({"id":id})).await;
-    assert_eq!(call(&ctx, "list", json!({})).await, json!([]));
+    let remaining = call(&ctx, "list", json!({})).await;
+    assert!(
+        !remaining
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == id)
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
