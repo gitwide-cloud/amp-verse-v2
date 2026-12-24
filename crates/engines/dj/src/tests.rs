@@ -11,7 +11,7 @@ fn tone(channel: usize) -> Audio {
     Audio {
         parts: None,
         song: channel.to_string(),
-        samples,
+        samples: Arc::new(samples),
         key: Some("8A".into()),
         bpm: Some(120.),
         cues: vec![(0, 0.)],
@@ -231,7 +231,7 @@ async fn robot_is_deck_local_and_keeps_output_frequency_at_double_tempo() {
     {
         let mut mixer = dj.mixer.lock().unwrap();
         let mut audio = tone(0);
-        audio.samples = [0.4, -0.2].repeat(256);
+        audio.samples = Arc::new([0.4, -0.2].repeat(256));
         mixer.decks[0].audio = Some(audio);
         mixer.decks[0].rate = 2.;
         mixer.decks[0].playing = true;
@@ -259,7 +259,7 @@ async fn lofi_is_stereo_and_never_holds_a_fader_or_pre_seek_sample() {
     {
         let mut mixer = dj.mixer.lock().unwrap();
         let mut audio = tone(0);
-        audio.samples = vec![0.3, -0.7, 0.6, 0.9, -0.8, 0.4, 0.2, -0.2];
+        audio.samples = Arc::new(vec![0.3, -0.7, 0.6, 0.9, -0.8, 0.4, 0.2, -0.2]);
         mixer.decks[0].load(audio);
         mixer.decks[0].playing = true;
         mixer.cross = -1.;
@@ -310,8 +310,8 @@ async fn echo_uses_output_frames_and_discards_history_on_seek() {
     {
         let mut mixer = dj.mixer.lock().unwrap();
         let mut audio = tone(0);
-        audio.samples.fill(0.);
-        audio.samples[..2].copy_from_slice(&[0.5, -0.25]);
+        Arc::make_mut(&mut audio.samples).fill(0.);
+        Arc::make_mut(&mut audio.samples)[..2].copy_from_slice(&[0.5, -0.25]);
         mixer.decks[0].load(audio);
         mixer.decks[0].playing = true;
         mixer.decks[0].rate = 2.;
@@ -364,8 +364,8 @@ async fn flanger_sweeps_in_output_time_and_clears_on_seek() {
     let mut dj = Dj::with_filters("lab", amp_lab_dsp::deck_filters);
 
     let mut audio = tone(0);
-    audio.samples.fill(0.);
-    audio.samples[8640..8642].copy_from_slice(&[0.5, -0.25]);
+    Arc::make_mut(&mut audio.samples).fill(0.);
+    Arc::make_mut(&mut audio.samples)[8640..8642].copy_from_slice(&[0.5, -0.25]);
     dj.mixer.lock().unwrap().decks[0].load(audio);
     let set = |rate, depth, mix| {
         request(
@@ -451,8 +451,8 @@ async fn reverb_preserves_the_tail_across_blocks_and_clears_on_seek_and_bypass()
         let mut m = dj.mixer.lock().unwrap();
         m.cross = -1.;
         let mut audio = tone(0);
-        audio.samples.fill(0.);
-        audio.samples[..2].copy_from_slice(&[0.5, -0.25]);
+        Arc::make_mut(&mut audio.samples).fill(0.);
+        Arc::make_mut(&mut audio.samples)[..2].copy_from_slice(&[0.5, -0.25]);
         m.decks[0].load(audio);
         m.decks[0].playing = true;
     }
@@ -707,4 +707,101 @@ async fn basic_stems_mix_in_dj_without_lab() {
             .iter()
             .all(|r| r.engine.as_str() == "library")
     );
+}
+
+#[tokio::test]
+async fn headphone_cue_is_independent_and_focus_resume_restores_only_active_voices() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(FakeCore::default()).ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    dj.open("null".into(), true).unwrap();
+    {
+        let mut mixer = dj.mixer.lock().unwrap();
+        mixer.decks[0].load(tone(0));
+        mixer.decks[0].playing = true;
+        mixer.decks[1].load(tone(1));
+    }
+    dj.run(request(false, "cue", json!({"deck":"b","index":0})), &ctx)
+        .await
+        .unwrap();
+    {
+        let mut mixer = dj.mixer.lock().unwrap();
+        let mut preview = dj.preview.lock().unwrap();
+        assert!(Arc::ptr_eq(
+            &mixer.decks[1].audio.as_ref().unwrap().samples,
+            &preview.audio.as_ref().unwrap().samples
+        ));
+        preview.seek(0.);
+        let mut mix = [0.; 480];
+        let mut phones = [0.; 480];
+        mixer.render(&mut mix);
+        mixer::preview_block(&mut preview, &mut phones);
+        assert!(mix.as_chunks::<2>().0.iter().any(|p| p[0] != 0.));
+        assert!(mix.as_chunks::<2>().0.iter().all(|p| p[1] == 0.));
+        assert!(phones.as_chunks::<2>().0.iter().any(|p| p[1] != 0.));
+        assert!(phones.as_chunks::<2>().0.iter().all(|p| p[0] == 0.));
+    }
+    for (action, playing) in [
+        ("pause", false),
+        ("pause", false),
+        ("play", true),
+        ("stop", false),
+        ("play", false),
+    ] {
+        dj.run(
+            request(false, "media_transport", json!({"action":action})),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let mixer = dj.mixer.lock().unwrap();
+        assert_eq!(mixer.decks[0].playing, playing);
+        assert!(!mixer.decks[1].playing);
+        assert_eq!(dj.preview.lock().unwrap().playing, playing);
+    }
+}
+
+#[tokio::test]
+async fn outside_load_uses_empty_then_off_air_or_explicit_deck() {
+    let file = amp_pcm::tone();
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    let load = |deck: &str| request(false, "load_file", json!({"path":file.path(),"deck":deck}));
+    for expected in ["A", "B"] {
+        assert_eq!(dj.run(load("empty"), &ctx).await.unwrap()["deck"], expected);
+    }
+    {
+        let mut m = dj.mixer.lock().unwrap();
+        for d in &mut m.decks {
+            d.playing = true;
+        }
+    }
+    assert_eq!(
+        dj.run(load("empty"), &ctx).await.unwrap_err().code,
+        ErrorCode::Busy
+    );
+    assert_eq!(dj.run(load("A"), &ctx).await.unwrap()["deck"], "A");
+    dj.mixer.lock().unwrap().cross = 1.;
+    assert_eq!(dj.run(load("empty"), &ctx).await.unwrap()["deck"], "A");
+}
+
+#[test]
+fn automatic_headphones_share_the_mix_at_the_selected_level_when_no_device_is_available() {
+    let mut dj = Dj::default();
+    dj.auto_phones(&output::Devices::default());
+    assert!(dj.bus.shared.load(Ordering::Acquire));
+    let mut voice = Voice::default();
+    voice.load(tone(1));
+    voice.playing = true;
+    dj.bus.level.store(0.25f32.to_bits(), Ordering::Relaxed);
+    let mut mixed = [0.4, 0.1];
+    dj.bus.render(&mut voice, &mut mixed, true);
+    assert_eq!(mixed[0], 0.4);
+    assert!((mixed[1] - 0.175).abs() < 1e-5);
+    voice.seek(0.);
+    dj.bus.render(&mut voice, &mut mixed, false);
+    assert_eq!(mixed[0], 0.);
+    assert!((mixed[1] - 0.075).abs() < 1e-5);
 }

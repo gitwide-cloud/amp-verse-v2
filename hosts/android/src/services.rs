@@ -71,6 +71,15 @@ impl Engine for Proxy {
         EVENTS.lock().unwrap().remove(&self.manifest.id);
     }
     async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+        if self.owner.as_str() == "bookshelf"
+            && let Origin::Engine { engine } = &r.origin
+            && (engine.as_str() != "player" || r.method != "set_position")
+        {
+            return Outcome::error(
+                ErrorCode::Denied,
+                "Only Player can report reading progress.",
+            );
+        }
         let id = r.id;
         let Ok(data) = serde_json::to_string(&Envelope::Request(r)) else {
             return Outcome::error(ErrorCode::BadParams, "Invalid Android request.");
@@ -104,6 +113,7 @@ fn metadata(id: &str) -> Option<Value> {
         "cast" => include_str!("../../../addons/cast/addon.json"),
         "remote" => include_str!("../../../addons/remote/addon.json"),
         "lab" => include_str!("../../../addons/lab/addon.json"),
+        "bookshelf" => include_str!("../../../addons/bookshelf/addon.json"),
         "podcasts" => include_str!("../../../addons/podcasts/addon.json"),
         "dj" => include_str!("../../../addons/dj/addon.json"),
         "downloader" => include_str!("../../../addons/downloader/addon.json"),
@@ -184,6 +194,14 @@ async fn connect(
         for spec in &mut manifest.methods {
             spec.allowed
                 .retain(|origin| matches!(origin, OriginKind::LocalUi | OriginKind::Engine));
+        }
+        if name == "bookshelf"
+            && let Some(spec) = manifest
+                .methods
+                .iter_mut()
+                .find(|m| m.name == "set_position")
+        {
+            spec.allowed.push(OriginKind::Engine);
         }
         if name == "lab"
             && let Some(spec) = manifest.methods.iter_mut().find(|m| m.name == "filters")
@@ -289,7 +307,15 @@ pub async fn manage(
         if !matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="addons") {
             return Err(bad());
         }
-        for name in ["cast", "remote", "dj", "lab", "downloader", "podcasts"] {
+        for name in [
+            "cast",
+            "remote",
+            "dj",
+            "lab",
+            "downloader",
+            "podcasts",
+            "bookshelf",
+        ] {
             if built_in(name) || settings[name]["enabled"] != true {
                 continue;
             }

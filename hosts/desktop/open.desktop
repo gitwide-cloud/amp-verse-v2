@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=AMP Verse
+Icon=amp-desktop
+Categories=AudioVideo;Audio;Player;
+Exec=amp-desktop --player %f
+MimeType=audio/*;audio/mpeg;audio/mp4;audio/flac;audio/x-wav;audio/ogg;audio/opus;audio/aac;
+Actions=preview;dj;
+
+[Desktop Action preview]
+Name=Preview in AMP Verse
+Exec=amp-desktop --preview %f
+
+[Desktop Action dj]
+Name=Load to AMP Verse DJ
+Exec=amp-desktop --dj %f

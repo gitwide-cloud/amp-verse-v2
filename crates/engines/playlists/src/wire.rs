@@ -94,8 +94,32 @@ pub struct Summary {
     pub smart: bool,
     pub folder: String,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+#[derive(Default, Deserialize, Serialize, TS)]
+#[serde(default)]
+pub struct Options {
+    pub shuffle: bool,
+    pub repeat: Repeat,
+}
+#[derive(Deserialize, TS)]
+pub struct SetOptions {
+    pub id: String,
+    #[ts(optional)]
+    pub shuffle: Option<bool>,
+    #[ts(optional)]
+    pub repeat: Option<Repeat>,
+}
 #[derive(Deserialize, Serialize, TS)]
 pub struct Details {
+    #[serde(default)]
+    pub options: Options,
     pub total: usize,
     pub playlist: Summary,
     pub song_ids: Vec<String>,

@@ -109,9 +109,56 @@ async fn offline_feed_cache_and_progress_survive_restart() {
     call(&mut p, &ctx, "play", episode.clone()).await;
     {
         let calls = core.calls.lock().unwrap();
-        assert_eq!(calls[0].method, "play_episode");
-        assert_eq!(calls[0].params["seconds"], 15.25);
+        let play = calls.iter().find(|r| r.method == "play_episode").unwrap();
+        assert_eq!(play.params["seconds"], 15.25);
     }
     call(&mut p, &ctx, "delete_download", episode).await;
     assert_eq!(call(&mut p, &ctx, "downloads", json!({})).await, json!([]));
+}
+
+#[tokio::test]
+async fn ad_preferences_default_off_and_override_global_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("podcasts".parse().unwrap(), dir.path().into());
+    let mut p = Podcasts::default();
+    p.start(ctx.clone()).await.unwrap();
+    let url = "https://example.org/feed";
+    p.fixtures
+        .insert(url.into(), include_str!("../fixtures/feed.xml").into());
+    let show = call(&mut p, &ctx, "subscribe", json!({"url":url})).await;
+    let id = show["id"].clone();
+    let episode = call(&mut p, &ctx, "episodes", json!({"id":id})).await[0]["episode"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!p.enabled(&episode));
+    assert_eq!(
+        call(&mut p, &ctx, "settings", json!({})).await["skip_ads"],
+        false
+    );
+    assert_eq!(
+        call(&mut p, &ctx, "show_settings", json!({"id":id})).await["skip_ads"],
+        "default"
+    );
+    call(&mut p, &ctx, "set_settings", json!({"skip_ads":true})).await;
+    assert!(p.enabled(&episode));
+    call(
+        &mut p,
+        &ctx,
+        "set_show_settings",
+        json!({"id":id,"skip_ads":"off"}),
+    )
+    .await;
+    assert!(!p.enabled(&episode));
+    drop(p);
+    let mut p = Podcasts::default();
+    p.start(ctx.clone()).await.unwrap();
+    assert_eq!(
+        call(&mut p, &ctx, "settings", json!({})).await["skip_ads"],
+        true
+    );
+    assert!(!p.enabled(&episode));
+    assert!(serde_json::from_value::<wire::GlobalSettings>(json!({"unknown":true})).is_err());
+    assert!(serde_json::from_value::<wire::ShowSettings>(json!({"id":id,"unknown":true})).is_err());
 }

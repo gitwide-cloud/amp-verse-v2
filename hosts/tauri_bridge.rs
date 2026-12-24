@@ -1,3 +1,4 @@
+mod opened { include!(concat!(env!("CARGO_MANIFEST_DIR"),"/../opened.rs")); }
 use amp_api::Envelope;
 use amp_common::{Topics, local_request};
 use amp_core::Core;
@@ -51,20 +52,19 @@ pub fn run() {
             .plugin(tauri_plugin_dialog::init())
             .manage(taskbar::Frames::default())
             .invoke_handler(tauri::generate_handler![
-                api_send,
+                api_send, opened::take_opened_file,
                 pick_folder,
                 taskbar::set_taskbar_icon
             ]);
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, mobile::pick_folder, mobile::request_media_permission]);
+    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, opened::take_opened_file, mobile::pick_folder, mobile::request_media_permission]);
     builder
         .manage(Topics::default())
         .setup(|app| {
+            #[cfg(not(target_os="android"))]
+            opened::start(app.handle())?;
             #[cfg(target_os = "android")]
-            let core = tauri::async_runtime::block_on(amp_common::start_at(
-                amp_common::Host::Desktop,
-                app.path().app_data_dir()?,
-            ))?;
+            let core = tauri::async_runtime::block_on(auto::shared(app.path().app_data_dir()?))?;
             #[cfg(not(target_os = "android"))]
             let core =
                 tauri::async_runtime::block_on(amp_common::start(amp_common::Host::Desktop))?;
@@ -93,6 +93,12 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Failed to start AMP Verse v2")
         .run(|app, event| {
+            #[cfg(target_os="macos")]
+            if let tauri::RunEvent::Opened{urls}= &event {
+                for url in urls {
+                    if let Ok(path)=url.to_file_path() && let Some(data)=opened::selection("player",&path){opened::deliver(data)}
+                }
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 tauri::async_runtime::block_on(app.state::<Core>().stop());
                 #[cfg(all(windows, target_arch = "x86_64"))]

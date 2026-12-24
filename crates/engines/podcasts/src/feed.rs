@@ -44,6 +44,9 @@ pub struct Episode {
     pub description: String,
     #[serde(default)]
     pub duration: String,
+    #[serde(default)]
+    #[ts(skip)]
+    pub(crate) markers: crate::ads::Markers,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct Feed {
@@ -125,6 +128,7 @@ pub fn parse_feed(source: &str, xml: &str) -> Result<Feed, String> {
             mime,
             description: plain(&child_text(entry, "description")),
             duration: child_text(entry, "duration"),
+            markers: crate::ads::markers(entry, &base),
         });
     }
     Ok(Feed {

@@ -22,6 +22,14 @@
   },
   "exports": [
     {
+      "name": "load_file",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
       "name": "load",
       "params": {
         "type": "object"

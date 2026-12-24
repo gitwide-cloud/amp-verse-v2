@@ -1,0 +1,156 @@
+//! Seekable, bounded server audio for the decoder thread. No file cache.
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::io::{self, Read, Seek, SeekFrom};
+use tokio::runtime::Handle;
+
+const CHUNK: usize = 256 * 1024;
+pub(super) struct Reader {
+    ctx: Ctx,
+    runtime: Handle,
+    source: String,
+    id: String,
+    length: u64,
+    offset: u64,
+    chunk_start: u64,
+    chunk: Vec<u8>,
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Invalid server audio chunk")
+}
+
+impl Reader {
+    pub async fn open(ctx: &Ctx, song: &str) -> Result<Self, ApiError> {
+        let (source, id) = song
+            .strip_prefix("server:")
+            .and_then(|s| s.split_once(':'))
+            .ok_or_else(bad)?;
+        if source.len() != 64
+            || !source.bytes().all(|c| c.is_ascii_hexdigit())
+            || id.is_empty()
+            || id.len() > 256
+        {
+            return Err(bad());
+        }
+        let mut reader = Self {
+            ctx: ctx.clone(),
+            runtime: Handle::current(),
+            source: source.into(),
+            id: id.into(),
+            length: 0,
+            offset: 0,
+            chunk_start: 0,
+            chunk: Vec::new(),
+        };
+        reader.fetch().await.map_err(|_| failed())?;
+        Ok(reader)
+    }
+
+    async fn fetch(&mut self) -> io::Result<()> {
+        let Outcome::Ok(reply) = self
+            .ctx
+            .ask(
+                "server",
+                "stream_read",
+                json!({"source":self.source,"id":self.id,"offset":self.offset}),
+            )
+            .await
+        else {
+            return Err(io::Error::other("Server audio unavailable"));
+        };
+        let length = reply["length"]
+            .as_u64()
+            .filter(|&v| v > self.offset && v <= i64::MAX as u64)
+            .ok_or_else(invalid)?;
+        if self.length != 0 && self.length != length
+            || reply["offset"].as_u64() != Some(self.offset)
+        {
+            return Err(invalid());
+        }
+        let encoded = reply["data"]
+            .as_str()
+            .filter(|s| s.len() <= CHUNK.div_ceil(3) * 4)
+            .ok_or_else(invalid)?;
+        let chunk = STANDARD.decode(encoded).map_err(|_| invalid())?;
+        if chunk.len() as u64 != (length - self.offset).min(CHUNK as u64) {
+            return Err(invalid());
+        }
+        self.length = length;
+        self.chunk = chunk;
+        self.chunk_start = self.offset;
+        Ok(())
+    }
+}
+
+impl Read for Reader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() || self.offset >= self.length {
+            return Ok(0);
+        }
+        if self.offset < self.chunk_start
+            || self.offset - self.chunk_start >= self.chunk.len() as u64
+        {
+            self.runtime.clone().block_on(self.fetch())?;
+        }
+        let from = (self.offset - self.chunk_start) as usize;
+        let count = out.len().min(self.chunk.len() - from);
+        out[..count].copy_from_slice(&self.chunk[from..from + count]);
+        self.offset += count as u64;
+        Ok(count)
+    }
+}
+impl Seek for Reader {
+    fn seek(&mut self, at: SeekFrom) -> io::Result<u64> {
+        self.offset = match at {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
+            SeekFrom::End(delta) => self.length.checked_add_signed(delta),
+        }
+        .ok_or_else(invalid)?;
+        Ok(self.offset)
+    }
+}
+impl decode::MediaSource for Reader {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.length)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn streamed_audio_uses_core_and_checks_the_requested_offset() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let song = format!("server:{}:fixture", "a".repeat(64));
+        let audio = decode::tone();
+        let bytes = std::fs::read(audio.path()).unwrap();
+        let reply = |offset| {
+            Outcome::Ok(
+                json!({"offset":offset,"length":bytes.len(),"data":STANDARD.encode(&bytes)}),
+            )
+        };
+        core.replies
+            .lock()
+            .unwrap()
+            .insert("server.stream_read".into(), reply(5));
+        assert!(Reader::open(&ctx, &song).await.is_err());
+        core.replies
+            .lock()
+            .unwrap()
+            .insert("server.stream_read".into(), reply(0));
+        let mut reader = Reader::open(&ctx, &song).await.unwrap();
+        let mut head = [0; 4];
+        reader.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"RIFF");
+        assert!(reader.seek(SeekFrom::Current(-8)).is_err());
+        let stream = episode::Stream::open_server(&ctx, song, 0.).await.unwrap();
+        assert!((stream.duration - 1.).abs() < 0.01);
+    }
+}
