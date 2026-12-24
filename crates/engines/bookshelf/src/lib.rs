@@ -25,9 +25,10 @@ mod jobs;
 mod quicktime;
 mod scan;
 mod search;
+mod shelf;
 mod silence;
 mod transcript;
-const METHODS: &str = "find_chapters export settings set_auto_transcribe add_folder folders remove_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     #[cfg(not(target_os = "android"))]
@@ -270,40 +271,8 @@ impl Bookshelf {
         if m == "search" {
             return search::search(db, &p);
         }
-        if m == "list" {
-            let mut stmt=db.prepare("SELECT json_extract(data,'$.book') FROM books ORDER BY (json_extract(data,'$.book.position')>0 AND NOT json_extract(data,'$.book.finished')) DESC,json_extract(data,'$.book.last_played') DESC,json_extract(data,'$.book.added') DESC,id").map_err(fail)?;
-            let q = p["query"].as_str().unwrap_or_default().to_lowercase();
-            let mut out = vec![];
-            // Reserve room for metadata inside the 1 MiB add-on frame. get always carries the cover.
-            let mut artwork_budget = if cfg!(target_os = "android") {
-                192
-            } else {
-                512
-            } * 1024usize;
-            for row in stmt
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(fail)?
-            {
-                let mut b: V = serde_json::from_str(&row.map_err(fail)?).map_err(fail)?;
-                if (p["kind"].is_null() || p["kind"] == b["kind"])
-                    && ["title", "author", "series", "narrator"].iter().any(|k| {
-                        b[k].as_str()
-                            .unwrap_or_default()
-                            .to_lowercase()
-                            .contains(&q)
-                    })
-                {
-                    if let Some(url) = b["cover"].as_str() {
-                        if let Some(left) = artwork_budget.checked_sub(url.len()) {
-                            artwork_budget = left
-                        } else {
-                            b["cover"] = V::Null
-                        }
-                    }
-                    out.push(b)
-                }
-            }
-            return Ok(V::Array(out));
+        if matches!(m, "list" | "issues") {
+            return shelf::read(db, c, &p, m == "issues");
         }
         let id = p["id"]
             .as_str()
