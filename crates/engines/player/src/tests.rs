@@ -188,7 +188,12 @@ async fn transport_uses_core_and_null_device() {
         call(&mut p, &ctx, "settings", json!({})).await["target_lufs"],
         -14.
     );
-    assert_eq!(core.calls.lock().unwrap()[0].params, json!({"id":"first"}));
+    {
+        let calls = core.calls.lock().unwrap();
+        assert_eq!(calls[0].method, "skipped");
+        assert_eq!(calls[0].params, json!({"ids":["first","second"]}));
+        assert_eq!(calls[1].params, json!({"id":"first"}));
+    }
     for topic in ["player.position", "player.queue", "player.state"] {
         assert!(core.events.lock().unwrap().iter().any(|a| a.topic == topic))
     }
