@@ -468,7 +468,16 @@ impl Engine for Manager {
         if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="server") {
             return Outcome::error(ErrorCode::Denied, "Access was denied.");
         }
-        if let Some(reply) = app_updates::route(&req, ctx).await {
+        if req.method == "app_check" && matches!(req.origin, Origin::LocalUi) {
+            let (reply, catalog) = tokio::join!(
+                app_updates::route(&req, ctx),
+                crate::catalog::load(&self.profile)
+            );
+            catalog.notify(&self.profile, ctx);
+            if let Some(reply) = reply {
+                return reply;
+            }
+        } else if let Some(reply) = app_updates::route(&req, ctx).await {
             return reply;
         }
         match self.handle_local(req, ctx).await {

@@ -274,6 +274,7 @@ impl Catalog {
                     "addons.update_ready",
                     serde_json::json!({"id":id,"version":update.version}),
                 );
+                ctx.announce("addons.changed", serde_json::json!({"id":id}));
             }
         }
     }
@@ -496,6 +497,28 @@ mod tests {
         assert_eq!(pending["lab"].new_permissions, ["player.read"]);
         assert_eq!(pending["lab"].version, "2.0.0-alpha.10");
         assert!(updates(&entries, &records, "windows-x64").is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("addons")).unwrap();
+        std::fs::write(
+            dir.path().join("addons/registry.json"),
+            serde_json::to_vec(&records).unwrap(),
+        )
+        .unwrap();
+        let core = std::sync::Arc::new(amp_engine_sdk::FakeCore::default());
+        let ctx = core.ctx("addons".parse().unwrap(), dir.path().to_owned());
+        let mut copy: Entry = serde_json::from_value(json!(entries[0])).unwrap();
+        let asset = copy.platforms.remove("linux-x64").unwrap();
+        copy.platforms
+            .insert(crate::process::platform().unwrap().into(), asset);
+        let catalog = Catalog {
+            addons: vec![copy],
+            cached: false,
+            warning: None,
+        };
+        catalog.notify(dir.path(), &ctx);
+        let events = core.events.lock().unwrap();
+        assert_eq!(events[1].topic, "addons.changed");
+        assert_eq!(events[1].data["id"], "lab");
         records.get_mut(&id).unwrap().source = "community".into();
         assert!(updates(&entries, &records, "linux-x64").is_empty());
         let old = records.get_mut(&id).unwrap();
