@@ -825,20 +825,37 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
     );
     assert_eq!(
         host.incoming(&ctx, addr, &status()).await.unwrap(),
-        json!({"admin_set":false})
+        json!({"admin_set":false,"admin":false})
     );
     host.incoming(&ctx, addr, &packet("admin_claim", password.clone()))
         .await
         .unwrap();
     assert!(
-        host.incoming(&ctx, addr, &packet("admin_claim", password))
+        host.incoming(&ctx, addr, &packet("admin_claim", password.clone()))
             .await
             .is_err()
     );
     assert_eq!(
         host.incoming(&ctx, addr, &status()).await.unwrap(),
-        json!({"admin_set":true})
+        json!({"admin_set":true,"admin":true})
     );
+    assert!(host.web_unlocked(&id).unwrap());
+    host.stop().await;
+    let mut host = Server::new(true);
+    host.auth = Some(auth::Auth::open(profile.path()).unwrap());
+    assert_eq!(
+        host.registry().unwrap().controller(&id).unwrap().as_deref(),
+        Some("admin")
+    );
+    assert!(!host.web_unlocked(&id).unwrap());
+    assert_eq!(
+        host.incoming(&ctx, addr, &status()).await.unwrap()["admin"],
+        false
+    );
+    host.incoming(&ctx, addr, &packet("admin_unlock", password))
+        .await
+        .unwrap();
+    assert!(host.web_unlocked(&id).unwrap());
     host.incoming(&ctx, addr, &packet("admin", settings))
         .await
         .unwrap();
@@ -1118,4 +1135,93 @@ async fn paired_music_transfer(permanent: bool) {
     let fields = genius("result", json!({"id":id})).await.unwrap();
     assert!(fields["bpm"]["value"].is_number());
     phone.stop().await;
+}
+
+#[tokio::test]
+async fn desktop_key_sharing_requires_owner_grant_and_unlocked_offers() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), dir.path().to_owned());
+    let mut host = Server::new(true);
+    host.auth = Some(auth::Auth::open(dir.path()).unwrap());
+    let key = auth::device_key().unwrap();
+    let id = host
+        .registry()
+        .unwrap()
+        .register(
+            &STANDARD.encode(key.verifying_key().to_bytes()),
+            Some("Lab PC"),
+            now(),
+        )
+        .unwrap();
+    let ip = "192.168.0.2:18791".parse().unwrap();
+    let packet =
+        |m: &str, desktop: bool| auth::sign(&key, &id, m, json!({"desktop":desktop}), now());
+    fake.replies.lock().unwrap().insert(
+        "genius.key_exchange".into(),
+        Outcome::Ok(json!({"has_acoustid_key":true})),
+    );
+    let grant = |on: bool| Request {
+        id: 1,
+        engine: "server".parse().unwrap(),
+        method: "set_desktop_keys".into(),
+        params: json!({"device":id,"on":on}),
+        origin: Origin::LocalUi,
+    };
+    assert!(host.run(&ctx, grant(true)).await.is_err());
+    assert!(
+        host.incoming(&ctx, ip, &packet("key_status", false))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        host.incoming(&ctx, ip, &packet("key_status", true))
+            .await
+            .unwrap()["granted"],
+        false
+    );
+    assert!(
+        host.incoming(&ctx, ip, &packet("shared_keys", true))
+            .await
+            .is_err()
+    );
+    host.run(&ctx, grant(true)).await.unwrap();
+    assert!(
+        host.incoming(&ctx, ip, &packet("shared_keys", false))
+            .await
+            .is_err()
+    );
+    host.incoming(&ctx, ip, &packet("shared_keys", true))
+        .await
+        .unwrap();
+    host.registry().unwrap().set_role(&id, "admin").unwrap();
+    assert!(
+        host.incoming(&ctx, ip, &packet("offer_key", true))
+            .await
+            .is_err()
+    );
+    host.sessions.insert(id.clone());
+    host.incoming(&ctx, ip, &packet("offer_key", true))
+        .await
+        .unwrap();
+    assert!(
+        host.incoming(
+            &ctx,
+            "203.0.113.1:18791".parse().unwrap(),
+            &packet("shared_keys", true)
+        )
+        .await
+        .is_err()
+    );
+    host.run(&ctx, grant(false)).await.unwrap();
+    assert!(
+        host.incoming(&ctx, ip, &packet("shared_keys", true))
+            .await
+            .is_err()
+    );
+    assert!(
+        host.incoming(&ctx, ip, &packet("offer_key", true))
+            .await
+            .is_err()
+    );
 }

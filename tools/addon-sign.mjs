@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { assemble, discover } from './addon-index.mjs'
+import { assemble, discover, serverEntry, serverName } from './addon-index.mjs'
 
 const repo = 'gitwide-cloud/amp-verse-v2'
 
@@ -38,6 +38,11 @@ if (import.meta.main) {
         '--repo', repo, '--pattern', name, '--dir', packages)
     }
     const catalog = await assemble('addons', packages, cli)
+    const tag = process.env.AMP_RELEASE_TAG
+    if (tag) {
+      run('gh', 'release', 'download', tag, '--repo', repo, '--pattern', serverName(tag), '--dir', work)
+      catalog.windows_server = await serverEntry(tag, work)
+    }
     const index = join(work, 'index.json')
     const bytes = JSON.stringify(catalog) + '\n'
     assert(Buffer.byteLength(bytes) <= 2 * 1024 * 1024, 'Catalog exceeds host limit')

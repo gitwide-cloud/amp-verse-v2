@@ -9,7 +9,36 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { stage as stagePackage } from './addon-stage.mjs'
 import { build as buildNative } from './addon-build.mjs'
-import { assemble, discover } from './addon-index.mjs'
+import { assemble, discover, serverEntry, serverName } from './addon-index.mjs'
+
+test('release stamp and installer come from the same application tag', async t => {
+  const tag = 'v2.0.0-alpha.35'
+  const root = mkdtempSync(join(tmpdir(), 'amp-release-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const jobs = discover('addons', tag)
+  assert(jobs.length > 0 && jobs.every(j => j.version === tag.slice(1) && j.name.includes(tag.slice(1))))
+  assert.throws(() => discover('addons', '../bad'), /Invalid app release/)
+  assert.equal(serverName(tag), 'AMP-Verse-Server-v2.0.0-alpha.35-x64-setup.exe')
+  await assert.rejects(serverEntry(tag, root))
+  const bytes = 'synthetic installer'
+  writeFileSync(join(root, serverName(tag)), bytes)
+  const entry = await serverEntry(tag, root)
+  const { id, platform } = jobs[0]
+  const staged = join(root, 'staged')
+  const previous = process.env.AMP_RELEASE_TAG
+  try {
+    process.env.AMP_RELEASE_TAG = tag
+    stagePackage('addons', id, platform, join(root, serverName(tag)), staged)
+    assert.equal(JSON.parse(readFileSync(join(staged, 'addon.json'))).version, entry.version)
+  } finally {
+    if (previous === undefined) delete process.env.AMP_RELEASE_TAG
+    else process.env.AMP_RELEASE_TAG = previous
+  }
+  assert.equal(entry.version, jobs[0].version)
+  assert.equal(entry.size, bytes.length)
+  assert.deepEqual(Object.keys(entry.platforms), ['windows-x64'])
+  assert.equal(entry.platforms['windows-x64'].sha256, createHash('sha256').update(bytes).digest('hex'))
+})
 
 test('catalog is assembled from complete checked platform packages', async t => {
   const root = mkdtempSync(join(tmpdir(), 'amp-index-'))

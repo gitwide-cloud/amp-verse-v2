@@ -4,6 +4,10 @@ version="2.0.0-alpha.12"
 edition="2024"
 publish=false
 [dependencies]
+time="0.3"
+axum={version="0.8",features=["ws"]}
+hyper={version="1",features=["client","http1"]}
+hyper-util={version="0.1",features=["tokio"]}
 amp-pcm={path="../../amp-pcm"}
 amp-process = { path = "../../amp-process" }
 tokio-tungstenite={version="0.29",default-features=false,features=["handshake"]}

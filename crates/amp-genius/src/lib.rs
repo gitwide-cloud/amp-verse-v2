@@ -1,4 +1,5 @@
 mod learning;
+mod sharing;
 mod transfer;
 mod vault;
 pub mod wire;
@@ -43,6 +44,7 @@ pub struct Genius {
     serial: u64,
     inputs: BTreeMap<String, transfer::Input>,
     phone_done: usize,
+    key_watch: Option<sharing::Watch>,
     live: bool,
     paired: bool,
 }
@@ -92,6 +94,7 @@ impl Engine for Genius {
                 "complete",
                 "upload",
                 "expire_input",
+                "key_sync","key_exchange",
             ]
             .into_iter()
             .map(|m| {
@@ -110,7 +113,7 @@ impl Engine for Genius {
                 match m {
                     "relay" | "set_live" | "complete" => spec.allowed = vec![OriginKind::Engine],
                     "upload"=>spec.allowed=vec![OriginKind::PairedDevice],
-                    "expire_input"=>spec.allowed=vec![OriginKind::Engine],
+                    "expire_input"|"key_sync"|"key_exchange"=>spec.allowed=vec![OriginKind::Engine],
                     "setup"=>spec.allowed.push(OriginKind::Engine),
                     "setup_status"=>spec.allowed.push(OriginKind::PairedDevice),
                     "undo" => {}
@@ -146,6 +149,9 @@ impl Engine for Genius {
         }
         self.db = Some(learning::Db::open(&ctx.data_dir())?);
         self.paired = ctx.settings().get()["paired"] == true;
+        if self.role == Role::Desktop {
+            self.key_watch = Some(sharing::watch(&ctx));
+        }
         Ok(())
     }
     async fn stop(&mut self) {
@@ -154,6 +160,7 @@ impl Engine for Genius {
         }
         self.jobs.clear();
         self.inputs.clear();
+        self.key_watch = None;
         self.db = None
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
@@ -183,6 +190,7 @@ impl Genius {
             serial: 0,
             inputs: BTreeMap::new(),
             phone_done: 0,
+            key_watch: None,
             live: false,
             paired: false,
         }
@@ -242,6 +250,14 @@ impl Genius {
             return Err(denied());
         }
         match m {
+            "key_exchange" if caller == "server" && self.role == Role::Server => {
+                return sharing::exchange(ctx, &p).await;
+            }
+            "key_sync" if caller == "genius" && self.role == Role::Desktop => {
+                sharing::sync(ctx).await?;
+                return Ok(Value::Null);
+            }
+            "key_sync" | "key_exchange" => return Err(denied()),
             "expire_input" if caller == "genius" => {
                 return Ok(json!(self.expire(p["id"].as_str().ok_or_else(bad)?)));
             }
@@ -279,6 +295,9 @@ impl Genius {
                     let mut s = ctx.settings().get();
                     s["paired"] = json!(b);
                     ctx.settings().set(s)?;
+                    if self.role == Role::Desktop {
+                        let _ = sharing::sync(ctx).await;
+                    }
                 }
                 if let Some(id) = p["id"].as_str() {
                     self.receive(id, &p["fields"])?;
@@ -286,17 +305,27 @@ impl Genius {
                 }
                 return self.flush(ctx).await;
             }
-            "setup_status" if !self.paired && self.role != Role::Phone => {
+            "setup_status"
+                if self.role != Role::Phone && !(self.paired && p["target"] == "server") =>
+            {
                 return Ok(vault::status(ctx, self.role));
             }
             "setup" => {
                 if !caller.is_empty() && (caller != "server" || self.role != Role::Server) {
                     return Err(denied());
                 }
-                if self.paired || self.role == Role::Phone {
+                if self.role == Role::Phone || self.paired && p["target"] == "server" {
                     return forward(ctx, m, p).await;
                 }
-                return vault::configure(ctx, self.role, p).await;
+                let result = vault::configure(ctx, self.role, p).await?;
+                if self.role == Role::Desktop && self.paired {
+                    let _ = sharing::sync(ctx).await;
+                    return Ok(vault::status(ctx, self.role));
+                }
+                if self.role == Role::Server {
+                    sharing::changed(ctx, self.role)
+                }
+                return Ok(result);
             }
             "undo" => return ask(ctx, "library", "undo_analysis", json!({})).await,
             _ => {}

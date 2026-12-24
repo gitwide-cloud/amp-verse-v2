@@ -25,6 +25,8 @@ pub enum Command {
     Listener(TcpListener),
 }
 pub struct Shared {
+    #[cfg(any(feature = "server", feature = "full"))]
+    web_events: Mutex<Option<tokio::sync::broadcast::Receiver<amp_api::Announcement>>>,
     pub status: Mutex<Value>,
     pub profile: PathBuf,
     pub done: AtomicBool,
@@ -35,6 +37,25 @@ pub struct Shared {
 }
 #[cfg(any(feature = "server", feature = "full"))]
 impl amp_common::launcher::LauncherHost for Shared {
+    fn web_events(&self) -> Option<tokio::sync::broadcast::Receiver<amp_api::Announcement>> {
+        self.web_events
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|receiver| receiver.resubscribe())
+    }
+    fn web_asset(&self, path: &str) -> Option<(String, Vec<u8>)> {
+        if path.contains("..") || path.contains('\\') || path.starts_with('/') {
+            return None;
+        }
+        let file = Assets::get(path)?;
+        Some((
+            mime_guess::from_path(path)
+                .first_or_octet_stream()
+                .to_string(),
+            file.data.into_owned(),
+        ))
+    }
     fn snapshot(&self) -> Value {
         self.info.lock().unwrap().clone()
     }
@@ -173,6 +194,10 @@ async fn session(state: &Arc<Shared>, rx: &mut UnboundedReceiver<Command>) -> io
     let mut status = tokio::time::interval(Duration::from_secs(3));
     status.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut events = core.subscribe();
+    #[cfg(any(feature = "server", feature = "full"))]
+    {
+        *state.web_events.lock().unwrap() = Some(events.resubscribe());
+    }
     let mut count = true;
     log::write(
         state,
@@ -311,6 +336,8 @@ pub fn launch() -> io::Result<()> {
         }
     }
     let state = Arc::new(Shared {
+        #[cfg(any(feature = "server", feature = "full"))]
+        web_events: Mutex::new(None),
         profile,
         tx,
         status: Mutex::new(json!({"state":"starting"})),

@@ -104,6 +104,7 @@ dependencies = [
  "amp-api",
  "amp-core",
  "amp-engine-sdk",
+ "amp-process",
  "async-trait",
  "minisign-verify",
  "png",
@@ -115,12 +116,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "ts-rs",
+ "winreg",
  "zip",
 ]
 
 [[package]]
 name = "amp-android"
-version = "2.0.0-alpha.35"
+version = "2.0.0-alpha.36"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -242,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.35"
+version = "2.0.0-alpha.36"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -631,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.35"
+version = "2.0.0-alpha.36"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -672,9 +674,12 @@ dependencies = [
  "amp-remote",
  "argon2",
  "async-trait",
+ "axum",
  "base64 0.22.1",
  "ed25519-dalek",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "if-addrs",
  "keyring",
  "mdns-sd",
@@ -686,6 +691,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "time",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",

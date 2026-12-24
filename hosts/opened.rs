@@ -56,7 +56,10 @@ pub extern "system" fn Java_cloud_gitwide_ampverse_v2_UpdatesPlugin_pairLink(
                 seq: inbox.seq,
                 data: data.clone(),
             };
-            if app.emit("api", Envelope::Announcement(event)).is_ok() {
+            if app
+                .emit_to("main", "api", Envelope::Announcement(event))
+                .is_ok()
+            {
                 return;
             }
         }
@@ -74,7 +77,10 @@ pub fn deliver(data: Value) {
             seq: inbox.seq,
             data: data.clone(),
         };
-        if app.emit("api", Envelope::Announcement(event)).is_ok() {
+        if app
+            .emit_to("main", "api", Envelope::Announcement(event))
+            .is_ok()
+        {
             return;
         }
     }

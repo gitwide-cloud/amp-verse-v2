@@ -49,13 +49,29 @@ fn restrict(dir: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|_| failed())
 }
-#[cfg(not(target_os = "android"))]
-fn entry() -> Result<keyring::Entry> {
-    keyring::Entry::new("cloud.gitwide.ampverse.v2", "acoustid").map_err(|_| failed())
+#[cfg(not(any(target_os = "android", test)))]
+fn entry(dir: &Path, shared: bool) -> Result<keyring::Entry> {
+    use sha2::{Digest, Sha256};
+    let account = if shared {
+        format!(
+            "shared-acoustid-{:x}",
+            Sha256::digest(dir.as_os_str().as_encoded_bytes())
+        )
+    } else {
+        "acoustid".to_owned()
+    };
+    keyring::Entry::new("cloud.gitwide.ampverse.v2", &account).map_err(|_| failed())
 }
-fn read_server(dir: &Path) -> Option<String> {
+fn filename(shared: bool) -> &'static str {
+    if shared {
+        "acoustid.shared"
+    } else {
+        "acoustid.key"
+    }
+}
+fn read_server(dir: &Path, shared: bool) -> Option<String> {
     let folder = secrets(dir).ok()?;
-    let path = folder.join("acoustid.key");
+    let path = folder.join(filename(shared));
     let parent = fs::symlink_metadata(&folder).ok()?;
     let file = fs::symlink_metadata(&path).ok()?;
     if !parent.is_dir() || !file.is_file() || !(1..=512).contains(&file.len()) {
@@ -73,24 +89,32 @@ fn read_server(dir: &Path) -> Option<String> {
         .filter(|s| !s.chars().any(char::is_whitespace))
 }
 pub fn read(dir: &Path, role: Role) -> Option<String> {
+    slot(dir, role, false).or_else(|| slot(dir, role, true))
+}
+pub(super) fn slot(dir: &Path, role: Role, shared: bool) -> Option<String> {
     if role == Role::Phone {
         return None;
     }
-    if let Ok(v) = std::env::var("AMP_ACOUSTID_KEY")
+    if !shared
+        && !cfg!(test)
+        && let Ok(v) = std::env::var("AMP_ACOUSTID_KEY")
         && !v.trim().is_empty()
     {
         return Some(v);
     }
-    if role == Role::Server {
-        return read_server(dir);
+    if role == Role::Server || cfg!(test) {
+        return read_server(dir, shared);
     }
-    #[cfg(not(target_os = "android"))]
-    return entry().ok()?.get_password().ok();
-    #[cfg(target_os = "android")]
+    #[cfg(not(any(target_os = "android", test)))]
+    return entry(dir, shared).ok()?.get_password().ok();
+    #[cfg(any(target_os = "android", test))]
     None
 }
-fn store(dir: &Path, role: Role, key: &str) -> Result<()> {
-    if role == Role::Server {
+pub(super) fn store(dir: &Path, role: Role, key: &str, shared: bool) -> Result<()> {
+    if role == Role::Phone {
+        return Err(denied());
+    }
+    if role == Role::Server || cfg!(test) {
         let folder = secrets(dir)?;
         fs::create_dir_all(&folder).map_err(|_| failed())?;
         if !fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
@@ -107,22 +131,82 @@ fn store(dir: &Path, role: Role, key: &str) -> Result<()> {
         }
         tmp.write_all(key.as_bytes()).map_err(|_| failed())?;
         tmp.as_file().sync_all().map_err(|_| failed())?;
-        tmp.persist(folder.join("acoustid.key"))
+        tmp.persist(folder.join(filename(shared)))
             .map_err(|_| failed())?;
         return Ok(());
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", test)))]
     if role == Role::Desktop {
-        return entry()?.set_password(key).map_err(|_| failed());
+        return entry(dir, shared)?.set_password(key).map_err(|_| failed());
     }
+    Err(denied())
+}
+pub(super) fn remove(dir: &Path, role: Role, shared: bool) -> Result<()> {
+    if role == Role::Phone {
+        return Err(denied());
+    }
+    if role == Role::Server || cfg!(test) {
+        let folder = secrets(dir)?;
+        if !folder.try_exists().map_err(|_| failed())? {
+            return Ok(());
+        }
+        if !folder
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_dir())
+        {
+            return Err(failed());
+        }
+        return match fs::remove_file(folder.join(filename(shared))) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(failed()),
+        };
+    }
+    #[cfg(not(any(target_os = "android", test)))]
+    return match entry(dir, shared)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        _ => Err(failed()),
+    };
+    #[cfg(any(target_os = "android", test))]
     Err(denied())
 }
 pub fn status(ctx: &Ctx, role: Role) -> Value {
     let s = ctx.settings().get();
+    let own = slot(&ctx.data_dir(), role, false).is_some();
+    let shared = !own && slot(&ctx.data_dir(), role, true).is_some();
+    let source = if own {
+        Some("own".to_string())
+    } else if shared {
+        Some("shared".to_string())
+    } else {
+        None
+    };
+    let giving = role == Role::Desktop
+        && own
+        && s["paired"] == true
+        && s["share_keys"] != false
+        && s["server_has_key"] == false;
+    let reason = if giving && s["key_admin"] != true {
+        Some("admin".into())
+    } else if giving && s["key_grant"] != true {
+        Some("permission".into())
+    } else {
+        None
+    };
     json!(wire::SetupStatus {
+        key_source: source,
+        key_from: if shared {
+            s["key_from"].as_str().map(str::to_owned)
+        } else {
+            None
+        },
+        share_keys: s["share_keys"] != false,
+        can_share_to_server: giving && reason.is_none(),
+        server_has_key: s["server_has_key"].as_bool(),
+        reason,
         first_run: s["configured"] != true,
         online: s["online"] == true,
-        key: if read(&ctx.data_dir(), role).is_some() {
+        key: if own || shared {
             "set".into()
         } else {
             "not set".into()
@@ -132,6 +216,22 @@ pub fn status(ctx: &Ctx, role: Role) -> Value {
         registration_url: "https://acoustid.org/new-application".into()
     })
 }
+pub(super) async fn validate(ctx: &Ctx, key: &str) -> Result<()> {
+    if key.is_empty() || key.len() > 256 || key.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(bad());
+    }
+    let check = ask(ctx, "quick", "validate_key", json!({"key":key}))
+        .await
+        .map_err(|_| failed())?;
+    if check["valid"] != true {
+        return Err(ApiError::new(
+            ErrorCode::BadParams,
+            "The application key was rejected.",
+        ));
+    }
+    Ok(())
+}
 pub async fn configure(ctx: &Ctx, role: Role, p: Value) -> Result<Value> {
     let config: wire::Setup = parse(p)?;
     if role == Role::Phone {
@@ -139,21 +239,37 @@ pub async fn configure(ctx: &Ctx, role: Role, p: Value) -> Result<Value> {
     }
     let mut s = ctx.settings().get();
     if let Some(key) = config.key.filter(|k| !k.trim().is_empty()) {
-        if !config.online || key.len() > 512 || key.chars().any(char::is_whitespace) {
+        if config.online != Some(true) || config.clear_key == Some(true) {
             return Err(bad());
         }
-        let check = ask(ctx, "quick", "validate_key", json!({"key":key})).await?;
-        if check["valid"] != true {
-            let msg = check["message"]
-                .as_str()
-                .filter(|s| !s.contains(&key) && s.len() < 240)
-                .unwrap_or("The application key was rejected.");
-            return Err(ApiError::new(ErrorCode::BadParams, msg));
-        }
-        store(&ctx.data_dir(), role, &key)?;
+        validate(ctx, &key).await?;
+        store(&ctx.data_dir(), role, &key, false)?;
+        remove(&ctx.data_dir(), role, true)?;
+        s["key_from"] = Value::Null;
+    } else if config.clear_key == Some(true) {
+        remove(&ctx.data_dir(), role, true)?;
+        remove(&ctx.data_dir(), role, false)?;
+        s["key_from"] = Value::Null;
     }
-    s["configured"] = json!(true);
-    s["online"] = json!(config.online);
+    if let Some(share) = config.share_keys {
+        if !share {
+            remove(&ctx.data_dir(), role, true)?;
+            s["key_from"] = Value::Null;
+        }
+        s["share_keys"] = json!(share);
+    }
+    if let Some(online) = config.online {
+        s["configured"] = json!(true);
+        s["online"] = json!(online);
+    }
+    s["key_updated"] = json!(
+        sharing::timestamp().max(
+            s["key_updated"]
+                .as_u64()
+                .unwrap_or_default()
+                .saturating_add(1)
+        )
+    );
     if let Some(b) = config.write_tags {
         s["write_tags"] = json!(b)
     }
@@ -173,6 +289,6 @@ fn reject_malformed_key_files() {
     let file = folder.join("acoustid.key");
     for invalid in [String::new(), " ".into(), "x".repeat(513)] {
         fs::write(&file, invalid).unwrap();
-        assert!(read_server(&dir).is_none());
+        assert!(read_server(&dir, false).is_none());
     }
 }
