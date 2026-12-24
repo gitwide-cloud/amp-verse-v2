@@ -129,6 +129,9 @@
     return run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id))))
   }
 
+  // The "Set up your library" guide above has its own Add a music folder; don't offer a second one.
+  const setupShown = (() => { try { return localStorage.getItem('amp.librarySetup.hidden') !== '1' } catch { return true } })()
+
   // Who can see songs (spec #57). Rows gain `visibility` when the library engine adds it.
   const levelOf = (s: SongRow) => (s as SongRow & { visibility?: Level | null }).visibility ?? null
   let defaultLevel: Level = $state('unlisted')
@@ -201,8 +204,8 @@
     <div class="empty error"><b>Couldn't load the library.</b><span>{problem}</span><button onclick={load}>Try again</button></div>
   {:else if status === 'ready' && !shown.length}
     <div class="empty"><b>{query ? `Nothing matches “${query}”.` : 'No music yet.'}</b>
-      <span>{query ? 'Try a shorter search.' : 'Point AMP Verse at the folder where your music lives.'}</span>
-      {#if !query}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
+      <span>{query ? 'Try a shorter search.' : setupShown ? 'Use Add a music folder above to start.' : 'Point AMP Verse at the folder where your music lives.'}</span>
+      {#if !query && !setupShown}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
   {:else}
     <div class="table-wrap" aria-busy={status === 'loading'}>
       <table data-part="song-table">

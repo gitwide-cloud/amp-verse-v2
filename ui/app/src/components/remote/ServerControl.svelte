@@ -92,7 +92,7 @@
   }
 
   // Admin: set the server's admin password (only while it has none), or unlock with it.
-  const pwProblem = $derived(pw1 && pw1.length < 12 ? 'Use 12 or more characters.' : '')
+  const pwProblem = $derived(pw1 && pw1.length < 6 ? 'Use 6 or more characters.' : '')
   async function setAdmin() {
     try { await call('server', 'admin_claim', { password: pw1 }); admin = true; pw1 = pw2 = ''; adminOpen = false; await load(); say('This device is now the server\'s admin. Keep that password somewhere safe.') }
     catch (e) { say(e instanceof EngineError && e.code === 'denied' ? 'This server already has an admin password. Unlock with it instead.' : notYet(e) ? 'Managing the server from here arrives with the next update.' : 'Couldn\'t reach the server.') }
@@ -174,7 +174,7 @@
         {#if status.admin_set === false}
           <p class="hint">Set the server's admin password. Anyone who wants to change its settings will need it, and this device stays admin.</p>
           <form class="row col" onsubmit={e => { e.preventDefault(); setAdmin() }}>
-            <input type="password" autocomplete="new-password" bind:value={pw1} placeholder="New admin password (12 or more characters)" aria-label="New admin password for the server" />
+            <input type="password" autocomplete="new-password" bind:value={pw1} placeholder="New admin password (6 or more characters)" aria-label="New admin password for the server" />
             <input type="password" autocomplete="new-password" bind:value={pw2} placeholder="Type it again" aria-label="Type the admin password again" />
             <button class="amp-btn primary" disabled={!pw1 || !!pwProblem || pw1 !== pw2}>Become admin</button>
           </form>
