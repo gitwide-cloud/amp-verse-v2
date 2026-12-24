@@ -7,7 +7,7 @@ fn segment(path: &Path, duration: f64) -> Result<Vec<V>, ApiError> {
     let mut heard = false;
     let mut starts = vec![0.];
     amp_pcm::blocks(path, 0., |block, _| {
-        for pair in block.chunks_exact(2) {
+        for pair in block.as_chunks::<2>().0 {
             if pair[0].abs().max(pair[1].abs()) < 0.0032 {
                 quiet += 1;
             } else {
