@@ -223,3 +223,67 @@ async fn private_storage_keeps_music_paths_and_playlists_separate() {
         fs::set_permissions(&music, fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
+
+#[tokio::test]
+async fn server_only_playlist_without_local_folders_can_play_after_restart() {
+    let (_dir, core, ctx) = fixture();
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.folders".into(), Outcome::Ok(json!([])));
+    let id = call(&ctx, "create", json!({"name":"Paired"})).await["id"].clone();
+    let song = format!("server:{}:fixture", "a".repeat(64));
+    call(&ctx, "add", json!({"id":id,"song_ids":[song,song]})).await;
+    call(&ctx, "remove", json!({"id":id,"positions":[1]})).await;
+    assert_eq!(
+        call(&ctx, "get", json!({"id":id})).await["song_ids"],
+        json!([song])
+    );
+    call(&ctx, "play", json!({"id":id})).await;
+    let calls = core.calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .find(|r| r.method == "set_queue")
+            .unwrap()
+            .params["ids"],
+        json!([song])
+    );
+    assert!(!calls.iter().any(|r| r.method == "ids_for_paths"));
+}
+
+#[tokio::test]
+async fn mixed_playlists_keep_server_order_and_local_path_identity() {
+    let (dir, core, ctx) = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let local = track_id(&root, &scan(&root).unwrap().tracks[0]).unwrap();
+    let song = format!("server:{}:fixture", "a".repeat(64));
+    let id = call(&ctx, "create", json!({"name":"Mixed"})).await["id"].clone();
+    call(&ctx, "add", json!({"id":id,"song_ids":[local,song]})).await;
+    call(&ctx, "move", json!({"id":id,"from":1,"to":0})).await;
+    core.replies.lock().unwrap().insert(
+        "library.ids_for_paths".into(),
+        Outcome::Ok(json!({"ids":[local]})),
+    );
+    assert_eq!(
+        call(&ctx, "get", json!({"id":id})).await["song_ids"],
+        json!([song, local])
+    );
+    assert_eq!(
+        call(&ctx, "get", json!({"id":id,"offset":0,"limit":1})).await["song_ids"],
+        json!([song])
+    );
+    assert_eq!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.method == "ids_for_paths")
+            .unwrap()
+            .params["paths"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

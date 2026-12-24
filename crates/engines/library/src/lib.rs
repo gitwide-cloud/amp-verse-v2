@@ -16,6 +16,7 @@ mod catalog;
 mod journal;
 mod metadata;
 mod network;
+mod offline;
 mod paired;
 mod scans;
 pub use scans::set_scan_logger;
@@ -275,6 +276,7 @@ fn camelot(p: &data::Preparation) -> Option<String> {
 }
 #[derive(Default)]
 pub struct LibraryEngine {
+    offline: offline::Offline,
     paired: paired::Paired,
     generation: u64,
     pending: Option<tokio::sync::oneshot::Receiver<paired::Paired>>,
@@ -340,6 +342,12 @@ impl LibraryEngine {
             .ok_or_else(missing)
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        if matches!(
+            req.method.as_str(),
+            "download" | "downloads" | "remove_download" | "download_path" | "download_finished"
+        ) {
+            return self.offline(&req, ctx);
+        }
         if req.method == "has_songs" {
             if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server") {
                 return Err(ApiError::new(
@@ -419,6 +427,7 @@ impl LibraryEngine {
                     && let Ok(remote) = rx.try_recv()
                 {
                     self.paired = remote;
+                    self.paired.saved.extend(self.offline.saved.keys().cloned());
                     self.compare_copies(ctx);
                     self.cached_pages = Default::default();
                     ctx.announce(
@@ -648,7 +657,9 @@ impl LibraryEngine {
                     ));
                 }
                 let mut ids: Vec<String> = parse(p["ids"].clone())?;
-                ids.retain(|id| self.index.skipped.contains(id));
+                ids.retain(|id| {
+                    self.index.skipped.contains(id) || self.paired.track(id).is_some_and(|t| t.skip)
+                });
                 Ok(json!(ids))
             }
             "set_skip" => {
@@ -934,6 +945,11 @@ impl Engine for LibraryEngine {
                 "set_cues",
                 "artwork",
                 "stats",
+                "download",
+                "downloads",
+                "remove_download",
+                "download_path",
+                "download_finished",
                 "attach_catalog",
                 "publish_copies",
                 "publish_catalog",
@@ -971,7 +987,9 @@ impl Engine for LibraryEngine {
                 }
                 if matches!(
                     name,
-                    "attach_catalog"
+                    "download_path"
+                        | "download_finished"
+                        | "attach_catalog"
                         | "publish_copies"
                         | "publish_catalog"
                         | "book_roots"
@@ -997,6 +1015,7 @@ impl Engine for LibraryEngine {
                 "library.scan".into(),
                 "library.changed".into(),
                 "library.catalog".into(),
+                "library.download".into(),
             ],
             module: Some("library".parse().unwrap()),
             topic_permissions: Default::default(),
@@ -1006,6 +1025,7 @@ impl Engine for LibraryEngine {
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
         #[cfg(not(test))]
         data::coordination::set_profile(ctx.data_dir()).map_err(|_| failed())?;
+        self.offline = offline::Offline::load(&ctx);
         self.start_books(&ctx).await?;
         self.index.privacy = visibility::Policy::load(&ctx)?;
         let settings = ctx.settings().get();
@@ -1040,6 +1060,7 @@ impl Engine for LibraryEngine {
         }
     }
     async fn stop(&mut self) {
+        self.offline.stop();
         if let Some(task) = self.comparison.take() {
             task.abort()
         }
