@@ -204,14 +204,18 @@ Desktop Full and server load genius, quick and deep. Android Full loads the basi
 | learning.status | {} | corrections, weights, outbox |
 | recheck | filter with optional genre, artist, folder, field | queued count. A field limits matches to non-manual confidence below 0.8. |
 | setup_status | {} | first_run, online, key (set or not set), registration_url, write_tags, organize. Local UI only. |
-| setup | online, optional key, write_tags, organize | setup status. Local UI only. Skip sends online false without a key. |
+| setup | optional online, key, clear_key, write_tags, organize, share_keys, target | setup status. Skip sends online false without a key. A typed key requires online true. |
 | undo | {} | id, path and state after restoring the latest journaled file change. Local UI only. |
 
 For first run use **Identify songs online**, default **Skip**. **Get a free key** opens https://acoustid.org/new-application. Validate with setup before displaying **Key works ✓**. Desktop uses the OS keychain. Server uses the profile secrets directory, excluded from exports. AMP_ACOUSTID_KEY overrides storage. Generic settings.set cannot configure Genius. Do not persist setup arguments in UI history. Online lookups try embedded IDs, MusicBrainz metadata search and then AcoustID. Search sends metadata terms that may be inferred from file and folder names. No audio is sent. Manual changes take precedence.
 
+On desktop, genius.setup and genius.setup_status default to this computer. Use target "server" for the paired server. Remote changes require an unlocked LAN admin session. Phones never receive keys. Status includes key_source ("own", "shared" or null), key_from, share_keys (default true), server_has_key, can_share_to_server and reason ("admin" or "permission" if blocked). clear_key removes a saved key. Shared credentials have separate vault entries. An own credential always wins. Disabling sharing clears shared credentials only.
+
+The server owner uses server.set_desktop_keys({device,on}) from the local server UI. This is a per-desktop permission independent of admin and media access. server.devices includes desktop and key_access. A signed desktop report only makes the permission available to the owner. Unrecognised devices have no access. The LAN-only signed key_status, shared_keys and offer_key calls use the pinned pairing channel and are restricted to the desktop Genius engine. No key travels in a sync page. Offers also need an unlocked admin session, a keyless server and successful AcoustID validation. Server announces server.keys_changed with has_acoustid_key and updated, never the credential. The desktop checks on startup, pairing, unlock and every 60 seconds because the paired transport is request/reply. Internal genius.key_exchange accepts only Server and genius.key_sync only Genius.
+
 Feedback kinds are grid_shift, tempo_double, tempo_half, key_fix, section_rename, section_move, cue_move, id_accept, id_reject, tag_edit, mix_kept, mix_skipped, mix_redone and mix_manual_override. Include genre, artist, folder, section and bars when known. Mix feedback needs four normalized features in features.mix.
 
-Announcements are genius.progress and genius.done with id and stage, genius.needs_check with id and reason, and genius.relearned with rule and songs. Done stages are quick, identified and deep. Check the identify field for the match outcome. A phone without a server reports waiting on analyze and need.
+Announcements are genius.progress and genius.done with id and stage, genius.needs_check with id and reason, and genius.relearned with rule and songs. Done stages are quick, identified and deep. Check the identify field for the match outcome. A phone without a server receives a pairing prompt on analyze and need.
 
 Internal only, routed through Core:
 
