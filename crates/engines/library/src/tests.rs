@@ -149,6 +149,37 @@ async fn folder_scan_search_edit_and_reopen() {
     first.params["offset"] = json!(0);
     let visible = e.run(first, &c).await.unwrap();
     assert_eq!(visible["total"], 17);
+    let mut browse = share("server");
+    browse.method = "songs".into();
+    browse.params = json!({"offset":0,"limit":50});
+    let page = e.run(browse, &c).await.unwrap();
+    assert_eq!(page["total"], 17);
+    assert!(
+        page["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["path"] == "")
+    );
+    let mut stats = share("server");
+    stats.method = "stats".into();
+    stats.params = json!({});
+    let totals = e.run(stats.clone(), &c).await.unwrap();
+    assert_eq!(totals["songs"], 17);
+    let public_size: u64 = e
+        .index
+        .locations
+        .iter()
+        .filter(|l| !hidden.contains(&l.id))
+        .map(|l| l.size)
+        .sum();
+    assert_eq!(totals["total_size"], public_size);
+    assert!(totals["last_scan"].is_null());
+    assert_eq!(e.stats()["songs"], 20);
+    let mut art = share("server");
+    art.method = "artwork".into();
+    art.params = json!({"id":hidden[0],"size":256});
+    assert_eq!(e.run(art, &c).await.unwrap_err().code, ErrorCode::NotFound);
     let mut stream = share("server");
     stream.method = "song".into();
     stream.params = json!({"id":hidden[0]});
@@ -182,6 +213,11 @@ async fn folder_scan_search_edit_and_reopen() {
     )
     .await;
     assert_eq!(e.run(share("server"), &c).await.unwrap()["total"], 0);
+    let private = e.run(stats, &c).await.unwrap();
+    for field in ["songs", "folders", "devices", "waiting", "total_size"] {
+        assert_eq!(private[field], 0);
+    }
+    assert!(private["analysed"].is_null());
     call(
         &mut e,
         &c,

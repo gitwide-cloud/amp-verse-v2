@@ -34,7 +34,7 @@ use tokio_tungstenite::{
     deprecated,
     reason = "This build explicitly selects Ring for TLS 1.3. Hybrid post-quantum groups are unavailable with Ring."
 )]
-fn provider() -> Arc<tokio_rustls::rustls::crypto::CryptoProvider> {
+pub(super) fn provider() -> Arc<tokio_rustls::rustls::crypto::CryptoProvider> {
     use tokio_rustls::rustls::CipherSuite;
     let mut provider = tokio_rustls::rustls::crypto::ring::default_provider();
     provider.cipher_suites.retain(|suite| {
@@ -81,13 +81,16 @@ impl Identity {
     }
 }
 
-#[cfg(not(test))]
-mod storage {
+pub(super) mod storage {
     use super::*;
-    use std::{fs, io::Write, path::Path};
+    #[cfg(any(not(test), unix))]
+    use std::fs;
+    #[cfg(not(test))]
+    use std::io::Write;
+    use std::path::Path;
 
     #[cfg(windows)]
-    fn protect(path: &Path, directory: bool) -> Result<(), ApiError> {
+    pub(crate) fn protect(path: &Path, directory: bool) -> Result<(), ApiError> {
         let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(failed)?)
             .join("System32");
         let who = amp_process::command(system.join("whoami.exe"))
@@ -124,7 +127,7 @@ mod storage {
     }
 
     #[cfg(unix)]
-    fn protect(path: &Path, directory: bool) -> Result<(), ApiError> {
+    pub(crate) fn protect(path: &Path, directory: bool) -> Result<(), ApiError> {
         use std::os::unix::fs::PermissionsExt;
         let mode = if directory { 0o700 } else { 0o600 };
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|_| failed())?;
@@ -138,7 +141,8 @@ mod storage {
         Ok(())
     }
 
-    pub fn identity(dir: &Path) -> Result<Identity, ApiError> {
+    #[cfg(not(test))]
+    pub(super) fn identity(dir: &Path) -> Result<Identity, ApiError> {
         let secrets = dir
             .parent()
             .and_then(Path::parent)
