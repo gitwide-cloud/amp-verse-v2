@@ -115,7 +115,18 @@
   const pwProblem = $derived(pw1 && pw1.length < 6 ? 'Use 6 or more characters.' : '')
   async function setAdmin() {
     try { await call('server', 'admin_claim', { password: pw1 }); admin = true; pw1 = pw2 = ''; adminOpen = false; await load(); say('This device is now the server\'s admin. Keep that password somewhere safe.') }
-    catch (e) { say(e instanceof EngineError && e.code === 'denied' ? 'This server already has an admin password. Unlock with it instead.' : notYet(e) ? 'Managing the server from here arrives with the next update.' : 'Couldn\'t reach the server.') }
+    catch (e) {
+      if (e instanceof EngineError && e.code === 'denied') {
+        // Another device (your phone) set it since this one paired, so this device's "no admin yet" was
+        // out of date. Switch to Unlock, and try the password just typed: it's usually the same one.
+        if (status) status = { ...status, admin_set: true }
+        pw2 = ''
+        try { await call('server', 'admin_unlock', { password: pw1 }); admin = true; pw1 = ''; adminOpen = false; say('Unlocked: this device can now manage the server.') }
+        catch { say('This server already has an admin password, set from another device. Type that password to unlock.') }
+        return
+      }
+      say(notYet(e) ? 'Managing the server from here arrives with the next update.' : 'Couldn\'t reach the server.')
+    }
   }
   async function unlockAdmin() {
     try { await call('server', 'admin_unlock', { password: pw1 }); admin = true; pw1 = ''; adminOpen = false }
