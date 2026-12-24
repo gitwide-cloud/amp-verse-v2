@@ -1,7 +1,7 @@
 use amp_pcm as decode;
 pub mod dsp;
 mod episode;
-mod output;
+use amp_output as output;
 pub mod wire;
 use amp_engine_sdk::*;
 use serde::de::DeserializeOwned;

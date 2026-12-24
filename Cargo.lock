@@ -258,9 +258,9 @@ dependencies = [
  "amp-engine-sdk",
  "amp-filter-api",
  "amp-lab-dsp",
+ "amp-output",
  "amp-pcm",
  "async-trait",
- "cpal",
  "serde",
  "serde_json",
  "tempfile",
@@ -491,6 +491,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-output"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "cpal",
+ "ndk",
+]
+
+[[package]]
 name = "amp-pcm"
 version = "2.0.0-alpha.10"
 dependencies = [
@@ -503,9 +511,9 @@ name = "amp-player"
 version = "2.0.0-alpha.3"
 dependencies = [
  "amp-engine-sdk",
+ "amp-output",
  "amp-pcm",
  "async-trait",
- "cpal",
  "ebur128",
  "serde",
  "serde_json",

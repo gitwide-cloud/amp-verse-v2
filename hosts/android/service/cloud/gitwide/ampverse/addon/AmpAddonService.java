@@ -12,6 +12,28 @@ public final class AmpAddonService extends Service {
     private native boolean boot(String dir);
     private native byte[] dispatch(byte[] input);
 
+    private android.media.AudioDeviceCallback devices;
+    private android.os.HandlerThread deviceThread;
+
+    private void watchOutputs() {
+        deviceThread = new android.os.HandlerThread("amp-dj-routes");
+        deviceThread.start();
+        android.os.Handler handler = new android.os.Handler(deviceThread.getLooper());
+        Runnable refresh = () -> dispatch(("{\"kind\":\"request\",\"id\":0,\"engine\":\"dj\","
+                + "\"method\":\"refresh_outputs\",\"params\":{}}")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        devices = new android.media.AudioDeviceCallback() {
+            private void changed() {
+                // Allow AAudio's disconnect callback to settle before reopening the stream.
+                handler.removeCallbacks(refresh);
+                handler.postDelayed(refresh, 200);
+            }
+            @Override public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) { changed(); }
+            @Override public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removed) { changed(); }
+        };
+        getSystemService(android.media.AudioManager.class).registerAudioDeviceCallback(devices, handler);
+    }
+
     private void checkCaller() {
         String[] names = getPackageManager().getPackagesForUid(Binder.getCallingUid());
         if (names == null || !java.util.Arrays.asList(names).contains("cloud.gitwide.ampverse.v2"))
@@ -23,6 +45,7 @@ public final class AmpAddonService extends Service {
         String name = getPackageName();
         System.loadLibrary("amp_addon_" + name.substring(name.lastIndexOf('.') + 1));
         if (!boot(getFilesDir().getAbsolutePath())) throw new IllegalStateException("Engine startup failed");
+        if (name.endsWith(".dj")) watchOutputs();
     }
 
     private byte[] forward(byte[] data) {
@@ -53,6 +76,10 @@ public final class AmpAddonService extends Service {
     }
 
     @Override public void onDestroy() {
+        if (devices != null) {
+            getSystemService(android.media.AudioManager.class).unregisterAudioDeviceCallback(devices);
+            deviceThread.quitSafely();
+        }
         super.onDestroy();
         android.os.Process.killProcess(android.os.Process.myPid());
     }
