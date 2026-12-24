@@ -155,7 +155,8 @@
       }
       if (k === 'import') path = ''
       say(`${info.name} is installed${turnOn ? ' and on' : '. Turn it on when you\'re ready'}.`)
-      tab = 'installed'; sel = info.id
+      // Stay where you are (Pedro): the card's Installed button or the Installed tab opens it.
+      sel = info.id
     })
   }
   async function remove(a: AddonInfo) {
