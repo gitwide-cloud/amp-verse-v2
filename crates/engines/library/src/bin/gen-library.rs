@@ -14,6 +14,7 @@ fn main() {
         FolderParams::decl(&cfg),
         Rescan::decl(&cfg),
         Songs::decl(&cfg),
+        SetSkip::decl(&cfg),
         ShareCatalog::decl(&cfg),
         CatalogTrack::decl(&cfg),
         CatalogPage::decl(&cfg),
