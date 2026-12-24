@@ -24,6 +24,9 @@ async-trait = "0.1"
 amp-addon-runtime = { path = "../../amp-addon-runtime" }
 tokio = { version = "1", features = ["process","time","rt","macros","io-util","sync"] }
 
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
 [[test]]
 name="process"
 harness=false

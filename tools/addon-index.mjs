@@ -10,7 +10,31 @@ const runners = new Map([
   ['linux-arm64', 'ubuntu-24.04-arm'],
 ])
 
-export function discover(root) {
+export function appVersion(tag) {
+  assert(/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)*)?$/.test(tag), 'Invalid app release tag')
+  return tag.slice(1)
+}
+
+export function serverName(tag) {
+  return 'AMP-Verse-Server-v' + appVersion(tag) + '-x64-setup.exe'
+}
+
+// Keep this separate from .ampaddon archives. Older clients ignore this field.
+export async function serverEntry(tag, folder) {
+  const version = appVersion(tag)
+  const name = serverName(tag)
+  const file = join(folder, name)
+  const stat = lstatSync(file)
+  assert(stat.isFile() && stat.size > 0 && stat.size <= 512 * 1024 * 1024, 'Invalid Windows Server installer')
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  const url = 'https://github.com/gitwide-cloud/amp-verse-v2/releases/download/' + tag + '/' + name
+  return { id: 'server', name: 'Server', version, icon_letter: 'S', min_app: '2.0.0',
+    provides: ['server'], permissions: ['net.lan', 'files', 'library.read'], size: stat.size,
+    platforms: { 'windows-x64': { url, sha256: hash.digest('hex') } } }
+}
+
+export function discover(root, tag = process.env.AMP_RELEASE_TAG) {
   const jobs = []
   for (const id of readdirSync(root).sort()) {
     const folder = join(root, id)
@@ -19,7 +43,8 @@ export function discover(root) {
     if (!existsSync(file)) continue
     assert(lstatSync(file).isFile(), 'Expected a regular manifest')
     const manifest = JSON.parse(readFileSync(file, 'utf8'))
-    const { entry, version } = manifest
+    const { entry } = manifest
+    const version = tag ? appVersion(tag) : manifest.version
     assert.equal(manifest.id, id)
     assert(/^[a-z][a-z0-9]{0,31}$/.test(id), 'Invalid catalog ID')
     assert(typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(version), 'Invalid package version')
@@ -68,6 +93,10 @@ export async function assemble(root, artifacts, cli) {
 if (import.meta.main) {
   const [, , action, root, artifacts, cli] = process.argv
   if (action === 'matrix') console.log(JSON.stringify({ include: discover(root) }))
-  else if (action === 'index') console.log(JSON.stringify(await assemble(root, artifacts, cli)))
+  else if (action === 'index') {
+    const catalog = await assemble(root, artifacts, cli)
+    if (process.env.AMP_RELEASE_TAG) catalog.windows_server = await serverEntry(process.env.AMP_RELEASE_TAG, process.argv[6])
+    console.log(JSON.stringify(catalog))
+  }
   else throw new Error('Use matrix <sources> or index <sources> <artifacts> <amp-addon>')
 }

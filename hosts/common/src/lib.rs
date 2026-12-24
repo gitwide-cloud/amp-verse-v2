@@ -189,6 +189,11 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
         let router = core.clone();
         core.install(move || {
             amp_addons::manager::Manager::new(router.clone(), profile.clone(), edition.clone())
+                .desktop_server(
+                    matches!(host, Host::Desktop)
+                        && !cfg!(test)
+                        && std::env::var_os("AMP_TEST_PROFILE").is_none(),
+                )
         })
         .await
         .map_err(|_| io::Error::other("Add-on manager failed to start"))?;
