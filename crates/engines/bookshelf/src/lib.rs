@@ -15,7 +15,8 @@ mod chapters;
 mod cover;
 mod quicktime;
 mod scan;
-const METHODS: &str = "add_folder list get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+mod search;
+const METHODS: &str = "add_folder list search get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     db: Option<Connection>,
@@ -61,6 +62,7 @@ impl Engine for Bookshelf {
         std::fs::create_dir_all(c.data_dir()).map_err(fail)?;
         let db = Connection::open(dbpath(&c)).map_err(fail)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, data TEXT NOT NULL, tracks TEXT NOT NULL);").map_err(fail)?;
+        search::install(&db)?;
         self.db = Some(db);
         Ok(())
     }
@@ -144,6 +146,9 @@ impl Bookshelf {
             let result = json!({"job":job});
             self.scan = Some(tokio::spawn(scan::run(path, ctx, job)));
             return Ok(result);
+        }
+        if m == "search" {
+            return search::search(db, &p);
         }
         if m == "list" {
             let mut stmt=db.prepare("SELECT json_extract(data,'$.book') FROM books ORDER BY (json_extract(data,'$.book.position')>0 AND NOT json_extract(data,'$.book.finished')) DESC,json_extract(data,'$.book.last_played') DESC,json_extract(data,'$.book.added') DESC,id").map_err(fail)?;
