@@ -140,7 +140,7 @@
       for (const s of songs) if (ids.includes(s.id)) (s as SongRow & { visibility?: Level }).visibility = visibility
       songs = [...songs]
       say(ids.length === 1 ? `Now ${LEVELS.find(l => l.id === visibility)?.name}` : `${ids.length.toLocaleString()} songs are now ${LEVELS.find(l => l.id === visibility)?.name}`)
-    } catch (e) { say(e instanceof EngineError && e.missing ? 'Who can see songs is saved once the library update arrives (issue 139).' : (e as Error).message) }
+    } catch (e) { say(e instanceof EngineError && e.missing ? 'Saving who can see songs arrives with the next update.' : (e as Error).message) }
   }
 
   const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
