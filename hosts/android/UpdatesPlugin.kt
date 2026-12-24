@@ -120,8 +120,18 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     }
     private val opened=OpenedFile(activity)
     private external fun openedFile(data:String)
+    private external fun pairLink(uri:String)
+    @Command
+    fun pairServices(invoke: Invoke) {
+        if (!lanAllowed()) return invoke.reject("Local network permission required.")
+        PairDiscovery(activity) { result -> invoke.resolveObject(result) }.start()
+    }
     private fun deliver(intent:Intent) {
         if(intent.action!=Intent.ACTION_VIEW) return
+        if (intent.data?.scheme == "ampverse") {
+            intent.dataString?.takeIf { it.length <= 350 }?.let { pairLink(it) }
+            return
+        }
         worker.execute { runCatching { opened.read(intent)?.let { openedFile(it) } } }
     }
     private val packageEvents = object : android.content.BroadcastReceiver() {

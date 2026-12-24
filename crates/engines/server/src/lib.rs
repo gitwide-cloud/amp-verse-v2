@@ -6,6 +6,8 @@ mod backup;
 mod commands;
 mod companion;
 mod discovery;
+mod pair_link;
+pub use pair_link::parse_pair_link;
 pub mod launcher;
 pub mod transport;
 pub mod wire;
@@ -100,6 +102,7 @@ pub struct Server {
     sessions: std::collections::HashSet<String>,
     admin: access::Guard,
     peer: Option<Peer>,
+    admin_status: Option<(std::time::Instant, Value)>,
     key: Option<SigningKey>,
     profile: PathBuf,
 }
@@ -282,6 +285,7 @@ impl Server {
         // Pairing a different server invalidates the previous server's fallback.
         s["remote"] = Value::Null;
         ctx.settings().set(s)?;
+        self.admin_status = None;
         self.peer = Some(peer);
         self.key = Some(key);
         Ok(v)
@@ -292,6 +296,40 @@ impl Server {
         let packet = auth::sign(key, &peer.device, m, p, now());
         transport::send_paired(ctx, peer, packet).await
     }
+    async fn current_admin_set(&mut self, ctx: &Ctx) -> Value {
+        if self.host {
+            return Value::Bool(ctx.data_dir().join(PASSWORD_FILE).exists());
+        }
+        let (Some(peer), Some(key)) = (&self.peer, &self.key) else {
+            return ctx.settings().get()["admin_set"].clone();
+        };
+        if let Some((at, value)) = &self.admin_status
+            && at.elapsed().as_secs() < 30
+        {
+            return value.clone();
+        }
+        // Never route an admin probe over an away-from-home fallback.
+        let mut value = self
+            .admin_status
+            .as_ref()
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| ctx.settings().get()["admin_set"].clone());
+        if lan(peer.address.ip()) {
+            let packet = auth::sign(key, &peer.device, "admin_status", json!({}), now());
+            if let Ok(Ok(reply)) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                transport::send(peer.address, &peer.certificate, packet),
+            )
+            .await
+                && reply["admin_set"].is_boolean()
+            {
+                value = reply["admin_set"].clone();
+            }
+        }
+        self.admin_status = Some((std::time::Instant::now(), value.clone()));
+        value
+    }
+
     async fn incoming(&mut self, ctx: &Ctx, peer: SocketAddr, packet: &Value) -> Result<Value> {
         let local = lan(peer.ip());
         let method = packet["method"].as_str().ok_or_else(bad)?;
@@ -332,6 +370,12 @@ impl Server {
         }
         if grant.is_some() {
             return Err(denied());
+        }
+        if method == "admin_status" {
+            if !local {
+                return Err(denied());
+            }
+            return Ok(json!({"admin_set": ctx.data_dir().join(PASSWORD_FILE).exists()}));
         }
         let role = self.registry()?.controller(&device)?;
         if role.is_some() {
@@ -572,6 +616,7 @@ impl Server {
                             | "admin"
                             | "admin_claim"
                             | "admin_unlock"
+                            | "admin_status"
                             | "stream"
                             | "genius_request"
                             | "has_song"
@@ -681,11 +726,12 @@ impl Server {
             return Err(denied());
         }
         #[cfg(target_os = "android")]
-        if !self.host && matches!(m, "discover" | "pair_lan" | "connect") {
+        if !self.host && matches!(m, "discover" | "resolve_pair_link" | "pair_lan" | "connect") {
             let plugin = MOBILE_VAULT.get().ok_or_else(failed)?;
             request_lan_permission(move || plugin(json!({"lanPermission":true}))).await?;
         }
         match m {
+            "resolve_pair_link" if !self.host => self.cache.resolve(parse(p)?).await,
             "discover" if !self.host => {
                 #[cfg(target_os = "android")]
                 let lock = MOBILE_VAULT.get().ok_or_else(failed)?;
@@ -713,6 +759,7 @@ impl Server {
                     ctx.settings().set(s)?;
                     self.key = None;
                     self.peer = None;
+                    self.admin_status = None;
                     self.poller = None;
                     self.sessions.clear();
                     let ctx = ctx.clone();
@@ -720,6 +767,7 @@ impl Server {
                         ctx.ask("genius", "relay", json!({"paired":false})).await;
                     });
                 } else if matches!(m, "admin_unlock" | "admin_claim") {
+                    self.admin_status = Some((std::time::Instant::now(), Value::Bool(true)));
                     self.sessions.insert(peer.device.clone());
                 }
                 if m != "control" && m != "admin" {
@@ -754,7 +802,7 @@ impl Server {
                 Ok(result)
             }
             "remote_status" => Ok(
-                json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":if self.host{json!(ctx.data_dir().join("admin.phc").exists())}else{ctx.settings().get()["admin_set"].clone()},"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
+                json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":self.current_admin_set(ctx).await,"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
             ),
             _ if !self.host => Err(denied()),
             // Keep this out of manage(), which also serves network admin requests.
@@ -903,6 +951,7 @@ impl Engine for Server {
                 "connect",
                 "pair_lan",
                 "discover",
+                "resolve_pair_link",
                 "unpair",
                 "set_role",
                 "set_controller_media",

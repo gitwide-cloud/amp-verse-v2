@@ -400,4 +400,4 @@ async fn build_manifest_and_private_calls() {
 }
 
 #[cfg(all(feature = "mobile", target_os = "android"))]
-pub use amp_server_engine::{register_auto_vault, register_vault};
+pub use amp_server_engine::{parse_pair_link, register_auto_vault, register_vault};

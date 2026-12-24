@@ -38,6 +38,24 @@ try {
     <application')
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
+    if (!$xml.Contains('android:scheme="ampverse"')) {
+        $pairManifest = [xml]$xml
+        $pairNs = 'http://schemas.android.com/apk/res/android'
+        $mainActivity = $pairManifest.SelectSingleNode('/manifest/application/activity[intent-filter/action[@*[.="android.intent.action.MAIN"]]]')
+        if (!$mainActivity) { throw "Main Android activity missing" }
+        $pairFilter = $mainActivity.AppendChild($pairManifest.CreateElement('intent-filter'))
+        foreach ($part in @(
+            @('action','name','android.intent.action.VIEW'),
+            @('category','name','android.intent.category.DEFAULT'),
+            @('category','name','android.intent.category.BROWSABLE'),
+            @('data','scheme','ampverse')
+        )) {
+            $element = $pairFilter.AppendChild($pairManifest.CreateElement($part[0]))
+            [void]$element.SetAttribute($part[1],$pairNs,$part[2])
+        }
+        $xml=$pairManifest.OuterXml
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
     if (!$xml.Contains("android.permission.ACCESS_LOCAL_NETWORK")) {
         $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <application')
@@ -64,7 +82,7 @@ try {
         }
     }
     Copy-Item generated-aidl/cloud/gitwide/ampverse/addon/*.java -Destination $kotlin -Force
-    Copy-Item -LiteralPath UpdatesPlugin.kt,AmpPlaybackService.kt,OpenedFile.kt -Destination $kotlin -Force
+    Copy-Item -LiteralPath UpdatesPlugin.kt,AmpPlaybackService.kt,OpenedFile.kt,PairDiscovery.kt -Destination $kotlin -Force
     $allowDj=($Edition -eq "full").ToString().ToLowerInvariant()
     "package cloud.gitwide.ampverse.v2`ninternal const val allowDj = $allowDj" | Set-Content "$kotlin/OpenEdition.kt" -Encoding utf8NoBOM
     if (!$xml.Contains(".OpenPlayer")) {

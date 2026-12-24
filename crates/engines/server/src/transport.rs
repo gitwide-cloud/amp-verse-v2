@@ -383,7 +383,13 @@ async fn connect(
     let tls = timeout(HANDSHAKE, async {
         let tcp = TcpStream::connect(addr).await.map_err(|_| failed())?;
         let name = ServerName::try_from(NAME).map_err(|_| failed())?;
-        connector.connect(name, tcp).await.map_err(|_| failed())
+        connector.connect(name, tcp).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                ApiError::new(ErrorCode::Denied, "This isn't the server you scanned.")
+            } else {
+                failed()
+            }
+        })
     })
     .await
     .map_err(|_| expired())??;
@@ -396,7 +402,7 @@ async fn connect(
     {
         return Err(ApiError::new(
             ErrorCode::Denied,
-            "The server certificate changed.",
+            "This isn't the server you scanned.",
         ));
     }
     Ok(tls)

@@ -47,32 +47,37 @@ impl Drop for Mdns {
     }
 }
 pub(super) fn advertise(ctx: &Ctx, address: SocketAddr, cert: &str) -> Result<Mdns> {
-    let fp = transport::fingerprint(cert)?;
-    let host = format!("amp-{}", &fp[..16]);
-    let mut txt = HashMap::from([
-        ("name".to_string(), name(ctx)),
-        ("fp".to_string(), fp),
-        ("version".to_string(), env!("CARGO_PKG_VERSION").to_string()),
-        ("port".to_string(), address.port().to_string()),
-    ]);
-    for (i, chunk) in cert.as_bytes().chunks(220).enumerate() {
-        txt.insert(
-            format!("cert{i}"),
-            String::from_utf8_lossy(chunk).into_owned(),
-        );
-    }
-    let info = ServiceInfo::new(
-        KIND,
-        &host,
-        &format!("{host}.local."),
-        address.ip(),
-        address.port(),
-        txt,
-    )
-    .map_err(|_| failed())?;
     let daemon = Mdns(ServiceDaemon::new().map_err(|_| failed())?);
-    daemon.0.register(info).map_err(|_| failed())?;
+    daemon.refresh(ctx, address, cert)?;
     Ok(daemon)
+}
+impl Mdns {
+    pub(super) fn refresh(&self, ctx: &Ctx, address: SocketAddr, cert: &str) -> Result<()> {
+        let fp = transport::fingerprint(cert)?;
+        let host = format!("amp-{}", &fp[..16]);
+        let mut txt = HashMap::from([
+            ("name".to_string(), name(ctx)),
+            ("fp".to_string(), fp),
+            ("version".to_string(), env!("CARGO_PKG_VERSION").to_string()),
+            ("port".to_string(), address.port().to_string()),
+        ]);
+        for (i, chunk) in cert.as_bytes().chunks(220).enumerate() {
+            txt.insert(
+                format!("cert{i}"),
+                String::from_utf8_lossy(chunk).into_owned(),
+            );
+        }
+        let info = ServiceInfo::new(
+            KIND,
+            &host,
+            &format!("{host}.local."),
+            address.ip(),
+            address.port(),
+            txt,
+        )
+        .map_err(|_| failed())?;
+        self.0.register(info).map_err(|_| failed())
+    }
 }
 #[derive(Default)]
 pub(super) struct Cache(HashMap<SocketAddr, (String, Value)>);
@@ -105,13 +110,165 @@ impl Cache {
             self.0.values().map(|(_, v)| v.clone()).collect(),
         ))
     }
+    #[cfg(any(test, target_os = "android"))]
+    pub(super) fn import_nsd(&mut self, rows: Vec<Value>) {
+        for row in rows.into_iter().take(64) {
+            let Ok(address) = parse::<SocketAddr>(row["address"].clone()) else {
+                continue;
+            };
+            if !private(address.ip()) || address.port() == 0 {
+                continue;
+            }
+            let Some(cert) = row["certificate"].as_str() else {
+                continue;
+            };
+            let Ok(fp) = transport::fingerprint(cert) else {
+                continue;
+            };
+            if row["fingerprint"] != fp {
+                continue;
+            }
+            let Some(name) = row["name"].as_str().filter(|s| {
+                !s.is_empty() && s.chars().count() <= 48 && !s.chars().any(char::is_control)
+            }) else {
+                continue;
+            };
+            let version = row["version"].as_str().unwrap_or_default();
+            self.0.insert(
+                address,
+                (
+                    cert.to_owned(),
+                    json!({"address":address,"fingerprint":fp,"name":name,"version":version}),
+                ),
+            );
+        }
+    }
+
+    pub(super) async fn resolve(&mut self, link: super::pair_link::Link) -> Result<Value> {
+        if !link.valid() {
+            return Err(bad());
+        }
+        let mut discovered = Self::default();
+        #[cfg(target_os = "android")]
+        {
+            let plugin = MOBILE_VAULT.get().ok_or_else(failed)?;
+            let scan = tokio::task::spawn_blocking(move || plugin(json!({"pairServices":true})));
+            if let Ok(Ok(Some(rows))) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), scan).await
+                && let Ok(rows) = serde_json::from_str(&rows)
+            {
+                discovered.import_nsd(rows);
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        discovered.browse().await?;
+        let matched = discovered.matching(&link)?;
+        *self = discovered;
+        Ok(matched)
+    }
+    fn matching(&self, link: &super::pair_link::Link) -> Result<Value> {
+        let mut found = Vec::new();
+        let mut mismatch = false;
+        for (addr, (_, info)) in &self.0 {
+            let Some(actual) = info["fingerprint"].as_str() else {
+                continue;
+            };
+            if !link.matches(info["name"].as_str().unwrap_or_default(), *addr, actual) {
+                continue;
+            }
+            if link
+                .fp
+                .as_ref()
+                .is_some_and(|fp| !fp.eq_ignore_ascii_case(actual))
+            {
+                mismatch = true;
+                continue;
+            }
+            found.push(info.clone());
+        }
+        if !found.is_empty() {
+            found.sort_by(|a, b| a["address"].as_str().cmp(&b["address"].as_str()));
+            return Ok(Value::Array(found));
+        }
+        if mismatch {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "This isn't the server you scanned.",
+            ));
+        }
+        Err(ApiError::new(
+            ErrorCode::NotFound,
+            format!(
+                "Couldn't find {} on this Wi-Fi. Is the phone on the same network as the server?",
+                link.host
+            ),
+        ))
+    }
+
     pub(super) fn pin(&self, address: SocketAddr, fp: &Value) -> Result<String> {
         self.0
             .get(&address)
             .filter(|(_, v)| v["fingerprint"] == *fp)
             .map(|(cert, _)| cert.clone())
-            .ok_or_else(denied)
+            .ok_or_else(|| ApiError::new(ErrorCode::Denied, "This isn't the server you scanned."))
     }
+}
+#[test]
+fn scanned_pin_filters_duplicates_and_never_trusts_txt_alone() {
+    let mut cache = Cache::default();
+    let row = |address: &str, bytes: &str| {
+        let cert = STANDARD.encode(bytes);
+        json!({"name":"Pedro's PC","address":address,"certificate":cert,"fingerprint":transport::fingerprint(&cert).unwrap()})
+    };
+    let mut forged = row("192.168.0.9:18791", "forged");
+    let first = row("192.168.0.2:18791", "first");
+    let pin = first["fingerprint"].clone();
+    forged["fingerprint"] = pin.clone();
+    cache.import_nsd(vec![
+        first,
+        forged,
+        row("192.168.0.3:18791", "second"),
+        row("127.0.0.1:18791", "no"),
+    ]);
+    let link =
+        |raw: &str| parse::<super::pair_link::Link>(super::parse_pair_link(raw).unwrap()).unwrap();
+    assert_eq!(
+        cache
+            .matching(&link("ampverse://pedros-pc"))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let pinned = link(&format!(
+        "ampverse://pedros-pc?fp={}",
+        pin.as_str().unwrap()
+    ));
+    let found = cache.matching(&pinned).unwrap();
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(found[0]["address"], "192.168.0.2:18791");
+    assert!(found[0].get("certificate").is_none());
+    assert!(
+        cache
+            .pin("192.168.0.3:18791".parse().unwrap(), &pin)
+            .is_err()
+    );
+    let wrong = link(&format!(
+        "ampverse://192.168.0.3:18791?fp={}",
+        pin.as_str().unwrap()
+    ));
+    assert_eq!(
+        cache.matching(&wrong).unwrap_err().message,
+        "This isn't the server you scanned."
+    );
+    assert_eq!(
+        cache
+            .matching(&link("ampverse://missing"))
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
 }
 #[test]
 fn subnet_restricts_pairing() {

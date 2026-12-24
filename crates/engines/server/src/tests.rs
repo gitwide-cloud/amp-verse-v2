@@ -724,6 +724,42 @@ async fn controller_media_requires_a_local_grant_on_every_page_and_chunk() {
 }
 
 #[tokio::test]
+async fn paired_status_refreshes_over_pinned_lan_and_caches() {
+    let profile = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx(
+        "server".parse().unwrap(),
+        profile.path().join("engines/server"),
+    );
+    let (handle, certificate, address) =
+        transport::listen(ctx.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+    let mut client = Server::new(false);
+    client.peer = Some(Peer {
+        address,
+        certificate,
+        device: "fixture".into(),
+    });
+    client.key = Some(auth::device_key().unwrap());
+    let set = |value: bool| {
+        fake.replies.lock().unwrap().insert(
+            "server.incoming".into(),
+            Outcome::Ok(json!({"admin_set":value})),
+        );
+    };
+    set(false);
+    assert_eq!(client.current_admin_set(&ctx).await, false);
+    set(true);
+    assert_eq!(client.current_admin_set(&ctx).await, false);
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
+    client.admin_status.as_mut().unwrap().0 -= std::time::Duration::from_secs(31);
+    assert_eq!(client.current_admin_set(&ctx).await, true);
+    assert_eq!(fake.calls.lock().unwrap().len(), 2);
+    handle.abort();
+}
+
+#[tokio::test]
 async fn signed_controller_and_admin_are_distinct_and_revocable() {
     let profile = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());
@@ -758,6 +794,16 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
         .unwrap();
     assert_eq!(fake.calls.lock().unwrap()[0].params["controller"], true);
     let password = json!({"password":format!("test-{}",rand::random::<u128>())});
+    let status = || packet("admin_status", json!({}));
+    assert!(
+        host.incoming(&ctx, "203.0.113.7:18791".parse().unwrap(), &status())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        host.incoming(&ctx, addr, &status()).await.unwrap(),
+        json!({"admin_set":false})
+    );
     host.incoming(&ctx, addr, &packet("admin_claim", password.clone()))
         .await
         .unwrap();
@@ -765,6 +811,10 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
         host.incoming(&ctx, addr, &packet("admin_claim", password))
             .await
             .is_err()
+    );
+    assert_eq!(
+        host.incoming(&ctx, addr, &status()).await.unwrap(),
+        json!({"admin_set":true})
     );
     host.incoming(&ctx, addr, &packet("admin", settings))
         .await
@@ -791,8 +841,14 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
         json!([{"label":"On this PC","url":"http://127.0.0.1:18790/"}])
     );
     assert_eq!(snapshot["devices"], 0);
+    let renamed = call(&core, "set_launcher", json!({"name":"  Home  "}))
+        .await
+        .unwrap();
+    assert_eq!(renamed["server_name"], "Home");
     for invalid in [
         json!({"port":80}),
+        json!({"name":"   "}),
+        json!({"name":"a".repeat(41)}),
         json!({"port":65536}),
         json!({"start_with_os":"false"}),
         json!({"lan":true}),
