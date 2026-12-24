@@ -14,6 +14,8 @@ export interface SongRow {
   analysis: Analysis
   on: string[]                // devices holding the file: "This PC", "Home server"…
   art?: string | null         // artwork URL, or null for a color tile
+  /** Who can see it (issue 139); null = follows the library default. */
+  visibility?: 'public' | 'unlisted' | 'private' | null
 }
 
 export interface SongPage { songs: SongRow[], total: number, did_you_mean?: string | null }
@@ -36,6 +38,7 @@ export function toRow(r: Record<string, unknown>): SongRow {
     analysis: (str(r.analysis) as Analysis | null) ?? 'waiting',
     on: Array.isArray(r.on) ? r.on.map(String) : [],
     art: str(r.art),
+    visibility: r.visibility === 'public' || r.visibility === 'unlisted' || r.visibility === 'private' ? r.visibility : null,
   }
 }
 export function toStats(s: Record<string, unknown>): LibraryStats {
