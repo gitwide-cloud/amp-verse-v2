@@ -332,13 +332,18 @@ function write(s: State, key: string, value: number) {
   else if (field === 'eq' && band) d.eq[Number(band) as 0 | 1 | 2] = value
 }
 
-export const outName = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : o
+export const outName = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : /earpiece/i.test(o) ? `${o} · quiet, for calls` : o
+/** Outputs in a sensible order: the phone's call earpiece last, since it's too quiet for music. */
+export const sortOutputs = (list: string[]) => [...list].sort((a, b) => Number(/earpiece/i.test(a)) - Number(/earpiece/i.test(b)))
 function readOut(k: string) { try { return localStorage.getItem(`amp.dj.out.${k}`) ?? 'default' } catch { return 'default' } }
 function saveOut(k: string, v: string) { try { localStorage.setItem(`amp.dj.out.${k}`, v) } catch { /* private mode */ } }
 
+// Say what went wrong in plain words, and keep the engine's own reason after it so a problem can
+// be told apart (a load that failed is not an output that failed).
 function explain(what: string, message: string) {
-  if (/device|output|audio/i.test(message)) return 'The DJ couldn\'t play sound. Tap Outputs at the top of this screen to pick where the mix and your headphones play.'
-  if (what === 'load') return 'Couldn\'t load that song. It may have moved or be in a format the DJ can\'t read.'
+  const why = message ? ` (${message.replace(/\.$/, '')})` : ''
+  if (what === 'load' || what === 'load_stems') return `Couldn't load that song${why}. It may have moved or be in a format the DJ can't read.`
+  if (/output|device|stream|sink/i.test(message)) return `The DJ couldn't play sound${why}. Tap Outputs at the top of this screen and pick the speaker or your headphones.`
   return message || 'That didn\'t work.'
 }
 
