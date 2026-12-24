@@ -11,3 +11,13 @@ amp-addon-runtime = {path="../amp-addon-runtime"}
 async-trait = "0.1"
 serde_json = "1"
 tokio = {version="1", features=["rt-multi-thread","io-std","sync","macros","time"]}
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1.1"
+
+[dev-dependencies]
+tempfile="3"
+amp-lab={path="../engines/lab"}
+amp-dj={path="../engines/dj"}
+amp-lab-dsp={path="../engines/lab/dsp"}

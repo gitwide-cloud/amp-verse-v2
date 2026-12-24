@@ -2,6 +2,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 #[derive(Deserialize, TS)]
+pub struct SetVisibility {
+    pub ids: Vec<String>,
+    pub visibility: Option<Visibility>,
+}
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    Public,
+    #[default]
+    Unlisted,
+    Private,
+}
+#[derive(Deserialize, TS)]
 pub struct FolderParams {
     pub path: String,
 }
@@ -60,6 +73,8 @@ pub enum Match {
 }
 #[derive(schemars::JsonSchema, Serialize, TS)]
 pub struct SongRow {
+    #[schemars(skip)]
+    pub visibility: Option<Visibility>,
     pub artist: Option<String>,
     pub bpm: Option<f64>,
     pub key: Option<String>,

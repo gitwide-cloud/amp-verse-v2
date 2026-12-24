@@ -231,30 +231,18 @@ impl Dj {
         let audio = match method {
             "load_stems" => {
                 let spec: LoadStems = parse(p.clone())?;
-                let vocals = if let Some(id) = spec.vocals {
-                    load(ctx, id).await?.samples
-                } else {
-                    let result = match ctx
-                        .ask("stems", "render", json!({"id":spec.song,"part":"vocals"}))
-                        .await
-                    {
-                        Outcome::Ok(v) => v,
-                        Outcome::Error(e) => return Err(e),
-                    };
-                    let path = result["path"].as_str().ok_or_else(failed)?.to_owned();
-                    tokio::task::spawn_blocking(move || {
-                        amp_pcm::decode(std::path::Path::new(&path))
-                    })
-                    .await
-                    .map_err(|_| failed())?
-                    .map_err(|_| failed())?
+                let vocals = match spec.vocals {
+                    Some(id) => Some(load(ctx, id).await?.samples),
+                    None => None,
                 };
                 let mut source = load(ctx, spec.song).await?;
                 let drums = match spec.drums {
                     Some(id) => Some(load(ctx, id).await?.samples),
                     None => None,
                 };
-                if vocals.len() != source.samples.len()
+                if vocals
+                    .as_ref()
+                    .is_some_and(|v| v.len() != source.samples.len())
                     || drums
                         .as_ref()
                         .is_some_and(|v| v.len() != source.samples.len())
@@ -263,6 +251,7 @@ impl Dj {
                 }
                 source.parts = Some(mixer::Parts {
                     vocals,
+                    three: drums.is_some(),
                     drums,
                     gains: [1.; 3],
                 });
@@ -310,11 +299,12 @@ impl Dj {
                     .as_mut()
                     .and_then(|a| a.parts.as_mut())
                     .ok_or_else(bad)?;
-                if f.drums.is_some() != parts.drums.is_some()
+                if (parts.drums.is_some() && f.drums.is_none())
                     || !gains.iter().all(|v| (0.0..=1.).contains(v))
                 {
                     return Err(bad());
                 }
+                parts.three = f.drums.is_some();
                 parts.gains = gains;
             }
             "load" | "load_stems" => {

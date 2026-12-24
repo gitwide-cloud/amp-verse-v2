@@ -8,6 +8,10 @@ publish = false
 name = "podcasts"
 path = "src/main.rs"
 
+[lib]
+name = "amp_addon_podcasts"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 amp-standalone = { path = "../../crates/amp-standalone" }
 amp-podcasts = { path = "../../crates/engines/podcasts" }

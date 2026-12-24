@@ -8,7 +8,12 @@ publish = false
 name = "remote"
 path = "src/main.rs"
 
+[lib]
+name = "amp_addon_remote"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 amp-standalone = { path = "../../crates/amp-standalone" }
 amp-remote = { path = "../../crates/engines/remote" }
+[target.'cfg(not(target_os = "android"))'.dependencies]
 amp-discord = { path = "../../crates/engines/discord" }

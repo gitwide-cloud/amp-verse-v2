@@ -4,8 +4,11 @@ use tokio::sync::mpsc::{Receiver, channel, error::TryRecvError};
 
 pub(super) struct Stream {
     pub request: PlayEpisode,
+    pub book: Option<Arc<book::Book>>,
     pub duration: f64,
-    rx: Receiver<(Vec<f32>, f64)>,
+    rx: Receiver<(Vec<f32>, f64, usize)>,
+    start: usize,
+    end: usize,
     block: Vec<f32>,
     cursor: usize,
 }
@@ -32,31 +35,94 @@ impl Stream {
         if path.parent() != Some(root.as_path()) || !path.is_file() {
             return Err(bad());
         }
+        let seconds = request.seconds;
+        Self::decode(request, None, vec![(path, seconds)]).await
+    }
+    pub async fn open_book(book: Arc<book::Book>, seconds: f64) -> Result<Self, ApiError> {
+        if !(0.0..book.duration).contains(&seconds) {
+            return Err(bad());
+        }
+        let request = PlayEpisode {
+            episode: book.source.clone(),
+            path: String::new(),
+            seconds,
+        };
+        let files = book.files(seconds);
+        Self::decode(request, Some(book), files).await
+    }
+    async fn decode(
+        request: PlayEpisode,
+        book: Option<Arc<book::Book>>,
+        files: Vec<(std::path::PathBuf, f64)>,
+    ) -> Result<Self, ApiError> {
         // Eight 4096-frame stereo blocks bound decoded read-ahead regardless of episode length.
         let (tx, mut rx) = channel(8);
-        let seconds = request.seconds;
+        let first = (request.seconds * RATE as f64).round() as usize;
+        let mut speech = book.as_ref().map(|b| voice::Speech::new(b.voice));
+        let mut consumed = 0;
+        let total = book.as_ref().map_or(0., |b| b.duration);
+
         std::thread::Builder::new()
             .name("episode-decode".into())
             .spawn(move || {
-                let _ = decode::blocks(&path, seconds, |block, duration| {
-                    tx.blocking_send((block, duration))
-                        .map_err(|_| "Playback cancelled.".into())
-                });
+                for (path, seconds) in files {
+                    if !path.is_file() {
+                        break;
+                    }
+                    if decode::blocks(&path, seconds, |block, duration| {
+                        let (block, end) = if let Some(s) = speech.as_mut() {
+                            s.process(&block, false)
+                        } else {
+                            consumed += block.len() / 2;
+                            (block, consumed)
+                        };
+                        if block.is_empty() {
+                            return if tx.is_closed() {
+                                Err("Playback cancelled.".into())
+                            } else {
+                                Ok(())
+                            };
+                        }
+                        tx.blocking_send((block, duration, first + end))
+                            .map_err(|_| "Playback cancelled.".into())
+                    })
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+                if let Some(mut speech) = speech {
+                    let (last, end) = speech.process(&[], true);
+                    if !last.is_empty() {
+                        let _ = tx.blocking_send((last, total, first + end));
+                    }
+                }
             })
             .map_err(|_| failed())?;
-        let (block, duration) = rx.recv().await.ok_or_else(failed)?;
+        let (block, duration, end) = rx.recv().await.ok_or_else(failed)?;
         Ok(Self {
             request,
-            duration,
+            duration: book.as_ref().map_or(duration, |b| b.duration),
+            book,
             block,
             rx,
             cursor: 0,
+            start: first,
+            end,
         })
     }
 
+    pub fn position(&self) -> usize {
+        self.start
+            + ((self.end - self.start) as f64 * self.cursor as f64 / self.block.len() as f64)
+                .round() as usize
+    }
     pub fn pull(&mut self) -> Result<[f32; 2], TryRecvError> {
         if self.cursor == self.block.len() {
-            self.block = self.rx.try_recv()?.0;
+            let (block, _, end) = self.rx.try_recv()?;
+            self.start = self.end;
+            self.end = end;
+            self.block = block;
             self.cursor = 0;
         }
         self.cursor += 2;

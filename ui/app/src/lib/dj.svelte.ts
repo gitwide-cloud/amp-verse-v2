@@ -8,7 +8,7 @@ import type { Song } from '@amp/api/library'
 import { call, listen, EngineError } from './engine'
 
 export type View = 'simple' | 'pro'
-export type Style = 'hype' | 'steady' | 'chill'
+export type Style = 'hype' | 'steady' | 'chill' | 'basic' | 'mashup' | 'festival'
 export interface Prefs { view: View, six: boolean, style: Style, playlist: string }
 const PREFS = 'amp.dj.prefs'
 const PADS = 'amp.dj.samplerPads'
@@ -48,6 +48,22 @@ class DjStore {
   songs: Record<string, SongInfo> = $state({})
   status: Status = $state('loading')
   problem = $state('')
+  /** Where the mix plays, and where you listen ahead (headphones / preview). Remembered on this device. */
+  mainOut = $state(readOut('main'))
+  phonesOut = $state(readOut('phones'))
+  async setMain(id: string) {
+    this.mainOut = id; saveOut('main', id)
+    return this.act('dj', 'set_output', { device_id: id }, `Couldn't play the mix on “${outName(id)}”.`)
+  }
+  async setPhones(id: string) {
+    this.phonesOut = id; saveOut('phones', id)
+    return this.act('dj', 'set_preview_output', { device_id: id }, `Couldn't send the headphones to “${outName(id)}”.`)
+  }
+  /** Put the remembered outputs back when the DJ screen opens. */
+  restoreOutputs() {
+    if (this.mainOut !== 'default') void call('dj', 'set_output', { device_id: this.mainOut }).catch(() => {})
+    if (this.phonesOut !== 'default') void call('dj', 'set_preview_output', { device_id: this.phonesOut }).catch(() => {})
+  }
   /** The last thing that went wrong, shown under the decks. Cleared after a few seconds. */
   note = $state('')
   aiInstalled = $state(true)
@@ -316,8 +332,12 @@ function write(s: State, key: string, value: number) {
   else if (field === 'eq' && band) d.eq[Number(band) as 0 | 1 | 2] = value
 }
 
+export const outName = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : o
+function readOut(k: string) { try { return localStorage.getItem(`amp.dj.out.${k}`) ?? 'default' } catch { return 'default' } }
+function saveOut(k: string, v: string) { try { localStorage.setItem(`amp.dj.out.${k}`, v) } catch { /* private mode */ } }
+
 function explain(what: string, message: string) {
-  if (/device|output|audio/i.test(message)) return 'The DJ has no sound output. Pick one under Output at the top of this screen.'
+  if (/device|output|audio/i.test(message)) return 'The DJ couldn\'t play sound. Tap Outputs at the top of this screen to pick where the mix and your headphones play.'
   if (what === 'load') return 'Couldn\'t load that song. It may have moved or be in a format the DJ can\'t read.'
   return message || 'That didn\'t work.'
 }

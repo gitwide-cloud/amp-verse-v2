@@ -30,6 +30,7 @@ pub(super) struct Queue {
     active: Option<Active>,
 }
 struct Active {
+    auto: Option<Vec<String>>,
     folder: PathBuf,
     progress: Scan,
     stop: Arc<AtomicBool>,
@@ -266,6 +267,9 @@ impl LibraryEngine {
         let (tx, events) = mpsc::channel(2);
         let stop = Arc::new(AtomicBool::new(false));
         self.scans.active = Some(Active {
+            auto: (!cfg!(target_os = "android")
+                && ctx.settings().get()["analyse_new_songs"] == "auto")
+                .then(Vec::new),
             folder: folder.clone(),
             progress,
             events,
@@ -344,6 +348,14 @@ impl LibraryEngine {
                                 self.index.library.tracks[i] = track;
                                 self.index.locations[i] = loc;
                             } else {
+                                if let Some(ids) = &mut active.auto
+                                    && matches!(
+                                        analysis::state(&track.preparation),
+                                        Analysis::Waiting
+                                    )
+                                {
+                                    ids.push(loc.id.clone());
+                                }
                                 change.added.push(loc.id.clone());
                                 self.index.insert(track, loc);
                             }
@@ -364,6 +376,23 @@ impl LibraryEngine {
                         p.state = "cancelled".into();
                     } else if let Ok(missing) = result {
                         p.state = "done".into();
+                        if let Some(ids) = active.auto.take().filter(|ids| !ids.is_empty()) {
+                            let ctx = ctx.clone();
+                            tokio::spawn(async move {
+                                for batch in ids.chunks(1000) {
+                                    if let Outcome::Error(_) = ctx
+                                        .ask(
+                                            "genius",
+                                            "analyze",
+                                            json!({"ids":batch,"priority":"normal"}),
+                                        )
+                                        .await
+                                    {
+                                        break;
+                                    }
+                                }
+                            });
+                        }
                         if !missing.is_empty() {
                             let mut i = 0;
                             while i < self.index.locations.len() {
@@ -391,7 +420,9 @@ impl LibraryEngine {
                         p.message = Some("Could not finish reading that folder.".into());
                     }
                     ctx.announce("library.changed", change);
-                    ctx.announce("library.scan", &*p);
+                    let mut event = json!(&*p);
+                    event["changed"] = json!(p.updated);
+                    ctx.announce("library.scan", event);
                     self.scans.active = None;
                     self.start_next(ctx);
                     return;

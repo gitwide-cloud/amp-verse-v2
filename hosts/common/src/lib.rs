@@ -86,7 +86,7 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
         .await
         .map_err(|_| io::Error::other("Playlists failed to start"))?;
     #[cfg(feature = "lite")]
-    core.install(|| amp_stems::Stems::new(!cfg!(feature = "server")))
+    core.install(|| amp_stems::Stems)
         .await
         .map_err(|_| io::Error::other("Stems failed to start"))?;
     #[cfg(feature = "podcasts")]
@@ -383,3 +383,6 @@ async fn build_manifest_and_private_calls() {
     }
     core.stop().await;
 }
+
+#[cfg(all(feature = "mobile", target_os = "android"))]
+pub use amp_server_engine::register_vault;

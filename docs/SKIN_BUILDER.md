@@ -224,7 +224,7 @@ AMP Verse sends that file only to that add-on's screen. Without one, the add-on 
 | `--amp-shadow-art` | Shadow under the big cover art. |
 | `--amp-scrim` | Dim layer behind dialogs and menus. |
 | `--amp-focus-blur` | How much the page blurs behind an open menu. 0px turns it off. |
-| `--amp-focus-scale` | How far the page steps back behind an open menu. 1 turns it off. |
+| `--amp-focus-scale` | No longer used: the page no longer steps back behind an open menu. Kept so older skins still load. |
 | `--amp-ease-in-out` | Easing for movement. |
 | `--amp-ease-out` | Easing for things appearing. |
 | `--amp-ease-in` | Easing for things leaving. |

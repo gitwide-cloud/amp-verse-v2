@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Chip, EnergyBars, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
+  import { Chip, EnergyBars, Icon, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import Visibility from '../components/partners/Visibility.svelte'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
   import { LEVELS, type Visibility as Level } from '../lib/partners'
@@ -13,6 +13,8 @@
   import { scans } from '../lib/scans.svelte'
   import { call, listen, EngineError } from '../lib/engine'
   import { player } from '../lib/player.svelte'
+  import { skips } from '../lib/skips.svelte'
+  import PlayAllBar from '../components/PlayAllBar.svelte'
   import AddFolderDialog from '../components/AddFolderDialog.svelte'
   import {
     analysisLabel, analysisTone, deviceShort, tileColor, toRow, toStats,
@@ -41,6 +43,8 @@
   let didYouMean: string | null = $state(null)
   let stats: LibraryStats | null = $state((remembered?.stats as LibraryStats) ?? null)
   let selectedId: string | null = $state(null)
+  // Phones: the details open as a sheet over the list when a song is tapped.
+  let sheet = $state(false)
   let status: 'loading' | 'ready' | 'missing' | 'error' = $state(remembered ? 'ready' : 'loading')
   // Draw the first rows while the screen opens, the rest right after.
   let opened = $state(false)
@@ -74,7 +78,7 @@
   onMount(() => listen(['library.changed'], () => load()))
 
   let addingFolder = $state(false)
-  let pickFor: SongRow | null = $state(null)
+  let pickFor: { title: string, ids: string[] } | null = $state(null)
   let lists: { id: string, name: string, smart: boolean }[] = $state([])
   let newList = $state('')
   let toast = $state('')
@@ -82,17 +86,47 @@
   function say(text: string) { toast = text; clearTimeout(toastTimer); toastTimer = setTimeout(() => (toast = ''), 2600) }
   const run = (p: Promise<unknown>, done?: string) => p.then(() => done && say(done)).catch(e => say((e as Error).message))
 
-  async function openPicker(s: SongRow) {
-    pickFor = s; newList = ''
+  async function openPicker(s: SongRow | string[]) {
+    pickFor = Array.isArray(s) ? { title: `${s.length.toLocaleString()} songs`, ids: s } : { title: s.title, ids: [s.id] }; newList = ''
     try { lists = (await call<typeof lists>('playlists', 'list')).filter(l => !l.smart) } catch { lists = [] }
   }
   async function addTo(id: string, name: string) {
     const s = pickFor; pickFor = null
-    if (s) await run(call('playlists', 'add', { id, song_ids: [s.id] }), `Added to ${name}`)
+    if (s) await run(call('playlists', 'add', { id, song_ids: s.ids }), `Added to ${name}`)
   }
   async function addToNew() {
     const name = newList.trim(); if (!name || !pickFor) return
     try { const r = await call<{ id: string }>('playlists', 'create', { name }); await addTo(r.id, name) } catch (e) { say((e as Error).message) }
+  }
+
+  // Pick several songs and change them together: long-press a row (or ☰ › Select songs), tap
+  // more, then use the bar at the bottom.
+  let picking = $state(false)
+  let picked: Set<string> = $state(new Set())
+  function togglePick(id: string) { const n = new Set(picked); if (n.has(id)) n.delete(id); else n.add(id); picked = n; if (!n.size) picking = false }
+  function startPicking(id?: string) { picking = true; picked = new Set(id ? [id] : []) }
+  function stopPicking() { picking = false; picked = new Set() }
+  let press: ReturnType<typeof setTimeout> | undefined
+  let pressed = false
+  function rowDown(id: string) { pressed = false; clearTimeout(press); press = setTimeout(() => { pressed = true; if (!picking) startPicking(id); else togglePick(id); navigator.vibrate?.(15) }, 480) }
+  function rowUp() { clearTimeout(press) }
+  function rowClick(s: SongRow) {
+    if (pressed) { pressed = false; return }
+    if (picking) togglePick(s.id); else { selectedId = s.id; sheet = true }
+  }
+  let bulkIds: string[] | null = $state(null)
+  async function analysePicked() {
+    const ids = [...picked]
+    try { await call('genius', 'analyze', { ids, priority: 'normal' }); say(`Analysing ${ids.length.toLocaleString()} songs in the background`); stopPicking() }
+    catch (e) { say((e as Error).message) }
+  }
+
+  // Play or pause the song open in the details, right next to its ☰.
+  const isCurrent = (s: SongRow) => player.song === s.id
+  function playPause(s: SongRow) {
+    if (isCurrent(s)) return run(player.toggle())
+    const ids = skips.playable(shown.map(x => x.id), s.id)
+    return run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id))))
   }
 
   // Who can see songs (spec #57). Rows gain `visibility` when the library engine adds it.
@@ -106,7 +140,7 @@
       for (const s of songs) if (ids.includes(s.id)) (s as SongRow & { visibility?: Level }).visibility = visibility
       songs = [...songs]
       say(ids.length === 1 ? `Now ${LEVELS.find(l => l.id === visibility)?.name}` : `${ids.length.toLocaleString()} songs are now ${LEVELS.find(l => l.id === visibility)?.name}`)
-    } catch (e) { say(e instanceof EngineError && e.missing ? 'Choosing who can see songs comes with the next library update.' : (e as Error).message) }
+    } catch (e) { say(e instanceof EngineError && e.missing ? 'Saving who can see songs arrives with the next update.' : (e as Error).message) }
   }
 
   const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
@@ -115,10 +149,12 @@
     { label: 'Scan sources now', hint: 'Runs in the background', onselect: () => void scans.rescan() },
     soon('Import playlist', 'the Playlists screen', true),
     soon('Download with the Downloader add-on', 'the Downloader add-on'),
-    { label: 'Who can see these songs…', hint: 'Public, Unlisted or Private', divider: true, onselect: () => (bulk = true) },
+    { label: 'Select songs…', hint: 'Or long-press a song', divider: true, onselect: () => startPicking() },
+    { label: 'Who can see these songs…', hint: 'Public, Unlisted or Private', onselect: () => { bulkIds = null; bulk = true } },
   ]
   const songItems = (s: SongRow): MenuItem[] => [
-    { label: 'Play now', onselect: () => { const ids = shown.map(x => x.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
+    { label: 'Play now', onselect: () => { const ids = skips.playable(shown.map(x => x.id), s.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
+    { label: skips.has(s.id) ? 'Stop skipping this song' : 'Skip in Play all and Shuffle', onselect: () => skips.toggle(s.id) },
     { label: 'Play next', hint: 'After the current song', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'next' }), 'Plays next') },
     { label: 'Add to queue', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'end' }), 'Added to the queue') },
     { label: 'Add to playlist…', divider: true, onselect: () => openPicker(s) },
@@ -152,6 +188,7 @@
       {#if stats.analysed !== null}· {stats.analysed.toLocaleString()} analysed{/if}
       {#if stats.waiting}· <span class="accent">{stats.waiting} waiting for analysis</span>{/if}
     </div>
+    {#if stats.songs}<PlayAllBar {query} onerror={say} />{/if}
   {/if}
 
   {#if didYouMean && query}
@@ -175,11 +212,20 @@
         </tr></thead>
         <tbody>
           {#each opened ? shown : shown.slice(0, FIRST_ROWS) as s (s.id)}
-            <tr class={{ selected: s.id === selected?.id }} onclick={() => (selectedId = s.id)}>
+            <tr class={{ selected: s.id === selected?.id && !picking, picked: picked.has(s.id) }} aria-selected={picking ? picked.has(s.id) : undefined}
+              onclick={() => rowClick(s)} onpointerdown={() => rowDown(s.id)} onpointerup={rowUp} onpointerleave={rowUp} onpointercancel={rowUp}
+              oncontextmenu={e => { if (!picking) { e.preventDefault(); startPicking(s.id) } }}>
               <td class="first">
                 <div class="song">
+                  {#if picking}<span class={['tick', picked.has(s.id) && 'on']} aria-hidden="true">{picked.has(s.id) ? '✓' : ''}</span>{/if}
                   <span class="art" style:background={art(s)}></span>
                   <div><div class="title">{s.title}</div><div class="artist">{s.artist}</div></div>
+                  <button class={['skip', skips.has(s.id) && 'on']} role="switch" aria-checked={skips.has(s.id)}
+                    aria-label="Skip {s.title} in Play all and Shuffle" title={skips.has(s.id) ? 'Skipped in Play all and Shuffle' : 'Skip in Play all and Shuffle'}
+                    onclick={e => { e.stopPropagation(); skips.toggle(s.id) }} onpointerdown={e => e.stopPropagation()}><span></span></button>
+                  {#if s.analysis !== 'failed'}<span class={['dia', s.analysis === 'waiting' || s.analysis === 'running' ? 'pending' : 'got']}
+                    title={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}
+                    aria-label={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}></span>{/if}
                 </div>
               </td>
               <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
@@ -197,6 +243,16 @@
         </tbody>
       </table>
       {#if total > songs.length}<div class="more">Showing {songs.length.toLocaleString()} of {total.toLocaleString()}. Search to narrow it down.</div>{/if}
+    </div>
+  {/if}
+  {#if picking}
+    <div class="pickbar" role="toolbar" aria-label="{picked.size} songs picked">
+      <span class="count">{picked.size.toLocaleString()} picked</span>
+      <button class="amp-btn small" onclick={() => (picked = new Set(shown.map(s => s.id)))}>All</button>
+      <button class="amp-btn small primary" disabled={!picked.size} onclick={() => { bulkIds = [...picked]; bulk = true }}>Who can see…</button>
+      <button class="amp-btn small" disabled={!picked.size} onclick={() => openPicker([...picked])}>Add to playlist…</button>
+      <button class="amp-btn small" disabled={!picked.size} onclick={analysePicked}>Analyse</button>
+      <button class="amp-btn small" onclick={stopPicking}>Done</button>
     </div>
   {/if}
   {#if toast}<div class="toast" data-part="toast" role="status">{toast}</div>{/if}
@@ -218,19 +274,25 @@
 </Dialog>
 
 <Dialog open={bulk} title="Who can see these songs?" onclose={() => (bulk = false)}>
-  <p class="amp-help">Sets {shown.length.toLocaleString()} {shown.length === 1 ? 'song' : 'songs'}{query || device !== 'All devices' ? ' shown by your search and filter' : ''}.{total > songs.length ? ' Only the songs loaded on screen change; search to narrow it down first.' : ''}</p>
+  {#if bulkIds}<p class="amp-help">Sets the {bulkIds.length.toLocaleString()} songs you picked.</p>{:else}
+  <p class="amp-help">Sets {shown.length.toLocaleString()} {shown.length === 1 ? 'song' : 'songs'}{query || device !== 'All devices' ? ' shown by your search and filter' : ''}.{total > songs.length ? ' Only the songs loaded on screen change; search to narrow it down first.' : ''}</p>{/if}
   <Visibility value={bulkLevel} label="Visibility for these songs" onchange={v => (bulkLevel = v)} />
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (bulk = false)}>Cancel</button>
-    <button class="amp-btn primary" disabled={!shown.length} onclick={() => { bulk = false; setLevel(shown.map(s => s.id), bulkLevel) }}>Make {shown.length.toLocaleString()} {LEVELS.find(l => l.id === bulkLevel)?.name}</button>
+    {@const ids = bulkIds ?? shown.map(s => s.id)}
+    <button class="amp-btn primary" disabled={!ids.length} onclick={() => { bulk = false; setLevel(ids, bulkLevel); if (bulkIds) stopPicking() }}>Make {ids.length.toLocaleString()} {LEVELS.find(l => l.id === bulkLevel)?.name}</button>
   {/snippet}
 </Dialog>
 
 {#if selected && status === 'ready'}
-  <aside data-part="detail" aria-label="Selected song">
+  {#if sheet}<button class="scrim" aria-label="Close song details" onclick={() => (sheet = false)}></button>{/if}
+  <aside data-part="detail" aria-label="Selected song" class:open={sheet}>
+    <button class="amp-btn small closer" onclick={() => (sheet = false)}>Close</button>
     <div class="head">
       <span class="big-art" style:background={art(selected)}></span>
       <div class="names"><div class="big-title amp-display">{selected.title}</div><div class="artist">{subtitle(selected)}</div></div>
+      <button class="amp-btn pp" aria-label={isCurrent(selected) && player.status === 'playing' ? 'Pause' : `Play ${selected.title}`} onclick={() => playPause(selected!)}>
+        <Icon name={isCurrent(selected) && player.status === 'playing' ? 'pause' : 'play'} size={20} /></button>
       <MenuButton label="Options for {selected.title}" title={selected.title} subtitle={subtitle(selected)}
         swatch={art(selected)} items={() => songItems(selected)} size={44} />
     </div>
@@ -297,18 +359,55 @@
   .places { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
   .dim { color: var(--amp-text-dim); }
   .toast {
-    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 40; padding: 10px 16px;
+    position: fixed; left: 50%; bottom: calc(96px + var(--amp-safe-bottom, 0px)); transform: translateX(-50%); z-index: 80; padding: 10px 16px;
     border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text); box-shadow: var(--amp-shadow-menu);
     font-size: 14px; animation: rise var(--amp-dur) var(--amp-ease-out);
   }
   @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px) } }
+  @keyframes up { from { transform: translateY(24px); opacity: 0 } }
   .pick { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
   .pick button { width: 100%; text-align: left; padding: 10px 12px; border: 0; border-radius: var(--amp-radius); background: none; color: var(--amp-text); font: 600 15px var(--amp-font); cursor: pointer; }
   .pick button:hover { background: var(--amp-raised-low); }
   .newrow { display: flex; gap: 8px; }
-  /* Phones: title and ☰ only; the details panel shows the rest. */
+  .closer, .scrim { display: none; }
+  /* Phones: title and ☰ only; the list takes the whole width and a tapped song's details open as a sheet. */
+  /* Phones show one small diamond per song instead of the Analysis column: orange while it waits, blue once received. */
+  /* Skip switch: on = this song is left out of Play all and Shuffle. */
+  .skip { flex: none; margin-left: auto; width: 34px; height: 20px; border-radius: 10px; border: 0; padding: 2px; background: var(--amp-field); cursor: pointer; display: flex; }
+  .skip span { width: 16px; height: 16px; border-radius: 8px; background: var(--amp-text-dim); transition: transform var(--amp-dur) var(--amp-ease-out); }
+  .skip.on { background: var(--amp-warn); }
+  .skip.on span { transform: translateX(14px); background: var(--amp-on-accent); }
+  tr:has(.skip.on) .title, tr:has(.skip.on) .artist { opacity: .55; }
+  .dia { display: none; flex: none; width: 9px; height: 9px; margin-left: 6px; margin-right: 4px; transform: rotate(45deg); border-radius: 2px; }
+  .dia.pending { background: var(--amp-warn); }
+  .dia.got { background: var(--amp-info); }
+  .pp { width: 44px; height: 44px; padding: 0; display: grid; place-items: center; border-radius: 22px; flex: none; }
+  .tick { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 2px solid var(--amp-border); display: grid; place-items: center; font-size: 13px; font-weight: 800; color: var(--amp-on-accent); }
+  .tick.on { background: var(--amp-accent); border-color: var(--amp-accent); }
+  tr.picked { background: var(--amp-selected); }
+  tbody tr { -webkit-touch-callout: none; user-select: none; }
+  .pickbar {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--amp-phone-bar) + 10px); z-index: 70;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; width: max-content; max-width: calc(100vw - 20px);
+    padding: 8px 10px; border-radius: var(--amp-radius-lg); background: var(--amp-raised); box-shadow: var(--amp-shadow-menu); animation: rise var(--amp-dur) var(--amp-ease-out);
+  }
+  .pickbar .count { font-weight: 700; padding: 0 6px; }
+  :global(.app) { --amp-phone-bar: calc(84px + var(--amp-safe-bottom, 0px)); }
   @media (max-width: 720px) {
+    :global(.app) { --amp-phone-bar: calc(clamp(76px, 11vh, 120px) + var(--amp-safe-bottom, 0px)); }
+    main { flex: 1 1 100%; padding: 12px; }
+    aside { display: none; }
+    /* The sheet stops above the player bar, so nothing in it is hidden behind the bar. */
+    aside.open {
+      display: flex; position: fixed; left: 0; right: 0; bottom: var(--amp-phone-bar); z-index: 60; max-width: none;
+      max-height: calc(100dvh - var(--amp-phone-bar) - 72px); overflow: auto; overscroll-behavior: contain;
+      padding: 16px; border-radius: var(--amp-radius-lg) var(--amp-radius-lg) 0 0;
+      box-shadow: var(--amp-shadow-menu); animation: up var(--amp-dur) var(--amp-ease-out);
+    }
+    .closer { display: inline-flex; align-self: flex-end; }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 59; border: 0; background: var(--amp-scrim); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
     table { min-width: 0; }
     th:nth-child(n+2):nth-child(-n+7), td:nth-child(n+2):nth-child(-n+7) { display: none; }
+    .dia { display: block; }
   }
 </style>

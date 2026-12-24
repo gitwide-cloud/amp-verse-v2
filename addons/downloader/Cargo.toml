@@ -8,6 +8,10 @@ publish = false
 name = "downloader"
 path = "src/main.rs"
 
+[lib]
+name = "amp_addon_downloader"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 amp-standalone = { path = "../../crates/amp-standalone" }
 amp-downloader = { path = "../../crates/engines/downloader" }

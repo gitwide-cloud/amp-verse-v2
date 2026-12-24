@@ -1,7 +1,9 @@
 use amp_pcm as decode;
+mod book;
 pub mod dsp;
 mod episode;
 mod output;
+mod voice;
 pub mod wire;
 use amp_engine_sdk::*;
 use serde::de::DeserializeOwned;
@@ -40,38 +42,13 @@ impl Clip {
     }
 }
 async fn load(ctx: &Ctx, id: &str) -> Result<Clip, ApiError> {
-    load_part(ctx, id, StemPart::Original).await
-}
-async fn load_part(ctx: &Ctx, id: &str, part: StemPart) -> Result<Clip, ApiError> {
-    let response = if part == StemPart::Original {
-        ctx.ask("library", "song", json!({"id":id})).await
-    } else {
-        ctx.ask("stems", "render", json!({"id":id,"part":part}))
-            .await
-    };
+    let response = ctx.ask("library", "song", json!({"id":id})).await;
     let result = match response {
         Outcome::Ok(song) => song,
         Outcome::Error(e) => return Err(e),
     };
-    let mut path = std::path::PathBuf::from(result["path"].as_str().ok_or_else(failed)?);
-    let player_dir = ctx.data_dir();
+    let path = std::path::PathBuf::from(result["path"].as_str().ok_or_else(failed)?);
     tokio::task::spawn_blocking(move || {
-        if part != StemPart::Original {
-            let root = player_dir
-                .parent()
-                .ok_or_else(failed)?
-                .canonicalize()
-                .map_err(|_| failed())?
-                .join("stems")
-                .join("render");
-            path = path.canonicalize().map_err(|_| failed())?;
-            if path.parent() != Some(root.as_path())
-                || path.extension().is_none_or(|ext| ext != "wav")
-                || !path.is_file()
-            {
-                return Err(failed());
-            }
-        }
         let samples = decode::decode(&path).map_err(|_| failed())?;
         if samples.len() < 2 {
             return Err(failed());
@@ -82,7 +59,13 @@ async fn load_part(ctx: &Ctx, id: &str, part: StemPart) -> Result<Clip, ApiError
     .await
     .map_err(|_| failed())?
 }
+#[derive(Clone, Copy)]
+enum Sleep {
+    Time(std::time::SystemTime),
+    Chapter(usize),
+}
 struct Mixer {
+    sleep: Option<Sleep>,
     ids: Vec<String>,
     index: usize,
     status: Status,
@@ -109,6 +92,7 @@ impl Default for Mixer {
             episode: None,
             next: None,
             retired: None,
+            sleep: None,
             settings: Settings::default(),
             limiter: dsp::LookaheadLimiter::new(RATE as u32),
             dirty: false,
@@ -117,6 +101,28 @@ impl Default for Mixer {
     }
 }
 impl Mixer {
+    fn book(&self) -> Option<&Arc<book::Book>> {
+        self.episode.as_ref()?.book.as_ref()
+    }
+    fn state_json(&self) -> Value {
+        let mut state = json!(self.state());
+        state["sleep"] = match self.sleep {
+            None => Value::Null,
+            Some(Sleep::Chapter(_)) => json!({"chapter_end":true}),
+            Some(Sleep::Time(t)) => {
+                json!({"ends_at":t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()})
+            }
+        };
+        if let Some(book) = self.book() {
+            state["book"] = book.label(self.position().seconds);
+        }
+        state
+    }
+    fn checkpoint(&self, ctx: &Ctx) {
+        if let Some(book) = self.book() {
+            book.save(ctx, self.position().seconds)
+        }
+    }
     fn state(&self) -> State {
         State {
             state: self.status,
@@ -145,6 +151,7 @@ impl Mixer {
         }
     }
     fn reset(&mut self) {
+        self.sleep = None;
         self.current = None;
         self.part = StemPart::Original;
         self.episode = None;
@@ -166,11 +173,17 @@ impl Mixer {
         let next_gain = self.next.as_ref().map_or(1., |c| c.gain(&self.settings));
         let fade = (self.settings.crossfade * RATE as f64).round() as usize;
         for frame in out.as_chunks_mut::<2>().0 {
+            if matches!(self.sleep,Some(Sleep::Chapter(at)) if self.frame>=at) {
+                self.sleep = None;
+                self.status = Status::Paused;
+                self.dirty = true;
+                break;
+            }
             if let Some(stream) = &mut self.episode {
                 use tokio::sync::mpsc::error::TryRecvError;
                 let pair = match stream.pull() {
                     Ok(pair) => {
-                        self.frame += 1;
+                        self.frame = stream.position();
                         pair
                     }
                     Err(TryRecvError::Empty) => break,
@@ -207,10 +220,16 @@ impl Mixer {
             let overlap = self.next.as_ref().map_or(0, |n| {
                 fade.min(c.frames()).min(n.frames().saturating_sub(1))
             });
-            let mut pair = [
-                c.samples[self.frame * 2] * gain,
-                c.samples[self.frame * 2 + 1] * gain,
-            ];
+            let mut pair = [c.samples[self.frame * 2], c.samples[self.frame * 2 + 1]];
+            if self.part != StemPart::Original {
+                let vocal = decode::live::vocal(&c.samples, self.frame);
+                pair = if self.part == StemPart::Vocals {
+                    [vocal; 2]
+                } else {
+                    pair.map(|s| s - vocal)
+                };
+            }
+            pair = pair.map(|s| s * gain);
             if remaining <= overlap
                 && let Some(next) = &self.next
             {
@@ -243,7 +262,7 @@ impl Mixer {
         if queue {
             ctx.announce("player.queue", self.queue())
         }
-        ctx.announce("player.state", self.state());
+        ctx.announce("player.state", self.state_json());
     }
 }
 #[derive(Default)]
@@ -279,6 +298,8 @@ impl Player {
         self.tick = Some(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(250));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut chapter_end = None;
+            let mut last_save = tokio::time::Instant::now();
             let mut pending = None;
             loop {
                 interval.tick().await;
@@ -294,13 +315,32 @@ impl Player {
                     m.changed(&ctx, false);
                     break;
                 }
+                if matches!(m.sleep,Some(Sleep::Time(at)) if std::time::SystemTime::now()>=at) {
+                    m.sleep = None;
+                    if m.status == Status::Playing {
+                        m.status = Status::Paused
+                    }
+                    m.dirty = true;
+                }
+                let boundary = m.book().map(|b| b.chapter_end(m.position().seconds));
+                if chapter_end.is_some() && boundary != chapter_end {
+                    m.dirty = true;
+                }
+                chapter_end = boundary;
                 if m.dirty {
+                    if m.status != Status::Playing {
+                        m.checkpoint(&ctx);
+                    }
                     m.changed(&ctx, false)
                 }
                 if m.status != Status::Playing {
                     continue;
                 }
                 ctx.announce("player.position", m.position());
+                if m.book().is_some() && last_save.elapsed() >= Duration::from_secs(10) {
+                    m.checkpoint(&ctx);
+                    last_save = tokio::time::Instant::now();
+                }
                 if m.episode.is_some() {
                     continue;
                 }
@@ -397,6 +437,7 @@ impl Player {
         matches!(
             name,
             "state"
+                | "settings"
                 | "position"
                 | "queue"
                 | "pause"
@@ -407,36 +448,15 @@ impl Player {
                 | "set_volume"
         )
     }
-    async fn set_stem(&mut self, ctx: &Ctx, part: StemPart) -> Result<Value, ApiError> {
-        let (index, id) = {
-            let m = self.mixer.lock().unwrap();
-            if m.current.is_none() || m.status == Status::Stopped {
-                return Err(bad());
-            }
-            if m.part == part {
-                return Ok(Value::Null);
-            }
-            (m.index, m.ids.get(m.index).ok_or_else(bad)?.clone())
-        };
-        // Keep the current audio flowing during render. A crossfade may advance the queue.
-        let clip = load_part(ctx, &id, part).await?;
+    fn set_stem(&mut self, ctx: &Ctx, part: StemPart) -> Result<Value, ApiError> {
         let mut m = self.mixer.lock().unwrap();
-        if m.status == Status::Stopped || m.index != index || m.ids.get(index) != Some(&id) {
-            return Err(ApiError::new(
-                ErrorCode::Busy,
-                "The song changed while loading the stem.",
-            ));
+        if m.current.is_none() || m.episode.is_some() || m.status == Status::Stopped {
+            return Err(bad());
         }
-        let frame = m.frame;
-        if frame >= clip.frames() {
-            return Err(failed());
+        if m.part != part {
+            m.part = part;
+            m.changed(ctx, false);
         }
-        let previous = m.current.replace(clip);
-        m.part = part;
-        m.rewind(frame);
-        m.changed(ctx, false);
-        drop(m);
-        drop(previous);
         Ok(Value::Null)
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
@@ -451,17 +471,92 @@ impl Player {
         }
         let p = req.params;
         let name = req.method.as_str();
-        match name {
-            "set_stem" => return self.set_stem(ctx, parse::<SetStem>(p)?.part).await,
-            "play_episode" => {
-                if !matches!(req.origin, Origin::Engine { engine } if engine.as_str() == "podcasts")
-                {
-                    return Err(ApiError::new(
-                        ErrorCode::Denied,
-                        "Only Podcasts may start an episode.",
-                    ));
+        if name == "sleep" {
+            let mut m = self.mixer.lock().unwrap();
+            m.sleep = if p["off"] == true {
+                None
+            } else if p["at"] == "chapter_end" {
+                let book = m.book().ok_or_else(bad)?;
+                Some(Sleep::Chapter(
+                    (book.chapter_end(m.position().seconds) * RATE as f64).round() as usize,
+                ))
+            } else {
+                let minutes = p["minutes"]
+                    .as_u64()
+                    .filter(|v| (1..=1440).contains(v))
+                    .ok_or_else(bad)?;
+                Some(Sleep::Time(
+                    std::time::SystemTime::now() + Duration::from_secs(minutes * 60),
+                ))
+            };
+            m.changed(ctx, false);
+            return Ok(Value::Null);
+        }
+        if matches!(
+            name,
+            "seek" | "previous" | "next" | "jump" | "set_voice" | "set_speed"
+        ) {
+            let current = {
+                let m = self.mixer.lock().unwrap();
+                m.book().map(|book| (book.clone(), m.position().seconds))
+            };
+            if let Some((mut book, t)) = current {
+                let target = if name == "set_speed" {
+                    Arc::make_mut(&mut book).voice.rate = p["rate"]
+                        .as_f64()
+                        .filter(|n| (0.5..=3.).contains(n))
+                        .ok_or_else(bad)?;
+                    t
+                } else if name == "set_voice" {
+                    let voice = &mut Arc::make_mut(&mut book).voice;
+                    voice.skip_silence = p["skip_silence"].as_bool().ok_or_else(bad)?;
+                    voice.boost = p["boost"].as_bool().ok_or_else(bad)?;
+                    t
+                } else if name == "jump" {
+                    let n = p["seconds"]
+                        .as_i64()
+                        .filter(|n| matches!(*n, -30 | -15 | 15 | 30))
+                        .ok_or_else(bad)?;
+                    (t + n as f64).clamp(0., (book.duration - 1. / RATE as f64).max(0.))
+                } else if name == "seek" {
+                    parse::<Seconds>(p)?.seconds
+                } else {
+                    book.target(t, name == "next")?
+                };
+                let stream = episode::Stream::open_book(book, target).await?;
+                let mut m = self.mixer.lock().unwrap();
+                m.rewind((target * RATE as f64).round() as usize);
+                m.episode = Some(stream);
+                if matches!(m.sleep, Some(Sleep::Chapter(_))) {
+                    m.sleep = m.book().map(|b| {
+                        Sleep::Chapter((b.chapter_end(target) * RATE as f64).round() as usize)
+                    });
                 }
-                let stream = episode::Stream::open(ctx, parse(p)?).await?;
+                if matches!(name, "previous" | "next") {
+                    m.status = Status::Playing;
+                }
+                m.changed(ctx, false);
+                ctx.announce("player.position", m.position());
+                return Ok(Value::Null);
+            }
+        }
+        match name {
+            "set_stem" => return self.set_stem(ctx, parse::<SetStem>(p)?.part),
+            "play_episode" | "play" if name == "play_episode" || p.get("book").is_some() => {
+                let stream = if name == "play_episode" {
+                    if !matches!(req.origin, Origin::Engine { engine } if engine.as_str() == "podcasts")
+                    {
+                        return Err(ApiError::new(
+                            ErrorCode::Denied,
+                            "Only Podcasts may start an episode.",
+                        ));
+                    }
+                    episode::Stream::open(ctx, parse(p)?).await?
+                } else {
+                    let book = book::Book::checked(p["book"].clone(), &req.origin)?;
+                    let seconds = book.seconds;
+                    episode::Stream::open_book(book, seconds).await?
+                };
                 if self
                     .output
                     .as_ref()
@@ -556,16 +651,20 @@ impl Player {
         let mut m = self.mixer.lock().unwrap();
         let mut queue = false;
         match name {
-            "state" => return Ok(json!(m.state())),
+            "state" => return Ok(m.state_json()),
             "position" => return Ok(json!(m.position())),
             "queue" => return Ok(json!(m.queue())),
             "settings" => return Ok(json!(m.settings)),
             "pause" => {
+                m.checkpoint(ctx);
                 if m.status == Status::Playing {
                     m.status = Status::Paused
                 }
             }
-            "stop" => m.reset(),
+            "stop" => {
+                m.checkpoint(ctx);
+                m.reset()
+            }
             "seek" => {
                 let seconds = parse::<Seconds>(p)?.seconds;
                 if m.current.is_none() || !(0.0..=m.position().duration).contains(&seconds) {
@@ -710,6 +809,10 @@ impl Engine for Player {
             methods: [
                 "play",
                 "play_episode",
+                "jump",
+                "sleep",
+                "set_voice",
+                "set_speed",
                 "set_stem",
                 "pause",
                 "stop",
@@ -733,9 +836,6 @@ impl Engine for Player {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if name == "set_stem" {
-                    spec.timeout_ms = 120000;
-                }
                 if matches!(name, "play" | "seek" | "pause" | "next") {
                     spec.allowed.push(OriginKind::Companion)
                 }
