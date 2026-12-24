@@ -941,14 +941,9 @@ impl Engine for Player {
                 "player.queue".into(),
             ],
             module: Some("music".parse().unwrap()),
-            topic_permissions: [
-                "player.state",
-                "player.position",
-                "player.queue",
-                "player.preview",
-            ]
-            .map(|s| (s.to_owned(), "player.read".into()))
-            .into(),
+            topic_permissions: ["player.state", "player.position", "player.queue"]
+                .map(|s| (s.to_owned(), "player.read".into()))
+                .into(),
             depends_on: vec!["library".parse().unwrap()],
         }
     }
