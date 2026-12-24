@@ -32,7 +32,7 @@ test('Lab records the microphone, builds a project, splits a clip and renders wi
   const clips = page.locator('.clip')
   await expect(clips).toHaveCount(1)
   await clips.first().click({ position: { x: 30, y: 30 } })
-  await expect(page.getByText(/^Playhead 0:00\.[1-9]/)).toBeVisible()
+  await expect(page.locator('.time b')).toHaveText(/^0:00\.[1-9]/)
   await page.getByRole('button', { name: 'Split at playhead' }).click()
   await expect(clips).toHaveCount(2)
   await expect(page.getByText('Saved', { exact: true })).toBeVisible()
