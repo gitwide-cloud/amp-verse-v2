@@ -300,7 +300,7 @@ Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi o
 | connection_log | limit (up to 500) | last 500 entries persisted across restarts, newest first, with peer IP, operation, allowed and time |
 | set_admin | password (6 to 4,096 Unicode characters) | null. Store Argon2id hash. |
 
-A device signs each packet. Replay state and revocation survive restart. After seven days without sync only LAN access remains, and a LAN sync renews access. Network admin calls require an authenticated device on a private interface and an admin password. Server and Remote each limit checks to five per IP in a rolling minute. From ten consecutive failures, lockout doubles from one minute to a maximum of 64 minutes. Do not put a forwarding proxy in front of this endpoint. The server uses the actual TCP peer address for the LAN check.
+A device signs each packet. Replay state and revocation survive restart. After seven days without sync only LAN access remains, and a LAN sync renews access. Network admin calls require an authenticated device on a private interface and an admin password. Server and Remote each limit failed checks to five per IP in a rolling minute. From ten consecutive failures, lockout doubles from one minute to a maximum of 64 minutes. Do not put a forwarding proxy in front of this endpoint. The server uses the actual TCP peer address for the LAN check.
 
 Internal incoming takes peer and packet. has_song takes id and returns a boolean. genius_request takes method and params and routes with the authenticated device origin. A signed stream request takes id and offset and reads at most 256 KiB, returning Base64 data, offset and length. Local-only desktop analysis uploads are staged separately from server-owned results.
 
@@ -542,3 +542,14 @@ Signed LAN controllers call server.control with engine, method and params. Passw
 - `library.home {}` returns `{path,free_bytes,same_drive_as}`. The first folder is the default. Free space is null when unavailable. `library.set_home {path}` verifies write access with a disposable probe, stores a preference and returns null. Both accept LocalUi and authenticated server admin requests via the Server engine, 5 s. Existing audio and per-root metadata stay in place.
 - On the server, `server.admin_claim {password}` from LocalUi sets the first admin password only (130 s). The controller path retains LAN and signed-device checks. `remote.enable_control {password}` uses the same new password policy, LocalUi only. Both return null.
 - The Windows installer sends the folders, home, network choice and password to `--setup` over an anonymous UTF-16LE stdin pipe. Silent installs and upgrades defer to first run. Private desktop setup and Lite omit the password. The server applies its LAN switch. Desktop stores the preference for future hosting, without enabling Companion.
+
+## Server launcher (#177)
+
+Only the local UI of the server host can request these methods. The ordinary admin UI remains on loopback. Network access uses the authenticated TLS pairing listener, separate from the admin HTTP port. An ampverse:// address identifies the pairing endpoint, not a browser page. The LAN web player is tracked in #132.
+
+- server.launcher_status {} returns state, message, version, uptime_s, songs, devices, addresses [{label,url}], lan_enabled, port, start_with_os and update {available,version}. The device count uses non-revoked partners seen in the last 60 seconds because partner requests use short connections.
+- server.set_launcher {start_with_os?,lan_enabled?,port?} returns the updated status. The port must be between 1024 and 65535. A busy port leaves the running listener intact.
+- server.launcher announces status changes. Both methods use the server default timeout of 130 seconds.
+- The launcher window accepts restart_server, open_logs, open_in_browser {url}, hide_launcher and quit. The browser command only opens the local server UI, and a hide_launcher {probe:true} call is a no-op.
+
+On Windows use --background for a hidden launcher or --console for console diagnostics. AMP_CONSOLE=1 also enables console logging. The current UTC log is logs/server.log. Daily archives use server.YYYY-MM-DD.log, retained for seven days including today. Linux builds for desktop sessions can opt into the GTK tray with --features linux-tray. The ordinary Linux package runs headless without GTK.

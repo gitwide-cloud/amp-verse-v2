@@ -21,12 +21,17 @@ impl Host {
     }
 }
 
-pub async fn start(host: Host) -> io::Result<Core> {
-    let profile = std::env::var_os("AMP_TEST_PROFILE")
+#[cfg(feature = "server")]
+pub use amp_server_engine::launcher;
+
+pub fn profile(host: Host) -> io::Result<PathBuf> {
+    std::env::var_os("AMP_TEST_PROFILE")
         .map(PathBuf::from)
         .or_else(|| dirs::data_dir().map(|root| root.join(host.profile_name())))
-        .ok_or_else(|| io::Error::other("Profile directory unavailable"))?;
-    start_at(host, profile).await
+        .ok_or_else(|| io::Error::other("Profile directory unavailable"))
+}
+pub async fn start(host: Host) -> io::Result<Core> {
+    start_at(host, profile(host)?).await
 }
 
 #[test]

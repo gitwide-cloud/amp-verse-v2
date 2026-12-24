@@ -74,6 +74,9 @@ impl Guard {
         Argon2::default()
             .verify_password(password.as_bytes(), &h)
             .map_err(|_| denied())?;
+        // Each paired control action authenticates again. Charge only failures
+        // against the rolling budget, keeping prior failures for this IP.
+        a.recent.pop_back();
         a.until = 0;
         a.failures = 0;
         Ok(())

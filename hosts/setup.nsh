@@ -47,8 +47,14 @@ done:
 FunctionEnd
 
 Function AvMusicPage
-!ifndef AV_SERVER
+  StrCpy $AvReady ""
+!ifdef AV_SERVER
+  IfFileExists "$INSTDIR\amp-server.exe" 0 +2
+    Abort
+!else
   Call SkipIfPassive
+  IfFileExists "$INSTDIR\amp-desktop.exe" 0 +2
+    Abort
 !endif
   IfSilent 0 +2
     Abort
@@ -265,16 +271,25 @@ FunctionEnd
   ; Add pages immediately before MUI's install step, after Tauri's normal pages.
   !macroundef MUI_PAGE_INSTFILES
   !macro MUI_PAGE_INSTFILES
-    Page custom AvMusicPage AvMusicLeave
+    Function AvDesktopMusic
+      StrCmp $UpdateMode 1 0 +2
+        Abort
+      Call AvMusicPage
+    FunctionEnd
+    Page custom AvDesktopMusic AvMusicLeave
     Page custom AvAccessPage AvAccessLeave
     !insertmacro MUI_PAGE_INIT
     !insertmacro MUI_PAGEDECLARATION_INSTFILES
   !macroend
   !macro NSIS_HOOK_POSTINSTALL
-    StrCpy $AvExe "$INSTDIR\${MAINBINARYNAME}.exe"
-    Call AvApply
+    ${If} $UpdateMode != 1
+      StrCpy $AvExe "$INSTDIR\${MAINBINARYNAME}.exe"
+      Call AvApply
+    ${EndIf}
   !macroend
   !macro NSIS_HOOK_POSTUNINSTALL
-    DeleteRegValue HKCU "${AV_RUN_KEY}" "${AV_RUN}"
+    ${If} $UpdateMode != 1
+      DeleteRegValue HKCU "${AV_RUN_KEY}" "${AV_RUN}"
+    ${EndIf}
   !macroend
 !endif

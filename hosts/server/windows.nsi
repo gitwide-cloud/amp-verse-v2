@@ -11,14 +11,14 @@ Name "${APP}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\AMP Verse v2 Server\bin"
 ShowInstDetails show
-!define MUI_WELCOMEPAGE_TEXT "Install the local AMP Verse server and Start menu shortcuts for this account. Stop any running AMP Verse server with Ctrl+C before continuing. Your desktop application and profile are separate."
+!define MUI_WELCOMEPAGE_TEXT "Install the local AMP Verse server and Start menu shortcuts for this account. Quit any running server from its tray icon before continuing. Your desktop application and profile are separate."
 !define AV_SERVER
 !include "..\setup.nsh"
 !insertmacro MUI_PAGE_WELCOME
 Page custom AvMusicPage AvMusicLeave
 Page custom AvAccessPage AvAccessLeave
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TEXT "Start AMP Verse v2 Server from the Start menu, then choose Open Server UI. Keep the server window open. Press Ctrl+C there to stop it before updating or uninstalling."
+!define MUI_FINISHPAGE_TEXT "Open the launcher from the tray icon. Closing the launcher leaves the server running. Choose Quit AMP Verse server before updating or uninstalling."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\amp-server.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Start AMP Verse v2 Server"
 !insertmacro MUI_PAGE_FINISH
@@ -44,7 +44,7 @@ Section
     FileClose $0
     Goto install_server
   blocked:
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Setup cannot replace amp-server.exe. If AMP Verse Server is running, press Ctrl+C in its console and wait for it to close. Otherwise, check write access to $INSTDIR. Then choose Retry." /SD IDCANCEL IDRETRY check_server
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Setup cannot replace amp-server.exe. If AMP Verse Server is running, choose Quit AMP Verse server in the tray and wait for it to close. Otherwise, check write access to $INSTDIR. Then choose Retry." /SD IDCANCEL IDRETRY check_server
     SetErrorLevel 2
     Abort
   install_server:
@@ -69,7 +69,7 @@ Section "Uninstall"
   ClearErrors
   Delete "$INSTDIR\amp-server.exe"
   IfErrors 0 +3
-    MessageBox MB_OK|MB_ICONSTOP "Stop the server with Ctrl+C and retry." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Quit the server from its tray icon and retry." /SD IDOK
     Abort
   Delete "$SMPROGRAMS\${APP}\Start AMP Verse v2 Server.lnk"
   Delete "$SMPROGRAMS\${APP}\Open Server UI.url"
