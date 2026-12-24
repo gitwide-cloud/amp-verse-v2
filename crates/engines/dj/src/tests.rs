@@ -708,3 +708,29 @@ async fn basic_stems_mix_in_dj_without_lab() {
             .all(|r| r.engine.as_str() == "library")
     );
 }
+
+#[tokio::test]
+async fn outside_load_uses_empty_then_off_air_or_explicit_deck() {
+    let file = amp_pcm::tone();
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    let load = |deck: &str| request(false, "load_file", json!({"path":file.path(),"deck":deck}));
+    for expected in ["A", "B"] {
+        assert_eq!(dj.run(load("empty"), &ctx).await.unwrap()["deck"], expected);
+    }
+    {
+        let mut m = dj.mixer.lock().unwrap();
+        for d in &mut m.decks {
+            d.playing = true;
+        }
+    }
+    assert_eq!(
+        dj.run(load("empty"), &ctx).await.unwrap_err().code,
+        ErrorCode::Busy
+    );
+    assert_eq!(dj.run(load("A"), &ctx).await.unwrap()["deck"], "A");
+    dj.mixer.lock().unwrap().cross = 1.;
+    assert_eq!(dj.run(load("empty"), &ctx).await.unwrap()["deck"], "A");
+}

@@ -523,3 +523,17 @@ dj.ai.resume {} returns the updated plan after a manual takeover. LocalUi or Eng
 - cast.set_volume {output, volume} accepts a gain from 0 to 1, saves it by output ID and returns the outputs list. LocalUi, five seconds. cast.outputs and cast.state include kind, volume and nullable note.
 - remote.control_status {} reports on and last_connection (Unix milliseconds or null since start). LocalUi, five seconds. session_status includes started for live sessions. Standalone waiting requests carry via (qr or discord), at in Unix milliseconds and nullable fit.
 - addons.list supplies update with version, notes and new_permissions for update_ready rows. Other rows have null. Only signed catalog data can create an update offer.
+
+## Open With
+
+The local app receives the initial selection once via Tauri command `take_opened_file`. Subsequent selections arrive as `host.open_file` on the api channel. Each selection has `mode` (player, preview or dj), `name` and a local `path`. On Android the path references a retained descriptor. Never persist or sync this path. DJ uses a duplicate descriptor passed through Binder.
+
+| LocalUi method | Params | Reply | Timeout |
+| --- | --- | --- | --- |
+| player.play_file | path | null | 60 s |
+| player.preview | path | null | 60 s |
+| player.preview_control | action (pause, resume or seek), seconds for seek | null | 5 s |
+| player.preview_stop | resume_main (boolean) | null | 5 s |
+| dj.load_file | path, deck (empty, A or B) | deck (A or B) in an object | 120 s |
+
+Play replaces the queue with one ephemeral file ID and sends title and artist on player.state. Preview keeps the queue and frame position, announces player.preview with state, seconds and duration every 250 ms and when stopped, and resumes previously active playback on completion. DJ chooses an empty deck first, then a stopped off-air deck. If neither is available the automatic choice returns busy. These methods do not register files in Library.

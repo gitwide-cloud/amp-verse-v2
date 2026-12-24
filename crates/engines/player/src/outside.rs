@@ -1,0 +1,136 @@
+use super::*;
+
+pub(super) struct Preview {
+    voice: Box<Mixer>,
+    resume: bool,
+}
+impl Mixer {
+    pub(super) fn render_preview(&mut self, out: &mut [f32]) -> bool {
+        if let Some(preview) = &mut self.preview {
+            preview.voice.settings.volume = self.settings.volume;
+            preview.voice.render(out);
+            return true;
+        }
+        false
+    }
+    pub(super) fn preview_tick(&mut self, ctx: &Ctx) {
+        let Some(preview) = &self.preview else { return };
+        if preview.voice.status == Status::Stopped {
+            self.stop_preview(ctx, true);
+        } else {
+            let pos = preview.voice.position();
+            ctx.announce(
+                "player.preview",
+                json!({"state":preview.voice.status,"seconds":pos.seconds,"duration":pos.duration}),
+            );
+        }
+    }
+    pub(super) fn stop_preview(&mut self, ctx: &Ctx, resume: bool) {
+        if let Some(preview) = self.preview.take() {
+            let pos = preview.voice.position();
+            ctx.announce(
+                "player.preview",
+                json!({"state":"stopped","seconds":pos.seconds,"duration":pos.duration}),
+            );
+            if resume && preview.resume && self.status == Status::Paused {
+                self.status = Status::Playing;
+                self.changed(ctx, false);
+            }
+        }
+    }
+    pub(super) fn report(&self) -> Value {
+        let mut state = json!(self.state());
+        if let Some(meta) = &self.file
+            && meta["song"] == state["song"]
+        {
+            state["title"] = meta["title"].clone();
+            state["artist"] = meta["artist"].clone();
+        }
+        state
+    }
+}
+impl Player {
+    pub(super) async fn outside(
+        &mut self,
+        ctx: &Ctx,
+        name: &str,
+        p: Value,
+    ) -> Result<Value, ApiError> {
+        if name == "preview_stop" {
+            let resume = p["resume_main"].as_bool().ok_or_else(bad)?;
+            self.mixer.lock().unwrap().stop_preview(ctx, resume);
+            return Ok(Value::Null);
+        }
+        if name == "preview_control" {
+            let mut m = self.mixer.lock().unwrap();
+            let voice = &mut m.preview.as_mut().ok_or_else(bad)?.voice;
+            match p["action"].as_str() {
+                Some("pause") => voice.status = Status::Paused,
+                Some("resume") => voice.status = Status::Playing,
+                Some("seek") => {
+                    let seconds = p["seconds"]
+                        .as_f64()
+                        .filter(|v| (0.0..=voice.position().duration).contains(v))
+                        .ok_or_else(bad)?;
+                    voice.rewind((seconds * RATE as f64).round() as usize);
+                }
+                _ => return Err(bad()),
+            }
+            m.preview_tick(ctx);
+            return Ok(Value::Null);
+        }
+        let path = std::path::PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
+        let (clip, meta) = tokio::task::spawn_blocking(move || {
+            let file = decode::opened(&path).map_err(|_| failed())?;
+            let meta = json!({"song":file.id,"title":file.title,"artist":file.artist});
+            let lufs = dsp::measure(&file.samples);
+            Ok::<_, ApiError>((
+                Clip {
+                    samples: file.samples,
+                    lufs,
+                },
+                meta,
+            ))
+        })
+        .await
+        .map_err(|_| failed())??;
+        if self
+            .output
+            .as_ref()
+            .is_none_or(|d| d.lock().unwrap().failed())
+        {
+            let device = self.mixer.lock().unwrap().settings.device_id.clone();
+            self.open(&device)?;
+        }
+        {
+            let mut m = self.mixer.lock().unwrap();
+            if name == "preview" {
+                let resume =
+                    m.status == Status::Playing || m.preview.as_ref().is_some_and(|p| p.resume);
+                if m.status == Status::Playing {
+                    m.status = Status::Paused;
+                }
+                let voice = Box::new(Mixer {
+                    current: Some(clip),
+                    status: Status::Playing,
+                    settings: m.settings.clone(),
+                    ..Default::default()
+                });
+                m.preview = Some(Preview { voice, resume });
+                m.changed(ctx, false);
+                m.preview_tick(ctx);
+            } else {
+                m.stop_preview(ctx, false);
+                m.reset();
+                m.ids = vec![meta["song"].as_str().ok_or_else(failed)?.to_owned()];
+                m.index = 0;
+                m.file = Some(meta);
+                m.current = Some(clip);
+                m.status = Status::Playing;
+                m.changed(ctx, true);
+            }
+        }
+        self.watch(ctx.clone());
+        Ok(Value::Null)
+    }
+}

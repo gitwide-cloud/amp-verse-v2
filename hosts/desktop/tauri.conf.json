@@ -32,7 +32,8 @@
   },
   "bundle": {
     "active": true,
-    "windows": { "nsis": { "installerIcon": "icons/icon.ico" } },
+    "windows": { "nsis": { "installerHooks": "open.nsh", "installerIcon": "icons/icon.ico" } },
+    "linux": { "deb": { "desktopTemplate": "open.desktop" } },
     "targets": [
       "nsis"
     ],
