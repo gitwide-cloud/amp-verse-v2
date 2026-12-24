@@ -41,13 +41,19 @@ test('library scans a temporary tone and finds it by title', async ({ page }) =>
   expect(pageResult.did_you_mean).toBeNull()
   expect(pageResult.songs[0]).toMatchObject({
     artist:null, bpm:null, key:null, energy:null, cues:0, cues_yours:false,
-    analysis:'waiting', on:['This PC'], art:null, match:'exact'
+    analysis:'waiting', art:null, match:'exact'
   })
   const song = pageResult.songs[0].id
   await send('songs', {query:'fixtuer', offset:0, limit:5})
   await expect(reply).toContainText('"match":"fuzzy"')
   expect(JSON.parse(await reply.innerText()).did_you_mean).toBe('fixture')
   const engine = page.getByRole('combobox', { name: 'Engine' })
+  await engine.selectOption('server')
+  await send('remote_status', {})
+  await expect(reply).toContainText('"host":true')
+  const serverName = JSON.parse(await reply.innerText()).name
+  expect(serverName).toBeTruthy()
+  expect(pageResult.songs[0].on).toEqual([serverName])
   await engine.selectOption('player')
   await send('set_output', {device_id:'null'})
   await expect(reply).toHaveText('null')
