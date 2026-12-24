@@ -1,5 +1,6 @@
 pub mod live;
 use std::{fs::File, io::ErrorKind, path::Path};
+pub use symphonia::core::io::MediaSource;
 use symphonia::core::{
     audio::SampleBuffer, codecs::DecoderOptions, errors::Error, formats::FormatOptions,
     io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
@@ -37,13 +38,28 @@ pub fn decode(path: &Path) -> Result<Vec<f32>, String> {
 pub fn blocks(
     path: &Path,
     seconds: f64,
+    emit: impl FnMut(Vec<f32>, f64) -> Result<(), String>,
+) -> Result<(), String> {
+    let file = File::open(path).map_err(|_| "Cannot open this song.")?;
+    source_blocks(
+        Box::new(file),
+        path.extension().and_then(|e| e.to_str()),
+        seconds,
+        emit,
+    )
+}
+
+/// Feed a seekable source to the same bounded decoder used for local playback.
+pub fn source_blocks(
+    source: Box<dyn MediaSource>,
+    extension: Option<&str>,
+    seconds: f64,
     mut emit: impl FnMut(Vec<f32>, f64) -> Result<(), String>,
 ) -> Result<(), String> {
     use symphonia::core::formats::{SeekMode, SeekTo};
-    let file = File::open(path).map_err(|_| "Cannot open this song.")?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let stream = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+    if let Some(ext) = extension {
         hint.with_extension(ext);
     }
     let mut format = get_probe()

@@ -12,6 +12,7 @@ serde_json = "1"
 tokio = { version="1", features=["rt","time","sync"] }
 ts-rs = { version="12", features=["serde-json-impl"] }
 ebur128 = "0.1"
+base64 = "0.22"
 cpal = "=0.18.2"
 amp-pcm={path="../../amp-pcm"}
 

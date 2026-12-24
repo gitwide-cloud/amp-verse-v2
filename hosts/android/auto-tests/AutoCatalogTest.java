@@ -70,6 +70,24 @@ public final class AutoCatalogTest {
         assert model.play(model.search("DJ").get(0)) && calls.contains("dj.ai.start:");
         assert model.play(model.search("Play my library").get(0));
         assert model.search("no match").isEmpty();
+        final int[] pageCalls={0};
+        AutoCatalog remote=new AutoCatalog((engine,method,params)->{
+            if(method.equals("remote_status")) return obj("paired",true);
+            if(method.equals("auto_catalog")) {
+                pageCalls[0]++;
+                if(pageCalls[0]>1) return null;
+                JSONArray page=new JSONArray();
+                for(int i=0;i<100;i++) page.put(obj("id","track"+i,"title","Track "+i));
+                return obj("source","test","revision","test-revision","songs",page,"next_offset",100);
+            }
+            return core(engine,method,params);
+        });
+        String parent=remote.children("library",0,50).get(5).id;
+        assert remote.children(parent,0,50).get(0).key.equals("server:test:track0");
+        assert remote.children(parent,1,50).get(0).key.equals("server:test:track50");
+        assert pageCalls[0]==1;
+        assert remote.children(parent,2,50).get(0).key.equals("s101");
+        assert remote.takeNotice().contains("Showing songs on this phone");
         System.out.println("Auto catalog, source tabs, paging, playback routing and voice fixtures passed.");
     }
 }

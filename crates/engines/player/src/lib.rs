@@ -3,6 +3,7 @@ mod book;
 pub mod dsp;
 mod episode;
 mod output;
+mod paired;
 mod voice;
 pub mod wire;
 use amp_engine_sdk::*;
@@ -132,7 +133,12 @@ impl Mixer {
                 .as_ref()
                 .map(|s| s.request.episode.clone())
                 .or_else(|| self.ids.get(self.index).cloned()),
-            queue_index: (self.episode.is_none() && !self.ids.is_empty()).then_some(self.index),
+            queue_index: (self
+                .episode
+                .as_ref()
+                .is_none_or(|s| s.request.episode.starts_with("server:"))
+                && !self.ids.is_empty())
+            .then_some(self.index),
         }
     }
     fn queue(&self) -> Queue {
@@ -328,6 +334,17 @@ impl Player {
                 }
                 chapter_end = boundary;
                 if m.dirty {
+                    if m.status == Status::Stopped
+                        && m.index + 1 < m.ids.len()
+                        && let Some(s) = m.episode.as_ref()
+                        && s.request.episode.starts_with("server:")
+                    {
+                        let params = json!({"index":m.index,"song":s.request.episode});
+                        let route = ctx.clone();
+                        tokio::spawn(async move {
+                            route.ask("player", "advance_stream", params).await;
+                        });
+                    }
                     if m.status != Status::Playing {
                         m.checkpoint(&ctx);
                     }
@@ -398,7 +415,12 @@ impl Player {
                 m.settings.device_id.clone(),
             )
         };
-        let clip = if resume {
+        let remote = if !resume && id.starts_with("server:") {
+            Some(episode::Stream::open_server(ctx, id.clone(), 0.).await?)
+        } else {
+            None
+        };
+        let clip = if resume || remote.is_some() {
             None
         } else {
             Some(load(ctx, &id).await?)
@@ -413,7 +435,7 @@ impl Player {
         let replace = p.song.is_some();
         {
             let mut m = self.mixer.lock().unwrap();
-            if let Some(clip) = clip {
+            if clip.is_some() || remote.is_some() {
                 m.reset();
                 if replace && insert_request {
                     let at = (m.index + 1).min(m.ids.len());
@@ -425,7 +447,8 @@ impl Player {
                 } else {
                     m.index = index
                 }
-                m.current = Some(clip);
+                m.current = clip;
+                m.episode = remote;
             }
             m.status = Status::Playing;
             m.changed(ctx, replace);
@@ -594,13 +617,45 @@ impl Player {
                         parse::<Seconds>(p)?.seconds
                     };
                     request.seconds = seconds;
-                    let stream = episode::Stream::open_at_rate(ctx, request, rate).await?;
+                    let stream = if request.episode.starts_with("server:") {
+                        if name == "set_speed" {
+                            return Err(bad());
+                        }
+                        episode::Stream::open_server(ctx, request.episode, seconds).await?
+                    } else {
+                        episode::Stream::open_at_rate(ctx, request, rate).await?
+                    };
                     let mut m = self.mixer.lock().unwrap();
                     m.rewind((seconds * RATE as f64).round() as usize);
                     m.episode = Some(stream);
                     ctx.announce("player.position", m.position());
                     return Ok(Value::Null);
                 }
+            }
+            "advance_stream" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="player") =>
+            {
+                let index = {
+                    let m = self.mixer.lock().unwrap();
+                    if m.status != Status::Stopped
+                        || p["index"] != m.index
+                        || m.episode
+                            .as_ref()
+                            .is_none_or(|s| p["song"] != s.request.episode)
+                    {
+                        return Ok(Value::Null);
+                    }
+                    m.index + 1
+                };
+                return self
+                    .play(
+                        ctx,
+                        Play {
+                            song: None,
+                            queue_index: Some(index),
+                        },
+                        false,
+                    )
+                    .await;
             }
             "play" => {
                 return self
@@ -816,6 +871,7 @@ impl Engine for Player {
             methods: [
                 "play",
                 "play_episode",
+                "advance_stream",
                 "jump",
                 "sleep",
                 "set_voice",
@@ -846,7 +902,7 @@ impl Engine for Player {
                 if matches!(name, "play" | "seek" | "pause" | "next") {
                     spec.allowed.push(OriginKind::Companion)
                 }
-                if name == "play_episode" {
+                if matches!(name, "play_episode" | "advance_stream") {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 60000;
                 }

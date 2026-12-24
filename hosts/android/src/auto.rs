@@ -2,7 +2,7 @@
 use amp_core::Core;
 use jni::{
     JNIEnv,
-    objects::{JClass, JString},
+    objects::{JClass, JObject, JString, JValue},
 };
 use serde_json::{Value, json};
 use std::{io, path::PathBuf};
@@ -23,7 +23,10 @@ pub async fn shared(profile: PathBuf) -> io::Result<Core> {
 fn allowed(engine: &str, method: &str, p: &Value) -> bool {
     match engine {
         "core" => method == "settings.get" && p["engine"] == "auto" || method == "manifest",
-        "library" => matches!(method, "auto_page" | "song" | "artwork" | "songs"),
+        "library" => matches!(
+            method,
+            "auto_page" | "cached_catalog" | "song" | "artwork" | "songs"
+        ),
         "player" => matches!(
             method,
             "state"
@@ -45,9 +48,39 @@ fn allowed(engine: &str, method: &str, p: &Value) -> bool {
         "bookshelf" => matches!(method, "list" | "play" | "get"),
         "podcasts" => matches!(method, "list" | "episodes" | "play"),
         "dj.ai" => matches!(method, "start" | "skip" | "plan"),
-        "server" => method == "remote_status",
+        "server" => matches!(method, "remote_status" | "auto_catalog"),
         _ => false,
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cloud_gitwide_ampverse_v2_AmpAutoCore_attachVault(
+    env: JNIEnv,
+    instance: JObject,
+) {
+    let (Ok(vm), Ok(service)) = (env.get_java_vm(), env.new_global_ref(instance)) else {
+        return;
+    };
+    amp_common::register_auto_vault(move |args| {
+        let mut env = vm.attach_current_thread().ok()?;
+        let device = env.new_string(args["device"].as_str()?).ok()?;
+        let value = env
+            .call_method(
+                service.as_obj(),
+                "readPairing",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(device.as_ref())],
+            )
+            .ok()?
+            .l()
+            .ok()?;
+        if value.is_null() {
+            return None;
+        }
+        let value = JString::from(value);
+        let result: String = env.get_string(&value).ok()?.into();
+        Some(result)
+    });
 }
 
 #[unsafe(no_mangle)]

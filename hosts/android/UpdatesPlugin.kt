@@ -82,10 +82,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                     throw e
                 }
             }
-            val sealed = file.readFully()
-            require(sealed.size == 60)
-            cipher.init(javax.crypto.Cipher.DECRYPT_MODE,key,javax.crypto.spec.GCMParameterSpec(128,sealed,0,12))
-            invoke.resolveObject(android.util.Base64.encodeToString(cipher.doFinal(sealed,12,48),android.util.Base64.NO_WRAP))
+            invoke.resolveObject(AmpAutoCore.readExisting(key,file))
         } catch (_: Exception) {
             invoke.reject("Unable to access the device key.")
         }

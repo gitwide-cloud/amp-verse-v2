@@ -74,6 +74,7 @@ public class AmpLibraryService extends MediaLibraryService {
             JSONObject state=object(catalog.call("player","state"));
             JSONObject position=object(catalog.call("player","position"));
             boolean cold=!core.attached;
+            String title=catalog.title(text(state,"song"));
             main.post(()->{
                 if(live!=this)return;
                 String song=text(state,"song"), status=text(state,"state");
@@ -83,6 +84,7 @@ public class AmpLibraryService extends MediaLibraryService {
                     priorState=status;
                     if(cold) AmpPlaybackService.carEvent(this,"player.state",state);
                     else if(!player.mixing) player.receive("player.state",state);
+                    if(title!=null) AmpPlaybackService.carEvent(this,"metadata",obj("song",song,"title",title));
                     refreshQueue();
                 }
                 if(cold) AmpPlaybackService.carEvent(this,"player.position",position);
@@ -100,7 +102,7 @@ public class AmpLibraryService extends MediaLibraryService {
             List<MediaItem> entries=new ArrayList<>();
             if(ids!=null) for(int i=start+1;i<Math.min(start+21,ids.length());i++){
                 String id=ids.optString(i);
-                JSONObject song=object(catalog.call("library","song","id",id));
+                JSONObject song=id.startsWith("server:")?obj("title",catalog.title(id)):object(catalog.call("library","song","id",id));
                 if(!text(song,"title").isEmpty()) {
                     Row row=catalog.remember(item("library","song",id,text(song,"title"),"Songs"));
                     entries.add(media(row,autoTarget));
@@ -189,7 +191,14 @@ public class AmpLibraryService extends MediaLibraryService {
             return Futures.immediateFuture(LibraryResult.ofItem(media(folder("","root","AMP Verse"),null).buildUpon().setMediaId("root").build(),params));
         }
         @Override public ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> onGetChildren(MediaLibrarySession s,ControllerInfo c,String parent,int page,int size,LibraryParams params){
-            return io.submit(()->LibraryResult.ofItemList(items(catalog.children(parent,page,size),c.getPackageName()),params));
+            return io.submit(()->{
+                List<Row> result=catalog.children(parent,page,size);
+                String warning=catalog.takeNotice();
+                if(!warning.isEmpty()) main.post(()->{
+                    if(live==AmpLibraryService.this) session.sendError(c,new SessionError(SessionError.ERROR_IO,warning));
+                });
+                return LibraryResult.ofItemList(items(result,c.getPackageName()),params);
+            });
         }
         @Override public ListenableFuture<LibraryResult<MediaItem>> onGetItem(MediaLibrarySession s,ControllerInfo c,String id){
             if(id.equals("root")) return onGetLibraryRoot(s,c,null);

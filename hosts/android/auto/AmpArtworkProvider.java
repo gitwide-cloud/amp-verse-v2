@@ -16,7 +16,7 @@ public final class AmpArtworkProvider extends ContentProvider {
         @Override protected boolean removeEldestEntry(Map.Entry<String,String> e){ return size()>512; }
     };
     static synchronized Uri uri(Context context,String target,String song) {
-        if(target==null || song.isEmpty() || song.startsWith("file:")) return null;
+        if(target==null || song.isEmpty() || song.startsWith("file:") || song.startsWith("server:")) return null;
         String key=UUID.randomUUID().toString();
         grants.put(key,song);
         Uri uri=new Uri.Builder().scheme("content").authority(AUTHORITY).appendPath(key).build();

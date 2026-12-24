@@ -530,6 +530,7 @@ dependencies = [
  "amp-engine-sdk",
  "amp-pcm",
  "async-trait",
+ "base64 0.22.1",
  "cpal",
  "ebur128",
  "serde",

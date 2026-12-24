@@ -14,6 +14,13 @@ final class AutoCatalog {
     };
     private String lastList = "";
     private List<JSONObject> index;
+    private String source="", revision="";
+    private int nextOffset=-1;
+    private boolean useCache;
+    private String notice="";
+    private final Map<String,String> names=new HashMap<>();
+    String title(String id){return names.get(id);}
+    String takeNotice(){String message=notice;notice="";return message;}
     private long loaded;
     volatile boolean dj, books, podcasts;
 
@@ -94,8 +101,54 @@ final class AutoCatalog {
         if(start>=all.size()) return Collections.emptyList();
         return new ArrayList<>(all.subList((int)start, (int)Math.min(start+limit,all.size())));
     }
-    private List<JSONObject> songs() {
-        if(index!=null && System.nanoTime()-loaded<60_000_000_000L) return index;
+    private List<JSONObject> songs() { return songs(Integer.MAX_VALUE); }
+    private List<JSONObject> songs(int wanted) {
+        if(index==null || System.nanoTime()-loaded>=60_000_000_000L) {
+            index=new ArrayList<>();
+            names.clear();
+            loaded=System.nanoTime();
+            source=revision="";
+            nextOffset=0;
+            useCache=true;
+            if(!object(call("server","remote_status")).optBoolean("paired")) return local();
+        }
+        while(index.size()<wanted && nextOffset>=0) {
+            JSONObject page=new JSONObject();
+            // Probe the live signed server first. Subsequent pages may come from
+            // Library's local cache only for the matching catalog revision.
+            if(nextOffset>0 && useCache) {
+                page=object(call("library","cached_catalog","offset",nextOffset,"revision",revision));
+                useCache=revision.equals(text(page,"revision"));
+            }
+            if(!useCache || nextOffset==0)
+                page=object(call("server","auto_catalog","offset",nextOffset,"revision",revision.isEmpty()?JSONObject.NULL:revision,
+                    "source",source.isEmpty()?JSONObject.NULL:source));
+            if(nextOffset==0) {
+                source=text(page,"source");
+                revision=text(page,"revision");
+            }
+            List<JSONObject> batch=rows(page.opt("songs"));
+            int more=page.optInt("next_offset",-1);
+            if(source.isEmpty() || revision.isEmpty() || !revision.equals(text(page,"revision")) || !page.has("songs")
+                    || (more>=0 && (more<=nextOffset || more!=nextOffset+batch.size()))){
+                notice="Can't reach your AMP Verse server. Showing songs on this phone.";
+                return local();
+            }
+            for(JSONObject song:batch){
+                if(song.optBoolean("skip")) continue;
+                String id="server:"+source+":"+text(song,"id");
+                names.put(id,text(song,"title"));
+                index.add(obj("id",id,"title",text(song,"title"),"artist",text(song,"artist"),"album",text(song,"album")));
+            }
+            nextOffset=more;
+            if(Thread.currentThread().isInterrupted()) break;
+        }
+        return index;
+    }
+    private List<JSONObject> local(){
+        nextOffset=-1;
+        source=revision="";
+        names.clear();
         List<JSONObject> result=new ArrayList<>();
         for(int offset=0;;offset+=1000) {
             JSONObject p=object(call("library","auto_page","offset",offset,"limit",1000));
@@ -104,6 +157,7 @@ final class AutoCatalog {
             if(batch.size()<1000 || offset+1000>=p.optInt("total")) break;
         }
         Collections.sort(result,(a,b)->String.CASE_INSENSITIVE_ORDER.compare(text(a,"title"),text(b,"title")));
+        if(result.isEmpty() && notice.isEmpty()) notice="Nothing in your library yet";
         loaded=System.nanoTime();
         index=result;
         return result;
@@ -172,6 +226,7 @@ final class AutoCatalog {
         return out;
     }
     List<Row> children(String parent,int number,int size) {
+        if(number<0 || size<=0 || (long)number*Math.min(50,size)>Integer.MAX_VALUE-50) return Collections.emptyList();
         if(parent.equals("root")) return page(root(),number,size);
         Row source=lookup(parent);
         if(source==null) {root(); source=lookup(parent);}
@@ -195,7 +250,7 @@ final class AutoCatalog {
             case "playlists": case "smart": case "crates": out=playlists(parent,source.key); break;
             case "artist": case "album": out=groups(parent,source.key);break;
             case "songs":
-                for(JSONObject s:page(songs(),number,size)) {
+                for(JSONObject s:page(songs((number+1)*Math.min(50,size)),number,size)) {
                     String title=text(s,"title");
                     out.add(remember(item(parent,"song",text(s,"id"),title,letter(title))));
                 }
