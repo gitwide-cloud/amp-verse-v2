@@ -13,8 +13,8 @@ Read this at the start of every session, before any other work.
 
 ## Who owns what
 
-- Engines, hosts, packaging, CI, tests, merges and releases: Codex.
-- Screens: `ui/kit` and `ui/app` (except `ui/app/src/routes/dev/`): Claude. Don't restyle these. If an engine change breaks a screen, fix only what's needed to keep it compiling and say so in the PR.
+- Engines, hosts, packaging, CI, tests, releases, and merging Codex's own PRs: Codex.
+- Screens: `ui/kit` and `ui/app` (except `ui/app/src/routes/dev/`): Claude. Claude merges its own screen PRs once CI is green; don't wait for them or merge them yourself. Before a release, pull main so the latest screens are in it. Don't restyle these. If an engine change breaks a screen, fix only what's needed to keep it compiling and say so in the PR.
 - When a screen needs data an engine doesn't give yet, Claude opens a `codex` issue with the exact fields.
 
 ## Rules that always apply

@@ -9,7 +9,7 @@
   import Browser from '../components/dj/Browser.svelte'
   import DeckStrips from '../components/dj/DeckStrips.svelte'
   import SongPicker from '../components/dj/SongPicker.svelte'
-  import { dj, type Style } from '../lib/dj.svelte'
+  import { dj, outName as djOutName, sortOutputs, type Style } from '../lib/dj.svelte'
   import { call } from '../lib/engine'
 
   interface Summary { id: string, name: string, smart: boolean }
@@ -134,12 +134,13 @@
 <Dialog open={outsOpen} title="Outputs" onclose={() => (outsOpen = false)} width={440}>
   <label class="route"><span class="amp-label">The mix (what everyone hears)</span>
     <select class="amp-field" value={dj.mainOut} onchange={e => dj.setMain(e.currentTarget.value)}>
-      {#each outputs.length ? outputs : ['default'] as o}<option value={o}>{outputName(o)}</option>{/each}
+      {#each outputs.length ? sortOutputs(outputs) : ['default'] as o}<option value={o}>{djOutName(o)}</option>{/each}
     </select></label>
   <label class="route"><span class="amp-label">Headphones (preview and cue)</span>
     <select class="amp-field" value={dj.phonesOut} onchange={e => dj.setPhones(e.currentTarget.value)}>
-      {#each outputs.length ? outputs : ['default'] as o}<option value={o}>{outputName(o)}</option>{/each}
+      {#each outputs.length ? sortOutputs(outputs) : ['default'] as o}<option value={o}>{djOutName(o)}</option>{/each}
     </select></label>
+  <p class="amp-help">Automatic follows what's connected: earbuds, the car, a USB controller. Pick a device to stay on it.</p>
   <p class="amp-help">Preview and the cue buttons play on the headphones output, so you can listen ahead without the room hearing it. Use two different outputs for that, such as the speaker and your earbuds, or a USB DJ controller's two outputs.</p>
   {#if outputs.length <= 1}<p class="amp-help">Only one output is showing. Plug in or connect headphones, then reopen this.</p>{/if}
   {#snippet actions()}<button class="amp-btn primary" onclick={() => (outsOpen = false)}>Done</button>{/snippet}
