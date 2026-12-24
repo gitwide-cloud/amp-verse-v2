@@ -11,9 +11,13 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(all(test, not(target_os = "android")))]
+mod analysis_tests;
 #[path = "../../chapters.rs"]
 mod chapters;
 mod cover;
+mod detect;
+mod export;
 mod folders;
 #[cfg(not(target_os = "android"))]
 mod jobs;
@@ -21,12 +25,14 @@ mod jobs;
 mod quicktime;
 mod scan;
 mod search;
+mod silence;
 mod transcript;
-const METHODS: &str = "add_folder folders remove_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "find_chapters export settings set_auto_transcribe add_folder folders remove_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     #[cfg(not(target_os = "android"))]
     worker: Option<jobs::Worker>,
+    chapters: tokio::task::JoinSet<()>,
     db: Option<Connection>,
     scan: Option<tokio::task::JoinHandle<()>>,
 }
@@ -132,6 +138,7 @@ impl Engine for Bookshelf {
         {
             self.worker = None;
         }
+        self.chapters.abort_all();
         self.db = None;
     }
     async fn handle(&mut self, r: Request, c: &Ctx) -> Outcome {
@@ -191,6 +198,21 @@ impl Bookshelf {
         #[cfg(not(target_os = "android"))]
         if matches!(m, "transcribe" | "jobs" | "job" | "cancel") {
             return jobs::call(db, m, &p, c);
+        }
+        if matches!(m, "settings" | "set_auto_transcribe") {
+            let mut settings = c.settings().get();
+            if m == "set_auto_transcribe" {
+                let on = p["on"].as_bool().ok_or_else(bad)?;
+                if on && cfg!(target_os = "android") {
+                    return Err(ApiError::new(
+                        ErrorCode::NotInstalled,
+                        "Transcribe books on a server or desktop.",
+                    ));
+                }
+                settings["auto_transcribe"] = json!(on);
+                c.settings().set(settings.clone())?;
+            }
+            return Ok(json!({"auto_transcribe":settings["auto_transcribe"]==true}));
         }
         if m == "folders" {
             return Ok(json!(folders::list(db)?));
@@ -272,6 +294,12 @@ impl Bookshelf {
             .map_err(fail)?
             .ok_or_else(missing)?;
         let mut data: V = serde_json::from_str(&raw).map_err(fail)?;
+        if m == "find_chapters" {
+            return silence::start(&mut self.chapters, db, c, id, &data);
+        }
+        if m == "export" {
+            return export::save(db, id, &data, &p, c);
+        }
         let mut result = V::Null;
         let book = &mut data["book"];
         let duration = book["duration"].as_f64().ok_or_else(bad)?;

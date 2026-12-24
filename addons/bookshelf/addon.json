@@ -18,6 +18,10 @@
   },
   "uses": {"player":"*"},
   "exports": [
+    {"name":"find_chapters","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"export","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"settings","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"set_auto_transcribe","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"folders","params":{"type":"object"},"reply":{"type":"array","items":{"type":"string"}},"callers":["library"]},
     {"name":"remove_folder","params":{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}},"reply":{},"callers":[]},
     {"name":"transcribe","params":{"type":"object"},"reply":{},"callers":[]},

@@ -637,3 +637,13 @@ The official Bookshelf add-on exposes three folder methods with a default five-s
 Library caches the roots in `book_roots.json` and filters the music index before search, playback, analysis and catalog export. Its internal `book_roots` method accepts only a request routed from Library. Disabling Bookshelf preserves its exclusions. Removing the add-on clears them. A file returns to the music index only if it also belongs to a music folder.
 
 Earlier Bookshelf versions kept track paths without the selected parent folder. Migration uses the immediate parent of each known track. For older locked AAX records without a track path, add their folder again.
+
+### Bookshelf scan and reading tools (#204)
+
+New books take series and volume from tags, sibling folders and numbered titles. Bookshelf keeps existing records and user edits during a rescan. `bookshelf.scan` adds `folders_done` and `folders_total`. The total increases as subfolders are discovered.
+
+The following Local UI calls use the default five-second reply deadline.
+
+- `bookshelf.settings {}` returns `{auto_transcribe: boolean}`. Desktop and server can call `bookshelf.set_auto_transcribe {on: boolean}` to update the Bookshelf setting `auto_transcribe`, which defaults to false. This queues newly scanned unlocked books only. The existing local speech worker and a model are required to complete those jobs.
+- `bookshelf.find_chapters {id}` returns `{state: "running"}`. On completion `bookshelf.changed` includes `{id, chapters: "done" | "failed"}`. A single file is decoded in blocks to find pauses of at least two seconds. Multiple files produce one chapter per file. A concurrent chapter edit takes precedence over background results.
+- `bookshelf.export {id, format, include?}` returns `{path}` on the machine running Bookshelf. TXT, Markdown and DOCX accept `format` values `txt`, `md`, and `docx`. Optional `include` booleans `transcript`, `notes`, `chapters` default to true. `srt` exports transcript subtitles only. Output goes under Downloads/AMP Verse/Bookshelf. PDF, summary generation and sending to Google Drive are outside this change.
