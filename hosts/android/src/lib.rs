@@ -8,5 +8,6 @@ include!("../../tauri_bridge.rs");
 mod auto;
 mod mobile;
 mod playback;
+mod watch;
 
 mod services;

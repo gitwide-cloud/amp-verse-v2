@@ -25,5 +25,8 @@ tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "signa
 amp-common = { path = "../common", default-features = false }
 tauri = { version = "2", features = [] }
 
+[dev-dependencies]
+serde_json="1"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
