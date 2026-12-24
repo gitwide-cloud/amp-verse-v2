@@ -668,3 +668,90 @@ async fn only_explicit_auto_setting_queues_new_songs() {
         json!([engine.index.locations[0].id])
     );
 }
+
+#[tokio::test]
+async fn missing_root_reports_reason() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("removed");
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), temp.path().into());
+    let mut e = LibraryEngine::default();
+    e.folders.insert(root.clone(), root.display().to_string());
+    e.enqueue(vec![root], &ctx);
+    finish_scan(&mut e, &ctx).await;
+    let events = fake.events.lock().unwrap();
+    let failed = events
+        .iter()
+        .find(|e| e.topic == "library.scan" && e.data["state"] == "failed")
+        .unwrap();
+    assert_eq!(failed.data["code"], "not_found");
+    assert_eq!(
+        failed.data["message"],
+        "That folder doesn't exist on the server."
+    );
+}
+
+#[cfg(any(windows, unix))]
+#[tokio::test]
+async fn inaccessible_child_keeps_existing_rows() {
+    // A real ACL change is confined to an isolated CI runner. The portable
+    // injected test exercises the same walker without changing permissions.
+    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let child = root.join("denied");
+    fs::create_dir(&child).unwrap();
+    fs::write(child.join("first.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), root.into());
+    let mut e = LibraryEngine::default();
+    call(&mut e, &ctx, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &ctx).await;
+    assert_eq!(e.stats()["songs"], 1);
+    fs::write(root.join("second.wav"), tone(330.)).unwrap();
+    #[cfg(unix)]
+    let deny = |block: bool| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            &child,
+            fs::Permissions::from_mode(if block { 0 } else { 0o700 }),
+        )
+        .unwrap()
+    };
+    #[cfg(windows)]
+    let deny = |block: bool| {
+        assert!(!root.to_string_lossy().starts_with(r"\\"));
+        let acl = if block {
+            ["/deny", "*S-1-1-0:(RD)"]
+        } else {
+            ["/remove:d", "*S-1-1-0"]
+        };
+        assert!(
+            std::process::Command::new("icacls.exe")
+                .arg(&child)
+                .args(acl)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    deny(true);
+    assert!(fs::read_dir(&child).is_err());
+    call(&mut e, &ctx, "rescan", json!({})).await;
+    finish_scan(&mut e, &ctx).await;
+    deny(false);
+    let events = fake.events.lock().unwrap();
+    let last = events
+        .iter()
+        .rev()
+        .find(|e| e.topic == "library.scan")
+        .unwrap();
+    assert_eq!(last.data["state"], "done");
+    assert_eq!(last.data["skipped_folders"], 1);
+    assert_eq!(last.data["skipped_paths"].as_array().unwrap().len(), 1);
+    assert_eq!(last.data["added"], 1);
+    assert_eq!(last.data["removed"], 0);
+    assert_eq!(e.stats()["songs"], 2);
+}

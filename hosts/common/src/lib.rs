@@ -2,6 +2,8 @@
 pub mod setup;
 use amp_api::{Envelope, Origin};
 use amp_core::Core;
+#[cfg(feature = "lite")]
+pub use amp_library::set_scan_logger;
 use std::{collections::HashSet, io, path::PathBuf, sync::Mutex};
 
 #[derive(Clone, Copy)]

@@ -480,3 +480,7 @@ Integrates #98 and #100. Local tests passed for Cast (7), Remote (7), Add-ons (2
 
 Control and admin passwords accept 6 to 4,096 Unicode characters. Both guards use Argon2id with a unique salt. Each allows five failed checks per IP per rolling minute. Consecutive failures trigger a growing lockout from failure ten. Existing short multibyte passwords can still unlock.
 Windows setup collects music folders, library home, startup and network choices. Existing profiles keep their settings. Desktop currently operates as a paired client and records its network preference for future hosting. Lite has no Remote engine and stays private.
+
+### Library scan recovery (#137)
+
+A missing root reports its cause. An inaccessible child or broken preparation record no longer stops listing other tracks. Unreadable areas retain existing rows. The final event counts skipped folders and reports up to three paths. Detailed operating-system diagnostics go to the server log. Analysis still requires opt-in. All 28 Library tests passed locally with temporary fixtures. The CI-only ACL test performs its permission change on Windows and Linux runners. No live NAS credentials or production music were used.
