@@ -132,7 +132,9 @@ fn samples(f: &mut (impl Read + Seek), table: &[u8], scale: u32) -> Option<Marks
             let title = if title.starts_with(&[254, 255]) {
                 String::from_utf16_lossy(
                     &title[2..]
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|s| u16::from_be_bytes([s[0], s[1]]))
                         .collect::<Vec<_>>(),
                 )
