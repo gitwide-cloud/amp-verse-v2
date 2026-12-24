@@ -669,7 +669,7 @@ impl Engine for LibraryEngine {
                     spec.permission = Some("library.read".into());
                     spec.addon_doc = Some(doc);
                 }
-                if matches!(name, "song" | "folders" | "songs") {
+                if matches!(name, "song" | "folders" | "songs" | "artwork") {
                     spec.allowed.push(OriginKind::Engine);
                 }
                 if matches!(name, "apply_analysis" | "undo_analysis") {

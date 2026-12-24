@@ -460,6 +460,7 @@ async fn paired_lan_controls_require_target_consent_and_keep_dj_optional() {
         send("player", "state", json!({})).await.unwrap()["state"],
         "stopped"
     );
+    assert!(send("player", "settings", json!({})).await.unwrap()["volume"].is_number());
     host.install(amp_dj::Dj::default).await.unwrap();
     send("dj", "set_crossfader", json!({"value":0.25}))
         .await
