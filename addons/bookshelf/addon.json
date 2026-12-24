@@ -16,8 +16,9 @@
     "windows-x64": "bin/windows-x64/bookshelf.exe",
     "linux-x64": "bin/linux-x64/bookshelf"
   },
-  "uses": {},
+  "uses": {"player":"*"},
   "exports": [
+    {"name":"play","params":{"type":"object"},"reply":{},"callers":[]},
     {
       "name": "add_folder",
       "params": {
@@ -59,12 +60,7 @@
       "callers": []
     },
     {
-      "name": "set_position",
-      "params": {
-        "type": "object"
-      },
-      "reply": {},
-      "callers": []
+      "name":"set_position","params":{"type":"object"},"reply":{},"callers":["player"]
     },
     {
       "name": "set_chapter",
@@ -107,7 +103,7 @@
       "callers": []
     }
   ],
-  "permissions": [],
+  "permissions":[{"name":"player.control","why":"Play the book and resume at the last position."}],
   "min_app": "2.0.0-alpha.27",
   "files": {},
   "size_bytes": 0

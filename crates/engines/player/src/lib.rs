@@ -1,4 +1,5 @@
 use amp_pcm as decode;
+mod book;
 pub mod dsp;
 mod episode;
 mod output;
@@ -92,6 +93,21 @@ impl Default for Mixer {
     }
 }
 impl Mixer {
+    fn book(&self) -> Option<&Arc<book::Book>> {
+        self.episode.as_ref()?.book.as_ref()
+    }
+    fn state_json(&self) -> Value {
+        let mut state = json!(self.state());
+        if let Some(book) = self.book() {
+            state["book"] = book.label(self.position().seconds);
+        }
+        state
+    }
+    fn checkpoint(&self, ctx: &Ctx) {
+        if let Some(book) = self.book() {
+            book.save(ctx, self.position().seconds)
+        }
+    }
     fn state(&self) -> State {
         State {
             state: self.status,
@@ -224,7 +240,7 @@ impl Mixer {
         if queue {
             ctx.announce("player.queue", self.queue())
         }
-        ctx.announce("player.state", self.state());
+        ctx.announce("player.state", self.state_json());
     }
 }
 #[derive(Default)]
@@ -260,6 +276,7 @@ impl Player {
         self.tick = Some(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(250));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_save = tokio::time::Instant::now();
             let mut pending = None;
             loop {
                 interval.tick().await;
@@ -276,12 +293,19 @@ impl Player {
                     break;
                 }
                 if m.dirty {
+                    if m.status == Status::Stopped {
+                        m.checkpoint(&ctx);
+                    }
                     m.changed(&ctx, false)
                 }
                 if m.status != Status::Playing {
                     continue;
                 }
                 ctx.announce("player.position", m.position());
+                if m.book().is_some() && last_save.elapsed() >= Duration::from_secs(10) {
+                    m.checkpoint(&ctx);
+                    last_save = tokio::time::Instant::now();
+                }
                 if m.episode.is_some() {
                     continue;
                 }
@@ -411,17 +435,46 @@ impl Player {
         }
         let p = req.params;
         let name = req.method.as_str();
+        if matches!(name, "seek" | "previous" | "next") {
+            let current = {
+                let m = self.mixer.lock().unwrap();
+                m.book().map(|book| (book.clone(), m.position().seconds))
+            };
+            if let Some((book, t)) = current {
+                let target = if name == "seek" {
+                    parse::<Seconds>(p)?.seconds
+                } else {
+                    book.target(t, name == "next")?
+                };
+                let stream = episode::Stream::open_book(book, target).await?;
+                let mut m = self.mixer.lock().unwrap();
+                m.rewind((target * RATE as f64).round() as usize);
+                m.episode = Some(stream);
+                if name != "seek" {
+                    m.status = Status::Playing;
+                }
+                m.changed(ctx, false);
+                ctx.announce("player.position", m.position());
+                return Ok(Value::Null);
+            }
+        }
         match name {
             "set_stem" => return self.set_stem(ctx, parse::<SetStem>(p)?.part),
-            "play_episode" => {
-                if !matches!(req.origin, Origin::Engine { engine } if engine.as_str() == "podcasts")
-                {
-                    return Err(ApiError::new(
-                        ErrorCode::Denied,
-                        "Only Podcasts may start an episode.",
-                    ));
-                }
-                let stream = episode::Stream::open(ctx, parse(p)?).await?;
+            "play_episode" | "play" if name == "play_episode" || p.get("book").is_some() => {
+                let stream = if name == "play_episode" {
+                    if !matches!(req.origin, Origin::Engine { engine } if engine.as_str() == "podcasts")
+                    {
+                        return Err(ApiError::new(
+                            ErrorCode::Denied,
+                            "Only Podcasts may start an episode.",
+                        ));
+                    }
+                    episode::Stream::open(ctx, parse(p)?).await?
+                } else {
+                    let book = book::Book::checked(p["book"].clone(), &req.origin)?;
+                    let seconds = book.seconds;
+                    episode::Stream::open_book(book, seconds).await?
+                };
                 if self
                     .output
                     .as_ref()
@@ -516,16 +569,20 @@ impl Player {
         let mut m = self.mixer.lock().unwrap();
         let mut queue = false;
         match name {
-            "state" => return Ok(json!(m.state())),
+            "state" => return Ok(m.state_json()),
             "position" => return Ok(json!(m.position())),
             "queue" => return Ok(json!(m.queue())),
             "settings" => return Ok(json!(m.settings)),
             "pause" => {
+                m.checkpoint(ctx);
                 if m.status == Status::Playing {
                     m.status = Status::Paused
                 }
             }
-            "stop" => m.reset(),
+            "stop" => {
+                m.checkpoint(ctx);
+                m.reset()
+            }
             "seek" => {
                 let seconds = parse::<Seconds>(p)?.seconds;
                 if m.current.is_none() || !(0.0..=m.position().duration).contains(&seconds) {

@@ -12,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod scan;
-const METHODS: &str = "add_folder list get set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "add_folder list get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     db: Option<Connection>,
@@ -68,6 +68,13 @@ impl Engine for Bookshelf {
         self.db = None;
     }
     async fn handle(&mut self, r: Request, c: &Ctx) -> Outcome {
+        if r.method == "play" {
+            let params = match self.play_params(r.params, c, now()) {
+                Ok(p) => p,
+                Err(e) => return Outcome::Error(e),
+            };
+            return c.ask("player", "play", params).await;
+        }
         match self.call(&r.method, r.params, c) {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),
@@ -75,6 +82,43 @@ impl Engine for Bookshelf {
     }
 }
 impl Bookshelf {
+    fn play_params(&mut self, p: V, c: &Ctx, clock: u64) -> Result<V, ApiError> {
+        let data = self.call("get", p.clone(), c)?;
+        let book = &data["book"];
+        if book["locked"] == true {
+            return Err(ApiError::new(ErrorCode::Denied, "Locked by Audible."));
+        }
+        let id = book["id"].as_str().ok_or_else(bad)?;
+        let tracks: String = self
+            .db
+            .as_ref()
+            .ok_or_else(bad)?
+            .query_row("SELECT tracks FROM books WHERE id=?", [id], |row| {
+                row.get(0)
+            })
+            .map_err(fail)?;
+        let tracks: V = serde_json::from_str(&tracks).map_err(fail)?;
+        let duration = book["duration"].as_f64().ok_or_else(bad)?;
+        let position = book["position"].as_f64().ok_or_else(bad)?;
+        let seconds = if let Some(from) = p.get("from") {
+            from.as_f64().ok_or_else(bad)?
+        } else if position >= duration {
+            0.
+        } else if book["last_played"]
+            .as_u64()
+            .is_some_and(|last| clock.saturating_sub(last) > 600)
+        {
+            (position - 5.).max(0.)
+        } else {
+            position
+        };
+        if !(0.0..duration).contains(&seconds) {
+            return Err(bad());
+        }
+        Ok(
+            json!({"book":{"source":format!("book:{id}"),"title":book["title"],"duration":duration,"tracks":tracks,"chapters":data["chapters"],"seconds":seconds}}),
+        )
+    }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
         let db = self.db.as_ref().ok_or_else(|| fail(()))?;
         if m == "add_folder" {
@@ -301,6 +345,32 @@ mod tests {
         assert_eq!(data["chapters"][1]["title"], "Part 2");
         assert_eq!(data["bookmarks"][0], mark);
         assert_eq!(data["book"]["position"], 4.0);
+        let last = data["book"]["last_played"].as_u64().unwrap();
+        let resume = |t| json!({"id":id,"from":t});
+        assert_eq!(
+            shelf
+                .play_params(json!({"id":id}), &ctx, last + 600)
+                .unwrap()["book"]["seconds"],
+            4.
+        );
+        assert_eq!(
+            shelf
+                .play_params(json!({"id":id}), &ctx, last + 601)
+                .unwrap()["book"]["seconds"],
+            0.
+        );
+        assert_eq!(
+            shelf.play_params(resume(7.), &ctx, last + 601).unwrap()["book"]["seconds"],
+            7.
+        );
+        let locked = rows.iter().find(|r| r["locked"] == true).unwrap();
+        assert_eq!(
+            shelf
+                .play_params(json!({"id":locked["id"]}), &ctx, last)
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
         assert!(
             shelf
                 .call("set_chapter", json!({"id":id,"index":2,"start":10}), &ctx)
