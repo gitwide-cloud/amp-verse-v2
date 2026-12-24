@@ -132,11 +132,15 @@ final class AutoPlayer extends SimpleBasePlayer {
         pending=null;
         return owner.io.submit(()->{
             if(owner.catalog.play(row)) owner.save(row);
-            else owner.main.post(()->{
-                playing=false;
-                failure=new PlaybackException("Unable to play this selection",null,PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND);
-                invalidateState();
-            });
+            else {
+                String reason=owner.catalog.takeNotice();
+                owner.main.post(()->{
+                    playing=false;
+                    failure=new PlaybackException(reason.isEmpty()?"Unable to play this selection":reason,
+                            null,PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND);
+                    invalidateState();
+                });
+            }
         });
     }
     @Override protected ListenableFuture<?> handleSeek(int index,long time,int command){

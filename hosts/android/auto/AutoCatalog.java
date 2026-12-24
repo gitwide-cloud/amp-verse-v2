@@ -17,6 +17,8 @@ final class AutoCatalog {
     private String source="", revision="";
     private int nextOffset=-1;
     private boolean useCache;
+    private boolean phoneOnNextBrowse;
+    private static final String PHONE_FALLBACK="Can't reach your AMP Verse server. Showing songs on this phone.";
     private String notice="";
     private final Map<String,String> names=new HashMap<>();
     String title(String id){return names.get(id);}
@@ -113,6 +115,10 @@ final class AutoCatalog {
     }
     private List<JSONObject> songs() { return songs(Integer.MAX_VALUE); }
     private List<JSONObject> songs(int wanted) {
+        if(phoneOnNextBrowse){
+            phoneOnNextBrowse=false;
+            return local();
+        }
         if(index==null || System.nanoTime()-loaded>=60_000_000_000L) {
             index=new ArrayList<>();
             names.clear();
@@ -141,7 +147,7 @@ final class AutoCatalog {
             int more=page.optInt("next_offset",-1);
             if(source.isEmpty() || revision.isEmpty() || !revision.equals(text(page,"revision")) || !page.has("songs")
                     || (more>=0 && (more<=nextOffset || more!=nextOffset+batch.size()))){
-                notice="Can't reach your AMP Verse server. Showing songs on this phone.";
+                notice=PHONE_FALLBACK;
                 return local();
             }
             for(JSONObject song:batch){
@@ -323,7 +329,15 @@ final class AutoCatalog {
             case "show":
                 List<Row> episodes=episodes(row.id,row.key,false);
                 return !episodes.isEmpty() && play(episodes.get(0));
-            case "song": return call("player","play","song",row.key)!=null;
+            case "song":
+                if(call("player","play","song",row.key)!=null) return true;
+                // The server can disappear after browsing but before the first chunk.
+                // Switch the next browse to the phone without playing an unrelated song.
+                if(row.key.startsWith("server:")){
+                    phoneOnNextBrowse=true;
+                    notice=PHONE_FALLBACK;
+                }
+                return false;
             case "playlist":
                 if(call("playlists","play","id",row.key)==null) return false;
                 lastList=row.key; break;
