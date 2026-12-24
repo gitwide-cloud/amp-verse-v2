@@ -144,6 +144,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-bookshelf"
+version = "2.0.0-alpha.27"
+dependencies = [
+ "amp-engine-sdk",
+ "async-trait",
+ "base64 0.22.1",
+ "image",
+ "lofty",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "amp-cast"
 version = "2.0.0-alpha.14"
 dependencies = [
@@ -438,6 +454,14 @@ dependencies = [
  "ts-rs",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "amp-package-bookshelf"
+version = "2.0.0-alpha.27"
+dependencies = [
+ "amp-bookshelf",
+ "amp-standalone",
 ]
 
 [[package]]
