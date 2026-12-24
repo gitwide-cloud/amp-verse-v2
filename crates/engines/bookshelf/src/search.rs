@@ -21,7 +21,7 @@ pub(super) fn search(db: &Connection, p: &V) -> Result<V, ApiError> {
     // A search box contains literal text. Never pass FTS operators through to MATCH.
     let phrase = format!("\"{}\"*", query.replace('"', "\"\""));
     let mut s=db.prepare("SELECT book, at, substr(text,1,1500), kind FROM shelf_search WHERE shelf_search MATCH ?1 AND (?2 IS NULL OR book=?2) ORDER BY rank LIMIT 50").map_err(fail)?;
-    let hits = s
+    let mut hits = s
         .query_map(rusqlite::params![phrase, id], |r| {
             let book: String = r.get(0)?;
             let at: f64 = r.get(1)?;
@@ -32,6 +32,13 @@ pub(super) fn search(db: &Connection, p: &V) -> Result<V, ApiError> {
         .map_err(fail)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(fail)?;
+
+    for hit in hits.iter_mut().filter(|v| v["kind"] == "transcript") {
+        let book = hit["book"].as_str().ok_or_else(bad)?;
+        let at = hit["at"].as_f64().ok_or_else(bad)?;
+        let context:String=db.query_row("SELECT trim(coalesce((SELECT substr(text,-400) FROM transcript WHERE book=?1 AND start<?2 ORDER BY start DESC LIMIT 1),'') || ' ' || ?3 || ' ' || coalesce((SELECT substr(text,1,400) FROM transcript WHERE book=?1 AND start>?2 ORDER BY start LIMIT 1),''))",rusqlite::params![book,at,hit["text"].as_str()],|row|row.get(0)).map_err(fail)?;
+        hit["text"] = V::String(context);
+    }
     Ok(V::Array(hits))
 }
 #[cfg(test)]

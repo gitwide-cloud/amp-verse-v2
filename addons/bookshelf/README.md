@@ -9,3 +9,9 @@ The first preview supports private shelf storage, Player playback and resume, ch
 Install the optional Bookshelf APK alongside AMP Verse Full or Lite. Enable Bookshelf in Add-ons and allow playback control. In Android Settings → Apps → AMP Verse Bookshelf → Permissions allow Music and audio (Storage on older devices). AMP Verse also needs its own audio permission to play shared files. Use a local shared folder such as Music or Audiobooks. The app and the service have separate Android storage identities.
 
 The service indexes existing files in place. It has no Internet permission and does not transcribe. Player runs in the host, and saves positions through the signed service connection.
+
+## Timed transcripts
+
+Use set_transcript with a book id and segments of up to 20 seconds each. Each segment has start, end and text, and may include words with t and w fields. All times are seconds on the original book timeline. Replacing the transcript refreshes quotes and the search index. Use transcript with id and optional from/to. A non-null next is the inclusive from time for the following page.
+
+This interface accepts prepared data. It does not run speech recognition. The engine stores its transcript cache under transcripts in the private profile and removes those files when the book is forgotten.

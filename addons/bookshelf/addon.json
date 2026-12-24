@@ -18,6 +18,8 @@
   },
   "uses": {"player":"*"},
   "exports": [
+    {"name":"transcript","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"set_transcript","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"search","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"play","params":{"type":"object"},"reply":{},"callers":[]},
     {

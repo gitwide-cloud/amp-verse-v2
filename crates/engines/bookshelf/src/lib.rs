@@ -16,7 +16,8 @@ mod cover;
 mod quicktime;
 mod scan;
 mod search;
-const METHODS: &str = "add_folder list search get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+mod transcript;
+const METHODS: &str = "add_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     db: Option<Connection>,
@@ -63,6 +64,8 @@ impl Engine for Bookshelf {
         let db = Connection::open(dbpath(&c)).map_err(fail)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, data TEXT NOT NULL, tracks TEXT NOT NULL);").map_err(fail)?;
         search::install(&db)?;
+        db.execute_batch(include_str!("transcript.sql"))
+            .map_err(fail)?;
         self.db = Some(db);
         Ok(())
     }
@@ -185,7 +188,10 @@ impl Bookshelf {
             }
             return Ok(V::Array(out));
         }
-        let id = p["id"].as_str().ok_or_else(bad)?;
+        let id = p["id"]
+            .as_str()
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(bad)?;
         let raw: String = db
             .query_row("SELECT data FROM books WHERE id=?", [id], |r| r.get(0))
             .optional()
@@ -202,7 +208,21 @@ impl Bookshelf {
         };
         match m {
             "get" => return Ok(data),
+            "transcript" => {
+                return transcript::page(
+                    db,
+                    id,
+                    p["from"].as_f64().unwrap_or_default(),
+                    p["to"].as_f64().unwrap_or(duration),
+                );
+            }
+            "set_transcript" => {
+                transcript::save(db, id, &mut data, &p, c)?;
+                c.announce("bookshelf.changed", json!({"id":id}));
+                return Ok(V::Null);
+            }
             "remove" => {
+                transcript::forget(c, id)?;
                 db.execute("DELETE FROM books WHERE id=?", [id])
                     .map_err(fail)?;
             }
@@ -250,7 +270,7 @@ impl Bookshelf {
                 let key: i64 = db
                     .query_row("SELECT random()", [], |r| r.get(0))
                     .map_err(fail)?;
-                result = json!({"at":at,"id":key.to_string(),"note":p["note"].as_str().unwrap_or(""),"quote":"","created":now()});
+                result = json!({"at":at,"id":key.to_string(),"note":p["note"].as_str().unwrap_or(""),"quote":transcript::quote(db,id,at)?,"created":now()});
                 let marks = data["bookmarks"].as_array_mut().ok_or_else(bad)?;
                 marks.push(result.clone());
                 marks.sort_by(|a, b| {
@@ -399,7 +419,44 @@ mod tests {
                 .call("set_chapter", json!({"id":id,"index":2,"start":10}), &ctx)
                 .is_err()
         );
+        let segments = json!([{"start":0.,"end":3.,"text":"First"},{"start":3.,"end":6.,"text":"Hello there","words":[{"w":"Hello","t":3.2},{"w":"there","t":5.}]},{"start":6.,"end":10.,"text":"Last"}]);
+        shelf
+            .call("set_transcript", json!({"id":id,"segments":segments}), &ctx)
+            .unwrap();
+        let book = shelf.call("get", json!({"id":id}), &ctx).unwrap();
+        assert_eq!(book["bookmarks"][0]["quote"], "First Hello");
+        assert_eq!(
+            shelf
+                .call("search", json!({"query":"hello"}), &ctx)
+                .unwrap()[0]["text"],
+            "First Hello there Last"
+        );
+        assert!(
+            shelf
+                .call(
+                    "set_transcript",
+                    json!({"id":id,"segments":[{"start":2,"end":19,"text":"invalid"}]}),
+                    &ctx
+                )
+                .is_err()
+        );
+        assert_eq!(
+            shelf
+                .call("transcript", json!({"id":id,"from":3,"to":5}), &ctx)
+                .unwrap()["segments"],
+            json!([segments[1]])
+        );
+        let path = ctx
+            .data_dir()
+            .join("transcripts")
+            .join(format!("{}.txt", id.as_str().unwrap()));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("[00:00:03] Hello there")
+        );
         shelf.call("remove", json!({"id":id}), &ctx).unwrap();
+        assert!(!path.exists());
         assert!(dir.join("Part 1.wav").exists());
     }
 }
