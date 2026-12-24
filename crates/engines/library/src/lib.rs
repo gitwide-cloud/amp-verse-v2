@@ -296,32 +296,45 @@ pub struct LibraryEngine {
 }
 impl LibraryEngine {
     fn stats(&self) -> Value {
-        let states = self
-            .index
-            .library
-            .tracks
-            .iter()
-            .map(|t| analysis::state(&t.preparation));
-        let analysed = states
-            .clone()
-            .filter(|s| matches!(s, Analysis::Done | Analysis::Yours | Analysis::NewCues))
-            .count();
-        let waiting = states.filter(|s| matches!(s, Analysis::Waiting)).count();
-        let (extra, bytes) = self.paired.totals(&self.index);
+        self.visible_stats(false)
+    }
+    fn visible_stats(&self, shared: bool) -> Value {
+        let mut folders = std::collections::HashSet::new();
+        let (mut songs, mut total_size, mut analysed, mut waiting) = (0, 0, 0, 0);
+        for (loc, track) in self.index.locations.iter().zip(&self.index.library.tracks) {
+            if shared {
+                if !self.index.privacy.shared(&loc.id) {
+                    continue;
+                }
+                folders.insert(&loc.folder);
+            }
+            songs += 1;
+            total_size += loc.size;
+            match analysis::state(&track.preparation) {
+                Analysis::Done | Analysis::Yours | Analysis::NewCues => analysed += 1,
+                Analysis::Waiting => waiting += 1,
+                _ => {}
+            }
+        }
+        let mut devices = usize::from(!shared || songs > 0);
+        if !shared {
+            let (extra, bytes) = self.paired.totals(&self.index);
+            songs += extra;
+            total_size = total_size.saturating_add(bytes);
+            devices += usize::from(!self.paired.source.is_empty());
+        }
         json!(Stats {
-            devices: 1 + usize::from(!self.paired.source.is_empty()),
+            devices,
             analysed: (analysed > 0).then_some(analysed),
             waiting,
-            folders: self.folders.len(),
-            songs: self.index.locations.len() + extra,
-            total_size: self
-                .index
-                .locations
-                .iter()
-                .map(|l| l.size)
-                .sum::<u64>()
-                .saturating_add(bytes),
-            last_scan: self.last_scan
+            folders: if shared {
+                folders.len()
+            } else {
+                self.folders.len()
+            },
+            songs,
+            total_size,
+            last_scan: if shared { None } else { self.last_scan }
         })
     }
     fn save(&self, ctx: &Ctx) -> Result<(), ApiError> {
@@ -505,6 +518,9 @@ impl LibraryEngine {
                 Ok(Value::Null)
             }
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
+            "stats" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
+                Ok(self.visible_stats(true))
+            }
             "stats" => Ok(self.stats()),
             "sync_catalog" => {
                 let result = catalog::sync(ctx).await?;
@@ -741,13 +757,18 @@ impl LibraryEngine {
                     &query.unwrap_or_default(),
                     &sort.unwrap_or_default(),
                 );
+                let shared =
+                    matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
+                if shared {
+                    rows.retain(|(i, _)| self.index.privacy.shared(&self.index.locations[*i].id));
+                }
                 if let Some(skip) = skip {
                     rows.retain(|(i, _)| {
                         self.index.skipped.contains(&self.index.locations[*i].id) == skip
                     });
                 }
                 Ok(json!(Page {
-                    did_you_mean,
+                    did_you_mean: if shared { None } else { did_you_mean },
                     total: rows.len(),
                     songs: rows
                         .into_iter()
@@ -755,6 +776,9 @@ impl LibraryEngine {
                         .take(limit)
                         .map(|(i, score)| {
                             let mut row = self.index.row(i);
+                            if shared {
+                                row.path.clear();
+                            }
                             if score.fuzzy() {
                                 row.matched = Match::Fuzzy;
                             }
@@ -788,6 +812,11 @@ impl LibraryEngine {
             }
             "artwork" => {
                 let Artwork { id, size } = parse(p)?;
+                if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server")
+                    && !self.index.privacy.shared(&id)
+                {
+                    return Err(missing());
+                }
                 let i = self.index.lookup(&id)?;
                 if !(1..=1024).contains(&size) {
                     return Err(bad());
@@ -982,6 +1011,7 @@ impl Engine for LibraryEngine {
                 if matches!(
                     name,
                     "song"
+                        | "stats"
                         | "folders"
                         | "songs"
                         | "artwork"

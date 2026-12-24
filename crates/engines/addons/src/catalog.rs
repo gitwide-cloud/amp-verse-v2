@@ -14,6 +14,8 @@ use std::{
 };
 use ts_rs::TS;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) mod server;
 const URL: &str = "https://github.com/gitwide-cloud/amp-verse-v2/releases/download";
 const INDEX: &str = "addon-index/index.json";
 const KEY: &str = include_str!("../../../../addons/index.pub");
@@ -49,6 +51,9 @@ struct Index {
     schema: u32,
     generated: String,
     addons: Vec<Entry>,
+    // Separate from ZIP packages so an older client can still verify its catalog.
+    #[serde(default)]
+    windows_server: Option<Entry>,
 }
 #[derive(Serialize, TS)]
 pub struct Catalog {
@@ -76,11 +81,26 @@ pub(crate) fn official_id(id: &str) -> bool {
 }
 
 fn validate(bytes: &[u8]) -> Result<Vec<Entry>, &'static str> {
-    let index: Index = serde_json::from_slice(bytes).map_err(|_| BAD)?;
+    let mut index: Index = serde_json::from_slice(bytes).map_err(|_| BAD)?;
     if index.schema != 1 || index.generated.trim().is_empty() {
         return Err(BAD);
     }
     let mut ids = HashSet::new();
+    if index.addons.iter().any(|entry| entry.id == "server") {
+        return Err(BAD);
+    }
+    if let Some(server) = index.windows_server.take() {
+        if server.id != "server"
+            || server.name != "Server"
+            || server.platforms.len() != 1
+            || !server.platforms.contains_key("windows-x64")
+            || server.permissions != ["net.lan", "files", "library.read"]
+            || server.provides != ["server"]
+        {
+            return Err(BAD);
+        }
+        index.addons.push(server);
+    }
     for item in &index.addons {
         let id = &item.id;
         let version = &item.version;
@@ -96,16 +116,20 @@ fn validate(bytes: &[u8]) -> Result<Vec<Entry>, &'static str> {
             || item.platforms.is_empty()
             || semver::Version::parse(version).is_err()
             || semver::Version::parse(&item.min_app).is_err()
-            || item
-                .permissions
-                .iter()
-                .any(|p| permissions::label(p).is_none())
+            || (id != "server"
+                && item
+                    .permissions
+                    .iter()
+                    .any(|p| permissions::label(p).is_none()))
         {
             return Err(BAD);
         }
         for (platform, asset) in &item.platforms {
-            let expected =
-                format!("{URL}/addon-{id}-v{version}/{id}-{version}-{platform}.ampaddon");
+            let expected = if id == "server" {
+                format!("{URL}/v{version}/AMP-Verse-Server-v{version}-x64-setup.exe")
+            } else {
+                format!("{URL}/addon-{id}-v{version}/{id}-{version}-{platform}.ampaddon")
+            };
             if !PLATFORMS.contains(&platform.as_str())
                 || asset.url != expected
                 || asset.sha256.len() != 64
@@ -265,7 +289,24 @@ pub(crate) fn ready(
 }
 
 impl Catalog {
+    pub(crate) fn for_host(mut self, desktop: bool) -> Self {
+        if !(desktop && cfg!(all(windows, target_arch = "x86_64"))) {
+            self.addons.retain(|item| item.id != "server");
+        }
+        self
+    }
+
     pub(crate) fn notify(&self, profile: &Path, ctx: &Ctx) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(entry) = self.addons.iter().find(|e| e.id == "server")
+            && server::update_ready(entry)
+        {
+            ctx.announce(
+                "addons.update_ready",
+                serde_json::json!({"id":"server","version":entry.version}),
+            );
+            ctx.announce("addons.changed", serde_json::json!({"id":"server"}));
+        }
         if let (Ok(records), Ok(platform)) =
             (crate::registry::load(profile), crate::process::platform())
         {
@@ -428,7 +469,7 @@ fn remaining(age: Option<Duration>) -> Duration {
     DAY.saturating_sub(age.unwrap_or(DAY))
 }
 
-pub(crate) async fn daily(profile: std::path::PathBuf, ctx: Ctx) {
+pub(crate) async fn daily(profile: std::path::PathBuf, ctx: Ctx, desktop: bool) {
     let Ok(key) = PublicKey::decode(KEY) else {
         return;
     };
@@ -443,7 +484,7 @@ pub(crate) async fn daily(profile: std::path::PathBuf, ctx: Ctx) {
         if wait.is_zero() {
             // A failed refresh must not turn into a retry loop.
             if let Ok(catalog) = refresh(&key, &path).await {
-                catalog.notify(&profile, &ctx);
+                catalog.for_host(desktop).notify(&profile, &ctx);
             }
             tokio::time::sleep(DAY).await;
         } else {
@@ -600,7 +641,7 @@ mod tests {
         let platform = crate::process::platform().unwrap();
         let mut checked = 0;
         for entry in &catalog.addons {
-            if entry.platforms.contains_key(platform) {
+            if entry.id != "server" && entry.platforms.contains_key(platform) {
                 catalog
                     .inspect(&entry.id)
                     .await
@@ -617,6 +658,37 @@ mod tests {
                 .len(),
             catalog.addons.len()
         );
+    }
+
+    #[test]
+    fn server_is_a_separate_windows_desktop_installer() {
+        let installer = json!({"id":"server","name":"Server","version":"2.0.0","min_app":"2.0.0","permissions":["net.lan","files","library.read"],"provides":["server"],"size":123,"platforms":{"windows-x64":{"url":format!("{URL}/v2.0.0/AMP-Verse-Server-v2.0.0-x64-setup.exe"),"sha256":"b".repeat(64)}}});
+        let sample = json!({"schema":1,"generated":"2026","addons":[],"windows_server":installer});
+        let catalog = || Catalog {
+            addons: validate(sample.to_string().as_bytes()).unwrap(),
+            cached: false,
+            warning: None,
+        };
+        assert!(catalog().for_host(false).addons.is_empty());
+        assert_eq!(
+            catalog().for_host(true).addons.len(),
+            usize::from(cfg!(all(windows, target_arch = "x86_64")))
+        );
+        for field in [
+            "/id",
+            "/version",
+            "/permissions/0",
+            "/platforms/windows-x64/url",
+            "/platforms/windows-x64/sha256",
+        ] {
+            let mut bad = sample.clone();
+            *bad["windows_server"].pointer_mut(field).unwrap() = json!("incorrect");
+            assert!(validate(bad.to_string().as_bytes()).is_err());
+        }
+        let mut bad = sample;
+        bad["addons"] = json!([installer]);
+        bad["windows_server"] = serde_json::Value::Null;
+        assert!(validate(bad.to_string().as_bytes()).is_err());
     }
 
     #[test]

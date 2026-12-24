@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { discover } from './addon-index.mjs'
 
 export function stage(root, id, platform, binary, dest) {
-  assert(discover(root).some(job => job.id === id && job.platform === platform), 'Undeclared build')
+  const job = discover(root).find(job => job.id === id && job.platform === platform)
+  assert(job, 'Undeclared build')
   const source = join(root, id)
   const manifest = JSON.parse(readFileSync(join(source, 'addon.json'), 'utf8'))
   const entry = manifest.entry[platform]
@@ -25,7 +26,7 @@ export function stage(root, id, platform, binary, dest) {
   }
   mkdirSync(join(dest, 'bin', platform), { recursive: true })
   copyFileSync(binary, join(dest, entry))
-  writeFileSync(join(dest, 'addon.json'), JSON.stringify({ ...manifest, entry: { [platform]: entry } }))
+  writeFileSync(join(dest, 'addon.json'), JSON.stringify({ ...manifest, version: job.version, entry: { [platform]: entry } }))
 }
 
 if (import.meta.main) stage(...process.argv.slice(2))

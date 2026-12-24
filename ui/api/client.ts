@@ -3,6 +3,9 @@ import { listen } from '@tauri-apps/api/event'
 import type { ExportWav, WavChunk } from './lab'
 import type { Envelope, Announcement, Reply, Request } from './types'
 
+// In-app server views run at a per-session loopback origin and use the pinned proxy.
+const nativeTransport = () => isTauri() && !(typeof location !== 'undefined' && location.protocol === 'http:' && location.hostname === '127.0.0.1')
+
 type Send = (message: Envelope) => Promise<void>
 type Listener = (message: Announcement) => void
 const subscriptions = new Map<Listener, string[]>()
@@ -30,7 +33,7 @@ function receive(message: Envelope) {
 }
 
 async function connect(): Promise<Send> {
-  if (isTauri()) {
+  if (nativeTransport()) {
     await listen<Envelope>('api', event => receive(event.payload))
     return envelope => invoke<void>('api_send', { envelope })
   }
@@ -53,7 +56,7 @@ async function connect(): Promise<Send> {
 }
 
 async function send(message: Envelope) {
-  if (!connection && !isTauri()) {
+  if (!connection && !nativeTransport()) {
     if (message.kind === 'unsubscribe') return
     // Each socket starts with an empty topic set. Restore listeners before new commands.
     const topics = [...activeTopics()]
@@ -126,7 +129,7 @@ export async function* exportWav({ recording, byte_offset = 0 }: ExportWav) {
 }
 
 /** True inside the desktop app (Tauri), false in a browser. */
-export const inApp = () => isTauri()
+export const inApp = () => nativeTransport()
 /** Calls a desktop-host command (e.g. set_taskbar_icon). Rejects in a browser or if the host doesn't have it. */
 export function hostCommand<T = unknown>(name: string, args: Record<string, unknown>): Promise<T> {
   const launcher = (window as Window & { __AMP_LAUNCHER__?: (command: string, params: Record<string, unknown>) => void }).__AMP_LAUNCHER__
@@ -134,6 +137,6 @@ export function hostCommand<T = unknown>(name: string, args: Record<string, unkn
     launcher(name, args)
     return Promise.resolve(undefined as T)
   }
-  if (!isTauri()) return Promise.reject(new Error('Not in the desktop app'))
+  if (!nativeTransport()) return Promise.reject(new Error('Not in the desktop app'))
   return invoke<T>(name, args)
 }

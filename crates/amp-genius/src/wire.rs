@@ -64,7 +64,14 @@ pub struct Recheck {
 }
 #[derive(Deserialize, TS)]
 pub struct Setup {
-    pub online: bool,
+    #[ts(optional, type = "\"local\" | \"server\"")]
+    pub target: Option<String>,
+    #[ts(optional)]
+    pub online: Option<bool>,
+    #[ts(optional)]
+    pub share_keys: Option<bool>,
+    #[ts(optional)]
+    pub clear_key: Option<bool>,
     #[ts(optional)]
     pub key: Option<String>,
     #[ts(optional)]
@@ -118,6 +125,13 @@ pub struct Learning {
 }
 #[derive(Serialize, TS)]
 pub struct SetupStatus {
+    #[ts(type = "\"own\" | \"shared\" | null")]
+    pub key_source: Option<String>,
+    pub key_from: Option<String>,
+    pub share_keys: bool,
+    pub can_share_to_server: bool,
+    pub server_has_key: Option<bool>,
+    pub reason: Option<String>,
     pub online: bool,
     pub key: String,
     pub write_tags: bool,

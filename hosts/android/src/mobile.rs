@@ -163,3 +163,14 @@ pub async fn register(app: &AppHandle, core: &Core) -> std::io::Result<()> {
         .map_err(|_| std::io::Error::other("Android manager failed to start"))?;
     Ok(())
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cloud_gitwide_ampverse_v2_ServerViewActivity_closeView(
+    mut env: jni::JNIEnv,
+    _activity: jni::objects::JObject,
+    input: jni::objects::JString,
+) {
+    if let Ok(value) = env.get_string(&input) {
+        amp_common::close_server_view(&String::from(value));
+    }
+}

@@ -204,14 +204,18 @@ Desktop Full and server load genius, quick and deep. Android Full loads the basi
 | learning.status | {} | corrections, weights, outbox |
 | recheck | filter with optional genre, artist, folder, field | queued count. A field limits matches to non-manual confidence below 0.8. |
 | setup_status | {} | first_run, online, key (set or not set), registration_url, write_tags, organize. Local UI only. |
-| setup | online, optional key, write_tags, organize | setup status. Local UI only. Skip sends online false without a key. |
+| setup | optional online, key, clear_key, write_tags, organize, share_keys, target | setup status. Skip sends online false without a key. A typed key requires online true. |
 | undo | {} | id, path and state after restoring the latest journaled file change. Local UI only. |
 
 For first run use **Identify songs online**, default **Skip**. **Get a free key** opens https://acoustid.org/new-application. Validate with setup before displaying **Key works ✓**. Desktop uses the OS keychain. Server uses the profile secrets directory, excluded from exports. AMP_ACOUSTID_KEY overrides storage. Generic settings.set cannot configure Genius. Do not persist setup arguments in UI history. Online lookups try embedded IDs, MusicBrainz metadata search and then AcoustID. Search sends metadata terms that may be inferred from file and folder names. No audio is sent. Manual changes take precedence.
 
+On desktop, genius.setup and genius.setup_status default to this computer. Use target "server" for the paired server. Remote changes require an unlocked LAN admin session. Phones never receive keys. Status includes key_source ("own", "shared" or null), key_from, share_keys (default true), server_has_key, can_share_to_server and reason ("admin" or "permission" if blocked). clear_key removes a saved key. Shared credentials have separate vault entries. An own credential always wins. Disabling sharing clears shared credentials only.
+
+The server owner uses server.set_desktop_keys({device,on}) from the local server UI. This is a per-desktop permission independent of admin and media access. server.devices includes desktop and key_access. A signed desktop report only makes the permission available to the owner. Unrecognised devices have no access. The LAN-only signed key_status, shared_keys and offer_key calls use the pinned pairing channel and are restricted to the desktop Genius engine. No key travels in a sync page. Offers also need an unlocked admin session, a keyless server and successful AcoustID validation. Server announces server.keys_changed with has_acoustid_key and updated, never the credential. The desktop checks on startup, pairing, unlock and every 60 seconds because the paired transport is request/reply. Internal genius.key_exchange accepts only Server and genius.key_sync only Genius.
+
 Feedback kinds are grid_shift, tempo_double, tempo_half, key_fix, section_rename, section_move, cue_move, id_accept, id_reject, tag_edit, mix_kept, mix_skipped, mix_redone and mix_manual_override. Include genre, artist, folder, section and bars when known. Mix feedback needs four normalized features in features.mix.
 
-Announcements are genius.progress and genius.done with id and stage, genius.needs_check with id and reason, and genius.relearned with rule and songs. Done stages are quick, identified and deep. Check the identify field for the match outcome. A phone without a server reports waiting on analyze and need.
+Announcements are genius.progress and genius.done with id and stage, genius.needs_check with id and reason, and genius.relearned with rule and songs. Done stages are quick, identified and deep. Check the identify field for the match outcome. A phone without a server receives a pairing prompt on analyze and need.
 
 Internal only, routed through Core:
 
@@ -676,6 +680,23 @@ The following Local UI calls use the default five-second reply deadline.
 - `bookshelf.find_chapters {id}` returns `{state: "running"}`. On completion `bookshelf.changed` includes `{id, chapters: "done" | "failed"}`. A single file is decoded in blocks to find pauses of at least two seconds. Multiple files produce one chapter per file. A concurrent chapter edit takes precedence over background results.
 - `bookshelf.export {id, format, include?}` returns `{path}` on the machine running Bookshelf. TXT, Markdown and DOCX accept `format` values `txt`, `md`, and `docx`. Optional `include` booleans `transcript`, `notes`, `chapters` default to true. `srt` exports transcript subtitles only. Output goes under Downloads/AMP Verse/Bookshelf. PDF, summary generation and sending to Google Drive are outside this change.
 
+### Paired in-app server view
+
+From a paired LAN controller, call `server.ui_session {}` and pass its `{url, fingerprint}` to the native `open_server_ui` command with `name`. The fragment may change to another in-app route. Never save, log, or open the URL in a browser. The URL is useless without the separate proof held by the native client. Opening a new link invalidates the previous pending client handoff.
+
+The server starts its dedicated LAN TLS listener at 18793 on demand, only when LAN access is enabled and the web host is installed. The pairing connection conveys a per-install constrained CA, server leaf pin and single-use proof. The native adapter validates the authority, address and SHA-256 leaf before each LAN HTTP and WSS connection. A 60-second ticket binds to the peer, IP and proof. Redemption redirects to the clean home URL with a 12-hour Secure HttpOnly SameSite=Strict cookie held inside Rust. Revoking or changing the device role invalidates its tickets and sessions. Disabling LAN closes the listener.
+
+Native windows reach a per-view loopback adapter with a one-time launch URL. Local app commands are disabled there. The adapter forwards no credentials from the browser and sends no pairing credentials back to it. Settings and management calls are denied by default. The web socket forwards subscribed player, library, playlists, decks and DJ plan/request updates only. Server management and native host events never enter the view. An admin session can use the allowlisted settings, folder and backup operations with the existing admin checks. Add-on installs, arbitrary file input, shell control and local server lifecycle calls are unavailable. The standalone PWA pairing, setup pages and media endpoints remain separate #132 work.
+
+The paired server view requires an active unlock on the current server process to issue or dispatch admin calls. A restart always clears that authority. Settings access in the view is limited to UI and Player. Library totals and pages cover shared songs only. Library change announcements carry no IDs and trigger a fresh filtered read. A view close drops its loopback listener, terminates its WebSocket and sends a pinned session deletion. The server retires the cookie on WebSocket disconnect as well. If the connection fails before a socket opens and deletion cannot be delivered, the server cookie still has its 12-hour hard limit.
+
+### Windows tray server in Add-ons (#213)
+
+On Windows x64 desktop, `addons.catalog` folds the signed index's optional `windows_server` field into the existing list as `server` with icon letter S. Its permissions describe the separate installer. They do not grant new broker capabilities to other packages. Android, the server host and Linux omit the card. The built-in server client is independent of tray server installation.
+
+For this card, use `addons.list` to determine installation even when Core already lists the server client. `addons.inspect`, `addons.install` and `addons.update` use the usual local calls and return the card. Setup is interactive. Existing installs use the local registry and executable to detect their version. `addons.open_server {}` is local UI only (5 seconds) and starts the installed server or activates its existing launcher, returning null. Server permissions and removal are managed by the tray server and Windows. The UI should use Open for this card and omit ordinary grant, disable and remove actions.
+
+A published app tag triggers the Add-on packages workflow. For a draft, rerun with the matching release_tag after uploading the Windows Server setup asset. Each package uses the app version in its filename and its staged manifest. The unsigned-catalog artifact binds the exact installer size and SHA-256 to that release. The workflow cannot sign or change the live catalog. For the existing offline publishing and signing steps, set AMP_RELEASE_TAG to the same full app tag in the release checkout. Publish the matching platform packages before signing. The signed index is the source of trust for the installer, independent of Windows Authenticode.
 
 ### Explicit offline songs and mixed playlists
 
