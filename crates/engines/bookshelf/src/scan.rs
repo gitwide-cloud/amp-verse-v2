@@ -121,6 +121,19 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
             start = end;
         }
     }
+    if let [track] = tracks {
+        let marks = super::chapters::embedded(&track.path, duration);
+        if !marks.is_empty() {
+            chapters = marks
+                .iter()
+                .enumerate()
+                .map(|(index, (start, title))| {
+                    let end = marks.get(index + 1).map_or(duration, |m| m.0);
+                    json!({"index":index,"title":title,"start":start,"end":end,"source":"file"})
+                })
+                .collect();
+        }
+    }
     let book = json!({"id":id,"title":title,"kind":"audiobook","author":first.and_then(|t|t.author.clone()),"series":null,"series_index":null,"narrator":null,"cover":null,"duration":duration,"position":0,"last_played":null,"finished":false,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
     (
         json!({"book":book,"chapters":chapters,"bookmarks":[]}),
