@@ -24,6 +24,8 @@ fn main() {
         SetCues::decl(&cfg),
         Analysis::decl(&cfg),
         Match::decl(&cfg),
+        Visibility::decl(&cfg),
+        SetVisibility::decl(&cfg),
         SongRow::decl(&cfg),
         Page::decl(&cfg),
         Tags::decl(&cfg),
