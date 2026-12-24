@@ -535,3 +535,14 @@ The paired catalog, existence check and stream exclude private tracks. Partner a
 Local UI uses server.set_lan with {on:boolean} on a host. Enable only on a trusted private subnet. Any device there may pair while enabled, and the first paired controller to claim an unset admin password becomes admin. The listener uses port 18791 unless configured otherwise. On the client, server.discover takes no parameters and returns name, address, fingerprint and version per server after a three-second browse (four-second deadline). server.pair_lan accepts a discovered address and fingerprint, verifies the pinned TLS connection and registers the device key. server.unpair takes no parameters and revokes the device before clearing the active local pairing. Codes remain for partner connections.
 
 Signed LAN controllers call server.control with engine, method and params. Password fallback remains for existing partner connections. server.admin_claim and server.admin_unlock take a password. Unlock grants access until host restart, role change or revocation. server.admin takes engine, method and params for permitted settings, folders, backups, devices and add-on actions. server.set_role takes device and role (control or admin). Device list entries include name, role and last_seen. Remote status includes name, admin_set and admin. These methods use the existing 130-second server deadline except discovery.
+
+## Server launcher (#177)
+
+Only the local UI of the server host can request these methods. The ordinary admin UI remains on loopback. Network access uses the authenticated TLS pairing listener, separate from the admin HTTP port. An ampverse:// address identifies the pairing endpoint, not a browser page. The LAN web player is tracked in #132.
+
+- server.launcher_status {} returns state, message, version, uptime_s, songs, devices, addresses [{label,url}], lan_enabled, port, start_with_os and update {available,version}. The device count uses non-revoked partners seen in the last 60 seconds because partner requests use short connections.
+- server.set_launcher {start_with_os?,lan_enabled?,port?} returns the updated status. The port must be between 1024 and 65535. A busy port leaves the running listener intact.
+- server.launcher announces status changes. Both methods use the server default timeout of 130 seconds.
+- The launcher window accepts restart_server, open_logs, open_in_browser {url}, hide_launcher and quit. The browser command only opens the local server UI, and a hide_launcher {probe:true} call is a no-op.
+
+On Windows use --background for a hidden launcher or --console for console diagnostics. AMP_CONSOLE=1 also enables console logging. The current UTC log is logs/server.log. Daily archives use server.YYYY-MM-DD.log, retained for seven days including today. Linux builds for desktop sessions can opt into the GTK tray with --features linux-tray. The ordinary Linux package runs headless without GTK.
