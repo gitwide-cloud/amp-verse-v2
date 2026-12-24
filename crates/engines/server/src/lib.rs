@@ -3,6 +3,7 @@ mod auth;
 mod backup;
 mod commands;
 mod companion;
+mod discovery;
 pub mod transport;
 pub mod wire;
 use amp_engine_sdk::*;
@@ -73,6 +74,9 @@ pub struct Server {
     host: bool,
     auth: Option<auth::Auth>,
     listener: Option<Listener>,
+    advertisement: Option<discovery::Mdns>,
+    cache: discovery::Cache,
+    sessions: std::collections::HashSet<String>,
     admin: access::Guard,
     peer: Option<Peer>,
     key: Option<SigningKey>,
@@ -81,6 +85,32 @@ pub struct Server {
 #[cfg(all(not(test), not(target_os = "android")))]
 fn vault(peer: &Peer) -> Result<keyring::Entry> {
     keyring::Entry::new("cloud.gitwide.ampverse.device", &peer.device).map_err(|_| failed())
+}
+#[cfg(target_os = "android")]
+type MobileVault = Box<dyn Fn(Value) -> Option<String> + Send + std::marker::Sync>;
+#[cfg(target_os = "android")]
+static MOBILE_VAULT: std::sync::OnceLock<MobileVault> = std::sync::OnceLock::new();
+#[cfg(target_os = "android")]
+pub fn register_vault(f: impl Fn(Value) -> Option<String> + Send + std::marker::Sync + 'static) {
+    let _ = MOBILE_VAULT.set(Box::new(f));
+}
+#[cfg(target_os = "android")]
+fn mobile_key(peer: &Peer, key: Option<&SigningKey>) -> Result<SigningKey> {
+    let encoded = MOBILE_VAULT.get().ok_or_else(failed)?(
+        json!({"device":peer.device,"save":key.map(|k|STANDARD.encode(k.to_bytes()))}),
+    )
+    .ok_or_else(failed)?;
+    restore_device_key(&peer.device, encoded)
+}
+#[cfg(any(test, target_os = "android"))]
+fn restore_device_key(device: &str, encoded: String) -> Result<SigningKey> {
+    use sha2::{Digest, Sha256};
+    let bytes = STANDARD.decode(encoded).map_err(|_| failed())?;
+    let restored = SigningKey::from_bytes(&bytes.try_into().map_err(|_| failed())?);
+    if format!("{:x}", Sha256::digest(restored.verifying_key().as_bytes())) != device {
+        return Err(failed());
+    }
+    Ok(restored)
 }
 impl Server {
     pub fn new(host: bool) -> Self {
@@ -101,13 +131,26 @@ impl Server {
             let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
             #[cfg(not(test))]
             let bind: SocketAddr = std::env::var("AMP_PAIR_BIND")
-                .unwrap_or_else(|_| "127.0.0.1:18791".into())
+                .unwrap_or_else(|_| {
+                    SocketAddr::new(
+                        if ctx.settings().get()["lan"] == true {
+                            amp_engine_sdk::lan::local_ip()
+                        } else {
+                            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                        },
+                        18791,
+                    )
+                    .to_string()
+                })
                 .parse()
                 .map_err(|_| bad())?;
             if !lan(bind.ip()) {
                 return Err(denied());
             }
             let (task, certificate, address) = transport::listen(ctx.clone(), bind).await?;
+            if ctx.settings().get()["lan"] == true && discovery::same_lan(address.ip()) {
+                self.advertisement = Some(discovery::advertise(ctx, address, &certificate)?);
+            }
             self.listener = Some(Listener {
                 task,
                 certificate,
@@ -142,20 +185,37 @@ impl Server {
             .pair_finish(&p.code, &p.device_key, now())?;
         Ok(json!({"device":device}))
     }
-    async fn connect(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
-        if self.host || cfg!(target_os = "android") {
+    async fn connect(&mut self, ctx: &Ctx, p: Value, own: bool) -> Result<Value> {
+        if self.host {
             return Err(denied());
         }
         let Connect {
             address,
             certificate,
             code,
-        } = parse(p)?;
+        } = if own {
+            let address: SocketAddr = parse(p["address"].clone())?;
+            if !discovery::same_lan(address.ip()) {
+                return Err(denied());
+            }
+            Connect {
+                address,
+                certificate: self.cache.pin(address, &p["fingerprint"])?,
+                code: String::new(),
+            }
+        } else {
+            parse(p)?
+        };
         if !lan(address.ip()) || certificate.len() > 8192 {
             return Err(bad());
         }
         let key = auth::device_key()?;
-        let packet = json!({"method":"pair_finish","params":{"code":code,"device_key":STANDARD.encode(key.verifying_key().to_bytes())}});
+        let public = STANDARD.encode(key.verifying_key().to_bytes());
+        let packet = if own {
+            json!({"method":"pair_lan","params":{"name":discovery::name(ctx),"device_key":public}})
+        } else {
+            json!({"method":"pair_finish","params":{"code":code,"device_key":public}})
+        };
         let v = transport::send(address, &certificate, packet).await?;
         let device = v["device"].as_str().ok_or_else(failed)?.to_owned();
         let peer = Peer {
@@ -168,7 +228,12 @@ impl Server {
             .set_secret(&key.to_bytes())
             .map_err(|_| failed())?;
         let mut s = ctx.settings().get();
+        #[cfg(target_os = "android")]
+        mobile_key(&peer, Some(&key))?;
         s["peer"] = json!(peer);
+        s["server_name"] = v["name"].clone();
+        s["admin_set"] = v["admin_set"].clone();
+        s["controller"] = json!(own);
         // Pairing a different server invalidates the previous server's fallback.
         s["remote"] = Value::Null;
         ctx.settings().set(s)?;
@@ -186,6 +251,22 @@ impl Server {
         let local = lan(peer.ip());
         let method = packet["method"].as_str().ok_or_else(bad)?;
         let p = packet["params"].clone();
+        if method == "pair_lan" {
+            if ctx.settings().get()["lan"] != true || !discovery::same_lan(peer.ip()) {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Pair on the same Wi-Fi as the server.",
+                ));
+            }
+            let device = self.registry()?.register(
+                p["device_key"].as_str().ok_or_else(bad)?,
+                Some(p["name"].as_str().ok_or_else(bad)?),
+                now(),
+            )?;
+            return Ok(
+                json!({"device":device,"name":discovery::name(ctx),"admin_set":ctx.data_dir().join("admin.phc").exists()}),
+            );
+        }
         if method == "pair_finish" {
             if !local {
                 return Err(denied());
@@ -207,6 +288,20 @@ impl Server {
         if grant.is_some() {
             return Err(denied());
         }
+        let role = self.registry()?.controller(&device)?;
+        if role.is_some() {
+            if !local {
+                return Err(denied());
+            }
+            match method {
+                "unpair" => return self.manage("revoke", json!({"device":device})),
+                "admin_claim" | "admin_unlock" | "admin" => {
+                    return self.admin_action(ctx, &device, peer.ip(), method, p).await;
+                }
+                "control" => {}
+                _ => return Err(denied()),
+            }
+        }
         if method == "control" {
             if !local {
                 return Err(denied());
@@ -215,7 +310,7 @@ impl Server {
                 .ask(
                     "remote",
                     "apply_control",
-                    json!({"ip":peer.ip(),"command":p}),
+                    json!({"ip":peer.ip(),"command":p,"controller":role.is_some()}),
                 )
                 .await);
         }
@@ -259,6 +354,63 @@ impl Server {
             _ => Err(denied()),
         }
     }
+    async fn admin_action(
+        &mut self,
+        ctx: &Ctx,
+        device: &str,
+        ip: IpAddr,
+        m: &str,
+        p: Value,
+    ) -> Result<Value> {
+        match m {
+            "admin_claim" => {
+                if ctx
+                    .data_dir()
+                    .join("admin.phc")
+                    .try_exists()
+                    .map_err(|_| failed())?
+                {
+                    return Err(denied());
+                }
+                access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
+                self.registry()?.set_role(device, "admin")?;
+                return Ok(Value::Null);
+            }
+            "admin_unlock" => {
+                self.admin
+                    .check(&ctx.data_dir(), ip, &parse::<Admin>(p)?.password, now())?;
+                self.sessions.insert(device.into());
+                return Ok(Value::Null);
+            }
+            "admin"
+                if self.registry()?.controller(device)?.as_deref() == Some("admin")
+                    || self.sessions.contains(device) => {}
+            _ => return Err(denied()),
+        }
+        let engine = p["engine"].as_str().ok_or_else(bad)?;
+        let method = p["method"].as_str().ok_or_else(bad)?;
+        let params = p["params"].clone();
+        match (engine, method) {
+            ("server", "devices" | "revoke" | "set_role" | "backups" | "backup_now") => {
+                self.manage(method, params)
+            }
+            ("core", "settings.get" | "settings.set")
+                if !matches!(
+                    params["engine"].as_str(),
+                    Some("server" | "genius" | "addons")
+                ) =>
+            {
+                ok(ctx.ask(engine, method, params).await)
+            }
+            ("library", "folders" | "add_folder" | "remove_folder" | "rescan")
+            | (
+                "addons",
+                "app_status" | "app_check" | "app_install" | "list" | "enable" | "disable",
+            ) => ok(ctx.ask(engine, method, params).await),
+            ("library", "scan") => ok(ctx.ask(engine, "rescan", params).await),
+            _ => Err(denied()),
+        }
+    }
     fn upload(&self, ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {
         use sha2::{Digest, Sha256};
         let id = p["id"].as_str().ok_or_else(bad)?;
@@ -276,6 +428,13 @@ impl Server {
     }
     fn manage(&mut self, m: &str, p: Value) -> Result<Value> {
         match m {
+            "set_role" => {
+                let id = p["device"].as_str().ok_or_else(bad)?;
+                self.registry()?
+                    .set_role(id, p["role"].as_str().ok_or_else(bad)?)?;
+                self.sessions.remove(id);
+                Ok(Value::Null)
+            }
             "devices" => {
                 let d = self.registry()?.devices();
                 if d.is_null() {
@@ -286,6 +445,7 @@ impl Server {
             "revoke" => {
                 let device = parse::<DeviceId>(p)?.device;
                 self.registry()?.revoke(&device)?;
+                self.sessions.remove(&device);
                 self.commands.revoke(&device);
                 Ok(Value::Null)
             }
@@ -315,6 +475,11 @@ impl Server {
                             | "control"
                             | "command_next"
                             | "pair_finish"
+                            | "pair_lan"
+                            | "unpair"
+                            | "admin"
+                            | "admin_claim"
+                            | "admin_unlock"
                             | "stream"
                             | "genius_request"
                             | "has_song"
@@ -362,18 +527,43 @@ impl Server {
             return Err(denied());
         }
         match m {
-            "control" if !self.host => {
+            "discover" if !self.host => {
+                #[cfg(target_os = "android")]
+                let lock = MOBILE_VAULT.get().ok_or_else(failed)?;
+                #[cfg(target_os = "android")]
+                lock(json!({"multicast":true})).ok_or_else(failed)?;
+                let answer = self.cache.browse().await;
+                #[cfg(target_os = "android")]
+                lock(json!({"multicast":false}));
+                answer
+            }
+            "control" | "admin" | "admin_unlock" | "admin_claim" | "unpair" if !self.host => {
                 let peer = self.peer.as_ref().ok_or_else(denied)?;
                 if !lan(peer.address.ip()) {
                     return Err(denied());
                 }
                 let key = self.key.as_ref().ok_or_else(denied)?;
                 // Control credentials must never travel to an away-from-home fallback.
-                let packet = auth::sign(key, &peer.device, "control", p, now());
-                transport::send(peer.address, &peer.certificate, packet).await
+                let packet = auth::sign(key, &peer.device, m, p, now());
+                let answer = transport::send(peer.address, &peer.certificate, packet).await?;
+                if m == "unpair" {
+                    let mut s = ctx.settings().get();
+                    for field in ["peer", "remote", "controller", "admin_set", "server_name"] {
+                        s[field] = Value::Null
+                    }
+                    ctx.settings().set(s)?;
+                    self.key = None;
+                    self.peer = None;
+                    self.poller = None;
+                    self.sessions.clear();
+                } else if matches!(m, "admin_unlock" | "admin_claim") {
+                    self.sessions.insert(peer.device.clone());
+                }
+                Ok(answer)
             }
-            "connect" => {
-                let result = self.connect(ctx, p).await?;
+            "connect" | "pair_lan" => {
+                let result = self.connect(ctx, p, m == "pair_lan").await?;
+                self.sessions.clear();
                 self.poll(ctx)?;
                 relay(ctx);
                 Ok(result)
@@ -397,11 +587,23 @@ impl Server {
                 Ok(result)
             }
             "remote_status" => Ok(
-                json!({"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
+                json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":if self.host{json!(ctx.data_dir().join("admin.phc").exists())}else{ctx.settings().get()["admin_set"].clone()},"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
             ),
             _ if !self.host => Err(denied()),
             "pair_start" => self.invite(ctx).await,
             "pair_finish" => self.finish(p),
+            "set_lan" => {
+                let on = p["on"].as_bool().ok_or_else(bad)?;
+                let mut config = ctx.settings().get();
+                config["lan"] = json!(on);
+                ctx.settings().set(config)?;
+                self.advertisement = None;
+                self.listener = None;
+                if on {
+                    self.listen(ctx).await?;
+                }
+                Ok(Value::Null)
+            }
             "set_admin" => {
                 access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
                 Ok(Value::Null)
@@ -496,6 +698,13 @@ impl Engine for Server {
                 "pair_start",
                 "pair_finish",
                 "connect",
+                "pair_lan",
+                "discover",
+                "unpair",
+                "set_role",
+                "admin",
+                "admin_claim",
+                "admin_unlock",
                 "control",
                 "devices",
                 "revoke",
@@ -507,6 +716,7 @@ impl Engine for Server {
                 "set_remote",
                 "connection_log",
                 "set_admin",
+                "set_lan",
                 "allow_companion",
                 "accept_commands",
                 "incoming",
@@ -517,7 +727,7 @@ impl Engine for Server {
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
-                s.timeout_ms = 130000;
+                s.timeout_ms = if m == "discover" { 4000 } else { 130000 };
                 if matches!(
                     m,
                     "incoming" | "catalog_source" | "fetch_catalog" | "genius_request" | "has_song"
@@ -539,12 +749,13 @@ impl Engine for Server {
             .to_owned();
         if self.host {
             self.auth = Some(auth::Auth::open(&dir)?);
-            if dir.join("devices.sqlite3").exists()
-                && !self
-                    .registry()?
-                    .devices()
-                    .as_array()
-                    .is_none_or(Vec::is_empty)
+            if ctx.settings().get()["lan"] == true
+                || dir.join("devices.sqlite3").exists()
+                    && !self
+                        .registry()?
+                        .devices()
+                        .as_array()
+                        .is_none_or(Vec::is_empty)
             {
                 self.listen(&ctx).await?;
             }
@@ -555,6 +766,13 @@ impl Engine for Server {
                 self.key = Some(SigningKey::from_bytes(
                     &bytes.try_into().map_err(|_| failed())?,
                 ));
+            }
+            #[cfg(target_os = "android")]
+            {
+                let Ok(key) = mobile_key(&peer, None) else {
+                    return Ok(());
+                };
+                self.key = Some(key);
             }
             self.peer = Some(peer);
         }
@@ -568,6 +786,7 @@ impl Engine for Server {
     }
     async fn stop(&mut self) {
         self.poller = None;
+        self.advertisement = None;
         self.listener = None;
         self.key = None
     }

@@ -14,9 +14,18 @@
 
   interface Summary { id: string, name: string, smart: boolean }
   const STYLES: { id: Style, name: string, about: string }[] = [
-    { id: 'hype', name: 'Hype', about: 'Builds energy and keeps it high' },
-    { id: 'steady', name: 'Steady', about: 'Holds the room at an even level' },
-    { id: 'chill', name: 'Chill', about: 'Smooth, low-key mixes' },
+    { id: 'hype', name: 'Hype', about: 'Quick, punchy mixes on the drop' },
+    { id: 'steady', name: 'Steady', about: 'Smooth mixes on the phrase' },
+    { id: 'chill', name: 'Chill', about: 'Long, gentle fades, softer highs' },
+  ]
+  // Hype, Steady and Chill are the player's modes; the DJ add-on adds the three Amped⚡ modes from v1.
+  // A vibe shapes how songs mix (cues, filters, loudness, tricks). It never picks the next song:
+  // playlists play in order, and only a smart playlist picks by energy, following the vibe (issue 128).
+  // The engine side is issue 123.
+  const AMPED: { id: Style, name: string, about: string }[] = [
+    { id: 'basic', name: 'Basic', about: 'Whole songs, beat-matched fades' },
+    { id: 'mashup', name: 'Mashup', about: 'Vocals over a beat when stems allow' },
+    { id: 'festival', name: 'Festival', about: 'Matches drops, short vocal calls' },
   ]
   let picking = $state(false)
   let target: 'a' | 'b' = $state('a')
@@ -24,7 +33,7 @@
   let width = $state(1400)
   let page = $state(0)
   let outputs: string[] = $state([])
-  let main = $state('default')
+  let outsOpen = $state(false)
   let lists: Summary[] = $state([])
   let vibe = $state(false)
   const narrow = $derived(width < 1000)
@@ -32,11 +41,12 @@
   const six = $derived(pro && dj.prefs.six)
   const master = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) : undefined)
   const bpm = $derived(master && dj.state![master].bpm ? (dj.state![master].bpm! * dj.state![master].rate).toFixed(1) : '–')
-  const styleName = $derived(STYLES.find(s => s.id === dj.prefs.style)?.name ?? 'Steady')
+  const styleName = $derived([...STYLES, ...AMPED].find(s => s.id === dj.prefs.style)?.name ?? 'Steady')
 
   onMount(() => {
     const stop = dj.start()
     call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {})
+    dj.restoreOutputs()
     call<Summary[]>('playlists', 'list').then(l => {
       lists = l
       if (!l.some(x => x.id === dj.prefs.playlist)) dj.setPrefs({ playlist: (l.find(x => /demo/i.test(x.name)) ?? l[0])?.id ?? '' })
@@ -85,11 +95,8 @@
           <button aria-pressed={six} class:on={six} onclick={() => dj.setPrefs({ six: true })}>6 decks</button>
         </div>
       {/if}
-      <label class="out"><span class="sr">Output</span>
-        <select bind:value={main} onchange={() => dj.act('dj', 'set_output', { device_id: main }, `Couldn't switch to “${outputName(main)}”.`)} title="Where the mix plays">
-          {#each outputs.length ? outputs : ['default'] as o}<option value={o}>Out: {outputName(o)}</option>{/each}
-        </select>
-      </label>
+      <button class="pill outs" onclick={() => { outsOpen = true; call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {}) }} title="Where the mix and your headphones play">
+        <span aria-hidden="true">🔊</span> Outputs</button>
       <button class="pill rec" disabled title="Recording the mix comes with the DJ engine update">● Rec</button>
     </header>
 
@@ -124,6 +131,20 @@
 
 <SongPicker open={padFor !== null} pad={padFor ?? 0} deck={target} onclose={() => (padFor = null)} />
 
+<Dialog open={outsOpen} title="Outputs" onclose={() => (outsOpen = false)} width={440}>
+  <label class="route"><span class="amp-label">The mix (what everyone hears)</span>
+    <select class="amp-field" value={dj.mainOut} onchange={e => dj.setMain(e.currentTarget.value)}>
+      {#each outputs.length ? outputs : ['default'] as o}<option value={o}>{outputName(o)}</option>{/each}
+    </select></label>
+  <label class="route"><span class="amp-label">Headphones (preview and cue)</span>
+    <select class="amp-field" value={dj.phonesOut} onchange={e => dj.setPhones(e.currentTarget.value)}>
+      {#each outputs.length ? outputs : ['default'] as o}<option value={o}>{outputName(o)}</option>{/each}
+    </select></label>
+  <p class="amp-help">Preview and the cue buttons play on the headphones output, so you can listen ahead without the room hearing it. Use two different outputs for that, such as the speaker and your earbuds, or a USB DJ controller's two outputs.</p>
+  {#if outputs.length <= 1}<p class="amp-help">Only one output is showing. Plug in or connect headphones, then reopen this.</p>{/if}
+  {#snippet actions()}<button class="amp-btn primary" onclick={() => (outsOpen = false)}>Done</button>{/snippet}
+</Dialog>
+
 <Dialog open={vibe} title="Vibe" onclose={() => (vibe = false)} width={520}>
   <label class="field"><span>Playlist DJ⚡Ai mixes</span>
     <select value={dj.prefs.playlist} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
@@ -131,11 +152,18 @@
       {#each lists as l}<option value={l.id}>{l.name}{l.smart ? ' (smart)' : ''}</option>{/each}
     </select>
   </label>
-  <div class="styles" role="radiogroup" aria-label="Energy">
+  <div class="styles" role="radiogroup" aria-label="Mixing mode">
     {#each STYLES as s}
       <button role="radio" aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
     {/each}
+    <span class="amp-label adv">Amped<span class="bolt">⚡</span></span>
+    {#each AMPED as s}
+      <button role="radio" aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
+    {/each}
   </div>
+  {#if dj.prefs.style === 'mashup' || dj.prefs.style === 'festival'}
+    <p class="amp-help">Uses stems when both songs have them. Without stems you hear the original vocals, with a fade when needed.</p>
+  {/if}
   {#snippet actions()}
     {#if !dj.auto}<button class="amp-btn primary" disabled={!dj.prefs.playlist} onclick={async () => { vibe = false; await dj.handBack() }}>Start DJ⚡Ai</button>{/if}
     <button class="amp-btn" onclick={() => (vibe = false)}>Done</button>
@@ -172,6 +200,11 @@
   .styles button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px; text-align: left; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font: inherit; cursor: pointer; }
   .styles button.on { border-color: var(--amp-accent); background: var(--amp-selected); }
   .styles small { font-size: 11px; color: var(--amp-text-dim); }
+  .styles .adv { grid-column: 1 / -1; margin-top: 6px; }
+  .styles .bolt { color: var(--amp-gold); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  @media (max-width: 720px) { .bar { padding: 10px 12px; gap: 8px; } .bpm, .out, .rec { display: none; } }
+  .outs { display: inline-flex; align-items: center; gap: 6px; }
+  .route { display: flex; flex-direction: column; gap: 6px; }
+  .route select { width: 100%; }
+  @media (max-width: 720px) { .bar { padding: 10px 12px; gap: 8px; } .bpm, .rec { display: none; } }
 </style>

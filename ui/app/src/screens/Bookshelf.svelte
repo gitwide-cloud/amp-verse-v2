@@ -1,0 +1,489 @@
+<script lang="ts">
+  // Bookshelf add-on (issue 143): audiobooks, trainings and speeches. Plays through the Player,
+  // remembers where you stopped, and once transcribed you can read along, search and export.
+  // Each part lights up as the engine gains it; until then the screen says what's coming.
+  import { onMount } from 'svelte'
+  import { Chip, Dialog, Icon, MenuButton, SearchField, type MenuItem } from '@amp/kit'
+  import { call, listen, EngineError } from '../lib/engine'
+  import { clock, player } from '../lib/player.svelte'
+  import AddFolderDialog from '../components/AddFolderDialog.svelte'
+
+  type Kind = 'audiobook' | 'training' | 'speech' | 'tts'
+  type Script = 'none' | 'queued' | 'running' | 'done' | 'aligned' | 'failed'
+  interface Book {
+    id: string, title: string, author: string | null, narrator: string | null, series: string | null, series_index: number | null,
+    kind: Kind, cover: string | null, duration: number, position: number, finished: boolean, last_played: number | null,
+    chapters: number, transcript: Script, files: number, locked: boolean, speed?: number
+  }
+  interface Chapter { index: number, title: string, start: number, end: number }
+  interface Bookmark { id: string, at: number, note: string, quote: string, created: number }
+  interface Segment { start: number, end: number, text: string }
+  interface Hit { book: string, at: number, text: string, kind: 'transcript' | 'note' | 'chapter' }
+
+  const KINDS: { id: Kind | 'all' | 'finished', name: string }[] = [
+    { id: 'all', name: 'All' }, { id: 'audiobook', name: 'Audiobooks' }, { id: 'training', name: 'Trainings' },
+    { id: 'speech', name: 'Speeches' }, { id: 'tts', name: 'Read by a computer voice' }, { id: 'finished', name: 'Finished' },
+  ]
+  const KIND_NAME: Record<Kind, string> = { audiobook: 'Audiobook', training: 'Training', speech: 'Speech', tts: 'Computer voice' }
+
+  let books: Book[] = $state([])
+  let status: 'loading' | 'ready' | 'missing' | 'error' = $state('loading')
+  let problem = $state('')
+  let filter: (typeof KINDS)[number]['id'] = $state('all')
+  let query = $state('')
+  let hits: Hit[] = $state([])
+  let note = $state('')
+  let adding = $state(false)
+
+  // The open book.
+  let openId: string | null = $state(null)
+  let chapters: Chapter[] = $state([])
+  let marks: Bookmark[] = $state([])
+  let segments: Segment[] = $state([])
+  let tab: 'chapters' | 'notes' | 'text' | 'summary' = $state('chapters')
+  let summary: { summary: string, points: string[] } | null = $state(null)
+  let summaryNote = $state('')
+  let live: Record<string, number> = $state({})
+  const book = $derived(books.find(b => b.id === openId) ?? null)
+  const at = (b: Book) => live[b.id] ?? b.position
+  const chapterAt = (t: number): Chapter | null => [...chapters].reverse().find(c => c.start <= t + 0.5) ?? null
+
+  const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'bad_params' || e.code === 'not_found')
+  const soon = (what: string) => `${what} comes with the next Bookshelf update.`
+
+  async function load() {
+    try { books = await call<Book[]>('bookshelf', 'list', {}); status = 'ready' }
+    catch (e) { if (e instanceof EngineError && e.missing) status = 'missing'; else { status = 'error'; problem = (e as Error).message } }
+  }
+  async function openBook(id: string, jump?: number) {
+    openId = id; tab = 'chapters'; summary = null; summaryNote = ''; segments = []
+    try {
+      const r = await call<{ book: Book, chapters: Chapter[], bookmarks: Bookmark[] }>('bookshelf', 'get', { id })
+      chapters = r.chapters; marks = r.bookmarks
+      books = books.map(b => (b.id === id ? r.book : b))
+    } catch (e) { note = (e as Error).message }
+    if (jump !== undefined) void play(jump)
+  }
+  onMount(() => {
+    void load()
+    return listen(['bookshelf.progress', 'bookshelf.changed', 'bookshelf.scan', 'bookshelf.job'], ev => {
+      const d = ev.data as { id?: string, position?: number, state?: string }
+      if (ev.topic === 'bookshelf.progress' && d.id && typeof d.position === 'number') { live[d.id] = d.position; return }
+      void load()
+      if (openId && (!d.id || d.id === openId)) void openBook(openId)
+    })
+  })
+
+  // Search: titles here, and inside transcripts and notes once the engine can.
+  const shown = $derived(books.filter(b => {
+    if (filter === 'finished' ? !b.finished : filter !== 'all' && b.kind !== filter) return false
+    const q = query.trim().toLowerCase()
+    return !q || [b.title, b.author, b.narrator, b.series].some(v => v?.toLowerCase().includes(q))
+  }))
+  const reading = $derived(books.filter(b => !b.finished && b.position > 30 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
+  $effect(() => {
+    const q = query.trim()
+    if (q.length < 3) { hits = []; return }
+    const t = setTimeout(async () => { try { hits = await call<Hit[]>('bookshelf', 'search', { query: q }) } catch { hits = [] } }, 250)
+    return () => clearTimeout(t)
+  })
+
+  // Playing.
+  async function play(from?: number) {
+    if (!book) return
+    note = ''
+    try { await call('bookshelf', 'play', { id: book.id, ...(from !== undefined ? { from } : {}) }) } catch (e) { note = (e as Error).message }
+  }
+  const playingThis = $derived(!!book && player.status === 'playing' && (player.now?.id ?? '').includes(book.id))
+  async function jump(seconds: number) {
+    try { await call('player', 'jump', { seconds }) } catch { await player.seek(Math.max(0, player.seconds + seconds)).catch(() => {}) }
+  }
+  const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+  async function setSpeed(rate: number) {
+    if (!book) return
+    try { await call('player', 'set_speed', { rate }); await call('bookshelf', 'set', { id: book.id, speed: rate }).catch(() => {}); books = books.map(b => (b.id === book.id ? { ...b, speed: rate } : b)) }
+    catch (e) { note = notYet(e) ? soon('Listening faster or slower') : (e as Error).message }
+  }
+  async function sleep(v: string) {
+    try {
+      await call('player', 'sleep', v === 'off' ? { off: true } : v === 'chapter' ? { at: 'chapter_end' } : { minutes: +v })
+      note = v === 'off' ? 'Sleep timer off.' : v === 'chapter' ? 'Stops at the end of this chapter.' : `Stops in ${v} minutes.`
+    } catch (e) { note = notYet(e) ? soon('The sleep timer') : (e as Error).message }
+  }
+
+  // Bookmarks and notes.
+  let marking: { at: number, text: string } | null = $state(null)
+  function startMark() { if (book) marking = { at: Math.max(0, live[book.id] ?? book.position), text: '' } }
+  async function saveMark() {
+    if (!book || !marking) return
+    try { const m = await call<Bookmark>('bookshelf', 'bookmark', { id: book.id, at: marking.at, note: marking.text.trim() }); marks = [...marks, m].sort((a, b) => a.at - b.at); marking = null; tab = 'notes' }
+    catch (e) { note = notYet(e) ? soon('Bookmarks') : (e as Error).message; marking = null }
+  }
+  async function removeMark(m: Bookmark) {
+    if (!book) return
+    try { await call('bookshelf', 'remove_bookmark', { id: book.id, bookmark: m.id }); marks = marks.filter(x => x.id !== m.id) } catch (e) { note = (e as Error).message }
+  }
+
+  // Read along: the transcript, with the part that's playing lit.
+  let textNote = $state('')
+  async function loadText() {
+    if (!book) return
+    textNote = ''
+    if (book.transcript !== 'done' && book.transcript !== 'aligned') { segments = []; return }
+    try { segments = (await call<{ segments: Segment[] }>('bookshelf', 'transcript', { id: book.id })).segments }
+    catch (e) { textNote = notYet(e) ? soon('Reading along') : (e as Error).message }
+  }
+  $effect(() => { if (tab === 'text') void loadText() })
+  const nowAt = $derived(book ? at(book) : 0)
+  async function loadSummary() {
+    if (!book) return
+    summaryNote = ''
+    try { summary = await call<{ summary: string, points: string[] }>('bookshelf', 'summary', { id: book.id }) }
+    catch (e) { summaryNote = e instanceof EngineError && e.code === 'not_implemented' && e.message ? e.message : notYet(e) ? soon('Summaries') : (e as Error).message }
+  }
+  $effect(() => { if (tab === 'summary' && !summary) void loadSummary() })
+
+  // Analysis and export.
+  async function transcribe() {
+    if (!book) return
+    try { await call('bookshelf', 'transcribe', { id: book.id }); note = 'Transcribing in the background. It can take a while for a long book.'; void load() }
+    catch (e) { note = notYet(e) ? soon('Transcribing') : (e as Error).message }
+  }
+  async function findChapters() {
+    if (!book) return
+    try { await call('bookshelf', 'find_chapters', { id: book.id }); note = 'Looking for chapters in the background.' }
+    catch (e) { note = notYet(e) ? soon('Finding chapters') : (e as Error).message }
+  }
+  let dialog: 'align' | 'export' | 'edit' | 'remove' | null = $state(null)
+  let alignPath = $state('')
+  async function align() {
+    if (!book || !alignPath.trim()) return
+    try { await call('bookshelf', 'align', { id: book.id, text_path: alignPath.trim() }); dialog = null; note = 'Matching the text to the audio in the background.' }
+    catch (e) { note = notYet(e) ? soon('Matching a text file') : (e as Error).message; dialog = null }
+  }
+  type Format = 'md' | 'docx' | 'pdf' | 'txt' | 'srt'
+  const FORMATS: { id: Format, name: string, hint: string }[] = [
+    { id: 'docx', name: 'Word (.docx)', hint: 'Best for NotebookLM and Google Docs' },
+    { id: 'md', name: 'Markdown (.md)', hint: 'Obsidian, Notion' },
+    { id: 'pdf', name: 'PDF', hint: 'To print or share' },
+    { id: 'txt', name: 'Plain text', hint: 'With time stamps' },
+    { id: 'srt', name: 'Subtitles (.srt)', hint: 'Transcript only' },
+  ]
+  let format: Format = $state('docx')
+  let include = $state({ transcript: true, notes: true, chapters: true, summary: false })
+  let exportNote = $state('')
+  async function doExport() {
+    if (!book) return
+    exportNote = ''
+    try { const r = await call<{ path: string }>('bookshelf', 'export', { id: book.id, format, include }); exportNote = `Saved to ${r.path}` }
+    catch (e) { exportNote = notYet(e) ? soon('Export') : (e as Error).message }
+  }
+  async function toDrive() {
+    if (!book) return
+    exportNote = ''
+    try { await call('bookshelf', 'send_to_drive', { id: book.id, include }); exportNote = 'Saved as a Google Doc in "AMP Verse Bookshelf". In NotebookLM, add it as a source from Google Drive.' }
+    catch (e) { exportNote = notYet(e) ? 'Sending straight to Google Drive comes later. For now save it as Word (.docx), then in NotebookLM choose Add source › Upload.' : (e as Error).message }
+  }
+  let edit = $state({ title: '', author: '', narrator: '', series: '', kind: 'audiobook' as Kind })
+  function startEdit() { if (book) { edit = { title: book.title, author: book.author ?? '', narrator: book.narrator ?? '', series: book.series ?? '', kind: book.kind }; dialog = 'edit' } }
+  async function saveEdit() {
+    if (!book) return
+    try { await call('bookshelf', 'set', { id: book.id, ...edit, author: edit.author || null, narrator: edit.narrator || null, series: edit.series || null }); dialog = null; void openBook(book.id) }
+    catch (e) { note = (e as Error).message; dialog = null }
+  }
+  async function setFinished(v: boolean) {
+    if (!book) return
+    try { await call('bookshelf', 'set_finished', { id: book.id, finished: v }); void load() } catch (e) { note = (e as Error).message }
+  }
+  async function remove() {
+    if (!book) return
+    try { await call('bookshelf', 'remove', { id: book.id }); dialog = null; openId = null; void load() } catch (e) { note = (e as Error).message }
+  }
+  const bookMenu = (): MenuItem[] => book ? [
+    { label: book.transcript === 'done' || book.transcript === 'aligned' ? 'Transcribe again' : 'Transcribe', hint: 'For read-along, search and export', onselect: transcribe },
+    { label: 'Match with a text file…', hint: 'EPUB, TXT, PDF or Word. Exact and faster', onselect: () => { alignPath = ''; dialog = 'align' } },
+    { label: 'Find chapters', onselect: findChapters },
+    { label: 'Export…', hint: 'Transcript and notes, for NotebookLM and more', divider: true, onselect: () => { exportNote = ''; dialog = 'export' } },
+    { label: 'Edit details…', divider: true, onselect: startEdit },
+    { label: book.finished ? 'Mark not finished' : 'Mark finished', onselect: () => setFinished(!book.finished) },
+    { label: 'Remove from Bookshelf…', danger: true, divider: true, onselect: () => (dialog = 'remove') },
+  ] : []
+
+  const left = (b: Book) => Math.max(0, b.duration - at(b))
+  const pct = (b: Book) => b.duration ? Math.min(100, (at(b) / b.duration) * 100) : 0
+  const hours = (s: number) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : `${Math.max(1, Math.round(s / 60))} min`
+  const scriptLabel: Record<Script, string> = { none: 'Not transcribed', queued: 'Waiting to transcribe', running: 'Transcribing…', done: 'Transcribed', aligned: 'Matched to its text', failed: 'Transcribing failed' }
+  const titleOf = (id: string) => books.find(b => b.id === id)?.title ?? 'A book'
+</script>
+
+<main class="shelf">
+  {#if !book}
+    <header class="top">
+      <SearchField bind:value={query} placeholder="Search books, and what's said in them" label="Search Bookshelf" />
+      <button class="amp-btn primary" onclick={() => (adding = true)}>+ Add books</button>
+    </header>
+    <div class="chips" role="tablist" aria-label="Show">
+      {#each KINDS as k (k.id)}<Chip selected={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</Chip>{/each}
+    </div>
+    {#if note}<p class="amp-help" role="status">{note}</p>{/if}
+
+    {#if status === 'missing'}
+      <div class="calm"><b>Bookshelf isn't installed yet.</b><p>It arrives as an add-on. Manage add-ons › Browse.</p></div>
+    {:else if status === 'error'}
+      <p class="amp-error">{problem} <button class="link" onclick={load}>Try again</button></p>
+    {:else if status === 'ready' && !books.length}
+      <div class="calm"><b>Your shelf is empty.</b>
+        <p>Add a folder of audiobooks, trainings or talks: M4B files, or a folder of MP3s per book. Files stay where they are.</p>
+        <p class="dim">Books bought on Audible are locked to Audible's apps and can't be added. DRM-free books, like those from Libro.fm, work.</p>
+        <button class="amp-btn primary" onclick={() => (adding = true)}>+ Add books</button></div>
+    {/if}
+
+    {#if hits.length}
+      <section aria-label="Found inside books">
+        <div class="amp-label">Said in your books</div>
+        <ul class="hits">
+          {#each hits as h, i (i)}
+            <li><button onclick={() => openBook(h.book, h.at)}>
+              <span class="when">{titleOf(h.book)} · {clock(h.at)}{h.kind === 'note' ? ' · your note' : h.kind === 'chapter' ? ' · chapter' : ''}</span>
+              <span class="said">{h.text}</span></button></li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+
+    {#if reading.length && !query && filter === 'all'}
+      <section aria-label="Continue listening">
+        <div class="amp-label">Continue listening</div>
+        <div class="row">
+          {#each reading as b (b.id)}
+            <button class="cont" onclick={() => openBook(b.id)}>
+              <span class="cover sm" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}</span>
+              <span class="t"><b>{b.title}</b><span>{hours(left(b))} left</span></span>
+              <span class="bar"><span style:width="{pct(b)}%"></span></span>
+            </button>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    <ul class="grid" aria-label="Books">
+      {#each shown as b (b.id)}
+        <li><button class="book" onclick={() => openBook(b.id)} disabled={b.locked} title={b.locked ? 'Locked by Audible. Only Audible\'s apps can play it.' : b.title}>
+          <span class="cover" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}
+            {#if b.finished}<span class="done" aria-label="Finished">✓</span>{/if}</span>
+          <b class="name">{b.title}</b>
+          <span class="by">{b.locked ? 'Locked by Audible' : b.author ?? KIND_NAME[b.kind]}</span>
+          {#if b.position > 30 && !b.finished}<span class="bar"><span style:width="{pct(b)}%"></span></span>{/if}
+        </button></li>
+      {/each}
+    </ul>
+  {:else}
+    <!-- One book -->
+    <button class="amp-btn small back" onclick={() => (openId = null)}>‹ Bookshelf</button>
+    <header class="head">
+      <span class="cover lg" style:background={book.cover ? `center/cover url("${book.cover}")` : undefined}>{book.cover ? '' : book.title.slice(0, 1)}</span>
+      <div class="meta">
+        <div class="amp-label">{KIND_NAME[book.kind]}{book.series ? ` · ${book.series}${book.series_index ? ` #${book.series_index}` : ''}` : ''}</div>
+        <h1 class="amp-display">{book.title}</h1>
+        <div class="by">{[book.author, book.narrator && `read by ${book.narrator}`].filter(Boolean).join(' · ')}</div>
+        <div class="dim">{hours(book.duration)} · {book.finished ? 'Finished' : `${hours(left(book))} left`} · {scriptLabel[book.transcript]}</div>
+      </div>
+      <MenuButton label="Options for {book.title}" title={book.title} items={bookMenu} />
+    </header>
+
+    <div class="controls">
+      <button class="amp-btn small" onclick={() => jump(-15)} aria-label="Back 15 seconds">−15</button>
+      <button class="amp-btn primary big" onclick={() => (playingThis ? player.toggle() : play())}>
+        <Icon name={playingThis ? 'pause' : 'play'} size={18} />
+        {playingThis ? 'Pause' : at(book) > 30 && !book.finished ? `Resume${chapterAt(at(book)) ? ` · ${chapterAt(at(book))!.title}` : ''}` : 'Play'}
+      </button>
+      <button class="amp-btn small" onclick={() => jump(30)} aria-label="Forward 30 seconds">+30</button>
+      <button class="amp-btn small" onclick={startMark}>Bookmark</button>
+    </div>
+    <div class="controls">
+      <label class="sel">Speed
+        <select class="amp-field" value={book.speed ?? 1} onchange={e => setSpeed(+e.currentTarget.value)}>
+          {#each SPEEDS as s}<option value={s}>{s}×</option>{/each}
+        </select></label>
+      <label class="sel">Sleep
+        <select class="amp-field" value="" onchange={e => { sleep(e.currentTarget.value); e.currentTarget.value = '' }}>
+          <option value="" disabled>Timer…</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">1 hour</option>
+          <option value="chapter">End of chapter</option><option value="off">Off</option>
+        </select></label>
+      <span class="bar wide"><span style:width="{pct(book)}%"></span></span>
+    </div>
+    {#if note}<p class="amp-help" role="status">{note}</p>{/if}
+
+    <div class="tabs" role="tablist" aria-label="Book">
+      {#each [['chapters', 'Chapters'], ['notes', `Notes${marks.length ? ` (${marks.length})` : ''}`], ['text', 'Read along'], ['summary', 'Summary']] as [id, name] (id)}
+        <button role="tab" aria-selected={tab === id} class:on={tab === id} onclick={() => (tab = id as typeof tab)}>{name}</button>
+      {/each}
+    </div>
+
+    {#if tab === 'chapters'}
+      <ol class="list">
+        {#each chapters as c (c.index)}
+          {@const now = nowAt >= c.start && nowAt < c.end}
+          <li class:now><button onclick={() => play(c.start)}><span class="n">{c.index + 1}</span><span class="t">{c.title}</span><span class="dim">{clock(c.end - c.start)}</span></button></li>
+        {:else}<li class="calm">No chapters yet. ☰ › Find chapters.</li>{/each}
+      </ol>
+    {:else if tab === 'notes'}
+      <ul class="list">
+        {#each marks as m (m.id)}
+          <li class="mark">
+            <button onclick={() => play(m.at)}><span class="n">{clock(m.at)}</span>
+              <span class="t">{#if m.quote}<q>{m.quote}</q>{/if}{#if m.note}<span class="mine">{m.note}</span>{/if}{#if !m.quote && !m.note}<span class="dim">Bookmark</span>{/if}</span></button>
+            <button class="x" aria-label="Remove bookmark at {clock(m.at)}" onclick={() => removeMark(m)}>✕</button>
+          </li>
+        {:else}<li class="calm">Press Bookmark while listening to save a moment and a note. Once the book is transcribed, the words just before it are saved with it.</li>{/each}
+      </ul>
+    {:else if tab === 'text'}
+      {#if textNote}<p class="amp-help">{textNote}</p>{/if}
+      {#if segments.length}
+        <div class="read">
+          {#each segments as s, i (i)}
+            <button class="seg" class:now={nowAt >= s.start && nowAt < s.end} onclick={() => play(s.start)}><span class="ts">{clock(s.start)}</span> {s.text}</button>
+          {/each}
+        </div>
+      {:else if !textNote}
+        <div class="calm"><b>{scriptLabel[book.transcript]}.</b>
+          <p>Transcribe it to read along, search what's said and export the text. Have the book as text (EPUB, TXT, PDF)? Matching it is faster and exact.</p>
+          <div class="acts"><button class="amp-btn primary" onclick={transcribe}>Transcribe</button><button class="amp-btn" onclick={() => { alignPath = ''; dialog = 'align' }}>Match with a text file…</button></div></div>
+      {/if}
+    {:else}
+      {#if summary}
+        <p>{summary.summary}</p>
+        {#if summary.points.length}<ul class="points">{#each summary.points as p}<li>{p}</li>{/each}</ul>{/if}
+      {:else}<p class="amp-help">{summaryNote || 'Making a summary…'}</p>{/if}
+    {/if}
+  {/if}
+</main>
+
+<AddFolderDialog open={adding} title="Add books" label="Folder with audiobooks or trainings" confirm="Add to Bookshelf"
+  note="Each M4B file, or each folder of MP3s, becomes one book. Nothing is copied or moved."
+  onclose={() => (adding = false)}
+  onpick={async p => { try { await call('bookshelf', 'add_folder', { path: p }); note = 'Looking for books in the background.' } catch (e) { note = notYet(e) ? soon('Adding books') : (e as Error).message } }} />
+
+<Dialog open={marking !== null} title="Bookmark at {clock(marking?.at ?? 0)}" onclose={() => (marking = null)}>
+  <label class="amp-help" for="bm-note">Note (optional)</label>
+  <textarea id="bm-note" class="amp-field" rows="3" bind:value={marking!.text} placeholder="What stood out?"></textarea>
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (marking = null)}>Cancel</button>
+    <button class="amp-btn primary" onclick={saveMark}>Save</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'align'} title="Match with a text file" onclose={() => (dialog = null)}>
+  <p class="amp-help">For a book read by a computer voice, or one you have as an e-book: AMP Verse lines the text up with the audio instead of transcribing it. It's faster and exact.</p>
+  <label class="amp-help" for="al-path">Text file on the computer or server (EPUB, TXT, PDF or Word)</label>
+  <input id="al-path" class="amp-field" bind:value={alignPath} placeholder="D:\Books\My book.epub" />
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={!alignPath.trim()} onclick={align}>Match</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'export'} title="Export" onclose={() => (dialog = null)}>
+  <span class="amp-label">Include</span>
+  {#each [['transcript', 'Transcript'], ['notes', 'Bookmarks and notes'], ['chapters', 'Chapters'], ['summary', 'Summary']] as [k, name] (k)}
+    <label class="check"><input type="checkbox" bind:checked={include[k as keyof typeof include]} /> {name}</label>
+  {/each}
+  <span class="amp-label">As</span>
+  {#each FORMATS as f (f.id)}
+    <label class="check"><input type="radio" name="fmt" value={f.id} bind:group={format} /> {f.name} <span class="dim">· {f.hint}</span></label>
+  {/each}
+  <p class="amp-help">For NotebookLM: save as Word, then in NotebookLM choose Add source › Upload. It can then make study guides, audio overviews and infographics from it.</p>
+  {#if exportNote}<p class="amp-help" role="status">{exportNote}</p>{/if}
+  {#snippet actions()}
+    <button class="amp-btn" onclick={toDrive}>Save to Google Drive</button>
+    <button class="amp-btn primary" onclick={doExport}>Save file</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'edit'} title="Edit details" onclose={() => (dialog = null)}>
+  {#each [['title', 'Title'], ['author', 'Author or speaker'], ['narrator', 'Read by'], ['series', 'Series']] as [k, name] (k)}
+    <label class="amp-help" for="ed-{k}">{name}</label>
+    <input id="ed-{k}" class="amp-field" bind:value={edit[k as 'title']} />
+  {/each}
+  <label class="amp-help" for="ed-kind">Kind</label>
+  <select id="ed-kind" class="amp-field" bind:value={edit.kind}>{#each Object.entries(KIND_NAME) as [id, name]}<option value={id}>{name}</option>{/each}</select>
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={!edit.title.trim()} onclick={saveEdit}>Save</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'remove'} title="Remove from Bookshelf" onclose={() => (dialog = null)}>
+  <p>Remove <b>{book?.title}</b> from Bookshelf? Its files stay where they are. Your notes for it are removed.</p>
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" onclick={remove}>Remove</button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .shelf { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px; }
+  .top { display: flex; gap: 8px; flex-wrap: wrap; }
+  .top :global(label) { flex: 1 1 220px; min-width: 0; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x mandatory; }
+  .cont { flex: none; width: 240px; scroll-snap-align: start; display: grid; grid-template-columns: 56px 1fr; gap: 4px 10px; align-items: center; padding: 10px; border-radius: var(--amp-radius); border: 1px solid var(--amp-line); background: var(--amp-panel); color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
+  .cont .t { display: flex; flex-direction: column; min-width: 0; font-size: 13px; color: var(--amp-text-muted); }
+  .cont .t b { color: var(--amp-text); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cont .bar { grid-column: 1 / -1; }
+  .grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
+  .book { width: 100%; display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
+  .book:disabled { opacity: .5; cursor: default; }
+  .cover { position: relative; display: grid; place-items: center; aspect-ratio: 1; width: 100%; border-radius: var(--amp-radius); background: linear-gradient(135deg, var(--amp-accent), var(--amp-accent-violet)); color: var(--amp-on-accent); font: 800 40px var(--amp-font-display); }
+  .cover.sm { width: 56px; font-size: 22px; grid-row: span 1; }
+  .cover.lg { width: 120px; flex: none; font-size: 48px; }
+  .done { position: absolute; right: 6px; bottom: 6px; width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center; font-size: 13px; background: var(--amp-ok); color: var(--amp-on-accent); }
+  .name { font-size: 14px; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .by { font-size: 13px; color: var(--amp-text-muted); }
+  .dim { font-size: 13px; color: var(--amp-text-dim); }
+  .bar { display: block; height: 4px; border-radius: 2px; background: var(--amp-field); overflow: hidden; }
+  .bar span { display: block; height: 100%; background: var(--amp-accent); }
+  .bar.wide { flex: 1 1 120px; align-self: center; }
+  .hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .hits button { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 0; border-radius: var(--amp-radius); background: var(--amp-panel); color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
+  .when { font-size: 12px; color: var(--amp-accent); font-weight: 600; }
+  .said { font-size: 14px; }
+  .back { align-self: flex-start; }
+  .head { display: flex; gap: 16px; align-items: flex-start; }
+  .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  h1 { margin: 0; font-size: 26px; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .big { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px; }
+  .sel { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--amp-text-muted); }
+  .sel select { padding: 6px 8px; font-size: 13px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--amp-line); overflow-x: auto; }
+  .tabs button { border: 0; background: none; color: var(--amp-text-muted); font: 600 14px var(--amp-font); padding: 10px 12px; border-bottom: 2px solid transparent; cursor: pointer; white-space: nowrap; }
+  .tabs button.on { color: var(--amp-text); border-bottom-color: var(--amp-accent); }
+  .list { list-style: none; margin: 0; padding: 0; }
+  .list li { border-top: 1px solid var(--amp-line); }
+  .list li > button:first-child { width: 100%; display: flex; gap: 12px; align-items: baseline; padding: 12px 6px; border: 0; background: none; color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
+  .list li.now > button { color: var(--amp-accent); }
+  .list .n { width: 64px; flex: none; color: var(--amp-text-dim); font-variant-numeric: tabular-nums; font-size: 13px; }
+  .list .t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .mark { display: flex; align-items: center; }
+  .mark q { color: var(--amp-text-soft); font-style: italic; }
+  .mine { color: var(--amp-text); }
+  .x { flex: none; width: 36px; height: 36px; border: 0; border-radius: 10px; background: none; color: var(--amp-text-dim); cursor: pointer; }
+  .read { display: flex; flex-direction: column; gap: 2px; font-size: 17px; line-height: 1.6; }
+  .seg { border: 0; background: none; color: var(--amp-text-soft); text-align: left; padding: 4px 6px; border-radius: var(--amp-radius-sm); cursor: pointer; font: inherit; }
+  .seg.now { color: var(--amp-text); background: var(--amp-selected); }
+  .ts { font-size: 11px; color: var(--amp-text-dim); font-variant-numeric: tabular-nums; }
+  .points { margin: 0; padding-left: 20px; }
+  .calm { color: var(--amp-text-muted); padding: 10px 4px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+  .calm p { margin: 0; }
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .check { display: flex; gap: 8px; align-items: center; padding: 2px 0; }
+  .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
+  textarea { resize: vertical; font: inherit; }
+  @media (max-width: 720px) {
+    .shelf { padding: 12px; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
+    .cover.lg { width: 96px; }
+    h1 { font-size: 22px; }
+  }
+</style>

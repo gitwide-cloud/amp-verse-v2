@@ -11,6 +11,7 @@ const probes = {
   cast: ['outputs', rows => rows.some(row => row.kind === 'obs')],
   dj: ['ai.plan', plan => plan.running === false],
   remote: ['control_status', status => status.on === false],
+  bookshelf: ['list', Array.isArray],
   podcasts: ['list', Array.isArray],
   downloader: ['providers', Array.isArray],
 }

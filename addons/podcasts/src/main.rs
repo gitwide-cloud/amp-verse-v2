@@ -1,6 +1,3 @@
 fn main() -> std::io::Result<()> {
-    amp_standalone::run(
-        "podcasts",
-        vec![Box::new(amp_podcasts::Podcasts::default())],
-    )
+    amp_standalone::run("podcasts", amp_addon_podcasts::engines())
 }

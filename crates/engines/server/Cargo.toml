@@ -22,6 +22,8 @@ base64="0.22"
 tempfile="3"
 rusqlite={version="0.41",features=["bundled","backup","fallible_uint"]}
 qrcode={version="0.14",default-features=false,features=["svg"]}
+mdns-sd = "0.17"
+if-addrs = "0.14"
 [target.'cfg(not(target_os="android"))'.dependencies]
 keyring={version="3",features=["windows-native","apple-native","sync-secret-service","crypto-rust"]}
 [dev-dependencies]

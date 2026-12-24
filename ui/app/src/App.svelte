@@ -4,6 +4,7 @@
   import Music from './screens/Music.svelte'
   import LibraryHub, { tabs, type Tab } from './screens/LibraryHub.svelte'
   import Podcasts from './screens/Podcasts.svelte'
+  import Bookshelf from './screens/Bookshelf.svelte'
   import Settings from './screens/Settings.svelte'
   import Dj from './screens/Dj.svelte'
   import Addons from './screens/Addons.svelte'
@@ -19,12 +20,13 @@
   import { skin } from './lib/skin.svelte'
   import { scans } from './lib/scans.svelte'
   import ScanChip from './components/ScanChip.svelte'
+  import OpenedFile from './components/OpenedFile.svelte'
   import ConnectionCover from './components/ConnectionCover.svelte'
   import { taskbarIcon } from './lib/taskbar.svelte'
 
   // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
   // them, then add-ons the user installed. Nothing that isn't installed shows up.
-  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'lab' | 'downloader' | 'addons' | 'settings' | 'addon'
+  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'bookshelf' | 'lab' | 'downloader' | 'addons' | 'settings' | 'addon'
   interface Item { id: Route, name: string, title: string, waiting?: string, href?: string, key?: string }
   const catalog: Record<Route, Item> = {
     music: { id: 'music', name: 'Music', title: 'PLAYER' },
@@ -33,6 +35,7 @@
     cast: { id: 'cast', name: 'Cast', title: 'CAST' },
     remote: { id: 'remote', name: 'Remote', title: 'REMOTE' },
     podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
+    bookshelf: { id: 'bookshelf', name: 'Bookshelf', title: 'BOOKSHELF' },
     lab: { id: 'lab', name: 'Lab', title: 'LAB' },
     downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER' },
     addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS' },
@@ -115,6 +118,8 @@
         <LibraryHub {tab} onstats={s => (waiting = s.waiting || null)} />
       {:else if route === 'podcasts'}
         <Podcasts />
+      {:else if route === 'bookshelf'}
+        <Bookshelf />
       {:else if route === 'addons'}
         <Addons />
       {:else if route === 'lab'}
@@ -136,12 +141,15 @@
   </div>
   {#if route !== 'music'}<PlayerBar />{/if}
 <ScanChip />
+<OpenedFile />
 <ConnectionCover />
 </div>
 
 <style>
+  /* Without the player bar (the Music screen), the page itself keeps clear of the phone's navigation bar. */
+  .app.no-bar { padding-bottom: var(--amp-safe-bottom); box-sizing: border-box; }
   /* Room for the phone's status bar: the app draws edge to edge on Android (see lib/safe-area.ts). */
-  .app { --amp-safe-top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); min-height: 100vh; display: flex; flex-direction: column; background: var(--amp-bg); }
+  .app { --amp-safe-top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); --amp-safe-bottom: var(--amp-user-safe-bottom, max(env(safe-area-inset-bottom, 0px), var(--amp-host-safe-bottom, 0px))); min-height: 100vh; display: flex; flex-direction: column; background: var(--amp-bg); }
   .shell { flex: 1; display: flex; flex-wrap: wrap; align-items: stretch; }
   nav {
     flex: 0 0 220px; background: var(--amp-panel); padding: calc(20px + var(--amp-safe-top)) 14px 20px;
@@ -174,7 +182,7 @@
     .chevron { width: 16px; height: 16px; fill: none; stroke: var(--amp-text-muted); stroke-width: 2.6; stroke-linecap: round; transition: transform var(--amp-dur) var(--amp-ease-in-out); }
     .chevron.open { transform: rotate(180deg); }
     .here { margin-left: auto; font-weight: 700; color: var(--amp-text-soft); }
-    .scrim { display: block; position: fixed; inset: 0; z-index: 29; border: 0; background: var(--amp-scrim); animation: fade-in var(--amp-dur) var(--amp-ease-out); }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 29; border: 0; background: var(--amp-scrim); animation: fade-in var(--amp-dur) var(--amp-ease-out); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
     nav {
       position: fixed; top: calc(var(--amp-topbar-h) + var(--amp-safe-top)); left: 0; right: 0; z-index: 30; min-height: 0;
       max-height: calc(85vh - var(--amp-topbar-h) - var(--amp-safe-top)); overflow-y: auto; padding: 14px 14px 18px;

@@ -36,11 +36,16 @@
 
   <div class="middle">
     <div class="transport" data-part="transport">
+      <button class="mode" class:on={player.shuffle} aria-label="Shuffle" aria-pressed={player.shuffle} title={player.shuffle ? 'Shuffle on' : 'Shuffle off'}
+        onclick={() => player.setShuffle(!player.shuffle).catch(() => {})}><Icon name="shuffle" size={16} /></button>
       <button aria-label="Previous" onclick={() => player.previous().catch(() => {})} disabled={idle}><Icon name="previous" size={18} /></button>
       <button class="main" aria-label={playing ? 'Pause' : 'Play'} onclick={() => player.toggle().catch(() => {})} disabled={idle}>
         <Icon name={playing ? 'pause' : 'play'} size={22} />
       </button>
       <button aria-label="Next" onclick={() => player.next().catch(() => {})} disabled={idle}><Icon name="next" size={18} /></button>
+      <button class="mode" class:on={player.repeat !== 'off'} title={player.repeat === 'off' ? 'Repeat off' : player.repeat === 'all' ? 'Repeat all' : 'Repeat one'}
+        aria-label={player.repeat === 'off' ? 'Repeat off' : player.repeat === 'all' ? 'Repeat all' : 'Repeat one'}
+        onclick={() => player.cycleRepeat().catch(() => {})}><Icon name={player.repeat === 'one' ? 'repeat-one' : 'repeat'} size={16} /></button>
     </div>
     <div class="seek" data-part="seek">
       <span class="time">{clock(shown)}</span>
@@ -62,8 +67,10 @@
 </section>
 
 <style>
+  .transport .mode { color: var(--amp-text-dim); }
+  .transport .mode.on { color: var(--amp-accent); }
   .skipped {
-    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px;
+    position: fixed; left: 50%; bottom: calc(96px + var(--amp-safe-bottom, 0px)); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px;
     padding: 8px 8px 8px 16px; border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text);
     box-shadow: var(--amp-shadow-menu); font-size: 14px; animation: rise var(--amp-dur) var(--amp-ease-out);
   }
@@ -72,7 +79,7 @@
   @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px) } }
   .bar {
     position: sticky; bottom: 0; z-index: 15; display: grid; grid-template-columns: minmax(180px, 1fr) minmax(280px, 2fr) minmax(140px, 1fr);
-    align-items: center; gap: 16px; padding: 10px 18px; background: var(--amp-panel); border-top: 1px solid var(--amp-line);
+    align-items: center; gap: 16px; padding: 10px 18px calc(10px + var(--amp-safe-bottom, 0px)); background: var(--amp-panel); border-top: 1px solid var(--amp-line);
   }
   .now { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .art-slot { display: flex; flex: none; }
@@ -105,10 +112,14 @@
   .thin { display: none; }
 
   @media (max-width: 720px) {
-    .bar { grid-template-columns: 1fr auto; padding: 8px 12px 10px; gap: 10px; }
-    img, .tile { width: 40px; height: 40px; }
+    /* Phones: a taller bar, about a tenth of the screen, that stays clear of the navigation buttons. */
+    .bar { grid-template-columns: 1fr auto; gap: 12px; padding: 10px 14px calc(10px + var(--amp-safe-bottom, 0px)); min-height: calc(clamp(76px, 11vh, 120px) + var(--amp-safe-bottom, 0px)); box-sizing: border-box; }
+    img, .tile { width: clamp(48px, 7vh, 72px); height: clamp(48px, 7vh, 72px); border-radius: 10px; }
+    .transport button.main { width: clamp(48px, 6.5vh, 64px); height: clamp(48px, 6.5vh, 64px); border-radius: 50%; }
+    .title { font-size: 16px; }
+    .artist { font-size: 14px; }
     .seek, .volume, .transport button:not(.main) { display: none; }
     .middle { order: 2; }
-    .thin { display: block; position: absolute; left: 0; bottom: 0; height: 3px; background: var(--amp-accent); }
+    .thin { display: block; position: absolute; left: 0; top: 0; height: 3px; background: var(--amp-accent); }
   }
 </style>

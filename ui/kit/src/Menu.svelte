@@ -144,6 +144,7 @@
   .scrim {
     position: absolute; inset: 0; width: 100%; border: 0; cursor: default;
     background: var(--amp-scrim); animation: fade-in var(--amp-dur-fast) var(--amp-ease-out);
+    backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75);
   }
   .sheet {
     position: fixed; display: flex; flex-direction: column;

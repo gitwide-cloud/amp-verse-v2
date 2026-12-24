@@ -7,6 +7,7 @@ import Engines from './routes/dev/engines/Engines.svelte'
 import KitPreview from './routes/dev/kit/KitPreview.svelte'
 import { boot, skipBoot } from './lib/boot'
 import { safeArea } from './lib/safe-area'
+import { registerServiceWorker } from './lib/pwa'
 
 const target = document.getElementById('app')!
 const path = location.pathname.replace(/\/$/, '')
@@ -15,3 +16,4 @@ if (path === '/dev/engines') { skipBoot(); mount(Engines, { target }) }
 // The screen preview uses a hash so every host serves it from "/" without a new route.
 else if (location.hash.startsWith('#/dev/kit')) { skipBoot(); mount(KitPreview, { target }) }
 else { safeArea(); mount(App, { target }); void boot() }
+registerServiceWorker()

@@ -11,6 +11,8 @@
   import NowPlaying from '../components/NowPlaying.svelte'
   import { call, listen } from '../lib/engine'
   import { player } from '../lib/player.svelte'
+  import { skips } from '../lib/skips.svelte'
+  import PlayAllBar from '../components/PlayAllBar.svelte'
   import { songInfos, type SongInfo } from '../lib/songs'
   import { tileColor } from '../lib/library'
 
@@ -20,6 +22,25 @@
     { id: 'podcasts', name: 'Podcasts' }, { id: 'queue', name: 'Up next', hint: 'The play queue' },
   ]
   import { installed } from '../lib/modules.svelte'
+
+  // The player's three mixing modes (the DJ add-on adds three Amped⚡ ones). A mode shapes how songs
+  // mix: crossfade length (Hype 3 s, Steady 6 s, Chill 10 s, like v1), and with player.set_mix_style
+  // (issue 126) the mix-in cues, filters and loudness. It never picks songs: playlists play in order,
+  // and a smart playlist picks the next song by energy to fit this mode (issue 128). Off plays gapless.
+  type Mix = 'off' | 'hype' | 'steady' | 'chill'
+  const MIXES: { id: Mix, name: string, fade: number }[] = [
+    { id: 'off', name: 'Off', fade: 0 }, { id: 'hype', name: 'Hype', fade: 3 },
+    { id: 'steady', name: 'Steady', fade: 6 }, { id: 'chill', name: 'Chill', fade: 10 },
+  ]
+  const MIX_KEY = 'amp.player.mix'
+  let mix: Mix = $state(readMix())
+  function readMix(): Mix { try { const v = localStorage.getItem(MIX_KEY); return MIXES.some(m => m.id === v) ? v as Mix : 'off' } catch { return 'off' } }
+  async function setMix(m: Mix) {
+    mix = m
+    try { localStorage.setItem(MIX_KEY, m) } catch { /* private mode */ }
+    try { await call('player', 'set_crossfade', { seconds: MIXES.find(x => x.id === m)!.fade }) } catch { note = 'Couldn\'t change how songs mix.' }
+    call('player', 'set_mix_style', { style: m }).catch(() => { /* older engines: the crossfade is enough */ })
+  }
   let view: View = $state('songs')
   // Podcasts has its own add-on screen; its episodes still play in this same player.
   const shownViews = views.filter(v => v.id !== 'podcasts')
@@ -61,7 +82,7 @@
   $effect(() => { view; query; player.queue; if (first) { first = false; void load(); return } const t = setTimeout(load, 160); return () => clearTimeout(t) })
   onMount(() => listen(['library.changed', 'playlists.changed', 'podcasts.changed'], () => load()))
 
-  const playSong = (i: number) => player.playSongs(songs.map(s => s.id), i).catch(fail)
+  const playSong = (i: number) => { const ids = skips.playable(songs.map(s => s.id), songs[i]!.id); return player.playSongs(ids, Math.max(0, ids.indexOf(songs[i]!.id))).catch(fail) }
   async function showList(l: { id: string, name: string }) {
     try { const d = await call<{ song_ids: string[] }>('playlists', 'get', { id: l.id }); openList = { id: l.id, name: l.name, ids: d.song_ids, rows: await songInfos(d.song_ids.slice(0, 200)) } } catch (e) { fail(e) }
   }
@@ -82,11 +103,17 @@
     <div class="bar">
       <ViewSwitch label="Show" value={view} options={shownViews} onchange={switchView} />
       {#if view !== 'queue'}<SearchField bind:value={query} placeholder="Search {views.find(v => v.id === view)?.name.toLowerCase()}" label="Search" />{/if}
+      <label class="mix" title="How songs flow into each other">Mix
+        <select class="amp-field" value={mix} onchange={e => setMix(e.currentTarget.value as Mix)} aria-label="Mix mode">
+          {#each MIXES as m}<option value={m.id}>{m.name}</option>{/each}
+        </select>
+      </label>
       <a class="more" href="#/library/{view === 'queue' ? 'songs' : view}">Open in Library ›</a>
     </div>
     {#if note}<p class="amp-error" role="status">{note}</p>{/if}
 
     {#if view === 'songs'}
+      {#if songs.length}<PlayAllBar {query} onerror={m => (note = m)} />{/if}
       {#if !songs.length}<p class="calm">{query ? `Nothing matches “${query}”.` : 'No music yet. Add a folder in Library → Folders.'}</p>{/if}
       <ul class="rows" data-part="list">
         {#each opened ? songs : songs.slice(0, FIRST_ROWS) as s, i (s.id)}
@@ -94,6 +121,7 @@
             <span class="tile" style:background={s.art ? `center/cover url("${s.art}")` : tileColor(s.id)}></span>
             <span class="t"><span class="title">{s.title}</span><span class="sub">{s.artist ?? 'Unknown artist'}</span></span>
             {#if player.song === s.id}<span class="eq" aria-label="Playing">▮▮▮</span>{/if}
+            {#if skips.has(s.id)}<span class="skipped">Skipped</span>{/if}
           </button></li>
         {/each}
       </ul>
@@ -148,6 +176,9 @@
 </main>
 
 <style>
+  .skipped { flex: none; font-size: 11px; font-weight: 700; color: var(--amp-warn); }
+  .mix { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--amp-text-muted); }
+  .mix select { font-size: 13px; padding: 6px 8px; }
   .music { flex: 1 1 600px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 18px; }
   .browser { background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
   .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

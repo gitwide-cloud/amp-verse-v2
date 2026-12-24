@@ -1,0 +1,396 @@
+use amp_engine_sdk::*;
+use async_trait::async_trait;
+use lofty::{
+    file::{AudioFile, TaggedFileExt},
+    tag::Accessor,
+};
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{Value as V, json};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+mod chapters;
+mod cover;
+mod quicktime;
+mod scan;
+const METHODS: &str = "add_folder list get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+#[derive(Default)]
+pub struct Bookshelf {
+    db: Option<Connection>,
+    scan: Option<tokio::task::JoinHandle<()>>,
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn bad() -> ApiError {
+    ApiError::new(
+        ErrorCode::BadParams,
+        "Check the book, chapter and bookmark fields.",
+    )
+}
+fn fail<T>(_: T) -> ApiError {
+    ApiError::new(ErrorCode::Failed, "Could not read or save Bookshelf data.")
+}
+fn missing() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "That book or bookmark was not found.")
+}
+fn dbpath(c: &Ctx) -> PathBuf {
+    c.data_dir().join("bookshelf.db")
+}
+#[async_trait]
+impl Engine for Bookshelf {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "bookshelf".parse().unwrap(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            methods: METHODS.split_whitespace().map(MethodSpec::local).collect(),
+            module: None,
+            topics: ["bookshelf.scan", "bookshelf.changed", "bookshelf.progress"]
+                .map(String::from)
+                .into(),
+            topic_permissions: Default::default(),
+            depends_on: vec![],
+        }
+    }
+    async fn start(&mut self, c: Ctx) -> Result<(), ApiError> {
+        std::fs::create_dir_all(c.data_dir()).map_err(fail)?;
+        let db = Connection::open(dbpath(&c)).map_err(fail)?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, data TEXT NOT NULL, tracks TEXT NOT NULL);").map_err(fail)?;
+        self.db = Some(db);
+        Ok(())
+    }
+    async fn stop(&mut self) {
+        if let Some(task) = self.scan.take() {
+            task.abort();
+        }
+        self.db = None;
+    }
+    async fn handle(&mut self, r: Request, c: &Ctx) -> Outcome {
+        if r.method == "play" {
+            let params = match self.play_params(r.params, c, now()) {
+                Ok(p) => p,
+                Err(e) => return Outcome::Error(e),
+            };
+            return c.ask("player", "play", params).await;
+        }
+        match self.call(&r.method, r.params, c) {
+            Ok(v) => Outcome::Ok(v),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+}
+impl Bookshelf {
+    fn play_params(&mut self, p: V, c: &Ctx, clock: u64) -> Result<V, ApiError> {
+        let data = self.call("get", p.clone(), c)?;
+        let book = &data["book"];
+        if book["locked"] == true {
+            return Err(ApiError::new(ErrorCode::Denied, "Locked by Audible."));
+        }
+        let id = book["id"].as_str().ok_or_else(bad)?;
+        let tracks: String = self
+            .db
+            .as_ref()
+            .ok_or_else(bad)?
+            .query_row("SELECT tracks FROM books WHERE id=?", [id], |row| {
+                row.get(0)
+            })
+            .map_err(fail)?;
+        let tracks: V = serde_json::from_str(&tracks).map_err(fail)?;
+        let duration = book["duration"].as_f64().ok_or_else(bad)?;
+        let position = book["position"].as_f64().ok_or_else(bad)?;
+        let seconds = if let Some(from) = p.get("from") {
+            from.as_f64().ok_or_else(bad)?
+        } else if position >= duration {
+            0.
+        } else if book["last_played"]
+            .as_u64()
+            .is_some_and(|last| clock.saturating_sub(last) > 600)
+        {
+            (position - 5.).max(0.)
+        } else {
+            position
+        };
+        if !(0.0..duration).contains(&seconds) {
+            return Err(bad());
+        }
+        Ok(
+            json!({"book":{"source":format!("book:{id}"),"title":book["title"],"speed":book["speed"].as_f64().unwrap_or(1.),"duration":duration,"tracks":tracks,"chapters":data["chapters"],"seconds":seconds}}),
+        )
+    }
+    fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
+        let db = self.db.as_ref().ok_or_else(|| fail(()))?;
+        if m == "add_folder" {
+            if self.scan.as_ref().is_some_and(|t| !t.is_finished()) {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "A shelf scan is already running.",
+                ));
+            }
+            let path = PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
+            if !path.is_absolute() || !path.is_dir() {
+                return Err(bad());
+            }
+            let ctx = c.clone();
+            let job = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+                .to_string();
+            let result = json!({"job":job});
+            self.scan = Some(tokio::spawn(scan::run(path, ctx, job)));
+            return Ok(result);
+        }
+        if m == "list" {
+            let mut stmt=db.prepare("SELECT json_extract(data,'$.book') FROM books ORDER BY (json_extract(data,'$.book.position')>0 AND NOT json_extract(data,'$.book.finished')) DESC,json_extract(data,'$.book.last_played') DESC,json_extract(data,'$.book.added') DESC,id").map_err(fail)?;
+            let q = p["query"].as_str().unwrap_or_default().to_lowercase();
+            let mut out = vec![];
+            // Reserve room for metadata inside the 1 MiB add-on frame. get always carries the cover.
+            let mut artwork_budget = 512 * 1024usize;
+            for row in stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(fail)?
+            {
+                let mut b: V = serde_json::from_str(&row.map_err(fail)?).map_err(fail)?;
+                if (p["kind"].is_null() || p["kind"] == b["kind"])
+                    && ["title", "author", "series", "narrator"].iter().any(|k| {
+                        b[k].as_str()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&q)
+                    })
+                {
+                    if let Some(url) = b["cover"].as_str() {
+                        if let Some(left) = artwork_budget.checked_sub(url.len()) {
+                            artwork_budget = left
+                        } else {
+                            b["cover"] = V::Null
+                        }
+                    }
+                    out.push(b)
+                }
+            }
+            return Ok(V::Array(out));
+        }
+        let id = p["id"].as_str().ok_or_else(bad)?;
+        let raw: String = db
+            .query_row("SELECT data FROM books WHERE id=?", [id], |r| r.get(0))
+            .optional()
+            .map_err(fail)?
+            .ok_or_else(missing)?;
+        let mut data: V = serde_json::from_str(&raw).map_err(fail)?;
+        let mut result = V::Null;
+        let book = &mut data["book"];
+        let duration = book["duration"].as_f64().ok_or_else(bad)?;
+        let time = |v: &V| {
+            v.as_f64()
+                .filter(|n| (0.0..=duration).contains(n))
+                .ok_or_else(bad)
+        };
+        match m {
+            "get" => return Ok(data),
+            "remove" => {
+                db.execute("DELETE FROM books WHERE id=?", [id])
+                    .map_err(fail)?;
+            }
+            "set" => {
+                for k in [
+                    "title",
+                    "author",
+                    "series",
+                    "narrator",
+                    "kind",
+                    "visibility",
+                    "series_index",
+                    "speed",
+                ] {
+                    if let Some(v) = p.get(k) {
+                        let ok = match k {
+                            "title" => v.as_str().is_some_and(|s| !s.trim().is_empty()),
+                            "kind" => matches!(
+                                v.as_str(),
+                                Some("audiobook" | "training" | "speech" | "tts")
+                            ),
+                            "visibility" => {
+                                matches!(v.as_str(), Some("public" | "private" | "unlisted"))
+                            }
+                            "speed" => v.as_f64().is_some_and(|x| (0.5..=3.).contains(&x)),
+                            "series_index" => v.is_null() || v.is_number(),
+                            _ => v.is_null() || v.is_string(),
+                        };
+                        if !ok {
+                            return Err(bad());
+                        }
+                        book[k] = v.clone();
+                    }
+                }
+            }
+            "set_finished" => book["finished"] = json!(p["finished"].as_bool().ok_or_else(bad)?),
+            "set_position" => {
+                let t = time(&p["position"])?;
+                book["position"] = json!(t);
+                book["last_played"] = json!(now());
+                book["finished"] = json!(t >= duration * 0.98 || (t > 0. && duration - t <= 60.));
+            }
+            "bookmark" => {
+                let at = time(p.get("at").unwrap_or(&book["position"]))?;
+                let key: i64 = db
+                    .query_row("SELECT random()", [], |r| r.get(0))
+                    .map_err(fail)?;
+                result = json!({"at":at,"id":key.to_string(),"note":p["note"].as_str().unwrap_or(""),"quote":"","created":now()});
+                let marks = data["bookmarks"].as_array_mut().ok_or_else(bad)?;
+                marks.push(result.clone());
+                marks.sort_by(|a, b| {
+                    a["at"]
+                        .as_f64()
+                        .partial_cmp(&b["at"].as_f64())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            }
+            "update_bookmark" | "remove_bookmark" => {
+                let marks = data["bookmarks"].as_array_mut().ok_or_else(bad)?;
+                let i = marks
+                    .iter()
+                    .position(|b| b["id"] == p["bookmark"])
+                    .ok_or_else(missing)?;
+                if m == "remove_bookmark" {
+                    marks.remove(i);
+                } else {
+                    marks[i]["note"] = json!(p["note"].as_str().ok_or_else(bad)?);
+                }
+            }
+            "set_chapter" => {
+                let chapters = data["chapters"].as_array_mut().ok_or_else(bad)?;
+                let i = p["index"]
+                    .as_u64()
+                    .and_then(|x| usize::try_from(x).ok())
+                    .filter(|i| *i < chapters.len())
+                    .ok_or_else(bad)?;
+                if let Some(v) = p.get("start") {
+                    let t = time(v)?;
+                    if i == 0
+                        || t <= time(&chapters[i - 1]["start"])?
+                        || t >= time(&chapters[i]["end"])?
+                    {
+                        return Err(bad());
+                    }
+                    chapters[i - 1]["end"] = v.clone();
+                    chapters[i]["start"] = v.clone();
+                }
+                if let Some(v) = p.get("title") {
+                    chapters[i]["title"] = json!(v.as_str().ok_or_else(bad)?);
+                }
+                chapters[i]["source"] = json!("edited");
+            }
+            _ => {
+                return Err(ApiError::new(
+                    ErrorCode::NotImplemented,
+                    "Unknown Bookshelf method.",
+                ));
+            }
+        }
+        if m != "remove" {
+            db.execute(
+                "UPDATE books SET data=? WHERE id=?",
+                rusqlite::params![data.to_string(), id],
+            )
+            .map_err(fail)?;
+        }
+        if m == "set_position" {
+            let chapter = data["chapters"]
+                .as_array()
+                .and_then(|a| {
+                    a.iter()
+                        .rposition(|ch| ch["start"].as_f64() <= p["position"].as_f64())
+                })
+                .unwrap_or(0);
+            c.announce(
+                "bookshelf.progress",
+                json!({"id":id,"position":p["position"],"chapter":chapter}),
+            );
+        }
+        c.announce("bookshelf.changed", json!({"id":id}));
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    #[tokio::test]
+    async fn shelf_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Training");
+        std::fs::create_dir(&dir).unwrap();
+        let mut wav=b"RIFF\xa4\x3e\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x80\x3e\0\0".to_vec();
+        wav.resize(16044, 0);
+        for i in 1..=12 {
+            std::fs::write(dir.join(format!("Part {i}.wav")), &wav).unwrap();
+        }
+        std::fs::write(dir.join("Locked.aax"), []).unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("bookshelf".parse().unwrap(), tmp.path().join("profile"));
+        let mut shelf = Bookshelf::default();
+        shelf.start(ctx.clone()).await.unwrap();
+        shelf.call("add_folder", json!({"path":dir}), &ctx).unwrap();
+        shelf.scan.take().unwrap().await.unwrap();
+        let books = shelf.call("list", json!({}), &ctx).unwrap();
+        let rows = books.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r["locked"] == true));
+        let b = rows.iter().find(|r| r["locked"] == false).unwrap();
+        assert_eq!(b["visibility"], "private");
+        assert_eq!(b["files"], 12);
+        let id = &b["id"];
+        shelf
+            .call("set_position", json!({"id":id,"position":4}), &ctx)
+            .unwrap();
+        let mark = shelf
+            .call("bookmark", json!({"id":id,"note":"first"}), &ctx)
+            .unwrap();
+        shelf.stop().await;
+        shelf.start(ctx.clone()).await.unwrap();
+        let data = shelf.call("get", json!({"id":id}), &ctx).unwrap();
+        assert_eq!(data["chapters"][1]["title"], "Part 2");
+        assert_eq!(data["bookmarks"][0], mark);
+        assert_eq!(data["book"]["position"], 4.0);
+        let last = data["book"]["last_played"].as_u64().unwrap();
+        let resume = |t| json!({"id":id,"from":t});
+        assert_eq!(
+            shelf
+                .play_params(json!({"id":id}), &ctx, last + 600)
+                .unwrap()["book"]["seconds"],
+            4.
+        );
+        assert_eq!(
+            shelf
+                .play_params(json!({"id":id}), &ctx, last + 601)
+                .unwrap()["book"]["seconds"],
+            0.
+        );
+        assert_eq!(
+            shelf.play_params(resume(7.), &ctx, last + 601).unwrap()["book"]["seconds"],
+            7.
+        );
+        let locked = rows.iter().find(|r| r["locked"] == true).unwrap();
+        assert_eq!(
+            shelf
+                .play_params(json!({"id":locked["id"]}), &ctx, last)
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+        assert!(
+            shelf
+                .call("set_chapter", json!({"id":id,"index":2,"start":10}), &ctx)
+                .is_err()
+        );
+        shelf.call("remove", json!({"id":id}), &ctx).unwrap();
+        assert!(dir.join("Part 1.wav").exists());
+    }
+}

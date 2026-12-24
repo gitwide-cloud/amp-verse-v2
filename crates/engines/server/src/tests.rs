@@ -460,6 +460,7 @@ async fn paired_lan_controls_require_target_consent_and_keep_dj_optional() {
         send("player", "state", json!({})).await.unwrap()["state"],
         "stopped"
     );
+    assert!(send("player", "settings", json!({})).await.unwrap()["volume"].is_number());
     host.install(amp_dj::Dj::default).await.unwrap();
     send("dj", "set_crossfader", json!({"value":0.25}))
         .await
@@ -542,5 +543,72 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
             .unwrap_err()
             .code,
         ErrorCode::Denied
+    );
+}
+
+#[test]
+fn mobile_vault_rejects_wrong_device_and_corrupt_secrets() {
+    use sha2::{Digest, Sha256};
+    let key = auth::device_key().unwrap();
+    let id = format!("{:x}", Sha256::digest(key.verifying_key().as_bytes()));
+    let encoded = STANDARD.encode(key.to_bytes());
+    assert!(restore_device_key(&id, encoded.clone()).is_ok());
+    assert!(restore_device_key("other", encoded).is_err());
+    assert!(restore_device_key(&id, "invalid".into()).is_err());
+}
+
+#[tokio::test]
+async fn signed_controller_and_admin_are_distinct_and_revocable() {
+    let profile = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), profile.path().to_path_buf());
+    let mut host = Server::new(true);
+    host.auth = Some(auth::Auth::open(profile.path()).unwrap());
+    let key = auth::device_key().unwrap();
+    let id = host
+        .registry()
+        .unwrap()
+        .register(
+            &STANDARD.encode(key.verifying_key().to_bytes()),
+            Some("Test phone"),
+            now(),
+        )
+        .unwrap();
+    let addr = "192.168.0.2:18791".parse().unwrap();
+    let packet = |m: &str, p: Value| auth::sign(&key, &id, m, p, now());
+    fake.replies.lock().unwrap().extend([
+        ("remote.apply_control".into(), Outcome::Ok(Value::Null)),
+        ("core.settings.set".into(), Outcome::Ok(Value::Null)),
+    ]);
+    let settings = json!({"engine":"core","method":"settings.set","params":{"engine":"ui","value":{"theme":"light"}}});
+    assert!(
+        host.incoming(&ctx, addr, &packet("admin", settings.clone()))
+            .await
+            .is_err()
+    );
+    let control = json!({"engine":"player","method":"pause","params":{}});
+    host.incoming(&ctx, addr, &packet("control", control.clone()))
+        .await
+        .unwrap();
+    assert_eq!(fake.calls.lock().unwrap()[0].params["controller"], true);
+    let password = json!({"password":format!("test-{}",rand::random::<u128>())});
+    host.incoming(&ctx, addr, &packet("admin_claim", password.clone()))
+        .await
+        .unwrap();
+    assert!(
+        host.incoming(&ctx, addr, &packet("admin_claim", password))
+            .await
+            .is_err()
+    );
+    host.incoming(&ctx, addr, &packet("admin", settings))
+        .await
+        .unwrap();
+    host.incoming(&ctx, addr, &packet("unpair", json!({})))
+        .await
+        .unwrap();
+    assert!(
+        host.incoming(&ctx, addr, &packet("control", control))
+            .await
+            .is_err()
     );
 }

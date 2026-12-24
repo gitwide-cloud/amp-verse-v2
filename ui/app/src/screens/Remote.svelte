@@ -3,6 +3,7 @@
   // left; requests and control from your own devices on the right.
   import { onMount } from 'svelte'
   import { MenuButton, type MenuItem } from '@amp/kit'
+  import ServerControl from '../components/remote/ServerControl.svelte'
   import type { Link, Switches, Waiting } from '@amp/api/remote'
   import type { Song } from '@amp/api/library'
   import Toggle from '../components/Toggle.svelte'
@@ -138,6 +139,8 @@
     </div>
   </header>
   {#if note}<p class="note" role="status">{note}</p>{/if}
+
+  <ServerControl {say} />
 
   <div class="split">
     <div class="col">

@@ -1,4 +1,4 @@
-use crate::{bad, failed, missing};
+use crate::{Folder, bad, failed, missing, save_error};
 use amp_engine_sdk::ApiError;
 use amp_library_data::{Playlist, catalog_db, coordination};
 use std::{
@@ -29,7 +29,7 @@ fn checked(path: &Path, directory: bool) -> Result<(), ApiError> {
     }
 }
 
-fn directory(root: &Path) -> Result<PathBuf, ApiError> {
+pub(super) fn directory(root: &Path) -> Result<PathBuf, ApiError> {
     let metadata = root.join("ampdj");
     checked(&metadata, true)?;
     let path = metadata.join("playlists");
@@ -71,36 +71,36 @@ fn read(root: &Path, path: &Path) -> Result<Playlist, ApiError> {
     })
 }
 
-pub fn list(root: &Path) -> Result<Vec<(String, String)>, ApiError> {
+pub fn list(root: &Folder) -> Result<Vec<(String, String)>, ApiError> {
     // One malformed document or sync tombstone must not hide other playlists.
-    Ok(documents(root)?
+    Ok(documents(&root.storage)?
         .into_iter()
         .filter_map(|(id, path)| read(root, &path).ok().map(|playlist| (id, playlist.name)))
         .collect())
 }
 
-pub fn load(root: &Path, id: &str) -> Result<Playlist, ApiError> {
-    read(root, &existing(root, id)?)
+pub fn load(root: &Folder, id: &str) -> Result<Playlist, ApiError> {
+    read(root, &existing(&root.storage, id)?)
 }
 
-pub fn save(root: &Path, id: Option<&str>, playlist: &Playlist) -> Result<String, ApiError> {
+pub fn save(root: &Folder, id: Option<&str>, playlist: &Playlist) -> Result<String, ApiError> {
     let (key, path) = if let Some(id) = id {
-        (id.to_owned(), existing(root, id)?)
+        (id.to_owned(), existing(&root.storage, id)?)
     } else {
         let key = coordination::token();
-        let path = directory(root)?.join(format!("{key}.json"));
+        let path = directory(&root.storage)?.join(format!("{key}.json"));
         (key, path)
     };
     playlist
-        .save_in_library(&path, root)
-        .map_err(|_| failed())?;
+        .save_with_storage(&path, root, &root.storage)
+        .map_err(save_error)?;
     Ok(key)
 }
 
-pub fn delete(root: &Path, id: &str) -> Result<(), ApiError> {
-    let path = existing(root, id)?;
+pub fn delete(root: &Folder, id: &str) -> Result<(), ApiError> {
+    let path = existing(&root.storage, id)?;
     read(root, &path)?;
-    Playlist::delete(&path, root).map_err(|_| failed())
+    Playlist::delete(&path, &root.storage).map_err(save_error)
 }
 
 #[cfg(test)]
@@ -110,7 +110,10 @@ mod tests {
     #[test]
     fn legacy_document_renames_in_place_and_deletes_with_tombstone() {
         let library = tempfile::tempdir().unwrap();
-        let root = library.path();
+        let root = &Folder {
+            music: library.path().into(),
+            storage: library.path().into(),
+        };
         let dir = root.join("ampdj/playlists");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("legacy list.json");
@@ -136,7 +139,10 @@ mod tests {
     #[test]
     fn client_id_cannot_escape_playlist_folder() {
         let library = tempfile::tempdir().unwrap();
-        let root = library.path();
+        let root = &Folder {
+            music: library.path().into(),
+            storage: library.path().into(),
+        };
         let path = root.join("outside.json");
         let bytes = br#"{"name":"Outside","version":1,"tracks":[]}"#;
         fs::write(&path, bytes).unwrap();
