@@ -21,6 +21,7 @@ mod paired;
 mod scans;
 pub use scans::set_scan_logger;
 mod search;
+mod uploads;
 mod visibility;
 pub mod wire;
 use amp_engine_sdk::*;
@@ -347,6 +348,15 @@ impl LibraryEngine {
             "download" | "downloads" | "remove_download" | "download_path" | "download_finished"
         ) {
             return self.offline(&req, ctx);
+        }
+        if matches!(req.method.as_str(), "register_upload" | "forget_upload") {
+            if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Only Server manages incoming songs.",
+                ));
+            }
+            return self.upload_change(ctx, &req.method, &req.params);
         }
         if req.method == "has_songs" {
             if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server") {
@@ -955,6 +965,8 @@ impl Engine for LibraryEngine {
                 "publish_catalog",
                 "sync_catalog",
                 "cached_catalog",
+                "register_upload",
+                "forget_upload",
                 "has_songs",
                 "apply_analysis",
                 "undo_analysis",
@@ -994,6 +1006,8 @@ impl Engine for LibraryEngine {
                         | "publish_catalog"
                         | "book_roots"
                         | "has_songs"
+                        | "register_upload"
+                        | "forget_upload"
                         | "skipped"
                         | "share_catalog"
                         | "scan_apply"

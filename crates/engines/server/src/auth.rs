@@ -261,6 +261,13 @@ impl Auth {
         rows.collect::<rusqlite::Result<_>>().map_err(unavailable)
     }
 
+    pub(super) fn device_name(&self, id: &str) -> Result<String> {
+        self.connect()?.query_row(
+            "SELECT COALESCE(name,'') FROM devices LEFT JOIN controllers USING(id) WHERE id=?1 AND revoked=0",
+            [id],|row|row.get(0)
+        ).map_err(unavailable)
+    }
+
     pub fn devices(&self) -> Value {
         self.list().map(Value::Array).unwrap_or(Value::Null)
     }

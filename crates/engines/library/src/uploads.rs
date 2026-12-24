@@ -1,0 +1,110 @@
+//! Register a single verified server copy without rescanning the entire folder.
+use super::*;
+
+impl LibraryEngine {
+    pub(super) fn upload_change(
+        &mut self,
+        ctx: &Ctx,
+        method: &str,
+        p: &Value,
+    ) -> Result<Value, ApiError> {
+        let root = ctx
+            .data_dir()
+            .parent()
+            .ok_or_else(bad)?
+            .join("server/received-music");
+        let folder = root.canonicalize().map_err(|_| missing())?;
+        let name = p["file"]
+            .as_str()
+            .filter(|s| !s.contains(['/', '\\', ':']) && !s.starts_with('.'))
+            .ok_or_else(bad)?;
+        let path = folder.join(name);
+        let known = self
+            .index
+            .locations
+            .iter()
+            .position(|l| l.root == folder && l.relative == Path::new(name));
+        if method == "forget_upload" {
+            if path.try_exists().map_err(|_| failed())? {
+                return Err(bad());
+            }
+            self.cancel_scan(None, Some(&folder));
+            if let Some(i) = known {
+                let removed = self.index.locations.swap_remove(i);
+                self.index.library.tracks.swap_remove(i);
+                self.index.docs.swap_remove(i);
+                self.index.ids.remove(&removed.id);
+                if let Some(other) = self.index.locations.get(i) {
+                    self.index.ids.insert(other.id.clone(), i);
+                }
+                self.shared_order = None;
+                ctx.announce(
+                    "library.changed",
+                    Changed {
+                        added: vec![],
+                        changed: vec![],
+                        removed: vec![removed.id],
+                    },
+                );
+            }
+            return Ok(Value::Null);
+        }
+        if !self.folders.contains_key(&folder)
+            || path.canonicalize().map_err(|_| missing())? != path
+        {
+            return Err(bad());
+        }
+        if let Some(i) = known {
+            return Ok(json!({"id":self.index.locations[i].id}));
+        }
+        let meta = path.symlink_metadata().map_err(|_| missing())?;
+        if !meta.is_file() {
+            return Err(bad());
+        }
+        data::storage::register(&folder);
+        let mut preparation = data::preparation::load(&path).map_err(|_| failed())?;
+        data::genres::read_embedded(&path, &mut preparation);
+        let id = data::song_registry::registered_id(&preparation)
+            .map(str::to_owned)
+            .or_else(|| analysis::moved_id(&preparation))
+            .unwrap_or_else(|| data::song_registry::legacy_id(&path.to_string_lossy()));
+        if self.index.ids.contains_key(&id) {
+            return Err(bad());
+        }
+        let title = preparation
+            .extensions
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| p["title"].as_str())
+            .unwrap_or(name)
+            .to_owned();
+        let loc = Location {
+            art: None,
+            folder: folder.clone(),
+            root: folder,
+            relative: name.into(),
+            id: id.clone(),
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        };
+        self.index.insert(
+            data::Track {
+                path: name.into(),
+                title,
+                preparation,
+            },
+            loc,
+        );
+        self.shared_order = None;
+        ctx.announce(
+            "library.changed",
+            Changed {
+                added: vec![id.clone()],
+                changed: vec![],
+                removed: vec![],
+            },
+        );
+        Ok(json!({"id":id}))
+    }
+}

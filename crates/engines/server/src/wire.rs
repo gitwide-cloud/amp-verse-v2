@@ -123,3 +123,33 @@ pub struct Grant {
 pub struct AcceptCommands {
     pub on: bool,
 }
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UploadSong {
+    pub id: String,
+}
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UploadPage {
+    #[ts(optional)]
+    pub offset: Option<u32>,
+    #[ts(optional)]
+    pub limit: Option<u32>,
+}
+#[derive(Serialize, TS)]
+pub struct UploadedSong {
+    pub id: String,
+    pub song_id: String,
+    pub title: String,
+    pub size: u64,
+    pub device: String,
+    pub name: String,
+    pub uploaded_at: u64,
+}
+#[derive(Serialize, TS)]
+pub struct UploadReceipt {
+    pub id: String,
+    pub song_id: String,
+    pub analysis_queued: bool,
+}

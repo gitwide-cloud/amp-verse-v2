@@ -295,6 +295,15 @@ dj.ai.plan and dj.ai.requests mirror plan and requests. Request history is local
 
 ## Phase J — Server
 
+### Paired music contributions
+
+- Client LocalUi calls `server.upload_song {id}` with a local Library song id. The 600-second timeout covers all chunks. `server.upload_progress {id,bytes,total}` counts acknowledged bytes. The reply is `{id,song_id,analysis_queued}`. The first id identifies the managed copy. Use the returned server `song_id` with `genius.result {id: song_id}` over the existing relay. Genius receives an automatic normal priority analysis request through Core after Library registration. A false queue flag means the file was saved but Genius did not accept the job.
+- Each `music_chunk` uses the pinned pairing transport and signed device request with nonce and timestamp. Only authenticated LAN partners or controllers can contribute. No Companion, Guest, Discord or add-on upload method exists. The client sends sequential 256 KiB chunks with a server-generated transfer id after the first chunk. The receiver checks final SHA-256 and probes for a playable audio block. Current bounds are 256 MiB per song, eight pending transfers (one per device), a 180-second inactivity limit on the next request, and 10 GiB for managed uploads. Allowed extensions are mp3, wav, flac, m4a, ogg, aac and opus.
+- The server stores verified copies in its own `engines/server/received-music` folder. Server calls `library.add_folder` with scanning off, then the engine-only `library.register_upload {file,title}` returns `{id}`. Only Server can invoke this method and `library.forget_upload {file}` (5 seconds each). No user-supplied destination path is accepted.
+- Server LocalUi alone can call `server.uploads {offset?,limit?}` (defaults 0 and 100, maximum 500 rows) to get `[{id,song_id,title,size,device,name,uploaded_at}]` in reverse date order. Size is bytes. Time is Unix seconds. Device is the verified pairing identity. Name is the display label from the pairing record, if present. Attribution stays in the server database and does not travel in the media or catalog.
+- Server LocalUi alone can call `server.delete_upload {id}` to remove that recorded, unchanged copy and its Library row. Returns null. Both management calls have a 130-second timeout. Neither is a wire or remote administration command. Originals on the sending device are untouched.
+
+
 Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi only. Only server can call incoming, and only genius can call genius_request, has_song and has_songs. The browser console remains loopback HTTP on port 18790. Device requests use a separate TLS 1.3 JSON Lines channel on 127.0.0.1:18791 unless AMP_PAIR_BIND selects a private interface and port. This protocol is not a public web endpoint. No router settings are changed.
 
 | Server method | Input | Result |
