@@ -142,3 +142,56 @@ async fn v1_smart_reads_and_preview() {
     call(&c, "delete", key).await;
     assert_eq!(Settings::load(root).unwrap().playlists.len(), 1);
 }
+
+#[tokio::test]
+async fn private_storage_keeps_music_paths_and_playlists_separate() {
+    let (dir, core, _) = fixture();
+    let music = dir.path().canonicalize().unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("playlists".parse().unwrap(), profile.path().into());
+    let local = ctx
+        .data_dir()
+        .join(data::song_registry::legacy_id(&music.to_string_lossy()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&music, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(&local).unwrap();
+    let id = call(&ctx, "create", json!({"name":"Worship"})).await["id"].clone();
+    let ids: Vec<_> = scan(&music)
+        .unwrap()
+        .tracks
+        .iter()
+        .map(|t| track_id(&music, t).unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    call(&ctx, "add", json!({"id":id,"song_ids":ids})).await;
+    call(&ctx, "rename", json!({"id":id,"name":"Updated"})).await;
+    let rows = call(&ctx, "list", json!({})).await;
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(row["name"], "Updated");
+    assert_eq!(row["folder"], json!(music));
+    assert!(local.join("ampdj").exists());
+    assert!(!music.join("ampdj").exists());
+    call(&ctx, "delete", json!({"id":id})).await;
+    let remaining = call(&ctx, "list", json!({})).await;
+    assert!(
+        !remaining
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == id)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&music, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
