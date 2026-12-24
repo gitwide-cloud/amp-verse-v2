@@ -197,8 +197,8 @@ impl Auth {
     pub(super) fn controller_media(&self, id: &str) -> Result<bool> {
         self.connect()?
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM controller_media JOIN devices USING(id)
-             JOIN controllers USING(id) WHERE id=?1 AND enabled=1 AND revoked=0)",
+                "SELECT EXISTS(SELECT 1 FROM devices JOIN controllers USING(id)
+             LEFT JOIN controller_media USING(id) WHERE id=?1 AND COALESCE(enabled,1)=1 AND revoked=0)",
                 [id],
                 |row| row.get(0),
             )
@@ -243,7 +243,7 @@ impl Auth {
     fn list(&self) -> Result<Vec<Value>> {
         let db = self.connect()?;
         let mut stmt = db
-            .prepare("SELECT id,paired_at,last_sync,revoked,last_seen,COALESCE(name,''),COALESCE(role,'partner'),COALESCE(enabled,0) FROM devices LEFT JOIN controllers USING(id) LEFT JOIN controller_media USING(id) ORDER BY paired_at,id")
+            .prepare("SELECT id,paired_at,last_sync,revoked,last_seen,COALESCE(name,''),COALESCE(role,'partner'),(controllers.id IS NOT NULL AND revoked=0 AND COALESCE(enabled,1)=1) FROM devices LEFT JOIN controllers USING(id) LEFT JOIN controller_media USING(id) ORDER BY paired_at,id")
             .map_err(unavailable)?;
         let rows = stmt
             .query_map([], |row| {
