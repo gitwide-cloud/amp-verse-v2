@@ -8,6 +8,18 @@ pub struct Play {
     pub queue_index: Option<usize>,
 }
 #[derive(Clone, Deserialize, TS)]
+pub struct SkipSegment {
+    pub start: f64,
+    pub end: f64,
+    pub confidence: f64,
+}
+#[derive(Deserialize, TS)]
+pub struct SkipSegments {
+    #[ts(optional)]
+    pub episode: Option<String>,
+    pub segments: Vec<SkipSegment>,
+}
+#[derive(Clone, Deserialize, TS)]
 pub struct PlayEpisode {
     pub episode: String,
     pub path: String,

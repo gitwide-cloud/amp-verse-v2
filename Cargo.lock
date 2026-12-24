@@ -561,6 +561,7 @@ name = "amp-podcasts"
 version = "2.0.0-alpha.5"
 dependencies = [
  "amp-engine-sdk",
+ "amp-pcm",
  "amp-search",
  "async-trait",
  "http",

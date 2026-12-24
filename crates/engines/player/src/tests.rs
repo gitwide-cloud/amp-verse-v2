@@ -526,3 +526,94 @@ async fn list_modes_never_reintroduce_skipped_entries() {
         "example"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn podcast_ad_jump_and_undo_preserve_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("podcasts/downloads");
+    std::fs::create_dir_all(&root).unwrap();
+    let episode = "b".repeat(64);
+    let path = root.join(format!("{episode}.wav"));
+    let file = decode::tone();
+    let mut bytes = std::fs::read(file.path()).unwrap();
+    let audio = bytes[44..].to_vec();
+    for _ in 1..20 {
+        bytes.extend(&audio)
+    }
+    bytes[4..8].copy_from_slice(&320036u32.to_le_bytes());
+    bytes[40..44].copy_from_slice(&320000u32.to_le_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().join("player"));
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    call(&mut player, &ctx, "set_output", json!({"device_id":"null"})).await;
+    let req = |method: &str, params: Value| Request {
+        id: 1,
+        engine: "player".parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::Engine {
+            engine: "podcasts".parse().unwrap(),
+        },
+    };
+    player
+        .run(
+            req(
+                "play_episode",
+                json!({"episode":episode,"path":path,"seconds":0.}),
+            ),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let segments = json!({"episode":episode,"segments":[{"start":0.5,"end":12.5,"source":"chapters","confidence":0.95}]});
+    player
+        .run(req("set_skip_segments", segments.clone()), &ctx)
+        .await
+        .unwrap();
+    let skipped = || {
+        core.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.topic == "player.skipped" && e.data["reason"] == "ad")
+            .count()
+    };
+    tokio::time::timeout(Duration::from_secs(7), async {
+        while skipped() == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        call(&mut player, &ctx, "position", json!({})).await["seconds"]
+            .as_f64()
+            .unwrap()
+            >= 12.5
+    );
+    call(&mut player, &ctx, "seek", json!({"seconds":0.5})).await;
+    player
+        .run(req("set_skip_segments", segments), &ctx)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    assert_eq!(skipped(), 1);
+    assert!(
+        (0.5..4.).contains(
+            &call(&mut player, &ctx, "position", json!({})).await["seconds"]
+                .as_f64()
+                .unwrap()
+        )
+    );
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "set_progress" && r.params["seconds"] == 12.5)
+    );
+    player.stop().await;
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}

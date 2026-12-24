@@ -1,4 +1,5 @@
 use amp_pcm as decode;
+mod ads;
 mod book;
 pub mod dsp;
 mod episode;
@@ -65,6 +66,7 @@ enum Sleep {
     Chapter(usize),
 }
 struct Mixer {
+    ads: ads::Schedule,
     sleep: Option<Sleep>,
     original: Vec<usize>,
     list: Option<String>,
@@ -98,6 +100,7 @@ impl Default for Mixer {
             episode: None,
             next: None,
             retired: None,
+            ads: ads::Schedule::default(),
             sleep: None,
             settings: Settings::default(),
             limiter: dsp::LookaheadLimiter::new(RATE as u32),
@@ -215,6 +218,7 @@ impl Mixer {
         }
     }
     fn reset(&mut self) {
+        self.ads.reset();
         self.sleep = None;
         self.current = None;
         self.part = StemPart::Original;
@@ -245,6 +249,7 @@ impl Mixer {
             }
             if let Some(stream) = &mut self.episode {
                 use tokio::sync::mpsc::error::TryRecvError;
+                self.ads.advance(stream, &mut self.frame);
                 let pair = match stream.pull() {
                     Ok(pair) => {
                         self.frame = stream.position();
@@ -409,6 +414,7 @@ impl Player {
                     last_save = tokio::time::Instant::now();
                 }
                 if m.episode.is_some() {
+                    m.check_ads(&ctx, &mixer);
                     continue;
                 }
                 let want = m
@@ -550,6 +556,22 @@ impl Player {
         }
         let p = req.params;
         let name = req.method.as_str();
+        if name == "set_skip_segments" {
+            if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="podcasts") {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Only Podcasts may mark ads.",
+                ));
+            }
+            let SkipSegments { episode, segments } = parse(p)?;
+            let mut m = self.mixer.lock().unwrap();
+            if m.episode.as_ref().is_some_and(|e| {
+                e.book.is_none() && episode.as_ref().is_none_or(|id| *id == e.request.episode)
+            }) {
+                m.ads.install(segments)
+            }
+            return Ok(Value::Null);
+        }
         if name == "sleep" {
             let mut m = self.mixer.lock().unwrap();
             m.sleep = if p["off"] == true {
@@ -770,6 +792,7 @@ impl Player {
                     request.seconds = seconds;
                     let stream = episode::Stream::open(ctx, request).await?;
                     let mut m = self.mixer.lock().unwrap();
+                    m.ads.seek(seconds);
                     m.rewind((seconds * RATE as f64).round() as usize);
                     m.episode = Some(stream);
                     ctx.announce("player.position", m.position());
@@ -1001,6 +1024,7 @@ impl Engine for Player {
             methods: [
                 "play",
                 "play_episode",
+                "set_skip_segments",
                 "jump",
                 "sleep",
                 "set_voice",
@@ -1033,7 +1057,7 @@ impl Engine for Player {
                 if matches!(name, "play" | "seek" | "pause" | "next") {
                     spec.allowed.push(OriginKind::Companion)
                 }
-                if name == "play_episode" {
+                if matches!(name, "play_episode" | "set_skip_segments") {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 60000;
                 }
@@ -1056,6 +1080,7 @@ impl Engine for Player {
                 "player.state".into(),
                 "player.position".into(),
                 "player.queue".into(),
+                "player.skipped".into(),
             ],
             module: Some("music".parse().unwrap()),
             topic_permissions: ["player.state", "player.position", "player.queue"]

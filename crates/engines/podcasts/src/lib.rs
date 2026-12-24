@@ -1,4 +1,9 @@
+mod ads;
+#[path = "../../chapters.rs"]
+mod chapters;
 pub mod feed;
+#[path = "../../quicktime.rs"]
+mod quicktime;
 use std::path::Path;
 pub fn supported(p: &Path) -> bool {
     p.extension().is_some_and(|e| {

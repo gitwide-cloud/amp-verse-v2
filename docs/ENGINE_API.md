@@ -543,3 +543,23 @@ Signed LAN controllers call server.control with engine, method and params. Passw
 Local UI can set `library.set_skip {ids, skip}` for 1–20,000 local song IDs. The engine validates the entire batch before committing, returns `{changed}`, and announces one `library.changed` with affected IDs if a value changed. The `library.songs` skip filter is optional. False returns playable rows, true returns skipped rows. Omit it to browse both. Results and paired catalog pages contain a boolean skip flag.
 
 Player calls `library.skipped {ids}` through Core when building a queue. `player.set_queue {ids,start,source}` accepts optional source. Use single for explicit playback of an individual song, including a skipped song. Other values or an omitted source filter skipped IDs and adjust start. Smart playlist selection and crate matching also exclude skipped IDs. A change applies to subsequently built queues.
+
+### Podcast ad skipping (#175)
+
+Time values are seconds. Skipping starts off globally. Each show inherits the global setting until explicitly overridden. Unknown setting fields return `bad_params`.
+
+| Method | Params | Result | Origin | Timeout |
+| --- | --- | --- | --- | --- |
+| podcasts.settings | {} | {skip_ads: boolean} | LocalUi | 5 s |
+| podcasts.set_settings | {skip_ads?: boolean} | null | LocalUi | 5 s |
+| podcasts.show_settings | {id} | {skip_ads: "default" or "on" or "off"} | LocalUi | 5 s |
+| podcasts.set_show_settings | {id, skip_ads?: "default" or "on" or "off"} | null | LocalUi | 5 s |
+| podcasts.ad_segments | {episode} | [{start,end,source,confidence}] | LocalUi | 3600 s |
+| podcasts.analysis_done | {episode,analysis} | null | Engine podcasts | 5 s |
+| podcasts.transcript_ready | {episode,cues: [{start,text,topic_shift?}]} | null | Engine bookshelf | 5 s |
+| podcasts.set_progress | {episode,seconds} | null | LocalUi or Engine player | 5 s |
+| player.set_skip_segments | {episode?,segments: [{start,end,confidence}]} | null | Engine podcasts | 60 s |
+
+Podcasts caches a file before playback. A background job reads it without editing the audio. The file digest invalidates stale results even for equal-length replacements. Chapter markers (chapters, 0.95) take priority over repeated audio in the same show (repeat, 0.8), then sponsor cues (transcript, 0.7). Bookshelf can supply up to 10,000 timed cues after file analysis. The current Bookshelf engine has no speech producer. Only the inferred ranges are stored.
+
+Player skips segments of 10–180 seconds at confidence 0.7 or greater. After a jump it saves the new position and emits `player.skipped {start,end,reason:"ad"}`. Undo calls `player.seek {seconds:start}` to play that segment normally for the rest of this play.

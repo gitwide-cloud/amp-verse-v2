@@ -11,8 +11,10 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[path = "../../chapters.rs"]
 mod chapters;
 mod cover;
+#[path = "../../quicktime.rs"]
 mod quicktime;
 mod scan;
 const METHODS: &str = "add_folder list get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
