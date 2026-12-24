@@ -164,7 +164,7 @@
   .addrs .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .lbl { font-size: 12px; color: var(--amp-text-muted); }
   .qr { flex: none; padding: 0; border: 0; background: none; cursor: zoom-in; }
-  .qr img, .bigqr img { display: block; background: #fff; padding: 4px; border-radius: var(--amp-radius); image-rendering: pixelated; }
+  .qr img, .bigqr img { display: block; background: white; /* QR codes need a white quiet zone in every skin */ padding: 4px; border-radius: var(--amp-radius); image-rendering: pixelated; }
   .bigqr { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; border: 0; background: var(--amp-scrim); backdrop-filter: blur(6px); color: var(--amp-text); font: 600 15px var(--amp-font); cursor: zoom-out; }
   .bigqr img { width: min(70vw, 60vh); height: auto; padding: 16px; }
   .bigqr small { font-weight: 400; color: var(--amp-text-dim); overflow-wrap: anywhere; padding: 0 16px; }
