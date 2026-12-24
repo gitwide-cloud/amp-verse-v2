@@ -41,7 +41,12 @@ pub fn plugin() -> TauriPlugin<Wry> {
                 api.register_android_plugin("cloud.gitwide.ampverse.v2", "UpdatesPlugin")?;
             let vault = native.clone();
             amp_common::register_vault(move |args| {
-                vault.run_mobile_plugin::<String>("deviceKey", args).ok()
+                let command = if args["lanPermission"] == true {
+                    "lanPermission"
+                } else {
+                    "deviceKey"
+                };
+                vault.run_mobile_plugin::<String>(command, args).ok()
             });
             app.manage(native);
             Ok(())
