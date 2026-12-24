@@ -523,3 +523,9 @@ dj.ai.resume {} returns the updated plan after a manual takeover. LocalUi or Eng
 - cast.set_volume {output, volume} accepts a gain from 0 to 1, saves it by output ID and returns the outputs list. LocalUi, five seconds. cast.outputs and cast.state include kind, volume and nullable note.
 - remote.control_status {} reports on and last_connection (Unix milliseconds or null since start). LocalUi, five seconds. session_status includes started for live sessions. Standalone waiting requests carry via (qr or discord), at in Unix milliseconds and nullable fit.
 - addons.list supplies update with version, notes and new_permissions for update_ready rows. Other rows have null. Only signed catalog data can create an update offer.
+
+### Song visibility (#139)
+
+Local UI only, 5 seconds per call. `library.visibility_default {}` returns `{visibility}` (initially `unlisted`). `library.set_visibility_default {visibility}` accepts `public`, `unlisted`, or `private` and returns the selected value. `library.set_visibility {ids, visibility}` accepts 1–20,000 local IDs and also allows null to inherit the default. It returns `{changed}` and announces `library.changed` once with `ids` and `changed` after a successful change. A default change invalidates the whole view. Song rows show each override or null.
+
+The paired catalog, existence check and stream exclude private tracks. Partner and circle endpoints and forwarding remote edits to the owning device are pending. Changing a setting cannot recall previously downloaded files.

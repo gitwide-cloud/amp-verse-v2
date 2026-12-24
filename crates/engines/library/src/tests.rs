@@ -131,6 +131,13 @@ async fn folder_scan_search_edit_and_reopen() {
     first.params["offset"] = json!(0);
     let visible = e.run(first, &c).await.unwrap();
     assert_eq!(visible["total"], 17);
+    let mut stream = share("server");
+    stream.method = "song".into();
+    stream.params = json!({"id":hidden[0]});
+    assert_eq!(
+        e.run(stream, &c).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
     assert!(
         visible["songs"]
             .as_array()

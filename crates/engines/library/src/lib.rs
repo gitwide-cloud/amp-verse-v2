@@ -505,6 +505,12 @@ impl LibraryEngine {
                 let SongParams { id } = parse(p)?;
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
+                // Server uses song for both paired-device existence checks and streaming.
+                if matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server")
+                    && !self.index.privacy.shared(&id)
+                {
+                    return Err(missing());
+                }
                 let mut result = metadata::read(&l.root, &l.relative).map_err(|_| failed())?;
                 let row = self.index.row(i);
                 result["id"] = json!(row.id);
