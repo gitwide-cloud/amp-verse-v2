@@ -3,7 +3,9 @@
 pub fn grid(samples: &[f32], tag: Option<f64>) -> (Option<f64>, f64) {
     let mut prev = 0.;
     let attacks: Vec<f64> = samples
-        .chunks_exact(960)
+        .as_chunks::<960>()
+        .0
+        .iter()
         .take(6000)
         .map(|slice| {
             let level = (slice.iter().map(|&v| v * v).sum::<f32>() as f64 / 960.).sqrt();
