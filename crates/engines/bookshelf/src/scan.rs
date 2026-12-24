@@ -6,6 +6,8 @@ struct Track {
     author: Option<String>,
     narrator: Option<String>,
     series: Option<String>,
+    movement: Option<f64>,
+    synthetic: bool,
     cover: Option<String>,
     number: Option<u32>,
     seconds: f64,
@@ -38,6 +40,15 @@ fn read(path: PathBuf) -> Option<Track> {
     Some(Track {
         narrator: field(ItemKey::Composer),
         series: field(ItemKey::ContentGroup),
+        movement: field(ItemKey::MovementNumber).and_then(|v| v.split('/').next()?.parse().ok()),
+        synthetic: [
+            ItemKey::EncoderSoftware,
+            ItemKey::EncodedBy,
+            ItemKey::Comment,
+        ]
+        .into_iter()
+        .filter_map(field)
+        .any(|s| detect::tts(&s)),
         cover: tag
             .and_then(|t| t.pictures().first())
             .and_then(|p| super::cover::thumbnail(p.data())),
@@ -60,8 +71,27 @@ fn read(path: PathBuf) -> Option<Track> {
         path,
     })
 }
-type Batch = (Vec<PathBuf>, Vec<(V, V)>);
-fn collect(dir: &Path) -> std::io::Result<Batch> {
+type Batch = (Vec<PathBuf>, Vec<(V, V)>, bool);
+fn has_audio(folder: &Path) -> bool {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            entry.file_type().is_ok_and(|ty| ty.is_file())
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "mp3" | "wav" | "flac" | "ogg" | "opus"
+                        )
+                    })
+        })
+}
+fn collect(dir: &Path, parent: Option<String>) -> std::io::Result<Batch> {
     let mut children = vec![];
     let mut tracks = vec![];
     let mut records = vec![];
@@ -99,16 +129,44 @@ fn collect(dir: &Path) -> std::io::Result<Batch> {
         tracks.sort_by_cached_key(|t| (t.number.unwrap_or(u32::MAX), natural(&t.path)));
         records.push(record(dir, &tracks, false));
     }
-    Ok((children, records))
+    let has_grouped = !tracks.is_empty();
+    let grouped = records.len().checked_sub(1).filter(|_| has_grouped);
+    let shared = records.len() - usize::from(has_grouped) >= 2;
+    for (i, (data, _)) in records.iter_mut().enumerate() {
+        let book = &mut data["book"];
+        let group = if Some(i) == grouped {
+            parent.as_deref()
+        } else if shared {
+            dir.file_name().and_then(|n| n.to_str())
+        } else {
+            None
+        };
+        let (series, index) = detect::infer(
+            book["title"].as_str().unwrap_or_default(),
+            dir,
+            group,
+            book["series"].as_str(),
+            book["series_index"].as_f64(),
+        );
+        book["series"] = json!(series);
+        book["series_index"] = json!(index);
+    }
+    let siblings =
+        children.len() >= 2 && children.iter().filter(|p| has_audio(p)).take(2).count() == 2;
+    Ok((children, records, siblings))
 }
 fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
     let id = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
     let first = tracks.first();
     let title = first.and_then(|t| t.album.clone()).unwrap_or_else(|| {
-        path.file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
+        (if first.is_some_and(|t| t.path != path) {
+            path.file_name()
+        } else {
+            path.file_stem()
+        })
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
     });
     let mut duration = 0.;
     let mut chapters = vec![];
@@ -151,55 +209,105 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
         .iter()
         .find_map(|t| t.cover.clone())
         .or_else(|| first?.path.parent().and_then(super::cover::folder));
-    let book = json!({"id":id,"title":title,"kind":"audiobook","author":first.and_then(|t|t.author.clone()),"series":first.and_then(|t|t.series.as_ref()),"series_index":null,"narrator":first.and_then(|t|t.narrator.as_ref()),"cover":cover,"duration":duration,"position":0,"last_played":null,"finished":false,"speed":1.0,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
+    let book = json!({"id":id,"title":title,"kind":detect::kind(if locked {path.parent().unwrap_or(path)} else {first.and_then(|t|t.path.parent()).unwrap_or(path)},tracks.iter().any(|t|t.synthetic)),"author":first.and_then(|t|t.author.clone()),"series":first.and_then(|t|t.series.as_ref()),"series_index":first.and_then(|t|t.movement.or_else(||if tracks.len()==1{t.number.map(f64::from)}else{None})),"narrator":first.and_then(|t|t.narrator.as_ref()),"cover":cover,"duration":duration,"position":0,"last_played":null,"finished":false,"speed":1.0,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
     (
         json!({"book":book,"chapters":chapters,"bookmarks":[]}),
         json!(files),
     )
 }
+fn insert_folder(
+    db: &Connection,
+    owner: &str,
+    books: Vec<(V, V)>,
+    ctx: &Ctx,
+) -> rusqlite::Result<usize> {
+    let count = books.len();
+    #[cfg(not(target_os = "android"))]
+    let settings = ctx.settings().get();
+    #[cfg(not(target_os = "android"))]
+    let auto = settings["auto_transcribe"] == true;
+    #[cfg(target_os = "android")]
+    let _ = ctx;
+    let tx = db.unchecked_transaction()?;
+    {
+        let mut insert =
+            tx.prepare("INSERT INTO books VALUES(?,?,?) ON CONFLICT(id) DO NOTHING")?;
+        let mut link = tx.prepare("INSERT OR IGNORE INTO book_folders VALUES(?,?)")?;
+        for (data, tracks) in books {
+            let id = data["book"]["id"].as_str();
+            link.execute(rusqlite::params![id, owner])?;
+            let added =
+                insert.execute(rusqlite::params![id, data.to_string(), tracks.to_string()])?;
+            #[cfg(not(target_os = "android"))]
+            if added == 1 && auto && data["book"]["locked"] == false {
+                let model = settings["model"].as_str().unwrap_or("base.en");
+                tx.execute(
+                    "INSERT INTO jobs VALUES(lower(hex(randomblob(16))),?,'queued',0,?,?)",
+                    rusqlite::params![id, data["book"]["duration"].as_f64(), model],
+                )?;
+                tx.execute(
+                    "UPDATE books SET data=json_set(data,'$.book.transcript','queued') WHERE id=?",
+                    [id],
+                )?;
+            }
+            #[cfg(target_os = "android")]
+            let _ = added;
+        }
+    }
+    tx.commit()?;
+    Ok(count)
+}
+
 pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
     let mut found = 0;
-    let mut dirs = vec![path.clone()];
-    let event = |state: &str, n: usize| {
-        c.announce(
-            "bookshelf.scan",
-            json!({"path":path,"state":state,"books_found":n,"job":job}),
-        )
+    let mut dirs = vec![(path.clone(), None::<String>)];
+    let (mut done, mut total) = (0usize, 1usize);
+    let event = |state: &str, n: usize, done: usize, total: usize| {
+        c.announce("bookshelf.scan",json!({"path":path,"state":state,"books_found":n,"job":job,"folders_done":done,"folders_total":total}))
     };
-    event("running", 0);
+    event("running", 0, 0, total);
+    let ctx = c.clone();
+    let Ok(Ok(mut db)) = tokio::task::spawn_blocking(move || open(&ctx)).await else {
+        event("failed", 0, 0, total);
+        return;
+    };
     let mut failed = false;
-    while let Some(dir) = dirs.pop() {
-        let Ok(Ok((children, books))) = tokio::task::spawn_blocking(move || collect(&dir)).await
+    while let Some((dir, parent)) = dirs.pop() {
+        let label = dir.file_name().and_then(|s| s.to_str()).map(str::to_owned);
+        let Ok(Ok((children, books, siblings))) =
+            tokio::task::spawn_blocking(move || collect(&dir, parent)).await
         else {
             failed = true;
+            done += 1;
+            event("running", found, done, total);
             continue;
         };
-        dirs.extend(children);
-        if books.is_empty() {
-            continue;
-        }
-        let Ok(db) = Connection::open(dbpath(&c)) else {
-            failed = true;
-            break;
-        };
-        for (data, tracks) in books {
-            if db
-                .execute(
-                    "INSERT INTO books VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
-                    rusqlite::params![
-                        data["book"]["id"].as_str(),
-                        data.to_string(),
-                        tracks.to_string()
-                    ],
-                )
-                .is_err()
-            {
+        total += children.len();
+        let group = label.filter(|_| siblings);
+        dirs.extend(children.into_iter().map(|p| (p, group.clone())));
+        if !books.is_empty() {
+            let owner = path.to_string_lossy().into_owned();
+            let ctx = c.clone();
+            let Ok((connection, result)) = tokio::task::spawn_blocking(move || {
+                let result = insert_folder(&db, &owner, books, &ctx);
+                (db, result)
+            })
+            .await
+            else {
                 failed = true;
-                continue;
+                break;
+            };
+            db = connection;
+            match result {
+                Ok(count) => found += count,
+                Err(error) => {
+                    let _ = fail(error);
+                    failed = true;
+                }
             }
-            found += 1;
         }
-        event("running", found);
+        done += 1;
+        event("running", found, done, total);
     }
-    event(if failed { "failed" } else { "done" }, found);
+    event(if failed { "failed" } else { "done" }, found, done, total);
 }

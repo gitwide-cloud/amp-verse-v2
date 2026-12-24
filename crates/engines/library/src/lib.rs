@@ -10,6 +10,7 @@ fn same_drive(a: &Path, b: &Path) -> bool {
     }
 }
 mod analysis;
+mod books;
 mod browse;
 mod catalog;
 mod journal;
@@ -218,6 +219,7 @@ impl Index {
     }
     fn replace(&mut self, folder: &Path, tracks: Vec<(data::Track, Location)>) -> Changed {
         let old = std::mem::take(self);
+        self.label = old.label;
         self.privacy = old.privacy;
         self.skipped = old.skipped;
         let mut previous = HashMap::new();
@@ -278,6 +280,10 @@ pub struct LibraryEngine {
     pending: Option<tokio::sync::oneshot::Receiver<paired::Paired>>,
     comparison: Option<tokio::task::JoinHandle<()>>,
     refresh: Option<tokio::task::JoinHandle<()>>,
+    events: Option<tokio::sync::broadcast::Receiver<Announcement>>,
+    book_listener: tokio::task::JoinSet<()>,
+    book_roots: books::Roots,
+    books: HashMap<String, (data::Track, Location)>,
     scans: scans::Queue,
     cached_pages: catalog::PageIndex,
     shared_order: Option<(String, Vec<usize>)>,
@@ -334,6 +340,27 @@ impl LibraryEngine {
             .ok_or_else(missing)
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        if req.method == "has_songs" {
+            if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server") {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Only Server may check shared songs.",
+                ));
+            }
+            let ids = req.params["ids"]
+                .as_array()
+                .filter(|ids| ids.len() <= 2000)
+                .ok_or_else(bad)?;
+            let mut present = Vec::with_capacity(ids.len());
+            for id in ids {
+                let id = id
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 512)
+                    .ok_or_else(bad)?;
+                present.push(self.index.lookup(id).is_ok() && self.index.privacy.shared(id));
+            }
+            return Ok(json!(present));
+        }
         if matches!(req.method.as_str(), "apply_analysis" | "undo_analysis") {
             if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="genius") {
                 return Err(ApiError::new(
@@ -353,11 +380,29 @@ impl LibraryEngine {
         self.pump(ctx);
         let p = req.params;
         match req.method.as_str() {
+            "book_roots" if matches!(req.origin, Origin::Engine{ref engine} if engine.as_str()=="library") => {
+                self.apply_roots(ctx, parse(p)?)
+            }
             "connect_share" => tokio::task::spawn_blocking(move || network::connect(p))
                 .await
                 .map_err(|_| failed())?,
-            "find_music" => browse::find_music(self.folders.clone(), ctx.data_dir()).await,
-            "browse" => browse::browse(parse(p)?, self.folders.clone(), ctx).await,
+            "find_music" => {
+                browse::find_music(
+                    self.folders.clone(),
+                    ctx.data_dir(),
+                    self.book_roots.clone(),
+                )
+                .await
+            }
+            "browse" => {
+                browse::browse(
+                    parse(p)?,
+                    self.book_roots.clone(),
+                    self.folders.clone(),
+                    ctx,
+                )
+                .await
+            }
             "scan_apply" if matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="library") => {
                 Ok(Value::Null)
             }
@@ -495,6 +540,7 @@ impl LibraryEngine {
                     return Err(e);
                 }
                 self.shared_order = None;
+                self.books.retain(|_, (_, loc)| loc.folder != folder);
                 self.cancel_scan(None, Some(&folder));
                 ctx.announce("library.changed", self.index.replace(&folder, vec![]));
                 Ok(Value::Null)
@@ -873,6 +919,7 @@ impl Engine for LibraryEngine {
                 "rescan",
                 "scan_cancel",
                 "scans",
+                "book_roots",
                 "scan_apply",
                 "skipped",
                 "set_skip",
@@ -892,6 +939,7 @@ impl Engine for LibraryEngine {
                 "publish_catalog",
                 "sync_catalog",
                 "cached_catalog",
+                "has_songs",
                 "apply_analysis",
                 "undo_analysis",
             ]
@@ -926,6 +974,8 @@ impl Engine for LibraryEngine {
                     "attach_catalog"
                         | "publish_copies"
                         | "publish_catalog"
+                        | "book_roots"
+                        | "has_songs"
                         | "skipped"
                         | "share_catalog"
                         | "scan_apply"
@@ -956,6 +1006,7 @@ impl Engine for LibraryEngine {
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
         #[cfg(not(test))]
         data::coordination::set_profile(ctx.data_dir()).map_err(|_| failed())?;
+        self.start_books(&ctx).await?;
         self.index.privacy = visibility::Policy::load(&ctx)?;
         let settings = ctx.settings().get();
         if let Some(ids) = settings.get("skipped") {
@@ -995,6 +1046,7 @@ impl Engine for LibraryEngine {
         if let Some(job) = self.refresh.take() {
             job.abort()
         }
+        self.book_listener.abort_all();
         self.scans = Default::default();
     }
 }

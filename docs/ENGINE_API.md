@@ -218,7 +218,11 @@ Internal only, routed through Core:
 - Quick accepts only Genius. scan(id, priors) returns tempo, key, energy, loudness, silence, duration, hash and a transient fingerprint. identify(id, online, key?, fingerprint?, duration?, by_sound?) returns identify and candidates. validate_key(key) returns valid and a message. Timeout 120 s.
 - Deep accepts only Genius. analyze(id, priors, weights, quick) returns pending until the grid, sections, vocal map and mix points are ready. cancel(id) requests cancellation. Timeout 5 s per poll.
 - Library accepts apply_analysis(id, state, fields?, tags?, write_tags?, organize?) and undo_analysis({}) only from Genius. Both return id, path, state and announce library.changed. Timeout 120 s.
-- genius.set_live(live) is restricted to dj and dj.ai. It suspends non-deck Deep jobs. genius.complete(serial, stage, data, features?) acknowledges only manager callbacks. genius.relay(paired?, id?, fields?, stage?) accepts Server only and flushes queued corrections. Phase J must implement server.has_song(id) and server.genius_request(method, params), binding the authenticated device identity at transport level.
+- genius.set_live(live) is restricted to dj and dj.ai. It suspends non-deck Deep jobs. genius.complete(serial, stage, data, features?) acknowledges only manager callbacks. genius.relay(paired?, id?, fields?, stage?) accepts Server only and flushes queued corrections. Clients batch server.has_songs({ids}) calls into at most 2,000 ids per request. Server returns one boolean per input using library.has_songs (Server only), preserving order and hiding unshared ids. Controllers without media access receive all false. Desktop analyses missing songs locally.
+
+Phones send one missing song at a time over Wi-Fi. genius.progress includes done, total, current_title and state during uploading and running. Unpaired analysis returns not_found. The authenticated paired-device upload method takes audio {sha256,size} to obtain a resume offset. Additional requests include offset and Base64 data (192 KiB decoded per chunk, 128 MiB per file). Server limits incoming data to one file per device and four files overall. Partial uploads expire after 15 minutes of inactivity. The analyze and result methods use the same audio descriptor, scoped to the authenticated device. Quick and Deep read a temporary file in the Genius cache. Server removes the input after completion or failure and never indexes it. Phone applies the returned fields to its own library. Internal genius.expire_input({id}) only accepts Genius itself.
+
+Paired devices may read queue, setup_status and learning.status. Changing setup requires an unlocked LAN admin session. The transport preserves engine error codes and non-empty messages.
 
 ## Phase H — Stems
 
@@ -291,7 +295,7 @@ dj.ai.plan and dj.ai.requests mirror plan and requests. Request history is local
 
 ## Phase J — Server
 
-Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi only. Only server can call incoming, and only genius can call genius_request and has_song. The browser console remains loopback HTTP on port 18790. Device requests use a separate TLS 1.3 JSON Lines channel on 127.0.0.1:18791 unless AMP_PAIR_BIND selects a private interface and port. This protocol is not a public web endpoint. No router settings are changed.
+Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi only. Only server can call incoming, and only genius can call genius_request, has_song and has_songs. The browser console remains loopback HTTP on port 18790. Device requests use a separate TLS 1.3 JSON Lines channel on 127.0.0.1:18791 unless AMP_PAIR_BIND selects a private interface and port. This protocol is not a public web endpoint. No router settings are changed.
 
 | Server method | Input | Result |
 | --- | --- | --- |
@@ -546,6 +550,14 @@ The paired catalog, existence check and stream exclude private tracks. Partner a
 Local UI uses server.set_lan with {on:boolean} on a host. Enable only on a trusted private subnet. Any device there may pair while enabled, and the first paired controller to claim an unset admin password becomes admin. The listener uses port 18791 unless configured otherwise. On the client, server.discover takes no parameters and returns name, address, fingerprint and version per server after a three-second browse (four-second deadline outside Android). Android allows 130 seconds for discovery including the permission dialog. On Android 17 and later when targeting API 37 or higher, server.discover, server.pair_lan and server.connect wait for Local network access before contacting the LAN. Refusal returns denied. server.pair_lan accepts a discovered address and fingerprint, verifies the pinned TLS connection and registers the device key. server.unpair takes no parameters and revokes the device before clearing the active local pairing. Codes remain for partner connections.
 
 Signed LAN controllers call server.control with engine, method and params. Password fallback remains for existing partner connections. server.admin_claim and server.admin_unlock take a password. Unlock grants access until host restart, role change or revocation. server.admin takes engine, method and params for permitted settings, folders, backups, devices and add-on actions. server.set_role takes device and role (control or admin). Device list entries include name, role and last_seen. Remote status includes name, admin_set and admin. These methods use the existing 130-second server deadline except discovery outside Android.
+### Launcher QR pairing (#200)
+
+`server.launcher_status` includes the display name in `server_name`. On the server host, `server.set_launcher {name}` trims the name (1–40 characters) and updates the LAN advertisement. The loopback UI stays first in addresses. When LAN access is enabled the next three entries are pairing links by slug, IP and .local hostname. Each includes the full SHA-256 fingerprint of the TLS certificate as 64 hexadecimal digits in `fp`. These are pairing links for AMP Verse. The web player address awaits HTTPS hosting (#132).
+
+On Android, subscribe to `host.pair_link` before invoking Tauri `take_pair_link` once. The event data and pending value have shape `{host:string,port:number|null,fp:string|null}`. A missing port means a name slug. A missing fingerprint means an unpinned typed link, which should be distinguished from a verified QR code. In either case show a confirmation card. Opening a link never pairs automatically.
+
+Call `server.resolve_pair_link` with the unchanged payload (client LocalUi, 130 s deadline including the Android network permission prompt, up to 5 s of discovery). It returns a list of `{name,address,fingerprint,version}` candidates. Show a name and address picker for multiple matches. Display the API message on no match or a fingerprint mismatch. Do not fall back to an unpinned retry. After confirmation pass only the selected `{address,fingerprint}` to `server.pair_lan`. It checks the LAN, discovery cache and TLS peer before sending credentials. Existing Remote discovery and media grants are independent.
+
 ### Controller media access
 
 Only the server host's LocalUi can call `server.set_controller_media {device, on}` (Grant, 130 s). Use the exact device ID from `server.devices`. Success returns null. A client, network admin, partner, unknown or revoked device cannot issue or receive this grant. For control and admin roles, `devices[].media_access` starts false, including on existing installations. Promotion to admin never enables media access. The grant persists across restarts. Setting on to false blocks subsequent pages and chunks while retaining playback control. Revoking a device clears the grant. Partner access remains independent.
@@ -625,7 +637,30 @@ Only the local UI of the server host can request these methods. The ordinary adm
 - The launcher window accepts restart_server, open_logs, open_in_browser {url}, hide_launcher and quit. The browser command only opens the local server UI, and a hide_launcher {probe:true} call is a no-op.
 
 On Windows use --background for a hidden launcher or --console for console diagnostics. AMP_CONSOLE=1 also enables console logging. The current UTC log is logs/server.log. Daily archives use server.YYYY-MM-DD.log, retained for seven days including today. Linux builds for desktop sessions can opt into the GTK tray with --features linux-tray. The ordinary Linux package runs headless without GTK.
+On paired clients, server.remote_status refreshes admin_set over signed, pinned LAN requests at most once every 30 seconds. Offline or older servers retain the last known value. The flag is informational and grants no admin access.
 
 ### Paired music catalog (Alpha 34)
 
 After startup, pairing or admin authentication, Server tells Library to refresh the paired catalog through Core. The existing media grant is required on each page and stream read. Local UI calls to `library.songs` include searchable server rows. The `on` list contains This phone on Android, This PC on desktop or the server name. Server-only rows have an empty path. Pass their opaque id unchanged to Player. The server certificate pin scopes playback. Local files take precedence when their SHA-256 matches. `library.stats` counts unique songs and includes the connected server once a catalog finishes. Analysis waiting counts remain local. `library.changed` signals clients to reload after sync or unpair. Internal attach_catalog, publish_catalog and publish_copies calls accept only Server or Library as appropriate. Shared catalog pages never re-export a paired library.
+
+### Bookshelf folder ownership (#206)
+
+The official Bookshelf add-on exposes three folder methods with a default five-second timeout.
+
+- Local UI calls `bookshelf.add_folder {path}` with an absolute directory and gets `{job}`. The root is saved before scanning. Repeating it refreshes the scan.
+- Local UI and Library call `bookshelf.folders {}` to get a list of absolute paths. The `bookshelf.folders` event carries `{paths: string[]}` at startup and on changes.
+- Local UI calls `bookshelf.remove_folder {path}` and gets `{removed: number}`. Books still owned by another scanned root remain. Source files stay untouched. Folder changes during scanning return Busy.
+
+Library caches the roots in `book_roots.json` and filters the music index before search, playback, analysis and catalog export. Its internal `book_roots` method accepts only a request routed from Library. Disabling Bookshelf preserves its exclusions. Removing the add-on clears them. A file returns to the music index only if it also belongs to a music folder.
+
+Earlier Bookshelf versions kept track paths without the selected parent folder. Migration uses the immediate parent of each known track. For older locked AAX records without a track path, add their folder again.
+
+### Bookshelf scan and reading tools (#204)
+
+New books take series and volume from tags, sibling folders and numbered titles. Bookshelf keeps existing records and user edits during a rescan. `bookshelf.scan` adds `folders_done` and `folders_total`. The total increases as subfolders are discovered.
+
+The following Local UI calls use the default five-second reply deadline.
+
+- `bookshelf.settings {}` returns `{auto_transcribe: boolean}`. Desktop and server can call `bookshelf.set_auto_transcribe {on: boolean}` to update the Bookshelf setting `auto_transcribe`, which defaults to false. This queues newly scanned unlocked books only. The existing local speech worker and a model are required to complete those jobs.
+- `bookshelf.find_chapters {id}` returns `{state: "running"}`. On completion `bookshelf.changed` includes `{id, chapters: "done" | "failed"}`. A single file is decoded in blocks to find pauses of at least two seconds. Multiple files produce one chapter per file. A concurrent chapter edit takes precedence over background results.
+- `bookshelf.export {id, format, include?}` returns `{path}` on the machine running Bookshelf. TXT, Markdown and DOCX accept `format` values `txt`, `md`, and `docx`. Optional `include` booleans `transcript`, `notes`, `chapters` default to true. `srt` exports transcript subtitles only. Output goes under Downloads/AMP Verse/Bookshelf. PDF, summary generation and sending to Google Drive are outside this change.

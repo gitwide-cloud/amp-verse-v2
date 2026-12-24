@@ -6,6 +6,8 @@ mod backup;
 mod commands;
 mod companion;
 mod discovery;
+mod pair_link;
+pub use pair_link::parse_pair_link;
 pub mod launcher;
 pub mod transport;
 pub mod wire;
@@ -100,6 +102,7 @@ pub struct Server {
     sessions: std::collections::HashSet<String>,
     admin: access::Guard,
     peer: Option<Peer>,
+    admin_status: Option<(std::time::Instant, Value)>,
     key: Option<SigningKey>,
     profile: PathBuf,
 }
@@ -282,6 +285,7 @@ impl Server {
         // Pairing a different server invalidates the previous server's fallback.
         s["remote"] = Value::Null;
         ctx.settings().set(s)?;
+        self.admin_status = None;
         self.peer = Some(peer);
         self.key = Some(key);
         Ok(v)
@@ -292,6 +296,40 @@ impl Server {
         let packet = auth::sign(key, &peer.device, m, p, now());
         transport::send_paired(ctx, peer, packet).await
     }
+    async fn current_admin_set(&mut self, ctx: &Ctx) -> Value {
+        if self.host {
+            return Value::Bool(ctx.data_dir().join(PASSWORD_FILE).exists());
+        }
+        let (Some(peer), Some(key)) = (&self.peer, &self.key) else {
+            return ctx.settings().get()["admin_set"].clone();
+        };
+        if let Some((at, value)) = &self.admin_status
+            && at.elapsed().as_secs() < 30
+        {
+            return value.clone();
+        }
+        // Never route an admin probe over an away-from-home fallback.
+        let mut value = self
+            .admin_status
+            .as_ref()
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| ctx.settings().get()["admin_set"].clone());
+        if lan(peer.address.ip()) {
+            let packet = auth::sign(key, &peer.device, "admin_status", json!({}), now());
+            if let Ok(Ok(reply)) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                transport::send(peer.address, &peer.certificate, packet),
+            )
+            .await
+                && reply["admin_set"].is_boolean()
+            {
+                value = reply["admin_set"].clone();
+            }
+        }
+        self.admin_status = Some((std::time::Instant::now(), value.clone()));
+        value
+    }
+
     async fn incoming(&mut self, ctx: &Ctx, peer: SocketAddr, packet: &Value) -> Result<Value> {
         let local = lan(peer.ip());
         let method = packet["method"].as_str().ok_or_else(bad)?;
@@ -333,6 +371,12 @@ impl Server {
         if grant.is_some() {
             return Err(denied());
         }
+        if method == "admin_status" {
+            if !local {
+                return Err(denied());
+            }
+            return Ok(json!({"admin_set": ctx.data_dir().join(PASSWORD_FILE).exists()}));
+        }
         let role = self.registry()?.controller(&device)?;
         if role.is_some() {
             if !local {
@@ -354,6 +398,16 @@ impl Server {
                     }
                     return Ok(page);
                 }
+                "genius_request"
+                    if matches!(
+                        p["method"].as_str(),
+                        Some("queue" | "setup_status" | "learning.status" | "setup" | "upload")
+                    ) => {}
+                "genius_request"
+                    if matches!(p["method"].as_str(), Some("analyze" | "need" | "result"))
+                        && (p["params"]["audio"].is_object()
+                            || self.registry()?.controller_media(&device)?) => {}
+                "has_songs" => {}
                 "control" => {}
                 _ => return Err(denied()),
             }
@@ -378,6 +432,16 @@ impl Server {
         }
         match method {
             "sync" => sync_page(ctx, parse(p)?).await,
+            "has_songs" => {
+                let ids = p["ids"]
+                    .as_array()
+                    .filter(|ids| ids.len() <= 2000)
+                    .ok_or_else(bad)?;
+                if role.is_some() && !self.registry()?.controller_media(&device)? {
+                    return Ok(json!(vec![false; ids.len()]));
+                }
+                ok(ctx.ask("library", "has_songs", p).await)
+            }
             "has_song" => match ctx.ask("library", "song", json!({"id":p["id"]})).await {
                 Outcome::Ok(_) => Ok(json!(true)),
                 Outcome::Error(e) if e.code == ErrorCode::NotFound => Ok(json!(false)),
@@ -386,7 +450,19 @@ impl Server {
             "stream" => stream(ctx, p).await,
             "genius_request" => {
                 let method = p["method"].as_str().ok_or_else(bad)?;
-                if method == "upload" {
+                if method == "setup" {
+                    if !local || !self.sessions.contains(&device) {
+                        return Err(ApiError::new(
+                            ErrorCode::Denied,
+                            "Unlock server administration to change Genius settings.",
+                        ));
+                    }
+                    return ok(ctx.ask("genius", "setup", &p["params"]).await);
+                }
+                if method == "upload" && !p["params"]["audio"].is_object() {
+                    if role.is_some() && !self.registry()?.controller_media(&device)? {
+                        return Err(denied());
+                    }
                     return self.upload(ctx, &device, &p["params"]);
                 }
                 let req = Request {
@@ -430,6 +506,7 @@ impl Server {
                 }
                 access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
                 self.registry()?.set_role(device, "admin")?;
+                self.sessions.insert(device.to_owned());
                 return Ok(Value::Null);
             }
             "admin_unlock" => {
@@ -539,9 +616,11 @@ impl Server {
                             | "admin"
                             | "admin_claim"
                             | "admin_unlock"
+                            | "admin_status"
                             | "stream"
                             | "genius_request"
                             | "has_song"
+                            | "has_songs"
                             | "revoke"
                             | "devices"
                             | "backup_now"
@@ -617,18 +696,42 @@ impl Server {
             let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
             return Ok(reply["catalog"].take());
         }
-        if !self.host && caller == "genius" && matches!(m, "genius_request" | "has_song") {
+        if !self.host
+            && caller == "genius"
+            && matches!(m, "genius_request" | "has_song" | "has_songs")
+        {
+            if self.peer.is_none() {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    "Pair with your AMP Verse PC or server in Remote to analyse songs on this phone.",
+                ));
+            }
+            #[cfg(target_os = "android")]
+            if p["method"] == "upload"
+                && p["params"]["audio"].is_object()
+                && MOBILE_VAULT
+                    .get()
+                    .and_then(|f| f(json!({"wifi":true})))
+                    .as_deref()
+                    != Some("wifi")
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Connect to Wi-Fi to send songs for analysis.",
+                ));
+            }
             return self.send(ctx, m, p).await;
         }
         if !matches!(r.origin, Origin::LocalUi) {
             return Err(denied());
         }
         #[cfg(target_os = "android")]
-        if !self.host && matches!(m, "discover" | "pair_lan" | "connect") {
+        if !self.host && matches!(m, "discover" | "resolve_pair_link" | "pair_lan" | "connect") {
             let plugin = MOBILE_VAULT.get().ok_or_else(failed)?;
             request_lan_permission(move || plugin(json!({"lanPermission":true}))).await?;
         }
         match m {
+            "resolve_pair_link" if !self.host => self.cache.resolve(parse(p)?).await,
             "discover" if !self.host => {
                 #[cfg(target_os = "android")]
                 let lock = MOBILE_VAULT.get().ok_or_else(failed)?;
@@ -656,9 +759,15 @@ impl Server {
                     ctx.settings().set(s)?;
                     self.key = None;
                     self.peer = None;
+                    self.admin_status = None;
                     self.poller = None;
                     self.sessions.clear();
+                    let ctx = ctx.clone();
+                    tokio::spawn(async move {
+                        ctx.ask("genius", "relay", json!({"paired":false})).await;
+                    });
                 } else if matches!(m, "admin_unlock" | "admin_claim") {
+                    self.admin_status = Some((std::time::Instant::now(), Value::Bool(true)));
                     self.sessions.insert(peer.device.clone());
                 }
                 if m != "control" && m != "admin" {
@@ -693,7 +802,7 @@ impl Server {
                 Ok(result)
             }
             "remote_status" => Ok(
-                json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":if self.host{json!(ctx.data_dir().join("admin.phc").exists())}else{ctx.settings().get()["admin_set"].clone()},"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
+                json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":self.current_admin_set(ctx).await,"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
             ),
             _ if !self.host => Err(denied()),
             // Keep this out of manage(), which also serves network admin requests.
@@ -842,6 +951,7 @@ impl Engine for Server {
                 "connect",
                 "pair_lan",
                 "discover",
+                "resolve_pair_link",
                 "unpair",
                 "set_role",
                 "set_controller_media",
@@ -869,6 +979,7 @@ impl Engine for Server {
                 "stream_read",
                 "genius_request",
                 "has_song",
+                "has_songs",
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
@@ -884,6 +995,7 @@ impl Engine for Server {
                         | "fetch_catalog"
                         | "genius_request"
                         | "has_song"
+                        | "has_songs"
                         | "stream_read"
                 ) {
                     s.allowed = vec![OriginKind::Engine]

@@ -7,11 +7,19 @@ use tauri::{AppHandle, Emitter};
 struct Inbox {
     recipient: Option<AppHandle>,
     pending: Option<Value>,
+    #[cfg(target_os = "android")]
+    pair: Option<Value>,
+    #[cfg(target_os = "android")]
+    pair_recipient: Option<AppHandle>,
     seq: u64,
 }
 static INBOX: Mutex<Inbox> = Mutex::new(Inbox {
     recipient: None,
     pending: None,
+    #[cfg(target_os = "android")]
+    pair: None,
+    #[cfg(target_os = "android")]
+    pair_recipient: None,
     seq: 0,
 });
 
@@ -21,6 +29,41 @@ pub fn take_opened_file(app: AppHandle) -> Option<Value> {
     inbox.recipient = Some(app);
     inbox.pending.take()
 }
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub fn take_pair_link(app: AppHandle) -> Option<Value> {
+    let mut inbox = INBOX.lock().ok()?;
+    inbox.pair_recipient = Some(app);
+    inbox.pair.take()
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cloud_gitwide_ampverse_v2_UpdatesPlugin_pairLink(
+    mut env: jni::JNIEnv,
+    _plugin: jni::objects::JObject,
+    input: jni::objects::JString,
+) {
+    if let Ok(text) = env.get_string(&input)
+        && let Some(data) = amp_common::parse_pair_link(&String::from(text))
+        && let Ok(mut inbox) = INBOX.lock()
+    {
+        if let Some(app) = inbox.pair_recipient.clone() {
+            inbox.seq += 1;
+            let event = Announcement {
+                engine: "host".parse().unwrap(),
+                topic: "host.pair_link".into(),
+                seq: inbox.seq,
+                data: data.clone(),
+            };
+            if app.emit("api", Envelope::Announcement(event)).is_ok() {
+                return;
+            }
+        }
+        inbox.pair = Some(data);
+    }
+}
+
 pub fn deliver(data: Value) {
     let Ok(mut inbox) = INBOX.lock() else { return };
     if let Some(app) = inbox.recipient.clone() {

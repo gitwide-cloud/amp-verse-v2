@@ -11,21 +11,28 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(all(test, not(target_os = "android")))]
+mod analysis_tests;
 #[path = "../../chapters.rs"]
 mod chapters;
 mod cover;
+mod detect;
+mod export;
+mod folders;
 #[cfg(not(target_os = "android"))]
 mod jobs;
 #[path = "../../quicktime.rs"]
 mod quicktime;
 mod scan;
 mod search;
+mod silence;
 mod transcript;
-const METHODS: &str = "add_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "find_chapters export settings set_auto_transcribe add_folder folders remove_folder list search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     #[cfg(not(target_os = "android"))]
     worker: Option<jobs::Worker>,
+    chapters: tokio::task::JoinSet<()>,
     db: Option<Connection>,
     scan: Option<tokio::task::JoinHandle<()>>,
 }
@@ -41,7 +48,22 @@ fn bad() -> ApiError {
         "Check the book, chapter and bookmark fields.",
     )
 }
-fn fail<T>(_: T) -> ApiError {
+fn fail<T: std::any::Any>(error: T) -> ApiError {
+    if let Some(rusqlite::Error::SqliteFailure(code, _)) =
+        (&error as &dyn std::any::Any).downcast_ref::<rusqlite::Error>()
+    {
+        // Extended SQLite codes identify the failure without exposing paths or SQL values.
+        eprintln!(
+            "Bookshelf SQLite error: {:?} ({})",
+            code.code, code.extended_code
+        );
+        if code.code == rusqlite::ErrorCode::DatabaseBusy {
+            return ApiError::new(
+                ErrorCode::Busy,
+                "Bookshelf is busy finishing a scan. Try again in a moment.",
+            );
+        }
+    }
     ApiError::new(ErrorCode::Failed, "Could not read or save Bookshelf data.")
 }
 fn missing() -> ApiError {
@@ -49,6 +71,35 @@ fn missing() -> ApiError {
 }
 fn dbpath(c: &Ctx) -> PathBuf {
     c.data_dir().join("bookshelf.db")
+}
+fn open(c: &Ctx) -> Result<Connection, ApiError> {
+    let connect = || -> rusqlite::Result<Connection> {
+        let db = Connection::open(dbpath(c))?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        Ok(db)
+    };
+    connect().map_err(|error| {
+        // The add-on host redacts arbitrary stderr. Keep one path-free diagnostic in
+        // the engine profile, even if the database itself is damaged or locked.
+        if let rusqlite::Error::SqliteFailure(code, _) = &error
+            && let Ok(mut file) = tempfile::NamedTempFile::new_in(c.data_dir())
+        {
+            use std::io::Write;
+            if writeln!(
+                file,
+                "{} SQLite open {:?} ({})",
+                now(),
+                code.code,
+                code.extended_code
+            )
+            .is_ok()
+            {
+                let _ = file.persist(c.data_dir().join("bookshelf.log"));
+            }
+        }
+        fail(error)
+    })
 }
 #[async_trait]
 impl Engine for Bookshelf {
@@ -63,10 +114,17 @@ impl Engine for Bookshelf {
                         .split_whitespace()
                         .filter(|_| !cfg!(target_os = "android")),
                 )
-                .map(MethodSpec::local)
+                .map(|name| {
+                    let mut spec = MethodSpec::local(name);
+                    if name == "folders" {
+                        spec.allowed.push(OriginKind::Engine);
+                    }
+                    spec
+                })
                 .collect(),
             module: None,
             topics: [
+                "bookshelf.folders",
                 "bookshelf.scan",
                 "bookshelf.changed",
                 "bookshelf.progress",
@@ -80,9 +138,10 @@ impl Engine for Bookshelf {
     }
     async fn start(&mut self, c: Ctx) -> Result<(), ApiError> {
         std::fs::create_dir_all(c.data_dir()).map_err(fail)?;
-        let db = Connection::open(dbpath(&c)).map_err(fail)?;
+        let db = open(&c)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, data TEXT NOT NULL, tracks TEXT NOT NULL);").map_err(fail)?;
         search::install(&db)?;
+        folders::install(&db, &c)?;
         db.execute_batch(include_str!("transcript.sql"))
             .map_err(fail)?;
         #[cfg(not(target_os = "android"))]
@@ -100,6 +159,7 @@ impl Engine for Bookshelf {
         {
             self.worker = None;
         }
+        self.chapters.abort_all();
         self.db = None;
     }
     async fn handle(&mut self, r: Request, c: &Ctx) -> Outcome {
@@ -160,7 +220,25 @@ impl Bookshelf {
         if matches!(m, "transcribe" | "jobs" | "job" | "cancel") {
             return jobs::call(db, m, &p, c);
         }
-        if m == "add_folder" {
+        if matches!(m, "settings" | "set_auto_transcribe") {
+            let mut settings = c.settings().get();
+            if m == "set_auto_transcribe" {
+                let on = p["on"].as_bool().ok_or_else(bad)?;
+                if on && cfg!(target_os = "android") {
+                    return Err(ApiError::new(
+                        ErrorCode::NotInstalled,
+                        "Transcribe books on a server or desktop.",
+                    ));
+                }
+                settings["auto_transcribe"] = json!(on);
+                c.settings().set(settings.clone())?;
+            }
+            return Ok(json!({"auto_transcribe":settings["auto_transcribe"]==true}));
+        }
+        if m == "folders" {
+            return Ok(json!(folders::list(db)?));
+        }
+        if matches!(m, "add_folder" | "remove_folder") {
             if self.scan.as_ref().is_some_and(|t| !t.is_finished()) {
                 return Err(ApiError::new(
                     ErrorCode::Busy,
@@ -168,9 +246,17 @@ impl Bookshelf {
                 ));
             }
             let path = PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
-            if !path.is_absolute() || !path.is_dir() {
+            if !path.is_absolute() {
                 return Err(bad());
             }
+            if m == "remove_folder" {
+                return folders::remove(db, c, &path);
+            }
+            let path = path.canonicalize().map_err(|_| bad())?;
+            if !path.is_dir() {
+                return Err(bad());
+            }
+            folders::add(db, c, &path)?;
             let ctx = c.clone();
             let job = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -229,6 +315,12 @@ impl Bookshelf {
             .map_err(fail)?
             .ok_or_else(missing)?;
         let mut data: V = serde_json::from_str(&raw).map_err(fail)?;
+        if m == "find_chapters" {
+            return silence::start(&mut self.chapters, db, c, id, &data);
+        }
+        if m == "export" {
+            return export::save(db, id, &data, &p, c);
+        }
         let mut result = V::Null;
         let book = &mut data["book"];
         let duration = book["duration"].as_f64().ok_or_else(bad)?;
@@ -382,6 +474,113 @@ impl Bookshelf {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[tokio::test]
+    async fn failed_scan_open_keeps_only_a_path_free_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx(
+            "bookshelf".parse().unwrap(),
+            tmp.path().join("private-shelf-name"),
+        );
+        std::fs::create_dir_all(dbpath(&ctx)).unwrap();
+        scan::run(tmp.path().into(), ctx.clone(), "test".into()).await;
+        let log = std::fs::read_to_string(ctx.data_dir().join("bookshelf.log")).unwrap();
+        assert!(log.contains("SQLite open"));
+        assert!(!log.contains("private-shelf-name"));
+        assert_eq!(
+            fake.events.lock().unwrap().last().unwrap().data["state"],
+            "failed"
+        );
+    }
+    #[tokio::test]
+    async fn large_scan_allows_parallel_list_and_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let books = tmp.path().join("Books");
+        // Empty AAX placeholders take the locked-book path, one record per file.
+        for folder in 0..20 {
+            let dir = books.join(folder.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            for n in 0..100 {
+                std::fs::write(dir.join(format!("Training {n}.aax")), []).unwrap();
+            }
+        }
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("bookshelf".parse().unwrap(), tmp.path().join("profile"));
+        let mut shelf = Bookshelf::default();
+        shelf.start(ctx.clone()).await.unwrap();
+        let db = shelf.db.as_ref().unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "wal"
+        );
+        for (sql, n) in [("PRAGMA synchronous", 1), ("PRAGMA busy_timeout", 5000)] {
+            assert_eq!(
+                db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+                n
+            );
+        }
+        shelf
+            .call("add_folder", json!({"path":books}), &ctx)
+            .unwrap();
+        let scan = shelf.scan.take().unwrap();
+        let mut partial = false;
+        while !scan.is_finished() {
+            let rows = shelf.call("list", json!({}), &ctx).unwrap();
+            let count = rows.as_array().unwrap().len();
+            partial |= count > 0 && count < 2000;
+            assert_eq!(count % 100, 0, "folder only partly committed");
+            shelf
+                .call("search", json!({"query":"training"}), &ctx)
+                .unwrap();
+            tokio::task::yield_now().await;
+        }
+        scan.await.unwrap();
+        assert!(partial);
+        assert_eq!(
+            shelf
+                .call("list", json!({}), &ctx)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            2000
+        );
+        shelf.stop().await;
+    }
+    #[tokio::test]
+    async fn busy_is_retryable_and_readers_keep_the_last_committed_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("bookshelf".parse().unwrap(), tmp.path().join("profile"));
+        let mut shelf = Bookshelf::default();
+        shelf.start(ctx.clone()).await.unwrap();
+        let writer = open(&ctx).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE; INSERT INTO books VALUES('one','{\"book\":{\"title\":\"One\"}}','[]');").unwrap();
+        assert_eq!(shelf.call("list", json!({}), &ctx).unwrap(), json!([]));
+        let db = shelf.db.as_ref().unwrap();
+        db.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let error = db
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(fail)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Busy);
+        assert_eq!(
+            error.message,
+            "Bookshelf is busy finishing a scan. Try again in a moment."
+        );
+        writer.execute_batch("COMMIT").unwrap();
+        assert_eq!(
+            shelf
+                .call("list", json!({}), &ctx)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        shelf.stop().await;
+    }
     #[tokio::test]
     async fn shelf_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();

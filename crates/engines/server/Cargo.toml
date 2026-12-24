@@ -34,3 +34,6 @@ amp-core={path="../../amp-core"}
 amp-remote={path="../remote"}
 amp-player={path="../player"}
 amp-dj={path="../dj"}
+amp-genius={path="../../amp-genius"}
+amp-genius-quick={path="../../amp-genius-quick"}
+amp-genius-deep={path="../../amp-genius-deep"}
