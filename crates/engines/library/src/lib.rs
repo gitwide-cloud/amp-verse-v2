@@ -3,6 +3,7 @@ mod browse;
 mod catalog;
 mod journal;
 mod metadata;
+mod network;
 mod scans;
 mod search;
 mod visibility;
@@ -305,6 +306,9 @@ impl LibraryEngine {
         self.pump(ctx);
         let p = req.params;
         match req.method.as_str() {
+            "connect_share" => tokio::task::spawn_blocking(move || network::connect(p))
+                .await
+                .map_err(|_| failed())?,
             "find_music" => browse::find_music(self.folders.clone(), ctx.data_dir()).await,
             "browse" => browse::browse(parse(p)?, self.folders.clone(), ctx).await,
             "scan_apply" if matches!(req.origin,Origin::Engine{ref engine} if engine.as_str()=="library") => {
@@ -345,7 +349,14 @@ impl LibraryEngine {
                 if !Path::new(&path).is_absolute() {
                     return Err(bad());
                 }
-                let folder = Path::new(&path).canonicalize().map_err(|_| missing())?;
+                let path = network::mapped(path);
+                let folder = Path::new(&path)
+                    .canonicalize()
+                    .map_err(|e| network::error(&path, e, |_| missing()))?;
+                if network::network(&path) {
+                    std::fs::read_dir(&folder)
+                        .map_err(|e| network::error(&path, e, |_| missing()))?;
+                }
                 if !folder.is_dir()
                     || self
                         .folders
@@ -390,6 +401,13 @@ impl LibraryEngine {
                     Some(f) => vec![self.folder(&f)?],
                     None => self.folders.keys().cloned().collect(),
                 };
+                for root in &roots {
+                    let path = &self.folders[root];
+                    if network::network(path) || cfg!(windows) {
+                        std::fs::read_dir(root)
+                            .map_err(|e| network::error(path, e, |_| missing()))?;
+                    }
+                }
                 Ok(self.enqueue(roots, ctx))
             }
             "visibility_default" => Ok(json!({"visibility":self.index.privacy.default})),
@@ -660,6 +678,7 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "connect_share",
                 "find_music",
                 "browse",
                 "add_folder",
@@ -732,12 +751,21 @@ impl Engine for LibraryEngine {
         self.index.privacy = visibility::Policy::load(&ctx)?;
         let settings = ctx.settings().get();
         if let Some(paths) = settings.get("folders") {
+            let mut changed = false;
             for path in parse::<Vec<String>>(paths.clone())? {
+                let original = path.clone();
+                let path = network::mapped(path);
+                #[cfg(windows)]
+                network::reconnect(&path);
                 let root = PathBuf::from(&path);
                 if !root.is_absolute() {
                     return Err(bad());
                 }
+                changed |= original != path;
                 self.folders.insert(root, path);
+            }
+            if changed {
+                self.save(&ctx)?;
             }
             self.enqueue(self.folders.keys().cloned().collect(), &ctx);
         }

@@ -72,6 +72,24 @@ async fn folder_scan_search_edit_and_reopen() {
     );
     finish_scan(&mut e, &c).await;
     assert_eq!(e.stats()["songs"], 20);
+    assert!(
+        !fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.engine.as_str() == "genius")
+    );
+    assert!(
+        fake.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.topic == "library.scan"
+                && event.data["state"] == "done"
+                && event.data["added"] == 20
+                && event.data["changed"] == 0)
+    );
     assert_eq!(
         call(&mut e, &c, "stats", json!({})).await["total_size"],
         32880
@@ -590,4 +608,32 @@ async fn visibility_batch_is_atomic_and_announces_once() {
             .is_err()
     );
     assert!(!engine.index.privacy.shared(&ids[0]));
+}
+
+#[cfg(not(target_os = "android"))]
+#[tokio::test]
+async fn only_explicit_auto_setting_queues_new_songs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::write(root.join("tone.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), root.clone());
+    ctx.settings()
+        .set(json!({"analyse_new_songs":"auto"}))
+        .unwrap();
+    let mut engine = LibraryEngine::default();
+    call(&mut engine, &ctx, "add_folder", json!({"path":root})).await;
+    call(&mut engine, &ctx, "rescan", json!({"folder":root})).await;
+    finish_scan(&mut engine, &ctx).await;
+    tokio::task::yield_now().await;
+    let calls = fake.calls.lock().unwrap();
+    let batch: Vec<_> = calls
+        .iter()
+        .filter(|r| r.engine.as_str() == "genius" && r.method == "analyze")
+        .collect();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(
+        batch[0].params["ids"],
+        json!([engine.index.locations[0].id])
+    );
 }
