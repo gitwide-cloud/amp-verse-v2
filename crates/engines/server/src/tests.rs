@@ -846,25 +846,59 @@ async fn android_lan_permission_waits_for_approval_and_fails_closed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn paired_phone_uploads_temporary_analysis_input_only() {
     use amp_genius::{Genius, Role};
-    let host_dir = tempfile::tempdir().unwrap();
-    let phone_dir = tempfile::tempdir().unwrap();
-    let host = Core::new(host_dir.path().into()).unwrap();
-    let phone = Core::new(phone_dir.path().into()).unwrap();
-    for (core, server) in [(&host, true), (&phone, false)] {
-        core.install(move || Server::new(server)).await.unwrap();
-        core.install(amp_library::LibraryEngine::default)
+    // Library coordination owns one profile per process. Isolate both peers
+    // from each other and from the existing sync fixture in this test binary.
+    let child = || {
+        let mut command =
+            tokio::process::Command::from(amp_process::command(std::env::current_exe().unwrap()));
+        command.args([
+            "--exact",
+            "tests::paired_phone_uploads_temporary_analysis_input_only",
+            "--nocapture",
+        ]);
+        command
+    };
+    if std::env::var_os("AMP_TEST_ANALYSIS_HOST").is_none() {
+        let status = child()
+            .env("AMP_TEST_ANALYSIS_HOST", "1")
+            .status()
             .await
             .unwrap();
-        if server {
-            core.install(amp_genius_quick::Quick::default)
-                .await
-                .unwrap();
-            core.install(amp_genius_deep::Deep::default).await.unwrap();
-        }
-        core.install(move || Genius::new(if server { Role::Server } else { Role::Phone }))
-            .await
-            .unwrap();
+        assert!(status.success());
+        return;
     }
+    let profile = tempfile::tempdir().unwrap();
+    let core = Core::new(profile.path().into()).unwrap();
+    let invite = std::env::var("AMP_TEST_ANALYSIS_INVITE");
+    let server = invite.is_err();
+    core.install(move || Server::new(server)).await.unwrap();
+    core.install(amp_library::LibraryEngine::default)
+        .await
+        .unwrap();
+    let Ok(invite) = invite else {
+        core.install(amp_genius_quick::Quick::default)
+            .await
+            .unwrap();
+        core.install(amp_genius_deep::Deep::default).await.unwrap();
+        core.install(|| Genius::new(Role::Server)).await.unwrap();
+        let invite = call(&core, "pair_start", json!({})).await.unwrap();
+        let status = child()
+            .env("AMP_TEST_ANALYSIS_INVITE", invite.to_string())
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            request(&core, "library", "stats", json!({})).await.unwrap()["songs"],
+            0
+        );
+        let cache = profile.path().join("engines/genius/incoming");
+        assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
+        core.stop().await;
+        return;
+    };
+    let phone = core;
+    phone.install(|| Genius::new(Role::Phone)).await.unwrap();
     let audio = tempfile::tempdir().unwrap();
     let mut wav = std::fs::read(amp_pcm::tone().path()).unwrap();
     wav.truncate(44);
@@ -899,8 +933,9 @@ async fn paired_phone_uploads_temporary_analysis_input_only() {
     let unpaired = analyze().await.unwrap_err();
     assert_eq!(unpaired.code, ErrorCode::NotFound);
     assert!(unpaired.message.starts_with("Pair with your AMP Verse PC"));
-    let invite = call(&host, "pair_start", json!({})).await.unwrap();
-    call(&phone, "connect", invite).await.unwrap();
+    call(&phone, "connect", serde_json::from_str(&invite).unwrap())
+        .await
+        .unwrap();
     for m in ["setup_status", "learning.status", "queue"] {
         genius(m, json!({})).await.unwrap();
     }
@@ -910,9 +945,20 @@ async fn paired_phone_uploads_temporary_analysis_input_only() {
         blocked.message,
         "Unlock server administration to change Genius settings."
     );
+    let mut events = phone.subscribe();
     assert_eq!(analyze().await.unwrap()["queued"], 1);
+    let mut uploading = false;
+    let mut running = false;
     tokio::time::timeout(std::time::Duration::from_secs(100), async {
         loop {
+            while let Ok(event) = events.try_recv() {
+                if event.topic == "genius.progress" {
+                    let state = &event.data["state"];
+                    assert_ne!(state, "failed", "{}", event.data["message"]);
+                    uploading |= state == "uploading";
+                    running |= state == "running";
+                }
+            }
             let state = row().await.unwrap()["songs"][0]["analysis"].clone();
             if state == "done" {
                 break;
@@ -923,12 +969,8 @@ async fn paired_phone_uploads_temporary_analysis_input_only() {
     })
     .await
     .expect("phone row was never analysed");
+    assert!(uploading && running);
     let fields = genius("result", json!({"id":id})).await.unwrap();
     assert!(fields["bpm"]["value"].is_number());
-    assert_eq!(
-        request(&host, "library", "stats", json!({})).await.unwrap()["songs"],
-        0
-    );
-    let cache = host_dir.path().join("engines/genius/incoming");
-    assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
+    phone.stop().await;
 }
