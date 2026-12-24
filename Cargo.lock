@@ -424,6 +424,7 @@ version = "2.0.0-alpha.2"
 dependencies = [
  "amp-engine-sdk",
  "amp-library-data",
+ "amp-process",
  "amp-search",
  "async-trait",
  "base64 0.22.1",

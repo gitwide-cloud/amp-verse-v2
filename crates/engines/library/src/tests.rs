@@ -729,7 +729,7 @@ async fn inaccessible_child_keeps_existing_rows() {
             ["/remove:d", "*S-1-1-0"]
         };
         assert!(
-            std::process::Command::new("icacls.exe")
+            amp_process::command("icacls.exe")
                 .arg(&child)
                 .args(acl)
                 .status()
