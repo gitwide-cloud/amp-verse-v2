@@ -16,5 +16,5 @@ export type Log = { limit: number, };
 export type Remote = { mode: string, settings: Record<string, unknown>, };
 export type Admin = { password: string, };
 export type Connection = { time: number, peer: string, allowed: boolean, operation: string, };
-export type Device = { id: string, paired_at: number, last_sync: number, revoked: boolean, };
+export type Device = { id: string, paired_at: number, last_sync: number, revoked: boolean, name: string, role: string, last_seen: number, media_access: boolean, };
 export type Backup = { backup: string, created: number, bytes: number, };
