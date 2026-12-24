@@ -22,6 +22,8 @@ type Result<T, E = ApiError> = std::result::Result<T, E>;
 fn denied() -> ApiError {
     ApiError::new(ErrorCode::Denied, "Guest access is disabled.")
 }
+const PASSWORD_FILE: &str = "remote.phc";
+#[path = "../../password_guard.rs"]
 mod access;
 mod guest;
 #[derive(Default)]

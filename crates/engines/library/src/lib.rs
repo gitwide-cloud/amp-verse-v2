@@ -1,3 +1,14 @@
+fn same_drive(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((a.metadata(),b.metadata()),(Ok(a),Ok(b)) if a.dev()==b.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        a.components().next() == b.components().next()
+    }
+}
 mod analysis;
 mod browse;
 mod catalog;
@@ -312,7 +323,7 @@ impl LibraryEngine {
         }
         if matches!(
             req.method.as_str(),
-            "add_folder" | "remove_folder" | "rescan"
+            "add_folder" | "remove_folder" | "rescan" | "set_home" | "home"
         ) && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="server")
         {
             return Err(ApiError::new(ErrorCode::Denied, "Access was denied."));
@@ -349,6 +360,41 @@ impl LibraryEngine {
                     ));
                 }
                 self.index.lookup_members(&req.method, p)
+            }
+            "home" => {
+                let settings = ctx.settings().get();
+                let home = settings["home"]
+                    .as_str()
+                    .or_else(|| settings["folders"][0].as_str());
+                let same_drive_as = self
+                    .folders
+                    .values()
+                    .filter(|folder| {
+                        home.is_some_and(|h| same_drive(Path::new(h), Path::new(folder)))
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"path": home,"free_bytes":null,"same_drive_as":same_drive_as}))
+            }
+            "set_home" => {
+                let path = p["path"]
+                    .as_str()
+                    .filter(|s| Path::new(s).is_absolute())
+                    .ok_or_else(bad)?;
+                let path = network::mapped(path.to_owned());
+                let dir = Path::new(&path);
+                if !dir.is_dir() {
+                    return Err(missing());
+                }
+                let unwritable =
+                    |_| ApiError::new(ErrorCode::Failed, "AMP Verse can't write there.");
+                tempfile::NamedTempFile::new_in(dir)
+                    .map_err(unwritable)?
+                    .close()
+                    .map_err(unwritable)?;
+                let mut settings = ctx.settings().get();
+                settings["home"] = json!(path);
+                ctx.settings().set(settings)?;
+                Ok(Value::Null)
             }
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" => Ok(self.stats()),
@@ -760,6 +806,8 @@ impl Engine for LibraryEngine {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
                 "connect_share",
+                "home",
+                "set_home",
                 "find_music",
                 "browse",
                 "add_folder",
@@ -803,6 +851,8 @@ impl Engine for LibraryEngine {
                         | "folders"
                         | "songs"
                         | "artwork"
+                        | "home"
+                        | "set_home"
                         | "add_folder"
                         | "remove_folder"
                         | "rescan"

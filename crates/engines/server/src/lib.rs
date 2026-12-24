@@ -1,9 +1,12 @@
+const PASSWORD_FILE: &str = "admin.phc";
+#[path = "../../password_guard.rs"]
 mod access;
 mod auth;
 mod backup;
 mod commands;
 mod companion;
 mod discovery;
+pub mod launcher;
 pub mod transport;
 pub mod wire;
 use amp_engine_sdk::*;
@@ -69,6 +72,8 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    launcher_previous: Value,
+    boot: Option<std::time::Instant>,
     commands: commands::Commands,
     poller: Option<companion::Poll>,
     host: bool,
@@ -413,7 +418,10 @@ impl Server {
             {
                 ok(ctx.ask(engine, method, params).await)
             }
-            ("library", "folders" | "add_folder" | "remove_folder" | "rescan")
+            (
+                "library",
+                "folders" | "add_folder" | "remove_folder" | "rescan" | "home" | "set_home",
+            )
             | (
                 "addons",
                 "app_status" | "app_check" | "app_install" | "list" | "enable" | "disable",
@@ -634,6 +642,8 @@ impl Server {
                 json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":if self.host{json!(ctx.data_dir().join("admin.phc").exists())}else{ctx.settings().get()["admin_set"].clone()},"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
             ),
             _ if !self.host => Err(denied()),
+            "launcher_status" => self.launcher_status(ctx),
+            "set_launcher" => self.set_launcher(ctx, p).await,
             "pair_start" => self.invite(ctx).await,
             "pair_finish" => self.finish(p),
             "set_lan" => {
@@ -646,6 +656,18 @@ impl Server {
                 if on {
                     self.listen(ctx).await?;
                 }
+                Ok(Value::Null)
+            }
+            "admin_claim" => {
+                if ctx
+                    .data_dir()
+                    .join(PASSWORD_FILE)
+                    .try_exists()
+                    .map_err(|_| failed())?
+                {
+                    return Err(denied());
+                }
+                access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
                 Ok(Value::Null)
             }
             "set_admin" => {
@@ -737,8 +759,10 @@ impl Engine for Server {
             module: None,
             topic_permissions: Default::default(),
             depends_on: vec![],
-            topics: vec!["server.command".into()],
+            topics: vec!["server.command".into(), "server.launcher".into()],
             methods: [
+                "launcher_status",
+                "set_launcher",
                 "pair_start",
                 "pair_finish",
                 "connect",
@@ -791,6 +815,7 @@ impl Engine for Server {
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<()> {
+        self.boot = Some(std::time::Instant::now());
         let dir = ctx.data_dir();
         std::fs::create_dir_all(&dir).map_err(|_| failed())?;
         self.profile = dir

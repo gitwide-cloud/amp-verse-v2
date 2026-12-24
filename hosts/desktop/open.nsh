@@ -1,4 +1,6 @@
+!include "${__FILEDIR__}\..\setup.nsh"
 !macro NSIS_HOOK_POSTINSTALL
+  !insertmacro AvSetupDesktop
   WriteRegStr HKCU "Software\Classes\AMPVerse.Audio" "" "AMP Verse audio"
   WriteRegStr HKCU "Software\Classes\AMPVerse.Audio\shell" "" "player"
   WriteRegStr HKCU "Software\Classes\AMPVerse.Audio\shell\player" "" "Play in AMP Verse"

@@ -654,3 +654,51 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn launcher_requires_local_server_and_preserves_valid_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::new(dir.path().into()).unwrap();
+    core.install(|| Server::new(true)).await.unwrap();
+    let snapshot = call(&core, "launcher_status", json!({})).await.unwrap();
+    assert_eq!(snapshot["port"], 18790);
+    assert_eq!(
+        snapshot["addresses"],
+        json!([{"label":"On this PC","url":"http://127.0.0.1:18790/"}])
+    );
+    assert_eq!(snapshot["devices"], 0);
+    for invalid in [
+        json!({"port":80}),
+        json!({"port":65536}),
+        json!({"start_with_os":"false"}),
+        json!({"lan":true}),
+    ] {
+        assert_eq!(
+            call(&core, "set_launcher", invalid).await.unwrap_err().code,
+            ErrorCode::BadParams
+        );
+    }
+    let guest = Origin::Guest {
+        session: "fixture".into(),
+    };
+    for method in ["launcher_status", "set_launcher"] {
+        let reply = core
+            .request(
+                Request {
+                    id: 11,
+                    engine: "server".parse().unwrap(),
+                    method: method.into(),
+                    params: json!({}),
+                    origin: guest.clone(),
+                },
+                guest.clone(),
+            )
+            .await;
+        assert!(matches!(reply.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied));
+    }
+    assert_eq!(
+        call(&core, "launcher_status", json!({})).await.unwrap()["port"],
+        18790
+    );
+    core.stop().await;
+}

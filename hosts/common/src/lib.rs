@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "android"))]
+pub mod setup;
 use amp_api::{Envelope, Origin};
 use amp_core::Core;
 use std::{collections::HashSet, io, path::PathBuf, sync::Mutex};
@@ -19,12 +21,17 @@ impl Host {
     }
 }
 
-pub async fn start(host: Host) -> io::Result<Core> {
-    let profile = std::env::var_os("AMP_TEST_PROFILE")
+#[cfg(feature = "server")]
+pub use amp_server_engine::launcher;
+
+pub fn profile(host: Host) -> io::Result<PathBuf> {
+    std::env::var_os("AMP_TEST_PROFILE")
         .map(PathBuf::from)
         .or_else(|| dirs::data_dir().map(|root| root.join(host.profile_name())))
-        .ok_or_else(|| io::Error::other("Profile directory unavailable"))?;
-    start_at(host, profile).await
+        .ok_or_else(|| io::Error::other("Profile directory unavailable"))
+}
+pub async fn start(host: Host) -> io::Result<Core> {
+    start_at(host, profile(host)?).await
 }
 
 #[test]
@@ -68,7 +75,11 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
     } else {
         amp_api::Edition::Lite
     };
-    let core = Core::with_edition(profile.clone(), edition.clone())?;
+    let core = Core::with_host(
+        profile.clone(),
+        edition.clone(),
+        matches!(host, Host::Server),
+    )?;
     #[cfg(feature = "lite")]
     core.install(amp_demo::Demo::default)
         .await

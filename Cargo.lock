@@ -621,12 +621,21 @@ dependencies = [
  "amp-common",
  "amp-core",
  "axum",
+ "image",
  "mime_guess",
  "reqwest",
+ "rfd",
  "rust-embed",
+ "semver",
  "serde_json",
+ "tao",
  "tauri-winres",
+ "time",
  "tokio",
+ "tray-icon",
+ "windows-sys 0.61.2",
+ "winreg",
+ "wry",
 ]
 
 [[package]]
