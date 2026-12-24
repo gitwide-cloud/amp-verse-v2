@@ -680,7 +680,7 @@ async fn server_song_uses_offline_copy_for_playback_and_seek() {
             .await
             .unwrap();
         assert!((stream.duration - 1.).abs() < 0.01);
-        assert!((stream.position() - seconds).abs() < 0.01);
+        assert_eq!(stream.position(), (seconds * RATE as f64).round() as usize);
     }
     assert!(
         core.calls
