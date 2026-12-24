@@ -88,7 +88,9 @@ public class AmpLibraryService extends MediaLibraryService {
                     else if(!player.mixing) player.receive("player.state",state);
                     if(!title.isEmpty()){
                         JSONObject metadata=obj("song",song,"title",title);
-                        if(cold) AmpPlaybackService.carEvent(this,"metadata",metadata);
+                        // The phone's local Library cannot resolve a paired catalog ID.
+                        if(cold || (!player.mixing && song.startsWith("server:")))
+                            AmpPlaybackService.carEvent(this,"metadata",metadata);
                         else if(!player.mixing) player.receive("metadata",metadata);
                     }
                     refreshQueue();

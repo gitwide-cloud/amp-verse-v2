@@ -105,6 +105,24 @@ public final class AutoCatalogTest {
         assert pageCalls[0]==1;
         assert remote.children(parent,2,50).get(0).key.equals("s101");
         assert remote.takeNotice().contains("Showing songs on this phone");
-        System.out.println("Auto catalog, source tabs, paging, playback routing and voice fixtures passed.");
+        final List<String> requested=new ArrayList<>();
+        AutoCatalog disconnected=new AutoCatalog((engine,method,params)->{
+            if(method.equals("remote_status")) return obj("paired",true);
+            if(method.equals("auto_catalog")) return obj("source","paired","revision","one",
+                "songs",new JSONArray().put(obj("id","remote","title","Server tone")));
+            if(method.equals("play")){
+                requested.add(params.optString("song"));
+                return null;
+            }
+            return core(engine,method,params);
+        });
+        String songsTab=disconnected.children("library",0,50).get(5).id;
+        Row selected=disconnected.children(songsTab,0,50).get(0);
+        assert disconnected.playbackTitle(obj("song",selected.key),"").equals("Server tone");
+        assert !disconnected.play(selected);
+        assert disconnected.takeNotice().contains("Showing songs on this phone");
+        assert !disconnected.children(songsTab,0,50).get(0).key.startsWith("server:");
+        assert requested.equals(Collections.singletonList("server:paired:remote"));
+        System.out.println("Auto catalog, source tabs, paging, playback routing, stream loss and voice fixtures passed.");
     }
 }
