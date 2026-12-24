@@ -199,6 +199,57 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         """.trimIndent(), null)
     }
 
+    private val sourceCache get() = File(activity.cacheDir, "source-imports")
+    @Volatile private var pickedSourceFile: File? = null
+
+    @Command
+    fun pickSource(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed"))
+        }
+        startActivityForResult(invoke, intent, "pickedSource")
+    }
+
+    @ActivityCallback
+    fun pickedSource(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK) return invoke.resolveObject("")
+        worker.execute {
+            var pending: File? = null
+            try {
+                val uri = requireNotNull(result.data?.data)
+                require(uri.scheme == "content")
+                sourceCache.mkdirs()
+                val selected = File.createTempFile("source-", ".zip", sourceCache).canonicalFile
+                pending = selected
+                requireNotNull(activity.contentResolver.openInputStream(uri)).use { input ->
+                    selected.outputStream().use { output ->
+                        val block = ByteArray(65536)
+                        var total = 0
+                        while (true) {
+                            val count = input.read(block)
+                            if (count < 0) break
+                            total += count
+                            require(total <= 50 * 1024 * 1024)
+                            output.write(block, 0, count)
+                        }
+                        require(total > 0)
+                    }
+                }
+                synchronized(this) {
+                    pickedSourceFile = selected
+                    sourceCache.listFiles()?.filter { it.name != selected.name }?.forEach { it.delete() }
+                }
+                pending = null
+                invoke.resolveObject(selected.absolutePath)
+            } catch (_: Exception) {
+                pending?.delete()
+                invoke.reject("Choose a readable source ZIP no larger than 50 MB.")
+            }
+        }
+    }
+
     @Command
     fun pickFolder(invoke: Invoke) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -414,7 +465,13 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                 val message=org.json.JSONObject(args.getString("data"))
                 val result=if(target=="dj" && message.optString("method")=="load_file"){
                     opened.duplicate(message.getJSONObject("params").getString("path")).use { service.callFile(data,it) }
-                }else service.call(data)
+                } else if (target == "downloader" && message.optString("method") in setOf("inspect_source", "add_source")) {
+                    // The signed service runs under a different UID. Only forward the exact ZIP picked here.
+                    val picked = requireNotNull(pickedSourceFile)
+                    check(message.getJSONObject("params").getString("path") == picked.absolutePath)
+                    android.os.ParcelFileDescriptor.open(picked, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                        .use { service.callFile(data, it) }
+                } else service.call(data)
                 require(result.size <= limit)
                 invoke.resolveObject(String(result, Charsets.UTF_8))
             } catch (_: IllegalArgumentException) { invoke.reject("too_large") }

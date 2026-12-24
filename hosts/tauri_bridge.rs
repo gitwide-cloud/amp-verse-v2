@@ -57,7 +57,7 @@ pub fn run() {
                 taskbar::set_taskbar_icon
             ]);
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, opened::take_opened_file, opened::take_pair_link, mobile::pick_folder, mobile::request_media_permission]);
+    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, opened::take_opened_file, opened::take_pair_link, mobile::pick_folder, mobile::pick_source, mobile::request_media_permission]);
     builder
         .manage(Topics::default())
         .setup(|app| {

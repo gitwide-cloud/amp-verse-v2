@@ -67,7 +67,9 @@ jobs:
       - run: node tools/check-hidden-commands.mjs
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - name: Test workspace with a Python fixture runtime
+        shell: bash
+        run: AMPD_PYTHON="$(python -I -c 'import sys; print(sys.executable)' | tr -d '\r')" cargo test --workspace
       - name: Verify catalog assembly with a temporary package
         shell: bash
         run: |
