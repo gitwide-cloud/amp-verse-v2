@@ -479,6 +479,69 @@ async fn genius_publication_preserves_manual_fields_and_survives_a_move() {
 }
 
 #[tokio::test]
+async fn paired_library_merges_audio_and_forgets_on_unpair() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), root.clone());
+    let mut engine = LibraryEngine::default();
+    let audio = tone(440.);
+    fs::write(root.join("Local.wav"), &audio).unwrap();
+    call(&mut engine, &ctx, "add_folder", json!({"path":root})).await;
+    call(&mut engine, &ctx, "rescan", json!({"folder":root})).await;
+    finish_scan(&mut engine, &ctx).await;
+    let source = "b".repeat(64);
+    fake.replies.lock().unwrap().extend([
+        ("server.catalog_source".into(), Outcome::Ok(json!(source))),
+        (
+            "server.fetch_catalog".into(),
+            Outcome::Ok(json!({"revision":"fixture","total":2,"songs":[
+                {"id":"copy","title":"Same audio","size":audio.len()},
+                {"id":"elsewhere","title":"Levels","artist":"Avicii","size":audio.len()+1}
+            ]})),
+        ),
+    ]);
+    engine.attach(&ctx, json!({"name":"OFFICECOMP"})).unwrap();
+    engine.refresh.take().unwrap().await.unwrap();
+    let publish = |name: &str| {
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.method == name)
+            .unwrap()
+            .clone()
+    };
+    fake.replies.lock().unwrap().insert(
+        "server.fetch_catalog".into(),
+        Outcome::Ok(json!(format!("{:x}", Sha256::digest(&audio)))),
+    );
+    engine.run(publish("publish_catalog"), &ctx).await.unwrap();
+    engine.comparison.take().unwrap().await.unwrap();
+    engine.run(publish("publish_copies"), &ctx).await.unwrap();
+    assert_eq!(engine.stats()["devices"], 2);
+    assert_eq!(engine.stats()["songs"], 2);
+    let page = call(&mut engine, &ctx, "songs", json!({"offset":0,"limit":10})).await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["songs"][0]["on"][1], "OFFICECOMP");
+    let page = call(
+        &mut engine,
+        &ctx,
+        "songs",
+        json!({"query":"levles","offset":0,"limit":1}),
+    )
+    .await;
+    let remote = &page["songs"][0];
+    assert_eq!(remote["id"], format!("server:{source}:elsewhere"));
+    assert_eq!(remote["path"], "");
+    assert_eq!(remote["on"], json!(["OFFICECOMP"]));
+    engine.attach(&ctx, json!({})).unwrap();
+    assert_eq!(engine.stats()["devices"], 1);
+    assert_eq!(engine.stats()["songs"], 1);
+}
+
+#[tokio::test]
 async fn cached_catalog_survives_restart_and_incomplete_sync() {
     let temp = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeCore::default());

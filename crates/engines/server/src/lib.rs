@@ -151,6 +151,19 @@ impl Server {
             ..Self::default()
         }
     }
+    fn attach_catalog(&self, ctx: &Ctx) {
+        let params = if self.host {
+            json!({"host":discovery::name(ctx)})
+        } else if self.peer.is_some() {
+            json!({"name":ctx.settings().get()["server_name"].as_str().unwrap_or("Server")})
+        } else {
+            json!({})
+        };
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            ctx.ask("library", "attach_catalog", params).await;
+        });
+    }
     fn registry(&mut self) -> Result<&mut auth::Auth> {
         self.auth.as_mut().ok_or_else(denied)
     }
@@ -594,6 +607,11 @@ impl Server {
             if p["source"] != source {
                 return Err(denied());
             }
+            if let Some(id) = p["hash_id"].as_str() {
+                return self
+                    .send(ctx, "stream", json!({"id":id,"sha256":true}))
+                    .await;
+            }
             let params: Sync = parse(p)?;
             let offset = params.catalog_offset.ok_or_else(bad)?;
             let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
@@ -643,12 +661,16 @@ impl Server {
                 } else if matches!(m, "admin_unlock" | "admin_claim") {
                     self.sessions.insert(peer.device.clone());
                 }
+                if m != "control" && m != "admin" {
+                    self.attach_catalog(ctx);
+                }
                 Ok(answer)
             }
             "connect" | "pair_lan" => {
                 let result = self.connect(ctx, p, m == "pair_lan").await?;
                 self.sessions.clear();
                 self.poll(ctx)?;
+                self.attach_catalog(ctx);
                 relay(ctx);
                 Ok(result)
             }
@@ -777,6 +799,19 @@ async fn stream(ctx: &Ctx, p: Value) -> Result<Value> {
     let mut file = tokio::fs::File::open(song["path"].as_str().ok_or_else(failed)?)
         .await
         .map_err(|_| failed())?;
+    if p["sha256"] == true {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let mut block = vec![0; 64 * 1024];
+        loop {
+            let n = file.read(&mut block).await.map_err(|_| failed())?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&block[..n]);
+        }
+        return Ok(json!(format!("{:x}", hash.finalize())));
+    }
     let offset = p["offset"].as_u64().ok_or_else(bad)?;
     let len = file.metadata().await.map_err(|_| failed())?.len();
     if offset > len {
@@ -895,6 +930,9 @@ impl Engine for Server {
                 self.key = Some(key);
             }
             self.peer = Some(peer);
+        }
+        if self.host || self.peer.is_some() {
+            self.attach_catalog(&ctx);
         }
         self.poll(&ctx)
     }

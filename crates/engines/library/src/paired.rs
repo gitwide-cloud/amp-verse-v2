@@ -1,0 +1,343 @@
+use super::*;
+use amp_search::{Doc, Matcher};
+use std::io::{BufRead, BufReader};
+
+#[derive(Default)]
+pub(super) struct Paired {
+    pub name: String,
+    pub source: String,
+    tracks: Vec<CatalogTrack>,
+    docs: Vec<Doc>,
+    ids: HashMap<String, usize>,
+    copies: HashMap<String, String>,
+}
+impl Paired {
+    pub fn load(dir: PathBuf, source: String, name: String) -> Result<Self, ApiError> {
+        let file = std::fs::File::open(dir.join(format!("catalog-{source}.json")))
+            .map_err(|_| failed())?;
+        let mut out = Self {
+            source,
+            name,
+            ..Default::default()
+        };
+        for line in BufReader::new(file).lines() {
+            let page: CatalogPage =
+                serde_json::from_str(&line.map_err(|_| failed())?).map_err(|_| failed())?;
+            for mut track in page.songs {
+                if track.id.len() > 256 || track.id.is_empty() {
+                    return Err(failed());
+                }
+                track.id = format!("server:{}:{}", out.source, track.id);
+                out.docs.push(Doc::new(
+                    &track.title,
+                    track.artist.as_deref().unwrap_or_default(),
+                    "",
+                    "",
+                    "",
+                    track.bpm,
+                    track.key.as_deref(),
+                ));
+                out.ids.insert(track.id.clone(), out.tracks.len());
+                out.tracks.push(track);
+            }
+        }
+        Ok(out)
+    }
+    fn row(&self, i: usize) -> SongRow {
+        let t = &self.tracks[i];
+        SongRow {
+            visibility: None,
+            skip: t.skip,
+            artist: t.artist.clone(),
+            bpm: t.bpm,
+            key: t.key.clone(),
+            energy: t.energy,
+            cues: 0,
+            cues_yours: false,
+            analysis: if t.bpm.is_some() {
+                Analysis::Done
+            } else {
+                Analysis::Waiting
+            },
+            on: vec![self.name.clone()],
+            art: None,
+            matched: Match::Exact,
+            id: t.id.clone(),
+            title: t.title.clone(),
+            path: String::new(),
+            size: t.size,
+        }
+    }
+    pub fn song(&self, id: &str) -> Option<Value> {
+        self.ids.get(id).map(|&i| json!(self.row(i)))
+    }
+    fn unique(&self, index: &Index, i: usize) -> bool {
+        !self
+            .copies
+            .get(&self.tracks[i].id)
+            .is_some_and(|id| index.ids.contains_key(id))
+    }
+    pub fn totals(&self, index: &Index) -> (usize, u64) {
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.unique(index, *i))
+            .fold((0, 0u64), |(n, s), (_, t)| {
+                (n + 1, s.saturating_add(t.size))
+            })
+    }
+    pub fn songs(&self, index: &Index, p: Songs) -> Result<Value, ApiError> {
+        let Songs {
+            offset,
+            limit,
+            query,
+            sort,
+            skip,
+        } = p;
+        if !(1..=1000).contains(&limit) {
+            return Err(bad());
+        }
+        let query = query.unwrap_or_default();
+        let sort = sort.unwrap_or_default();
+        let matcher = Matcher::new(&query);
+        let n = index.docs.len();
+        let mut hits: Vec<_> = index
+            .docs
+            .iter()
+            .chain(&self.docs)
+            .enumerate()
+            .filter_map(|(i, d)| {
+                let score = matcher.score(d)?;
+                let skipped = if i < n {
+                    index.skipped.contains(&index.locations[i].id)
+                } else {
+                    if !self.unique(index, i - n) {
+                        return None;
+                    }
+                    self.tracks[i - n].skip
+                };
+                skip.is_none_or(|s| s == skipped).then_some((i, score))
+            })
+            .collect();
+        // Library derives device filters from its first page. Surface both sources even on large devices.
+        if query.is_empty() && sort.is_empty() {
+            let first_server = hits.partition_point(|(i, _)| *i < n);
+            if first_server > 1 && first_server < hits.len() {
+                hits[1..=first_server].rotate_right(1);
+            }
+        }
+        let key = sort.trim_start_matches('-');
+        let value = |i: usize| {
+            if i < n {
+                return search::track_columns::cell(&index.library.tracks[i], key);
+            }
+            let t = &self.tracks[i - n];
+            match key {
+                "title" => t.title.clone(),
+                "artist" => t.artist.clone().unwrap_or_default(),
+                "key" => t.key.clone().unwrap_or_default(),
+                "bpm" => t.bpm.map(|v| v.to_string()).unwrap_or_default(),
+                "energy" => t.energy.map(|v| v.to_string()).unwrap_or_default(),
+                _ => String::new(),
+            }
+        };
+        if !key.is_empty() {
+            hits.sort_by_cached_key(|&(i, _)| {
+                let v = value(i);
+                let num = if matches!(key, "bpm" | "energy") {
+                    v.parse::<f64>().ok().map(|v| (v * 1000.) as i64)
+                } else {
+                    None
+                };
+                (num, v.to_lowercase())
+            });
+            if sort.starts_with('-') {
+                hits.reverse()
+            }
+        }
+        hits.sort_by_key(|r| std::cmp::Reverse(r.1));
+        let did_you_mean = hits.first().and_then(|&(i, _)| {
+            matcher.suggestion(if i < n {
+                &index.docs[i]
+            } else {
+                &self.docs[i - n]
+            })
+        });
+        let total = hits.len();
+        let copies: std::collections::HashSet<_> = self.copies.values().collect();
+        let songs = hits
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(i, score)| {
+                let mut row = if i < n { index.row(i) } else { self.row(i - n) };
+                if copies.contains(&row.id) {
+                    row.on.push(self.name.clone())
+                }
+                if score.fuzzy() {
+                    row.matched = Match::Fuzzy
+                }
+                row
+            })
+            .collect();
+        Ok(json!(Page {
+            total,
+            songs,
+            did_you_mean
+        }))
+    }
+}
+
+impl LibraryEngine {
+    pub(super) fn compare_copies(&mut self, ctx: &Ctx) {
+        if let Some(task) = self.comparison.take() {
+            task.abort()
+        }
+        self.paired.copies.clear();
+        if self.index.locations.is_empty() || self.paired.tracks.is_empty() {
+            return;
+        }
+        let mut local: HashMap<u64, Vec<_>> = HashMap::new();
+        for l in &self.index.locations {
+            if l.size > 0 {
+                local
+                    .entry(l.size)
+                    .or_default()
+                    .push((l.id.clone(), l.root.join(&l.relative)));
+            }
+        }
+        let matches: Vec<_> = self
+            .paired
+            .tracks
+            .iter()
+            .filter(|t| local.contains_key(&t.size))
+            .map(|t| (t.size, t.id.clone()))
+            .collect();
+        let ctx = ctx.clone();
+        let source = self.paired.source.clone();
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.comparison = Some(tokio::spawn(async move {
+            let mut hashes = HashMap::new();
+            let mut copies = Vec::new();
+            for (size, id) in matches {
+                let Some((_, raw)) = id[7..].split_once(':') else {
+                    continue;
+                };
+                let Outcome::Ok(Value::String(hash)) = ctx
+                    .ask(
+                        "server",
+                        "fetch_catalog",
+                        json!({"source":source,"hash_id":raw}),
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                if let Some(files) = local.remove(&size) {
+                    for (local_id, path) in files {
+                        if let Ok(Some(digest)) =
+                            tokio::task::spawn_blocking(move || file_hash(&path)).await
+                        {
+                            hashes.insert(digest, local_id);
+                        }
+                    }
+                }
+                if let Some(other) = hashes.get(&hash) {
+                    copies.push((id, other.clone()));
+                    if copies.len() >= 32 {
+                        ctx.ask(
+                            "library",
+                            "publish_copies",
+                            json!({"generation":generation,"copies":copies}),
+                        )
+                        .await;
+                        copies.clear();
+                    }
+                }
+            }
+            if !copies.is_empty() {
+                ctx.ask(
+                    "library",
+                    "publish_copies",
+                    json!({"generation":generation,"copies":copies}),
+                )
+                .await;
+            }
+        }));
+    }
+    pub(super) fn apply_copies(&mut self, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
+        if p["generation"] == self.generation {
+            let copies: Vec<(String, String)> = parse(p["copies"].clone())?;
+            self.paired.copies.extend(copies);
+            ctx.announce(
+                "library.changed",
+                json!({"added":[],"removed":[],"changed":[]}),
+            );
+        }
+        Ok(Value::Null)
+    }
+    pub(super) fn attach(&mut self, ctx: &Ctx, p: Value) -> Result<Value, ApiError> {
+        if let Some(task) = self.comparison.take() {
+            task.abort()
+        }
+        self.pending = None;
+        if let Some(job) = self.refresh.take() {
+            job.abort()
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.cached_pages = Default::default();
+        self.paired = Default::default();
+        ctx.announce(
+            "library.changed",
+            json!({"added":[],"removed":[],"changed":[]}),
+        );
+        if let Some(label) = p["host"].as_str() {
+            self.index.label = Some(label.into());
+            return Ok(Value::Null);
+        }
+        let Some(name) = p["name"].as_str().map(str::to_owned) else {
+            return Ok(Value::Null);
+        };
+        let ctx = ctx.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.pending = Some(rx);
+        self.refresh = Some(tokio::spawn(async move {
+            for delay in [0, 5, 30, 120] {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                let Ok(source) = catalog::source(&ctx).await else {
+                    continue;
+                };
+                if catalog::sync(&ctx).await.is_err() {
+                    continue;
+                }
+                let dir = ctx.data_dir();
+                let label = name.clone();
+                let Ok(Ok(remote)) =
+                    tokio::task::spawn_blocking(move || Paired::load(dir, source, label)).await
+                else {
+                    continue;
+                };
+                if tx.send(remote).is_ok() {
+                    ctx.ask(
+                        "library",
+                        "publish_catalog",
+                        json!({"generation":generation}),
+                    )
+                    .await;
+                }
+                break;
+            }
+        }));
+        Ok(Value::Null)
+    }
+}
+
+fn file_hash(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).ok()?;
+    Some(format!("{:x}", hash.finalize()))
+}
