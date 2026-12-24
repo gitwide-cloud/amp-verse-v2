@@ -218,3 +218,15 @@ pub fn start(core: Core, native: PluginHandle<Wry>) {
         }
     });
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cloud_gitwide_ampverse_v2_UpdatesPlugin_outputsChanged(
+    _env: JNIEnv,
+    _plugin: JObject,
+) {
+    if let Some(core) = HOST.get() {
+        tauri::async_runtime::spawn(async move {
+            call(core, "player", "refresh_outputs", json!({})).await;
+        });
+    }
+}

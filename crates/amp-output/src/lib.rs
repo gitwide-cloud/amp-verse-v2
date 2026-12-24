@@ -24,6 +24,8 @@ impl Route {
 }
 
 struct Selection {
+    phones: bool,
+    id: String,
     label: String,
     device: cpal::Device,
     channels: u16,
@@ -49,6 +51,17 @@ fn selections() -> Vec<Selection> {
         let Ok(desc) = device.description() else {
             continue;
         };
+        let Ok(id) = device.id() else { continue };
+        if desc.device_type() == cpal::DeviceType::Earpiece
+            || id.id() == "null"
+            || (cfg!(target_os = "android") && id.id() == "-1")
+        {
+            continue;
+        }
+        let phones = matches!(
+            desc.device_type(),
+            cpal::DeviceType::Headphones | cpal::DeviceType::Headset
+        ) || desc.interface_type() == cpal::InterfaceType::Bluetooth;
         #[cfg(not(target_os = "android"))]
         let name = desc.name().to_owned();
         #[cfg(target_os = "android")]
@@ -90,6 +103,8 @@ fn selections() -> Vec<Selection> {
                 label = format!("{label} [{}]", id.id());
             }
             result.push(Selection {
+                id: routes::device_key(id.id(), first, channels),
+                phones: phones && first == 0,
                 label,
                 device: device.clone(),
                 channels,
@@ -100,12 +115,97 @@ fn selections() -> Vec<Selection> {
     result
 }
 
-pub fn devices() -> Vec<String> {
-    let mut names = vec!["default".to_owned()];
-    names.extend(selections().into_iter().map(|s| s.label));
-    names
+mod routes;
+pub use routes::Devices;
+pub fn scan() -> Devices {
+    let mut devices = Devices {
+        named: vec![
+            (
+                "default".into(),
+                "Automatic (follows what's connected)".into(),
+            ),
+            ("null".into(), "No sound".into()),
+        ],
+        system: cpal::default_host()
+            .default_output_device()
+            .and_then(|d| d.id().ok())
+            .map(|id| id.id().to_owned()),
+        generation: GENERATION.load(Ordering::Acquire),
+        ..Default::default()
+    };
+    for s in selections() {
+        if s.phones {
+            devices.headphones.push(s.id.clone());
+        }
+        devices.named.push((s.id, s.label));
+    }
+    devices
 }
 
+pub fn devices() -> Vec<String> {
+    scan().ids()
+}
+
+pub fn invalidate() {
+    GENERATION.fetch_add(1, Ordering::Release);
+}
+
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// Keep slow endpoint queries off the async engine threads and the audio callback.
+// The CPAL error callback handles DeviceChanged and DeviceNotAvailable. Inventory
+// comparison also detects a previously pinned output returning while on fallback.
+pub struct Monitor(mpsc::Receiver<Devices>, mpsc::Sender<()>);
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        let _ = self.1.send(());
+    }
+}
+impl Monitor {
+    pub fn start() -> Option<Self> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (stop, shutdown) = mpsc::channel();
+        thread::Builder::new()
+            .name("amp-routes".into())
+            .spawn(move || {
+                let mut last = None;
+                loop {
+                    if cfg!(target_os = "android")
+                        && last.as_ref().is_some_and(|d: &Devices| {
+                            d.generation == GENERATION.load(Ordering::Acquire)
+                        })
+                    {
+                        if !matches!(
+                            shutdown.recv_timeout(Duration::from_millis(150)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            return;
+                        }
+                        continue;
+                    }
+                    let current = scan();
+                    let changed = last.as_ref() != Some(&current);
+                    if changed {
+                        if tx.send(current.clone()).is_err() {
+                            return;
+                        }
+                        last = Some(current);
+                    }
+                    if !matches!(
+                        shutdown.recv_timeout(Duration::from_millis(350)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self(rx, stop))
+    }
+    pub fn changed(&self) -> Option<Devices> {
+        self.0.try_recv().ok()
+    }
+}
 pub fn conflicts(a: &Output, b: &Output) -> bool {
     a.route
         .as_ref()
@@ -175,6 +275,8 @@ pub fn open(
     }
     let selection = if id == "default" {
         Selection {
+            id: id.into(),
+            phones: false,
             label: id.into(),
             device: cpal::default_host()
                 .default_output_device()
@@ -185,7 +287,7 @@ pub fn open(
     } else {
         selections()
             .into_iter()
-            .find(|s| s.label == id)
+            .find(|s| s.id == id || s.label == id)
             .ok_or("Audio output is unavailable.")?
     };
     #[cfg(target_os = "android")]
@@ -266,7 +368,10 @@ fn stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
                     }
                 }
             },
-            move |_| failed.store(true, Ordering::Relaxed),
+            move |_| {
+                failed.store(true, Ordering::Relaxed);
+                invalidate();
+            },
             None,
         )
         .map_err(|_| "Cannot open audio output.".into())

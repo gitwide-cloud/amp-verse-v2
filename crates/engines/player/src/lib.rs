@@ -279,6 +279,7 @@ impl Mixer {
 pub struct Player {
     mixer: Arc<Mutex<Mixer>>,
     output: Option<Arc<Mutex<output::Output>>>,
+    active: String,
     tick: Option<tokio::task::JoinHandle<()>>,
 }
 impl Drop for Player {
@@ -289,13 +290,21 @@ impl Drop for Player {
     }
 }
 impl Player {
-    fn open(&mut self, id: &str) -> Result<(), ApiError> {
-        let mixer = self.mixer.clone();
-        let device = output::open(id, move |out| match mixer.try_lock() {
+    fn build(id: &str, mixer: Arc<Mutex<Mixer>>) -> Result<output::Output, ApiError> {
+        output::open(id, move |out| match mixer.try_lock() {
             Ok(mut m) => m.render(out),
             Err(_) => out.fill(0.),
         })
-        .map_err(|_| failed())?;
+        .map_err(|_| failed())
+    }
+    fn open(&mut self, id: &str) -> Result<(), ApiError> {
+        let active = if matches!(id, "null" | "default") {
+            id.to_owned()
+        } else {
+            output::scan().route(id).to_owned()
+        };
+        let device = Self::build(&active, self.mixer.clone())?;
+        self.active = active;
         self.output = Some(Arc::new(Mutex::new(device)));
         Ok(())
     }
@@ -305,7 +314,15 @@ impl Player {
         }
         let mixer = self.mixer.clone();
         let output = Arc::downgrade(self.output.as_ref().unwrap());
+        let mut active = self.active.clone();
         self.tick = Some(tokio::spawn(async move {
+            let monitor = if active == "null" {
+                None
+            } else {
+                output::Monitor::start()
+            };
+            let mut previous = None;
+            let mut retry = None;
             let mut interval = tokio::time::interval(Duration::from_millis(250));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut chapter_end = None;
@@ -317,15 +334,36 @@ impl Player {
                     break;
                 };
                 let broken = device.lock().unwrap().failed();
+                if let Some(devices) = monitor.as_ref().and_then(output::Monitor::changed) {
+                    let pin = mixer.lock().unwrap().settings.device_id.clone();
+                    let next = devices.route(&pin).to_owned();
+                    let moved = previous.as_ref().is_some_and(|old: &output::Devices| {
+                        old.system != devices.system || old.generation != devices.generation
+                    });
+                    previous = Some(devices);
+                    if next != active || (moved && next == "default") {
+                        retry = Some(next);
+                    }
+                }
+                if broken && retry.is_none() {
+                    retry = Some(active.clone());
+                }
+                if let Some(next) = retry.as_ref() {
+                    let target = next.clone();
+                    let shared = mixer.clone();
+                    if let Ok(Ok(replacement)) =
+                        tokio::task::spawn_blocking(move || Self::build(&target, shared)).await
+                    {
+                        *device.lock().unwrap() = replacement;
+                        ctx.announce("player.output_changed",json!({"from":active,"to":next,"reason":output::Devices::reason(&active,next)}));
+                        active = next.clone();
+                        retry = None;
+                    }
+                }
                 drop(device);
                 let mut m = mixer.lock().unwrap();
                 m.retired = None;
                 m.preview_tick(&ctx);
-                if broken {
-                    m.reset();
-                    m.changed(&ctx, false);
-                    break;
-                }
                 if matches!(m.sleep,Some(Sleep::Time(at)) if std::time::SystemTime::now()>=at) {
                     m.sleep = None;
                     if m.status == Status::Playing {
@@ -645,6 +683,19 @@ impl Player {
                     )
                     .await;
             }
+            "refresh_outputs" => {
+                output::invalidate();
+                return Ok(Value::Null);
+            }
+            "outputs_named" => {
+                return Ok(json!(
+                    output::scan()
+                        .named
+                        .into_iter()
+                        .map(|(id, name)| json!({"id":id,"name":name}))
+                        .collect::<Vec<_>>()
+                ));
+            }
             "outputs" => return Ok(json!(output::devices())),
             "set_volume" | "set_output" | "set_loudness" | "set_crossfade" => {
                 let mut s = self.mixer.lock().unwrap().settings.clone();
@@ -853,6 +904,8 @@ impl Engine for Player {
                 "move",
                 "set_volume",
                 "set_output",
+                "outputs_named",
+                "refresh_outputs",
                 "outputs",
                 "set_crossfade",
                 "set_loudness",
@@ -881,6 +934,7 @@ impl Engine for Player {
             })
             .collect(),
             topics: vec![
+                "player.output_changed".into(),
                 "player.preview".into(),
                 "player.state".into(),
                 "player.position".into(),

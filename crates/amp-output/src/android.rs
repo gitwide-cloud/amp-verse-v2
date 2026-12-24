@@ -19,6 +19,19 @@ pub(super) fn start(
         .ok()
         .and_then(|id| id.id().parse::<i32>().ok())
         .ok_or("Cannot identify output.")?;
+    // An Android default can point at the call earpiece after a voice session.
+    // Refuse that route before starting any audio callback.
+    let earpieces: Vec<i32> = cpal::default_host()
+        .output_devices()
+        .into_iter()
+        .flatten()
+        .filter(|device| {
+            device
+                .description()
+                .is_ok_and(|d| d.device_type() == cpal::DeviceType::Earpiece)
+        })
+        .filter_map(|device| device.id().ok()?.id().parse().ok())
+        .collect();
     let (stop, shutdown) = mpsc::channel();
     let (ready, started) = mpsc::sync_channel(1);
     let error = failed.clone();
@@ -40,7 +53,10 @@ pub(super) fn start(
                 .channel_count(i32::from(channels))
                 .sample_rate(48000)
                 .format(AudioFormat::PCM_Float)
-                .error_callback(Box::new(move |_, _| error.store(true, Ordering::Relaxed)))
+                .error_callback(Box::new(move |_, _| {
+                    error.store(true, Ordering::Relaxed);
+                    invalidate()
+                }))
                 .data_callback(Box::new(move |_, ptr, count| {
                     // SAFETY: AAudio gives exclusive access to count interleaved float frames
                     // for this callback. Format and channel count are checked before start.
@@ -70,6 +86,7 @@ pub(super) fn start(
             if stream.channel_count() != i32::from(channels)
                 || stream.sample_rate() != 48000
                 || stream.format() != AudioFormat::PCM_Float
+                || earpieces.contains(&stream.device_id())
                 || stream.request_start().is_err()
             {
                 return;

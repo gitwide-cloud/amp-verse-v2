@@ -92,6 +92,11 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
 
+    private external fun outputsChanged()
+    private val audioDevices = object: android.media.AudioDeviceCallback(){
+        override fun onAudioDevicesAdded(added:Array<out android.media.AudioDeviceInfo>){outputsChanged()}
+        override fun onAudioDevicesRemoved(removed:Array<out android.media.AudioDeviceInfo>){outputsChanged()}
+    }
     private val opened=OpenedFile(activity)
     private external fun openedFile(data:String)
     private fun deliver(intent:Intent) {
@@ -111,9 +116,11 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     }
     override fun onDestroy(activity:androidx.appcompat.app.AppCompatActivity){
         runCatching { activity.unregisterReceiver(packageEvents) }
+        activity.getSystemService(android.media.AudioManager::class.java)?.unregisterAudioDeviceCallback(audioDevices)
         opened.close()
     }
     override fun load(webView: WebView) {
+        activity.getSystemService(android.media.AudioManager::class.java)?.registerAudioDeviceCallback(audioDevices,Handler(Looper.getMainLooper()))
         val filter = android.content.IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
             addAction(Intent.ACTION_PACKAGE_REMOVED)

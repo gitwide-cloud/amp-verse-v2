@@ -74,8 +74,39 @@ async fn load(ctx: &Ctx, song: String) -> Result<Audio, ApiError> {
         cues,
     })
 }
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+struct CueBus {
+    shared: AtomicBool,
+    level: AtomicU32,
+}
+impl Default for CueBus {
+    fn default() -> Self {
+        Self {
+            shared: AtomicBool::new(false),
+            level: AtomicU32::new(0.5f32.to_bits()),
+        }
+    }
+}
+impl CueBus {
+    fn render(&self, voice: &mut Voice, out: &mut [f32], shared: bool) {
+        let gain = f32::from_bits(self.level.load(Ordering::Relaxed));
+        let mut temp = [0.; 480];
+        for chunk in out.chunks_mut(temp.len()) {
+            let samples = &mut temp[..chunk.len()];
+            mixer::preview_block(voice, samples);
+            for (sample, cue) in chunk.iter_mut().zip(samples) {
+                *sample = ((if shared { *sample } else { 0. }) + *cue * gain).clamp(-1., 1.);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Dj {
+    bus: Arc<CueBus>,
+    mix_pin: Option<String>,
+    phone_pin: Option<String>,
+    monitor: Option<tokio::task::JoinHandle<()>>,
     filters: Option<(&'static str, amp_filter_api::Factory)>,
     mixer: Arc<Mutex<Mixer>>,
     preview: Arc<Mutex<Voice>>,
@@ -89,6 +120,9 @@ pub struct Dj {
 }
 impl Drop for Dj {
     fn drop(&mut self) {
+        if let Some(task) = self.monitor.take() {
+            task.abort()
+        }
         if let Some(tick) = self.tick.take() {
             tick.abort();
         }
@@ -101,7 +135,7 @@ impl Dj {
         dj
     }
 
-    fn open(&mut self, id: String, preview: bool) -> Result<(), ApiError> {
+    fn stream(&mut self, id: String, preview: bool) -> Result<(), ApiError> {
         let conflict = || {
             ApiError::new(
                 ErrorCode::Failed,
@@ -112,14 +146,7 @@ impl Dj {
                 },
             )
         };
-        if preview && self.main.is_none() && id != "null" {
-            self.open("default".into(), false)?;
-        }
-        let other = if preview {
-            &self.main
-        } else {
-            &self.headphones
-        };
+        let bus = self.bus.clone();
         let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ready = active.clone();
         let voice = self.preview.clone();
@@ -128,22 +155,41 @@ impl Dj {
             if ready.load(std::sync::atomic::Ordering::Acquire) {
                 if preview {
                     if let Ok(mut v) = voice.try_lock() {
-                        return mixer::preview_block(&mut v, buf);
+                        return bus.render(&mut v, buf, false);
                     }
                 } else if let Ok(mut m) = mixer.try_lock() {
-                    return m.render(buf);
+                    m.render(buf);
+                    if bus.shared.load(Ordering::Acquire)
+                        && let Ok(mut v) = voice.try_lock()
+                    {
+                        bus.render(&mut v, buf, true);
+                    }
+                    return;
                 }
             }
             buf.fill(0.);
         })
         .map_err(|_| if preview { conflict() } else { failed() })?;
-        if other.as_ref().is_some_and(|o| output::conflicts(o, &out)) {
-            return Err(conflict());
-        }
         if preview {
+            if self
+                .main
+                .as_ref()
+                .is_some_and(|o| output::conflicts(o, &out))
+            {
+                return Err(conflict());
+            }
+            self.bus.shared.store(false, Ordering::Release);
             self.headphones = Some(out);
             self.preview_id = Some(id);
         } else {
+            if self
+                .headphones
+                .as_ref()
+                .is_some_and(|o| output::conflicts(o, &out))
+            {
+                self.headphones = None;
+                self.preview_id = None;
+            }
             self.main = Some(out);
             self.main_id = Some(id);
         }
@@ -151,33 +197,109 @@ impl Dj {
         Ok(())
     }
 
-    fn refresh_outputs(&mut self, ctx: &Ctx) -> Result<Value, ApiError> {
-        let devices = output::devices();
-        let missing = |id: &String| id != "null" && !devices.contains(id);
-        if self.preview_id.as_ref().is_some_and(missing)
-            || self.headphones.as_ref().is_some_and(output::Output::failed)
-        {
-            self.headphones = None;
-            self.preview_id = None;
-            *self.preview.lock().unwrap() = Voice::default();
+    fn open(&mut self, id: String, preview: bool) -> Result<(), ApiError> {
+        if preview && self.main.is_none() && id != "null" {
+            self.open("default".into(), false)?;
         }
-        let mut result = Ok(());
-        if self.main_id.as_ref().is_some_and(missing)
-            || self.main.as_ref().is_some_and(output::Output::failed)
-        {
-            self.main = None;
-            self.main_id = None;
-            // Never let a fallback main route leak the cue into the live mix.
-            self.headphones = None;
-            self.preview_id = None;
-            *self.preview.lock().unwrap() = Voice::default();
-            result = self.open("default".into(), false);
+        if id == "null" {
+            self.stream(id.clone(), preview)?;
+        } else {
+            let devices = output::scan();
+            let selected = devices.route(&id).to_owned();
+            if preview && selected == "default" {
+                self.auto_phones(&devices);
+            } else {
+                self.stream(selected, preview)?;
+            }
+        }
+        if preview {
+            self.phone_pin = Some(id)
+        } else {
+            self.mix_pin = Some(id.clone());
+            if id != "null" {
+                self.follow_phones(&output::scan());
+            }
+        }
+        Ok(())
+    }
+    fn follow_phones(&mut self, devices: &output::Devices) {
+        let requested = devices.route(self.phone_pin.as_deref().unwrap_or("default"));
+        if requested != "default" {
+            if self.preview_id.as_deref() == Some(requested)
+                && self.headphones.as_ref().is_some_and(|o| !o.failed())
+            {
+                return;
+            }
+            if self.stream(requested.to_owned(), true).is_ok() {
+                return;
+            }
+        }
+        self.auto_phones(devices)
+    }
+    fn auto_phones(&mut self, devices: &output::Devices) {
+        for id in &devices.headphones {
+            if self.stream(id.clone(), true).is_ok() {
+                return;
+            }
+        }
+        self.headphones = None;
+        self.preview_id = Some("default".into());
+        self.bus.shared.store(true, Ordering::Release);
+    }
+    fn refresh_outputs(&mut self, ctx: &Ctx) -> Result<Value, ApiError> {
+        let devices = output::scan();
+        let old_mix = self.main_id.clone();
+        let old_phones = self.preview_id.clone();
+        if let Some(from) = old_mix.as_deref() {
+            let target = devices.route(self.mix_pin.as_deref().unwrap_or("default"));
+            if target == "default"
+                || target != from
+                || self.main.as_ref().is_some_and(output::Output::failed)
+            {
+                self.stream(target.into(), false)?;
+            }
+            self.follow_phones(&devices);
+        }
+        for (which, from, to) in [
+            ("mix", old_mix, &self.main_id),
+            ("headphones", old_phones, &self.preview_id),
+        ] {
+            if let (Some(from), Some(to)) = (from, to)
+                && from != *to
+            {
+                ctx.announce("dj.output_changed",json!({"which":which,"from":from,"to":to,"reason":output::Devices::reason(&from,to)}));
+            }
         }
         ctx.announce(
             "dj.outputs_changed",
-            json!({"outputs":devices,"main":self.main_id,"preview":self.preview_id}),
+            json!({"outputs":devices.ids(),"main":self.main_id,"preview":self.preview_id}),
         );
-        result.map(|_| Value::Null)
+        Ok(Value::Null)
+    }
+
+    fn watch_routes(&mut self, ctx: &Ctx) {
+        if cfg!(target_os = "android")
+            || self.monitor.is_some()
+            || self.main_id.as_deref() == Some("null")
+        {
+            return;
+        }
+        let Some(monitor) = output::Monitor::start() else {
+            return;
+        };
+        let route = ctx.clone();
+        self.monitor = Some(tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                if monitor.changed().is_some() {
+                    if !first {
+                        route.ask("dj", "refresh_outputs", json!({})).await;
+                    }
+                    first = false;
+                }
+            }
+        }));
     }
     fn remote_action(name: &str) -> bool {
         matches!(
@@ -197,6 +319,11 @@ impl Dj {
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         let ai = match req.origin {
+            Origin::Engine { engine }
+                if engine.as_str() == "dj" && req.method == "refresh_outputs" =>
+            {
+                false
+            }
             Origin::LocalUi | Origin::Companion => false,
             Origin::Engine { engine } if engine.as_str() == "dj.ai" => true,
             Origin::Engine { engine }
@@ -304,18 +431,38 @@ impl Dj {
                 return Ok(Value::Null);
             }
             "refresh_outputs" => return self.refresh_outputs(ctx),
+            "outputs_named" => {
+                return Ok(json!(
+                    output::scan()
+                        .named
+                        .into_iter()
+                        .map(|(id, name)| json!({"id":id,"name":name}))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            "set_cue_level" => {
+                let level = p["value"]
+                    .as_f64()
+                    .filter(|v| (0.0..=1.0).contains(v))
+                    .ok_or_else(bad)?;
+                self.bus
+                    .level
+                    .store((level as f32).to_bits(), Ordering::Relaxed);
+                return Ok(Value::Null);
+            }
             "outputs" => return Ok(json!(output::devices())),
             "set_output" | "set_preview_output" => {
                 let Device { device_id } = parse(p)?;
                 self.open(device_id, method == "set_preview_output")?;
+                self.watch_routes(ctx);
                 return Ok(Value::Null);
             }
             "preview" => {
-                if self.headphones.as_ref().is_none_or(output::Output::failed) {
-                    return Err(ApiError::new(
-                        ErrorCode::Failed,
-                        "Select a headphone output before previewing.",
-                    ));
+                if !self.bus.shared.load(Ordering::Acquire)
+                    && self.headphones.as_ref().is_none_or(output::Output::failed)
+                {
+                    self.open("default".into(), true)?;
+                    self.watch_routes(ctx);
                 }
                 let Preview { song } = parse(p)?;
                 let audio = load(ctx, song).await?;
@@ -386,9 +533,10 @@ impl Dj {
             && self.main.as_ref().is_none_or(output::Output::failed)
         {
             self.open(
-                self.main_id.clone().unwrap_or_else(|| "default".into()),
+                self.mix_pin.clone().unwrap_or_else(|| "default".into()),
                 false,
             )?;
+            self.watch_routes(ctx);
         }
         let mut m = self.mixer.lock().unwrap();
         match method {
@@ -498,7 +646,10 @@ impl Dj {
                 d.seek(pos.round());
                 // A stopped deck can be auditioned independently. A playing deck's
                 // hot cue still jumps in the live mix as it did before headphones.
-                if !d.playing && self.headphones.as_ref().is_some_and(|o| !o.failed()) {
+                if !d.playing
+                    && (self.bus.shared.load(Ordering::Acquire)
+                        || self.headphones.as_ref().is_some_and(|o| !o.failed()))
+                {
                     let mut cue = self.preview.lock().unwrap();
                     cue.load(d.audio.as_ref().unwrap().clone());
                     cue.seek(pos.round());
@@ -700,6 +851,8 @@ impl Engine for Dj {
             "set_crossfader",
             "media_transport",
             "refresh_outputs",
+            "outputs_named",
+            "set_cue_level",
             "outputs",
             "set_output",
             "set_preview_output",
@@ -717,7 +870,7 @@ impl Engine for Dj {
         .chain(FILTERS)
         .map(|name| {
             let mut s = MethodSpec::local(name);
-            if Self::remote_action(name) {
+            if Self::remote_action(name) || name == "refresh_outputs" {
                 s.allowed.push(OriginKind::Engine);
             }
             if matches!(name, "load" | "cue" | "play") {
@@ -742,6 +895,7 @@ impl Engine for Dj {
             topics: vec![
                 "dj.decks".into(),
                 "dj.audio".into(),
+                "dj.output_changed".into(),
                 "dj.outputs_changed".into(),
             ],
             module: Some("dj".parse().unwrap()),
@@ -806,6 +960,9 @@ impl Engine for Dj {
         }
     }
     async fn stop(&mut self) {
+        if let Some(task) = self.monitor.take() {
+            task.abort()
+        }
         if let Some(tick) = self.tick.take() {
             tick.abort();
         }

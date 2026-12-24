@@ -786,3 +786,22 @@ async fn outside_load_uses_empty_then_off_air_or_explicit_deck() {
     dj.mixer.lock().unwrap().cross = 1.;
     assert_eq!(dj.run(load("empty"), &ctx).await.unwrap()["deck"], "A");
 }
+
+#[test]
+fn automatic_headphones_share_the_mix_at_the_selected_level_when_no_device_is_available() {
+    let mut dj = Dj::default();
+    dj.auto_phones(&output::Devices::default());
+    assert!(dj.bus.shared.load(Ordering::Acquire));
+    let mut voice = Voice::default();
+    voice.load(tone(1));
+    voice.playing = true;
+    dj.bus.level.store(0.25f32.to_bits(), Ordering::Relaxed);
+    let mut mixed = [0.4, 0.1];
+    dj.bus.render(&mut voice, &mut mixed, true);
+    assert_eq!(mixed[0], 0.4);
+    assert!((mixed[1] - 0.175).abs() < 1e-5);
+    voice.seek(0.);
+    dj.bus.render(&mut voice, &mut mixed, false);
+    assert_eq!(mixed[0], 0.);
+    assert!((mixed[1] - 0.075).abs() < 1e-5);
+}
