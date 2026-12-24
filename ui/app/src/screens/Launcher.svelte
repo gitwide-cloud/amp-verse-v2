@@ -1,0 +1,156 @@
+<script lang="ts">
+  // The server's launcher window (issue 177), like Bitfocus Companion's: opened from the tray icon.
+  // Status, the addresses to open AMP Verse at, and the few server switches. Closing the window only
+  // hides it; the server keeps running in the tray. Also works in a browser at /#/launcher, minus the
+  // buttons only the tray window can do (restart, logs, quit).
+  import { onMount } from 'svelte'
+  import { hostCommand, inApp } from '@amp/api'
+  import Toggle from '../components/Toggle.svelte'
+  import { call, listen, EngineError } from '../lib/engine'
+
+  interface Status {
+    state: 'running' | 'starting' | 'error', message: string | null, version: string, uptime_s: number, songs: number, devices: number,
+    addresses: { label: string, url: string }[], lan_enabled: boolean, port: number, start_with_os: boolean,
+    update: { available: boolean, version: string | null }
+  }
+  let s: Status | null = $state(null)
+  let problem = $state('')
+  let note = $state('')
+  let port = $state('')
+  let copied = $state('')
+  // The tray window has host commands; a plain browser doesn't.
+  let host = $state(false)
+
+  async function load() {
+    try { s = await call<Status>('server', 'launcher_status', {}); port = String(s.port); problem = '' }
+    catch (e) { problem = e instanceof EngineError && e.missing ? 'This server is older than the launcher. Update it, or use AMP Verse in the browser.' : (e as Error).message }
+  }
+  onMount(() => {
+    void load()
+    hostCommand('hide_launcher', { probe: true }).then(() => (host = true)).catch(() => (host = inApp()))
+    const t = setInterval(load, 15000)
+    const stop = listen(['server.launcher'], () => void load())
+    return () => { clearInterval(t); stop() }
+  })
+
+  async function set(patch: Partial<{ start_with_os: boolean, lan_enabled: boolean, port: number }>) {
+    note = ''
+    try { await call('server', 'set_launcher', patch); await load() } catch (e) { note = (e as Error).message }
+  }
+  async function savePort() {
+    const p = Number(port)
+    if (!Number.isInteger(p) || p < 1024 || p > 65535) { note = 'Pick a port from 1024 to 65535.'; return }
+    if (p !== s?.port) await set({ port: p })
+  }
+  async function hostDo(name: string, args: Record<string, unknown> = {}) {
+    note = ''
+    try { await hostCommand(name, args) } catch (e) { note = (e as Error).message }
+  }
+  function open(url: string) {
+    if (host) void hostDo('open_in_browser', { url }); else window.open(url, '_blank', 'noopener')
+  }
+  async function copy(url: string) {
+    try { await navigator.clipboard.writeText(url); copied = url; setTimeout(() => (copied = ''), 1500) } catch { /* no clipboard */ }
+  }
+  const uptime = (x: number) => x < 3600 ? `${Math.max(1, Math.round(x / 60))} min` : x < 86400 ? `${Math.floor(x / 3600)} h ${Math.round((x % 3600) / 60)} min` : `${Math.floor(x / 86400)} days`
+  const stateName = { running: 'Running', starting: 'Starting…', error: 'Problem' } as const
+</script>
+
+<main class="launch">
+  <header>
+    <img src="/icon-192.png" alt="" width="56" height="56" />
+    <div class="head">
+      <h1 class="amp-display">AMP Verse server</h1>
+      {#if s}<div class="state {s.state}"><span class="dot" aria-hidden="true"></span>{stateName[s.state]}{s.state === 'running' ? ` · ${uptime(s.uptime_s)}` : ''}</div>{/if}
+    </div>
+  </header>
+
+  {#if problem}
+    <p class="amp-error">{problem} <button class="link" onclick={load}>Try again</button></p>
+  {:else if !s}
+    <p class="dim">Checking the server…</p>
+  {:else}
+    {#if s.message}<p class="msg {s.state}">{s.message}</p>{/if}
+    <div class="facts">
+      <div><b>{s.songs.toLocaleString()}</b><span>songs</span></div>
+      <div><b>{s.devices}</b><span>{s.devices === 1 ? 'device connected' : 'devices connected'}</span></div>
+      <div><b>{s.version}</b><span>version</span></div>
+    </div>
+
+    <button class="amp-btn primary big" onclick={() => open(s!.addresses[0]?.url ?? 'http://127.0.0.1:18790/')}>Open AMP Verse</button>
+
+    <section aria-labelledby="addr">
+      <h2 id="addr" class="amp-label">Open it at</h2>
+      <ul class="addrs">
+        {#each s.addresses as a (a.url)}
+          <li>
+            <span class="t"><span class="lbl">{a.label}</span><a href={a.url} onclick={e => { e.preventDefault(); open(a.url) }}>{a.url}</a></span>
+            <button class="amp-btn small" onclick={() => copy(a.url)}>{copied === a.url ? 'Copied' : 'Copy'}</button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+
+    <section aria-labelledby="sw" class="sw">
+      <h2 id="sw" class="amp-label">Server</h2>
+      <div class="row"><span><b>Start with Windows</b><small>Runs in the tray after you sign in.</small></span>
+        <Toggle on={s.start_with_os} label="Start with Windows" onchange={v => set({ start_with_os: v })} /></div>
+      <div class="row"><span><b>Network access</b><small>Phones, remotes and the web player on your Wi-Fi.</small></span>
+        <Toggle on={s.lan_enabled} label="Network access" onchange={v => set({ lan_enabled: v })} /></div>
+      <div class="row"><label for="port"><b>Port</b><small>Change only if another app uses {s.port}.</small></label>
+        <input id="port" class="amp-field port" inputmode="numeric" bind:value={port} onblur={savePort} onkeydown={e => e.key === 'Enter' && savePort()} /></div>
+    </section>
+
+    {#if s.update.available}
+      <p class="upd">Update {s.update.version} is ready. <button class="link" onclick={() => open(`${s!.addresses[0]?.url ?? 'http://127.0.0.1:18790/'}#/addons`)}>Install it</button></p>
+    {/if}
+    {#if note}<p class="amp-error" role="status">{note}</p>{/if}
+
+    {#if host}
+      <div class="acts">
+        <button class="amp-btn" onclick={() => hostDo('restart_server')}>Restart</button>
+        <button class="amp-btn" onclick={() => hostDo('open_logs')}>Logs</button>
+        <span class="grow"></span>
+        <button class="amp-btn" onclick={() => hostDo('hide_launcher')}>Hide</button>
+        <button class="amp-btn danger" onclick={() => hostDo('quit')}>Quit</button>
+      </div>
+      <p class="dim small">Closing this window keeps the server running in the tray.</p>
+    {/if}
+  {/if}
+</main>
+
+<style>
+  :global(body) { margin: 0; background: var(--amp-bg); color: var(--amp-text); font-family: var(--amp-font); }
+  .launch { max-width: 520px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; box-sizing: border-box; }
+  header { display: flex; gap: 14px; align-items: center; }
+  header img { border-radius: 14px; }
+  h1 { margin: 0; font-size: 22px; }
+  .state { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--amp-text-muted); margin-top: 4px; }
+  .dot { width: 10px; height: 10px; border-radius: 5px; background: var(--amp-ok); }
+  .state.starting .dot { background: var(--amp-warn); }
+  .state.error .dot { background: var(--amp-danger); }
+  .msg { margin: 0; padding: 10px 12px; border-radius: var(--amp-radius); background: var(--amp-raised-low); font-size: 14px; }
+  .msg.error { border: 1px solid var(--amp-danger); }
+  .facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .facts div { display: flex; flex-direction: column; gap: 2px; padding: 10px; border-radius: var(--amp-radius); background: var(--amp-panel); }
+  .facts b { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .facts span { font-size: 12px; color: var(--amp-text-muted); }
+  .big { min-height: 48px; font-size: 16px; }
+  h2 { margin: 0 0 6px; }
+  .addrs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .addrs li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--amp-radius); background: var(--amp-panel); }
+  .addrs .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .lbl { font-size: 12px; color: var(--amp-text-muted); }
+  .addrs a { color: var(--amp-accent); font-size: 14px; overflow-wrap: anywhere; }
+  .sw { display: flex; flex-direction: column; gap: 4px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--amp-line); }
+  .row > span, .row > label { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+  small { font-size: 12px; color: var(--amp-text-muted); }
+  .port { width: 90px; text-align: center; }
+  .upd { margin: 0; font-size: 14px; }
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .grow { flex: 1; }
+  .dim { color: var(--amp-text-muted); margin: 0; }
+  .small { font-size: 12px; }
+  .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
+</style>
