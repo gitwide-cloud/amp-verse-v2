@@ -6,9 +6,9 @@ import type { ModuleInfo } from '@amp/api/types'
 import { call, listen } from './engine'
 
 export type ModuleId = 'dj' | 'cast' | 'remote'
-export type AddonId = 'podcasts' | 'lab' | 'downloader'
+export type AddonId = 'podcasts' | 'bookshelf' | 'lab' | 'downloader'
 const MODULES: ModuleId[] = ['dj', 'cast', 'remote']
-const ADDONS: AddonId[] = ['podcasts', 'lab', 'downloader']
+const ADDONS: AddonId[] = ['podcasts', 'bookshelf', 'lab', 'downloader']
 const usable = (state: string) => state !== 'failed' && state !== 'removed'
 
 class Installed {
