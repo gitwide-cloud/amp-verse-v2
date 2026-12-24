@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { analyseWaiting } from '../lib/analyse'
   // Genius: what's waiting, song identification setup, and what it has learned.
   import { onMount } from 'svelte'
   import { call, listen, EngineError } from '../lib/engine'
@@ -27,12 +28,7 @@
   onMount(() => { void load(); return listen(['genius.progress', 'genius.done', 'genius.relearned'], () => load()) })
 
   async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done; await load() } catch (e) { note = (e as Error).message } finally { busy = false } }
-  async function analyzeAll() {
-    const page = await call<{ songs: { id: string, analysis: string }[] }>('library', 'songs', { offset: 0, limit: 1000 })
-    const ids = page.songs.filter(s => s.analysis === 'waiting' || s.analysis === 'failed').map(s => s.id)
-    if (ids.length) await call('genius', 'analyze', { ids, priority: 'normal' })
-    return ids.length
-  }
+  const analyzeAll = analyseWaiting
   const saveSetup = (online: boolean, extra: Record<string, unknown> = {}) => act(async () => {
     const k = key.trim()
     setup = await call<Setup>('genius', 'setup', { online, write_tags: setup?.write_tags ?? false, organize: setup?.organize ?? false, ...(k ? { key: k } : {}), ...extra })
