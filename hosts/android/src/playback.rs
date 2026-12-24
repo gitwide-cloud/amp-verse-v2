@@ -45,6 +45,8 @@ pub extern "system" fn Java_cloud_gitwide_ampverse_v2_AmpPlaybackService_transpo
         4 => ("player", "next", json!({})),
         5 if ms >= 0 => ("player", "seek", json!({"seconds":ms as f64/1000.})),
         6 if remote == 0 => ("dj.ai", "skip", json!({})),
+        7 if remote == 0 => ("player", "jump", json!({"seconds":-15})),
+        8 if remote == 0 => ("player", "jump", json!({"seconds":30})),
         _ => return,
     };
     tauri::async_runtime::spawn(async move {
@@ -145,7 +147,7 @@ pub fn start(core: Core, native: PluginHandle<Wry>) {
                 continue;
             }
             current = data["song"].clone();
-            if !current.is_string() {
+            if !current.is_string() || data["book"].is_object() {
                 continue;
             }
             let id = current.clone();

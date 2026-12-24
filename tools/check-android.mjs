@@ -27,3 +27,10 @@ for (const edition of ['lite', 'full']) {
   }
   console.log(edition, 'Android dependency checks passed')
 }
+const service = readFileSync('hosts/android/AmpPlaybackService.kt', 'utf8')
+const bridge = readFileSync('hosts/android/src/playback.rs', 'utf8')
+for (const [button, command, seconds] of [['BACK', 7, -15], ['FORWARD', 8, 30]]) {
+  assert(service.includes('book() && action == ' + button + ') send(' + command + ')'))
+  assert(bridge.includes(command + ' if remote == 0 => ("player", "jump", json!({"seconds":' + seconds + '}))'))
+}
+assert(service.includes('local.chapterStart + pos.coerceIn'))

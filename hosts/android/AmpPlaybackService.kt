@@ -25,6 +25,8 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         private const val CHANNEL = "playback"
         private const val ID = 127
         private const val MIX = "amp.mix"
+        private const val BACK = "amp.book.back"
+        private const val FORWARD = "amp.book.forward"
         private var instance: AmpPlaybackService? = null
         private var starting = false
         private var runningMix = false
@@ -76,17 +78,20 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         }
 
         private fun millis(obj: JSONObject?, key: String) = ((obj?.optDouble(key,0.0) ?: 0.0)*1000).toLong()
-        private fun state(status:String, position:Long, mix:Boolean): State {
+        private fun state(status:String, position:Long, mix:Boolean, book:Boolean=false, rate:Float=1f): State {
             val playing = status == "playing"
             val code = when(status) {
                 "playing" -> State.STATE_PLAYING
                 "paused" -> State.STATE_PAUSED
                 else -> State.STATE_STOPPED
             }
-            val actions = State.ACTION_PLAY_PAUSE or State.ACTION_SEEK_TO or State.ACTION_SKIP_TO_PREVIOUS or
-                State.ACTION_SKIP_TO_NEXT or State.ACTION_STOP or (if(playing) State.ACTION_PAUSE else State.ACTION_PLAY)
-            val builder = State.Builder().setActions(actions).setState(code,position,if(playing) 1f else 0f)
-            if (mix) builder.addCustomAction(MIX,"DJ⚡Ai: mix next",R.drawable.ic_stat_amp)
+            val steps = if(book) State.ACTION_REWIND or State.ACTION_FAST_FORWARD else State.ACTION_SKIP_TO_PREVIOUS or State.ACTION_SKIP_TO_NEXT
+            val actions = State.ACTION_PLAY_PAUSE or State.ACTION_SEEK_TO or steps or State.ACTION_STOP or (if(playing) State.ACTION_PAUSE else State.ACTION_PLAY)
+            val builder = State.Builder().setActions(actions).setState(code,position,if(playing) rate else 0f)
+            if (book) {
+                builder.addCustomAction(BACK,"Back 15 seconds",android.R.drawable.ic_media_rew)
+                builder.addCustomAction(FORWARD,"Forward 30 seconds",android.R.drawable.ic_media_ff)
+            } else if (mix) builder.addCustomAction(MIX,"DJ⚡Ai: mix next",R.drawable.ic_stat_amp)
             return builder.build()
         }
     }
@@ -99,10 +104,20 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         override fun onPlay() = send(1)
         override fun onPause() = send(2)
         override fun onStop() = send(0)
-        override fun onSkipToPrevious() = send(3)
-        override fun onSkipToNext() = send(4)
-        override fun onSeekTo(pos:Long) = send(5,pos)
+        private fun book() = !remote && instance?.book == true
+        override fun onSkipToPrevious() = send(if(book()) 7 else 3)
+        override fun onSkipToNext() = send(if(book()) 8 else 4)
+        override fun onRewind() { if(book()) send(7) }
+        override fun onFastForward() { if(book()) send(8) }
+        override fun onSeekTo(pos:Long) {
+            val local = instance
+            if (!remote && local != null && local.book) {
+                send(5,local.chapterStart + pos.coerceIn(0L,(local.duration-1).coerceAtLeast(0L)))
+            } else send(5,pos)
+        }
         override fun onCustomAction(action:String, extras:Bundle?) {
+            if (book() && action == BACK) send(7)
+            if (book() && action == FORWARD) send(8)
             if (!remote && action == MIX && instance?.mix == true) send(6)
         }
     }
@@ -127,6 +142,9 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private var album = ""
     private var duration = 0L
     private var position = 0L
+    private var book = false
+    private var chapterStart = 0L
+    private var rate = 1f
     private var status = "stopped"
     private var mix = runningMix
     private var focused = false
@@ -161,8 +179,8 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         when(intent?.action){
-            "previous" -> transport(3,0,false)
-            "next" -> transport(4,0,false)
+            "previous" -> transport(if(book) 7 else 3,0,false)
+            "next" -> transport(if(book) 8 else 4,0,false)
             "toggle" -> {
                 resumeAfterLoss=false
                 transport(if(status=="playing") 2 else 1,0,false)
@@ -180,6 +198,16 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 if(song!=id){
                     song=id; title="AMP Verse"; artist=""; album=""; art=null; position=0; duration=0
                 }
+                val chapter=data.optJSONObject("book")
+                book=chapter!=null
+                chapterStart=millis(chapter,"start")
+                rate=chapter?.optDouble("rate",1.0)?.toFloat() ?: 1f
+                if (chapter!=null) {
+                    title=chapter.optString("chapter")
+                    artist=chapter.optString("title")
+                    duration=(millis(chapter,"end")-chapterStart).coerceAtLeast(0L)
+                    position=(millis(chapter,"position")-chapterStart).coerceIn(0L,duration)
+                }
                 status=data.optString("state")
                 handler.removeCallbacks(expire)
                 if(status=="playing"){
@@ -196,10 +224,10 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 }
             }
             "player.position" -> {
-                position=millis(data,"seconds")
-                val length=millis(data,"duration")
+                val length=if(book) duration else millis(data,"duration")
+                position=if(book) (millis(data,"seconds")-chapterStart).coerceIn(0L,length) else millis(data,"seconds")
                 if(length!=duration){duration=length;metadata()}
-                session.setPlaybackState(state(status,position,mix))
+                session.setPlaybackState(state(status,position,mix,book,rate))
                 return
             }
             "metadata" -> {
@@ -219,7 +247,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             else -> return
         }
         metadata()
-        session.setPlaybackState(state(status,position,mix))
+        session.setPlaybackState(state(status,position,mix,book,rate))
         if(status=="stopped" && topic=="player.state") {
             resumeAfterLoss=false
             stopSelf()
@@ -243,10 +271,10 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             .setContentTitle(title).setContentText(artist).setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setOngoing(playing)
             .setStyle(MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0,1,2))
-            .addAction(android.R.drawable.ic_media_previous,"Previous",action("previous"))
+            .addAction(if(book) android.R.drawable.ic_media_rew else android.R.drawable.ic_media_previous,if(book) "Back 15 seconds" else "Previous",action("previous"))
             .addAction(if(playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
                 if(playing) "Pause" else "Play",action("toggle"))
-            .addAction(android.R.drawable.ic_media_next,"Next",action("next"))
+            .addAction(if(book) android.R.drawable.ic_media_ff else android.R.drawable.ic_media_next,if(book) "Forward 30 seconds" else "Next",action("next"))
             .addAction(android.R.drawable.ic_delete,"Stop",action("stop"))
         packageManager.getLaunchIntentForPackage(packageName)?.let {
             builder.setContentIntent(PendingIntent.getActivity(this,0,it,flags))
