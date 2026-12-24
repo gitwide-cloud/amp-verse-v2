@@ -601,7 +601,7 @@ fn mobile_vault_rejects_wrong_device_and_corrupt_secrets() {
 }
 
 #[tokio::test]
-async fn controller_media_requires_a_local_grant_on_every_page_and_chunk() {
+async fn lan_pairing_shares_media_by_default_and_respects_local_overrides() {
     let profile = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());
     let ctx = fake.ctx("server".parse().unwrap(), profile.path().to_owned());
@@ -637,6 +637,12 @@ async fn controller_media_requires_a_local_grant_on_every_page_and_chunk() {
         ("library.share_catalog".into(),Outcome::Ok(json!({"revision":"one","total":1,"songs":[{"id":"song","title":"Tone","size":16044}]}))),
         ("remote.apply_control".into(),Outcome::Ok(Value::Null)),
     ]);
+    assert_eq!(host.registry().unwrap().devices()[0]["media_access"], true);
+    host.incoming(&ctx, addr, &sync()).await.unwrap();
+    host.auth = Some(auth::Auth::open(profile.path()).unwrap());
+    host.incoming(&ctx, addr, &stream()).await.unwrap();
+    host.run(&ctx, grant(false)).await.unwrap();
+    host.auth = Some(auth::Auth::open(profile.path()).unwrap());
     assert_eq!(host.registry().unwrap().devices()[0]["media_access"], false);
     let has = || packet("has_songs", json!({"ids":["song"]}));
     assert_eq!(
