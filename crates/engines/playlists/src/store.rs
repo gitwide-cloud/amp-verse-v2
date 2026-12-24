@@ -158,6 +158,7 @@ mod tests {
     fn legacy_document_renames_in_place_and_deletes_with_tombstone() {
         let library = tempfile::tempdir().unwrap();
         let root = &Folder {
+            paired_only: false,
             music: library.path().into(),
             storage: library.path().into(),
         };
@@ -187,6 +188,7 @@ mod tests {
     fn client_id_cannot_escape_playlist_folder() {
         let library = tempfile::tempdir().unwrap();
         let root = &Folder {
+            paired_only: false,
             music: library.path().into(),
             storage: library.path().into(),
         };
