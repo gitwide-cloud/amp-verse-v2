@@ -1,6 +1,13 @@
 name: Add-on packages
 on:
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing application tag (v2.0.0-alpha.N) for a catalog rebuild'
+        required: false
+        type: string
   push:
     branches: [main]
     paths: ['addons/**', 'tools/addon-*.mjs', '.github/workflows/addons.yml', 'crates/amp-addon*/**', 'crates/engines/addons/**']
@@ -9,9 +16,11 @@ on:
 permissions:
   contents: read
 env:
+  AMP_RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || '' }}
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
 jobs:
   discover:
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v2.')
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.jobs.outputs.matrix }}
@@ -85,7 +94,15 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: packages
-      - run: node tools/addon-index.mjs index addons packages target/debug/amp-addon > index.json
+      - name: Obtain the matching Windows installer
+        if: env.AMP_RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir installer
+          gh release download "$AMP_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "AMP-Verse-Server-$AMP_RELEASE_TAG-x64-setup.exe" --dir installer
+      - run: node tools/addon-index.mjs index addons packages target/debug/amp-addon installer > index.json
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-catalog

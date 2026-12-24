@@ -18,6 +18,7 @@ pub struct Manager {
     core: Core,
     profile: PathBuf,
     edition: Edition,
+    desktop_server: bool,
     live: BTreeMap<EngineId, watch::Sender<BTreeSet<String>>>,
     failed: BTreeSet<EngineId>,
     background: tokio::task::JoinSet<()>,
@@ -56,10 +57,17 @@ impl Manager {
             core,
             profile,
             edition,
+            desktop_server: false,
             live: Default::default(),
             failed: Default::default(),
             background: Default::default(),
         }
+    }
+    /// Opt in only from the actual desktop host. An embedded test Core or
+    /// a server using desktop features must never launch a Windows installer.
+    pub fn desktop_server(mut self, enabled: bool) -> Self {
+        self.desktop_server = enabled && cfg!(all(windows, target_arch = "x86_64"));
+        self
     }
     fn needs(core: &Core, p: &Package) -> Vec<EngineId> {
         p.uses
@@ -175,14 +183,24 @@ impl Manager {
     }
     async fn handle_local(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         if req.method == "catalog" {
-            let catalog = crate::catalog::load(&self.profile).await;
+            let catalog = crate::catalog::load(&self.profile)
+                .await
+                .for_host(self.desktop_server);
             catalog.notify(&self.profile, ctx);
             return Ok(json!(catalog));
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let desktop = self.desktop_server && matches!(req.origin, Origin::LocalUi);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if desktop && (req.method == "open_server" || req.params["id"] == "server") {
+            return crate::catalog::server::handle(&self.profile, &req, ctx)
+                .await
+                .map_err(failed);
         }
         let records = registry::load(&self.profile).map_err(failed)?;
         if req.method == "list" {
             let updates = crate::catalog::ready(&self.profile, &records);
-            return records
+            let items = records
                 .iter()
                 .map(|(id, r)| {
                     let mut info = self.info(&approved(r, id)?, Some(r));
@@ -194,8 +212,14 @@ impl Manager {
                     }
                     Ok(info)
                 })
-                .collect::<Result<Vec<_>, ApiError>>()
-                .map(Value::Array);
+                .collect::<Result<Vec<_>, ApiError>>()?;
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let items = if desktop {
+                crate::catalog::server::with_installed(items, &self.profile)
+            } else {
+                items
+            };
+            return Ok(Value::Array(items));
         }
         let file = match req.method.as_str() {
             "import" => {
@@ -415,8 +439,21 @@ impl Engine for Manager {
             module: None,
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
-                "list", "catalog", "install", "inspect", "import", "enable", "disable", "retry",
-                "grant", "remove", "log", "output", "update",
+                "list",
+                "catalog",
+                "install",
+                "inspect",
+                "import",
+                "enable",
+                "disable",
+                "retry",
+                "grant",
+                "remove",
+                "log",
+                "output",
+                "update",
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                "open_server",
             ]
             .into_iter()
             .map(|name| {
@@ -453,8 +490,11 @@ impl Engine for Manager {
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
-        self.background
-            .spawn(crate::catalog::daily(self.profile.clone(), ctx.clone()));
+        self.background.spawn(crate::catalog::daily(
+            self.profile.clone(),
+            ctx.clone(),
+            self.desktop_server,
+        ));
         // A damaged registry must not prevent the rest of the host from starting.
         // The list method reports the read error and imports never overwrite it.
         let Ok(records) = registry::load(&self.profile) else {
@@ -476,7 +516,9 @@ impl Engine for Manager {
                 app_updates::route(&req, ctx),
                 crate::catalog::load(&self.profile)
             );
-            catalog.notify(&self.profile, ctx);
+            catalog
+                .for_host(self.desktop_server)
+                .notify(&self.profile, ctx);
             if let Some(reply) = reply {
                 return reply;
             }
