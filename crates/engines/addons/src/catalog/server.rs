@@ -9,7 +9,6 @@ use std::{
     fs, io,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::Command,
 };
 use winreg::{
     RegKey,
@@ -120,7 +119,7 @@ fn setup(mut file: fs::File, size: u64, sha256: &str) -> Result<(), &'static str
     {
         return Err(super::MISMATCH);
     }
-    let status = Command::new(path)
+    let status = amp_process::command(path)
         .current_dir(dir.path())
         .status()
         .map_err(|_| FAILED)?;
@@ -139,7 +138,7 @@ pub(crate) async fn handle(
     match req.method.as_str() {
         "open_server" | "enable" => {
             let exe = current.ok_or(NOT_INSTALLED)?.exe;
-            Command::new(&exe)
+            amp_process::command(&exe)
                 .current_dir(exe.parent().ok_or(FAILED)?)
                 .spawn()
                 .map_err(|_| "Cannot open the Server launcher.")?;

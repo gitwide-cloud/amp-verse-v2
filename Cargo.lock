@@ -104,6 +104,7 @@ dependencies = [
  "amp-api",
  "amp-core",
  "amp-engine-sdk",
+ "amp-process",
  "async-trait",
  "minisign-verify",
  "png",
