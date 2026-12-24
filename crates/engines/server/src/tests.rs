@@ -568,6 +568,23 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
     assert_eq!(first, server.run(&ctx, source()).await.unwrap());
     server.peer.as_mut().unwrap().certificate = "second".into();
     assert_ne!(first, server.run(&ctx, source()).await.unwrap());
+    for method in ["analyze", "result"] {
+        assert_eq!(
+            server
+                .run(
+                    &ctx,
+                    request(
+                        "genius",
+                        "genius_request",
+                        json!({"source":first,"method":method,"params":{}})
+                    )
+                )
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
     assert_eq!(
         server
             .run(&ctx, request("player", "stream_read", chunk()))

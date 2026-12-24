@@ -706,6 +706,15 @@ impl Server {
                     "Pair with your AMP Verse PC or server in Remote to analyse songs on this phone.",
                 ));
             }
+            if m == "genius_request"
+                && let Some(source) = p.get("source")
+            {
+                use sha2::{Digest, Sha256};
+                let peer = self.peer.as_ref().ok_or_else(denied)?;
+                if source != &json!(format!("{:x}", Sha256::digest(peer.certificate.as_bytes()))) {
+                    return Err(denied());
+                }
+            }
             #[cfg(target_os = "android")]
             if p["method"] == "upload"
                 && p["params"]["audio"].is_object()
