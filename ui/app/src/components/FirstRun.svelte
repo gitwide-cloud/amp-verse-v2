@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { analyseWaiting } from '../lib/analyse'
   // First-run setup (issue 181), required before the app opens: your music, where the library
   // lives, and the password for controlling this computer or server from other devices (and the
   // server's admin password). The installer can do these steps (Codex, same issue); this screen
@@ -77,7 +78,7 @@
   }
   function keepPrivate() { pw1 = pw2 = ''; step = 4 }
   async function analyseNow() {
-    try { await call('genius', 'analyze', { scope: 'all_unanalysed', level: 'basic' }) } catch { /* Library › Analysis can start it later */ }
+    try { await analyseWaiting() } catch { /* Library › Analysis can start it later */ }
     finish()
   }
   const steps = ['Your music', 'Library home', 'Control & admin', 'Done']

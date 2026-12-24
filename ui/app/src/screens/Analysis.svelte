@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { analyseWaiting } from '../lib/analyse'
   // Genius: what's waiting, song identification setup, and what it has learned.
   import { onMount } from 'svelte'
   import { call, listen, EngineError } from '../lib/engine'
@@ -15,28 +16,35 @@
   let note = $state('')
   let busy = $state(false)
 
+  // Each part loads on its own: one refusal (a paired PC asking its server) must not blank the rest.
+  let setupProblem = $state('')
   async function load() {
-    try {
-      const q = await call<Job[]>('genius', 'queue')
-      jobs = await Promise.all(q.slice(0, 30).map(async j => ({ ...j, title: (await songInfo(j.id)).title })))
-      setup = await call<Setup>('genius', 'setup_status')
-      learning = await call('genius', 'learning.status')
-      waiting = (await call<{ waiting?: number }>('library', 'stats')).waiting ?? 0
-    } catch (e) { if (e instanceof EngineError && e.missing) available = false; else note = (e as Error).message }
+    const part = async (fn: () => Promise<void>, onError?: (e: unknown) => void) => {
+      try { await fn() } catch (e) { if (e instanceof EngineError && e.missing) available = false; else onError?.(e) }
+    }
+    await Promise.all([
+      part(async () => {
+        const q = await call<Job[]>('genius', 'queue')
+        jobs = await Promise.all(q.slice(0, 30).map(async j => ({ ...j, title: (await songInfo(j.id)).title })))
+      }, e => (note = (e as Error).message)),
+      part(async () => { setup = await call<Setup>('genius', 'setup_status'); setupProblem = '' }, e => (setupProblem = (e as Error).message)),
+      part(async () => { learning = await call('genius', 'learning.status') }),
+      part(async () => { waiting = (await call<{ waiting?: number }>('library', 'stats')).waiting ?? 0 }),
+    ])
   }
   onMount(() => { void load(); return listen(['genius.progress', 'genius.done', 'genius.relearned'], () => load()) })
 
   async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done; await load() } catch (e) { note = (e as Error).message } finally { busy = false } }
-  async function analyzeAll() {
-    const page = await call<{ songs: { id: string, analysis: string }[] }>('library', 'songs', { offset: 0, limit: 1000 })
-    const ids = page.songs.filter(s => s.analysis === 'waiting' || s.analysis === 'failed').map(s => s.id)
-    if (ids.length) await call('genius', 'analyze', { ids, priority: 'normal' })
-    return ids.length
-  }
+  const analyzeAll = analyseWaiting
   const saveSetup = (online: boolean, extra: Record<string, unknown> = {}) => act(async () => {
+    try {
     const k = key.trim()
     setup = await call<Setup>('genius', 'setup', { online, write_tags: setup?.write_tags ?? false, organize: setup?.organize ?? false, ...(k ? { key: k } : {}), ...extra })
     key = ''
+    } catch (e) {
+      if (/invalid api key/i.test((e as Error).message)) throw new Error('AcoustID didn\'t accept that key. It needs an application key (Register an application below), not the key from your account page.')
+      throw e
+    }
   }, online && key.trim() ? 'Key works ✓' : 'Saved.')
 </script>
 
@@ -57,16 +65,21 @@
 
     <section class="panel">
       <h2>Identify songs online</h2>
+      {#if !setup && setupProblem}
+        <p class="amp-help">This computer uses your AMP Verse server for analysis, so identifying songs online is set up there: Remote › Server settings, then Library › Analysis.</p>
+        <p class="amp-help dim">({setupProblem})</p>
+      {/if}
       {#if setup}
         <p class="amp-help">Looks songs up on MusicBrainz to fix names, tags and artwork. Only song details and an audio fingerprint are sent, never the audio.</p>
         <label class="check"><input type="checkbox" checked={setup.online} disabled={busy} onchange={e => saveSetup(e.currentTarget.checked)} /> Identify songs online</label>
         {#if setup.online}
           <p class="amp-help">AcoustID key: <b>{setup.key === 'set' ? 'set ✓' : 'not set'}</b>. Without it, songs with good tags are still found; messy files need the key.</p>
           <div class="row">
-            <input class="amp-field" placeholder="Paste your AcoustID key" bind:value={key} autocomplete="off" />
+            <input class="amp-field" placeholder="Paste your AcoustID application key" type="password" bind:value={key} autocomplete="off" />
             <button class="amp-btn primary" disabled={busy || !key.trim()} onclick={() => saveSetup(true)}>Check and save</button>
           </div>
-          <a class="link" href={setup.registration_url} target="_blank" rel="noreferrer">Get a free key ↗</a>
+          <p class="amp-help">Use an <b>application</b> key: on AcoustID choose <i>Register an application</i>, name it "AMP Verse", and copy the key it gives you. The key on your AcoustID account page is a different one and won't work here.</p>
+          <a class="link" href={setup.registration_url} target="_blank" rel="noreferrer">Register an application (free) ↗</a>
           <label class="check"><input type="checkbox" checked={setup.write_tags} disabled={busy} onchange={e => saveSetup(true, { write_tags: e.currentTarget.checked })} /> Write tags into the files</label>
           <label class="check"><input type="checkbox" checked={setup.organize} disabled={busy} onchange={e => saveSetup(true, { organize: e.currentTarget.checked })} /> Rename and sort files</label>
         {/if}
