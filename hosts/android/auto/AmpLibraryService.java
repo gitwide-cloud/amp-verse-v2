@@ -51,7 +51,7 @@ public class AmpLibraryService extends MediaLibraryService {
     }
 
     @Override public MediaLibrarySession onGetSession(ControllerInfo c){
-        return trusted(c)?session:null;
+        return !AmpArtworkProvider.television(this) && trusted(c)?session:null;
     }
 
     private boolean trusted(ControllerInfo c){

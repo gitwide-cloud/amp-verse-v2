@@ -89,16 +89,20 @@ try {
 }
 android.defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"'
     }
+    if ($xml.Contains('@bool/amp_auto_enabled')) {
+        $xml=$xml.Replace(' android:enabled="@bool/amp_auto_enabled"', '')
+        $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    }
     if (!$xml.Contains("AmpLibraryService")) {
         $xml=$xml.Replace("</application>", '<meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
         <meta-data android:name="com.google.android.gms.car.notification.SmallIcon" android:resource="@drawable/ic_stat_amp" />
-        <service android:name="cloud.gitwide.ampverse.v2.AmpLibraryService" android:enabled="@bool/amp_auto_enabled" android:exported="true" android:foregroundServiceType="mediaPlayback">
+        <service android:name="cloud.gitwide.ampverse.v2.AmpLibraryService" android:exported="true" android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
-        <provider android:name="cloud.gitwide.ampverse.v2.AmpArtworkProvider" android:authorities="cloud.gitwide.ampverse.v2.artwork" android:enabled="@bool/amp_auto_enabled" android:exported="false" android:grantUriPermissions="true" />
+        <provider android:name="cloud.gitwide.ampverse.v2.AmpArtworkProvider" android:authorities="cloud.gitwide.ampverse.v2.artwork" android:exported="false" android:grantUriPermissions="true" />
     </application>')
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
