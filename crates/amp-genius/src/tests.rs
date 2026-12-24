@@ -267,6 +267,39 @@ async fn routed_pipeline_and_redaction() {
         )
         .await;
     assert!(matches!(setup.outcome, Outcome::Error(_)));
+    let offer = req("key_exchange", json!({"op":"offer_key","acoustid":secret}));
+    let refused = core
+        .request(
+            offer,
+            Origin::Engine {
+                engine: "server".parse().unwrap(),
+            },
+        )
+        .await;
+    assert!(matches!(refused.outcome, Outcome::Error(_)));
+    let export = core
+        .request(
+            req("key_exchange", json!({"op":"shared_keys"})),
+            Origin::LocalUi,
+        )
+        .await;
+    assert!(matches!(export.outcome, Outcome::Error(_)));
+    vault::store(
+        &dir.path().join("engines/genius"),
+        Role::Server,
+        &secret,
+        false,
+    )
+    .unwrap();
+    let allowed = core
+        .request(
+            req("key_exchange", json!({"op":"shared_keys","name":"Lab"})),
+            Origin::Engine {
+                engine: "server".parse().unwrap(),
+            },
+        )
+        .await;
+    assert!(matches!(allowed.outcome,Outcome::Ok(ref v) if v["acoustid"]==secret));
     let mut settings = req("settings.get", json!({"engine":"genius"}));
     settings.engine = "core".parse().unwrap();
     let response = core.request(settings, Origin::LocalUi).await;
@@ -399,4 +432,105 @@ async fn uploads_resume_at_the_last_verified_device_offset_and_reject_overflow()
         fs::read_dir(c.data_dir().join("incoming")).unwrap().count(),
         0
     );
+}
+
+#[tokio::test]
+async fn sharing_keeps_own_keys_and_never_serializes_credentials_into_settings() {
+    let (_server, sf, s) = fixture();
+    let (_desktop, df, d) = fixture();
+    let mut desktop = Genius::new(Role::Desktop);
+    desktop.start(d.clone()).await.unwrap();
+    let mut server = Genius::new(Role::Server);
+    server.start(s.clone()).await.unwrap();
+    for fake in [&sf, &df] {
+        fake.replies.lock().unwrap().insert(
+            "quick.validate_key".into(),
+            Outcome::Ok(json!({"valid":true})),
+        );
+    }
+    d.settings().set(json!({"paired":true})).unwrap();
+    let first = format!("fixture-one-{}", std::process::id());
+    let second = format!("fixture-two-{}", std::process::id());
+    let own = format!("fixture-own-{}", std::process::id());
+    let status = |has: bool, admin: bool| {
+        df.replies.lock().unwrap().insert(
+            "server.key_status".into(),
+            Outcome::Ok(
+                json!({"granted":true,"enabled":true,"admin":admin,"has_acoustid_key":has}),
+            ),
+        );
+    };
+    status(true, false);
+    for value in [&first, &second] {
+        vault::configure(&s, Role::Server, json!({"online":true,"key":value}))
+            .await
+            .unwrap();
+        let reply = sharing::exchange(&s, &json!({"op":"shared_keys","name":"Test Computer"}))
+            .await
+            .unwrap();
+        df.replies
+            .lock()
+            .unwrap()
+            .insert("server.shared_keys".into(), Outcome::Ok(reply));
+        sharing::sync(&d).await.unwrap();
+        assert!(vault::read(&d.data_dir(), Role::Desktop).as_ref() == Some(value));
+        let info = vault::status(&d, Role::Desktop);
+        assert_eq!(info["key_source"], "shared");
+        assert_eq!(info["key_from"], "Test Computer");
+        assert!(!info.to_string().contains(value));
+    }
+    vault::configure(&s, Role::Server, json!({"clear_key":true}))
+        .await
+        .unwrap();
+    status(false, false);
+    sharing::sync(&d).await.unwrap();
+    assert!(vault::read(&d.data_dir(), Role::Desktop).is_none());
+    vault::configure(&d, Role::Desktop, json!({"online":true,"key":own}))
+        .await
+        .unwrap();
+    status(true, true);
+    sharing::sync(&d).await.unwrap();
+    assert!(vault::read(&d.data_dir(), Role::Desktop).as_ref() == Some(&own));
+    status(false, false);
+    sharing::sync(&d).await.unwrap();
+    assert_eq!(vault::status(&d, Role::Desktop)["reason"], "admin");
+    assert!(
+        !df.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "offer_key")
+    );
+    status(false, true);
+    df.replies
+        .lock()
+        .unwrap()
+        .insert("server.offer_key".into(), Outcome::Ok(json!(true)));
+    sharing::sync(&d).await.unwrap();
+    let mut offer = df
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.method == "offer_key")
+        .unwrap()
+        .params
+        .clone();
+    offer["op"] = json!("offer_key");
+    offer["from"] = json!("Test Laptop");
+    sharing::exchange(&s, &offer).await.unwrap();
+    assert_eq!(vault::status(&s, Role::Server)["key_source"], "shared");
+    assert!(vault::read(&s.data_dir(), Role::Server).as_ref() == Some(&own));
+    assert!(sharing::exchange(&s, &offer).await.is_err());
+    vault::configure(&s, Role::Server, json!({"share_keys":false}))
+        .await
+        .unwrap();
+    assert!(sharing::exchange(&s, &offer).await.is_err());
+    assert!(vault::read(&s.data_dir(), Role::Server).is_none());
+    for ctx in [&s, &d] {
+        let settings = ctx.settings().get().to_string();
+        for k in [&own, &first, &second] {
+            assert!(!settings.contains(k));
+        }
+    }
 }
