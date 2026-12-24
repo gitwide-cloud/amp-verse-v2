@@ -48,7 +48,26 @@ public final class AmpArtworkProvider extends ContentProvider {
             }catch(IOException | IllegalArgumentException ignoredError){ /* missing cover */ }
         });
     }
-    @Override public boolean onCreate(){return true;}
+    static boolean television(Context context) {
+        return context.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+            || (context.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_TYPE_MASK)
+                == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+    }
+
+    @Override public boolean onCreate(){
+        // Android resolves manifest resources at installation without a TV configuration.
+        // Providers initialize before the first Activity or Service, even on a cold bind.
+        Context context=getContext();
+        if(context!=null && television(context)) {
+            android.content.pm.PackageManager pm=context.getPackageManager();
+            for(Class<?> type:new Class<?>[]{AmpLibraryService.class,AmpArtworkProvider.class}) {
+                pm.setComponentEnabledSetting(new ComponentName(context,type),
+                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP);
+            }
+        }
+        return true;
+    }
     @Override public String getType(Uri uri){return "image/png";}
     @Override public Cursor query(Uri uri,String[] cols,String where,String[] args,String order){return null;}
     @Override public Uri insert(Uri uri,ContentValues values){throw new UnsupportedOperationException();}
