@@ -132,6 +132,8 @@
   // Who can see songs (spec #57). Rows gain `visibility` when the library engine adds it.
   const levelOf = (s: SongRow) => (s as SongRow & { visibility?: Level | null }).visibility ?? null
   let defaultLevel: Level = $state('unlisted')
+  // The library's own default, so "Following the library default" names the real one.
+  call<{ visibility: Level }>('library', 'visibility_default', {}).then(d => { if (d?.visibility) defaultLevel = d.visibility }).catch(() => {})
   let bulk = $state(false)
   let bulkLevel: Level = $state('public')
   async function setLevel(ids: string[], visibility: Level) {
