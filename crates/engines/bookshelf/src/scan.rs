@@ -157,6 +157,23 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
         json!(files),
     )
 }
+fn insert_folder(db: &Connection, books: Vec<(V, V)>) -> rusqlite::Result<usize> {
+    let count = books.len();
+    let tx = db.unchecked_transaction()?;
+    {
+        let mut insert =
+            tx.prepare("INSERT INTO books VALUES(?,?,?) ON CONFLICT(id) DO NOTHING")?;
+        for (data, tracks) in books {
+            insert.execute(rusqlite::params![
+                data["book"]["id"].as_str(),
+                data.to_string(),
+                tracks.to_string()
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(count)
+}
 pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
     let mut found = 0;
     let mut dirs = vec![path.clone()];
@@ -167,6 +184,11 @@ pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
         )
     };
     event("running", 0);
+    let ctx = c.clone();
+    let Ok(Ok(mut db)) = tokio::task::spawn_blocking(move || open(&ctx)).await else {
+        event("failed", 0);
+        return;
+    };
     let mut failed = false;
     while let Some(dir) = dirs.pop() {
         let Ok(Ok((children, books))) = tokio::task::spawn_blocking(move || collect(&dir)).await
@@ -178,26 +200,23 @@ pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
         if books.is_empty() {
             continue;
         }
-        let Ok(db) = Connection::open(dbpath(&c)) else {
+        // Keep filesystem work outside transactions and SQLite waits off the async executor.
+        let Ok((connection, result)) = tokio::task::spawn_blocking(move || {
+            let result = insert_folder(&db, books);
+            (db, result)
+        })
+        .await
+        else {
             failed = true;
             break;
         };
-        for (data, tracks) in books {
-            if db
-                .execute(
-                    "INSERT INTO books VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
-                    rusqlite::params![
-                        data["book"]["id"].as_str(),
-                        data.to_string(),
-                        tracks.to_string()
-                    ],
-                )
-                .is_err()
-            {
+        db = connection;
+        match result {
+            Ok(count) => found += count,
+            Err(error) => {
+                let _ = fail(error);
                 failed = true;
-                continue;
             }
-            found += 1;
         }
         event("running", found);
     }

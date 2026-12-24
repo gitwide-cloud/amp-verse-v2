@@ -41,7 +41,22 @@ fn bad() -> ApiError {
         "Check the book, chapter and bookmark fields.",
     )
 }
-fn fail<T>(_: T) -> ApiError {
+fn fail<T: std::any::Any>(error: T) -> ApiError {
+    if let Some(rusqlite::Error::SqliteFailure(code, _)) =
+        (&error as &dyn std::any::Any).downcast_ref::<rusqlite::Error>()
+    {
+        // Extended SQLite codes identify the failure without exposing paths or SQL values.
+        eprintln!(
+            "Bookshelf SQLite error: {:?} ({})",
+            code.code, code.extended_code
+        );
+        if code.code == rusqlite::ErrorCode::DatabaseBusy {
+            return ApiError::new(
+                ErrorCode::Busy,
+                "Bookshelf is busy finishing a scan. Try again in a moment.",
+            );
+        }
+    }
     ApiError::new(ErrorCode::Failed, "Could not read or save Bookshelf data.")
 }
 fn missing() -> ApiError {
@@ -49,6 +64,14 @@ fn missing() -> ApiError {
 }
 fn dbpath(c: &Ctx) -> PathBuf {
     c.data_dir().join("bookshelf.db")
+}
+fn open(c: &Ctx) -> Result<Connection, ApiError> {
+    let db = Connection::open(dbpath(c)).map_err(fail)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(fail)?;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+        .map_err(fail)?;
+    Ok(db)
 }
 #[async_trait]
 impl Engine for Bookshelf {
@@ -80,7 +103,7 @@ impl Engine for Bookshelf {
     }
     async fn start(&mut self, c: Ctx) -> Result<(), ApiError> {
         std::fs::create_dir_all(c.data_dir()).map_err(fail)?;
-        let db = Connection::open(dbpath(&c)).map_err(fail)?;
+        let db = open(&c)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, data TEXT NOT NULL, tracks TEXT NOT NULL);").map_err(fail)?;
         search::install(&db)?;
         db.execute_batch(include_str!("transcript.sql"))
@@ -382,6 +405,95 @@ impl Bookshelf {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[tokio::test]
+    async fn large_scan_allows_parallel_list_and_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let books = tmp.path().join("Books");
+        // Empty AAX placeholders take the locked-book path, one record per file.
+        for folder in 0..20 {
+            let dir = books.join(folder.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            for n in 0..100 {
+                std::fs::write(dir.join(format!("Training {n}.aax")), []).unwrap();
+            }
+        }
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("bookshelf".parse().unwrap(), tmp.path().join("profile"));
+        let mut shelf = Bookshelf::default();
+        shelf.start(ctx.clone()).await.unwrap();
+        let db = shelf.db.as_ref().unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "wal"
+        );
+        for (sql, n) in [("PRAGMA synchronous", 1), ("PRAGMA busy_timeout", 5000)] {
+            assert_eq!(
+                db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+                n
+            );
+        }
+        shelf
+            .call("add_folder", json!({"path":books}), &ctx)
+            .unwrap();
+        let scan = shelf.scan.take().unwrap();
+        let mut partial = false;
+        while !scan.is_finished() {
+            let rows = shelf.call("list", json!({}), &ctx).unwrap();
+            let count = rows.as_array().unwrap().len();
+            partial |= count > 0 && count < 2000;
+            assert_eq!(count % 100, 0, "folder only partly committed");
+            shelf
+                .call("search", json!({"query":"training"}), &ctx)
+                .unwrap();
+            tokio::task::yield_now().await;
+        }
+        scan.await.unwrap();
+        assert!(partial);
+        assert_eq!(
+            shelf
+                .call("list", json!({}), &ctx)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            2000
+        );
+        shelf.stop().await;
+    }
+    #[tokio::test]
+    async fn busy_is_retryable_and_readers_keep_the_last_committed_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("bookshelf".parse().unwrap(), tmp.path().join("profile"));
+        let mut shelf = Bookshelf::default();
+        shelf.start(ctx.clone()).await.unwrap();
+        let writer = open(&ctx).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE; INSERT INTO books VALUES('one','{\"book\":{\"title\":\"One\"}}','[]');").unwrap();
+        assert_eq!(shelf.call("list", json!({}), &ctx).unwrap(), json!([]));
+        let db = shelf.db.as_ref().unwrap();
+        db.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let error = db
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(fail)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Busy);
+        assert_eq!(
+            error.message,
+            "Bookshelf is busy finishing a scan. Try again in a moment."
+        );
+        writer.execute_batch("COMMIT").unwrap();
+        assert_eq!(
+            shelf
+                .call("list", json!({}), &ctx)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        shelf.stop().await;
+    }
     #[tokio::test]
     async fn shelf_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
