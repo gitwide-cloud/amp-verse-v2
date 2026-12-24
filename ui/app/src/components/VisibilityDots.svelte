@@ -9,7 +9,7 @@
   const shown = $derived(value ?? inherited)
 </script>
 
-<div class="dots" role="radiogroup" aria-label="Who can see {title}">
+<div class="dots" role="radiogroup" aria-label="Visibility of {title}">
   {#each LEVELS as l (l.id)}
     <button type="button" role="radio" class={['dot', l.id, shown === l.id && (value ? 'on' : 'inherit')]} aria-checked={value === l.id}
       title="{l.name}: {l.about}{shown === l.id && !value ? ' (library default)' : ''}{value === l.id ? '. Tap again to follow the default' : ''}"
