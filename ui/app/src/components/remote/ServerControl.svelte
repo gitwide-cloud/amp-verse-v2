@@ -66,10 +66,11 @@
   // The server hands out a short-lived sign-in for its web screens; the app opens them in its own
   // window and checks the server's certificate against the one it paired with.
   let opening = $state(false)
-  async function openServer() {
+  async function openServer(screen = '') {
     opening = true
     try {
       const s = await call<{ url: string, fingerprint: string }>('server', 'ui_session', {})
+      if (screen) s.url = s.url.replace(/#.*$/, '') + screen
       const name = status?.name ?? 'Your server'
       if (inApp()) await hostCommand('open_server_ui', { url: s.url, fingerprint: s.fingerprint, name })
       else window.open(s.url, '_blank', 'noopener')
@@ -133,7 +134,7 @@
         <span class="meta">{!paired ? 'Not paired' : lost ? 'Can\'t reach it right now' : admin ? 'Paired · admin' : 'Paired'}</span>
       </div>
       {#if paired}
-        <button class="amp-btn small primary" disabled={opening || lost} onclick={openServer}>{opening ? 'Opening…' : `Open ${status.name ?? 'server'}`}</button>
+        <button class="amp-btn small primary" disabled={opening || lost} onclick={() => openServer()}>{opening ? 'Opening…' : `Open ${status.name ?? 'server'}`}</button>
         <button class="amp-btn small" onclick={unpair}>Forget</button>
       {/if}
     </div>
@@ -189,7 +190,7 @@
 
       <div class="admin">
         <div class="titles"><b>Manage this server</b><span class="meta">{admin ? 'Settings, folders, devices and updates' : status.admin_set === false ? 'This server has no admin yet' : 'Needs the server\'s admin password'}</span></div>
-        {#if admin}<a class="amp-btn small" href="#/settings">Server settings</a>
+        {#if admin}<button class="amp-btn small" disabled={opening || lost} onclick={() => openServer('#/settings')}>{opening ? 'Opening…' : 'Server settings'}</button>
         {:else}<button class="amp-btn small" aria-expanded={adminOpen} onclick={() => (adminOpen = !adminOpen)}>{status.admin_set === false ? 'Become admin' : 'Unlock admin'}</button>{/if}
       </div>
       {#if adminOpen && !admin}
