@@ -6,6 +6,7 @@ mod backup;
 mod commands;
 mod companion;
 mod discovery;
+mod key_link;
 mod pair_link;
 mod web_ca;
 mod web_grants;
@@ -104,6 +105,7 @@ pub struct Server {
     advertisement: Option<discovery::Mdns>,
     cache: discovery::Cache,
     sessions: std::collections::HashSet<String>,
+    has_acoustid_key: Option<bool>,
     admin: access::Guard,
     peer: Option<Peer>,
     web: Option<web_server::Gateway>,
@@ -291,6 +293,7 @@ impl Server {
         s["remote"] = Value::Null;
         ctx.settings().set(s)?;
         self.admin_status = None;
+        self.has_acoustid_key = v["has_acoustid_key"].as_bool();
         self.peer = Some(peer);
         self.key = Some(key);
         Ok(v)
@@ -354,15 +357,18 @@ impl Server {
                 Some(p["name"].as_str().ok_or_else(bad)?),
                 now(),
             )?;
+            let has = self.server_key_status(ctx).await;
             return Ok(
-                json!({"device":device,"name":discovery::name(ctx),"admin_set":ctx.data_dir().join("admin.phc").exists()}),
+                json!({"device":device,"name":discovery::name(ctx),"admin_set":ctx.data_dir().join("admin.phc").exists(),"has_acoustid_key":has}),
             );
         }
         if method == "pair_finish" {
             if !local {
                 return Err(denied());
             }
-            return self.finish(p);
+            let mut response = self.finish(p)?;
+            response["has_acoustid_key"] = json!(self.server_key_status(ctx).await);
+            return Ok(response);
         }
         let config = ctx.settings().get();
         if !local && config["remote"]["mode"].as_str().unwrap_or("off") == "off" {
@@ -389,6 +395,12 @@ impl Server {
             return Ok(
                 json!({"admin_set": ctx.data_dir().join(PASSWORD_FILE).exists(),"admin":self.sessions.contains(&device)}),
             );
+        }
+        if matches!(method, "key_status" | "shared_keys" | "offer_key") {
+            if !local || p["desktop"] != true {
+                return Err(denied());
+            }
+            return self.desktop_exchange(ctx, &device, method, p).await;
         }
         let role = self.registry()?.controller(&device)?;
         if role.is_some() {
@@ -647,6 +659,9 @@ impl Server {
                             | "ui_session"
                             | "stream"
                             | "genius_request"
+                            | "key_status"
+                            | "shared_keys"
+                            | "offer_key"
                             | "has_song"
                             | "has_songs"
                             | "revoke"
@@ -723,6 +738,21 @@ impl Server {
             let offset = params.catalog_offset.ok_or_else(bad)?;
             let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
             return Ok(reply["catalog"].take());
+        }
+        if caller == "genius" && m == "keys_changed" {
+            self.has_acoustid_key = p["has_acoustid_key"].as_bool();
+            ctx.announce(
+                "server.keys_changed",
+                json!({"has_acoustid_key":self.has_acoustid_key,"updated":now()}),
+            );
+            return Ok(Value::Null);
+        }
+        if !self.host
+            && !cfg!(target_os = "android")
+            && caller == "genius"
+            && matches!(m, "key_status" | "shared_keys" | "offer_key")
+        {
+            return self.desktop_request(ctx, m, p).await;
         }
         if !self.host
             && caller == "genius"
@@ -803,6 +833,7 @@ impl Server {
                     self.key = None;
                     self.peer = None;
                     self.admin_status = None;
+                    self.has_acoustid_key = None;
                     self.poller = None;
                     self.sessions.clear();
                     let ctx = ctx.clone();
@@ -812,6 +843,7 @@ impl Server {
                 } else if matches!(m, "admin_unlock" | "admin_claim") {
                     self.admin_status = Some((std::time::Instant::now(), Value::Bool(true)));
                     self.sessions.insert(peer.device.clone());
+                    relay(ctx);
                 }
                 if m != "control" && m != "admin" {
                     self.attach_catalog(ctx);
@@ -845,10 +877,15 @@ impl Server {
                 Ok(result)
             }
             "remote_status" => Ok(
-                json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":self.current_admin_set(ctx).await,"admin":!self.sessions.is_empty()&&!self.host,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
+                json!({"name":if self.host{json!(discovery::name(ctx))}else{ctx.settings().get()["server_name"].clone()},"admin_set":self.current_admin_set(ctx).await,"admin":!self.sessions.is_empty()&&!self.host,"has_acoustid_key":self.has_acoustid_key,"host":self.host,"paired":self.peer.is_some(),"remote":ctx.settings().get()["remote"],"address":self.listener.as_ref().map(|l|l.address)}),
             ),
             _ if !self.host => Err(denied()),
             // Keep this out of manage(), which also serves network admin requests.
+            "set_desktop_keys" => {
+                let grant: Grant = parse(p)?;
+                self.registry()?.set_desktop_keys(&grant.device, grant.on)?;
+                Ok(Value::Null)
+            }
             "set_controller_media" => {
                 let grant: Grant = parse(p)?;
                 self.registry()?
@@ -986,7 +1023,11 @@ impl Engine for Server {
             module: None,
             topic_permissions: Default::default(),
             depends_on: vec![],
-            topics: vec!["server.command".into(), "server.launcher".into()],
+            topics: vec![
+                "server.command".into(),
+                "server.launcher".into(),
+                "server.keys_changed".into(),
+            ],
             methods: [
                 "launcher_status",
                 "set_launcher",
@@ -1001,6 +1042,11 @@ impl Engine for Server {
                 "unpair",
                 "set_role",
                 "set_controller_media",
+                "set_desktop_keys",
+                "key_status",
+                "shared_keys",
+                "offer_key",
+                "keys_changed",
                 "admin",
                 "admin_claim",
                 "admin_unlock",
@@ -1039,6 +1085,10 @@ impl Engine for Server {
                     "incoming"
                         | "web_admin"
                         | "catalog_source"
+                        | "key_status"
+                        | "shared_keys"
+                        | "offer_key"
+                        | "keys_changed"
                         | "fetch_catalog"
                         | "genius_request"
                         | "has_song"
