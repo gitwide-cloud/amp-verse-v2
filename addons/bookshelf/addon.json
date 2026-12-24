@@ -1,0 +1,110 @@
+{
+  "api": 1,
+  "id": "bookshelf",
+  "name": "Bookshelf",
+  "title": "BOOKSHELF",
+  "icon_letter": "B",
+  "version": "2.0.0-alpha.27",
+  "publisher": {
+    "name": "AMP Verse"
+  },
+  "description": "Organize spoken audio, chapters and bookmarks locally.",
+  "provides": [
+    "engine"
+  ],
+  "entry": {
+    "windows-x64": "bin/windows-x64/bookshelf.exe",
+    "linux-x64": "bin/linux-x64/bookshelf"
+  },
+  "uses": {"player":"*"},
+  "exports": [
+    {"name":"play","params":{"type":"object"},"reply":{},"callers":[]},
+    {
+      "name": "add_folder",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "list",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "get",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "set",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "set_finished",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name":"set_position","params":{"type":"object"},"reply":{},"callers":["player"]
+    },
+    {
+      "name": "set_chapter",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "bookmark",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "update_bookmark",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "remove_bookmark",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "remove",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    }
+  ],
+  "permissions":[{"name":"player.control","why":"Play the book and resume at the last position."}],
+  "min_app": "2.0.0-alpha.27",
+  "files": {},
+  "size_bytes": 0
+}

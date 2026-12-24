@@ -33,7 +33,7 @@
   let width = $state(1400)
   let page = $state(0)
   let outputs: string[] = $state([])
-  let main = $state('default')
+  let outsOpen = $state(false)
   let lists: Summary[] = $state([])
   let vibe = $state(false)
   const narrow = $derived(width < 1000)
@@ -46,6 +46,7 @@
   onMount(() => {
     const stop = dj.start()
     call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {})
+    dj.restoreOutputs()
     call<Summary[]>('playlists', 'list').then(l => {
       lists = l
       if (!l.some(x => x.id === dj.prefs.playlist)) dj.setPrefs({ playlist: (l.find(x => /demo/i.test(x.name)) ?? l[0])?.id ?? '' })
@@ -94,11 +95,8 @@
           <button aria-pressed={six} class:on={six} onclick={() => dj.setPrefs({ six: true })}>6 decks</button>
         </div>
       {/if}
-      <label class="out"><span class="sr">Output</span>
-        <select bind:value={main} onchange={() => dj.act('dj', 'set_output', { device_id: main }, `Couldn't switch to “${outputName(main)}”.`)} title="Where the mix plays">
-          {#each outputs.length ? outputs : ['default'] as o}<option value={o}>Out: {outputName(o)}</option>{/each}
-        </select>
-      </label>
+      <button class="pill outs" onclick={() => { outsOpen = true; call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {}) }} title="Where the mix and your headphones play">
+        <span aria-hidden="true">🔊</span> Outputs</button>
       <button class="pill rec" disabled title="Recording the mix comes with the DJ engine update">● Rec</button>
     </header>
 
@@ -132,6 +130,20 @@
 <SongPicker open={picking} bind:deck={target} onclose={() => (picking = false)} />
 
 <SongPicker open={padFor !== null} pad={padFor ?? 0} deck={target} onclose={() => (padFor = null)} />
+
+<Dialog open={outsOpen} title="Outputs" onclose={() => (outsOpen = false)} width={440}>
+  <label class="route"><span class="amp-label">The mix (what everyone hears)</span>
+    <select class="amp-field" value={dj.mainOut} onchange={e => dj.setMain(e.currentTarget.value)}>
+      {#each outputs.length ? outputs : ['default'] as o}<option value={o}>{outputName(o)}</option>{/each}
+    </select></label>
+  <label class="route"><span class="amp-label">Headphones (preview and cue)</span>
+    <select class="amp-field" value={dj.phonesOut} onchange={e => dj.setPhones(e.currentTarget.value)}>
+      {#each outputs.length ? outputs : ['default'] as o}<option value={o}>{outputName(o)}</option>{/each}
+    </select></label>
+  <p class="amp-help">Preview and the cue buttons play on the headphones output, so you can listen ahead without the room hearing it. Use two different outputs for that, such as the speaker and your earbuds, or a USB DJ controller's two outputs.</p>
+  {#if outputs.length <= 1}<p class="amp-help">Only one output is showing. Plug in or connect headphones, then reopen this.</p>{/if}
+  {#snippet actions()}<button class="amp-btn primary" onclick={() => (outsOpen = false)}>Done</button>{/snippet}
+</Dialog>
 
 <Dialog open={vibe} title="Vibe" onclose={() => (vibe = false)} width={520}>
   <label class="field"><span>Playlist DJ⚡Ai mixes</span>
@@ -191,5 +203,8 @@
   .styles .adv { grid-column: 1 / -1; margin-top: 6px; }
   .styles .bolt { color: var(--amp-gold); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  @media (max-width: 720px) { .bar { padding: 10px 12px; gap: 8px; } .bpm, .out, .rec { display: none; } }
+  .outs { display: inline-flex; align-items: center; gap: 6px; }
+  .route { display: flex; flex-direction: column; gap: 6px; }
+  .route select { width: 100%; }
+  @media (max-width: 720px) { .bar { padding: 10px 12px; gap: 8px; } .bpm, .rec { display: none; } }
 </style>

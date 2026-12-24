@@ -34,7 +34,8 @@ try {
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     }
     if (!$xml.Contains("android.permission.READ_MEDIA_AUDIO")) {
-        $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+        $xml=$xml.Replace("<application", '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <application')
         $xml | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM

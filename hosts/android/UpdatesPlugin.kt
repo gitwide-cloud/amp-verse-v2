@@ -34,6 +34,63 @@ class UpdateProvider : FileProvider()
     Permission(strings = ["android.permission.READ_EXTERNAL_STORAGE"], alias = "legacyMusic")
 ])
 class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
+    private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
+    @Command
+    fun deviceKey(invoke: Invoke) {
+        try {
+            val args = invoke.getArgs()
+            if (args.has("multicast")) {
+                if (args.getBoolean("multicast")) {
+                    val wifi = activity.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+                    val lock = wifi.createMulticastLock("AMPVerse:discovery")
+                    lock.acquire()
+                    multicast = lock
+                    Handler(Looper.getMainLooper()).postDelayed({ if (lock.isHeld) lock.release() }, 5000)
+                } else {
+                    multicast?.let { if (it.isHeld) it.release() }
+                    multicast = null
+                }
+                return invoke.resolveObject("ok")
+            }
+            val id = args.getString("device")
+            require(id.matches(Regex("[0-9a-f]{64}")))
+            val alias = "ampverse.v2.device.$id"
+            val vault = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val file = android.util.AtomicFile(File(activity.noBackupFilesDir, alias))
+            val key = vault.getKey(alias, null) ?: run {
+                require(!args.isNull("save") && !file.baseFile.exists())
+                javax.crypto.KeyGenerator.getInstance("AES","AndroidKeyStore").apply {
+                    init(android.security.keystore.KeyGenParameterSpec.Builder(alias,
+                        android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                        android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes("GCM").setEncryptionPaddings("NoPadding").setKeySize(256).build())
+                }.generateKey()
+            }
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            if (!args.isNull("save")) {
+                val raw = android.util.Base64.decode(args.getString("save"),android.util.Base64.NO_WRAP)
+                require(raw.size == 32)
+                cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,key)
+                require(cipher.iv.size == 12)
+                val sealed = cipher.iv + cipher.doFinal(raw)
+                val stream = file.startWrite()
+                try {
+                    stream.write(sealed)
+                    file.finishWrite(stream)
+                } catch (e: Exception) {
+                    file.failWrite(stream)
+                    throw e
+                }
+            }
+            val sealed = file.readFully()
+            require(sealed.size == 60)
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE,key,javax.crypto.spec.GCMParameterSpec(128,sealed,0,12))
+            invoke.resolveObject(android.util.Base64.encodeToString(cipher.doFinal(sealed,12,48),android.util.Base64.NO_WRAP))
+        } catch (_: Exception) {
+            invoke.reject("Unable to access the device key.")
+        }
+    }
+
     override fun load(webView: WebView) {
         webView.post {
             ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->

@@ -275,3 +275,81 @@ async fn remote_play_now_preserves_the_existing_queue() {
     assert_eq!(player.mixer.lock().unwrap().index, 2);
     player.stop().await;
 }
+#[tokio::test]
+async fn book_transport_requires_official_identity_and_saves_progress() {
+    let file = decode::tone();
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("player".parse().unwrap(), tmp.path().join("player"));
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    call(&mut player, &ctx, "set_output", json!({"device_id":"null"})).await;
+    let source = format!("book:{}", "a".repeat(64));
+    let req = |origin| Request {
+        id: 1,
+        engine: "player".parse().unwrap(),
+        method: "play".into(),
+        origin,
+        params: json!({"book":{
+            "source":source,"title":"Primer","seconds":0.0,"duration":2.0,
+            "tracks":[{"path":file.path(),"start":0.0},{"path":file.path(),"start":1.0}],
+            "chapters":[{"title":"One","start":0.0},{"title":"Two","start":1.0}]
+        }}),
+    };
+    let addon = |s: &str| Origin::Addon {
+        id: s.parse().unwrap(),
+    };
+    for origin in [Origin::LocalUi, addon("community.amp.bookshelf")] {
+        assert!(matches!(
+            player.handle(req(origin), &ctx).await,
+            Outcome::Error(ApiError {
+                code: ErrorCode::Denied,
+                ..
+            })
+        ));
+    }
+    assert!(matches!(
+        player.handle(req(addon("bookshelf")), &ctx).await,
+        Outcome::Ok(_)
+    ));
+    call(&mut player, &ctx, "next", json!({})).await;
+    let state = call(&mut player, &ctx, "state", json!({})).await;
+    assert_eq!(state["song"], source);
+    assert_eq!(state["book"]["chapter"], "Two");
+    call(&mut player, &ctx, "sleep", json!({"at":"chapter_end"})).await;
+    assert_eq!(
+        call(&mut player, &ctx, "state", json!({})).await["sleep"]["chapter_end"],
+        true
+    );
+    call(&mut player, &ctx, "sleep", json!({"off":true})).await;
+    call(&mut player, &ctx, "pause", json!({})).await;
+    call(&mut player, &ctx, "set_speed", json!({"rate":1.5})).await;
+    call(
+        &mut player,
+        &ctx,
+        "set_voice",
+        json!({"skip_silence":true,"boost":true}),
+    )
+    .await;
+    call(&mut player, &ctx, "jump", json!({"seconds":-15})).await;
+    assert_eq!(
+        call(&mut player, &ctx, "position", json!({})).await["seconds"],
+        0.
+    );
+    call(&mut player, &ctx, "next", json!({})).await;
+    call(&mut player, &ctx, "previous", json!({})).await;
+    call(&mut player, &ctx, "pause", json!({})).await;
+    call(&mut player, &ctx, "seek", json!({"seconds":1.25})).await;
+    call(&mut player, &ctx, "stop", json!({})).await;
+    tokio::task::yield_now().await;
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.engine.as_str() == "bookshelf"
+                && r.method == "set_position"
+                && r.params["position"] == 1.25)
+    );
+    player.stop().await;
+}
