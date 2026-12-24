@@ -16,14 +16,21 @@
   let note = $state('')
   let busy = $state(false)
 
+  // Each part loads on its own: one refusal (a paired PC asking its server) must not blank the rest.
+  let setupProblem = $state('')
   async function load() {
-    try {
-      const q = await call<Job[]>('genius', 'queue')
-      jobs = await Promise.all(q.slice(0, 30).map(async j => ({ ...j, title: (await songInfo(j.id)).title })))
-      setup = await call<Setup>('genius', 'setup_status')
-      learning = await call('genius', 'learning.status')
-      waiting = (await call<{ waiting?: number }>('library', 'stats')).waiting ?? 0
-    } catch (e) { if (e instanceof EngineError && e.missing) available = false; else note = (e as Error).message }
+    const part = async (fn: () => Promise<void>, onError?: (e: unknown) => void) => {
+      try { await fn() } catch (e) { if (e instanceof EngineError && e.missing) available = false; else onError?.(e) }
+    }
+    await Promise.all([
+      part(async () => {
+        const q = await call<Job[]>('genius', 'queue')
+        jobs = await Promise.all(q.slice(0, 30).map(async j => ({ ...j, title: (await songInfo(j.id)).title })))
+      }, e => (note = (e as Error).message)),
+      part(async () => { setup = await call<Setup>('genius', 'setup_status'); setupProblem = '' }, e => (setupProblem = (e as Error).message)),
+      part(async () => { learning = await call('genius', 'learning.status') }),
+      part(async () => { waiting = (await call<{ waiting?: number }>('library', 'stats')).waiting ?? 0 }),
+    ])
   }
   onMount(() => { void load(); return listen(['genius.progress', 'genius.done', 'genius.relearned'], () => load()) })
 
@@ -58,6 +65,10 @@
 
     <section class="panel">
       <h2>Identify songs online</h2>
+      {#if !setup && setupProblem}
+        <p class="amp-help">This computer uses your AMP Verse server for analysis, so identifying songs online is set up there: Remote › Server settings, then Library › Analysis.</p>
+        <p class="amp-help dim">({setupProblem})</p>
+      {/if}
       {#if setup}
         <p class="amp-help">Looks songs up on MusicBrainz to fix names, tags and artwork. Only song details and an audio fingerprint are sent, never the audio.</p>
         <label class="check"><input type="checkbox" checked={setup.online} disabled={busy} onchange={e => saveSetup(e.currentTarget.checked)} /> Identify songs online</label>
