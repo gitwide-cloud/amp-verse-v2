@@ -13,6 +13,8 @@
   import { scans } from '../lib/scans.svelte'
   import { call, listen, EngineError } from '../lib/engine'
   import { player } from '../lib/player.svelte'
+  import { skips } from '../lib/skips.svelte'
+  import PlayAllBar from '../components/PlayAllBar.svelte'
   import AddFolderDialog from '../components/AddFolderDialog.svelte'
   import {
     analysisLabel, analysisTone, deviceShort, tileColor, toRow, toStats,
@@ -123,7 +125,7 @@
   const isCurrent = (s: SongRow) => player.song === s.id
   function playPause(s: SongRow) {
     if (isCurrent(s)) return run(player.toggle())
-    const ids = shown.map(x => x.id)
+    const ids = skips.playable(shown.map(x => x.id), s.id)
     return run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id))))
   }
 
@@ -138,7 +140,7 @@
       for (const s of songs) if (ids.includes(s.id)) (s as SongRow & { visibility?: Level }).visibility = visibility
       songs = [...songs]
       say(ids.length === 1 ? `Now ${LEVELS.find(l => l.id === visibility)?.name}` : `${ids.length.toLocaleString()} songs are now ${LEVELS.find(l => l.id === visibility)?.name}`)
-    } catch (e) { say(e instanceof EngineError && e.missing ? 'Who can see songs is saved once the library update arrives (issue 139).' : (e as Error).message) }
+    } catch (e) { say(e instanceof EngineError && e.missing ? 'Saving who can see songs arrives with the next update.' : (e as Error).message) }
   }
 
   const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
@@ -151,7 +153,8 @@
     { label: 'Who can see these songs…', hint: 'Public, Unlisted or Private', onselect: () => { bulkIds = null; bulk = true } },
   ]
   const songItems = (s: SongRow): MenuItem[] => [
-    { label: 'Play now', onselect: () => { const ids = shown.map(x => x.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
+    { label: 'Play now', onselect: () => { const ids = skips.playable(shown.map(x => x.id), s.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
+    { label: skips.has(s.id) ? 'Stop skipping this song' : 'Skip in Play all and Shuffle', onselect: () => skips.toggle(s.id) },
     { label: 'Play next', hint: 'After the current song', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'next' }), 'Plays next') },
     { label: 'Add to queue', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'end' }), 'Added to the queue') },
     { label: 'Add to playlist…', divider: true, onselect: () => openPicker(s) },
@@ -185,6 +188,7 @@
       {#if stats.analysed !== null}· {stats.analysed.toLocaleString()} analysed{/if}
       {#if stats.waiting}· <span class="accent">{stats.waiting} waiting for analysis</span>{/if}
     </div>
+    {#if stats.songs}<PlayAllBar {query} onerror={say} />{/if}
   {/if}
 
   {#if didYouMean && query}
@@ -216,6 +220,9 @@
                   {#if picking}<span class={['tick', picked.has(s.id) && 'on']} aria-hidden="true">{picked.has(s.id) ? '✓' : ''}</span>{/if}
                   <span class="art" style:background={art(s)}></span>
                   <div><div class="title">{s.title}</div><div class="artist">{s.artist}</div></div>
+                  <button class={['skip', skips.has(s.id) && 'on']} role="switch" aria-checked={skips.has(s.id)}
+                    aria-label="Skip {s.title} in Play all and Shuffle" title={skips.has(s.id) ? 'Skipped in Play all and Shuffle' : 'Skip in Play all and Shuffle'}
+                    onclick={e => { e.stopPropagation(); skips.toggle(s.id) }} onpointerdown={e => e.stopPropagation()}><span></span></button>
                   {#if s.analysis !== 'failed'}<span class={['dia', s.analysis === 'waiting' || s.analysis === 'running' ? 'pending' : 'got']}
                     title={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}
                     aria-label={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}></span>{/if}
@@ -365,7 +372,13 @@
   .closer, .scrim { display: none; }
   /* Phones: title and ☰ only; the list takes the whole width and a tapped song's details open as a sheet. */
   /* Phones show one small diamond per song instead of the Analysis column: orange while it waits, blue once received. */
-  .dia { display: none; flex: none; width: 9px; height: 9px; margin-left: auto; margin-right: 4px; transform: rotate(45deg); border-radius: 2px; }
+  /* Skip switch: on = this song is left out of Play all and Shuffle. */
+  .skip { flex: none; margin-left: auto; width: 34px; height: 20px; border-radius: 10px; border: 0; padding: 2px; background: var(--amp-field); cursor: pointer; display: flex; }
+  .skip span { width: 16px; height: 16px; border-radius: 8px; background: var(--amp-text-dim); transition: transform var(--amp-dur) var(--amp-ease-out); }
+  .skip.on { background: var(--amp-warn); }
+  .skip.on span { transform: translateX(14px); background: var(--amp-on-accent); }
+  tr:has(.skip.on) .title, tr:has(.skip.on) .artist { opacity: .55; }
+  .dia { display: none; flex: none; width: 9px; height: 9px; margin-left: 6px; margin-right: 4px; transform: rotate(45deg); border-radius: 2px; }
   .dia.pending { background: var(--amp-warn); }
   .dia.got { background: var(--amp-info); }
   .pp { width: 44px; height: 44px; padding: 0; display: grid; place-items: center; border-radius: 22px; flex: none; }
