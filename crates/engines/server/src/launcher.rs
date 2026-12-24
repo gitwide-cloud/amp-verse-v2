@@ -21,6 +21,7 @@ struct Patch {
     start_with_os: Option<bool>,
     lan_enabled: Option<bool>,
     port: Option<u16>,
+    name: Option<String>,
 }
 
 fn port(settings: &Value) -> u16 {
@@ -31,11 +32,22 @@ fn port(settings: &Value) -> u16 {
         .unwrap_or(18790)
 }
 
+fn links(name: &str, address: SocketAddr, certificate: &str) -> Result<[Value; 3]> {
+    let fp = transport::fingerprint(certificate)?;
+    let slug = super::pair_link::slug(name);
+    Ok([
+        json!({"label":"By name","url":format!("ampverse://{slug}?fp={fp}")}),
+        json!({"label":"On your network","url":format!("ampverse://{address}?fp={fp}")}),
+        json!({"label":"On your network","url":format!("ampverse://amp-{}.local:{}?fp={fp}",&fp[..16],address.port())}),
+    ])
+}
+
 impl Server {
     pub(super) fn launcher_status(&mut self, ctx: &Ctx) -> Result<Value> {
         let cfg = ctx.settings().get();
         let port = port(&cfg);
         let enabled = cfg["lan"] == true;
+        let server_name = discovery::name(ctx);
         let mut addresses =
             vec![json!({"label":"On this PC","url":format!("http://127.0.0.1:{port}/")})];
         // Only advertise the authenticated pairing transport. The admin UI is loopback-only.
@@ -43,11 +55,11 @@ impl Server {
             && let Some(listener) = &self.listener
             && discovery::same_lan(listener.address.ip())
         {
-            let fp = transport::fingerprint(&listener.certificate)?;
-            addresses.push(
-                json!({"label":"On your network","url":format!("ampverse://{}",listener.address)}),
-            );
-            addresses.push(json!({"label":"On your network","url":format!("ampverse://amp-{}.local:{}",&fp[..16],listener.address.port())}));
+            addresses.extend(links(
+                &server_name,
+                listener.address,
+                &listener.certificate,
+            )?);
         }
         let host = HOST.get();
         let snapshot = host.map(|h| h.snapshot()).unwrap_or_default();
@@ -57,7 +69,7 @@ impl Server {
         let mut status = json!({
           "state":"running","message":null,"version":snapshot["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")),
           "songs":snapshot["songs"].as_u64().unwrap_or_default(),"devices":count,"addresses":addresses,
-          "lan_enabled":enabled,"port":port,"start_with_os":startup,
+          "server_name":server_name,"lan_enabled":enabled,"port":port,"start_with_os":startup,
           "update":{"available":snapshot["update"].is_string(),"version":snapshot["update"]},
         });
         if self.launcher_previous != status {
@@ -72,6 +84,14 @@ impl Server {
         let before = ctx.settings().get();
         let mut cfg = before.clone();
         let mut pending = None;
+        if let Some(name) = change.name {
+            let name = name.trim();
+            if !(1..=40).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+                return Err(bad());
+            }
+            cfg["name"] = json!(name);
+        }
+        let renamed = cfg["name"] != before["name"] && cfg["lan"] == true;
         if let Some(next) = change.port {
             if next < 1024 {
                 return Err(bad());
@@ -116,6 +136,10 @@ impl Server {
             } else if change.lan_enabled == Some(false) {
                 self.advertisement = None;
                 self.listener = None;
+            } else if renamed
+                && let (Some(ad), Some(listener)) = (&self.advertisement, &self.listener)
+            {
+                ad.refresh(ctx, listener.address, &listener.certificate)?;
             }
             Ok::<(), ApiError>(())
         }
@@ -146,6 +170,25 @@ fn active(devices: &Value, now: u64) -> usize {
                     .is_some_and(|seen| now.saturating_sub(seen) < 60)
         })
         .count()
+}
+
+#[test]
+fn launcher_links_pin_the_entire_certificate() {
+    let cert = STANDARD.encode(b"fixture");
+    let expected = transport::fingerprint(&cert).unwrap();
+    let address = "[fd00::1]:18791".parse().unwrap();
+    let urls = links("Pedro's PC", address, &cert).unwrap();
+    assert_eq!(urls[0]["label"], "By name");
+    assert_eq!(
+        urls[0]["url"],
+        format!("ampverse://pedros-pc?fp={expected}")
+    );
+    for row in urls {
+        let data = crate::parse_pair_link(row["url"].as_str().unwrap()).unwrap();
+        let link: crate::pair_link::Link = serde_json::from_value(data).unwrap();
+        assert_eq!(link.fp.as_deref(), Some(expected.as_str()));
+        assert!(link.matches("Pedro's PC", address, &expected));
+    }
 }
 
 #[test]

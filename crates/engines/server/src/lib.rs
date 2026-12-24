@@ -6,6 +6,8 @@ mod backup;
 mod commands;
 mod companion;
 mod discovery;
+mod pair_link;
+pub use pair_link::parse_pair_link;
 pub mod launcher;
 pub mod transport;
 pub mod wire;
@@ -606,11 +608,12 @@ impl Server {
             return Err(denied());
         }
         #[cfg(target_os = "android")]
-        if !self.host && matches!(m, "discover" | "pair_lan" | "connect") {
+        if !self.host && matches!(m, "discover" | "resolve_pair_link" | "pair_lan" | "connect") {
             let plugin = MOBILE_VAULT.get().ok_or_else(failed)?;
             request_lan_permission(move || plugin(json!({"lanPermission":true}))).await?;
         }
         match m {
+            "resolve_pair_link" if !self.host => self.cache.resolve(parse(p)?).await,
             "discover" if !self.host => {
                 #[cfg(target_os = "android")]
                 let lock = MOBILE_VAULT.get().ok_or_else(failed)?;
@@ -807,6 +810,7 @@ impl Engine for Server {
                 "connect",
                 "pair_lan",
                 "discover",
+                "resolve_pair_link",
                 "unpair",
                 "set_role",
                 "set_controller_media",

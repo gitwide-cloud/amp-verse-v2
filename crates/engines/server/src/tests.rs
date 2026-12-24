@@ -769,8 +769,14 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
         json!([{"label":"On this PC","url":"http://127.0.0.1:18790/"}])
     );
     assert_eq!(snapshot["devices"], 0);
+    let renamed = call(&core, "set_launcher", json!({"name":"  Home  "}))
+        .await
+        .unwrap();
+    assert_eq!(renamed["server_name"], "Home");
     for invalid in [
         json!({"port":80}),
+        json!({"name":"   "}),
+        json!({"name":"a".repeat(41)}),
         json!({"port":65536}),
         json!({"start_with_os":"false"}),
         json!({"lan":true}),
