@@ -83,7 +83,10 @@ impl Core {
             ]
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if matches!(name, "settings.get" | "settings.set") {
+                if matches!(
+                    name,
+                    "manifest" | "modules" | "ping" | "settings.get" | "settings.set"
+                ) {
                     spec.allowed.push(OriginKind::Engine);
                 }
                 spec

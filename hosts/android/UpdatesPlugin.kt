@@ -122,6 +122,19 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     private external fun openedFile(data:String)
     private external fun pairLink(uri:String)
     @Command
+    fun openServerView(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val intent = android.content.Intent(activity, ServerViewActivity::class.java)
+            .putExtra("view", args.getString("view"))
+            .putExtra("title", args.getString("title"))
+        activity.runOnUiThread {
+            runCatching { activity.startActivity(intent) }
+                .onSuccess { invoke.resolveObject("opened") }
+                .onFailure { invoke.reject("Could not open the server view.") }
+        }
+    }
+
+    @Command
     fun pairServices(invoke: Invoke) {
         if (!lanAllowed()) return invoke.reject("Local network permission required.")
         PairDiscovery(activity) { result -> invoke.resolveObject(result) }.start()

@@ -802,20 +802,37 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
     );
     assert_eq!(
         host.incoming(&ctx, addr, &status()).await.unwrap(),
-        json!({"admin_set":false})
+        json!({"admin_set":false,"admin":false})
     );
     host.incoming(&ctx, addr, &packet("admin_claim", password.clone()))
         .await
         .unwrap();
     assert!(
-        host.incoming(&ctx, addr, &packet("admin_claim", password))
+        host.incoming(&ctx, addr, &packet("admin_claim", password.clone()))
             .await
             .is_err()
     );
     assert_eq!(
         host.incoming(&ctx, addr, &status()).await.unwrap(),
-        json!({"admin_set":true})
+        json!({"admin_set":true,"admin":true})
     );
+    assert!(host.web_unlocked(&id).unwrap());
+    host.stop().await;
+    let mut host = Server::new(true);
+    host.auth = Some(auth::Auth::open(profile.path()).unwrap());
+    assert_eq!(
+        host.registry().unwrap().controller(&id).unwrap().as_deref(),
+        Some("admin")
+    );
+    assert!(!host.web_unlocked(&id).unwrap());
+    assert_eq!(
+        host.incoming(&ctx, addr, &status()).await.unwrap()["admin"],
+        false
+    );
+    host.incoming(&ctx, addr, &packet("admin_unlock", password))
+        .await
+        .unwrap();
+    assert!(host.web_unlocked(&id).unwrap());
     host.incoming(&ctx, addr, &packet("admin", settings))
         .await
         .unwrap();
