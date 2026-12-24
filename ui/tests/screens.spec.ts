@@ -83,10 +83,11 @@ test('podcasts: its own screen over the shared player, and a bad feed address is
   await expect(page.getByText('No shows yet.')).toBeVisible()
   // The shared player bar sits under the podcast window.
   await expect(page.getByRole('region', { name: 'Player' })).toBeVisible()
-  await page.getByRole('button', { name: 'Discover', exact: true }).click()
-  await expect(page.getByText(/Suggested for you/)).toBeVisible()
+  // With no shows, Discover opens beside the empty list.
+  await expect(page.getByRole('region', { name: 'Discover' }).getByText(/Suggested for you/)).toBeVisible()
   // Skip ads is off by default.
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Podcast options' }).click()
+  await page.getByRole('menuitem', { name: 'Settings…' }).click()
   await expect(page.getByRole('checkbox', { name: 'Skip ads' })).not.toBeChecked()
   await page.getByRole('button', { name: 'Done' }).click()
   await page.getByRole('button', { name: '+ Add by RSS link' }).click()

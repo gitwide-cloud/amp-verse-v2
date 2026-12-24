@@ -1,26 +1,51 @@
 <script lang="ts">
-  // Downloader: search a source (or paste a link it handles), download in the chosen format, and
-  // watch the queue. AMP Verse ships no sources; today they come from AMP_TRUSTED_PROVIDERS on the server.
+  // Downloader, laid out like the "Downloader" mockups. Playlist link: paste or share a playlist link, see
+  // which songs you already have, import the playlist and download what's missing. Wanted from Library:
+  // versions you picked in a playlist that you don't have yet. Sources are provider add-ons; AMP Verse
+  // ships none. Until the engine resolves playlists (issue 103), a link or words are searched on the source.
   import { onMount } from 'svelte'
-  import { Pill, SearchField } from '@amp/kit'
+  import { Chip, Icon } from '@amp/kit'
   import type { Job } from '@amp/api/downloader'
-  import { call } from '../lib/engine'
+  import { call, EngineError } from '../lib/engine'
+  import { tileColor } from '../lib/library'
 
   interface Result { item: string, title?: string }
-  const FORMATS = [['Original', 'Original file'], ['MP3', 'MP3'], ['M4A', 'M4A (AAC)']] as const
-  const ACTIVE = new Set(['Queued', 'Downloading', 'Converting', 'Canceling'])
+  // downloader.resolve (issue 103): a playlist from a link, each song matched against the library.
+  interface Track { item: string, title: string, artist: string, seconds: number | null, library: { status: 'have' | 'check' | 'missing', id?: string, title?: string } }
+  interface Playlist { title: string, provider: string, kind: string, art: string | null, tracks: Track[] }
+  // library.wanted (issue 103): versions picked in a playlist that aren't in the library yet.
+  interface Wanted { id: string, title: string, artist: string, playlist: string, replaces: string, search: string, step: 'find' | 'download' | 'analyze' | 'import' | 'tag' | 'done', progress: number | null, link: string | null }
+  interface Recent { url: string, title: string, missing: number, total: number }
 
+  const FORMATS = [['Original', 'Original'], ['MP3', 'MP3'], ['M4A', 'M4A']] as const
+  const ACTIVE = new Set(['Queued', 'Downloading', 'Converting', 'Canceling'])
+  const STEPS: [Wanted['step'], string][] = [['find', 'Find'], ['download', 'Download'], ['analyze', 'Analyze'], ['import', 'Import'], ['tag', 'Name, tag & sort'], ['done', 'In playlist']]
+  const RECENT = 'amp.downloader.recent'
+  const FORMAT = 'amp.downloader.format'
+
+  type Tab = 'link' | 'wanted'
+  let tab: Tab = $state('link')
   let providers: string[] = $state([])
   let provider = $state('')
   let phase: 'loading' | 'ready' | 'error' = $state('loading')
-  let query = $state('')
+  let input = $state('')
+  let looking = $state(false)
+  let playlist = $state<Playlist | null>(null)
   let results: Result[] = $state([])
   let searched = $state('')
-  let searching = $state(false)
-  let format = $state('Original')
+  let filter: 'all' | 'missing' | 'check' | 'have' = $state('all')
+  let format = $state(read(FORMAT, 'Original'))
   let jobs: Job[] = $state([])
   let started: Record<string, number> = $state({})
+  let wanted: Wanted[] | null = $state(null)
+  let wantedNote = $state('')
+  let pasted: Record<string, string> = $state({})
+  let recent: Recent[] = $state(read(RECENT, []))
   let note = $state('')
+  let copied: string | null = $state(null)
+
+  function read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback } catch { return fallback } }
+  function keep(key: string, value: unknown) { try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* private mode */ } }
 
   async function load() {
     try {
@@ -30,128 +55,355 @@
     } catch { phase = 'error' }
   }
   async function poll() { try { jobs = await call<Job[]>('downloader', 'queue') } catch { /* keep last */ } }
+  async function loadWanted() {
+    try { wanted = await call<Wanted[]>('library', 'wanted'); wantedNote = '' }
+    catch (e) { wanted = []; wantedNote = notYet(e) ? 'Picking a version you don\'t have yet arrives with the next Library update.' : (e as Error).message }
+  }
   onMount(() => {
-    load(); poll()
+    load(); poll(); loadWanted()
     // The Downloader has no announcements yet; check the queue every 1.5 s while this screen is open.
     const t = setInterval(poll, 1500)
     return () => clearInterval(t)
   })
+  $effect(() => { keep(FORMAT, format) })
 
   let noteTimer: ReturnType<typeof setTimeout> | undefined
   function say(t: string) { note = t; clearTimeout(noteTimer); noteTimer = setTimeout(() => (note = ''), 8000) }
+  const notYet = (e: unknown) => e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params', 'not_installed'].includes(e.code)
+  const isLink = (s: string) => /^https:\/\//i.test(s.trim())
 
-  async function search() {
-    const q = query.trim()
-    if (!q || !provider) return
-    searching = true
-    try { results = await call<Result[]>('downloader', 'search', { provider, query: q }); searched = q }
-    catch { results = []; searched = q; say(`${provider} couldn't search right now. Try again, or paste a link instead.`) }
-    searching = false
+  async function paste(set: (v: string) => void) {
+    try { set((await navigator.clipboard.readText()).trim()) } catch { say('Couldn\'t read the clipboard. Paste with Ctrl+V or long-press instead.') }
   }
-  async function download(r: Result) {
+  // A link: try to open it as a playlist; else search the source with the link or the words.
+  async function look() {
+    const q = input.trim()
+    if (!q || !provider) return
+    looking = true; playlist = null; results = []
     try {
-      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item: r.item, format: format === 'Original' ? null : format })
-      started[r.item] = job
+      if (isLink(q)) {
+        try {
+          playlist = await call<Playlist>('downloader', 'resolve', { provider, url: q })
+          const missing = playlist.tracks.filter(t => t.library.status === 'missing').length
+          recent = [{ url: q, title: playlist.title, missing, total: playlist.tracks.length }, ...recent.filter(r => r.url !== q)].slice(0, 6)
+          keep(RECENT, recent)
+          return
+        } catch (e) { if (!notYet(e)) throw e }
+      }
+      results = await call<Result[]>('downloader', 'search', { provider, query: q }); searched = q
+    } catch { results = []; searched = q; say(`${provider} couldn't open that right now. Check the link, or try again.`) }
+    finally { looking = false }
+  }
+  async function download(item: string, name: string) {
+    try {
+      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item, format: format === 'Original' ? null : format })
+      started[item] = job
       poll()
     } catch (e) {
       const m = (e as Error).message
-      say(/converter/i.test(m) ? 'MP3 and M4A need the converter, which isn\'t installed. Choose Original file, or add the converter.' : m || 'Couldn\'t start that download.')
+      say(/converter/i.test(m) ? 'MP3 and M4A need the converter, which isn\'t installed. Choose Original, or add the converter.' : m || `Couldn't start downloading ${name}.`)
     }
+  }
+  async function downloadMissing() {
+    for (const t of playlist?.tracks ?? []) if (t.library.status === 'missing' && started[t.item] == null) await download(t.item, t.title)
+  }
+  async function importPlaylist() {
+    if (!playlist) return
+    try { await call('downloader', 'import_playlist', { provider, url: input.trim() }); say(`“${playlist.title}” is in your playlists. Missing songs fill in as they download.`) }
+    catch (e) { say(notYet(e) ? 'Importing playlists arrives with the next Downloader update.' : (e as Error).message) }
+  }
+  async function same(t: Track) {
+    try { await call('library', 'confirm_match', { item: t.item, id: t.library.id }); t.library.status = 'have'; playlist = { ...playlist! } }
+    catch (e) { say(notYet(e) ? 'That arrives with the next Library update.' : (e as Error).message) }
   }
   async function cancel(job: number) {
     try { await call('downloader', 'cancel', { job }); poll() } catch { say('Couldn\'t cancel that download.') }
   }
-  const tone = (p: string) => p === 'Finished' ? 'ok' : p === 'Failed' || p === 'Interrupted' ? 'danger' : p === 'Canceled' ? 'muted' : 'info'
+  async function copy(text: string, id: string) {
+    try { await navigator.clipboard.writeText(text); copied = id; setTimeout(() => (copied = null), 1500) } catch { say('Couldn\'t copy. Select the text and copy it yourself.') }
+  }
+  async function wantedDownload(w: Wanted) {
+    const link = (pasted[w.id] ?? '').trim()
+    if (!isLink(link)) { say('Paste the link you found first.'); return }
+    try { await call('library', 'wanted_link', { id: w.id, provider, url: link, format: format === 'Original' ? null : format }); loadWanted() }
+    catch (e) { if (notYet(e)) await download(link, w.title); else say((e as Error).message) }
+  }
+  async function dropWanted(w: Wanted) {
+    try { await call('library', 'wanted_remove', { id: w.id }); loadWanted() } catch (e) { say((e as Error).message) }
+  }
+
+  const counts = $derived.by(() => {
+    const t = playlist?.tracks ?? []
+    return { all: t.length, have: t.filter(x => x.library.status === 'have').length, check: t.filter(x => x.library.status === 'check').length, missing: t.filter(x => x.library.status === 'missing').length }
+  })
+  const shown = $derived((playlist?.tracks ?? []).filter(t => filter === 'all' || t.library.status === filter))
+  const length = (s: number | null) => s == null ? '' : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`
+  const total = $derived.by(() => { const s = (playlist?.tracks ?? []).reduce((a, t) => a + (t.seconds ?? 0), 0); return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : `${Math.round(s / 60)} min` })
+  const tone = (p: string) => p === 'Finished' ? 'ok' : p === 'Failed' || p === 'Interrupted' ? 'bad' : 'run'
   const PHASES: Record<string, string> = { Queued: 'Waiting', Downloading: 'Downloading', Converting: 'Converting', Canceling: 'Canceling', Finished: 'Done', Failed: 'Failed', Canceled: 'Canceled', Interrupted: 'Stopped when the app closed' }
   const running = $derived(jobs.filter(j => ACTIVE.has(j.phase)))
-  const label = (r: Result) => r.title || r.item
+  const stepIndex = (w: Wanted) => STEPS.findIndex(([s]) => s === w.step)
 </script>
 
 <div class="dl">
+  <header class="head">
+    <div class="titles">
+      <h1>Downloader</h1>
+      <p class="sub">Paste a playlist link. See what you already have, import the playlist, and download what's missing.</p>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Downloader">
+    <button role="tab" aria-selected={tab === 'link'} class:on={tab === 'link'} onclick={() => (tab = 'link')}>Playlist link</button>
+    <button role="tab" aria-selected={tab === 'wanted'} class:on={tab === 'wanted'} onclick={() => (tab = 'wanted')}>Wanted from Library{wanted?.length ? ` · ${wanted.length}` : ''}</button>
+  </div>
+
   {#if note}<p class="note" role="status">{note}</p>{/if}
 
   {#if phase === 'loading'}<p class="dim">Loading sources…</p>
   {:else if phase === 'error'}<p class="dim">Couldn't reach the Downloader. <button class="link" onclick={load}>Try again</button></p>
-  {:else if !providers.length}
-    <div class="empty">
-      <b>No download sources yet</b>
-      <span>Downloader gets music through sources: small programs you choose and trust. AMP Verse doesn't include any. In this version a source has to be set up on the server; installing sources from Manage add-ons, or from your circles, is coming.</span>
-    </div>
   {:else}
-    <section class="panel" aria-label="Search">
-      <div class="row">
-        <label class="field"><span>Source</span>
-          <select bind:value={provider} onchange={() => { results = []; searched = '' }}>
-            {#each providers as p}<option value={p}>{p}</option>{/each}
-          </select>
+    {#if tab === 'link'}
+      <form class="linkrow" onsubmit={e => { e.preventDefault(); look() }}>
+        <label class="linkbox" class:has={!!input.trim()}>
+          <Icon name="search" size={16} />
+          <input bind:value={input} placeholder={providers.length ? 'Paste a playlist link, or type a song to search' : 'Add a source first'} aria-label="Playlist link or search" disabled={!providers.length} />
+          {#if playlist}<span class="srctag">{playlist.provider} · {playlist.kind}</span>{/if}
         </label>
-        <label class="field"><span>Save as</span>
-          <select bind:value={format}>{#each FORMATS as [id, name]}<option value={id}>{name}</option>{/each}</select>
-        </label>
-      </div>
-      <form class="row" onsubmit={e => { e.preventDefault(); search() }}>
-        <div class="grow"><SearchField bind:value={query} placeholder="Search {provider}, or paste a link" label="Search {provider} or paste a link" /></div>
-        <button class="amp-btn primary" disabled={!query.trim() || searching}>{searching ? 'Searching…' : 'Search'}</button>
+        <button type="button" class="amp-btn" disabled={!providers.length} onclick={() => paste(v => { input = v; look() })}>Paste</button>
+        <button class="amp-btn primary" disabled={!input.trim() || !provider || looking}>{looking ? 'Opening…' : 'Open'}</button>
       </form>
-      {#if searched && !searching}
-        {#if results.length}
-          <ul class="rows">
-            {#each results as r (r.item)}
-              <li>
-                <div><b title={label(r)}>{label(r)}</b>{#if r.title}<span title={r.item}>{r.item}</span>{/if}</div>
-                {#if started[r.item] != null}<Pill tone="info">In the queue</Pill>
-                {:else}<button class="amp-btn small" onclick={() => download(r)} aria-label="Download {label(r)}">Download</button>{/if}
-              </li>
-            {/each}
-          </ul>
-        {:else}<p class="dim">Nothing found for “{searched}”.</p>{/if}
-      {/if}
-    </section>
-  {/if}
+    {/if}
 
-  <section class="panel" aria-labelledby="q">
-    <header><h2 id="q">Downloads</h2>{#if running.length}<Pill tone="info">{running.length} running</Pill>{/if}</header>
-    {#if jobs.length}
-      <ul class="rows">
-        {#each [...jobs].reverse() as j (j.job)}
-          <li>
-            <div>
-              <b>Download {j.job}</b>
-              <span>{j.total ? `${j.done} of ${j.total}` : ''}{j.failed ? ` · ${j.failed} failed` : ''}</span>
-              {#if ACTIVE.has(j.phase) && j.total}<progress max={j.total} value={j.done} aria-label="Download {j.job} progress"></progress>{/if}
-            </div>
-            <Pill tone={tone(j.phase)}>{PHASES[j.phase] ?? j.phase}</Pill>
-            {#if ACTIVE.has(j.phase) && j.phase !== 'Canceling'}<button class="amp-btn small ghost" onclick={() => cancel(j.job)}>Cancel</button>{/if}
-          </li>
-        {/each}
-      </ul>
-      <p class="fine">Finished downloads are saved in AMP Verse's downloads folder.</p>
-    {:else}<p class="dim">Nothing downloaded yet.</p>{/if}
-  </section>
-  <p class="fine">Only download music you have the right to. Source add-ons aren't made or reviewed by AMP Verse.</p>
+    <div class="sources">
+      <span class="amp-label">Sources</span>
+      {#each providers as p}<Chip selected={provider === p} onclick={() => { provider = p; playlist = null; results = [] }}>{p}</Chip>{/each}
+      <a class="addsrc" href="#/addons">+ Add source</a>
+      <span class="meta">Each source is a provider add-on</span>
+    </div>
+
+    <div class="split">
+      <div class="main">
+        {#if !providers.length}
+          <section class="panel empty">
+            <b>No download sources yet</b>
+            <span>Downloader gets music through sources: small programs you choose and trust. AMP Verse doesn't include any. Add one from Manage add-ons, or from your circles.</span>
+            <a class="amp-btn" href="#/addons">Add a source</a>
+          </section>
+
+        {:else if tab === 'link'}
+          {#if playlist}
+            {@const p = playlist}
+            <section class="panel pl" aria-label="Playlist {p.title}">
+              <div class="plhead">
+                {#if p.art}<img class="plart" src={p.art} alt="" />{:else}<span class="plart grad" aria-hidden="true"></span>{/if}
+                <div class="titles">
+                  <span class="amp-label">Playlist from {p.provider}</span>
+                  <h2>{p.title}</h2>
+                  <span class="meta">{counts.all} songs · {total}</span>
+                  <div class="stack" aria-hidden="true">
+                    <span class="have" style:flex={counts.have}></span><span class="check" style:flex={counts.check}></span><span class="miss" style:flex={counts.missing}></span>
+                  </div>
+                  <span class="meta"><b class="okt">{counts.have}</b> in your library · <b class="warnt">{counts.check}</b> to check · <b class="badt">{counts.missing}</b> missing</span>
+                </div>
+                <div class="placts">
+                  <button class="amp-btn" onclick={importPlaylist}>Import playlist</button>
+                  <button class="amp-btn get" disabled={!counts.missing} onclick={downloadMissing}>Download {counts.missing} missing</button>
+                </div>
+              </div>
+              <p class="fine">Import makes this playlist in AMP Verse with the songs you have. Missing songs stay in it as red slots and fill in as they download.</p>
+              <div class="filters">
+                <Chip selected={filter === 'all'} onclick={() => (filter = 'all')}>All · {counts.all}</Chip>
+                <Chip selected={filter === 'missing'} onclick={() => (filter = 'missing')}>Missing · {counts.missing}</Chip>
+                <Chip selected={filter === 'check'} onclick={() => (filter = 'check')}>To check · {counts.check}</Chip>
+                <Chip selected={filter === 'have'} onclick={() => (filter = 'have')}>In library · {counts.have}</Chip>
+              </div>
+              <ol class="tracks">
+                {#each shown as t, i (t.item)}
+                  <li class={t.library.status}>
+                    <span class="n">{i + 1}</span>
+                    <span class="tile" style:background={tileColor(t.item)} aria-hidden="true"></span>
+                    <div class="txt"><b>{t.title}</b><span class="meta">{t.artist}</span></div>
+                    <span class="len">{length(t.seconds)}</span>
+                    <span class="st">{t.library.status === 'have' ? 'In your library' : t.library.status === 'check' ? `You have “${t.library.title ?? 'a version'}”` : 'Missing from your library'}</span>
+                    <span class="acts">
+                      {#if started[t.item] != null}<span class="meta">In the queue</span>
+                      {:else if t.library.status === 'missing'}<button class="amp-btn small get" onclick={() => download(t.item, t.title)}>Download</button>
+                      {:else if t.library.status === 'check'}<button class="amp-btn small same" onclick={() => same(t)}>Same</button><button class="amp-btn small" onclick={() => download(t.item, t.title)}>Get</button>{/if}
+                    </span>
+                  </li>
+                {/each}
+              </ol>
+            </section>
+          {:else if searched && !looking}
+            <section class="panel" aria-label="Results">
+              {#if results.length}
+                <ul class="tracks">
+                  {#each results as r (r.item)}
+                    <li class="missing">
+                      <span class="tile" style:background={tileColor(r.item)} aria-hidden="true"></span>
+                      <div class="txt"><b>{r.title || r.item}</b>{#if r.title}<span class="meta">{r.item}</span>{/if}</div>
+                      <span class="acts">{#if started[r.item] != null}<span class="meta">In the queue</span>{:else}<button class="amp-btn small get" onclick={() => download(r.item, r.title || r.item)} aria-label="Download {r.title || r.item}">Download</button>{/if}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {:else}<p class="dim">Nothing found for “{searched}”.</p>{/if}
+            </section>
+          {:else}
+            <section class="panel hint">
+              <b>Paste a playlist link to start</b>
+              <span>Copy the link from {provider || 'the source'}'s Share button, then press Paste. Or tap Share → AMP Verse on your phone.</span>
+            </section>
+          {/if}
+
+        {:else}
+          <div class="wtitle"><h2>Wanted from your Library</h2><span class="meta">Versions you picked in a playlist that you don't have yet. Copy the search, find it, paste the link.</span></div>
+          {#if wantedNote}<p class="dim">{wantedNote}</p>{/if}
+          {#if wanted && !wanted.length && !wantedNote}<p class="dim">Nothing wanted right now.</p>{/if}
+          {#each wanted ?? [] as w (w.id)}
+            {@const at = stepIndex(w)}
+            <section class="panel want" class:done={w.step === 'done'} aria-label="Wanted: {w.title}">
+              <div class="whead">
+                <span class="tile" style:background={tileColor(w.id)} aria-hidden="true"></span>
+                <div class="titles"><b><span class="wt">{w.title}</span> · <span class="meta big">{w.artist}</span></b><span class="meta">For {w.playlist} · replaces {w.replaces}</span></div>
+                <button class="x" aria-label="Stop wanting {w.title}" onclick={() => dropWanted(w)}><Icon name="close" size={14} /></button>
+              </div>
+              {#if w.step === 'find'}
+                <div class="wrow"><code>{w.search}</code><button class="amp-btn small" onclick={() => copy(w.search, w.id)}>{copied === w.id ? 'Copied' : 'Copy'}</button></div>
+                <div class="wrow">
+                  <input class="field" bind:value={pasted[w.id]} placeholder="Paste the link you found" aria-label="Link for {w.title}" />
+                  <button class="amp-btn small" onclick={() => paste(v => (pasted[w.id] = v))}>Paste</button>
+                  <button class="amp-btn small get" onclick={() => wantedDownload(w)}>Download</button>
+                </div>
+              {:else if w.step !== 'done'}
+                <div class="wrow"><span class="meta grow">{w.link ?? ''}</span><span class="bar"><span style:width="{(w.progress ?? 0) * 100}%"></span></span><span class="meta">{STEPS[at][1]}{w.progress != null ? ` · ${Math.round(w.progress * 100)}%` : ''}</span></div>
+              {/if}
+              <div class="steps">
+                {#each STEPS as [s, label], i}<span class="step" class:ok={i < at || w.step === 'done'} class:now={i === at && w.step !== 'done'}>{i < at || w.step === 'done' ? '✓ ' : ''}{label}</span>{/each}
+              </div>
+            </section>
+          {/each}
+        {/if}
+      </div>
+
+      <aside class="side">
+        <section class="panel" aria-labelledby="dls">
+          <h2 id="dls">Downloads</h2>
+          <div class="kv"><span>Format</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
+          <div class="kv"><span>Save to</span><span>Downloads</span></div>
+          <div class="kv"><span>Gets songs with</span><span>{provider || 'No source yet'}</span></div>
+        </section>
+
+        <section class="panel" aria-labelledby="q">
+          <div class="qhead"><h2 id="q">Queue</h2><span class="meta">{running.length ? `${running.length} running` : 'Saves to Downloads'}</span></div>
+          {#if jobs.length}
+            <ul class="queue">
+              {#each [...jobs].reverse() as j (j.job)}
+                <li>
+                  <div class="txt"><b>{j.title || `Download ${j.job}`}</b><span class="meta {tone(j.phase)}">{PHASES[j.phase] ?? j.phase}{j.total ? ` · ${j.done} of ${j.total}` : ''}{j.failed ? ` · ${j.failed} failed` : ''}</span>
+                    {#if ACTIVE.has(j.phase)}<span class="bar"><span style:width="{j.total ? (j.done / j.total) * 100 : 8}%"></span></span>{/if}</div>
+                  {#if ACTIVE.has(j.phase) && j.phase !== 'Canceling'}<button class="amp-btn small" onclick={() => cancel(j.job)}>Cancel</button>{/if}
+                </li>
+              {/each}
+            </ul>
+          {:else}<p class="dim">Nothing downloaded yet.</p>{/if}
+        </section>
+
+        {#if recent.length}
+          <section class="panel" aria-labelledby="rl">
+            <span class="amp-label" id="rl">Recent links</span>
+            <ul class="recent">
+              {#each recent as r (r.url)}
+                <li><button class="link plain" onclick={() => { tab = 'link'; input = r.url; look() }}>{r.title}</button><span class={r.missing ? 'badt' : 'okt'}>{r.missing ? `${r.missing} still missing` : `all ${r.total}`}</span></li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
+        <p class="fine">Only download music you have the right to. Source add-ons aren't made or reviewed by AMP Verse.</p>
+      </aside>
+    </div>
+  {/if}
 </div>
 
 <style>
-  .dl { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; padding: 20px 24px 32px; max-width: 900px; }
+  .dl { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .dl { padding: 12px 12px 24px; } }
-  .panel { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--amp-radius-lg); background: var(--amp-panel); border: 1px solid var(--amp-line); }
-  header { display: flex; align-items: center; gap: 10px; }
-  h2 { margin: 0; font-size: 16px; }
-  .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 0; }
-  .grow { flex: 1 1 260px; }
-  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--amp-text-dim); min-width: 180px; }
-  select { font: inherit; font-size: 14px; padding: 8px 10px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); }
-  .rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-  .rows li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--amp-radius-sm); background: var(--amp-bg); }
-  .rows li > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  b, li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  li span { font-size: 12px; color: var(--amp-text-dim); }
-  progress { width: 100%; height: 6px; accent-color: var(--amp-accent); }
-  .ghost { background: transparent; }
+  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  .sub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
+  h2 { margin: 0; font: 700 18px var(--amp-font-display); }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tabs button { font: 700 14px var(--amp-font); height: 38px; padding: 0 16px; border-radius: var(--amp-radius-pill); border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text-soft); cursor: pointer; }
+  .tabs button.on { background: var(--amp-text); border-color: var(--amp-text); color: var(--amp-bg); }
+  .panel { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--amp-radius-lg); background: var(--amp-panel); border: 1px solid var(--amp-line); min-width: 0; }
+  .titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .meta { font-size: 12px; color: var(--amp-text-muted); }
+  .meta.big { font-size: 15px; }
+  .linkrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0; }
+  .linkbox { flex: 1 1 360px; display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 14px; border-radius: var(--amp-radius-md); border: 1px solid var(--amp-border); background: var(--amp-panel); color: var(--amp-accent); }
+  .linkbox.has { border-color: color-mix(in srgb, var(--amp-accent) 55%, transparent); }
+  .linkbox input { flex: 1; min-width: 0; border: 0; background: none; color: var(--amp-text); font: 15px var(--amp-font); outline: none; }
+  .srctag { flex: none; padding: 3px 8px; border-radius: var(--amp-radius-pill); background: color-mix(in srgb, var(--amp-danger) 16%, transparent); color: var(--amp-danger-soft); font: 700 11px var(--amp-font); }
+  .sources { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .addsrc { display: inline-flex; align-items: center; height: 34px; padding: 0 14px; border-radius: var(--amp-radius-pill); border: 1px dashed var(--amp-border); color: var(--amp-text); font: 600 13px var(--amp-font); text-decoration: none; }
+  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 300px); gap: 16px; align-items: start; }
+  @media (max-width: 980px) { .split { grid-template-columns: minmax(0, 1fr); } }
+  .main, .side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .empty, .hint { align-items: flex-start; }
+  .empty span, .hint span { color: var(--amp-text-soft); font-size: 13px; max-width: 560px; }
+  .plhead { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  .plart { width: 96px; height: 96px; flex: none; border-radius: var(--amp-radius-md); object-fit: cover; }
+  .grad { background: linear-gradient(135deg, var(--amp-accent-violet), var(--amp-danger), var(--amp-warn)); }
+  .plhead h2 { font-size: 26px; }
+  .stack { display: flex; height: 6px; max-width: 320px; border-radius: 3px; overflow: hidden; background: var(--amp-raised); margin-top: 4px; }
+  .stack .have { background: var(--amp-ok); } .stack .check { background: var(--amp-warn); } .stack .miss { background: var(--amp-danger); }
+  .okt { color: var(--amp-ok); } .warnt { color: var(--amp-warn); } .badt { color: var(--amp-danger-soft); }
+  .placts { display: flex; flex-direction: column; gap: 8px; min-width: 220px; }
+  .get { border: 0; background: var(--amp-danger); color: var(--amp-text); }
+  .same { border: 0; background: var(--amp-warn); color: var(--amp-bg-deep); }
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tracks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .tracks li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: var(--amp-radius-md); border-left: 3px solid transparent; flex-wrap: wrap; }
+  .tracks li.missing { background: color-mix(in srgb, var(--amp-danger) 8%, transparent); border-left-color: var(--amp-danger); }
+  .tracks li.missing .txt b { color: var(--amp-danger-soft); }
+  .tracks li.check { background: color-mix(in srgb, var(--amp-warn) 8%, transparent); border-left-color: var(--amp-warn); }
+  .n { width: 20px; text-align: right; font-size: 12px; color: var(--amp-text-dim); }
+  .tile { width: 40px; height: 40px; flex: none; border-radius: var(--amp-radius-sm); }
+  .txt { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; }
+  .txt b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .len { font-size: 12px; color: var(--amp-text-dim); font-variant-numeric: tabular-nums; }
+  .st { width: 190px; font: 600 12px var(--amp-font); color: var(--amp-ok); }
+  li.missing .st { color: var(--amp-danger-soft); } li.check .st { color: var(--amp-warn); }
+  .acts { display: flex; gap: 6px; min-width: 120px; justify-content: flex-end; }
+  .wtitle { display: flex; flex-direction: column; gap: 4px; }
+  .want { border-color: color-mix(in srgb, var(--amp-danger) 45%, transparent); }
+  .want.done { border-color: color-mix(in srgb, var(--amp-ok) 45%, transparent); }
+  .whead { display: flex; align-items: center; gap: 12px; }
+  .wt { color: var(--amp-danger-soft); }
+  .want.done .wt { color: var(--amp-text); }
+  .x { width: 32px; height: 32px; flex: none; display: flex; align-items: center; justify-content: center; border: 0; border-radius: var(--amp-radius-sm); background: var(--amp-raised-low); color: var(--amp-text-muted); cursor: pointer; }
+  .wrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  code { flex: 1 1 240px; padding: 8px 12px; border-radius: var(--amp-radius-sm); background: var(--amp-field); font-size: 13px; user-select: all; }
+  .field { flex: 1 1 240px; font: inherit; font-size: 14px; padding: 8px 12px; border-radius: var(--amp-radius-sm); border: 1px dashed var(--amp-border); background: transparent; color: var(--amp-text); }
+  .steps { display: flex; gap: 6px; flex-wrap: wrap; }
+  .step { padding: 3px 8px; border-radius: var(--amp-radius-sm); background: var(--amp-raised-low); color: var(--amp-text-dim); font: 700 11px var(--amp-font); }
+  .step.ok { background: color-mix(in srgb, var(--amp-ok) 14%, transparent); color: var(--amp-ok-soft); }
+  .step.now { background: color-mix(in srgb, var(--amp-accent) 16%, transparent); color: var(--amp-accent); }
+  .bar { display: block; flex: 0 1 180px; height: 4px; border-radius: 2px; background: var(--amp-raised); overflow: hidden; }
+  .bar span { display: block; height: 100%; background: var(--amp-accent); }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+  .kv > span:first-child { color: var(--amp-text-muted); }
+  .fmts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+  .qhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .queue, .recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .queue li { display: flex; align-items: center; gap: 8px; }
+  .queue .bar { margin-top: 4px; flex: none; width: 100%; }
+  .meta.ok { color: var(--amp-ok); } .meta.bad { color: var(--amp-danger-soft); } .meta.run { color: var(--amp-accent); }
+  .recent li { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
   .note { margin: 0; padding: 10px 12px; border-radius: var(--amp-radius); background: color-mix(in srgb, var(--amp-warn) 14%, transparent); color: var(--amp-warn-soft); font-size: 13px; }
   .dim { margin: 0; color: var(--amp-text-dim); font-size: 13px; }
   .fine { margin: 0; font-size: 12px; color: var(--amp-text-dim); }
-  .empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 24px; border-radius: var(--amp-radius-lg); background: var(--amp-panel); }
-  .empty span { color: var(--amp-text-soft); font-size: 13px; max-width: 560px; }
   .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
+  .link.plain { color: var(--amp-text); text-decoration: none; text-align: left; }
+  @media (max-width: 720px) { .st { width: auto; } .acts { min-width: 0; } }
 </style>
