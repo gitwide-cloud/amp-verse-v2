@@ -400,3 +400,86 @@ async fn uploads_resume_at_the_last_verified_device_offset_and_reject_overflow()
         0
     );
 }
+
+#[tokio::test]
+async fn catalog_phone_analysis_preserves_local_id_and_never_transfers_audio() {
+    let (_dir, f, c) = fixture();
+    let mut g = Genius::new(Role::Phone);
+    g.start(c.clone()).await.unwrap();
+    let source = "a".repeat(64);
+    let track = format!("server:{source}:album:42");
+    let fields = json!({"bpm":{"value":116.0,"source":"deep","confidence":1.0}});
+    f.replies
+        .lock()
+        .unwrap()
+        .insert("server.genius_request".into(), Outcome::Ok(fields.clone()));
+    g.dispatch(req("need", json!({"ids":[track],"within_s":5})), &c)
+        .await
+        .unwrap();
+    assert_eq!(g.jobs[0].stage, "running");
+    let result = transfer::phone(&c, &g.jobs[0], 0, 1).await.unwrap();
+    g.task = Some(tokio::spawn(async {}));
+    assert_eq!(
+        g.complete(&c, json!({"serial":0,"stage":"received","data":result}))
+            .await
+            .unwrap(),
+        true
+    );
+    assert_eq!(
+        g.dispatch(req("result", json!({"id":track})), &c)
+            .await
+            .unwrap(),
+        fields
+    );
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for call in calls.iter() {
+        assert_eq!(call.engine.as_str(), "server");
+        assert_eq!(call.method, "genius_request");
+        assert_eq!(call.params["source"], source);
+        assert!(call.params["params"]["audio"].is_null());
+    }
+    assert_eq!(calls[0].params["method"], "analyze");
+    assert_eq!(calls[0].params["params"]["ids"], json!(["album:42"]));
+    assert_eq!(calls[1].params["method"], "result");
+    assert_eq!(calls[1].params["params"]["id"], "album:42");
+}
+
+#[tokio::test]
+async fn catalog_mixed_batch_only_checks_phone_files_and_rejects_malformed_sources() {
+    let (_dir, f, c) = fixture();
+    let mut g = Genius::new(Role::Phone);
+    g.start(c.clone()).await.unwrap();
+    let source = "b".repeat(64);
+    for invalid in [
+        "server:bad:42".into(),
+        format!("server:{source}:"),
+        format!("server:{source}:phone-input:42"),
+    ] {
+        assert!(
+            g.dispatch(
+                req("analyze", json!({"ids":[invalid],"priority":"deck"})),
+                &c
+            )
+            .await
+            .is_err()
+        );
+    }
+    assert!(f.calls.lock().unwrap().is_empty());
+    f.replies
+        .lock()
+        .unwrap()
+        .insert("server.has_songs".into(), Outcome::Ok(json!([false])));
+    let track = format!("server:{source}:42");
+    g.dispatch(
+        req("analyze", json!({"ids":[track,"local"],"priority":"deck"})),
+        &c,
+    )
+    .await
+    .unwrap();
+    assert_eq!(g.jobs[0].stage, "running");
+    assert_eq!(g.jobs[1].stage, "uploading");
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].params["ids"], json!(["local"]));
+}

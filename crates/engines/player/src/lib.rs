@@ -150,6 +150,26 @@ impl Mixer {
         }
         (self.settings.repeat == Repeat::All || self.smart).then_some(0)
     }
+    fn stream_boundary(&self) -> Option<(&str, usize)> {
+        if self.status != Status::Stopped {
+            return None;
+        }
+        let id = self.ids.get(self.index)?;
+        let next = self.successor()?;
+        if let Some(s) = &self.episode {
+            if !id.starts_with("server:") || s.request.episode != *id {
+                return None;
+            }
+        } else if !self.ids.get(next)?.starts_with("server:")
+            || self
+                .current
+                .as_ref()
+                .is_none_or(|c| self.frame < c.frames())
+        {
+            return None;
+        }
+        Some((id, next))
+    }
     fn reorder(&mut self, initial_list: bool, rng: &mut impl rand::Rng) {
         use rand::seq::SliceRandom;
         if self.ids.is_empty() {
@@ -455,12 +475,8 @@ impl Player {
                 }
                 chapter_end = boundary;
                 if m.dirty {
-                    if m.status == Status::Stopped
-                        && m.index + 1 < m.ids.len()
-                        && let Some(s) = m.episode.as_ref()
-                        && s.request.episode.starts_with("server:")
-                    {
-                        let params = json!({"index":m.index,"song":s.request.episode});
+                    if let Some((song, _)) = m.stream_boundary() {
+                        let params = json!({"index":m.index,"song":song});
                         let route = ctx.clone();
                         tokio::spawn(async move {
                             route.ask("player", "advance_stream", params).await;
@@ -489,6 +505,7 @@ impl Player {
                     .and_then(|i| m.ids.get(i))
                     .cloned();
                 if let Some(id) = want.as_ref()
+                    && !id.starts_with("server:")
                     && m.next.is_none()
                     && pending.as_ref() != Some(id)
                 {
@@ -628,6 +645,18 @@ impl Player {
         }
         let p = req.params;
         let name = req.method.as_str();
+        if name == "download_chunk" {
+            if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="library") {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Only Library can download songs.",
+                ));
+            }
+            return match ctx.ask("server", "stream_read", p).await {
+                Outcome::Ok(v) => Ok(v),
+                Outcome::Error(e) => Err(e),
+            };
+        }
         if name == "set_skip_segments" {
             if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="podcasts") {
                 return Err(ApiError::new(
@@ -901,15 +930,13 @@ impl Player {
             {
                 let index = {
                     let m = self.mixer.lock().unwrap();
-                    if m.status != Status::Stopped
-                        || p["index"] != m.index
-                        || m.episode
-                            .as_ref()
-                            .is_none_or(|s| p["song"] != s.request.episode)
-                    {
+                    let Some((id, next)) = m.stream_boundary() else {
+                        return Ok(Value::Null);
+                    };
+                    if p["index"] != m.index || p["song"] != id {
                         return Ok(Value::Null);
                     }
-                    m.index + 1
+                    next
                 };
                 return self
                     .play(
@@ -1162,6 +1189,7 @@ impl Engine for Player {
                 "play_episode",
                 "set_skip_segments",
                 "advance_stream",
+                "download_chunk",
                 "jump",
                 "sleep",
                 "set_voice",
@@ -1202,7 +1230,7 @@ impl Engine for Player {
                 }
                 if matches!(
                     name,
-                    "play_episode" | "set_skip_segments" | "advance_stream"
+                    "play_episode" | "set_skip_segments" | "advance_stream" | "download_chunk"
                 ) {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 60000;

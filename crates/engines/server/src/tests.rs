@@ -568,6 +568,23 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
     assert_eq!(first, server.run(&ctx, source()).await.unwrap());
     server.peer.as_mut().unwrap().certificate = "second".into();
     assert_ne!(first, server.run(&ctx, source()).await.unwrap());
+    for method in ["analyze", "result"] {
+        assert_eq!(
+            server
+                .run(
+                    &ctx,
+                    request(
+                        "genius",
+                        "genius_request",
+                        json!({"source":first,"method":method,"params":{}})
+                    )
+                )
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
     assert_eq!(
         server
             .run(&ctx, request("player", "stream_read", chunk()))
@@ -907,6 +924,15 @@ async fn android_lan_permission_waits_for_approval_and_fails_closed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn paired_phone_uploads_temporary_analysis_input_only() {
+    paired_music_transfer(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paired_phone_adds_server_music_and_reads_analysis() {
+    paired_music_transfer(true).await;
+}
+
+async fn paired_music_transfer(permanent: bool) {
     use amp_genius::{Genius, Role};
     // Library coordination owns one profile per process. Isolate both peers
     // from each other and from the existing sync fixture in this test binary.
@@ -915,7 +941,11 @@ async fn paired_phone_uploads_temporary_analysis_input_only() {
             tokio::process::Command::from(amp_process::command(std::env::current_exe().unwrap()));
         command.args([
             "--exact",
-            "tests::paired_phone_uploads_temporary_analysis_input_only",
+            if permanent {
+                "tests::paired_phone_adds_server_music_and_reads_analysis"
+            } else {
+                "tests::paired_phone_uploads_temporary_analysis_input_only"
+            },
             "--nocapture",
         ]);
         command
@@ -950,12 +980,36 @@ async fn paired_phone_uploads_temporary_analysis_input_only() {
             .await
             .unwrap();
         assert!(status.success());
+        if permanent {
+            let rows = call(&core, "uploads", json!({})).await.unwrap();
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(
+                rows[0]["device"],
+                call(&core, "devices", json!({})).await.unwrap()[0]["id"]
+            );
+            assert_eq!(rows[0]["title"], "Fixture");
+            assert!(rows[0].get("path").is_none());
+            let path = request(&core, "library", "song", json!({"id":rows[0]["song_id"]}))
+                .await
+                .unwrap()["path"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(Path::new(&path).is_file());
+            call(&core, "delete_upload", json!({"id":rows[0]["id"]}))
+                .await
+                .unwrap();
+            assert!(!Path::new(&path).exists());
+            assert_eq!(call(&core, "uploads", json!({})).await.unwrap(), json!([]));
+        }
         assert_eq!(
             request(&core, "library", "stats", json!({})).await.unwrap()["songs"],
             0
         );
-        let cache = profile.path().join("engines/genius/incoming");
-        assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
+        if !permanent {
+            let cache = profile.path().join("engines/genius/incoming");
+            assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
+        }
         core.stop().await;
         return;
     };
@@ -998,6 +1052,35 @@ async fn paired_phone_uploads_temporary_analysis_input_only() {
     call(&phone, "connect", serde_json::from_str(&invite).unwrap())
         .await
         .unwrap();
+    if permanent {
+        let receipt = call(&phone, "upload_song", json!({"id":id})).await.unwrap();
+        assert_eq!(receipt["analysis_queued"], true);
+        assert!(receipt.get("device").is_none());
+        for method in ["uploads", "delete_upload"] {
+            assert_eq!(
+                call(&phone, method, json!({"id":receipt["id"]}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Denied
+            );
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(100), async {
+            loop {
+                if let Ok(result) = genius("result", json!({"id":receipt["song_id"]})).await
+                    && result["bpm"]["value"].is_number()
+                {
+                    break;
+                }
+                wait().await;
+            }
+        })
+        .await
+        .expect("server analysis did not reach the phone");
+        assert!(audio.path().join("Fixture.wav").is_file());
+        phone.stop().await;
+        return;
+    }
     for m in ["setup_status", "learning.status", "queue"] {
         genius(m, json!({})).await.unwrap();
     }

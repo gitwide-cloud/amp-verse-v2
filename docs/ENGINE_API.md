@@ -295,6 +295,15 @@ dj.ai.plan and dj.ai.requests mirror plan and requests. Request history is local
 
 ## Phase J — Server
 
+### Paired music contributions
+
+- Client LocalUi calls `server.upload_song {id}` with a local Library song id. The 600-second timeout covers all chunks. `server.upload_progress {id,bytes,total}` counts acknowledged bytes. The reply is `{id,song_id,analysis_queued}`. The first id identifies the managed copy. Use the returned server `song_id` with `genius.result {id: song_id}` over the existing relay. Genius receives an automatic normal priority analysis request through Core after Library registration. A false queue flag means the file was saved but Genius did not accept the job.
+- Each `music_chunk` uses the pinned pairing transport and signed device request with nonce and timestamp. Only authenticated LAN partners or controllers can contribute. No Companion, Guest, Discord or add-on upload method exists. The client sends sequential 256 KiB chunks with a server-generated transfer id after the first chunk. The receiver checks final SHA-256 and probes for a playable audio block. Current bounds are 256 MiB per song, eight pending transfers (one per device), a 180-second inactivity limit on the next request, and 10 GiB for managed uploads. Allowed extensions are mp3, wav, flac, m4a, ogg, aac and opus.
+- The server stores verified copies in its own `engines/server/received-music` folder. Server calls `library.add_folder` with scanning off, then the engine-only `library.register_upload {file,title}` returns `{id}`. Only Server can invoke this method and `library.forget_upload {file}` (5 seconds each). No user-supplied destination path is accepted.
+- Server LocalUi alone can call `server.uploads {offset?,limit?}` (defaults 0 and 100, maximum 500 rows) to get `[{id,song_id,title,size,device,name,uploaded_at}]` in reverse date order. Size is bytes. Time is Unix seconds. Device is the verified pairing identity. Name is the display label from the pairing record, if present. Attribution stays in the server database and does not travel in the media or catalog.
+- Server LocalUi alone can call `server.delete_upload {id}` to remove that recorded, unchanged copy and its Library row. Returns null. Both management calls have a 130-second timeout. Neither is a wire or remote administration command. Originals on the sending device are untouched.
+
+
 Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi only. Only server can call incoming, and only genius can call genius_request, has_song and has_songs. The browser console remains loopback HTTP on port 18790. Device requests use a separate TLS 1.3 JSON Lines channel on 127.0.0.1:18791 unless AMP_PAIR_BIND selects a private interface and port. This protocol is not a public web endpoint. No router settings are changed.
 
 | Server method | Input | Result |
@@ -666,3 +675,14 @@ The following Local UI calls use the default five-second reply deadline.
 - `bookshelf.settings {}` returns `{auto_transcribe: boolean}`. Desktop and server can call `bookshelf.set_auto_transcribe {on: boolean}` to update the Bookshelf setting `auto_transcribe`, which defaults to false. This queues newly scanned unlocked books only. The existing local speech worker and a model are required to complete those jobs.
 - `bookshelf.find_chapters {id}` returns `{state: "running"}`. On completion `bookshelf.changed` includes `{id, chapters: "done" | "failed"}`. A single file is decoded in blocks to find pauses of at least two seconds. Multiple files produce one chapter per file. A concurrent chapter edit takes precedence over background results.
 - `bookshelf.export {id, format, include?}` returns `{path}` on the machine running Bookshelf. TXT, Markdown and DOCX accept `format` values `txt`, `md`, and `docx`. Optional `include` booleans `transcript`, `notes`, `chapters` default to true. `srt` exports transcript subtitles only. Output goes under Downloads/AMP Verse/Bookshelf. PDF, summary generation and sending to Google Drive are outside this change.
+
+
+### Explicit offline songs and mixed playlists
+
+Only LocalUi may call these methods (five-second request deadline).
+
+- `library.download {id}` takes a paired Library row ID (`server:<pin>:<song>`). Returns `{"state":"downloading"}` or `{"state":"done"}`. One explicit song at a time, up to 2 GiB. Other songs return `busy`. Repeat the call after an interruption to resume. Ordinary playback streams without saving files.
+- `library.downloads {}` returns `{"ids":["server:…"],"active":null}` with completed IDs and the active ID, if any. `library.remove_download {id}` removes the local copy or partial download and returns `{"removed":true}` for a previously completed copy. It leaves the server file and playlist membership untouched.
+- `library.download` announces `{id,state,got,size}` in bytes, with states `downloading`, `done`, or `failed`. Refresh after `library.changed`. Saved rows include the local device in `on`. Use the same ID for Player, including offline seeks.
+- Engine-only calls use Core. Library asks Player for `download_chunk {source,id,offset}` (60 seconds) using the existing pinned stream protocol. Player asks Library for `download_path {id}` (five seconds, private path or null). Only Library itself may send `download_finished {id,track,ok}` (five seconds). Audio is published under the Library profile after size and SHA-256 verification.
+- Manual `playlists.add` accepts scoped server IDs mixed with local IDs. The local track array remains paths only. Optional `_amp_server_songs` stores ordered [zero-based position, scoped ID] pairs. With no music folders, create a manual list without a folder to use app storage. File-path export rejects mixed lists because a paired ID isn't a portable file.

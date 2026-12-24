@@ -245,7 +245,12 @@ async fn upload(ctx: &Ctx, path: PathBuf) -> Result<Value> {
 }
 pub(super) async fn phone(ctx: &Ctx, job: &wire::Job, done: usize, total: usize) -> Result<Value> {
     let id = &job.id;
-    let song = ask(ctx, "library", "song", json!({"id":id})).await?;
+    let catalog = catalog_id(id)?;
+    let song = if let Some((_, song_id)) = catalog {
+        json!({"title":song_id})
+    } else {
+        ask(ctx, "library", "song", json!({"id":id})).await?
+    };
     let progress = |state: &str| {
         ctx.announce(
             "genius.progress",
@@ -253,7 +258,7 @@ pub(super) async fn phone(ctx: &Ctx, job: &wire::Job, done: usize, total: usize)
         )
     };
     let mut p = json!({"ids":[id],"priority":job.priority});
-    if job.stage == "uploading" {
+    if catalog.is_none() && job.stage == "uploading" {
         progress("uploading");
         p["audio"] = upload(ctx, PathBuf::from(song["path"].as_str().ok_or_else(bad)?)).await?;
     }

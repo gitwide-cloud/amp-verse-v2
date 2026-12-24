@@ -4,6 +4,7 @@ version="2.0.0-alpha.12"
 edition="2024"
 publish=false
 [dependencies]
+amp-pcm={path="../../amp-pcm"}
 amp-process = { path = "../../amp-process" }
 tokio-tungstenite={version="0.29",default-features=false,features=["handshake"]}
 futures-util={version="0.3",features=["sink"]}
