@@ -57,6 +57,37 @@
     void loadJobs(); void load()
   }
 
+  // Books on your AMP Verse server (issue 209): stream them, or download them to this device for offline.
+  interface ServerBook extends Book { offline: 'none' | 'downloading' | 'done' | 'failed', size?: number, got?: number }
+  let server = $state<{ name: string, books: ServerBook[] } | null>(null)
+  let serverState: 'none' | 'loading' | 'ready' | 'unpaired' | 'soon' | 'lost' = $state('none')
+  async function loadServer() {
+    serverState = 'loading'
+    try {
+      const r = await call<{ name: string, books: ServerBook[] } | null>('bookshelf', 'server_list', {})
+      if (!r) { server = null; serverState = 'unpaired'; return }
+      server = r; serverState = 'ready'
+    } catch (e) {
+      server = null
+      serverState = e instanceof EngineError && ['not_implemented', 'bad_params'].includes(e.code) ? 'soon'
+        : e instanceof EngineError && e.code === 'not_found' ? 'unpaired' : 'lost'
+    }
+  }
+  const serverNew = $derived(server ? server.books.filter(b => !b.locked && !books.some(x => x.id === b.id)) : [])
+  async function download(b: ServerBook) {
+    try { await call('bookshelf', 'download', { id: b.id }); setOffline(b.id, { offline: 'downloading', got: 0 }) }
+    catch (e) { note = notYet(e) ? soon('Downloading books for offline') : (e as Error).message }
+  }
+  async function downloadAll() { for (const b of serverNew.filter(x => x.offline === 'none' || x.offline === 'failed')) await download(b) }
+  async function streamBook(b: ServerBook) {
+    try { await call('bookshelf', 'play', { id: b.id, from_server: true }) }
+    catch (e) { note = notYet(e) ? soon('Playing books from your server') : (e as Error).message }
+  }
+  function setOffline(id: string, patch: Partial<ServerBook>) {
+    if (server) server = { ...server, books: server.books.map(b => (b.id === id ? { ...b, ...patch } : b)) }
+  }
+  const mb = (n?: number) => n ? (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`) : ''
+
   // Sorting, and volumes of one series shown as one card.
   type Sort = 'recent' | 'added' | 'title' | 'author' | 'series'
   const SORTS: { id: Sort, name: string }[] = [
@@ -74,7 +105,7 @@
   const added = (b: Book) => (b as Book & { added?: number }).added ?? 0
   const byTitle = (a: Book, b: Book) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })
   const inSeries = (a: Book, b: Book) => (indexOf(a) ?? 1e9) - (indexOf(b) ?? 1e9) || byTitle(a, b)
-  function ordered(list: Book[]): Book[] {
+  function ordered<T extends Book>(list: T[]): T[] {
     const l = [...list]
     if (sort === 'added') return l.sort((a, b) => added(b) - added(a) || byTitle(a, b))
     if (sort === 'title') return l.sort(byTitle)
@@ -117,8 +148,14 @@
     if (jump !== undefined) void play(jump)
   }
   onMount(() => {
-    void load(); void loadJobs()
-    const stop = listen(['bookshelf.progress', 'bookshelf.changed', 'bookshelf.scan', 'bookshelf.job'], ev => {
+    void load(); void loadJobs(); void loadServer()
+    const stop = listen(['bookshelf.progress', 'bookshelf.changed', 'bookshelf.scan', 'bookshelf.job', 'bookshelf.download'], ev => {
+      if (ev.topic === 'bookshelf.download') {
+        const d = ev.data as { id: string, state: ServerBook['offline'], got?: number, size?: number }
+        setOffline(d.id, { offline: d.state, got: d.got, size: d.size ?? server?.books.find(b => b.id === d.id)?.size })
+        if (d.state === 'done') reloadSoon()
+        return
+      }
       const d = ev.data as { id?: string, position?: number, state?: string, books_found?: number }
       if (ev.topic === 'bookshelf.progress' && d.id && typeof d.position === 'number') { live[d.id] = d.position; return }
       if (ev.topic === 'bookshelf.scan') {
@@ -345,6 +382,8 @@
       <div class="calm"><b>Bookshelf isn't installed yet.</b><p>It arrives as an add-on. Manage add-ons › Browse.</p></div>
     {:else if status === 'error'}
       <p class="amp-error">{problem} <button class="link" onclick={load}>Try again</button></p>
+    {:else if status === 'ready' && !books.length && serverNew.length}
+      <p class="dim">Nothing on this device yet. Download books from your server below to listen offline, or tap one to stream it.</p>
     {:else if status === 'ready' && !books.length}
       <div class="calm"><b>Your shelf is empty.</b>
         <p>Add a folder of audiobooks, trainings or talks: M4B files, or a folder of MP3s per book. Files stay where they are.</p>
@@ -402,6 +441,35 @@
         {/if}
       {/each}
     </ul>
+    {#if serverState === 'ready' && server && serverNew.length && !openSeries}
+      <section class="srv" aria-labelledby="srv-h">
+        <div class="srv-head"><div><h2 id="srv-h" class="amp-label">On {server.name}</h2><span class="dim">{serverNew.length.toLocaleString()} {serverNew.length === 1 ? 'book' : 'books'} you can stream or download</span></div>
+          {#if serverNew.some(b => b.offline === 'none' || b.offline === 'failed')}<button class="amp-btn small" onclick={downloadAll}>Download all</button>{/if}</div>
+        <ul class="grid" aria-label="Books on {server.name}">
+          {#each ordered(serverNew.filter(b => filter === 'all' || (filter === 'finished' ? b.finished : b.kind === filter)).filter(b => !query.trim() || b.title.toLowerCase().includes(query.trim().toLowerCase()))) as b (b.id)}
+            <li class="sb">
+              <button class="book" onclick={() => streamBook(b)} title="Stream {b.title}">
+                <span class="cover" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}</span>
+                <b class="name">{b.title}</b>
+                <span class="by">{b.author ?? KIND_NAME[b.kind]}{b.size ? ` · ${mb(b.size)}` : ''}</span>
+              </button>
+              {#if b.offline === 'downloading'}
+                <span class="bar"><span style:width="{b.size && b.got ? (b.got / b.size) * 100 : 2}%"></span></span>
+                <span class="tx running">Downloading{b.size && b.got ? ` ${Math.floor((b.got / b.size) * 100)}%` : '…'}</span>
+              {:else if b.offline === 'done'}
+                <span class="tx">On this device</span>
+              {:else}
+                <button class="amp-btn small" onclick={() => download(b)}>{b.offline === 'failed' ? 'Try download again' : 'Download'}</button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {:else if serverState === 'soon'}
+      <p class="dim">Books on your server show up here with the next Bookshelf update.</p>
+    {:else if serverState === 'lost'}
+      <p class="dim">Can't reach your server right now. <button class="link" onclick={loadServer}>Try again</button></p>
+    {/if}
   {:else}
     <!-- One book -->
     <button class="amp-btn small back" onclick={() => (openId = null)}>‹ Bookshelf</button>
@@ -575,6 +643,11 @@
   .stack { position: relative; box-shadow: 6px -6px 0 -1px var(--amp-panel), 6px -6px 0 0 var(--amp-line); }
   .vols { position: absolute; right: 6px; bottom: 6px; min-width: 24px; padding: 2px 6px; border-radius: 12px; background: var(--amp-accent); color: var(--amp-on-accent); font: 700 12px var(--amp-font); text-align: center; }
   .tx { font-size: 12px; color: var(--amp-text-dim); }
+  .srv { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+  .srv-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
+  .srv-head > div { display: flex; flex-direction: column; gap: 2px; }
+  .srv-head h2 { margin: 0; }
+  .sb { display: flex; flex-direction: column; gap: 6px; }
   .tx.running { color: var(--amp-accent); }
   .tx.failed { color: var(--amp-danger); }
   .row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x mandatory; }
