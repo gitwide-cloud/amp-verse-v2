@@ -3,11 +3,62 @@ use super::*;
 use data::preparation;
 use std::fs;
 
+// Carry forward only decisions for the exact values the user has seen.
+// Unanswered entries also guard a previously occupied slot that is now empty.
+pub(super) type Answers = HashMap<String, HashMap<String, Value>>;
+fn reviewed(previous: &Answers, conflicts: &[Value], replies: &[Value]) -> R<Answers> {
+    let mut review = previous.clone();
+    let mut incoming = HashMap::new();
+    for item in replies {
+        let key = (
+            item["song"].as_str().ok_or_else(bad)?,
+            item["field"].as_str().ok_or_else(bad)?,
+        );
+        if !matches!(item["choice"].as_str(), Some("keep_mine" | "replace"))
+            || incoming.insert(key, item).is_some()
+        {
+            return Err(bad());
+        }
+    }
+    for item in conflicts {
+        let song = item["song"].as_str().ok_or_else(bad)?;
+        let field = item["field"].as_str().ok_or_else(bad)?;
+        let mut choice = item.clone();
+        if let Some(reply) = incoming.get(&(song, field))
+            && reply.get("mine") == item.get("mine")
+            && reply.get("theirs") == item.get("theirs")
+        {
+            choice["choice"] = reply["choice"].clone();
+        }
+        review
+            .entry(song.to_owned())
+            .or_default()
+            .insert(field.to_owned(), choice);
+    }
+    Ok(review)
+}
+
+fn manual_field(current: &Value, field: &str) -> bool {
+    let manual = |key: &str| {
+        current["genius"][key]["source"] == "manual" || current[format!("{key}_source")] == "manual"
+    };
+    manual(field)
+        || match field {
+            "bpm" | "beat_offset" => {
+                manual("grid")
+                    || current["grid_reviewed"] == true
+                    || current[data::beat_timeline::FIELD]["reviewed"] == true
+            }
+            "harmonic_key" => manual("key"),
+            _ => false,
+        }
+}
+
 fn desired(
     row: &Value,
     include: &Value,
     current: &Value,
-    choices: &[Value],
+    choices: &Answers,
     policy: &str,
     conflicts: &mut Vec<Value>,
 ) -> R<Value> {
@@ -18,16 +69,22 @@ fn desired(
         if mine == theirs {
             return false;
         }
-        if mine.is_null() || mine == "" || policy == "replace" {
+        let decision = choices
+            .get(song.as_str().unwrap_or_default())
+            .and_then(|answers| answers.get(field));
+        if policy == "replace"
+            || ((mine.is_null() || mine == "")
+                && decision.is_none()
+                && !manual_field(current, field))
+        {
             return true;
         }
         if policy == "ask" {
-            if let Some(c) = choices.iter().find(|c| {
-                c["song"] == *song
-                    && c["field"] == field
-                    && c["mine"] == *mine
-                    && c["theirs"] == *theirs
-            }) {
+            if let Some(c) = decision
+                && c["mine"] == *mine
+                && c["theirs"] == *theirs
+                && c["choice"].is_string()
+            {
                 return c["choice"] == "replace";
             }
             conflicts.push(json!({"song":song,"field":field,"mine":mine,"theirs":theirs}));
@@ -98,6 +155,8 @@ fn desired(
                 continue;
             }
             result["cues"].as_array_mut().unwrap().remove(i);
+        } else if !accept(&id, &Value::Null, &cue) {
+            continue;
         }
         result["manual_cues"].as_array_mut().unwrap().push(cue);
     }
@@ -276,15 +335,18 @@ impl LibraryEngine {
                 }
                 return Ok(json!({"job":id,"state":"already_imported"}));
             }
-            let options = if method == "dj_resolve" {
-                j.pending.as_ref().ok_or_else(bad)?
+            let (options, choices) = if method == "dj_resolve" {
+                let (options, previous) = j.pending.as_ref().ok_or_else(bad)?;
+                (
+                    options,
+                    reviewed(
+                        previous,
+                        &j.conflicts,
+                        p["choices"].as_array().ok_or_else(bad)?,
+                    )?,
+                )
             } else {
-                &p
-            };
-            let choices = if method == "dj_resolve" {
-                p["choices"].as_array().ok_or_else(bad)?.as_slice()
-            } else {
-                &[]
+                (&p, Answers::new())
             };
             let policy = options["on_conflict"].as_str().unwrap_or("keep_mine");
             if !matches!(policy, "keep_mine" | "replace" | "ask") || !options["include"].is_object()
@@ -301,7 +363,7 @@ impl LibraryEngine {
             {
                 for row in &j.rows {
                     let (_, before, _) = self.dj_current(row)?;
-                    let after = desired(row, include, &before, choices, policy, &mut conflicts)?;
+                    let after = desired(row, include, &before, &choices, policy, &mut conflicts)?;
                     if after != before {
                         items.push(record(row, &before, &after));
                     }
@@ -311,7 +373,7 @@ impl LibraryEngine {
             let j = self.dj_job.as_mut().unwrap();
             j.conflicts = conflicts;
             if !j.conflicts.is_empty() {
-                j.pending = Some(options);
+                j.pending = Some((options, choices));
                 announce(0, items.len(), "conflicts");
                 return Ok(json!({"job":id,"state":"conflicts"}));
             }
@@ -384,7 +446,15 @@ pub(super) fn assert_roundtrip(row: &Value) {
     let include = json!({"cues":true,"loops":true,"grids":true,"bpm_key":true,"colors":true});
     let first = serde_json::to_value(data::Preparation::default()).unwrap();
     let mut conflicts = vec![];
-    let after = desired(row, &include, &first, &[], "ask", &mut conflicts).unwrap();
+    let after = desired(
+        row,
+        &include,
+        &first,
+        &Answers::new(),
+        "ask",
+        &mut conflicts,
+    )
+    .unwrap();
     assert!(conflicts.is_empty());
     for (i, marker) in row["cues"].as_array().unwrap().iter().enumerate() {
         let c = &after["manual_cues"][i];
@@ -395,9 +465,74 @@ pub(super) fn assert_roundtrip(row: &Value) {
         assert_eq!(c["locked"], true);
     }
     assert_eq!(after["beat_offset"], row["grids"][0]);
+    // Reimport over an accepted suggestion and a manually corrected Genius grid.
+    let mut mine = after.clone();
+    mine["manual_cues"][0]["id"] = json!("review-personal");
+    mine["manual_cues"][0]["set_by"] = json!("user");
+    mine["manual_cues"][0]["label"] = json!("My choice");
+    mine["bpm"] = json!(105.);
+    mine["harmonic_key"] = json!("2A");
+    mine["beat_offset"] = Value::Null;
+    mine["genius"] = json!({"grid":{"source":"manual","value":{"bpm":105.}},"key":{"source":"manual","value":"2A"}});
+    assert_eq!(
+        desired(
+            row,
+            &include,
+            &mine,
+            &Answers::new(),
+            "keep_mine",
+            &mut conflicts
+        )
+        .unwrap(),
+        mine
+    );
+    assert!(conflicts.is_empty());
+    assert_eq!(
+        desired(row, &include, &mine, &Answers::new(), "ask", &mut conflicts).unwrap(),
+        mine
+    );
+    assert!(conflicts.iter().any(|c| c["field"] == "beat_offset"));
+    let mut answer = conflicts
+        .iter()
+        .find(|c| c["mine"]["label"] == "My choice")
+        .unwrap()
+        .clone();
+    answer["choice"] = json!("replace");
+    let first_round = reviewed(&Answers::new(), &conflicts, &[answer]).unwrap();
+    conflicts.clear();
+    let proposed = desired(row, &include, &mine, &first_round, "ask", &mut conflicts).unwrap();
+    assert_eq!(proposed["manual_cues"][0], after["manual_cues"][0]);
+    let mut rest = conflicts.clone();
+    for item in &mut rest {
+        item["choice"] = json!("keep_mine")
+    }
+    let second_round = reviewed(&first_round, &conflicts, &rest).unwrap();
+    conflicts.clear();
+    let agreed = desired(row, &include, &mine, &second_round, "ask", &mut conflicts).unwrap();
+    assert_eq!(agreed, proposed);
+    assert_eq!(agreed["genius"], mine["genius"]);
+    assert_eq!(agreed["beat_offset"], Value::Null);
+    assert!(conflicts.is_empty());
+    mine["manual_cues"].as_array_mut().unwrap().remove(0);
+    let changed = desired(row, &include, &mine, &second_round, "ask", &mut conflicts).unwrap();
+    assert_eq!(changed["manual_cues"], mine["manual_cues"]);
+    assert!(
+        conflicts
+            .iter()
+            .any(|c| c["mine"].is_null() && c["theirs"]["kind"] == "hot_cue")
+    );
+    conflicts.clear();
     assert_eq!(
         after,
-        desired(row, &include, &after, &[], "ask", &mut conflicts).unwrap()
+        desired(
+            row,
+            &include,
+            &after,
+            &Answers::new(),
+            "ask",
+            &mut conflicts
+        )
+        .unwrap()
     );
     assert!(conflicts.is_empty());
 }

@@ -17,6 +17,8 @@ mod analysis_tests;
 mod chapters;
 mod cover;
 mod detect;
+#[cfg(not(target_os = "android"))]
+mod episode;
 mod export;
 mod folders;
 #[cfg(not(target_os = "android"))]
@@ -236,22 +238,7 @@ impl Engine for Bookshelf {
     }
 }
 impl Bookshelf {
-    fn play_params(&mut self, p: V, c: &Ctx, clock: u64) -> Result<V, ApiError> {
-        let data = self.call("get", p.clone(), c)?;
-        let book = &data["book"];
-        if book["locked"] == true {
-            return Err(ApiError::new(ErrorCode::Denied, "Locked by Audible."));
-        }
-        let id = book["id"].as_str().ok_or_else(bad)?;
-        let tracks: String = self
-            .db
-            .as_ref()
-            .ok_or_else(bad)?
-            .query_row("SELECT tracks FROM books WHERE id=?", [id], |row| {
-                row.get(0)
-            })
-            .map_err(fail)?;
-        let tracks: V = serde_json::from_str(&tracks).map_err(fail)?;
+    fn resume_seconds(book: &V, p: &V, clock: u64) -> Result<f64, ApiError> {
         let duration = book["duration"].as_f64().ok_or_else(bad)?;
         let position = book["position"].as_f64().ok_or_else(bad)?;
         let seconds = if let Some(from) = p.get("from") {
@@ -269,8 +256,28 @@ impl Bookshelf {
         if !(0.0..duration).contains(&seconds) {
             return Err(bad());
         }
+
+        Ok(seconds)
+    }
+    fn play_params(&mut self, p: V, c: &Ctx, clock: u64) -> Result<V, ApiError> {
+        let data = self.call("get", p.clone(), c)?;
+        let book = &data["book"];
+        if book["locked"] == true {
+            return Err(ApiError::new(ErrorCode::Denied, "Locked by Audible."));
+        }
+        let id = book["id"].as_str().ok_or_else(bad)?;
+        let tracks: String = self
+            .db
+            .as_ref()
+            .ok_or_else(bad)?
+            .query_row("SELECT tracks FROM books WHERE id=?", [id], |row| {
+                row.get(0)
+            })
+            .map_err(fail)?;
+        let tracks: V = serde_json::from_str(&tracks).map_err(fail)?;
+        let seconds = Self::resume_seconds(book, &p, clock)?;
         Ok(
-            json!({"book":{"source":format!("book:{id}"),"title":book["title"],"speed":book["speed"].as_f64().unwrap_or(1.),"duration":duration,"tracks":tracks,"chapters":data["chapters"],"seconds":seconds}}),
+            json!({"book":{"source":format!("book:{id}"),"title":book["title"],"speed":book["speed"].as_f64().unwrap_or(1.),"duration":book["duration"],"tracks":tracks,"chapters":data["chapters"],"seconds":seconds}}),
         )
     }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {

@@ -34,7 +34,7 @@ mod web_grants;
 mod web_server;
 mod web_setup;
 pub mod web_view;
-pub use pair_link::parse_pair_link;
+pub use pair_link::{pair_intent, parse_pair_link};
 pub mod launcher;
 pub mod transport;
 pub mod wire;

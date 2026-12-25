@@ -45,16 +45,11 @@ pub extern "system" fn Java_cloud_gitwide_ampverse_v2_UpdatesPlugin_pairLink(
     input: jni::objects::JString,
 ) {
     if let Ok(text) = env.get_string(&input)
-        && let Some(data) = {
-            let raw = String::from(text);
-            if raw.starts_with('{') {
-                serde_json::from_str::<Value>(&raw).ok().filter(|v| v["link"].is_string())
-            } else {
-                amp_common::parse_pair_link(&raw)
-            }
-        }
         && let Ok(mut inbox) = INBOX.lock()
     {
+        let data = amp_common::pair_intent(&String::from(text)).unwrap_or_else(|| {
+            serde_json::json!({"error":"Check the server address or paste a complete pairing link."})
+        });
         if let Some(app) = inbox.pair_recipient.clone() {
             inbox.seq += 1;
             let event = Announcement {

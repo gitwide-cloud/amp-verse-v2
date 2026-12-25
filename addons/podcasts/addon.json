@@ -4,7 +4,7 @@
   "name": "Podcasts",
   "title": "PODCASTS",
   "icon_letter": "P",
-  "version": "2.0.0-alpha.47",
+  "version": "2.0.0-alpha.48",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -20,6 +20,7 @@
     "player": "*"
   },
   "exports": [
+    {"name":"transcript_ready","params":{"type":"object","required":["episode","sha256","cues"]},"reply":{"type":"null"},"callers":["bookshelf"]},
     {
       "name": "search",
       "params": {

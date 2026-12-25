@@ -288,7 +288,7 @@ pub(super) struct Job {
     rows: Vec<Value>,
     lists: Vec<Value>,
     source: String,
-    pending: Option<Value>,
+    pending: Option<(Value, apply::Answers)>,
     conflicts: Vec<Value>,
 }
 impl Job {

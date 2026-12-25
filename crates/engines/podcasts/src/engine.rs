@@ -306,17 +306,46 @@ impl Podcasts {
                 }
             }
             "transcript_ready" => {
-                if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="bookshelf") {
+                if !podcast_cues::sender(&req.origin) {
                     return Err(ApiError::new(
                         ErrorCode::Denied,
                         "Only Bookshelf can share a transcript.",
                     ));
                 }
                 let id = p["episode"].as_str().ok_or_else(bad)?.to_owned();
+                let entry = self.cached(&id).ok_or_else(missing)?;
+                let episode = self.data.offline.get(&id).ok_or_else(missing)?;
+                let digest = format!("{:x}", sha2::digest::Output::<Sha256>::from(entry.digest));
+                if p["sha256"] != digest {
+                    return Err(missing());
+                }
                 let cues = p["cues"]
                     .as_array()
-                    .filter(|a| a.len() <= 10000)
+                    .filter(|a| !a.is_empty() && a.len() <= 10000)
                     .ok_or_else(bad)?;
+                let mut previous = 0.;
+                for cue in cues {
+                    previous = cue["start"]
+                        .as_f64()
+                        .filter(|t| *t >= previous && *t <= entry.duration)
+                        .ok_or_else(bad)?;
+                    let valid_text = cue["text"]
+                        .as_str()
+                        .is_some_and(|t| !t.is_empty() && t.len() <= 8192);
+                    let marker = cue.get("text").is_none() && cue["topic_shift"] == true;
+                    if !valid_text && !marker {
+                        return Err(bad());
+                    }
+                }
+                let file = cache::target(&directory(ctx), episode);
+                let cache = self.data.cache.clone();
+                let check_id = id.clone();
+                if !tokio::task::spawn_blocking(move || cache.contains(&file, &check_id))
+                    .await
+                    .map_err(|_| failed())?
+                {
+                    return Err(missing());
+                }
                 let mut state = self.data.clone();
                 let entry = state.analysis.get_mut(&id).ok_or_else(missing)?;
                 entry.transcript = crate::ads::transcript(cues, entry.duration);
@@ -553,7 +582,10 @@ impl Engine for Podcasts {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if matches!(name, "analysis_done" | "transcript_ready") {
+                if name == podcast_cues::METHOD {
+                    return podcast_cues::spec();
+                }
+                if name == "analysis_done" {
                     spec.allowed = vec![OriginKind::Engine]
                 }
                 if name == "set_progress" {
@@ -603,4 +635,64 @@ impl Engine for Podcasts {
         }
     }
     async fn stop(&mut self) {}
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn podcast_handoff_rejects_wrong_sender_changed_file_and_stale_cues() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("podcasts".parse().unwrap(), temp.path().into());
+    let mut p = Podcasts::default();
+    p.start(ctx.clone()).await.unwrap();
+    let id = "a".repeat(64);
+    let episode:Episode=parse(json!({"id":id,"title":"Fixture","date":"","url":"https://example.invalid/e.mp3","mime":"audio/mpeg"})).unwrap();
+    let path = p.ensure(&ctx, &episode).await.unwrap();
+    let digest = p.data.cache.digest(&id).unwrap();
+    p.data.analysis.insert(id.clone(),parse(json!({"revision":1,"digest":digest,"duration":120,"bytes":7,"chapters":[],"hashes":[]})).unwrap());
+    let sender = Origin::Addon {
+        id: "bookshelf".parse().unwrap(),
+    };
+    let params = json!({"episode":id,"sha256":format!("{:x}",Sha256::digest(b"fixture")),"cues":[{"start":11,"text":"sponsored by"},{"start":45,"text":"welcome back"}]});
+    let req = |origin, params| Request {
+        id: 1,
+        engine: "podcasts".parse().unwrap(),
+        method: podcast_cues::METHOD.into(),
+        origin,
+        params,
+    };
+    for origin in [
+        Origin::LocalUi,
+        Origin::Addon {
+            id: "community.test.fake".parse().unwrap(),
+        },
+    ] {
+        assert_eq!(
+            p.run(req(origin, params.clone()), &ctx)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
+    for field in ["episode", "sha256"] {
+        let mut wrong = params.clone();
+        wrong[field] = json!("b".repeat(64));
+        assert!(p.run(req(sender.clone(), wrong), &ctx).await.is_err());
+    }
+    assert!(p.cached(&id).unwrap().transcript.is_empty());
+    p.run(req(sender.clone(), params.clone()), &ctx)
+        .await
+        .unwrap();
+    let segments = &p.cached(&id).unwrap().transcript;
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].start, 11.);
+    assert_eq!(segments[0].end, 45.);
+    assert!(
+        !std::fs::read_to_string(ctx.data_dir().join("subscriptions.json"))
+            .unwrap()
+            .contains("sponsored by")
+    );
+    std::fs::write(path, b"changed").unwrap();
+    assert!(p.run(req(sender, params), &ctx).await.is_err());
 }

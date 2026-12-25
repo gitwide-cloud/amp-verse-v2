@@ -1774,6 +1774,43 @@ async fn dj_preview_is_read_only_and_matches_the_recording() {
                 .clone()
         );
     }
+    // A cue deleted while the conflict dialog is open must not reappear on stale approval.
+    let original_mine =
+        json!([{"id":"user","number":1,"label":"Manual","seconds":0.011,"kind":"hot_cue"}]);
+    call(
+        &mut e,
+        &c,
+        "set_cues",
+        json!({"id":t["song"],"cues":original_mine}),
+    )
+    .await;
+    let review = json!({"job":job["job"],"include":{"cues":true},"on_conflict":"ask"});
+    assert_eq!(
+        call(&mut e, &c, "dj_import", review).await["state"],
+        "conflicts"
+    );
+    let mut stale = call(&mut e, &c, "dj_conflicts", job.clone()).await;
+    stale[0]["choice"] = json!("replace");
+    call(&mut e, &c, "set_cues", json!({"id":t["song"],"cues":[]})).await;
+    assert_eq!(
+        call(
+            &mut e,
+            &c,
+            "dj_resolve",
+            json!({"job":job["job"],"choices":stale})
+        )
+        .await["state"],
+        "conflicts"
+    );
+    let reconsider = call(&mut e, &c, "dj_conflicts", job.clone()).await;
+    assert_eq!(reconsider.as_array().unwrap().len(), 1);
+    assert!(reconsider[0]["mine"].is_null());
+    assert!(
+        data::preparation::load(&file)
+            .unwrap()
+            .manual_cues
+            .is_empty()
+    );
     let request = json!({"job":job["job"],"include":{"cues":true,"loops":true,"grids":true,"bpm_key":true,"colors":true},"on_conflict":"keep_mine"});
     assert_eq!(call(&mut e, &c, "dj_import", request.clone()).await, job);
     let first = data::preparation::load(&file).unwrap();
