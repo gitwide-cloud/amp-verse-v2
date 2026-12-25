@@ -59,7 +59,7 @@
     const [first, second] = location.hash.replace(/^#\/?/, '').split('/')
     if (first === 'playlists') return { route: 'library', tab: first, addon: '' }
     const route = (all.some(n => n.id === first) ? first : 'music') as Route
-    const tab = (tabs.some(t => t.id === second) ? second : 'songs') as Tab
+    const tab = (tabs.some(t => t.id === second) || (first === 'music' && second === 'queue') ? second : 'songs') as Tab
     return { route, tab, addon: route === 'addon' ? decodeURIComponent(second ?? '') : '' }
   }
   let route: Route = $state(parse().route)
@@ -119,7 +119,7 @@
     {#if installed.has('cast')}<div class="corner"><CastButton /></div>{/if}
     <Stage scene={route === 'addon' ? `addon:${addon}` : route}>
       {#if route === 'music'}
-        <Music />
+        <Music {tab} onstats={s => (waiting = s.waiting || null)} />
       {:else if route === 'library'}
         <LibraryHub {tab} onstats={s => (waiting = s.waiting || null)} />
       {:else if route === 'podcasts'}

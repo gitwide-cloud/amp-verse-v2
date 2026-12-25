@@ -1,9 +1,24 @@
 <script lang="ts" module>
   // The last list shown, so opening Library again shows it at once while it refreshes.
   let remembered: { songs: unknown[], total: number, stats: unknown } | null = null
+
+  // Column headers explain themselves: hover on desktop, the ? button everywhere.
+  const COLS = [
+    { name: 'Visibility', short: 'Vis', about: 'Who can see the song: P Public (partners and circles), U Unlisted (home only), incognito Private (only this device). Dashed means it follows the library default.' },
+    { name: 'Skip', short: 'Skip', about: 'On = left out of Play all and Shuffle. It still plays when you pick it.' },
+    { name: 'Location', short: 'On', about: 'Which devices have the file: PC, phone, your server.' },
+    { name: 'BPM', short: 'BPM', about: 'Beats per minute, from analysis.' },
+    { name: 'Key', short: 'Key', about: 'Musical key in Camelot notation (like 8A), for mixing songs that sound good together.' },
+    { name: 'Energy', short: 'Energy', about: 'How intense the song feels, 1 to 10, from analysis.' },
+    { name: 'Cues', short: 'Cues', about: 'How many cue points it has; "yours" means you set some.' },
+    { name: 'Analysis', short: 'Done', about: 'Empty box: waiting. Filling box: analysing now. Ticked box: analysed. Warning: failed.' },
+  ]
+  let colsHelp = $state(false)
 </script>
 
 <script lang="ts">
+  import AnalysisMark from '../components/AnalysisMark.svelte'
+  import SkipSwitch from '../components/SkipSwitch.svelte'
   import VisibilityDots from '../components/VisibilityDots.svelte'
   import { onMount } from 'svelte'
   import { Chip, EnergyBars, Icon, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
@@ -347,8 +362,9 @@
     <div class="table-wrap" aria-busy={status === 'loading'}>
       <table data-part="song-table">
         <thead><tr>
-          <th class="first">Title</th><th>Visibility</th><th>Skip</th><th>Location</th><th>BPM</th><th>Key</th><th>Energy</th><th>Cues</th><th>Analysis</th>
-          <th class="menu-col"><span class="sr">Options</span></th>
+          <th class="first">Title</th>
+          {#each COLS as c (c.name)}<th title={c.about}><span class="full">{c.name}</span><span class="short" aria-hidden="true">{c.short}</span></th>{/each}
+          <th class="menu-col"><button class="help" onclick={() => (colsHelp = true)} aria-label="What the columns mean" title="What the columns mean">?</button></th>
         </tr></thead>
         <tbody>
           {#each opened ? shown : shown.slice(0, FIRST_ROWS) as s (s.id)}
@@ -360,24 +376,19 @@
                   {#if picking}<span class={['tick', picked.has(s.id) && 'on']} aria-hidden="true">{picked.has(s.id) ? '✓' : ''}</span>{/if}
                   <span class="art" style:background={art(s)}></span>
                   <div><div class="title">{s.title}</div><div class="artist">{s.artist}{#if badges.has(s.id)}<span class="xfer"> · Backed up</span>{/if}{#if getting[s.id]}<span class="xfer"> · Saving {pctOf(s.id)}%</span>{:else if kept.has(s.id)}<span class="xfer"> · On this device</span>{:else if s.id in sending}<span class="xfer"> · Sending {sending[s.id]}%</span>{/if}</div></div>
-                  {#if s.analysis !== 'failed'}<span class={['dia', s.analysis === 'waiting' || s.analysis === 'running' ? 'pending' : 'got']}
-                    title={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}
-                    aria-label={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}></span>{/if}
                 </div>
               </td>
               <td class="vis"><VisibilityDots value={levelOf(s)} inherited={defaultLevel} title={s.title}
                 onchange={v => void setLevel(picked.has(s.id) && picked.size > 1 ? [...picked] : [s.id], v)} /></td>
               <td class="skipcol">
-                <button class={['skip', skips.has(s.id) && 'on']} role="switch" aria-checked={skips.has(s.id)}
-                  aria-label="Skip {s.title} in Play all and Shuffle" title={skips.has(s.id) ? 'Skipped in Play all and Shuffle' : 'Skip in Play all and Shuffle'}
-                  onclick={e => { e.stopPropagation(); skips.toggle(s.id) }} onpointerdown={e => e.stopPropagation()}><span></span></button>
+                <SkipSwitch id={s.id} title={s.title} />
               </td>
               <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
               <td class="soft">{s.bpm ? Math.round(s.bpm) : '—'}</td>
               <td class="soft">{s.key ?? '—'}</td>
               <td>{#if s.energy == null}<span class="dim">—</span>{:else}<EnergyBars value={s.energy} />{/if}</td>
               <td class="soft">{s.cues ? `${s.cues}${s.cues_yours ? ' · yours' : ''}` : '—'}</td>
-              <td><Pill tone={analysisTone[s.analysis]}>{analysisLabel[s.analysis]}</Pill></td>
+              <td class="an"><AnalysisMark state={s.analysis} label /></td>
               <td class="menu-col" onclick={e => e.stopPropagation()}>
                 <MenuButton label="Options for {s.title}" title={s.title} subtitle={subtitle(s)}
                   swatch={art(s)} items={() => songItems(s)} size={36} tone="ghost" />
@@ -479,6 +490,16 @@
   </aside>
 {/if}
 
+<Dialog open={colsHelp} title="What the columns mean" onclose={() => (colsHelp = false)} width={520}>
+  <dl class="legend">
+    {#each COLS as c (c.name)}<dt>{c.name}</dt><dd>{c.about}</dd>{/each}
+  </dl>
+  <div class="marks" aria-label="Analysis marks">
+    <AnalysisMark state="waiting" label /><AnalysisMark state="running" label /><AnalysisMark state="done" label /><AnalysisMark state="failed" label />
+  </div>
+  {#snippet actions()}<button class="amp-btn primary" onclick={() => (colsHelp = false)}>Got it</button>{/snippet}
+</Dialog>
+
 <style>
   main { flex: 999 1 560px; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; }
   .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -539,14 +560,14 @@
   /* Skip switch: on = this song is left out of Play all and Shuffle. */
   .skipcol { width: 52px; }
   .bulk { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
-  .skip { flex: none; width: 34px; height: 20px; border-radius: 10px; border: 0; padding: 2px; background: var(--amp-field); cursor: pointer; display: flex; }
-  .skip span { width: 16px; height: 16px; border-radius: 8px; background: var(--amp-text-dim); transition: transform var(--amp-dur) var(--amp-ease-out); }
-  .skip.on { background: var(--amp-warn); }
-  .skip.on span { transform: translateX(14px); background: var(--amp-on-accent); }
-  tr:has(.skip.on) .title, tr:has(.skip.on) .artist { opacity: .55; }
-  .dia { display: none; flex: none; width: 9px; height: 9px; margin-left: 6px; margin-right: 4px; transform: rotate(45deg); border-radius: 2px; }
-  .dia.pending { background: var(--amp-warn); }
-  .dia.got { background: var(--amp-info); }
+  tr:has(:global(.skip.on)) .title, tr:has(:global(.skip.on)) .artist { opacity: .55; }
+  .short { display: none; }
+  .help { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--amp-border); background: none; color: var(--amp-text-soft); font: 800 13px var(--amp-font); cursor: pointer; }
+  .help:hover { color: var(--amp-text); border-color: var(--amp-accent); }
+  .legend { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; margin: 0; }
+  .legend dt { font-weight: 700; }
+  .legend dd { margin: 0; color: var(--amp-text-soft); }
+  .marks { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
   .pp { width: 44px; height: 44px; padding: 0; display: grid; place-items: center; border-radius: 22px; flex: none; }
   .tick { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 2px solid var(--amp-border); display: grid; place-items: center; font-size: 13px; font-weight: 800; color: var(--amp-on-accent); }
   .tick.on { background: var(--amp-accent); border-color: var(--amp-accent); }
@@ -575,6 +596,10 @@
     table { min-width: 0; }
     /* Phone: title, skip and the menu. */
     th:nth-child(2), td:nth-child(2), th:nth-child(n+4):nth-child(-n+9), td:nth-child(n+4):nth-child(-n+9) { display: none; }
-    .dia { display: block; }
+    th:nth-child(10), td:nth-child(10) { display: table-cell; }
+    /* Phone: Title, Skip, Analysis (icon only), menu; short header names. */
+    .full { display: none; }
+    .short { display: inline; }
+    td.an :global(.lbl) { display: none; }
   }
 </style>

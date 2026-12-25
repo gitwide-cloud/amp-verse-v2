@@ -41,15 +41,17 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByRole('button', { name: 'Pause' }).click()
   await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
 
-  // Music: the big player on top, the library underneath; tapping a song plays it.
+  // Music: the big player on top, the whole Library underneath (same tabs), plus Up next.
   await page.getByRole('link', { name: 'Music' }).click()
   await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
-  await page.getByRole('region', { name: 'Your music' }).getByRole('button', { name: /First Tone/ }).first().click()
+  const music = page.getByRole('region', { name: 'Your music' })
+  await expect(music.getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Analysis' })).toBeVisible()
+  await music.getByRole('button', { name: /Options for Test Artist - First Tone/ }).first().click()
+  await page.getByRole('menuitem', { name: 'Play now' }).click()
   await expect(page.getByTestId('now-title')).toHaveText(/First Tone/)
-  await page.getByRole('button', { name: /Show: Songs/ }).click()
-  await page.getByRole('menuitem', { name: /Up next/ }).click()
-  await expect(page.getByRole('region', { name: 'Your music' }).getByText('Test Artist - Second Tone').first()).toBeVisible()
-  await page.getByRole('button', { name: 'Pause' }).click()
+  await music.getByRole('link', { name: 'Up next' }).click()
+  await expect(music.getByText('Test Artist - Second Tone').first()).toBeVisible()
+  await page.getByRole('region', { name: 'Now playing' }).getByRole('button', { name: 'Pause' }).click()
   await page.getByRole('navigation', { name: 'AMP Verse' }).getByRole('link', { name: /^Library/ }).click()
 
   // Add to a new playlist from the song menu.
@@ -106,7 +108,8 @@ test('the menu shows only what this install has', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/')
   const nav = page.getByRole('navigation', { name: 'AMP Verse' })
   await expect(nav.getByRole('link', { name: 'Music' })).toBeVisible()
-  await expect(nav.getByRole('link', { name: 'Library', exact: true })).toBeVisible()
+  // Its badge (songs waiting for analysis) is part of the link's name.
+  await expect(nav.getByRole('link', { name: /^Library/ })).toBeVisible()
   // The menu matches core.modules: each edition module and add-on is listed only if this build has it.
   const modules: { id: string, state: string }[] = await page.evaluate(() => new Promise((resolve, reject) => {
     const s = new WebSocket('/api')
