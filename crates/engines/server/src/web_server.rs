@@ -229,8 +229,12 @@ impl Site {
         };
         let Some(cookie) = get("__Host-amp_view=")
             .map(str::to_owned)
-            .or_else(|| get("amp_device=").map(|v| format!("browser:{v}")))
             .filter(|v| self.session(v, ip).is_some())
+            .or_else(|| {
+                get("amp_device=")
+                    .map(|v| format!("browser:{v}"))
+                    .filter(|v| self.session(v, ip).is_some())
+            })
         else {
             if path == "/" || path == "/index.html" {
                 return axum::response::Redirect::to("/web/pair").into_response();
@@ -525,10 +529,7 @@ impl Server {
             .issue(device, ip, admin)
     }
     pub(super) async fn ensure_gateway(&mut self, ctx: &Ctx) -> Result<()> {
-        if ctx.settings().get()["lan"] != true
-            || ctx.settings().get()["web"]["lan_enabled"] == false
-            || !launcher::has_web_assets()
-        {
+        if !self.web_enabled(ctx) {
             return Err(denied());
         }
         let mut address = self.listener.as_ref().ok_or_else(failed)?.address;
