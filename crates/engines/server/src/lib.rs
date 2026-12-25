@@ -16,7 +16,11 @@ mod partner;
 #[cfg(not(target_os = "android"))]
 mod partner_copy;
 #[cfg(not(target_os = "android"))]
+mod partner_jobs;
+#[cfg(not(target_os = "android"))]
 mod partner_plan;
+#[cfg(not(target_os = "android"))]
+mod partner_screen;
 #[cfg(not(target_os = "android"))]
 mod partner_send;
 mod web_ca;
@@ -119,6 +123,8 @@ pub struct Server {
     partners: Option<auth::Auth>,
     #[cfg(not(target_os = "android"))]
     partner_poll: Option<partner_send::Poll>,
+    #[cfg(not(target_os = "android"))]
+    partner_jobs: partner_jobs::Jobs,
     listener: Option<Listener>,
     advertisement: Option<discovery::Mdns>,
     cache: discovery::Cache,
@@ -1223,7 +1229,13 @@ impl Server {
             #[cfg(not(target_os = "android"))]
             "partners" | "partner_invite" | "partner_connect" | "partner_unpair"
             | "partner_set" | "partner_playlists" | "copy_estimate" | "playlist_targets"
-            | "send_playlist" => self.partner_local(ctx, m, p).await,
+            | "send_playlist" | "access_requests" | "access_answer" | "access_ask"
+            | "partner_catalog" | "copy" | "jobs" | "job_control" | "copy_pause"
+            | "copy_resume" | "copy_cancel" => self.partner_local(ctx, m, p).await,
+            "device_invite" => Err(ApiError::new(
+                ErrorCode::NotImplemented,
+                "Device invitation links need a reachable server address.",
+            )),
             "pair_start" => self.invite(ctx, p["controller"] == true).await,
             "pair_finish" => self.finish(p),
             "set_lan" => {
@@ -1361,6 +1373,11 @@ impl Engine for Server {
                 "server.launcher".into(),
                 #[cfg(not(target_os = "android"))]
                 "server.partners".into(),
+                "server.partner_status".into(),
+                "server.job".into(),
+                "server.copy".into(),
+                "server.access_request".into(),
+                "server.access".into(),
                 "server.web_status".into(),
                 "server.keys_changed".into(),
                 "server.upload_progress".into(),
@@ -1391,9 +1408,30 @@ impl Engine for Server {
                 #[cfg(not(target_os = "android"))]
                 "copy_estimate",
                 #[cfg(not(target_os = "android"))]
+                "copy",
+                #[cfg(not(target_os = "android"))]
+                "jobs",
+                #[cfg(not(target_os = "android"))]
+                "job_control",
+                #[cfg(not(target_os = "android"))]
+                "copy_pause",
+                #[cfg(not(target_os = "android"))]
+                "copy_resume",
+                #[cfg(not(target_os = "android"))]
+                "copy_cancel",
+                #[cfg(not(target_os = "android"))]
+                "access_requests",
+                #[cfg(not(target_os = "android"))]
+                "access_answer",
+                #[cfg(not(target_os = "android"))]
+                "access_ask",
+                #[cfg(not(target_os = "android"))]
+                "partner_catalog",
+                #[cfg(not(target_os = "android"))]
                 "playlist_targets",
                 #[cfg(not(target_os = "android"))]
                 "send_playlist",
+                "device_invite",
                 "pair_start",
                 "pair_finish",
                 "connect",
@@ -1549,6 +1587,7 @@ impl Engine for Server {
         #[cfg(not(target_os = "android"))]
         {
             self.partner_poll = None;
+            self.partner_jobs = Default::default();
         }
         self.uploads = Default::default();
         self.poller = None;

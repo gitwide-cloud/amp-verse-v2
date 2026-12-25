@@ -1,3 +1,4 @@
+#[path = "../../audio_id.rs"]
 mod audio_id;
 pub use audio_id::{AudioId, Match, match_audio};
 mod learning;

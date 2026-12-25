@@ -638,14 +638,18 @@ impl LibraryEngine {
             "set_visibility" | "set_visibility_default" => {
                 self.change_visibility(ctx, &req.method, p)
             }
-            "partner_catalog" | "circle_catalog" => {
+            "partner_summary" | "partner_catalog" | "circle_catalog" => {
                 if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
                     return Err(ApiError::new(
                         ErrorCode::Denied,
                         "Only Server can request shared tracks.",
                     ));
                 }
-                self.audience_page(req.method == "circle_catalog", p)
+                if req.method == "partner_summary" {
+                    self.partner_summary(p)
+                } else {
+                    self.audience_page(req.method == "circle_catalog", p)
+                }
             }
             "share_catalog" => {
                 if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
@@ -1065,6 +1069,7 @@ impl Engine for LibraryEngine {
                 "songs",
                 "auto_page",
                 "partner_song",
+                "partner_summary",
                 "partner_catalog",
                 "circle_catalog",
                 "share_catalog",
@@ -1138,6 +1143,7 @@ impl Engine for LibraryEngine {
                         | "skipped"
                         | "playlist_access"
                         | "partner_song"
+                        | "partner_summary"
                         | "partner_catalog"
                         | "circle_catalog"
                         | "share_catalog"
