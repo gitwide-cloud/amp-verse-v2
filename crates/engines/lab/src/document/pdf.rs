@@ -292,7 +292,7 @@ fn run_ocr(
 }
 
 fn ocr(pdf: &Pdf, ids: impl Iterator<Item = ObjectId>, pages: usize) -> Result<Document> {
-    use std::{env, fs, process::Command, time::Instant};
+    use std::{env, fs, time::Instant};
     let path = env::var_os("PATH").ok_or_else(pictures)?;
     let executable = env::split_paths(&path)
         .filter(|dir| dir.is_absolute())
@@ -331,12 +331,7 @@ fn ocr(pdf: &Pdf, ids: impl Iterator<Item = ObjectId>, pages: usize) -> Result<D
         scan_pixels(scan.content, scan.width, scan.height, &mut pixels_left)?
             .save_with_format(&image, image::ImageFormat::Png)
             .map_err(|_| invalid())?;
-        let mut cmd = Command::new(&executable);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
+        let mut cmd = amp_process::command(&executable);
 
         cmd.arg(&image).arg(&base).current_dir(temp.path());
         let page = run_ocr(&mut cmd, &output, MAX_TEXT - text.len(), deadline)?;
@@ -349,7 +344,7 @@ fn ocr(pdf: &Pdf, ids: impl Iterator<Item = ObjectId>, pages: usize) -> Result<D
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, process::Command, time::Instant};
+    use std::{fs, time::Instant};
     #[test]
     fn ocr_limits_actual_dimensions_before_external_processing() {
         let mut bytes = Vec::new();
@@ -384,7 +379,7 @@ mod tests {
         assert!(read_output(&path, 3).is_err());
         fs::write(&path, b"a\0b").unwrap();
         assert!(read_output(&path, 3).is_err());
-        let mut missing = Command::new(dir.path().join("missing-tesseract"));
+        let mut missing = amp_process::command(dir.path().join("missing-tesseract"));
         assert!(matches!(
             run_ocr(&mut missing, &path, 32, Instant::now())
                 .unwrap_err()

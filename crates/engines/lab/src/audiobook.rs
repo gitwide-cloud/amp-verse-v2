@@ -184,9 +184,7 @@ pub async fn render(
     let program = std::env::current_exe()
         .map_err(|_| failed())?
         .with_file_name(format!("amp-narrator{}", std::env::consts::EXE_SUFFIX));
-    let mut cmd = tokio::process::Command::new(&program);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
+    let mut cmd = tokio::process::Command::from(amp_process::command(&program));
     let mut child = cmd
         .kill_on_drop(true)
         .env_clear()

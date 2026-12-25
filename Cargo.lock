@@ -440,6 +440,7 @@ dependencies = [
  "amp-engine-sdk",
  "amp-lab-dsp",
  "amp-pcm",
+ "amp-process",
  "async-trait",
  "audiopus_sys",
  "base64 0.22.1",
