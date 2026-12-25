@@ -1478,3 +1478,158 @@ async fn tag_rules_default_identification_is_library_only() {
         assert_eq!(fs::read(&original).unwrap(), bytes);
     }
 }
+
+#[tokio::test]
+async fn dj_preview_is_read_only_and_matches_the_recording() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let music = base.join("songs");
+    let root = base.join("export");
+    for dir in [&music, &root] {
+        fs::create_dir(dir).unwrap()
+    }
+    let file = music.join("One.wav");
+    let bytes = tone(300.);
+    fs::write(&file, &bytes).unwrap();
+    let path = file.to_string_lossy().replace('&', "&amp;");
+    let source = format!(
+        r#"<VirtualDJ_Database><Song FilePath="{path}"><Tags Title="One" Author="Band"/><Scan Bpm="0.5" Key="8A"/><Poi Type="cue" Pos="0.012" Num="1" Name="A &amp; B" Color="16711680"/><Poi Type="cue" Num="2" Pos="0.021"/><Poi Type="cue" Num="3" Pos="0.034"/><Poi Type="loop" Num="4" Pos="0.045" Size="0.025"/><Poi Type="beatgrid" Pos="0.003"/></Song><Song FilePath="missing.wav"><Tags Title="One"/></Song></VirtualDJ_Database>"#
+    );
+    fs::write(root.join("database.xml"), &source).unwrap();
+    for folder in ["Playlists", "Folders", "MyLists"] {
+        fs::create_dir(root.join(folder)).unwrap()
+    }
+    fs::write(
+        root.join("Playlists/Set.m3u"),
+        format!("#EXTM3U\n{}\nmissing.wav", file.display()),
+    )
+    .unwrap();
+    fs::write(
+        root.join("Folders/Mine.vdjfolder"),
+        format!(r#"<VirtualFolder><Song FilePath="{path}"/></VirtualFolder>"#),
+    )
+    .unwrap();
+    fs::write(
+        root.join("MyLists/Smart.vdjfolder"),
+        r#"<VirtualFolder Filter="artist is Band"/>"#,
+    )
+    .unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":music})).await;
+    finish_scan(&mut e, &c).await;
+    let before = call(&mut e, &c, "songs", json!({"offset":0,"limit":10})).await;
+    let job = call(
+        &mut e,
+        &c,
+        "dj_scan",
+        json!({"app":"virtualdj","path":root}),
+    )
+    .await;
+    let preview = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let r = call(&mut e, &c, "dj_import_plan", job.clone()).await;
+            if r["state"] == "ready" {
+                break r;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(preview["matched"], 1);
+    assert_eq!(preview["unmatched"][0]["path"], "missing.wav");
+    assert_eq!(preview["cues"]["total"], 4);
+    let t = &preview["examples"][0];
+    assert_eq!(t["cues"][0]["position"], 0.012);
+    assert_eq!(t["cues"][0]["slot"], 1);
+    assert_eq!(t["cues"][0]["name"], "A & B");
+    assert_eq!(t["cues"][0]["color"], "#FF0000");
+    assert_eq!(t["cues"][3]["kind"], "loop");
+    assert_eq!(t["grids"][0], 0.003);
+    assert_eq!(t["bpm"], 120.);
+    assert_eq!(t["key"], "8A");
+    assert_eq!(preview["playlists"][0]["matched"], 1);
+    assert_eq!(preview["crates"][0]["matched"], 1);
+    assert!(preview["playlists"][1]["note"].is_string());
+    assert_eq!(
+        call(&mut e, &c, "dj_import_plan", job.clone()).await,
+        preview
+    );
+    assert_eq!(
+        before,
+        call(&mut e, &c, "songs", json!({"offset":0,"limit":10})).await
+    );
+    let request = json!({"job":job["job"],"include":{"cues":true,"loops":true,"grids":true,"bpm_key":true,"colors":true},"on_conflict":"keep_mine"});
+    assert_eq!(call(&mut e, &c, "dj_import", request.clone()).await, job);
+    let first = data::preparation::load(&file).unwrap();
+    assert_eq!(first.manual_cues.len(), 4);
+    assert_eq!(first.manual_cues[0].seconds, 0.012);
+    assert_eq!(first.manual_cues[0].extensions["locked"], true);
+    assert_eq!(
+        first.manual_cues[0].extensions["set_by"],
+        "import:virtualdj"
+    );
+    assert_eq!(first.manual_cues[3].extensions["length"], 0.025);
+    assert_eq!(first.beat_offset, Some(0.003));
+    assert_eq!(first.bpm, Some(120.));
+    call(&mut e, &c, "dj_import", request.clone()).await;
+    assert_eq!(
+        data::preparation::load(&file).unwrap().manual_cues,
+        first.manual_cues
+    );
+    call(&mut e, &c, "dj_import_undo", job.clone()).await;
+    let restored = data::preparation::load(&file).unwrap();
+    assert!(restored.manual_cues.is_empty());
+    assert_eq!(restored.bpm, None);
+    let song = t["song"].clone();
+    let mine = json!([{"id":"user","number":1,"label":"Drop","seconds":0.011,"kind":"hot_cue"}]);
+    call(&mut e, &c, "set_cues", json!({"id":song,"cues":mine})).await;
+    let mut ask = request.clone();
+    ask["on_conflict"] = json!("ask");
+    assert_eq!(
+        call(&mut e, &c, "dj_import", ask).await["state"],
+        "conflicts"
+    );
+    let mut choices = call(&mut e, &c, "dj_conflicts", job.clone()).await;
+    assert_eq!(choices[0]["mine"]["label"], "Drop");
+    assert_eq!(data::preparation::load(&file).unwrap().manual_cues.len(), 1);
+    choices[0]["choice"] = json!("replace");
+    call(
+        &mut e,
+        &c,
+        "dj_resolve",
+        json!({"job":job["job"],"choices":choices}),
+    )
+    .await;
+    assert_eq!(
+        data::preparation::load(&file).unwrap().manual_cues[0].seconds,
+        0.012
+    );
+    call(&mut e, &c, "dj_import_undo", job.clone()).await;
+    assert_eq!(
+        data::preparation::load(&file).unwrap().manual_cues[0].label,
+        "Drop"
+    );
+    call(&mut e, &c, "dj_import", request).await;
+    let mut changed = data::preparation::load(&file).unwrap().manual_cues;
+    assert_eq!(changed[0].label, "Drop");
+    changed[1].seconds = 0.023;
+    call(&mut e, &c, "set_cues", json!({"id":song,"cues":changed})).await;
+    assert_eq!(
+        e.dj_write(&c, "dj_import_undo", job).unwrap_err().code,
+        ErrorCode::Busy
+    );
+    assert_eq!(
+        data::preparation::load(&file).unwrap().manual_cues[1].seconds,
+        0.023
+    );
+    assert_eq!(fs::read(file).unwrap(), bytes);
+    assert_eq!(
+        fs::read_to_string(root.join("database.xml")).unwrap(),
+        source
+    );
+    e.stop().await;
+}

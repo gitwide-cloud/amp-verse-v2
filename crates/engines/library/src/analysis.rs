@@ -101,6 +101,20 @@ pub(super) fn restore_tags(
     preparation::save_if_unchanged(root, relative, &p, revision.as_deref()).map_err(|_| failed())
 }
 
+fn imported(p: &Preparation, field: &str) -> bool {
+    let from = |k: &str| {
+        p.extensions
+            .get(&format!("{k}_source"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("import:"))
+    };
+    match field {
+        "grid" => from("beat_offset") || from("bpm"),
+        "beats" => from("beat_offset"),
+        "key" => from("harmonic_key"),
+        _ => from(field),
+    }
+}
 fn merge(p: &mut Preparation, request: &Apply) -> Result<(), ApiError> {
     let mut saved = p
         .extensions
@@ -112,7 +126,8 @@ fn merge(p: &mut Preparation, request: &Apply) -> Result<(), ApiError> {
         for (name, field) in fields {
             let manual = field["source"] == "manual";
             if !manual
-                && (saved[name]["source"] == "manual"
+                && (imported(p, name)
+                    || saved[name]["source"] == "manual"
                     || (lock
                         && matches!(
                             name.as_str(),
@@ -168,6 +183,9 @@ fn merge(p: &mut Preparation, request: &Apply) -> Result<(), ApiError> {
         }
     }
     for (name, key) in TAGS {
+        if imported(p, key) {
+            continue;
+        }
         let value = &request.tags[*name];
         if let Some(s) = value.as_str().filter(|s| !s.is_empty()) {
             if s.len() > 4096 || s.chars().any(char::is_control) {
@@ -410,4 +428,27 @@ impl LibraryEngine {
         );
         Ok(json!({"id":loc.id,"path":path,"state":state(&track.preparation)}))
     }
+}
+
+#[test]
+fn dj_preview_imported_fields_survive_genius_updates() {
+    let mut p = Preparation {
+        bpm: Some(120.),
+        ..Default::default()
+    };
+    p.extensions
+        .insert("bpm_source".into(), json!("import:mixxx"));
+    p.manual_cues.push(preparation::Cue {
+        id: "import:mixxx:hot:1".into(),
+        seconds: 12.,
+        number: Some(1),
+        kind: "hot_cue".into(),
+        ..Default::default()
+    });
+    let original = p.manual_cues.clone();
+    let request=serde_json::from_value(json!({"id":"song","state":"done","fields":{"grid":{"value":{"bpm":90.}},"bpm":{"value":90.},"key":{"value":"8A"},"cues":{"value":[]}}})).unwrap();
+    merge(&mut p, &request).unwrap();
+    assert_eq!(p.bpm, Some(120.));
+    assert_eq!(p.harmonic_key.as_deref(), Some("8A"));
+    assert_eq!(p.manual_cues, original);
 }

@@ -818,3 +818,36 @@ These methods require LocalUi on a hosting server and use a 130-second deadline.
 ### Opt-in partner mirrors
 
 `server.partner_set {id,sync}` enables an additive mirror only for explicit `mode:"all"` or `mode:"playlists"` with a nonempty list of playlist IDs. Unselected folders or playlists never turn into a whole-library job. A host checks due schedules every 30 seconds. Mirror jobs use the same copy controls, storage cap, local-time window and verified download pipeline as manual jobs. The next due time persists across restarts. Completion schedules the next run after `every_days`; failure retries after 15 minutes. A cancelled run waits for its next interval. Disabling sync or changing its scope cancels the pending mirror. Unpairing and pausing stop partner transfers without deleting songs. The scheduler never propagates deletions. `server.partner_tick` is reserved for the server engine and cannot be invoked by a UI or partner.
+
+### Read-only DJ export preview (#256)
+
+LocalUi can preview a supported DJ software folder without saving changes to either library. One scan runs at a time. The most recent job and preview live in memory until replaced or the host stops.
+
+| Method | Input | Result | Timeout |
+|---|---|---|---|
+| `library.dj_sources` | {} | Array with app, name, path, found, tracks, crates, playlists and cues. Checks each reader's default folder. | 120 s |
+| `library.dj_scan` | app set to virtualdj, mixxx or serato and optional absolute export folder path | job | 5 s |
+| `library.dj_import_plan` | job | While scanning returns state scanning. Ready results include state ready, matched, unmatched, other_version, crates, playlists, cues, grids, bpm_key and up to ten example tracks. | 5 s |
+
+The VirtualDJ reader accepts UTF-8 database.xml, M3U and M3U8 selections, XML and VDJFolder lists under Playlists, MyLists and Folders. Filters return their explicit members with a note. The scan limits input to 128 MiB total, 4096 files and nested folder entries, depth eight and two million XML nodes per document. DTDs and symbolic links are refused.
+
+Path matching normalizes Windows case, extended drive prefixes and mapped shares. A unique SHA-256 can match a renamed file when both sides provide one. A match using only an audio ID counts as another version and contributes no cues or grids. A contradictory file hash also excludes cue and grid matches. No file names in export contents are opened. A matching title alone is insufficient. The preview reports conflicts per matched song with existing cues. SHA256 and AudioId attributes are optional and cannot be assumed to exist in a VirtualDJ export.
+
+These previews do not apply imports, generate cue suggestions or send information to peers.
+
+For `app: "mixxx"`, select the folder containing a closed mixxxdb.sqlite. Auto-detection uses the usual Mixxx local application data folder on Windows and macOS or ~/.mixxx on Linux. The reader refuses an active WAL or journal and opens a temporary copy in read-only mode. The database limit is 512 MiB. Previews include active library tracks, cue/loop times in seconds, labels, RGB colors, crates, playlists, BPM, key and recognized BeatGrid/BeatMap frame offsets. A missing or unrecognized beat blob yields no grid. One-based hot cue slots are shown for the first eight slots. The original database never receives a SQLite connection.
+
+Format references are the [Mixxx database schema](https://github.com/mixxxdj/mixxx/blob/main/res/schema.xml), [cue types](https://github.com/mixxxdj/mixxx/blob/main/src/track/cueinfo.h) and [beat messages](https://github.com/mixxxdj/mixxx/blob/main/src/proto/beats.proto).
+
+For `app: "serato"`, choose the _Serato_ folder containing database V2 or Subcrates. Automatic discovery checks the user's music folder. Select external volumes explicitly. The reader handles UTF-16BE track paths in legacy database and crate records and preserves crate order. It inspects MP3 tags only at exact matches in AMP Verse's existing library. It never opens a path supplied by a crate. Track examples can include Markers2 hot cues, loops, labels, colors and BPM lock, BeatGrid markers and Autotags BPM. Metadata errors appear in the plan's warnings list. The source counts omit embedded MP3 cues until the full scan. Unsupported sources include newer Serato databases and embedded MP4, FLAC and Ogg metadata. Limits are 128 MiB of database and crate files, 4096 crates and 16 MiB per ID3 tag.
+
+Format references are the [Serato database layout](https://github.com/mixxxdj/mixxx/wiki/Serato-Database-Format), [Markers2 structure](https://github.com/Holzhaus/serato-tags/blob/main/docs/serato_markers2.md) and [BeatGrid structure](https://github.com/Holzhaus/serato-tags/blob/main/docs/serato_beatgrid.md).
+
+### DJ metadata import and undo (#256)
+
+Local UI only. DJ methods have a 600 second deadline. Poll `dj_import_plan` until ready. The most recent scan lives in memory. Source files and audio are never written.
+
+* `library.dj_import {job, include, on_conflict}` applies fields enabled in `include`. Set individual booleans `cues`, `loops`, `colors`, `grids`, `bpm_key`, `tags` (title and artist). Omitted flags are off. Colors include cue colors only for selected cues and loops. Lists can be previewed. Selecting crates or playlists currently returns `not_implemented` before any writes. The default conflict policy is `keep_mine`. Other policies are `replace` and `ask`. Imported cue and loop records use manual cue storage, carry `locked: true`, `set_by: "import:<app>"`, and retain position in seconds and loop length. Imported tempo, beat offsets and key are protected during automatic analysis. A repeat of a completed job returns `{job,state:"already_imported"}`.
+* With `ask`, a `{job,state:"conflicts"}` response leaves all songs unchanged. `library.dj_conflicts {job}` returns an array of `{song,field,mine,theirs}`. Send those same records with a `choice` of `replace` or `keep_mine` in `library.dj_resolve {job,choices}`. Unresolved and changed conflicts require another review.
+* `library.dj_import_undo {job}` returns `{}`. The local journal survives restart. Each changed field is compared before undo. A newer conflicting edit stops undo with `busy` and leaves that song untouched. Import and undo commit one song at a time. After an interrupted import use undo before retrying. A scan in progress blocks writing.
+* Watch `library.dj_import {job,done,total,state}` for conflicts, importing, undoing, failed, done or undone. Counts cover songs with changes.
