@@ -564,6 +564,11 @@ async fn dj_lists_guard_edits_and_update_without_duplicates() {
 #[tokio::test]
 async fn playlist_backup_snapshot_uses_stable_ids_and_no_paths() {
     let (_dir, fake, ctx) = fixture();
+    // A fresh profile also contains the built-in smart playlist.
+    fake.replies.lock().unwrap().insert(
+        "library.match".into(),
+        Outcome::Ok(json!({"song_ids":[],"total":0})),
+    );
     let saved=crates::receive(&ctx,json!({"id":"b".repeat(64),"name":"Mix","song_ids":["A","B","A"],"partner":"Peer","playlist":"Original"})).unwrap();
     fake.replies.lock().unwrap().insert(
         "library.playlist_access".into(),
