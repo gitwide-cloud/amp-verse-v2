@@ -87,7 +87,8 @@ async function build(work, stage, platform) {
   writeFileSync(join(out,'lexicon.json'), JSON.stringify(dict))
   const library = windows ? 'onnxruntime.dll' : 'libonnxruntime.so.1.22.1'
   const path = 'onnxruntime/capi/' + library
-  if (windows) execFileSync('tar.exe',['-xf',archive,path],{cwd:tmp})
+  // Git Bash may put GNU tar first on PATH. CMake's libarchive reads ZIP wheels.
+  if (windows) execFileSync('cmake', ['-E', 'tar', 'xf', archive, '--', path], { cwd: tmp })
   else execFileSync('unzip',['-q',archive,path],{cwd:tmp})
   copyFileSync(join(tmp,path), join(out,windows ? library : 'libonnxruntime.so'))
   const cmake = args => execFileSync('cmake', args, {cwd:tmp,stdio:'inherit'})
