@@ -11,6 +11,8 @@ fn failed() -> ApiError {
 fn parse<T: serde::de::DeserializeOwned>(p: Value) -> Result<T, ApiError> {
     serde_json::from_value(p).map_err(|_| bad())
 }
+mod source;
+pub use source::{SourcePath, SourceReview};
 pub mod engine;
 pub mod name_match;
 pub mod plugin_queue;
@@ -46,6 +48,7 @@ pub struct Job {
 #[derive(Default)]
 pub struct Downloader {
     providers: Option<PathBuf>,
+    pending: Option<source::Snapshot>,
     queue: plugin_queue::Queue,
 }
 impl Downloader {
@@ -69,6 +72,29 @@ impl Downloader {
             }
             self.queue.cancel(id.into());
             return Ok(Value::Null);
+        }
+        if matches!(m, "inspect_source" | "add_source") {
+            let path = parse::<SourcePath>(p)?.path;
+            if m == "inspect_source" {
+                self.pending = None;
+                let snapshot = tokio::task::spawn_blocking(move || source::inspect(path))
+                    .await
+                    .map_err(|_| failed())?
+                    .map_err(source::error)?;
+                let review = json!(snapshot.review);
+                self.pending = Some(snapshot);
+                return Ok(review);
+            }
+            let snapshot = self
+                .pending
+                .take()
+                .filter(|s| s.path == path)
+                .ok_or_else(|| source::error("Check this source before adding it."))?;
+            let dir = self.providers.clone().ok_or_else(failed)?;
+            return tokio::task::spawn_blocking(move || snapshot.install(&dir))
+                .await
+                .map_err(|_| failed())?
+                .map_err(source::error);
         }
         let Some(dir) = &self.providers else {
             if m == "providers" {
@@ -178,6 +204,14 @@ impl Engine for Downloader {
                 MethodSpec::local("providers"),
                 MethodSpec {
                     timeout_ms: 30000,
+                    ..MethodSpec::local("inspect_source")
+                },
+                MethodSpec {
+                    timeout_ms: 30000,
+                    ..MethodSpec::local("add_source")
+                },
+                MethodSpec {
+                    timeout_ms: 30000,
                     ..MethodSpec::local("search")
                 },
                 MethodSpec::local("download"),
@@ -191,6 +225,8 @@ impl Engine for Downloader {
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        self.providers
+            .get_or_insert_with(|| ctx.data_dir().join("providers"));
         self.queue.ctx = Some(ctx);
         Ok(())
     }
@@ -201,6 +237,7 @@ impl Engine for Downloader {
         }
     }
     async fn stop(&mut self) {
+        self.pending = None;
         self.queue.cancel_all();
     }
 }

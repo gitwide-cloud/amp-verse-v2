@@ -8,6 +8,8 @@ fn main() {
         Download::decl(&c),
         Cancel::decl(&c),
         Job::decl(&c),
+        SourcePath::decl(&c),
+        SourceReview::decl(&c),
     ] {
         println!("export {t}")
     }
