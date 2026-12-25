@@ -222,10 +222,22 @@ impl Paired {
 }
 
 impl LibraryEngine {
+    pub(super) fn replace_catalog(&mut self, ctx: &Ctx, remote: Paired) {
+        self.paired = remote;
+        self.paired.saved.extend(self.offline.saved.keys().cloned());
+        self.compare_copies(ctx);
+        self.cached_pages = Default::default();
+        ctx.announce(
+            "library.changed",
+            json!({"added":[],"removed":[],"changed":[]}),
+        );
+    }
+
     pub(super) fn compare_copies(&mut self, ctx: &Ctx) {
         if let Some(task) = self.comparison.take() {
             task.abort()
         }
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         self.paired.copies.clear();
         if self.index.locations.is_empty() || self.paired.tracks.is_empty() {
             return;
@@ -248,8 +260,7 @@ impl LibraryEngine {
             .collect();
         let ctx = ctx.clone();
         let source = self.paired.source.clone();
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
+        let generation = self.copy_generation;
         self.comparison = Some(tokio::spawn(async move {
             let mut hashes = HashMap::new();
             let mut copies = Vec::new();
@@ -300,7 +311,7 @@ impl LibraryEngine {
         }));
     }
     pub(super) fn apply_copies(&mut self, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
-        if p["generation"] == self.generation {
+        if p["generation"] == self.copy_generation {
             let copies: Vec<(String, String)> = parse(p["copies"].clone())?;
             self.paired.copies.extend(copies);
             ctx.announce(
@@ -314,6 +325,7 @@ impl LibraryEngine {
         if let Some(task) = self.comparison.take() {
             task.abort()
         }
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         self.pending = None;
         if let Some(job) = self.refresh.take() {
             job.abort()
@@ -344,7 +356,10 @@ impl LibraryEngine {
                     continue;
                 };
                 let sync = catalog::sync(&ctx).await;
-                let scanning = sync.as_ref().is_ok_and(|info| {
+                if sync.as_ref().is_ok_and(|(peer, _)| *peer != source) {
+                    continue;
+                }
+                let scanning = sync.as_ref().is_ok_and(|(_, info)| {
                     info["revision"]
                         .as_str()
                         .is_some_and(|v| v.starts_with(catalog::SCANNING))

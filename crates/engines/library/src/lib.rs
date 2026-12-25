@@ -295,6 +295,7 @@ pub struct LibraryEngine {
     inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
     generation: u64,
+    copy_generation: u64,
     pending: Option<tokio::sync::mpsc::Receiver<paired::Paired>>,
     comparison: Option<tokio::task::JoinHandle<()>>,
     refresh: Option<tokio::task::JoinHandle<()>>,
@@ -576,14 +577,7 @@ impl LibraryEngine {
                     && let Some(rx) = self.pending.as_mut()
                     && let Ok(remote) = rx.try_recv()
                 {
-                    self.paired = remote;
-                    self.paired.saved.extend(self.offline.saved.keys().cloned());
-                    self.compare_copies(ctx);
-                    self.cached_pages = Default::default();
-                    ctx.announce(
-                        "library.changed",
-                        json!({"added":[],"removed":[],"changed":[]}),
-                    );
+                    self.replace_catalog(ctx, remote);
                 }
                 Ok(Value::Null)
             }
@@ -650,8 +644,23 @@ impl LibraryEngine {
             }
             "stats" => Ok(self.stats()),
             "sync_catalog" => {
-                let result = catalog::sync(ctx).await?;
+                let (source, result) = catalog::sync(ctx).await?;
                 self.cached_pages = Default::default();
+                // A completed sync supersedes the attached catalog, including songs
+                // reclassified by the server as books since the last connection.
+                if self.paired.source == source {
+                    let name = self.paired.name.clone();
+                    let dir = ctx.data_dir();
+                    let remote = tokio::task::spawn_blocking(move || {
+                        paired::Paired::load(dir, source, name)
+                    })
+                    .await
+                    .map_err(|_| failed())??;
+                    if let Some(rx) = self.pending.as_mut() {
+                        let _ = rx.try_recv();
+                    }
+                    self.replace_catalog(ctx, remote);
+                }
                 Ok(result)
             }
             "cached_catalog" => self.cached_pages.read(ctx, parse(p)?).await,

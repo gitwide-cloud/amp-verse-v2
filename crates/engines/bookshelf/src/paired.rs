@@ -355,21 +355,24 @@ impl Client {
         let mut offset = 0;
         let mut all = vec![];
         let mut covers = 0;
-        self.catalog.clear();
-        self.source.clear();
+        let mut listing_peer = String::new();
         loop {
             let page = remote(c, json!({"op":"list","offset":offset})).await?;
             if page.is_null() {
+                self.catalog.clear();
+                self.source.clear();
                 return Ok(V::Null);
             }
             let source = page["source"]
                 .as_str()
                 .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                 .ok_or_else(bad)?;
-            if offset > 0 && self.source != source {
+            if offset > 0 && listing_peer != source {
                 return Err(bad());
             }
-            self.source = source.into();
+            if offset == 0 {
+                listing_peer = source.into();
+            }
             for mut book in page["books"].as_array().ok_or_else(bad)?.clone() {
                 let key = id(&book)?.to_owned();
                 let mut state = read_state(&db, source, &key)?;
@@ -427,6 +430,7 @@ impl Client {
                 all.push(book);
             }
             let Some(next) = page["next"].as_u64() else {
+                self.source = listing_peer;
                 self.catalog = all;
                 return Ok(json!({"name":page["name"],"books":self.catalog}));
             };
@@ -436,7 +440,16 @@ impl Client {
             offset = next;
         }
     }
-    pub(super) fn enqueue(&mut self, c: &Ctx, p: &V, series: bool) -> R<V> {
+    // Android may restart the service while the screen still has a catalog.
+    async fn ensure_catalog(&mut self, c: &Ctx) -> R<()> {
+        if self.source.is_empty() && self.list(c).await?.is_null() {
+            return Err(missing());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn enqueue(&mut self, c: &Ctx, p: &V, series: bool) -> R<V> {
+        self.ensure_catalog(c).await?;
         while self.tasks.try_join_next().is_some() {}
         let db = open(c)?;
         let mut queued = 0;
@@ -475,8 +488,9 @@ c.announce("bookshelf.download",json!({"id":key,"state":"failed","size":size,"go
         }
         Ok(json!({"queued":queued}))
     }
-    pub(super) async fn play(&self, c: &Ctx, p: &V) -> R<V> {
+    pub(super) async fn play(&mut self, c: &Ctx, p: &V) -> R<V> {
         let key = id(p)?;
+        self.ensure_catalog(c).await?;
         let mut data = remote(c, json!({"op":"detail","source":self.source,"id":key})).await?;
         if id(&data["book"])? != key {
             return Err(bad());
@@ -546,6 +560,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     struct Fixture {
         db: Mutex<Connection>,
+        offline: std::sync::atomic::AtomicBool,
         offsets: Mutex<Vec<u64>>,
         events: Mutex<Vec<V>>,
     }
@@ -559,6 +574,12 @@ mod tests {
         async fn ask(&self, _: &EngineId, target: EngineId, m: &str, mut p: V) -> Outcome {
             assert_eq!(target.as_str(), "server");
             assert_eq!(m, "bookshelf");
+            if self.offline.load(std::sync::atomic::Ordering::Relaxed) {
+                return Outcome::error(ErrorCode::Failed, "Fixture offline");
+            }
+            if p["op"] != "list" {
+                assert_eq!(p["source"], "a".repeat(64));
+            }
             p["device"] = json!("fixture");
             if p["op"] == "read" {
                 let mut reads = self.offsets.lock().unwrap();
@@ -619,6 +640,7 @@ mod tests {
         .unwrap();
         let fake = Arc::new(Fixture {
             db: Mutex::new(host),
+            offline: Default::default(),
             offsets: Mutex::new(vec![]),
             events: Mutex::new(vec![]),
         });
@@ -629,11 +651,44 @@ mod tests {
         );
         let mut shelf = Bookshelf::default();
         shelf.start(c.clone()).await.unwrap();
+        let stream = shelf.paired.play(&c, &json!({"id":key})).await.unwrap();
+        assert_eq!(
+            stream["book"]["tracks"][0]["path"],
+            format!("bookstream:{}:{key}:0", "a".repeat(64))
+        );
+        assert!(fake.offsets.lock().unwrap().is_empty());
+        fake.offline
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(shelf.paired.list(&c).await.is_err());
+        shelf
+            .call("set_position", json!({"id":key,"position":9.0}), &c)
+            .unwrap();
+        shelf.paired.tasks.join_next().await.unwrap().unwrap();
+        fake.offline
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        shelf.stop().await;
+        shelf.start(c.clone()).await.unwrap();
+        let resumed = shelf.paired.play(&c, &json!({"id":key})).await.unwrap();
+        assert_eq!(resumed["book"]["seconds"], 9.0);
         let page = shelf.paired.list(&c).await.unwrap();
         assert_eq!(page["books"].as_array().unwrap().len(), 1);
         assert_eq!(page["books"][0]["offline"], "none");
         let server = "a".repeat(64);
-        assert!(download(&c, &server, &key).await.is_err());
+        shelf.stop().await;
+        shelf.start(c.clone()).await.unwrap();
+        assert_eq!(
+            shelf
+                .paired
+                .enqueue(&c, &json!({"id":key}), false)
+                .await
+                .unwrap()["queued"],
+            1
+        );
+        shelf.paired.tasks.join_next().await.unwrap().unwrap();
+        assert_eq!(
+            fake.events.lock().unwrap().last().unwrap()["state"],
+            "failed"
+        );
         assert!(record(shelf.db.as_ref().unwrap(), &key).is_err());
         download(&c, &server, &key).await.unwrap();
         assert_eq!(
