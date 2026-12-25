@@ -22,3 +22,9 @@ The official x64 Lab package builds the local amp-narrator helper from tools/nar
 - [ONNX Runtime 1.22.1](https://github.com/microsoft/onnxruntime/tree/v1.22.1), MIT. Only the native CPU runtime from the pinned wheel ships, together with its license and third-party notices. No Python runtime is needed. [nlohmann/json 3.12.0](https://github.com/nlohmann/json/tree/v3.12.0) is MIT.
 - Preview uses libopus (BSD), audiopus_sys 0.2.2 (ISC) and opus 0.3.1 (MIT). License texts are under LICENSES in the Lab package. Ogg pages are written by Lab.
 - Release packaging runs a synthetic speech check in the staged directory. Android, optional voice downloads, Piper and community test ZIPs do not bundle the worker.
+
+### Linux x64 packaging
+
+The build uses CMake 3.20+, a C++17 compiler and unzip. No Python interpreter is needed for playback or narration. The pinned manylinux x64 wheel supplies only the CPU runtime. Its ELF dependencies are glibc (including libdl, librt, libpthread, libm and the loader), libgcc_s and libstdc++. The wheel targets glibc 2.28 or newer. The Lab binary and native helper may require newer system libraries based on the release runner. No GPU provider or Python extension is loaded.
+
+The add-on workflow verifies the official archive before it runs the synthetic fixture. It checks both compressed and expanded sizes against 512 MiB, prints measured sizes, verifies license notices and asset digests, then tests the packaged helper in a temporary directory at both speed limits. The Linux archive test checks the file mode on installation. A missing worker, incomplete text response or silent PCM prevents publication.
