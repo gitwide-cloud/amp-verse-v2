@@ -15,6 +15,32 @@
     update: { available: boolean, version: string | null }
   }
   let scanning = $state(false)
+
+  // Pair a device: the one-time codes and links the server makes (moved here from the dev page).
+  let web = $state<{ url: string, setup: string, fingerprint: string } | null>(null)
+  let invite = $state<{ link: string, qr_svg: string } | null>(null)
+  let browserCode = $state('')
+  let pairNote = $state('')
+  let inviteTimer: ReturnType<typeof setTimeout> | undefined
+  let codeTimer: ReturnType<typeof setTimeout> | undefined
+  async function webStatus() {
+    pairNote = ''
+    try { web = await call('server', 'web_status', {}) } catch (e) { pairNote = (e as Error).message || 'Turn on Network access first.' }
+  }
+  async function phoneLink() {
+    await webStatus(); if (!web) return
+    try {
+      invite = await call('server', 'pair_start', { controller: true })
+      clearTimeout(inviteTimer); inviteTimer = setTimeout(() => (invite = null), 300_000)
+    } catch (e) { pairNote = (e as Error).message }
+  }
+  async function newBrowserCode() {
+    await webStatus(); if (!web) return
+    try {
+      browserCode = (await call<{ code: string }>('server', 'web_pair_code', {})).code
+      clearTimeout(codeTimer); codeTimer = setTimeout(() => (browserCode = ''), 120_000)
+    } catch (e) { pairNote = (e as Error).message }
+  }
   let s: Status | null = $state(null)
   let problem = $state('')
   let note = $state('')
@@ -131,6 +157,36 @@
       </button>
     {/if}
 
+    <section aria-labelledby="pair" class="pair">
+      <h2 id="pair" class="amp-label">Pair a device</h2>
+      <p class="fine">On home Wi-Fi a phone can pair from Remote › Manual search with the address above. Use these for a VPN, a shared network, or a browser.</p>
+      <div class="btns">
+        <button class="amp-btn small" onclick={phoneLink}>New phone pairing link</button>
+        <button class="amp-btn small" onclick={newBrowserCode}>New browser code</button>
+        <button class="amp-btn small" onclick={webStatus}>Web player addresses</button>
+      </div>
+      {#if pairNote}<p class="msg error" role="alert">{pairNote}</p>{/if}
+      {#if invite}
+        <div class="invite">
+          <img alt="One-time phone pairing code" width="180" height="180" src={'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(invite.qr_svg)} />
+          <div>
+            <b>Scan or paste within 5 minutes</b>
+            <p class="fine">In the app: Remote › Manual search, paste this link. It works once. Share it only with your own phone.</p>
+            <input class="amp-field" readonly value={invite.link} aria-label="Private phone pairing link" onclick={e => e.currentTarget.select()} />
+            <button class="amp-btn small" onclick={() => copy(invite!.link)}>{copied === invite.link ? 'Copied' : 'Copy link'}</button>
+          </div>
+        </div>
+      {/if}
+      {#if browserCode}<p class="code">Browser code <b>{browserCode}</b> <span class="fine">· 2 minutes</span></p>{/if}
+      {#if web}
+        <dl class="web">
+          <dt>1. Set up the certificate</dt><dd><a href={web.setup} target="_blank" rel="noreferrer">{web.setup}</a></dd>
+          <dt>2. Open the web player</dt><dd><a href={web.url} target="_blank" rel="noreferrer">{web.url}</a></dd>
+          <dt>Check it matches</dt><dd><code>{web.fingerprint}</code></dd>
+        </dl>
+      {/if}
+    </section>
+
     <section aria-labelledby="sw" class="sw">
       <h2 id="sw" class="amp-label">Server</h2>
       <div class="row"><span><b>Start with Windows</b><small>Runs in the tray after you sign in.</small></span>
@@ -178,6 +234,17 @@
 </main>
 
 <style>
+  .pair { display: flex; flex-direction: column; gap: 8px; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .invite { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+  .invite img { background: white; padding: 6px; border-radius: var(--amp-radius); }
+  .invite > div { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 6px; }
+  .invite input { width: 100%; box-sizing: border-box; font-size: 12px; }
+  .code b { font: 800 22px var(--amp-mono, ui-monospace, monospace); letter-spacing: .12em; }
+  .web { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+  .web dt { color: var(--amp-text-dim); }
+  .web dd { margin: 0; overflow-wrap: anywhere; }
+  .web code { font-size: 11px; }
   :global(body) { margin: 0; background: var(--amp-bg); color: var(--amp-text); font-family: var(--amp-font); }
   .launch { max-width: 520px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; box-sizing: border-box; }
   header { display: flex; gap: 14px; align-items: center; }
