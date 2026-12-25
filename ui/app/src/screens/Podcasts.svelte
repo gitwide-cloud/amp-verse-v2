@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ResumePlayback from '../components/ResumePlayback.svelte'
   // Podcasts, laid out like the "Podcasts" mockup: Continue cards on top, your shows as tiles on the left,
   // the chosen show's episodes on the right (Discover and Downloads open there too, from the ☰ menu).
   // Episodes play through the Player; the shared player bar sits underneath (App shows it).
@@ -177,6 +178,7 @@
     <button class="amp-btn" onclick={() => { url = ''; dialog = 'url' }}>+ Add by RSS link</button>
     <MenuButton label="Podcast options" title="Podcasts" items={topMenu} />
   </header>
+  {#if phase === 'ready'}<ResumePlayback owner="podcasts" title={id => all.find(it => it.episode.id === id)?.episode.title} />{/if}
   {#if note}<p class="amp-help" role="status">{note}</p>{/if}
   {#if phase === 'missing'}<p class="calm">The Podcasts add-on isn't installed.</p>{/if}
 
