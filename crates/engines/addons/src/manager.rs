@@ -418,7 +418,29 @@ impl Manager {
                 if g.id != id || !p.permissions.iter().any(|r| r.name == g.permission) {
                     return Err(bad());
                 }
+                let transcript = g.permission == podcast_cues::PERMISSION;
+                if transcript {
+                    if id.as_str() != "bookshelf"
+                        || item.source != "official"
+                        || !matches!(req.origin, Origin::LocalUi)
+                    {
+                        return Err(ApiError::new(
+                            ErrorCode::Denied,
+                            "Only the local user can change Bookshelf transcript sharing.",
+                        ));
+                    }
+                    if g.on && g.confirm_transcript_sharing != Some(true) {
+                        // Old installers grant every listed permission before enabling the package.
+                        // Report the unchanged state without interrupting that installation.
+                        return Ok(
+                            json!({"granted":item.transcript_consent,"confirmation_required":!item.transcript_consent}),
+                        );
+                    }
+                }
                 let updated = registry::change(&self.profile, &id, &item.version, |r| {
+                    if transcript {
+                        r.transcript_consent = g.on;
+                    }
                     if g.on {
                         r.grants.insert(g.permission.clone());
                     } else {
@@ -553,6 +575,120 @@ impl Engine for Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn podcast_transcript_requires_explicit_local_consent_even_with_legacy_bulk_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("addons".parse().unwrap(), root.to_owned());
+        let mut manager = Manager::new(
+            Core::new(root.to_owned()).unwrap(),
+            root.to_owned(),
+            Edition::Full,
+        );
+        let mut package: Package =
+            serde_json::from_str(include_str!("../../../../addons/bookshelf/addon.json")).unwrap();
+        for path in package
+            .entry
+            .values()
+            .map(String::as_str)
+            .chain(["README.md", "icon.png"])
+        {
+            package
+                .files
+                .insert(path.to_owned(), format!("sha256:{}", "f".repeat(64)));
+        }
+        let stage = tempfile::tempdir_in(root).unwrap();
+        std::fs::write(
+            stage.path().join("addon.json"),
+            serde_json::to_vec(&package).unwrap(),
+        )
+        .unwrap();
+        let package = registry::commit(root, package, stage).unwrap();
+        let call = |params, origin| Request {
+            id: 1,
+            engine: "addons".parse().unwrap(),
+            method: "grant".into(),
+            params,
+            origin,
+        };
+        let permission = podcast_cues::PERMISSION;
+        let status = || {
+            registry::load(root).unwrap()[&package.id]
+                .grants
+                .contains(permission)
+        };
+        for p in &package.permissions {
+            let params = json!({"id":package.id,"permission":p.name,"on":true});
+            let result = manager
+                .handle_local(call(params, Origin::LocalUi), &ctx)
+                .await
+                .unwrap();
+            if p.name == permission {
+                assert_eq!(
+                    result,
+                    json!({"granted":false,"confirmation_required":true})
+                );
+            } else {
+                assert_eq!(result, Value::Null);
+                assert!(
+                    registry::load(root).unwrap()[&package.id]
+                        .grants
+                        .contains(&p.name)
+                );
+            }
+        }
+        assert!(!status());
+        let explicit = json!({"id":package.id,"permission":permission,"on":true,"confirm_transcript_sharing":true});
+        assert_eq!(
+            manager
+                .handle_local(
+                    call(
+                        explicit.clone(),
+                        Origin::Engine {
+                            engine: "server".parse().unwrap()
+                        }
+                    ),
+                    &ctx
+                )
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+        assert!(!status());
+        manager
+            .handle_local(call(explicit.clone(), Origin::LocalUi), &ctx)
+            .await
+            .unwrap();
+        assert!(status());
+        let off = json!({"id":package.id,"permission":permission,"on":false});
+        manager
+            .handle_local(call(off, Origin::LocalUi), &ctx)
+            .await
+            .unwrap();
+        assert!(!status());
+        // Simulate a registry written by a host that used to grant every permission.
+        let path = root.join("addons/registry.json");
+        let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        old["bookshelf"]
+            .as_object_mut()
+            .unwrap()
+            .remove("transcript_consent");
+        old["bookshelf"]["grants"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(permission));
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(!status());
+        assert!(
+            registry::load(root).unwrap()[&package.id]
+                .grants
+                .contains("player.control")
+        );
+        manager.core.stop().await;
+    }
+
     #[tokio::test]
     async fn podcasts_are_optional_for_bookshelf_only() {
         let dir = tempfile::tempdir().unwrap();

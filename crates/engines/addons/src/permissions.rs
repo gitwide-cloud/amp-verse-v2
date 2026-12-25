@@ -9,9 +9,11 @@ pub struct Permission {
     pub label: &'static str,
 }
 
+pub(crate) const TRANSCRIPT: &str = "podcasts.transcript";
+
 pub const PERMISSIONS: &[Permission] = &[
     Permission {
-        name: "podcasts.transcript",
+        name: TRANSCRIPT,
         allows: "Official Bookshelf only, share timed transcript cues for matching downloaded episodes",
         label: "Send transcribed episode cues to Podcasts",
     },

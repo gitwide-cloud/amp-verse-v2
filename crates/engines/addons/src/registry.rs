@@ -16,6 +16,10 @@ pub(crate) struct Installed {
     pub approved: serde_json::Value,
     pub version: String,
     pub grants: BTreeSet<String>,
+    // Legacy "install and turn on" granted every request. Those entries do not
+    // establish that the user specifically chose transcript sharing.
+    #[serde(default)]
+    pub transcript_consent: bool,
     pub enabled: bool,
     pub source: String,
 }
@@ -45,7 +49,23 @@ fn directory(path: &Path) -> Result<(), &'static str> {
 
 fn read(path: &Path) -> Result<Registry, &'static str> {
     match File::open(path) {
-        Ok(file) => serde_json::from_reader(file).map_err(|_| "Cannot read the add-on registry"),
+        Ok(file) => {
+            let mut records: Registry =
+                serde_json::from_reader(file).map_err(|_| "Cannot read the add-on registry")?;
+            for (id, item) in &mut records {
+                let permission = crate::permissions::TRANSCRIPT;
+                item.transcript_consent &= id.as_str() == "bookshelf"
+                    && item.source == "official"
+                    && item.grants.contains(permission)
+                    && item.approved["permissions"]
+                        .as_array()
+                        .is_some_and(|requests| requests.iter().any(|p| p["name"] == permission));
+                if !item.transcript_consent {
+                    item.grants.remove(permission);
+                }
+            }
+            Ok(records)
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Registry::new()),
         Err(_) => Err(IO),
     }
@@ -177,6 +197,7 @@ pub(crate) fn commit(
             .map_err(|_| IO)?,
             version: package.version.clone(),
             enabled: false,
+            transcript_consent: false,
             source: if community { "community" } else { "official" }.into(),
             grants,
         },
@@ -318,6 +339,7 @@ impl Update {
                 })
                 && p.permissions.iter().any(|r| &r.name == g)
         });
+        item.transcript_consent &= item.grants.contains(crate::permissions::TRANSCRIPT);
         records.insert(p.id.clone(), item.clone());
         let registry = Some(save(&root, &records)?);
         fs::rename(staging.path(), &candidate).map_err(|_| IO)?;
@@ -400,6 +422,7 @@ fn podcast_transcript_grant_requires_a_separate_choice_after_upgrade() {
         assert!(installed.grants.contains("player.control"));
         if version != "2.0.2" {
             change(profile, &id, version, |r| {
+                r.transcript_consent = !expected;
                 if expected {
                     r.grants.remove(PERMISSION);
                 } else {
