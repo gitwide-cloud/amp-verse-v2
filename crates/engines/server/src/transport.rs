@@ -1,4 +1,5 @@
 //! TLS 1.3 JSON Lines and Companion WebSockets. Device authentication belongs to server.incoming.
+pub(crate) mod media;
 use amp_engine_sdk::{ApiError, Ctx, ErrorCode, Outcome};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
@@ -349,9 +350,14 @@ pub async fn listen(
             PrivatePkcs8KeyDer::from(identity.key).into(),
         )
         .map_err(|_| failed())?;
+    let media = media::listen(addr, config.clone()).ok();
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let handle = tokio::spawn(async move {
         // Dropping this task aborts outstanding handshakes and requests too.
+        let mut media_task = JoinSet::new();
+        if let Some(endpoint) = media {
+            media_task.spawn(media::serve(endpoint, ctx.clone()));
+        }
         let mut jobs = JoinSet::new();
         loop {
             while jobs.try_join_next().is_some() {}
