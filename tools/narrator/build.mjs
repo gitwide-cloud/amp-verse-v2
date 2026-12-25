@@ -14,7 +14,7 @@ async function load({url, sha256}) {
       'https://cdn.jsdelivr.net/gh/$1@$2/'))
   }
   for (const source of urls) {
-    const r = await fetch(source, { signal: AbortSignal.timeout(120000) })
+    const r = await fetch(source, { signal: AbortSignal.timeout(360000) })
     if (!r.ok) continue
     const bytes = Buffer.from(await r.arrayBuffer())
     assert.equal(hash(bytes), sha256, 'Unexpected narration asset contents')
@@ -45,7 +45,7 @@ function exposeDurations(model) {
   const at = model.lastIndexOf('/encoder/Gather_output_0') - 4
   assert.equal(model[at], 0x6a)
   model[at] = 0x62
-  assert.equal(hash(model), 'a7eeb7da624e7bc65cd0e726df2fe43300a29478c48d07f851568e972576a06c')
+  assert.equal(hash(model), '55b2f730a6e01dc0b60318d2a54b6a93d651866a7fd78ac66b04ae19bd785e30')
   return model
 }
 
@@ -95,6 +95,11 @@ async function build(work, stage, platform) {
   cmake(['-S',import.meta.dirname,'-B','build','-DASSETS='+tmp,'-DCMAKE_BUILD_TYPE=Release'])
   cmake(['--build','build','--config','Release'])
   cmake(['--install','build','--config','Release','--prefix',out])
-  smoke(out, join(out,windows ? 'amp-narrator.exe' : 'amp-narrator'))
+  // Exercise independent Linux sessions. Every launch must pass, including the first.
+  const launches = windows ? 1 : 3
+  for (let n = 1; n <= launches; n++) {
+    smoke(out, join(out, windows ? 'amp-narrator.exe' : 'amp-narrator'))
+    console.log('Narrator smoke passed', n, 'of', launches)
+  }
 }
 if (import.meta.main) await build(resolve(process.argv[2]),resolve(process.argv[3]),process.argv[4])

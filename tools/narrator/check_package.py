@@ -89,7 +89,7 @@ def check(path):
             helper: None,
             runtime: digest,
             "af_heart.bin": assets["af_heart.bin"]["sha256"],
-            "kokoro.onnx": "a7eeb7da624e7bc65cd0e726df2fe43300a29478c48d07f851568e972576a06c",
+            "kokoro.onnx": "55b2f730a6e01dc0b60318d2a54b6a93d651866a7fd78ac66b04ae19bd785e30",
             "lexicon.json": "5cbac1c9d010a165b2724d20e2613a3a8ffdaf0b1ca767a5b669c5accf775c84",
         }
         for name, expected in files.items():
