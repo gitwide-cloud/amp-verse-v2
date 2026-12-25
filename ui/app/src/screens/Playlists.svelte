@@ -22,7 +22,7 @@
   let rows: SongInfo[] = $state([])
   let status: 'loading' | 'slow' | 'ready' | 'missing' | 'error' = $state('loading')
   let problem = $state('')
-  let dialog: 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | null = $state(null)
+  let dialog: 'choose' | 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | null = $state(null)
   let smartOpen = $state(false)
   let smartEdit: { id: string, value: Smart } | null = $state(null)
   let nameField = $state('')
@@ -210,9 +210,7 @@
   <aside class="lists" aria-label="Playlists">
     <div class="tools">
       <SearchField bind:value={query} placeholder="Find a playlist" label="Find a playlist" />
-      <button class="amp-btn primary" onclick={() => { nameField = ''; dialog = 'new' }}>+ New</button>
-      <button class="amp-btn" onclick={() => { smartEdit = null; smartOpen = true }}>+ Smart</button>
-      <button class="amp-btn" onclick={() => { nameField = ''; dialog = 'crate' }}>+ Crate</button>
+      <button class="amp-btn primary" aria-haspopup="dialog" onclick={() => { nameField = ''; dialog = 'choose' }}>+ New</button>
     </div>
     {#if status === 'missing'}
       <p class="calm">The Playlists engine isn't in this build.</p>
@@ -306,6 +304,12 @@
     {/if}
   </section>
 </main>
+
+<Dialog open={dialog === 'choose'} title="What would you like to create?" onclose={() => (dialog = null)}>
+  <button class="amp-btn" onclick={() => (dialog = 'new')}>Playlist</button>
+  <button class="amp-btn" onclick={() => { dialog = null; smartEdit = null; smartOpen = true }}>Smart playlist</button>
+  <button class="amp-btn" onclick={() => (dialog = 'crate')}>Crate</button>
+</Dialog>
 
 <Dialog open={dialog === 'new' || dialog === 'crate' || dialog === 'rename'} title={dialog === 'new' ? 'New playlist' : dialog === 'crate' ? 'New crate' : 'Rename'} onclose={() => (dialog = null)}>
   <label class="amp-help" for="pl-name">Name</label>
