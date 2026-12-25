@@ -183,6 +183,24 @@ impl Queue {
             .record;
         Some((r.files.get(index)?.clone(), r.transfer_id.clone()))
     }
+    pub(super) fn source(&self, job: u32) -> Option<String> {
+        let inner = self.inner.lock().ok()?;
+        let spec = &inner
+            .items
+            .iter()
+            .find(|i| i.record.id == u64::from(job))?
+            .record
+            .spec;
+        if spec.destination != Some(crate::Destination::Library) || spec.urls.len() != 1 {
+            return None;
+        }
+        use sha2::{Digest, Sha256};
+        let source = format!("{} {}", spec.title, spec.urls.first()?);
+        Some(format!(
+            "song_{:x}",
+            Sha256::digest(source.replace('\\', "/").as_bytes())
+        ))
+    }
     pub fn completed(&self) -> Vec<PathBuf> {
         self.inner
             .lock()

@@ -11,6 +11,7 @@ fn failed() -> ApiError {
 fn parse<T: serde::de::DeserializeOwned>(p: Value) -> Result<T, ApiError> {
     serde_json::from_value(p).map_err(|_| bad())
 }
+mod m3u;
 mod preview;
 pub use preview::{Resolve, ResolvedList, ResolvedTrack};
 mod source;
@@ -108,7 +109,13 @@ impl Downloader {
                 .queue
                 .completed_file(request.job, request.index)
                 .ok_or_else(bad)?;
-            return read_chunk(ctx, path, transfer_id, request.offset).await;
+            let mut chunk = read_chunk(ctx, path, transfer_id, request.offset).await?;
+            if request.offset == 0
+                && let Some(source) = self.queue.source(request.job)
+            {
+                chunk["source"] = json!(source);
+            }
+            return Ok(chunk);
         }
         if m == "queue" {
             return Ok(json!(self.jobs()));
@@ -218,8 +225,10 @@ impl Downloader {
             })
         };
         match m {
-            "resolve" => {
-                preview::resolve(selected, p["url"].as_str().ok_or_else(bad)?, valid).await
+            "resolve" | "import_playlist" => {
+                let url = p["url"].as_str().ok_or_else(bad)?;
+                let list = preview::resolve(selected, url, valid).await?;
+                m3u::call(ctx, list, url, m == "import_playlist").await
             }
             "search" => {
                 let q = parse::<Search>(p.clone())?.query;
@@ -368,6 +377,10 @@ impl Engine for Downloader {
                 MethodSpec {
                     timeout_ms: 60000,
                     ..MethodSpec::local("resolve")
+                },
+                MethodSpec {
+                    timeout_ms: 60000,
+                    ..MethodSpec::local("import_playlist")
                 },
                 MethodSpec::local("download"),
                 MethodSpec::local("queue"),

@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+dirs="6"
+tempfile="3"
 amp-search = {path="../../amp-search"}
 amp-library-data = { path="../library/data" }
 amp-engine-sdk = { path="../../amp-engine-sdk" }
@@ -16,5 +18,4 @@ ts-rs = { version="12", features=["serde-json-impl"] }
 
 [dev-dependencies]
 ctor = "0.4"
-tempfile = "3"
 tokio = { version="1", features=["macros","rt-multi-thread"] }

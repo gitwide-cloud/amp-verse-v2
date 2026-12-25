@@ -32,6 +32,11 @@ impl Engine for Parent {
                 .map(|m| {
                     let mut s = MethodSpec::local(m);
                     s.allowed = vec![OriginKind::Engine];
+                    if self.id.as_str() == "playlists"
+                        && matches!(*m, "preview_source" | "import_source")
+                    {
+                        s.timeout_ms = 60_000;
+                    }
                     if self.id.as_str() == "bookshelf" && m == "add_made" {
                         s.timeout_ms = made_books::TIMEOUT_MS;
                     }
@@ -198,7 +203,7 @@ async fn start(
             "player",
             "play pause stop next previous seek queue set_queue enqueue",
         ),
-        ("playlists", "list get play"),
+        ("playlists", "list get play preview_source import_source"),
     ] {
         if manifest["uses"].get(engine).is_some() {
             core.install_dyn(Box::new(Parent {

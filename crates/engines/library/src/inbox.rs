@@ -199,9 +199,19 @@ impl LibraryEngine {
         } else if item["sha256"] != hash || item["file"] != name {
             return Err(bad());
         }
+        let key = p["source"]
+            .as_str()
+            .filter(|s| {
+                s.strip_prefix("song_")
+                    .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+            .map(str::to_owned);
+        if let Some(key) = key.as_ref() {
+            settings["download_sources"][key] = json!(id);
+        }
         ctx.settings().set(settings)?;
         self.start_inbox(ctx);
-        Ok(json!({"id":id,"pending":true}))
+        Ok(json!({"id":id,"pending":true,"key":key}))
     }
     pub(super) async fn inbox_update(&mut self, ctx: &Ctx, p: Value) -> Result<Value, ApiError> {
         self.pump(ctx);
@@ -259,6 +269,92 @@ impl LibraryEngine {
             .remove(id);
         ctx.settings().set(settings)?;
         Ok(Value::Null)
+    }
+}
+
+impl LibraryEngine {
+    pub(super) fn source_matches(&self, ctx: &Ctx, p: &Value) -> Result<Value, ApiError> {
+        use data::playlist_text_import as text;
+        let rows = p["rows"]
+            .as_array()
+            .filter(|a| a.len() <= 1000)
+            .ok_or_else(bad)?;
+        let settings = ctx.settings().get();
+        let mut labels = Vec::with_capacity(rows.len());
+        for row in rows {
+            let label = row["label"].as_str().ok_or_else(bad)?;
+            let (artist, title) = label.split_once(" - ").unwrap_or(("", label));
+            labels.push(text::Wanted {
+                artist: artist.into(),
+                title: title.into(),
+            });
+        }
+        // A tagged alternate version is a suggestion, never an exact identity.
+        let stem = |title: &str| {
+            title
+                .split(['(', '['])
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+        };
+        let mut variants = HashMap::new();
+        for (i, t) in self.index.library.tracks.iter().enumerate() {
+            let Some(artist) = t
+                .preparation
+                .extensions
+                .get("artist")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            else {
+                continue;
+            };
+            let key = (artist.to_lowercase(), stem(&t.title));
+            variants
+                .entry(key)
+                .and_modify(|hit| *hit = None)
+                .or_insert(Some(i));
+        }
+        let mut result = Vec::with_capacity(rows.len());
+        for (row, matched) in rows
+            .iter()
+            .zip(text::match_library(&self.index.library, &labels))
+        {
+            let key = row["key"].as_str().ok_or_else(bad)?;
+            let bound = settings["download_sources"][key]
+                .as_str()
+                .and_then(|id| self.index.lookup(id).ok());
+            let item = bound.or(matched.track).and_then(|i| {
+                let t = &self.index.library.tracks[i];
+                if bound.is_none()
+                    && row["seconds"].as_f64().is_some_and(|s| {
+                        s > 0.
+                            && t.preparation
+                                .analysis
+                                .as_ref()
+                                .is_some_and(|a| a.duration > 0. && (s - a.duration).abs() > 3.)
+                    })
+                {
+                    return None;
+                }
+                Some(json!({"id":self.index.locations[i].id,"title":t.title,"status":"have"}))
+            });
+            let item = item.or_else(|| {
+                let key = (
+                    matched.wanted.artist.trim().to_lowercase(),
+                    stem(&matched.wanted.title),
+                );
+                let i = variants.get(&key).copied().flatten()?;
+                let t = &self.index.library.tracks[i];
+                if key.1.is_empty() || matched.wanted.title.eq_ignore_ascii_case(&t.title) {
+                    return None;
+                }
+                Some(json!({"id":self.index.locations[i].id,"title":t.title,"status":"check"}))
+            });
+            result.push(item.unwrap_or_else(|| json!({"status":"missing"})));
+        }
+        Ok(Value::Array(result))
     }
 }
 

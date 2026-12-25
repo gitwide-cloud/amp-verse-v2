@@ -411,6 +411,17 @@ impl LibraryEngine {
         ) {
             return self.offline(&req, ctx);
         }
+        if req.method == "source_matches"
+            && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists")
+        {
+            return self.source_matches(ctx, &req.params);
+        }
+        if req.method == "wanted" && matches!(req.origin, Origin::LocalUi) {
+            return match ctx.ask("playlists", "source_wanted", json!({})).await {
+                Outcome::Ok(v) => Ok(v),
+                Outcome::Error(e) => Err(e),
+            };
+        }
         if req.method == "receive_download" && matches!(req.origin, Origin::LocalUi) {
             return self.receive_download(ctx, req.params).await;
         }
@@ -1193,6 +1204,8 @@ impl Engine for LibraryEngine {
                 "set_organize_rules",
                 "organize_preview",
                 "organize_plan",
+                "source_matches",
+                "wanted",
                 "receive_download",
                 "inbox_update",
                 "connect_share",
@@ -1289,6 +1302,7 @@ impl Engine for LibraryEngine {
                         | "publish_catalog"
                         | "book_roots"
                         | "has_songs"
+                        | "source_matches"
                         | "register_upload"
                         | "forget_upload"
                         | "skipped"

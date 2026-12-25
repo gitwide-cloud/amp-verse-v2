@@ -87,6 +87,7 @@ pub async fn deliver(
     let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(io)?;
     let mut offset = 0u64;
     let mut expected = None;
+    let mut source = Value::Null;
     let invalid = "Invalid downloaded audio transfer.";
     let name = loop {
         let chunk = call(
@@ -96,6 +97,9 @@ pub async fn deliver(
             json!({ "job":job,"index":index,"offset":offset }),
         )
         .await?;
+        if offset == 0 {
+            source = chunk["source"].clone();
+        }
         let name = chunk["name"]
             .as_str()
             .filter(|n| safe_name(n))
@@ -159,7 +163,20 @@ pub async fn deliver(
         std::fs::remove_file(path).map_err(io)?;
         result?;
     } else if destination == "library" {
-        call(core, "library", "receive_download", json!({"path":name})).await?;
+        let saved = call(
+            core,
+            "library",
+            "receive_download",
+            json!({"path":name,"source":source}),
+        )
+        .await?;
+        if saved["key"].is_string() {
+            match call(core, "playlists", "source_arrived", saved).await {
+                Ok(_) => (),
+                Err(error) if error == "Engine is not installed." => (),
+                Err(error) => return Err(error),
+            }
+        }
     }
     Ok(name)
 }
