@@ -14,9 +14,11 @@ mod books;
 mod browse;
 mod catalog;
 mod journal;
+mod layout;
 mod metadata;
 mod network;
 mod offline;
+mod organize;
 mod paired;
 mod scans;
 pub use scans::set_scan_logger;
@@ -278,6 +280,7 @@ fn camelot(p: &data::Preparation) -> Option<String> {
 }
 #[derive(Default)]
 pub struct LibraryEngine {
+    organize_plan: Option<organize::Plan>,
     offline: offline::Offline,
     inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
@@ -424,6 +427,13 @@ impl LibraryEngine {
         }
         self.pump(ctx);
         let p = req.params;
+        if matches!(
+            req.method.as_str(),
+            "organize_rules" | "set_organize_rules" | "organize_preview" | "organize_plan"
+        ) && matches!(req.origin, Origin::LocalUi)
+        {
+            return self.organize(ctx, &req.method, p).await;
+        }
         match req.method.as_str() {
             "book_roots" if matches!(req.origin, Origin::Engine{ref engine} if engine.as_str()=="library") => {
                 self.apply_roots(ctx, parse(p)?)
@@ -1043,6 +1053,10 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "organize_rules",
+                "set_organize_rules",
+                "organize_preview",
+                "organize_plan",
                 "receive_download",
                 "inbox_update",
                 "connect_share",
@@ -1150,6 +1164,12 @@ impl Engine for LibraryEngine {
                 if name == "inbox_update" {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 120000;
+                }
+                if matches!(
+                    name,
+                    "organize_preview" | "organize_plan" | "set_organize_rules"
+                ) {
+                    spec.timeout_ms = 300000;
                 }
                 if name == "receive_download" {
                     spec.timeout_ms = 120000;

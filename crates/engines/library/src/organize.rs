@@ -1,0 +1,356 @@
+//! Host-only sorting. Dry runs retain a single immutable plan and never edit audio.
+use super::*;
+use layout::{KINDS, error};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+type R<T> = Result<T, ApiError>;
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Move {
+    pub id: String,
+    pub root: PathBuf,
+    pub from: PathBuf,
+    pub destination: PathBuf,
+    pub to: PathBuf,
+    pub bytes: u64,
+    pub modified: Option<SystemTime>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Plan {
+    pub job: String,
+    pub moves: Vec<Move>,
+    pub kind: String,
+}
+#[derive(Default)]
+struct Summary {
+    moves: Vec<Move>,
+    conflicts: usize,
+    unchanged: usize,
+    unknown: usize,
+    skipped: usize,
+    reserved: HashSet<String>,
+}
+
+fn folder(raw: &str) -> R<PathBuf> {
+    let raw = network::mapped(raw.into());
+    let path = Path::new(&raw);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(error("Choose an existing folder or mounted share."));
+    }
+    path.canonicalize().map_err(|_| missing())
+}
+
+pub(super) fn kind(track: &data::Track) -> &'static str {
+    let ext = track
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let category = track
+        .preparation
+        .extensions
+        .get("media_kind")
+        .and_then(Value::as_str);
+    if matches!(ext.as_str(), "mp4" | "m4v" | "mkv" | "webm" | "mov")
+        || matches!(category, Some("video" | "music_video"))
+    {
+        "videos"
+    } else if matches!(category, Some("mix" | "mixes" | "dj_mix")) {
+        "mixes"
+    } else {
+        "music"
+    }
+}
+pub(super) fn tags(track: &data::Track) -> Value {
+    let p = &track.preparation;
+    let mut tags = json!({});
+    for key in [
+        "artist",
+        "album_artist",
+        "album",
+        "track",
+        "disc",
+        "year",
+        "version",
+        "genre",
+    ] {
+        let field = match key {
+            "track" => "track_number",
+            "disc" => "disc_number",
+            other => other,
+        };
+        if let Some(v) = p.extensions.get(field).or_else(|| p.extensions.get(key)) {
+            tags[key] = v.clone()
+        } else {
+            tags[key] = json!(search::track_columns::cell(track, key));
+        }
+    }
+    tags["title"] = json!(track.title);
+    if tags["genre"].is_null() {
+        tags["genre"] = json!(data::genres::values(p).first())
+    }
+    tags
+}
+fn key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+impl Summary {
+    fn add(&mut self, mut entry: Move, tags: &Value, pattern: &str, group: bool) -> R<()> {
+        let ext = if group {
+            ""
+        } else {
+            entry
+                .from
+                .extension()
+                .and_then(|s| s.to_str())
+                .ok_or_else(bad)?
+        };
+        let (wanted, unknown) = layout::render(pattern, tags, ext)?;
+        self.unknown += unknown;
+        let source = entry.root.join(&entry.from);
+        let target = entry.destination.join(&wanted);
+        if source == target {
+            self.unchanged += 1;
+            return Ok(());
+        }
+        let conflict =
+            target.try_exists().map_err(|_| failed())? || self.reserved.contains(&key(&target));
+        entry.to = wanted.clone();
+        if conflict {
+            self.conflicts += 1;
+            if group {
+                self.skipped += 1;
+                return Ok(());
+            }
+            entry.to = data::import_organize::free_path(&entry.destination, &wanted);
+            let mut count = 2;
+            while self
+                .reserved
+                .contains(&key(&entry.destination.join(&entry.to)))
+                || entry
+                    .destination
+                    .join(&entry.to)
+                    .try_exists()
+                    .map_err(|_| failed())?
+            {
+                let stem = wanted
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(bad)?;
+                entry.to = wanted.with_file_name(format!("{stem} ({count}).{ext}"));
+                count += 1;
+            }
+        }
+        if entry.to.to_string_lossy().chars().count() > 240
+            || entry
+                .to
+                .file_name()
+                .is_none_or(|v| v.to_string_lossy().chars().count() > 120)
+        {
+            self.skipped += 1;
+            return Ok(());
+        }
+        self.reserved
+            .insert(key(&entry.destination.join(&entry.to)));
+        self.moves.push(entry);
+        Ok(())
+    }
+}
+
+impl LibraryEngine {
+    fn set_rules(&mut self, ctx: &Ctx, p: Value) -> R<Value> {
+        let mut settings = ctx.settings().get();
+        let mut known = layout::rules(&settings);
+        let mut folders = self.folders.clone();
+        for (kind, patch) in p.as_object().ok_or_else(bad)? {
+            if !KINDS.contains(&kind.as_str()) {
+                return Err(error("Choose music, videos, mixes or books."));
+            }
+            for (k, v) in patch.as_object().ok_or_else(bad)? {
+                match k.as_str() {
+                    "root" if v.is_null() => (),
+                    "root" => {
+                        let path = v.as_str().ok_or_else(bad)?;
+                        let root = folder(path)?;
+                        if folders
+                            .keys()
+                            .any(|f| f != &root && (f.starts_with(&root) || root.starts_with(f)))
+                        {
+                            return Err(error(
+                                "Use a separate root outside existing library folders.",
+                            ));
+                        }
+                        if kind != "books" {
+                            if self.book_roots.contains(&root) {
+                                return Err(error("Use a music folder outside Bookshelf."));
+                            }
+                            folders.entry(root).or_insert_with(|| path.to_string());
+                        }
+                    }
+                    "on" if v.is_boolean() => (),
+                    "pattern" => layout::check(v.as_str().ok_or_else(bad)?)?,
+                    _ => return Err(bad()),
+                }
+                known[kind][k] = v.clone();
+            }
+            settings["organize_rules"][kind] = known[kind].clone();
+        }
+        settings["folders"] = json!(folders.values().collect::<Vec<_>>());
+        ctx.settings().set(settings)?;
+        self.folders = folders;
+        self.organize_plan = None;
+        Ok(known)
+    }
+
+    pub(super) async fn organize(&mut self, c: &Ctx, m: &str, p: Value) -> R<Value> {
+        let settings = c.settings().get();
+        let rules = layout::rules(&settings);
+        match m {
+            "organize_rules" => return Ok(rules),
+            "set_organize_rules" => return self.set_rules(c, p),
+            "organize_preview" | "organize_plan" => (),
+            _ => return Err(bad()),
+        }
+        let category = p["kind"]
+            .as_str()
+            .filter(|s| KINDS.contains(s))
+            .ok_or_else(bad)?;
+        let rule = &rules[category];
+        let preview = m == "organize_preview";
+        let pattern = if preview {
+            p["pattern"].as_str().ok_or_else(bad)?
+        } else {
+            rule["pattern"].as_str().ok_or_else(bad)?
+        };
+        layout::check(pattern)?;
+        let limit = if preview {
+            p["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize
+        } else {
+            usize::MAX
+        };
+        let scope = if preview {
+            "all"
+        } else {
+            p["scope"].as_str().ok_or_else(bad)?
+        };
+        let mut selected = None;
+        let ids: HashSet<String> = match scope {
+            "all" => HashSet::new(),
+            "folder" => {
+                selected = Some(folder(p["folder"].as_str().ok_or_else(bad)?)?);
+                HashSet::new()
+            }
+            "ids" => parse(p["ids"].clone())?,
+            _ => return Err(bad()),
+        };
+        let requested = if preview {
+            p.get("root").unwrap_or(&rule["root"])
+        } else {
+            &rule["root"]
+        };
+        if !requested.is_null() && !requested.is_string() {
+            return Err(bad());
+        }
+        let dest = requested
+            .as_str()
+            .or_else(|| settings["home"].as_str())
+            .or_else(|| settings["folders"][0].as_str())
+            .map(folder)
+            .transpose()?;
+        let mut summary = Summary::default();
+        if category == "books" {
+            let mut offset = 0;
+            loop {
+                let page = match c
+                    .ask("bookshelf", "organize_sources", json!({"offset":offset}))
+                    .await
+                {
+                    Outcome::Ok(v) => v,
+                    Outcome::Error(e) => return Err(e),
+                };
+                summary.skipped += page["skipped"].as_u64().unwrap_or_default() as usize;
+                for book in page["items"].as_array().ok_or_else(bad)? {
+                    let id = book["id"].as_str().ok_or_else(bad)?;
+                    let root: PathBuf = parse(book["root"].clone())?;
+                    if (scope == "ids" && !ids.contains(id))
+                        || selected.as_ref().is_some_and(|s| s != &root)
+                    {
+                        continue;
+                    }
+                    let entry = Move {
+                        id: id.into(),
+                        destination: dest.clone().unwrap_or_else(|| root.clone()),
+                        root,
+                        from: parse(book["from"].clone())?,
+                        to: PathBuf::new(),
+                        bytes: book["bytes"].as_u64().ok_or_else(bad)?,
+                        modified: None,
+                    };
+                    summary.add(entry, &book["tags"], pattern, book["group"] == true)?;
+                    if summary.moves.len() + summary.unchanged >= limit {
+                        break;
+                    }
+                }
+                let Some(next) = page["next"].as_u64() else {
+                    break;
+                };
+                if summary.moves.len() + summary.unchanged >= limit {
+                    break;
+                }
+                if next <= offset {
+                    return Err(bad());
+                }
+                offset = next;
+            }
+        } else {
+            for (loc, track) in self.index.locations.iter().zip(&self.index.library.tracks) {
+                if kind(track) != category
+                    || (scope == "ids" && !ids.contains(&loc.id))
+                    || selected.as_ref().is_some_and(|s| s != &loc.folder)
+                {
+                    continue;
+                }
+                if !self.index.privacy.shared(&loc.id)
+                    || data::song_registry::registered_id(&track.preparation).is_some()
+                    || !data::media_kind::is_music(&track.path, &track.preparation)
+                {
+                    summary.skipped += 1;
+                    continue;
+                }
+                let entry = Move {
+                    id: loc.id.clone(),
+                    root: loc.root.clone(),
+                    from: loc.relative.clone(),
+                    destination: dest.clone().unwrap_or_else(|| loc.root.clone()),
+                    to: PathBuf::new(),
+                    bytes: loc.size,
+                    modified: loc.modified,
+                };
+                summary.add(entry, &tags(track), pattern, false)?;
+                if summary.moves.len() + summary.unchanged >= limit {
+                    break;
+                }
+            }
+        }
+        if preview {
+            let examples = summary
+                .moves
+                .iter()
+                .map(|e| json!({"from":e.from,"to":e.destination.join(&e.to)}))
+                .collect::<Vec<_>>();
+            return Ok(
+                json!({"examples":examples,"conflicts":summary.conflicts,"unknown_tags":summary.unknown,"skipped":summary.skipped}),
+            );
+        }
+        let job = data::coordination::token();
+        let bytes = summary.moves.iter().map(|e| e.bytes).sum::<u64>();
+        let result = json!({"job":job,"moves":summary.moves.len(),"bytes":bytes,"unchanged":summary.unchanged,"conflicts":summary.conflicts,"skipped":summary.skipped});
+        self.organize_plan = Some(Plan {
+            job,
+            moves: summary.moves,
+            kind: category.into(),
+        });
+        Ok(result)
+    }
+}
