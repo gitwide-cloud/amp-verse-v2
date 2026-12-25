@@ -141,7 +141,7 @@ fn collect(
                     } else {
                         tracks.push(track)
                     }
-                } else if wrapped {
+                } else {
                     skipped.push(
                         path.file_name()
                             .unwrap_or_default()
@@ -248,6 +248,46 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
         json!(files),
     )
 }
+// A partially downloaded book may acquire more chapters on the next
+// scan. Never shrink an existing shelf entry or re-time edited chapters.
+fn extend_book(db: &Connection, id: &str, fresh: &V, tracks: &V) -> rusqlite::Result<()> {
+    let Some(new) = tracks.as_array().filter(|v| v.len() > 1) else {
+        return Ok(());
+    };
+    let (old_data, old_tracks): (String, String) =
+        db.query_row("SELECT data,tracks FROM books WHERE id=?", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let (Ok(mut data), Ok(V::Array(prev))) = (
+        serde_json::from_str::<V>(&old_data),
+        serde_json::from_str::<V>(&old_tracks),
+    ) else {
+        return Ok(());
+    };
+    if prev.is_empty()
+        || prev.len() >= new.len()
+        || data["book"]["transcript"] != "none"
+        || !data["chapters"]
+            .as_array()
+            .is_some_and(|chapters| chapters.iter().all(|c| c["source"] == "file"))
+        || !prev.iter().zip(new).all(|(a, b)| {
+            a["path"] == b["path"] && a["bytes"] == b["bytes"] && a["start"] == b["start"]
+        })
+        || data["book"]["duration"] != new[prev.len()]["start"]
+    {
+        return Ok(());
+    }
+    for k in ["duration", "files", "chapters"] {
+        data["book"][k] = fresh["book"][k].clone();
+    }
+    data["chapters"] = fresh["chapters"].clone();
+    db.execute(
+        "UPDATE books SET data=?,tracks=? WHERE id=?",
+        rusqlite::params![data.to_string(), tracks.to_string(), id],
+    )?;
+    Ok(())
+}
+
 fn insert_folder(
     db: &Connection,
     owner: &str,
@@ -280,6 +320,11 @@ fn insert_folder(
             link.execute(rusqlite::params![id, owner])?;
             let added =
                 insert.execute(rusqlite::params![id, data.to_string(), tracks.to_string()])?;
+            if added == 0
+                && let Some(id) = id
+            {
+                extend_book(&tx, id, &data, &tracks)?;
+            }
             #[cfg(not(target_os = "android"))]
             if added == 1 && auto && data["book"]["locked"] == false {
                 let model = settings["model"].as_str().unwrap_or("base.en");
@@ -292,12 +337,45 @@ fn insert_folder(
                     [id],
                 )?;
             }
-            #[cfg(target_os = "android")]
-            let _ = added;
         }
     }
     tx.commit()?;
     Ok(count)
+}
+
+struct Issue {
+    id: String,
+    title: String,
+    file: String,
+    reason: &'static str,
+}
+impl Issue {
+    fn new(dir: &Path, file: &str, reason: &'static str) -> Self {
+        let key = dir.join(file);
+        let title = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Selected folder");
+        Self {
+            id: format!("{:x}", Sha256::digest(key.as_os_str().as_encoded_bytes())),
+            title: shelf::clean(title),
+            file: shelf::clean(file),
+            reason,
+        }
+    }
+}
+
+fn record_issues(db: &Connection, root: &Path, issues: Vec<Issue>) -> rusqlite::Result<()> {
+    let root = root.to_string_lossy();
+    let tx = db.unchecked_transaction()?;
+    tx.execute("DELETE FROM scan_issues WHERE root=?", [root.as_ref()])?;
+    for item in issues {
+        tx.execute(
+            "INSERT OR REPLACE INTO scan_issues VALUES(?,?,?,?,?)",
+            rusqlite::params![root.as_ref(), item.id, item.title, item.file, item.reason],
+        )?;
+    }
+    tx.commit()
 }
 
 pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
@@ -319,18 +397,22 @@ pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
     };
     let organized = std::sync::Arc::new(organized);
     let mut failed = false;
+    let mut issues = Vec::new();
     while let Some((dir, parent)) = dirs.pop() {
         let organized = organized.clone();
         let label = dir.file_name().and_then(|s| s.to_str()).map(str::to_owned);
+        let scan_dir = dir.clone();
         let Ok(Ok((children, books, siblings, skipped))) =
-            tokio::task::spawn_blocking(move || collect(&dir, parent, &organized)).await
+            tokio::task::spawn_blocking(move || collect(&scan_dir, parent, &organized)).await
         else {
             failed = true;
+            issues.push(Issue::new(&dir, "", "Could not read folder"));
             done += 1;
             event("running", found, done, total);
             continue;
         };
         for name in skipped {
+            issues.push(Issue::new(&dir, &name, "Unreadable or incomplete audio"));
             c.announce("bookshelf.scan",json!({"job":job,"state":"running","books_found":found,"folders_done":done,"folders_total":total,"skipped":name,"reason":"Unreadable or incomplete audio"}));
         }
         total += children.len();
@@ -345,8 +427,8 @@ pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
             })
             .await
             else {
-                failed = true;
-                break;
+                event("failed", found, done, total);
+                return;
             };
             db = connection;
             match result {
@@ -359,6 +441,9 @@ pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
         }
         done += 1;
         event("running", found, done, total);
+    }
+    if record_issues(&db, &path, issues).is_err() {
+        failed = true;
     }
     event(if failed { "failed" } else { "done" }, found, done, total);
 }

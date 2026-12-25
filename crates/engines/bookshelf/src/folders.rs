@@ -3,6 +3,10 @@ use super::*;
 pub(super) fn install(db: &Connection, c: &Ctx) -> Result<(), ApiError> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS folders(path TEXT PRIMARY KEY, added INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS book_folders(book TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(book,path)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS scan_issues(root TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,file TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(root,id)) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS drop_scan_issues AFTER DELETE ON folders BEGIN
+            DELETE FROM scan_issues WHERE root=OLD.path;
+        END;
         CREATE INDEX IF NOT EXISTS by_folder ON book_folders(path);
         CREATE TRIGGER IF NOT EXISTS book_folder_cleanup AFTER DELETE ON books BEGIN
             DELETE FROM book_folders WHERE book=OLD.id;

@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Write;
 
-fn clean(s: &str) -> String {
+pub(super) fn clean(s: &str) -> String {
     s.chars()
         .filter(|c| {
             !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -118,6 +118,14 @@ pub(super) fn read(db: &Connection, c: &Ctx, p: &V, issues_only: bool) -> Result
         book["id"] = json!(id);
         paired::local_status(&mut book, row.get(3).map_err(fail)?);
         books.push(book);
+    }
+    let mut stmt = db
+        .prepare("SELECT DISTINCT id,title,file,reason FROM scan_issues ORDER BY title,file,id")
+        .map_err(fail)?;
+    for row in stmt.query_map([], |row| {
+        Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,"file":row.get::<_,String>(2)?,"reason":row.get::<_,String>(3)?}))
+    }).map_err(fail)? {
+        issues.push(row.map_err(fail)?);
     }
     if issues_only {
         let total = issues.len();

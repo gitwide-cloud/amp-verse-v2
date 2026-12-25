@@ -157,3 +157,78 @@ async fn opt_in_queues_only_new_unlocked_books() {
     }
     engine.stop().await;
 }
+
+#[tokio::test]
+async fn family_folder_recovers_downloads_reports_and_separates_positions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("Generated stories");
+    std::fs::create_dir(&folder).unwrap();
+    let mut mp3 = Vec::new();
+    for _ in 0..100 {
+        mp3.extend([0xff, 0xfb, 0x90, 0]);
+        mp3.extend([0; 413]);
+    }
+    let first = folder.join("01.mp3.download");
+    std::fs::write(&first, &mp3).unwrap();
+    std::fs::write(folder.join("02.mp3.download"), b"partial").unwrap();
+    std::fs::write(folder.join("03.mp3"), b"invalid").unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("bookshelf".parse().unwrap(), tmp.path().join("profile"));
+    let mut shelf = Bookshelf::default();
+    shelf.start(ctx.clone()).await.unwrap();
+    shelf
+        .call("add_folder", json!({"path":folder}), &ctx)
+        .unwrap();
+    shelf.scan.take().unwrap().await.unwrap();
+    let books = shelf.call("list", json!({}), &ctx).unwrap();
+    assert_eq!(books[0]["files"], 1, "{books}");
+    assert!(amp_pcm::decode(&first).is_ok());
+    let id = &books[0]["id"];
+    shelf
+        .call("set_position", json!({"id":id,"position":1.0}), &ctx)
+        .unwrap();
+    shelf.stop().await;
+    shelf.start(ctx.clone()).await.unwrap();
+    let issues = shelf.call("issues", json!({}), &ctx).unwrap();
+    assert_eq!(issues["total"], 2);
+    let report = ctx.data_dir().join("Bookshelf-skipped.txt");
+    let text = std::fs::read_to_string(&report).unwrap();
+    assert!(
+        text.contains("02.mp3.download")
+            && text.contains("03.mp3")
+            && text.contains("Generated stories")
+    );
+    assert!(!text.contains(tmp.path().to_str().unwrap()));
+    for name in ["02.mp3.download", "03.mp3"] {
+        std::fs::write(folder.join(name), &mp3).unwrap();
+    }
+    shelf
+        .call("add_folder", json!({"path":folder}), &ctx)
+        .unwrap();
+    shelf.scan.take().unwrap().await.unwrap();
+    let books = shelf.call("list", json!({}), &ctx).unwrap();
+    assert_eq!(books[0]["files"], 3);
+    assert_eq!(books[0]["position"], 1.0);
+    assert_eq!(shelf.call("issues", json!({}), &ctx).unwrap()["total"], 0);
+    assert!(!report.exists());
+    for (peer, pos) in [("a", 1.5), ("b", 2.0)] {
+        shelf
+            .call(
+                "share",
+                json!({"op":"progress","device":peer,"id":id,"position":pos,"updated":1}),
+                &ctx,
+            )
+            .unwrap();
+    }
+    shelf.stop().await;
+    shelf.start(ctx.clone()).await.unwrap();
+    for (peer, pos) in [("a", 1.5), ("b", 2.0), ("new", 0.0)] {
+        let detail = shelf
+            .call("share", json!({"op":"detail","device":peer,"id":id}), &ctx)
+            .unwrap();
+        assert_eq!(detail["book"]["position"], pos);
+        assert_eq!(detail["tracks"][0]["ext"], "mp3");
+    }
+    assert_eq!(std::fs::read(first).unwrap(), mp3);
+    shelf.stop().await;
+}
