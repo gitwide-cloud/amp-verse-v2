@@ -468,6 +468,61 @@ mod tests {
         let fake = std::sync::Arc::new(FakeCore::default());
         let ctx = fake.ctx("server".parse().unwrap(), two.path().join("engines/server"));
         ctx.settings().set(settings).unwrap();
+        a.install(amp_library::LibraryEngine::default)
+            .await
+            .unwrap();
+        let tone = amp_pcm::tone();
+        let source = two.path().join("tone.wav");
+        std::fs::copy(tone.path(), &source).unwrap();
+        {
+            let mut replies = fake.replies.lock().unwrap();
+            replies.insert(
+                "playlists.get".into(),
+                Outcome::Ok(json!({"playlist":{"name":"Test"},"song_ids":["one","one"],"total":2})),
+            );
+            replies.insert(
+                "library.partner_song".into(),
+                Outcome::Ok(json!({"title":"A","path":source})),
+            );
+        }
+        assert_eq!(partner_send::targets(&ctx).await.unwrap(), json!([]));
+        call(
+            &a,
+            "partner_set",
+            json!({"id":remote_id,"receive_playlists":true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(partner_send::targets(&ctx).await.unwrap()[0]["id"], id);
+        let mut params = json!({"partner":id,"playlist":"demo"});
+        let preview = partner_send::send(&ctx, params.clone()).await.unwrap();
+        assert_eq!(preview["missing"], 1);
+        assert_eq!(preview["bytes"], std::fs::metadata(&source).unwrap().len());
+        assert!(ctx.settings().get()["partners"][id]["outbox"].is_null());
+        params["confirm"] = preview["confirm"].clone();
+        call(
+            &a,
+            "partner_set",
+            json!({"id":remote_id,"receive_playlists":false}),
+        )
+        .await
+        .unwrap();
+        assert!(partner_send::send(&ctx, params.clone()).await.is_err());
+        call(
+            &a,
+            "partner_set",
+            json!({"id":remote_id,"receive_playlists":true}),
+        )
+        .await
+        .unwrap();
+        let approved = partner_send::send(&ctx, params).await.unwrap();
+        assert_eq!(approved["state"], "queued");
+        let query = json!({"job":approved["id"]});
+        let packet = partner_send::serve(&ctx, id, query.clone()).await.unwrap();
+        assert_eq!(packet["tracks"].as_array().unwrap().len(), 2);
+        assert!(packet["tracks"][0].get("path").is_none());
+        std::fs::write(source, b"changed").unwrap();
+        assert!(partner_send::serve(&ctx, id, query).await.is_err());
         let key = load_key(&ctx, remote_id).unwrap();
         let addr = address(&invite["address"]).unwrap();
         let cert = invite["certificate"].as_str().unwrap();

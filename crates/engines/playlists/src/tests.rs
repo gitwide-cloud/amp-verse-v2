@@ -40,6 +40,27 @@ fn fixture() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
     (dir, core, ctx)
 }
 #[tokio::test]
+async fn partner_receipt_is_local_idempotent_and_preserves_order() {
+    let (_dir, _core, ctx) = fixture();
+    let params = json!({"id":"a".repeat(64),"name":"Snapshot","song_ids":["a","b","a"],"partner":"Peer","playlist":"original"});
+    let saved = crates::receive(&ctx, params.clone()).unwrap();
+    let arg = json!({"id":saved["id"]});
+    assert_eq!(
+        call(&ctx, "get", arg.clone()).await["song_ids"],
+        json!(["a", "b", "a"])
+    );
+    assert_eq!(crates::receive(&ctx, params.clone()).unwrap(), saved);
+    call(&ctx, "delete", arg).await;
+    assert_eq!(crates::receive(&ctx, params).unwrap(), saved);
+    assert!(
+        call(&ctx, "list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+#[tokio::test]
 async fn search_ranks_exact_playlists_before_typos() {
     let (_dir, _core, ctx) = fixture();
     let existing = call(&ctx, "list", json!({}))
