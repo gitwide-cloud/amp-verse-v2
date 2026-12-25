@@ -94,13 +94,15 @@ impl Engine for Proxy {
             let Some(core) = HOST.get() else {
                 return Outcome::error(ErrorCode::NotInstalled, "Library is unavailable.");
             };
-            let file = match amp_common::lab_import::stage(core, &ctx.data_dir(), &r).await {
-                Ok(file) => file,
-                Err(e) => return Outcome::Error(e),
-            };
+            let (file, mut meta) =
+                match amp_common::lab_import::stage(core, &ctx.data_dir(), &r).await {
+                    Ok(file) => file,
+                    Err(e) => return Outcome::Error(e),
+                };
             r.method = "import_download".into();
-            r.params =
-                json!({"path":file.path(), "name":file.path().file_name().and_then(|n|n.to_str())});
+            meta["path"] = json!(file.path());
+            meta["name"] = json!(file.path().file_name().and_then(|n| n.to_str()));
+            r.params = meta;
             Some(file)
         } else {
             None

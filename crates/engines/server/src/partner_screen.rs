@@ -239,6 +239,7 @@ async fn catalog(ctx: &Ctx, p: Value) -> Result<Value> {
     if query.len() > 512 {
         return Err(bad());
     }
+    let want_cues = ctx.settings().get()["partners"][id]["share"]["learn_from"] == true;
     let mut songs = vec![];
     let mut seq = None;
     loop {
@@ -248,7 +249,7 @@ async fn catalog(ctx: &Ctx, p: Value) -> Result<Value> {
             ctx,
             id,
             "catalog",
-            json!({"offset":start,"limit":count,"query":query}),
+            json!({"offset":start,"limit":count,"query":query,"want_cues":want_cues}),
         )
         .await?;
         let revision = page["seq"].as_u64().ok_or_else(bad)?;
@@ -265,6 +266,17 @@ async fn catalog(ctx: &Ctx, p: Value) -> Result<Value> {
             .ok_or_else(bad)?;
         if rows.is_empty() && start < total {
             return Err(bad());
+        }
+        if want_cues && let Some(bundle) = page.get("cue_bundle") {
+            let cfg = ctx.settings().get();
+            let peer = &cfg["partners"][id];
+            if peer["sharing"] == "on" && peer["share"]["learn_from"] == true {
+                let mut args = json!({"source":format!("partner:{id}"),"name":peer["name"],"learn_from":true,"sets":bundle["sets"]});
+                if start == 0 {
+                    args["tuning"] = bundle["tuning"].clone();
+                }
+                let _ = ctx.ask("library", "cue_receive", args).await;
+            }
         }
         let matches = ok(ctx
             .ask("library", "partner_summary", json!({"compare":rows}))

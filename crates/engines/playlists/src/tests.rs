@@ -451,3 +451,95 @@ async fn crates_expand_live_smart_lists_and_never_expose_hidden_entries() {
         ErrorCode::NotFound
     );
 }
+
+#[tokio::test]
+async fn dj_lists_guard_edits_and_update_without_duplicates() {
+    let (dir, core, ctx) = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let engine = Playlists::default();
+    let request = |method: &str, p: Value, origin: Origin| Request {
+        id: 1,
+        engine: "playlists".parse().unwrap(),
+        method: method.into(),
+        params: p,
+        origin,
+    };
+    let send = |method: &str, p: Value| {
+        dj_import::dispatch(
+            &engine,
+            &ctx,
+            request(
+                method,
+                p,
+                Origin::Engine {
+                    engine: "library".parse().unwrap(),
+                },
+            ),
+        )
+    };
+    let apply = |delta: &Value, undo: bool| {
+        let mut args = delta.clone();
+        args["undo"] = json!(undo);
+        send("dj_apply_list", args)
+    };
+    assert_eq!(
+        dj_import::dispatch(
+            &engine,
+            &ctx,
+            request("dj_plan_list", json!({}), Origin::LocalUi)
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::Denied
+    );
+    let baseline = call(&ctx, "list", json!({})).await;
+    for kind in ["crates", "playlists"] {
+        let first = json!({"kind":kind,"root":root,"key":"a".repeat(64),"name":"Set","ids":["a","b","a"],"tracks":["a.wav","b.wav","a.wav"]});
+        let delta = send("dj_plan_list", first.clone()).unwrap();
+        assert!(delta["before"].is_null());
+        apply(&delta, false).unwrap();
+        apply(&delta, false).unwrap();
+        assert_eq!(send("dj_plan_list", first.clone()).unwrap(), Value::Null);
+        let mut second = first.clone();
+        second["ids"] = json!(["b"]);
+        second["tracks"] = json!(["b.wav"]);
+        let update = send("dj_plan_list", second.clone()).unwrap();
+        assert_eq!(update["before"], delta["after"]);
+        apply(&update, false).unwrap();
+        assert_eq!(apply(&delta, true).unwrap_err().code, ErrorCode::Busy);
+        apply(&update, true).unwrap();
+        assert_eq!(send("dj_plan_list", first.clone()).unwrap(), Value::Null);
+        apply(&delta, true).unwrap();
+        apply(&delta, true).unwrap();
+        assert_eq!(call(&ctx, "list", json!({})).await, baseline);
+        let again = send("dj_plan_list", first.clone()).unwrap();
+        apply(&again, false).unwrap();
+        let entries = call(&ctx, "list", json!({})).await;
+        assert_eq!(
+            entries.as_array().unwrap().len(),
+            baseline.as_array().unwrap().len() + 1
+        );
+        let id = &entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "Set")
+            .unwrap()["id"];
+        if kind == "crates" {
+            assert_eq!(
+                call(&ctx, "get", json!({"id":id})).await["song_ids"],
+                json!(["a", "b", "a"])
+            );
+        } else {
+            assert_eq!(again["after"]["tracks"], first["tracks"]);
+        }
+        call(&ctx, "rename", json!({"id":id,"name":"My changes"})).await;
+        assert_eq!(apply(&again, true).unwrap_err().code, ErrorCode::Busy);
+        assert_eq!(
+            send("dj_plan_list", second).unwrap_err().code,
+            ErrorCode::Busy
+        );
+        call(&ctx, "delete", json!({"id":id})).await;
+    }
+    drop(core);
+}

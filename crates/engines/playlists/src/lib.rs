@@ -1,4 +1,6 @@
+mod circle;
 mod crates;
+mod dj_import;
 mod exchange;
 mod store;
 pub mod wire;
@@ -700,11 +702,36 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
     Ok(json!(saved))
 }
 async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
+    if matches!(req.method.as_str(), "dj_plan_list" | "dj_apply_list") {
+        let context = ctx.clone();
+        return tokio::task::spawn_blocking(move || dj_import::dispatch(&engine, &context, req))
+            .await
+            .map_err(|_| failed())?;
+    }
     if req.method == "receive_partner" {
         if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
             return Err(bad());
         }
         return crates::receive(ctx, req.params);
+    }
+    if req.method == "share_to_circle" {
+        if !matches!(req.origin, Origin::LocalUi) {
+            return Err(bad());
+        }
+        return ask(
+            ctx,
+            "circles",
+            "share_playlist",
+            json!({"id":req.params["circle"],"playlist":req.params["playlist"]}),
+        )
+        .await;
+    }
+    if req.method == "receive_circle"
+        || req.params["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("circle:"))
+    {
+        return circle::dispatch(ctx, req).await;
     }
     if req.method == "set_options" {
         return set_options(engine, ctx, req).await;
@@ -719,7 +746,11 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
         Origin::Engine { engine } if engine.as_str() == "server" => {
             Some(req.params["partner_public"] == true)
         }
-        Origin::Engine { engine } if matches!(engine.as_str(), "remote" | "discord") => Some(true),
+        Origin::Engine { engine }
+            if matches!(engine.as_str(), "remote" | "discord" | "circles") =>
+        {
+            Some(true)
+        }
         _ => None,
     };
     if req.method == "create_crate"
@@ -731,7 +762,11 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     }
     let listing = req.method == "list";
     let extra = if listing {
-        crates::summaries(ctx, &req.params)?
+        let mut lists = crates::summaries(ctx, &req.params)?;
+        if matches!(req.origin, Origin::LocalUi) {
+            lists.extend(circle::summaries(ctx, &req.params)?);
+        }
+        lists
     } else {
         vec![]
     };
@@ -790,6 +825,7 @@ impl Engine for Playlists {
                 "create_smart",
                 "create_crate",
                 "receive_partner",
+"dj_plan_list","dj_apply_list",
                 "crate_add_playlist",
                 "crate_reset",
                 "crate_settings",
@@ -797,12 +833,12 @@ impl Engine for Playlists {
                 "import",
                 "export",
                 "play",
-                "record_play","set_options",
+                "record_play","set_options","share_to_circle","receive_circle",
             ]
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if name=="receive_partner"{ spec.allowed=vec![OriginKind::Engine]; }
+                if matches!(name,"receive_partner"|"dj_plan_list"|"dj_apply_list"){ spec.allowed=vec![OriginKind::Engine]; }
                 if name == "get" {
                     spec.allowed.push(OriginKind::Addon);
                     spec.permission=Some("playlists.read".into());
@@ -819,6 +855,7 @@ impl Engine for Playlists {
                 if matches!(name, "get" | "list" | "play" | "record_play"|"set_options") {
                     spec.allowed.push(OriginKind::Engine)
                 }
+                if name=="receive_circle"{spec.allowed=vec![OriginKind::Engine];}
                 spec.timeout_ms = 120000;
                 spec
             })
@@ -843,7 +880,7 @@ impl Engine for Playlists {
         req: &Request,
         ctx: &Ctx,
     ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Outcome> + Send>>> {
-        if req.method != "get" {
+        if !matches!(req.method.as_str(), "get" | "share_to_circle") {
             return None;
         }
         let (req, ctx) = (req.clone(), ctx.clone());

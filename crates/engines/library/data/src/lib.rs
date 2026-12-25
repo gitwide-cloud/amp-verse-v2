@@ -482,13 +482,8 @@ impl Playlist {
     pub fn save_with_storage(&self, path: &Path, root: &Path, storage: &Path) -> io::Result<()> {
         self.save_members(path, root, storage, &[])
     }
-    pub fn save_members(
-        &self,
-        path: &Path,
-        root: &Path,
-        storage: &Path,
-        paired: &[(usize, String)],
-    ) -> io::Result<()> {
+    /// Build the same portable membership and references for a guarded import.
+    pub fn import_document(&self, root: &Path) -> io::Result<serde_json::Value> {
         let mut portable = self.clone();
         for path in &mut portable.tracks {
             *path = PathBuf::from(path.to_string_lossy().replace('\\', "/"));
@@ -498,6 +493,17 @@ impl Playlist {
         }
         let mut proposed = serde_json::to_value(&portable).map_err(io::Error::other)?;
         song_registry::attach_playlist_document(root, &mut proposed).map_err(io::Error::other)?;
+
+        Ok(proposed)
+    }
+    pub fn save_members(
+        &self,
+        path: &Path,
+        root: &Path,
+        storage: &Path,
+        paired: &[(usize, String)],
+    ) -> io::Result<()> {
+        let mut proposed = self.import_document(root)?;
         if !paired.is_empty() {
             proposed["_amp_server_songs"] =
                 serde_json::to_value(paired).map_err(io::Error::other)?;
@@ -516,7 +522,7 @@ impl Playlist {
             io::Error::other(coordination::retain_document(
                 path,
                 &proposed,
-                portable.sync.as_ref().map_or("", |r| r.library_id.as_str()),
+                self.sync.as_ref().map_or("", |r| r.library_id.as_str()),
                 e,
             ))
         })

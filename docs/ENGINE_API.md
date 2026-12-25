@@ -780,6 +780,30 @@ Only Playlists can call `library.playlist_access {public_only,lists,songs}`. It 
 Local UI can call `playlists.replace_song {id,position,song_id}` (120 s) to replace a single zero-based song slot in a regular playlist or crate and receive `{id}`. The write preserves duplicates and emits `playlists.changed`. Smart rules and nested playlist entries cannot be replaced this way.
 Only Server can resolve `library.partner_song {id}`. It returns the local song record for public tracks only. The server must never forward local paths or the raw record to the peer.
 
+## Circles local playlist API (#58 and #252)
+
+The server crate registers `circles` on the standalone server and desktop with hosting support. Check the manifest before offering these actions. This is the local database and preview stage. A row in this feed has not been sent to another server. There is no contact discovery, partner grant, remote delivery, private GitHub access, Discord relay, signing, member invitation or package installation in these methods. Hide invitation, join, external publication and automatic sync actions until a transport is available. Do not display a last sync when it is null.
+
+All calls below require LocalUi with a 120-second deadline. A change to circle settings or shares announces `circles.changed {id}`. Member IDs and item IDs are opaque. Never substitute a partner, device or filesystem ID for a circle item.
+
+| Method | Input | Output |
+|---|---|---|
+| circles.list | {} | Circle[] |
+| circles.create | {name} | Circle with transport database, one local member and every share switch off |
+| circles.set | {id,share} | Updated Circle. Send all six boolean fields from CircleShare. Only lists can be enabled in this stage. Turning lists off withdraws all references. |
+| circles.leave | {id} | {}. Removes this local circle and its shares. Private imports remain local. |
+| playlists.share_to_circle | {playlist,circle} | {item,entries}. Equivalent to circles.share_playlist {id:circle,playlist}. Stages an opted-in public playlist. Repeating it reuses the same item. |
+| circles.feed | {id,offset,limit} | {items:CircleFeedItem[],total}. Page size 1 to 50. |
+| circles.playlist | {id,item} | {id,name,visibility:"public",updated,songs:[{audio_hash,title,artist,duration_ms}]}. A 16-digit hex string preserves the full hash. |
+| circles.withdraw | {id,item} | {}. Stops including that list in the feed. |
+| circles.import | {item} | {playlist,matched,missing}. Creates a local read-only snapshot, never starts a download. Repetition keeps the original references. |
+
+A circle stores at most 50 outgoing list references. Every preview and feed read rechecks public access to the list and every song through Core. Titles and artists have bounded text checks. Only public music with a recording hash and duration qualifies. Private or unlisted entries, unresolved source tracks, podcasts, books and non-audio files are omitted. There are no raw tags, filenames, album art, fingerprints, notes or media bytes in the projected playlist. Empty or withdrawn lists become unavailable. The first version supports 500 projected songs per list. Never treat this local projection as an authenticated incoming document.
+
+The Playlists engine exposes circle snapshots only in the local list. For a `circle:` ID use `playlists.get` and render `entries` in index order. Each slot has `{index,reference,song}`. Null song means unresolved. The extra `entry_total` counts all references. The usual `song_ids` and `total` cover playable entries only. A unique matching public music hash and exact duration resolve a slot. A duplicate match stays unresolved. Playback uses the current local matches only. Removing an imported copy is allowed. The original references remain read-only. Manual version selection, Wanted and learning exchange remain pending.
+
+Internal calls use only Core. Only Playlists may invoke circles.share_playlist on behalf of a local request. Only Circles may invoke library.circle_tracks and playlists.receive_circle. Only Playlists may invoke library.circle_matches. None of these grant partner access.
+
 ## Partner servers and playlist transfers
 
 The following server calls require LocalUi on a hosting server. Their deadline is 130 seconds. Pairing uses separate pinned TLS identities and single-use invitations. A partner cannot administer or control the host, or write a playlist or file directly to it. Each side must enable network access. A server accepts up to four partners.
@@ -823,3 +847,75 @@ These methods require LocalUi on a hosting server and use a 130-second deadline.
 ### Opt-in partner mirrors
 
 `server.partner_set {id,sync}` enables an additive mirror only for explicit `mode:"all"` or `mode:"playlists"` with a nonempty list of playlist IDs. Unselected folders or playlists never turn into a whole-library job. A host checks due schedules every 30 seconds. Mirror jobs use the same copy controls, storage cap, local-time window and verified download pipeline as manual jobs. The next due time persists across restarts. Completion schedules the next run after `every_days`; failure retries after 15 minutes. A cancelled run waits for its next interval. Disabling sync or changing its scope cancels the pending mirror. Unpairing and pausing stop partner transfers without deleting songs. The scheduler never propagates deletions. `server.partner_tick` is reserved for the server engine and cannot be invoked by a UI or partner.
+
+### Read-only DJ export preview (#256)
+
+LocalUi can preview a supported DJ software folder without saving changes to either library. One scan runs at a time. The most recent job and preview live in memory until replaced or the host stops.
+
+| Method | Input | Result | Timeout |
+|---|---|---|---|
+| `library.dj_sources` | {} | Array with app, name, path, found, tracks, crates, playlists and cues. Checks each reader's default folder. | 120 s |
+| `library.dj_scan` | app set to virtualdj, mixxx or serato and optional absolute export folder path | job | 5 s |
+| `library.dj_import_plan` | job | While scanning returns state scanning. Ready results include state ready, matched, unmatched, other_version, crates, playlists, cues, grids, bpm_key and up to ten example tracks. | 5 s |
+
+The VirtualDJ reader accepts UTF-8 database.xml, M3U and M3U8 selections, XML and VDJFolder lists under Playlists, MyLists and Folders. Filters return their explicit members with a note. The scan limits input to 128 MiB total, 4096 files and nested folder entries, depth eight and two million XML nodes per document. DTDs and symbolic links are refused.
+
+Path matching normalizes Windows case, extended drive prefixes and mapped shares. A unique SHA-256 can match a renamed file when both sides provide one. A match using only an audio ID counts as another version and contributes no cues or grids. A contradictory file hash also excludes cue and grid matches. No file names in export contents are opened. A matching title alone is insufficient. The preview reports conflicts per matched song with existing cues. SHA256 and AudioId attributes are optional and cannot be assumed to exist in a VirtualDJ export.
+
+These previews do not apply imports, generate cue suggestions or send information to peers.
+
+For `app: "mixxx"`, select the folder containing a closed mixxxdb.sqlite. Auto-detection uses the usual Mixxx local application data folder on Windows and macOS or ~/.mixxx on Linux. The reader refuses an active WAL or journal and opens a temporary copy in read-only mode. The database limit is 512 MiB. Previews include active library tracks, cue/loop times in seconds, labels, RGB colors, crates, playlists, BPM, key and recognized BeatGrid/BeatMap frame offsets. A missing or unrecognized beat blob yields no grid. One-based hot cue slots are shown for the first eight slots. The original database never receives a SQLite connection.
+
+Format references are the [Mixxx database schema](https://github.com/mixxxdj/mixxx/blob/main/res/schema.xml), [cue types](https://github.com/mixxxdj/mixxx/blob/main/src/track/cueinfo.h) and [beat messages](https://github.com/mixxxdj/mixxx/blob/main/src/proto/beats.proto).
+
+For `app: "serato"`, choose the _Serato_ folder containing database V2 or Subcrates. Automatic discovery checks the user's music folder. Select external volumes explicitly. The reader handles UTF-16BE track paths in legacy database and crate records and preserves crate order. It inspects MP3 tags only at exact matches in AMP Verse's existing library. It never opens a path supplied by a crate. Track examples can include Markers2 hot cues, loops, labels, colors and BPM lock, BeatGrid markers and Autotags BPM. Metadata errors appear in the plan's warnings list. The source counts omit embedded MP3 cues until the full scan. Unsupported sources include newer Serato databases and embedded MP4, FLAC and Ogg metadata. Limits are 128 MiB of database and crate files, 4096 crates and 16 MiB per ID3 tag.
+
+Format references are the [Serato database layout](https://github.com/mixxxdj/mixxx/wiki/Serato-Database-Format), [Markers2 structure](https://github.com/Holzhaus/serato-tags/blob/main/docs/serato_markers2.md) and [BeatGrid structure](https://github.com/Holzhaus/serato-tags/blob/main/docs/serato_beatgrid.md).
+
+### DJ metadata import and undo (#256)
+
+Local UI only. DJ methods have a 600 second deadline. Poll `dj_import_plan` until ready. The most recent scan lives in memory. Source files and audio are never written.
+
+* `library.dj_import {job, include, on_conflict}` applies fields enabled in `include`. Set individual booleans `cues`, `loops`, `colors`, `grids`, `bpm_key`, `tags` (title and artist). Omitted flags are off. Colors include cue colors only for selected cues and loops. Enable `playlists` or `crates` to import matched entries in source order, including repeated tracks. Empty and unmatched collections are skipped. Filters import as snapshots of explicit members only. Playlists must fit a single music root. A crate can span multiple roots. Duplicate list names of the same kind are refused. The default conflict policy is `keep_mine`. Other policies are `replace` and `ask`. Imported cue and loop records use manual cue storage, carry `locked: true`, `set_by: "import:<app>"`, and retain position in seconds and loop length. Imported tempo, beat offsets and key are protected during automatic analysis. A repeat of a completed job returns `{job,state:"already_imported"}`.
+* With `ask`, a `{job,state:"conflicts"}` response leaves all songs unchanged. `library.dj_conflicts {job}` returns an array of `{song,field,mine,theirs}`. Send those same records with a `choice` of `replace` or `keep_mine` in `library.dj_resolve {job,choices}`. Unresolved and changed conflicts require another review.
+* `library.dj_import_undo {job}` returns `{}`. The local journal survives restart. Each changed field is compared before undo. A newer conflicting edit stops undo with `busy` and leaves that song untouched. Import and undo commit one song or collection at a time. After an interrupted import use undo before retrying. A scan in progress blocks writing.
+* Watch `library.dj_import {job,done,total,state}` for conflicts, importing, undoing, failed, done or undone. Counts cover songs and collections with changes.
+
+Library calls `playlists.dj_plan_list` with a stable hash of the app, export location, collection kind and name, plus the matched song IDs. Playlists also get the validated library root and relative track paths. The returned before/after snapshot is journaled locally before calling `playlists.dj_apply_list` with that snapshot and `undo`. Both methods require Library engine origin and have a 120 second timeout. The stable ID permits reimport in place. A changed local collection stops reimport and undo with `busy`. User-created lists with matching names retain their own IDs.
+
+### Cue review and learning (#256)
+
+Claude can wire the Analysis screen to these methods. Only the local UI can answer or undo a suggestion. Reanalysis and partner updates can propose cues. Neither may add, move or delete a saved cue.
+
+| Method | Parameters | Result |
+|---|---|---|
+| `library.cue_suggestions_summary` | `{}` | `{songs,total}` counts songs and pending suggestions |
+| `library.cue_suggestions` | `{song?,offset?,limit?}` | Newest first, default 50, maximum 500 |
+| `library.cue_suggestion_answer` | `{suggestion,action}` | `{suggestion}` for undo |
+| `library.cue_suggestion_undo` | `{suggestion}` | Reopens the item and withdraws that decision's learning example. A conflicting edit returns `busy` and keeps the edit. |
+| `player.preview` | `{song,from}` | Play from the supplied seconds for up to five seconds using the current output. The existing `{path}` form still plays a file preview. |
+| `player.preview_stop` | `{resume_main:true}` | Ends the preview and resumes previously playing audio |
+| `genius.learning.status` | `{}` | Existing counters plus `cues: {examples,accepted,rejected,imported,by_app}` when Library is available |
+
+Each item contains `suggestion`, `song`, `kind` (add, move or replace), `cue` (position in seconds, kind, name and optional slot or loop length), `reason`, `confidence` and `source`. For moves and replacements, `replaces` has the existing id, slot, position, name and set_by. Use `player.preview` with the same song and either position to compare. Subscribe to `library.cue_suggestions {song,count}` for badge updates. Library review methods use the default 5 s timeout. Player preview uses its existing timeout.
+
+- `add` takes the first free slot 1–8. A full deck returns `busy`. `replace` requires the exact cue shown in the proposal. A changed cue also returns `busy`.
+- `skip` hides just this recommendation. `never_for_song` hides pending recommendations and stops new recommendations on that song. Both can be undone by suggestion ID.
+- Profile-local cue history records decisions and imported cues. Matching phrase and bar features and energy influence future local intro/outro ranking. Imported examples have twice the weight of ordinary examples. Peer tuning has one quarter of the local weight.
+- `library.cue_learning` is restricted to Genius. `library.cue_share` and `library.cue_receive` are restricted to Server. During partner catalog browsing, the sender must enable `share.analysis` and the receiver must enable `share.learn_from`. Both default off. Signed partner requests are checked against server-side grants. Public songs and explicitly granted Unlisted songs can send up to eight cue positions keyed by the audio ID. Private songs never contribute to the export. No labels, file paths or media are sent with cues.
+- Peer reception requires an exact audio version. Remote timing is only a suggestion. A paused or removed peer, or disabling learn_from, drops the received tuning and pending suggestions from that peer. Anonymized tuning uses only Public examples, with reduced bar, energy and phrase features. The Library guard for Circle export permits Public only. Circle transport is still pending.
+### Lab recording labels (#74)
+
+Both methods require LocalUi and have a 5 s timeout.
+
+- `lab.recordings_info {}` returns `RecordingInfo[]` in recording ID order. Each item has
+  `recording`, `name`, `frames` (48 kHz stereo frames) and `source` (mic, render, song or stems).
+  The older `recordings` and `projects` methods still return IDs. The list skips unreadable WAVs.
+  A recording with missing or unreadable metadata displays as Recording plus its short ID,
+  using mic as the legacy fallback. Stems is reserved for future stem output.
+- `lab.rename {recording, name}` or `lab.rename {project, name}` returns null.
+  Send exactly one ID and a trimmed display label of 1–160 characters without controls.
+  Refresh the list after success. Recording labels live in a sibling JSON file.
+  Renames leave the audio untouched and refuse to replace unknown or damaged metadata.
+  Projects return optional `name` in `project_get`. Project saves preserve the last explicit rename.
+  Existing renders retain their labels after a project rename.

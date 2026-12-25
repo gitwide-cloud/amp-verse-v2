@@ -58,6 +58,19 @@ pub(crate) fn set_cues(root: &Path, relative: &Path, cues: Value) -> Result<(), 
         let mut manual: Vec<preparation::Cue> =
             serde_json::from_value(cues).map_err(|_| "Invalid cue.")?;
         for cue in &mut manual {
+            let prior = p.manual_cues.iter().find(|c| c.id == cue.id);
+            let original = prior
+                .filter(|c| {
+                    c.seconds == cue.seconds
+                        && c.number == cue.number
+                        && c.kind == cue.kind
+                        && c.label == cue.label
+                })
+                .and_then(|c| c.extensions.get("set_by"))
+                .cloned()
+                .unwrap_or_else(|| json!("user"));
+            cue.extensions.insert("set_by".into(), original);
+            cue.extensions.insert("locked".into(), json!(true));
             if let Some(previous) = p.manual_cues.iter().find(|c| c.id == cue.id) {
                 for (k, v) in &previous.extensions {
                     cue.extensions.entry(k.clone()).or_insert_with(|| v.clone());

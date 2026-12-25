@@ -48,6 +48,10 @@ fn main() {
         CopySelection::decl(&c),
         JobControl::decl(&c),
         PartnerShare::decl(&c),
+        CircleShare::decl(&c),
+        CircleMember::decl(&c),
+        Circle::decl(&c),
+        CircleFeedItem::decl(&c),
     ] {
         println!("export {t}")
     }

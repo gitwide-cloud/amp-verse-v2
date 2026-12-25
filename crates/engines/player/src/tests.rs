@@ -776,3 +776,32 @@ async fn playback_memory_restores_playlist_paused_across_books_and_restarts() {
     );
     player.stop().await;
 }
+
+#[tokio::test]
+async fn cue_preview_uses_library_and_rejects_out_of_bounds_position() {
+    let file = decode::tone();
+    let core = Arc::new(FakeCore::default());
+    let profile = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), profile.path().into());
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":file.path()})),
+    );
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    call(&mut p, &ctx, "set_output", json!({"device_id":"null"})).await;
+    call(&mut p, &ctx, "preview", json!({"song":"s","from":0.1})).await;
+    assert!(core.events.lock().unwrap().iter().any(|e| {
+        e.topic == "player.preview"
+            && e.data["seconds"]
+                .as_f64()
+                .is_some_and(|s| (s - 0.1).abs() < 0.001)
+    }));
+    assert!(
+        p.outside(&ctx, "preview", json!({"song":"s","from":1e9}))
+            .await
+            .is_err()
+    );
+    call(&mut p, &ctx, "preview_stop", json!({"resume_main":true})).await;
+    p.stop().await;
+}

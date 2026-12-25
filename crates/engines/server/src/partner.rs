@@ -144,14 +144,23 @@ pub(super) async fn request(ctx: &Ctx, id: &str, method: &str, params: Value) ->
     // A pinned peer that was offline during unpair may report the revocation later.
     if matches!(&reply,Err(e) if e.code == ErrorCode::NotInstalled && e.message == UNPAIRED) {
         auth::Auth::open(&ctx.data_dir().join("partners"))?.revoke(id)?;
-        remove(ctx, id)?;
+        remove(ctx, id).await?;
     }
     reply
 }
 
 const UNPAIRED: &str = "The other server removed this partnership.";
 
-fn remove(ctx: &Ctx, id: &str) -> Result<Value> {
+async fn stop_learning(ctx: &Ctx, id: &str) {
+    let _ = ctx
+        .ask(
+            "library",
+            "cue_receive",
+            json!({"source":format!("partner:{id}"),"learn_from":false}),
+        )
+        .await;
+}
+async fn remove(ctx: &Ctx, id: &str) -> Result<Value> {
     let mut cfg = ctx.settings().get();
     let row = cfg["partners"]
         .as_object_mut()
@@ -164,6 +173,7 @@ fn remove(ctx: &Ctx, id: &str) -> Result<Value> {
         requests.retain(|_, v| v["partner"] != id);
     }
     ctx.settings().set(cfg)?;
+    stop_learning(ctx, id).await;
     if let Some(local) = row["local_id"].as_str() {
         forget_key(ctx, local)
     }
@@ -181,10 +191,10 @@ impl Server {
         }
         self.partners.as_mut().ok_or_else(failed)
     }
-    fn drop_partner(&mut self, ctx: &Ctx, id: &str) -> Result<Value> {
+    async fn drop_partner(&mut self, ctx: &Ctx, id: &str) -> Result<Value> {
         self.partner_jobs.cancel_partner(id);
         self.partners_db(ctx)?.revoke(id)?;
-        remove(ctx, id)
+        remove(ctx, id).await
     }
     pub(super) async fn partner_packet(
         &mut self,
@@ -247,7 +257,7 @@ impl Server {
             other => other?,
         };
         if method == "unpair" {
-            return self.drop_partner(ctx, &id);
+            return self.drop_partner(ctx, &id).await;
         }
         shared(&cfg["partners"][&id])?;
         super::partner_copy::serve(ctx, &id, method, p.clone()).await
@@ -387,7 +397,7 @@ impl Server {
                         if ctx.settings().get()["partners"][id].is_null() {
                             return Ok(json!({}));
                         }
-                        self.drop_partner(ctx, id).map(|_| json!({}))
+                        self.drop_partner(ctx, id).await.map(|_| json!({}))
                     }
                     "partner_playlists" => request(ctx, id, "playlist_list", json!({}))
                         .await
@@ -434,7 +444,11 @@ impl Server {
                         if changed {
                             super::partner_mirror::changed(row, now() * 1000);
                         }
+                        let disable = paused || row["share"]["learn_from"] != true;
                         ctx.settings().set(cfg)?;
+                        if disable {
+                            stop_learning(ctx, id).await;
+                        }
                         if changed || paused {
                             self.partner_jobs.cancel_mirror(id);
                         }

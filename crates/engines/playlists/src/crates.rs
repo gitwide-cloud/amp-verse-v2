@@ -134,11 +134,13 @@ async fn expand(
         entries.push(entry);
     }
     let mut seen = HashSet::new();
-    if !c
-        .summary
-        .id
-        .strip_prefix("crate:")
-        .is_some_and(|job| ctx.settings().get()["partner_receipts"][job].is_object())
+    // DJ snapshots, like partner receipts, retain intentional repeats.
+    if !c.summary.id.starts_with("crate:dj-")
+        && !c
+            .summary
+            .id
+            .strip_prefix("crate:")
+            .is_some_and(|job| ctx.settings().get()["partner_receipts"][job].is_object())
     {
         songs.retain(|id| seen.insert(id.clone()));
     }

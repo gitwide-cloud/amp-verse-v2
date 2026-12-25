@@ -658,3 +658,21 @@ async fn reconcile_failed_worker_preserves_reason_and_advances_queue() {
     );
     g.stop().await;
 }
+
+#[tokio::test]
+async fn cue_learning_summary_comes_from_library() {
+    let (_tmp, fake, ctx) = fixture();
+    let mut engine = Genius::new(Role::Server);
+    engine.start(ctx.clone()).await.unwrap();
+    let counts = json!({"examples":2,"accepted":1,"rejected":1,"imported":1,"by_app":{"mixxx":1}});
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("library.cue_learning".into(), Outcome::Ok(counts.clone()));
+    let summary = engine
+        .dispatch(req("learning.status", json!({})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(summary["cues"], counts);
+    engine.stop().await;
+}

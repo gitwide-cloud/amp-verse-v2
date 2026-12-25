@@ -311,7 +311,7 @@ pub fn analyze(pcm: &[f32], grid: Grid, args: &Value, cancel: &AtomicBool) -> An
         .map(|b| {
             json!({
                 "start":b.start,"end":b.end,"energy":b.energy,
-                "loudness":b.loudness,"vocal_likely":b.vocal
+                "loudness":b.loudness,"vocal_likely":b.vocal,"onset":b.signature[20]
             })
         })
         .collect();

@@ -79,21 +79,34 @@ impl Player {
             m.preview_tick(ctx);
             return Ok(Value::Null);
         }
-        let path = std::path::PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
-        let (clip, meta) = tokio::task::spawn_blocking(move || {
-            let file = decode::opened(&path).map_err(|_| failed())?;
-            let meta = json!({"song":file.id,"title":file.title,"artist":file.artist});
-            let lufs = dsp::measure(&file.samples);
-            Ok::<_, ApiError>((
-                Clip {
-                    samples: file.samples,
-                    lufs,
-                },
-                meta,
-            ))
-        })
-        .await
-        .map_err(|_| failed())??;
+        let (clip, meta, start) = if name == "preview" && p.get("song").is_some() {
+            let id = p["song"].as_str().ok_or_else(bad)?;
+            let from = p["from"].as_f64().filter(|v| *v >= 0.).ok_or_else(bad)?;
+            let mut clip = load(ctx, id).await?;
+            let start = (from * RATE as f64).round() as usize;
+            if start >= clip.frames() {
+                return Err(bad());
+            }
+            clip.samples.truncate((start + 5 * RATE) * 2);
+            (clip, Value::Null, start)
+        } else {
+            let path = std::path::PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
+            let (clip, meta) = tokio::task::spawn_blocking(move || {
+                let file = decode::opened(&path).map_err(|_| failed())?;
+                let meta = json!({"song":file.id,"title":file.title,"artist":file.artist});
+                let lufs = dsp::measure(&file.samples);
+                Ok::<_, ApiError>((
+                    Clip {
+                        samples: file.samples,
+                        lufs,
+                    },
+                    meta,
+                ))
+            })
+            .await
+            .map_err(|_| failed())??;
+            (clip, meta, 0)
+        };
         if self
             .output
             .as_ref()
@@ -115,12 +128,13 @@ impl Player {
                 if m.status == Status::Playing {
                     m.status = Status::Paused;
                 }
-                let voice = Box::new(Mixer {
+                let mut voice = Box::new(Mixer {
                     current: Some(clip),
                     status: Status::Playing,
                     settings: m.settings.clone(),
                     ..Default::default()
                 });
+                voice.rewind(start);
                 m.preview = Some(Preview { voice, resume });
                 m.changed(ctx, false);
                 m.preview_tick(ctx);

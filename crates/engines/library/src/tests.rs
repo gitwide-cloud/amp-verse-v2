@@ -1,7 +1,7 @@
 use super::*;
 use std::{fs, sync::Arc, time::Instant};
 
-fn tone(hz: f64) -> Vec<u8> {
+pub(super) fn tone(hz: f64) -> Vec<u8> {
     let mut bytes = b"RIFF".to_vec();
     bytes.extend(1636u32.to_le_bytes());
     bytes.extend(b"WAVEfmt ");
@@ -24,7 +24,7 @@ fn tone(hz: f64) -> Vec<u8> {
     }
     bytes
 }
-async fn call(e: &mut LibraryEngine, c: &Ctx, method: &str, params: Value) -> Value {
+pub(super) async fn call(e: &mut LibraryEngine, c: &Ctx, method: &str, params: Value) -> Value {
     let req = Request {
         id: 1,
         engine: "library".parse().unwrap(),
@@ -37,7 +37,7 @@ async fn call(e: &mut LibraryEngine, c: &Ctx, method: &str, params: Value) -> Va
         Outcome::Error(err) => panic!("{method} {err:?}"),
     }
 }
-async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
+pub(super) async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
     tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while !call(e, c, "scans", json!({}))
             .await
@@ -50,6 +50,80 @@ async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
     })
     .await
     .expect("scan did not finish");
+}
+
+#[tokio::test]
+async fn circle_tracks_exclude_unlisted_private_books_and_unknowns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("music");
+    fs::create_dir(&root).unwrap();
+    for i in 0..12 {
+        fs::write(
+            root.join(format!("generated{i}.wav")),
+            tone(300. + i as f64),
+        )
+        .unwrap();
+    }
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), dir.path().join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let mut ids = vec![];
+    for (i, t) in e.index.library.tracks.iter_mut().enumerate() {
+        let id = e.index.locations[i].id.clone();
+        ids.push(id.clone());
+        e.index.privacy.songs.insert(
+            id,
+            match i {
+                8 | 9 => Visibility::Unlisted,
+                10 => Visibility::Private,
+                _ => Visibility::Public,
+            },
+        );
+        t.title = if i < 8 {
+            format!("Public {i}")
+        } else {
+            "excluded".into()
+        };
+        let p = &mut t.preparation.extensions;
+        p.insert("audio_hash".into(), json!(i + 100));
+        p.insert("audio_id".into(), json!({"duration_ms":270000}));
+        p.insert("embedded_art".into(), json!("excluded"));
+        if i == 11 {
+            p.insert("media_kind".into(), json!("audiobook"));
+        }
+    }
+    assert_eq!(ids.len(), 12);
+    ids.push("unknown".into());
+    let p = json!({"playlist":"a","ids":ids});
+    assert!(e.circle_tracks(p.clone()).is_err());
+    e.index
+        .privacy
+        .playlists
+        .insert("a".into(), Visibility::Public);
+    let metadata = e.circle_tracks(p.clone()).unwrap();
+    assert_eq!(metadata.as_array().unwrap().len(), 8);
+    assert!(!metadata.to_string().contains("excluded"));
+    let matched=e.circle_matches(json!({"songs":[metadata[0],metadata[1],metadata[0],{"title":metadata[0]["title"],"duration_ms":270000,"audio_hash":"ffffffffffffffff"}]})).unwrap();
+    assert_eq!(matched, json!([ids[0], ids[1], ids[0], null]));
+    e.index.library.tracks[1]
+        .preparation
+        .extensions
+        .insert("audio_hash".into(), json!(100));
+    assert_eq!(
+        e.circle_matches(json!({"songs":[metadata[0]]})).unwrap(),
+        json!([null])
+    );
+    for row in metadata.as_array().unwrap() {
+        assert_eq!(row.as_object().unwrap().len(), 4);
+    }
+    e.index
+        .privacy
+        .playlists
+        .insert("a".into(), Visibility::Private);
+    assert!(e.circle_tracks(p).is_err());
 }
 
 #[tokio::test]
@@ -1487,4 +1561,209 @@ async fn tag_rules_default_identification_is_library_only() {
         assert_eq!(e.undo_sorted(&c).await.unwrap().unwrap()["undone"], 1);
         assert_eq!(fs::read(&original).unwrap(), bytes);
     }
+}
+
+#[tokio::test]
+async fn dj_preview_is_read_only_and_matches_the_recording() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let music = base.join("songs");
+    let root = base.join("export");
+    for dir in [&music, &root] {
+        fs::create_dir(dir).unwrap()
+    }
+    let file = music.join("One.wav");
+    let bytes = tone(300.);
+    fs::write(&file, &bytes).unwrap();
+    let path = file.to_string_lossy().replace('&', "&amp;");
+    let source = format!(
+        r#"<VirtualDJ_Database><Song FilePath="{path}"><Tags Title="One" Author="Band"/><Scan Bpm="0.5" Key="8A"/><Poi Type="cue" Pos="0.012" Num="1" Name="A &amp; B" Color="16711680"/><Poi Type="cue" Num="2" Pos="0.021"/><Poi Type="cue" Num="3" Pos="0.034"/><Poi Type="loop" Num="4" Pos="0.045" Size="0.025"/><Poi Type="beatgrid" Pos="0.003"/></Song><Song FilePath="missing.wav"><Tags Title="One"/></Song></VirtualDJ_Database>"#
+    );
+    fs::write(root.join("database.xml"), &source).unwrap();
+    for folder in ["Playlists", "Folders", "MyLists"] {
+        fs::create_dir(root.join(folder)).unwrap()
+    }
+    fs::write(
+        root.join("Playlists/Set.m3u"),
+        format!("#EXTM3U\n{}\nmissing.wav", file.display()),
+    )
+    .unwrap();
+    fs::write(
+        root.join("Folders/Mine.vdjfolder"),
+        format!(r#"<VirtualFolder><Song FilePath="{path}"/></VirtualFolder>"#),
+    )
+    .unwrap();
+    fs::write(
+        root.join("MyLists/Smart.vdjfolder"),
+        r#"<VirtualFolder Filter="artist is Band"/>"#,
+    )
+    .unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":music})).await;
+    finish_scan(&mut e, &c).await;
+    let before = call(&mut e, &c, "songs", json!({"offset":0,"limit":10})).await;
+    let job = call(
+        &mut e,
+        &c,
+        "dj_scan",
+        json!({"app":"virtualdj","path":root}),
+    )
+    .await;
+    let preview = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let r = call(&mut e, &c, "dj_import_plan", job.clone()).await;
+            if r["state"] == "ready" {
+                break r;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(preview["matched"], 1);
+    assert_eq!(preview["unmatched"][0]["path"], "missing.wav");
+    assert_eq!(preview["cues"]["total"], 4);
+    let t = &preview["examples"][0];
+    assert_eq!(t["cues"][0]["position"], 0.012);
+    assert_eq!(t["cues"][0]["slot"], 1);
+    assert_eq!(t["cues"][0]["name"], "A & B");
+    assert_eq!(t["cues"][0]["color"], "#FF0000");
+    assert_eq!(t["cues"][3]["kind"], "loop");
+    assert_eq!(t["grids"][0], 0.003);
+    assert_eq!(t["bpm"], 120.);
+    assert_eq!(t["key"], "8A");
+    assert_eq!(preview["playlists"][0]["matched"], 1);
+    assert_eq!(preview["crates"][0]["matched"], 1);
+    assert!(preview["playlists"][1]["note"].is_string());
+    assert_eq!(
+        call(&mut e, &c, "dj_import_plan", job.clone()).await,
+        preview
+    );
+    assert_eq!(
+        before,
+        call(&mut e, &c, "songs", json!({"offset":0,"limit":10})).await
+    );
+    let collections = json!({"job":job["job"],"include":{"crates":true,"playlists":true}});
+    assert_eq!(
+        e.dj_write(&c, "dj_import", collections.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotInstalled
+    );
+    fake.calls.lock().unwrap().clear();
+    fake.replies.lock().unwrap().insert(
+        "playlists.dj_plan_list".into(),
+        Outcome::Ok(json!({"kind":"crates","before":null,"after":{"name":"Mine"}})),
+    );
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("playlists.dj_apply_list".into(), Outcome::Ok(Value::Null));
+    call(&mut e, &c, "dj_import", collections).await;
+    call(&mut e, &c, "dj_import_undo", job.clone()).await;
+    {
+        let calls = fake.calls.lock().unwrap();
+        let lists = calls
+            .iter()
+            .filter(|r| r.method == "dj_plan_list")
+            .collect::<Vec<_>>();
+        assert_eq!(lists.len(), 2);
+        assert!(
+            lists
+                .iter()
+                .all(|r| matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="library"))
+        );
+        assert_eq!(lists[0].params["kind"], "crates");
+        assert_eq!(lists[1].params["tracks"], json!(["One.wav"]));
+        assert_eq!(lists[1].params["ids"], json!([t["song"]]));
+        let applied = calls
+            .iter()
+            .filter(|r| r.method == "dj_apply_list")
+            .map(|r| r.params["undo"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            applied,
+            json!([false, false, true, true])
+                .as_array()
+                .unwrap()
+                .clone()
+        );
+    }
+    let request = json!({"job":job["job"],"include":{"cues":true,"loops":true,"grids":true,"bpm_key":true,"colors":true},"on_conflict":"keep_mine"});
+    assert_eq!(call(&mut e, &c, "dj_import", request.clone()).await, job);
+    let first = data::preparation::load(&file).unwrap();
+    assert_eq!(first.manual_cues.len(), 4);
+    assert_eq!(first.manual_cues[0].seconds, 0.012);
+    assert_eq!(first.manual_cues[0].extensions["locked"], true);
+    assert_eq!(
+        first.manual_cues[0].extensions["set_by"],
+        "import:virtualdj"
+    );
+    assert_eq!(first.manual_cues[3].extensions["length"], 0.025);
+    assert_eq!(first.beat_offset, Some(0.003));
+    assert_eq!(first.bpm, Some(120.));
+    call(&mut e, &c, "dj_import", request.clone()).await;
+    assert_eq!(
+        data::preparation::load(&file).unwrap().manual_cues,
+        first.manual_cues
+    );
+    call(&mut e, &c, "dj_import_undo", job.clone()).await;
+    let restored = data::preparation::load(&file).unwrap();
+    assert!(restored.manual_cues.is_empty());
+    assert_eq!(restored.bpm, None);
+    let song = t["song"].clone();
+    let mine = json!([{"id":"user","number":1,"label":"Drop","seconds":0.011,"kind":"hot_cue"}]);
+    call(&mut e, &c, "set_cues", json!({"id":song,"cues":mine})).await;
+    let mut ask = request.clone();
+    ask["on_conflict"] = json!("ask");
+    assert_eq!(
+        call(&mut e, &c, "dj_import", ask).await["state"],
+        "conflicts"
+    );
+    let mut choices = call(&mut e, &c, "dj_conflicts", job.clone()).await;
+    assert_eq!(choices[0]["mine"]["label"], "Drop");
+    assert_eq!(data::preparation::load(&file).unwrap().manual_cues.len(), 1);
+    choices[0]["choice"] = json!("replace");
+    call(
+        &mut e,
+        &c,
+        "dj_resolve",
+        json!({"job":job["job"],"choices":choices}),
+    )
+    .await;
+    assert_eq!(
+        data::preparation::load(&file).unwrap().manual_cues[0].seconds,
+        0.012
+    );
+    call(&mut e, &c, "dj_import_undo", job.clone()).await;
+    assert_eq!(
+        data::preparation::load(&file).unwrap().manual_cues[0].label,
+        "Drop"
+    );
+    call(&mut e, &c, "dj_import", request).await;
+    let mut changed = data::preparation::load(&file).unwrap().manual_cues;
+    assert_eq!(changed[0].label, "Drop");
+    changed[1].seconds = 0.023;
+    call(&mut e, &c, "set_cues", json!({"id":song,"cues":changed})).await;
+    assert_eq!(
+        e.dj_write(&c, "dj_import_undo", job)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Busy
+    );
+    assert_eq!(
+        data::preparation::load(&file).unwrap().manual_cues[1].seconds,
+        0.023
+    );
+    assert_eq!(fs::read(file).unwrap(), bytes);
+    assert_eq!(
+        fs::read_to_string(root.join("database.xml")).unwrap(),
+        source
+    );
+    e.stop().await;
 }

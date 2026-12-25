@@ -13,6 +13,8 @@ mod analysis;
 mod books;
 mod browse;
 mod catalog;
+mod cue_review;
+mod dj_preview;
 mod journal;
 mod layout;
 mod metadata;
@@ -284,6 +286,7 @@ fn camelot(p: &data::Preparation) -> Option<String> {
 }
 #[derive(Default)]
 pub struct LibraryEngine {
+    dj_job: Option<dj_preview::Job>,
     overrides: tag_policy::Tags,
     organize_plan: Option<organize::Plan>,
     sort_task: Option<tokio::task::JoinHandle<()>>,
@@ -306,6 +309,39 @@ pub struct LibraryEngine {
     last_scan: Option<u64>,
 }
 impl LibraryEngine {
+    fn dj_refresh(&mut self, i: usize, ctx: &Ctx) -> Result<(), ApiError> {
+        let l = &self.index.locations[i];
+        let id = l.id.clone();
+        let track = &mut self.index.library.tracks[i];
+        let path = l.root.join(&l.relative);
+        track.preparation = data::preparation::load(&path).map_err(|_| failed())?;
+        data::genres::read_embedded(&path, &mut track.preparation);
+        track.title = track
+            .preparation
+            .extensions
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        self.overrides.overlay(&id, track);
+        self.index.docs[i] = search::document(track);
+        self.shared_order = None;
+        ctx.announce(
+            "library.changed",
+            Changed {
+                added: vec![],
+                removed: vec![],
+                changed: vec![id],
+            },
+        );
+        Ok(())
+    }
     fn stats(&self) -> Value {
         self.visible_stats(false)
     }
@@ -473,6 +509,34 @@ impl LibraryEngine {
             return self.organize(ctx, &req.method, p).await;
         }
         match req.method.as_str() {
+            "cue_suggestions"
+            | "cue_suggestions_summary"
+            | "cue_suggestion_answer"
+            | "cue_suggestion_undo"
+                if matches!(req.origin, Origin::LocalUi) =>
+            {
+                self.review(ctx, &req.method, p)
+            }
+            "cue_learning" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="genius") => {
+                self.review(ctx, &req.method, p)
+            }
+            "cue_share" | "cue_receive" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
+                self.review(ctx, &req.method, p)
+            }
+            "set_cues" if !matches!(req.origin, Origin::LocalUi) => Err(ApiError::new(
+                ErrorCode::Denied,
+                "Only the local editor can change saved cues.",
+            )),
+            "dj_scan" | "dj_sources" | "dj_import_plan"
+                if matches!(req.origin, Origin::LocalUi) =>
+            {
+                self.dj_preview(&req.method, p).await
+            }
+            "dj_import" | "dj_conflicts" | "dj_resolve" | "dj_import_undo"
+                if matches!(req.origin, Origin::LocalUi) =>
+            {
+                self.dj_write(ctx, &req.method, p).await
+            }
             "book_roots" if matches!(req.origin, Origin::Engine{ref engine} if engine.as_str()=="library") => {
                 self.apply_roots(ctx, parse(p)?)
             }
@@ -685,6 +749,24 @@ impl LibraryEngine {
             "visibility_default" => Ok(json!({"visibility":self.index.privacy.default})),
             "set_visibility" | "set_visibility_default" => {
                 self.change_visibility(ctx, &req.method, p)
+            }
+            "circle_matches" => {
+                if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Playlists can match circle references.",
+                    ));
+                }
+                self.circle_matches(p)
+            }
+            "circle_tracks" => {
+                if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="circles") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Circles can request circle metadata.",
+                    ));
+                }
+                self.circle_tracks(p)
             }
             "partner_summary" | "partner_catalog" | "circle_catalog" => {
                 if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
@@ -999,34 +1081,7 @@ impl LibraryEngine {
                 if req.method == "set_tags" {
                     self.overrides.update(ctx, &id, &value, true)?;
                 }
-                let track = &mut self.index.library.tracks[i];
-                let path = l.root.join(&l.relative);
-                track.preparation = data::preparation::load(&path).map_err(|_| failed())?;
-                data::genres::read_embedded(&path, &mut track.preparation);
-                track.title = track
-                    .preparation
-                    .extensions
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        path.file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned()
-                    });
-                self.overrides.overlay(&id, track);
-                self.index.docs[i] = search::document(track);
-                self.shared_order = None;
-                ctx.announce(
-                    "library.changed",
-                    Changed {
-                        added: vec![],
-                        removed: vec![],
-                        changed: vec![id],
-                    },
-                );
+                self.dj_refresh(i, ctx)?;
                 Ok(Value::Null)
             }
             _ => Err(ApiError::new(
@@ -1104,6 +1159,20 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "cue_suggestions",
+                "cue_suggestions_summary",
+                "cue_suggestion_answer",
+                "cue_suggestion_undo",
+                "cue_learning",
+                "cue_share",
+                "cue_receive",
+                "dj_scan",
+                "dj_sources",
+                "dj_import_plan",
+                "dj_import",
+                "dj_conflicts",
+                "dj_resolve",
+                "dj_import_undo",
                 "organize_run",
                 "organize_step",
                 "tag_proposals",
@@ -1137,6 +1206,8 @@ impl Engine for LibraryEngine {
                 "partner_summary",
                 "partner_catalog",
                 "circle_catalog",
+                "circle_tracks",
+                "circle_matches",
                 "share_catalog",
                 "song",
                 "default_visibility",
@@ -1196,7 +1267,10 @@ impl Engine for LibraryEngine {
                 }
                 if matches!(
                     name,
-                    "download_path"
+                    "cue_learning"
+                        | "cue_share"
+                        | "cue_receive"
+                        | "download_path"
                         | "download_finished"
                         | "attach_catalog"
                         | "publish_copies"
@@ -1211,6 +1285,8 @@ impl Engine for LibraryEngine {
                         | "partner_summary"
                         | "partner_catalog"
                         | "circle_catalog"
+                        | "circle_tracks"
+                        | "circle_matches"
                         | "share_catalog"
                         | "scan_apply"
                         | "match"
@@ -1235,6 +1311,10 @@ impl Engine for LibraryEngine {
                 if name == "receive_download" {
                     spec.timeout_ms = 120000;
                 }
+                if name.starts_with("dj_") {
+                    spec.timeout_ms = 600000;
+                    spec.allowed = vec![OriginKind::LocalUi];
+                }
                 if name == "find_music" {
                     spec.timeout_ms = 60_000;
                 }
@@ -1245,6 +1325,8 @@ impl Engine for LibraryEngine {
             })
             .collect(),
             topics: vec![
+                "library.dj_import".into(),
+                "library.cue_suggestions".into(),
                 "library.organize".into(),
                 "library.scan".into(),
                 "library.changed".into(),

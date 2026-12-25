@@ -122,6 +122,12 @@ pub struct Learning {
     pub corrections: u64,
     pub weights: [f64; 4],
     pub outbox: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(
+        optional,
+        type = "{ examples: number, accepted: number, rejected: number, imported: number, by_app: Record<string, number> }"
+    )]
+    pub cues: Option<Value>,
 }
 #[derive(Serialize, TS)]
 pub struct SetupStatus {

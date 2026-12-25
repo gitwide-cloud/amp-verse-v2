@@ -17,5 +17,5 @@ export type Job = { id: string, priority: Priority, stage: string, };
 export type Stage = { id: string, stage: string, };
 export type NeedsCheck = { id: string, reason: string, };
 export type Relearned = { rule: string, songs: Array<string>, };
-export type Learning = { corrections: number, weights: [number, number, number, number], outbox: number, };
+export type Learning = { corrections: number, weights: [number, number, number, number], outbox: number, cues?: { examples: number, accepted: number, rejected: number, imported: number, by_app: Record<string, number> }, };
 export type SetupStatus = { key_source: "own" | "shared" | null, key_from: string | null, share_keys: boolean, can_share_to_server: boolean, server_has_key: boolean | null, reason: string | null, online: boolean, key: string, write_tags: boolean, organize: boolean, registration_url: string, first_run: boolean, };

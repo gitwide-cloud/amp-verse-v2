@@ -623,7 +623,7 @@ async fn import_library_song() {
     wav.finalize().unwrap();
     fake.replies.lock().unwrap().insert(
         "library.song".into(),
-        Outcome::Ok(json!({"path":path,"title":"Tone"})),
+        Outcome::Ok(json!({"path":path,"title":"Tone","tags":{"artist":"Tester"}})),
     );
     let before = fake.calls.lock().unwrap().len();
     let direct = lab
@@ -639,6 +639,14 @@ async fn import_library_song() {
     assert_eq!(fake.calls.lock().unwrap()[1].params, json!({"id":"track"}));
     let timeline = lab.run("timeline", rec, &ctx).await.unwrap();
     assert_eq!(timeline["frames"], 4800);
+    let info = lab.run("recordings_info", json!({}), &ctx).await.unwrap();
+    assert!(
+        info.as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "Tone – Tester" && v["frames"] == 4800)
+    );
+    assert_eq!(info[0]["source"], "song");
     assert_eq!(timeline["rate"], 48000);
 }
 
@@ -652,10 +660,10 @@ async fn phone_recording_with_extra_tracks_survives_reopen() {
     let path = dir.path().join("Phone recording.m4a");
     fs::write(&path, include_bytes!("voice-fixture.mp4")).unwrap();
     amp_pcm::decode(&path).expect("multi-track audio must decode");
-    fake.replies
-        .lock()
-        .unwrap()
-        .insert("library.song".into(), Outcome::Ok(json!({"path":path})));
+    fake.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":path,"title":"Voice"})),
+    );
     let mut lab = Lab::default();
     let rec = lab
         .run("import_song", json!({"song":"voice"}), &ctx)
@@ -705,6 +713,21 @@ async fn wav_clip_export_is_sample_exact_and_resumable() {
         assert_eq!(chunk["start_frame"], 42);
         assert_eq!(chunk["frames"], 17000);
         assert_eq!(chunk["total_bytes"], 68044);
+        // Android streams these exact replies through IAmpAddon.call with a 512 KiB cap.
+        let envelope = Envelope::Reply(Reply {
+            id: 1,
+            outcome: Outcome::Ok(chunk.clone()),
+        });
+        let wire = serde_json::to_vec(&envelope).unwrap();
+        assert!(wire.len() <= 512 * 1024);
+        let reply: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(reply["kind"], "reply");
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["ok"]["byte_offset"], offset);
+        assert_eq!(
+            reply["ok"]["bytes"].as_array().unwrap().len(),
+            (68044 - offset as usize).min(65536)
+        );
         bytes.extend(serde_json::from_value::<Vec<u8>>(chunk["bytes"].clone()).unwrap());
     }
     for offset in [5, 41, 45, 68043] {
@@ -741,4 +764,88 @@ async fn wav_clip_export_is_sample_exact_and_resumable() {
                 .is_err()
         );
     }
+}
+
+#[tokio::test]
+async fn recording_names_survive_restart_render_and_legacy_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    let rec = lab.run("record_start", json!({}), &ctx).await.unwrap()["recording"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    lab.run("push_pcm", json!({"samples":[1,-1,2,-2]}), &ctx)
+        .await
+        .unwrap();
+    lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let items = lab.run("recordings_info", json!({}), &ctx).await.unwrap();
+    assert!(
+        items[0]["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("Microphone ")
+    );
+    assert_eq!(items[0]["frames"], 2);
+    let mut p = lab.run("project_create", json!({}), &ctx).await.unwrap();
+    let id = p["project"].clone();
+    for invalid in [
+        json!({"name":"bad"}),
+        json!({"recording":rec,"project":id,"name":"bad"}),
+        json!({"recording":rec,"name":"   "}),
+        json!({"recording":"../file","name":"bad"}),
+    ] {
+        assert!(lab.run("rename", invalid, &ctx).await.is_err());
+    }
+    lab.run("rename", json!({"recording":rec,"name":"Verse"}), &ctx)
+        .await
+        .unwrap();
+    lab.run("rename", json!({"project":id,"name":"Sunset"}), &ctx)
+        .await
+        .unwrap();
+    p["clips"] = json!([{"recording":rec,"track":0,"start":0,"offset":0,"frames":2,"gain":1.0,"fade_in":0,"fade_out":0}]);
+    lab.run("project_save", p, &ctx).await.unwrap();
+    let mut lab = Lab::default();
+    let p = lab
+        .run("project_get", json!({"project":id}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(p["name"], "Sunset");
+    lab.run("project_render", p, &ctx).await.unwrap();
+    let items = lab.run("recordings_info", json!({}), &ctx).await.unwrap();
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "Sunset mix" && v["source"] == "render")
+    );
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "Verse" && v["source"] == "mic")
+    );
+    let saved = dir.path().join(format!("{rec}.json"));
+    fs::write(&saved, b"unrelated").unwrap();
+    assert_eq!(
+        lab.run("recordings_info", json!({}), &ctx)
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        lab.run("rename", json!({"recording":rec,"name":"bad"}), &ctx)
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(&saved).unwrap(), b"unrelated");
+    fs::remove_file(saved).unwrap();
+    lab.run("rename", json!({"recording":rec,"name":"Legacy"}), &ctx)
+        .await
+        .unwrap();
 }

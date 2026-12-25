@@ -429,7 +429,13 @@ impl Genius {
                 Ok(json!({"pending":true}))
             }
             "result" => self.db()?.read(&parse::<wire::SongId>(p)?.id),
-            "learning.status" => self.db()?.status(),
+            "learning.status" => {
+                let mut summary = self.db()?.status()?;
+                if let Outcome::Ok(cues) = ctx.ask("library", "cue_learning", json!({})).await {
+                    summary["cues"] = cues;
+                }
+                Ok(summary)
+            }
             "recheck" => {
                 let f: wire::Recheck = parse(p)?;
                 if !f.filter.is_object() {

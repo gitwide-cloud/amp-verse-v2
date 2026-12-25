@@ -51,13 +51,36 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result
                 .map(|v| v.as_u64().filter(|n| (1..=100).contains(n)).ok_or_else(bad))
                 .transpose()?
                 .unwrap_or(100);
-            ok(ctx
+            let mut page = ok(ctx
                 .ask(
                     "library",
                     "partner_catalog",
                     json!({"offset":offset,"limit":limit,"query":p["query"]}),
                 )
-                .await)
+                .await)?;
+            if p["want_cues"] == true && limit <= 25 {
+                let settings = ctx.settings().get();
+                let peer = &settings["partners"][id];
+                if peer["sharing"] == "on" && peer["share"]["analysis"] == true {
+                    let songs = page["songs"].as_array().ok_or_else(bad)?;
+                    let ids = songs
+                        .iter()
+                        .filter_map(|r| r["id"].as_str())
+                        .collect::<Vec<_>>();
+                    let unlisted = ids
+                        .iter()
+                        .filter(|song| partner_screen::grant(ctx, id, song, 0).is_ok())
+                        .collect::<Vec<_>>();
+                    let request = json!({
+                      "scope":"partner","analysis":true,"ids":ids,
+                      "unlisted":unlisted,"tuning":offset==0
+                    });
+                    if let Outcome::Ok(bundle) = ctx.ask("library", "cue_share", request).await {
+                        page["cue_bundle"] = bundle;
+                    }
+                }
+            }
+            Ok(page)
         }
         "fetch_file" => {
             let song_id = p["song_id"].as_str().ok_or_else(bad)?;
@@ -116,6 +139,32 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cue_sharing_only_uses_verified_grants_and_explicit_opt_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), tmp.path().into());
+        fake.replies.lock().unwrap().insert(
+            "library.partner_catalog".into(),
+            Outcome::Ok(json!({"songs":[{"id":"denied"},{"id":"ok"}]})),
+        );
+        fake.replies
+            .lock()
+            .unwrap()
+            .insert("library.cue_share".into(), Outcome::Ok(json!({"sets":[]})));
+        let input = json!({"want_cues":true,"limit":25,"unlisted":["denied"]});
+        assert!(
+            serve(&ctx, "peer", "catalog", input.clone())
+                .await
+                .unwrap()
+                .get("cue_bundle")
+                .is_none()
+        );
+        ctx.settings().set(json!({"partners":{"peer":{"sharing":"on","share":{"analysis":true}}},"partner_grants":{"peer":{"ok":"always"}}})).unwrap();
+        assert!(serve(&ctx, "peer", "catalog", input).await.unwrap()["cue_bundle"].is_object());
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls.last().unwrap().params["unlisted"], json!(["ok"]));
+    }
     #[tokio::test]
     async fn ranges_are_bounded_hashed_and_reauthorized() {
         let temp = tempfile::tempdir().unwrap();

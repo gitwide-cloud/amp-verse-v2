@@ -1,6 +1,6 @@
 use super::*;
 #[path = "../../../audio_id.rs"]
-mod audio_id;
+pub(super) mod audio_id;
 fn have(index: &Index, remote: &[Value]) -> Result<Value, ApiError> {
     if remote.len() > 1000 {
         return Err(bad());
@@ -230,6 +230,99 @@ impl LibraryEngine {
         Ok(json!({"songs":songs,"total":total,"seq":seq>>11}))
     }
     // Shared containers never confer access to the songs or lists they contain.
+    fn circle_identity(&self, i: usize) -> Option<(u64, u64)> {
+        let loc = &self.index.locations[i];
+        let track = &self.index.library.tracks[i];
+        if self.index.privacy.level(loc) != Visibility::Public
+            || !data::media_kind::is_music(&track.path, &track.preparation)
+            || !loc
+                .relative
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| {
+                    matches!(
+                        x.to_ascii_lowercase().as_str(),
+                        "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "aiff"
+                    )
+                })
+        {
+            return None;
+        }
+        let ext = &track.preparation.extensions;
+        Some((
+            ext.get("audio_hash")?.as_u64()?,
+            ext.get("audio_id")?["duration_ms"]
+                .as_u64()
+                .filter(|ms| *ms > 0)?,
+        ))
+    }
+    pub(super) fn circle_matches(&self, p: Value) -> Result<Value, ApiError> {
+        let rows = p["songs"]
+            .as_array()
+            .filter(|v| v.len() <= 500)
+            .ok_or_else(bad)?;
+        let mut wanted = HashMap::new();
+        let mut matches = vec![None::<String>; rows.len()];
+        for (pos, row) in rows.iter().enumerate() {
+            let hash = u64::from_str_radix(
+                row["audio_hash"]
+                    .as_str()
+                    .filter(|h| h.len() == 16)
+                    .ok_or_else(bad)?,
+                16,
+            )
+            .map_err(|_| bad())?;
+            let ms = row["duration_ms"].as_u64().ok_or_else(bad)?;
+            wanted.entry((hash, ms)).or_insert_with(Vec::new).push(pos);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (i, loc) in self.index.locations.iter().enumerate() {
+            let Some(key) = self.circle_identity(i) else {
+                continue;
+            };
+            if let Some(positions) = wanted.get(&key) {
+                let unique = seen.insert(key);
+                for pos in positions {
+                    matches[*pos] = unique.then(|| loc.id.clone());
+                }
+            }
+        }
+        Ok(json!(matches))
+    }
+    pub(super) fn circle_tracks(&self, p: Value) -> Result<Value, ApiError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Query {
+            playlist: String,
+            ids: Vec<String>,
+        }
+        let Query { playlist, ids } = parse(p)?;
+        if ids.len() > 500 || playlist.is_empty() {
+            return Err(bad());
+        }
+        let policy = &self.index.privacy;
+        if policy
+            .playlists
+            .get(&playlist)
+            .copied()
+            .unwrap_or(policy.default)
+            != Visibility::Public
+        {
+            return Err(missing());
+        }
+        let mut songs = Vec::new();
+        for id in ids {
+            let Ok(i) = self.index.lookup(&id) else {
+                continue;
+            };
+            let Some((hash, ms)) = self.circle_identity(i) else {
+                continue;
+            };
+            let track = &self.index.library.tracks[i];
+            songs.push(json!({"title":track.title,"artist":search::track_columns::cell(track,"artist"),"audio_hash":format!("{hash:016x}"),"duration_ms":ms}));
+        }
+        Ok(json!(songs))
+    }
     pub(super) fn playlist_access(&self, p: Value) -> Result<Value, ApiError> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]

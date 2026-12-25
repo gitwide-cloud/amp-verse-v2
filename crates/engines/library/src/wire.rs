@@ -296,3 +296,29 @@ pub struct BrowseResult {
     pub audio_here: u32,
     pub truncated: bool,
 }
+
+#[derive(Serialize, TS)]
+pub struct CueSuggestion {
+    pub suggestion: String,
+    pub song: String,
+    #[ts(type = "'add' | 'move' | 'replace'")]
+    pub kind: String,
+    #[ts(
+        type = "{ slot?: number | null, position: number, kind: string, name: string, length?: number | null, color?: string | null }"
+    )]
+    pub cue: Value,
+    #[ts(
+        optional,
+        type = "{ id: string, slot: number | null, position: number, name: string, set_by: string }"
+    )]
+    pub replaces: Option<Value>,
+    pub source: String,
+    pub reason: String,
+    pub confidence: f64,
+}
+#[derive(Deserialize, TS)]
+pub struct CueSuggestionAnswer {
+    pub suggestion: String,
+    #[ts(type = "'add' | 'replace' | 'skip' | 'never_for_song'")]
+    pub action: String,
+}

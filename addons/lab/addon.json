@@ -4,7 +4,7 @@
   "name": "Lab",
   "title": "LAB",
   "icon_letter": "L",
-  "version": "2.0.0-alpha.43",
+  "version": "2.0.0-alpha.44",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -60,6 +60,22 @@
     },
     {
       "name": "recordings",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "recordings_info",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "rename",
       "params": {
         "type": "object"
       },

@@ -110,7 +110,8 @@ impl Db {
         Ok(json!(wire::Learning {
             corrections: corrections as u64,
             weights: self.weights()?,
-            outbox: outbox as u64
+            outbox: outbox as u64,
+            cues: None
         }))
     }
     pub fn matching(&self, filter: &Value) -> Result<Vec<String>> {
