@@ -31,19 +31,19 @@ test('unsubscribe keeps overlapping topic listeners', async () => {
   expect(invoke).toHaveBeenLastCalledWith('api_send', { envelope: { kind: 'unsubscribe', topics: ['demo.*'] } })
 })
 
-test('WAV export resumes by byte offset and waits for the consumer before reading more', async () => {
+test.each([{}, { start_frame: 64, frames: 4096 }])('WAV export resumes by byte offset and keeps the selected range %j', async range => {
   const calls = vi.mocked(invoke)
   calls.mockClear()
-  const chunks = exportWav({ recording: 'fixture', byte_offset: 10 })
+  const chunks = exportWav({ recording: 'fixture', ...range, byte_offset: 10 })
   for (const [offset, bytes] of [[10, [0, 255]], [12, [128]]] as const) {
     const next = chunks.next()
     await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce())
     const { envelope } = calls.mock.lastCall![1] as { envelope: { id: number } }
     expect(envelope).toMatchObject({
-      engine: 'lab', method: 'export_wav', params: { recording: 'fixture', byte_offset: offset },
+      engine: 'lab', method: 'export_wav', params: { recording: 'fixture', ...range, byte_offset: offset },
     })
     calls.mockClear()
-    deliver({ payload: { kind: 'reply', id: envelope.id, ok: { byte_offset: offset, bytes, total_bytes: 13 } } })
+    deliver({ payload: { kind: 'reply', id: envelope.id, ok: { ...range, byte_offset: offset, bytes, total_bytes: 13 } } })
     expect((await next).value).toEqual({ bytes: Uint8Array.from(bytes), byte_offset: offset, total_bytes: 13 })
     expect(calls).not.toHaveBeenCalled()
   }
@@ -64,4 +64,14 @@ test.each([
   const { envelope } = calls.mock.lastCall![1] as { envelope: { id: number } }
   deliver({ payload: { kind: 'reply', id: envelope.id, ok: chunk } })
   await expect(next).rejects.toThrow('Invalid WAV chunk')
+})
+
+test('a clip export never yields a whole recording from an older Lab', async () => {
+  const calls = vi.mocked(invoke)
+  calls.mockClear()
+  const next = exportWav({ recording: 'fixture', start_frame: 10, frames: 5 }).next()
+  await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce())
+  const { envelope } = calls.mock.lastCall![1] as { envelope: { id: number } }
+  deliver({ payload: { kind: 'reply', id: envelope.id, ok: { byte_offset: 0, bytes: [0, 1], total_bytes: 2 } } })
+  await expect(next).rejects.toThrow('Lab did not confirm the clip range')
 })

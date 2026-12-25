@@ -10,7 +10,7 @@ All methods below allow LocalUi only. Timeout is 5 seconds unless marked. Audio 
 | recordings | {} | recording IDs |
 | timeline (60 s) | {recording} | {frames,rate,channels,peaks} |
 | read_audio | {recording,offset?} | {samples,offset,total} up to one second |
-| export_wav | {recording,byte_offset?} | {byte_offset,total_bytes,bytes} with up to 65,536 WAV file bytes |
+| export_wav | {recording,byte_offset?,start_frame?,frames?} | {byte_offset,total_bytes,bytes} with up to 65,536 WAV file bytes |
 | projects | {} | Sorted project IDs (IdList). Pass an ID to project_get to reopen an edit. |
 | project_create | {} | {project,clips} |
 | project_get | {project} | {project,clips} |
@@ -29,6 +29,8 @@ All methods below allow LocalUi only. Timeout is 5 seconds unless marked. Audio 
 The host accepts only a selected Library song ID for `import_song`. The Lab add-on needs `library.read`. A server song is downloaded through the regular offline flow. Its verified copy remains in Library until removed. The Android host passes the file through the same private inbox and read-only descriptor as `import_download`. Neither the original nor the staging file is needed for later playback of the imported WAV.
 
 The synthetic fixture in `crates/engines/lab/src/voice-fixture.mp4` is 3.4 seconds of mono 48 kHz 440 Hz AAC, black 16×16 video, one subtitle and a timecode data stream. The audio is track two. The test opens it as an M4A, removes the source and checks the recording after reopening Lab.
+
+To export a raw clip, pass both start_frame and frames on every request. These are the selected clip’s source offset and length in 48 kHz stereo frames. The range must be nonempty and contained in the recording. Each ranged response echoes start_frame and frames. The client checks this before writing to avoid exporting the entire source on older Lab versions. Offsets in bytes count from the beginning of the new WAV header. To include gain, effects or fades, render the project first.
 
 For WAV export, use the recording ID from record_stop or project_render. Start at byte_offset 0 and append each bytes array as Uint8Array to the client-selected destination. Advance by bytes.length until the offset equals total_bytes. Offsets here count bytes, not stereo frames. A client can resume from any byte before EOF. The engine never accepts a destination path.
 

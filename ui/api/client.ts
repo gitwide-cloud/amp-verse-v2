@@ -138,12 +138,16 @@ export async function subscribe(topics: string[], cb: Listener) {
 }
 
 /** Pull one WAV chunk at a time. Break the loop to stop, or resume at the next unwritten byte. */
-export async function* exportWav({ recording, byte_offset = 0 }: ExportWav) {
+export async function* exportWav({ byte_offset = 0, ...selection }: ExportWav) {
   let total: number | undefined
   do {
-    const reply = await request('lab', 'export_wav', { recording, byte_offset })
+    const reply = await request('lab', 'export_wav', { ...selection, byte_offset })
     if ('error' in reply) throw new Error(reply.error.message)
     const chunk = reply.ok as WavChunk
+    // Older Lab versions ignore unknown fields and would export the entire recording.
+    if (selection.start_frame !== chunk?.start_frame || selection.frames !== chunk?.frames) {
+      throw new Error('Lab did not confirm the clip range. Update Lab and try again.')
+    }
     if (!chunk || chunk.byte_offset !== byte_offset ||
         !Number.isSafeInteger(chunk.total_bytes) || chunk.total_bytes > 0xffffffff ||
         (total !== undefined && total !== chunk.total_bytes) ||
