@@ -499,13 +499,22 @@ c.announce("bookshelf.download",json!({"id":key,"state":"failed","size":size,"go
         for (i, track) in tracks.iter_mut().enumerate() {
             track["path"] = json!(format!("bookstream:{}:{key}:{i}", self.source));
         }
-        let book = &data["book"];
-        let pos = book["position"].as_f64().unwrap_or_default();
-        let seconds = if Some(pos) >= book["duration"].as_f64() {
-            0.
-        } else {
-            pos
-        };
+        let book = &mut data["book"];
+        // A previous position may still be queued while the server is reconnecting.
+        // Resolve only this pairing's progress, even for identical book IDs.
+        let state = read_state(&open(c)?, &self.source, key)?;
+        let pending = &state["pending"];
+        if pending["updated"]
+            .as_u64()
+            .is_some_and(|updated| updated >= book["last_played"].as_u64().unwrap_or_default())
+            && pending["position"].as_f64().is_some_and(|position| {
+                position >= 0. && Some(position) <= book["duration"].as_f64()
+            })
+        {
+            book["position"] = pending["position"].clone();
+            book["last_played"] = pending["updated"].clone();
+        }
+        let seconds = Bookshelf::resume_seconds(book, p, now())?;
         Ok(
             json!({"book":{"source":format!("book:{key}"),"title":book["title"],"duration":book["duration"],"seconds":seconds,"speed":1.0,"tracks":data["tracks"],"chapters":data["chapters"]}}),
         )
@@ -666,6 +675,24 @@ mod tests {
         shelf.paired.tasks.join_next().await.unwrap().unwrap();
         fake.offline
             .store(false, std::sync::atomic::Ordering::Relaxed);
+        // A warm service still has a live catalog and has not retried the pending write.
+        let warm = shelf.paired.play(&c, &json!({"id":key})).await.unwrap();
+        assert_eq!(warm["book"]["seconds"], 9.);
+        let chapter = shelf
+            .paired
+            .play(&c, &json!({"id":key,"from":17.}))
+            .await
+            .unwrap();
+        assert_eq!(chapter["book"]["seconds"], 17.);
+        for invalid in [-1., 32.768] {
+            assert!(
+                shelf
+                    .paired
+                    .play(&c, &json!({"id":key,"from":invalid}))
+                    .await
+                    .is_err()
+            );
+        }
         shelf.stop().await;
         shelf.start(c.clone()).await.unwrap();
         let resumed = shelf.paired.play(&c, &json!({"id":key})).await.unwrap();

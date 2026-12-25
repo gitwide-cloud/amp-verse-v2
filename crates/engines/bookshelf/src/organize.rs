@@ -312,11 +312,18 @@ fn publish(
     if group && (saved.is_empty() || !new.try_exists().map_err(fail)?) {
         fs::create_dir(new).map_err(fail)?;
     }
-    for (file, to, _) in staged {
+    for (file, to, key) in staged {
         file.persist_noclobber(to).map_err(fail)?;
+        if identity(to)? != key {
+            return Err(bad());
+        }
     }
     Ok(())
 }
+
+// The first three fields also decode older pending receipts. Without identities
+// an interrupted operation can finish only if no source remains to delete.
+type Cleanup = (PathBuf, PathBuf, String, Option<(String, String)>);
 
 // The verified destination and its index become durable before any source
 // removal. Retrying the same job resumes interrupted cleanup only.
@@ -331,13 +338,22 @@ fn retire(db: &Connection, job: &str, id: &str) -> ResultOf<()> {
     let Some(pending) = pending else {
         return Ok(());
     };
-    let paths: Vec<(PathBuf, PathBuf, String)> = serde_json::from_str(&pending).map_err(fail)?;
-    for (from, to, hash) in &paths {
+    let paths: Vec<Cleanup> = serde_json::from_str(&pending)
+        .or_else(|_| {
+            serde_json::from_str::<Vec<(PathBuf, PathBuf, String)>>(&pending).map(|old| {
+                old.into_iter()
+                    .map(|(from, to, hash)| (from, to, hash, None))
+                    .collect()
+            })
+        })
+        .map_err(fail)?;
+    for (from, to, hash, keys) in &paths {
         if digest(to)? != *hash {
             return Err(bad());
         }
         if from.try_exists().map_err(fail)? {
-            if digest(from)? != *hash {
+            let (src, dst) = keys.as_ref().ok_or_else(bad)?;
+            if digest(from)? != *hash || identity(to)? != *dst || identity(from)? != *src {
                 return Err(bad());
             }
             fs::remove_file(from).map_err(fail)?;
@@ -420,6 +436,7 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
     }
     let mut paths = vec![];
     let mut hashes = vec![];
+    let mut sources = vec![];
     for t in &mut tracks {
         let from = PathBuf::from(t["path"].as_str().ok_or_else(bad)?);
         let to = if group {
@@ -427,6 +444,7 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
         } else {
             new.clone()
         };
+        sources.push(identity(&from)?);
         hashes.push(digest(&from)?);
         t["path"] = json!(to);
         paths.push((from, to));
@@ -473,8 +491,9 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
         let paths = paths
             .iter()
             .zip(&hashes)
-            .map(|((from, to), hash)| (from, to, hash))
-            .collect::<Vec<_>>();
+            .zip(sources)
+            .map(|(((from, to), hash), src)| Ok((from, to, hash, (src, identity(to)?))))
+            .collect::<ResultOf<Vec<_>>>()?;
         Some(serde_json::to_string(&paths).map_err(fail)?)
     } else {
         None
@@ -497,6 +516,50 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
+    #[test]
+    fn cleanup_rejects_identical_replacements_and_unverified_legacy_deletes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE books(id TEXT PRIMARY KEY);")
+            .unwrap();
+        install(&db).unwrap();
+        let from = root.join("old.wav");
+        let to = root.join("new.wav");
+        fs::write(&from, b"fixture").unwrap();
+        fs::copy(&from, &to).unwrap();
+        let hash = digest(&from).unwrap();
+        let save = |pending: V| {
+            db.execute(
+                "INSERT OR REPLACE INTO book_receipts VALUES('job','book','[]',0,?)",
+                [pending.to_string()],
+            )
+            .unwrap();
+        };
+        let legacy = json!([[from, to, hash]]);
+        save(legacy.clone());
+        assert!(retire(&db, "job", "book").is_err());
+        save(json!([[
+            from,
+            to,
+            hash,
+            [identity(&from).unwrap(), identity(&to).unwrap()]
+        ]]));
+        for path in [&from, &to] {
+            let held = root.join("held.wav");
+            fs::rename(path, &held).unwrap();
+            fs::copy(&held, path).unwrap();
+            assert!(retire(&db, "job", "book").is_err());
+            assert!(from.exists() && to.exists());
+            fs::remove_file(path).unwrap();
+            fs::rename(&held, path).unwrap();
+        }
+        retire(&db, "job", "book").unwrap();
+        assert!(!from.exists() && to.exists());
+        save(legacy);
+        retire(&db, "job", "book").unwrap();
+    }
+
     #[test]
     fn organized_book_round_trip() {
         for (copy, group) in [(true, true), (false, true), (false, false), (true, false)] {
