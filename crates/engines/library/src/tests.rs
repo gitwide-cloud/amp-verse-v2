@@ -1256,7 +1256,19 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
             engine: "server".parse().unwrap(),
         },
     };
-    assert_eq!(e.run(export(), &c).await.unwrap()["total"], 2);
+    let before = e.run(export(), &c).await.unwrap();
+    assert_eq!(before["total"], 2);
+    let client = Arc::new(FakeCore::default());
+    let phone_ctx = client.ctx("library".parse().unwrap(), temp.path().join("phone"));
+    let source = "a".repeat(64);
+    client.replies.lock().unwrap().extend([
+        ("server.catalog_source".into(), Outcome::Ok(json!(source))),
+        ("server.fetch_catalog".into(), Outcome::Ok(before)),
+    ]);
+    let mut mobile = LibraryEngine::default();
+    call(&mut mobile, &phone_ctx, "sync_catalog", json!({})).await;
+    mobile.paired = paired::Paired::load(phone_ctx.data_dir(), source, "Home".into()).unwrap();
+    assert_eq!(mobile.stats()["songs"], 2);
     bus.send(Announcement {
         engine: "bookshelf".parse().unwrap(),
         topic: "bookshelf.folders".into(),
@@ -1296,6 +1308,31 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
     let phone = e.run(export(), &c).await.unwrap();
     assert_eq!(phone["total"], 1);
     assert_eq!(phone["songs"][0]["title"], "song");
+    client
+        .replies
+        .lock()
+        .unwrap()
+        .insert("server.fetch_catalog".into(), Outcome::Ok(phone));
+    call(&mut mobile, &phone_ctx, "sync_catalog", json!({})).await;
+    assert_eq!(mobile.stats()["songs"], 1);
+    let rows = call(
+        &mut mobile,
+        &phone_ctx,
+        "songs",
+        json!({"offset":0,"limit":10}),
+    )
+    .await;
+    assert_eq!(rows["songs"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["songs"][0]["title"], "song");
+    let cached = call(
+        &mut mobile,
+        &phone_ctx,
+        "cached_catalog",
+        json!({"offset":0}),
+    )
+    .await;
+    assert_eq!(cached["total"], 1);
+    assert_eq!(cached["songs"][0]["title"], "song");
     assert_eq!(e.stats()["songs"], 1);
     let browse = call(&mut e, &c, "browse", json!({"path":root})).await;
     assert_eq!(browse["dirs"], json!([]));

@@ -28,7 +28,7 @@ pub(super) fn digest(songs: &[CatalogTrack]) -> Result<String, ApiError> {
     ))
 }
 
-pub(super) async fn sync(ctx: &Ctx) -> Result<Value, ApiError> {
+pub(super) async fn sync(ctx: &Ctx) -> Result<(String, Value), ApiError> {
     let source = source(ctx).await?;
     let dir = ctx.data_dir();
     std::fs::create_dir_all(&dir).map_err(|_| failed())?;
@@ -93,7 +93,7 @@ pub(super) async fn sync(ctx: &Ctx) -> Result<Value, ApiError> {
             file.persist(path).map_err(|_| failed())?;
             let result = json!(info);
             ctx.announce("library.catalog", result.clone());
-            return Ok(result);
+            return Ok((source, result));
         }
     }
 }
