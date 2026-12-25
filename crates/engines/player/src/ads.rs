@@ -3,7 +3,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Schedule {
     segments: Vec<SkipSegment>,
-    ignored: Vec<f64>,
+    ignored: Vec<(f64, f64)>,
+    last_skip: Option<(f64, f64)>,
     generation: u64,
     pending: bool,
     ready: Option<(SkipSegment, episode::Stream)>,
@@ -19,6 +20,7 @@ impl Schedule {
         self.invalidate();
         self.segments.clear();
         self.ignored.clear();
+        self.last_skip = None;
         self.previous = None;
     }
     pub fn install(&mut self, mut segments: Vec<SkipSegment>) {
@@ -34,12 +36,13 @@ impl Schedule {
     }
     pub fn seek(&mut self, seconds: f64) {
         self.invalidate();
-        if self
-            .segments
-            .iter()
-            .any(|s| (s.start - seconds).abs() < 0.01)
+        // The toast may refer to an earlier schedule. Ignore the actual skipped
+        // range for this play even when analysis has since refined its edges.
+        if let Some((start, end)) = self.last_skip
+            && (start - seconds).abs() < 0.01
         {
-            self.ignored.push(seconds)
+            self.ignored.push((start, end));
+            self.last_skip = None;
         }
     }
     pub fn advance(&mut self, stream: &mut episode::Stream, frame: &mut usize) {
@@ -48,6 +51,7 @@ impl Schedule {
         {
             let (segment, next) = self.ready.take().unwrap();
             *frame = next.position();
+            self.last_skip = Some((segment.start, segment.end));
             self.previous = Some((segment, std::mem::replace(stream, next)));
         }
     }
@@ -78,14 +82,19 @@ impl Mixer {
             return;
         }
         let pos = self.position().seconds;
+        let rate = stream.rate;
         let Some(segment) = self
             .ads
             .segments
             .iter()
             .find(|s| {
-                pos + 2. >= s.start
+                pos + 2. * rate >= s.start
                     && pos < s.end
-                    && !self.ads.ignored.iter().any(|t| (s.start - t).abs() < 0.01)
+                    && !self
+                        .ads
+                        .ignored
+                        .iter()
+                        .any(|&(start, end)| s.start < end && start < s.end)
             })
             .cloned()
         else {
@@ -98,7 +107,7 @@ impl Mixer {
         let mixer = mixer.clone();
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            let result = episode::Stream::open(&ctx, request).await;
+            let result = episode::Stream::open_at_rate(&ctx, request, rate).await;
             let mut m = mixer.lock().unwrap();
             if m.ads.generation != generation {
                 return;
@@ -108,7 +117,7 @@ impl Mixer {
                 Ok(next) if m.position().seconds < segment.end => {
                     m.ads.ready = Some((segment, next))
                 }
-                Err(_) => m.ads.ignored.push(segment.start),
+                Err(_) => m.ads.ignored.push((segment.start, segment.end)),
                 _ => {}
             }
         });
