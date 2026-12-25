@@ -910,6 +910,16 @@
   },
   "permissions": [
     {
+      "allows": "Official Lab only, register locally made audiobooks with aligned text",
+      "label": "Add audiobooks you make to Bookshelf",
+      "name": "bookshelf.create"
+    },
+    {
+      "allows": "Official Bookshelf only, share timed transcript cues for matching downloaded episodes",
+      "label": "Send transcribed episode cues to Podcasts",
+      "name": "podcasts.transcript"
+    },
+    {
       "allows": "Library song list, search, song details, artwork",
       "label": "Read your music library",
       "name": "library.read"

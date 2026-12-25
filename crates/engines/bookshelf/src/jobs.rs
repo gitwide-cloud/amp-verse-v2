@@ -163,6 +163,7 @@ pub fn start(db: &Connection, c: Ctx) -> Result<Worker, ApiError> {
     let db = open(&c)?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
+    let runtime = tokio::runtime::Handle::try_current().ok();
     let thread = std::thread::Builder::new()
         .name("bookshelf-speech".into())
         .spawn(move || {
@@ -175,7 +176,7 @@ pub fn start(db: &Connection, c: Ctx) -> Result<Worker, ApiError> {
                     std::thread::park_timeout(Duration::from_secs(1));
                     continue;
                 };
-                let result = run(&db, &c, &key, &flag);
+                let result = run(&db, &c, &key, &flag, runtime.as_ref());
                 if !flag.load(Ordering::Acquire) {
                     let _ = finish(
                         &db,
@@ -193,7 +194,13 @@ pub fn start(db: &Connection, c: Ctx) -> Result<Worker, ApiError> {
     })
 }
 
-fn run(db: &Connection, c: &Ctx, key: &str, stop: &AtomicBool) -> Result<(), ApiError> {
+fn run(
+    db: &Connection,
+    c: &Ctx,
+    key: &str,
+    stop: &AtomicBool,
+    runtime: Option<&tokio::runtime::Handle>,
+) -> Result<(), ApiError> {
     finish(db, c, key, "running")?;
     let j = job(db, key)?;
     let id = j["id"].as_str().ok_or_else(bad)?;
@@ -331,7 +338,15 @@ fn run(db: &Connection, c: &Ctx, key: &str, stop: &AtomicBool) -> Result<(), Api
     if cancelled() {
         return Err(bad());
     }
-    transcript::save(db, id, &json!({"segments":all}), c)
+    let saved = json!({"segments":all});
+    transcript::save(db, id, &saved, c)?;
+    if let Some(handle) = runtime
+        && !cancelled()
+        && let Some(segments) = saved["segments"].as_array()
+    {
+        episode::publish(handle, c, &tracks, total, segments);
+    }
+    Ok(())
 }
 fn wave(mono: &[i16]) -> Vec<u8> {
     let len = mono.len() as u32 * 2;

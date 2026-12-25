@@ -27,6 +27,8 @@ pub struct Grant {
     pub id: EngineId,
     pub permission: String,
     pub on: bool,
+    #[ts(optional)]
+    pub confirm_transcript_sharing: Option<bool>,
 }
 
 #[derive(Deserialize, TS)]

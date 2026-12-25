@@ -9,7 +9,19 @@ pub struct Permission {
     pub label: &'static str,
 }
 
+pub(crate) const TRANSCRIPT: &str = "podcasts.transcript";
+
 pub const PERMISSIONS: &[Permission] = &[
+    Permission {
+        name: "bookshelf.create",
+        allows: "Official Lab only, register locally made audiobooks with aligned text",
+        label: "Add audiobooks you make to Bookshelf",
+    },
+    Permission {
+        name: TRANSCRIPT,
+        allows: "Official Bookshelf only, share timed transcript cues for matching downloaded episodes",
+        label: "Send transcribed episode cues to Podcasts",
+    },
     Permission {
         name: "library.read",
         allows: "Library song list, search, song details, artwork",
@@ -159,7 +171,7 @@ mod tests {
                 assert_eq!(label(p.name).as_deref(), Some(p.label));
             }
         }
-        assert_eq!(names.len(), 22);
+        assert_eq!(names.len(), 24);
         for bad in [
             "",
             "admin",

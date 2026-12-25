@@ -616,7 +616,7 @@ Time values are seconds. Skipping starts off globally. Each show inherits the gl
 | podcasts.set_show_settings | {id, skip_ads?: "default" or "on" or "off"} | null | LocalUi | 5 s |
 | podcasts.ad_segments | {episode} | [{start,end,source,confidence}] | LocalUi | 3600 s |
 | podcasts.analysis_done | {episode,analysis} | null | Engine podcasts | 5 s |
-| podcasts.transcript_ready | {episode,cues: [{start,text,topic_shift?}]} | null | Engine bookshelf | 5 s |
+| podcasts.transcript_ready | {episode,sha256,cues: [{start,text,topic_shift?}]}. A topic_shift marker may omit text. Adjacent cues can complete phrases within eight seconds. | null | Bookshelf engine or official Bookshelf with podcasts.transcript | 5 s |
 | podcasts.set_progress | {episode,seconds} | null | LocalUi or Engine player | 5 s |
 | player.set_skip_segments | {episode?,segments: [{start,end,confidence}]} | null | Engine podcasts | 60 s |
 
@@ -935,3 +935,32 @@ Both methods require LocalUi and have a 5 s timeout.
   Renames leave the audio untouched and refuse to replace unknown or damaged metadata.
   Projects return optional `name` in `project_get`. Project saves preserve the last explicit rename.
   Existing renders retain their labels after a project rename.
+
+### Bookshelf speech handoff to Podcasts (#175)
+
+Desktop and server speech jobs offer timed text through Core after saving a transcript. The official Bookshelf package declares Podcasts as an optional target. Its new `podcasts.transcript` grant requires approval. Declining or revoking it leaves local transcription available. An update approval alone never enables sharing. The host retains a grant on update only when the prior package declared it and the user granted it. The standalone process checks the handshake grants and live grant changes before sending text. Core checks the active grant again before routing. Disabling either add-on stops new deliveries.
+
+#### Add-ons screen handoff for Claude
+
+On desktop and server, show a separate, initially off switch in Bookshelf permissions. Android has no speech worker and omits this permission. Explain that enabling it sends timed text for matching downloaded episodes to Podcasts on this computer for sponsor detection. Skip this permission in bulk grants. Neither turning on automatic transcription nor enabling ad skipping gives permission to share.
+
+Only after the user explicitly turns on transcript sharing, call `addons.grant` from the local app with this payload.
+
+```json
+{"id":"bookshelf","permission":"podcasts.transcript","on":true,"confirm_transcript_sharing":true}
+```
+
+A confirmed change returns `null`. Refresh `addons.list` and use the permission’s `granted` field for the switch. Revoke with `{"id":"bookshelf","permission":"podcasts.transcript","on":false}` without confirmation. A legacy bulk grant with `on:true` but no explicit confirmation leaves the current value unchanged and returns `{"granted":false,"confirmation_required":true}` when off. This lets installation finish normally. An older registry grant without a recorded explicit choice is treated as off until the user opts in.
+
+Only audio already indexed by Bookshelf under a managed `engines/podcasts/downloads/<episode>.<ext>` path qualifies. Bookshelf sends the episode ID, SHA-256 and episode-relative text cues, omitting paths, word timing, book metadata and sentences crossing a file boundary. It skips batches above 10,000 cues or 900 KiB. Podcasts checks the caller, current analyzed download, digest and on-disk file before retaining derived ad intervals only. The two add-ons and host must all support this route. Delivery is best effort when a job finishes. No existing transcripts are uploaded or replayed, and this does not start a library scan or a speech job.
+
+### Registering Lab audiobooks in Bookshelf (#145)
+
+These methods run on desktop and server only. The caller must be the Lab engine or the official Lab add-on with the `bookshelf.create` grant. Bookshelf is optional. If absent, return `not_installed` to Lab before rendering. Neither method starts a speech job or encodes audio.
+
+- `bookshelf.made_folder {}` returns `{path}` in 5 seconds or less under normal operation. This is the canonical, private Bookshelf output directory. Use the exact returned path with native path separators. Never overwrite an existing book.
+- `bookshelf.add_made {path,title?,author?,text,chapters}` returns `{id}`, with a 120-second deadline. After writing and closing the book, pass its absolute path as `<made_folder>/<Title>/<Title>.m4b`. Choose a portable filename of up to 180 UTF-8 bytes. Use a local profile volume that provides reliable file link counts. Network profiles are unsupported because some SMB servers hide hard links. Bookshelf rejects detected links, other locations and unfinished MP4 containers. Audio is limited to 4 GiB.
+- For a large transcript, send `{path,sidecar:true}`. Write the other fields as one UTF-8 JSON object in the same directory named `<Title>.json` (32 MiB maximum). The caller owns this staging file. Keep it until registration succeeds. All IPC frames remain limited to 1 MiB.
+- `text` is a nonempty array of up to 100,000 ordered, nonoverlapping `{start,end,text,words:[{w,t}]}` segments, each at most 20 seconds long. Each segment requires 1–1,024 ordered words. All times are absolute seconds from the beginning of the book.
+- `chapters` is a nonempty array of up to 4,096 contiguous `{title,start,end}` ranges from zero to the encoded duration. The final boundary allows 100 ms for encoder padding.
+- Registration sets `kind: "tts"`, `visibility: "private"` and `transcript: "aligned"`, indexes chapters and text, and announces `bookshelf.changed` and `bookshelf.folders`. Retrying the same request with identical audio and metadata returns the existing ID without replacing user changes. Conflicting registrations are refused. No source document is copied.

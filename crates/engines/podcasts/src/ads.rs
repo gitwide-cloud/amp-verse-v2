@@ -289,21 +289,47 @@ pub fn segments<'a>(a: &Analysis, others: impl Iterator<Item = &'a Analysis>) ->
 }
 
 pub fn transcript(cues: &[serde_json::Value], duration: f64) -> Vec<AdSegment> {
+    // Speech recognition can divide one phrase across several short cues.
+    // Keep the original word times so Undo and return never cut into the phrase.
+    let mut recent = std::collections::VecDeque::<(&str, f64)>::with_capacity(10);
     let mut start = None;
     let mut result = Vec::new();
     for cue in cues {
         let Some(t) = cue["start"].as_f64().filter(|t| *t >= 0. && *t <= duration) else {
             continue;
         };
-        let Some(text) = cue["text"].as_str() else {
-            continue;
-        };
-        let text = text.to_ascii_lowercase();
-        if let Some(from) = start {
-            if t - from > 180. {
-                start = None;
-            } else if cue["topic_shift"] == true
-                || [
+        if start.is_some_and(|from| t - from > 180.) {
+            start = None;
+        }
+        if cue["topic_shift"] == true {
+            recent.clear();
+            close_ad(&mut start, t, &mut result);
+        }
+        let text = cue["text"].as_str().unwrap_or_default();
+        for word in text
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+        {
+            while recent.front().is_some_and(|(_, at)| t - at > 8.) || recent.len() >= 10 {
+                recent.pop_front();
+            }
+            recent.push_back((word, t));
+            let phrase = |pattern: &str| {
+                let n = pattern.split_whitespace().count();
+                if n <= recent.len()
+                    && recent
+                        .iter()
+                        .rev()
+                        .zip(pattern.split_whitespace().rev())
+                        .all(|((s, _), expected)| s.eq_ignore_ascii_case(expected))
+                {
+                    Some(recent[recent.len() - n].1)
+                } else {
+                    None
+                }
+            };
+            if start.is_some() {
+                if let Some(back) = [
                     "back to the show",
                     "back to our",
                     "back to the episode",
@@ -311,37 +337,77 @@ pub fn transcript(cues: &[serde_json::Value], duration: f64) -> Vec<AdSegment> {
                     "back to the podcast",
                 ]
                 .iter()
-                .any(|w| text.contains(w))
-            {
-                if t - from >= 10. {
-                    result.push(AdSegment {
-                        start: from,
-                        end: t,
-                        source: "transcript".into(),
-                        confidence: 0.7,
-                    })
+                .find_map(|w| phrase(w))
+                {
+                    close_ad(&mut start, back, &mut result);
+                    recent.clear();
                 }
-                start = None;
+            } else {
+                start = [
+                    "brought to you by",
+                    "sponsored by",
+                    "use code",
+                    "promo code",
+                    "this episode is supported by",
+                ]
+                .iter()
+                .find_map(|w| phrase(w));
+                if start.is_none() && word.eq_ignore_ascii_case("slash") {
+                    start = recent
+                        .iter()
+                        .zip(recent.iter().skip(1))
+                        .take(recent.len().saturating_sub(3))
+                        .find(|((a, _), (b, _))| {
+                            a.eq_ignore_ascii_case("go") && b.eq_ignore_ascii_case("to")
+                        })
+                        .map(|((_, at), _)| *at);
+                }
+                if start.is_some() {
+                    recent.clear();
+                }
             }
-        }
-        if start.is_none()
-            && ([
-                "brought to you by",
-                "sponsored by",
-                "use code",
-                "promo code",
-                "this episode is supported by",
-            ]
-            .iter()
-            .any(|w| text.contains(w))
-                || text
-                    .split_once("go to ")
-                    .is_some_and(|(_, s)| s.contains(" slash")))
-        {
-            start = Some(t)
         }
     }
     result
+}
+
+fn close_ad(start: &mut Option<f64>, end: f64, result: &mut Vec<AdSegment>) {
+    if let Some(from) = start.take()
+        && (10.0..=180.0).contains(&(end - from))
+    {
+        result.push(AdSegment {
+            start: from,
+            end,
+            source: "transcript".into(),
+            confidence: 0.7,
+        });
+    }
+}
+
+#[test]
+fn transcript_matches_split_words_and_bare_topic_boundaries() {
+    use serde_json::json;
+    let found = transcript(
+        &[
+            json!({"start":1,"text":"abuse code"}),
+            json!({"start":15,"text":"Welcome back"}),
+            json!({"start":20,"text":"Brought to"}),
+            json!({"start":21,"text":"YOU, by a sponsor."}),
+            json!({"start":55,"text":"Back to the"}),
+            json!({"start":56,"text":"show."}),
+            json!({"start":70,"text":"Go to example"}),
+            json!({"start":72,"text":"slash promo."}),
+            json!({"start":100,"topic_shift":true}),
+            json!({"start":110,"text":"use"}),
+            json!({"start":120,"text":"code"}),
+            json!({"start":150,"topic_shift":true}),
+        ],
+        160.,
+    );
+    assert_eq!(
+        found.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(),
+        [(20., 55.), (70., 100.)]
+    );
 }
 #[test]
 fn sponsor_requires_a_return() {

@@ -17,7 +17,8 @@
     "linux-x64": "bin/linux-x64/lab"
   },
   "uses": {
-    "library": "*"
+    "library": "*",
+    "bookshelf": "*"
   },
   "exports": [
     {
@@ -204,6 +205,7 @@
     }
   ],
   "permissions": [
+    {"name":"bookshelf.create","why":"Save audiobooks you make in Lab privately in Bookshelf."},
     {
       "name": "library.read",
       "why": "Look up tracks selected in AMP Verse."

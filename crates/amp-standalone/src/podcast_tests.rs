@@ -1,0 +1,180 @@
+//! End-to-end JSONL and Core routing with synthetic engines and in-memory pipes.
+use super::*;
+
+struct Fixture(&'static str);
+#[async_trait::async_trait]
+impl Engine for Fixture {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: self.0.parse().unwrap(),
+            version: "1.0.0".into(),
+            module: None,
+            methods: if self.0 == "bookshelf" {
+                vec![MethodSpec::local("probe")]
+            } else {
+                vec![podcast_cues::spec()]
+            },
+            topics: vec![],
+            topic_permissions: Default::default(),
+            depends_on: vec![],
+        }
+    }
+    async fn start(&mut self, _: Ctx) -> Result<(), ApiError> {
+        Ok(())
+    }
+    async fn handle(&mut self, request: Request, ctx: &Ctx) -> Outcome {
+        if self.0 == "bookshelf" {
+            ctx.ask("podcasts", podcast_cues::METHOD, request.params)
+                .await
+        } else {
+            assert!(podcast_cues::sender(&request.origin));
+            Outcome::Ok(Value::Null)
+        }
+    }
+    async fn stop(&mut self) {}
+}
+fn frame(id: u64, engine: &str, method: &str, params: Value) -> Envelope {
+    Envelope::Request(Request {
+        id,
+        engine: engine.parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::LocalUi,
+    })
+}
+fn grants(seq: u64, on: bool) -> Envelope {
+    let names = if on {
+        vec![podcast_cues::PERMISSION]
+    } else {
+        vec![]
+    };
+    Envelope::Announcement(Announcement {
+        engine: "addons".parse().unwrap(),
+        topic: "addons.grants".into(),
+        seq,
+        data: json!({"grants":names}),
+    })
+}
+type Pipe = tokio::io::DuplexStream;
+type Input = Reader<BufReader<tokio::io::ReadHalf<Pipe>>>;
+async fn response(input: &mut Input, expected_id: u64) -> Outcome {
+    let Envelope::Reply(reply) = input.receive().await.unwrap() else {
+        panic!("unexpected outbound request")
+    };
+    assert_eq!(reply.id, expected_id);
+    reply.outcome
+}
+
+#[tokio::test]
+async fn podcast_standalones_enforce_grants_before_sending_and_require_private_dispatch() {
+    tokio::time::timeout(std::time::Duration::from_secs(10), round_trip())
+        .await
+        .unwrap();
+}
+async fn round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut peers = vec![];
+    for (name, manifest) in [
+        (
+            "bookshelf",
+            include_str!("../../../addons/bookshelf/addon.json"),
+        ),
+        (
+            "podcasts",
+            include_str!("../../../addons/podcasts/addon.json"),
+        ),
+    ] {
+        let (host, child) = tokio::io::duplex(8192);
+        let (read, write) = tokio::io::split(child);
+        let job = tokio::spawn(exchange(
+            name,
+            vec![if name == "bookshelf" {
+                || Box::new(Fixture("bookshelf"))
+            } else {
+                || Box::new(Fixture("podcasts"))
+            }],
+            tmp.path().join(name),
+            serde_json::from_str(manifest).unwrap(),
+            read,
+            write,
+        ));
+        let (read, mut write) = tokio::io::split(host);
+        let mut input = Reader::new(BufReader::new(read));
+        send(
+            &mut write,
+            &frame(
+                1,
+                name,
+                "hello",
+                json!({"api":1,"grants":["player.control"]}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(response(&mut input, 1).await, Outcome::Ok(_)));
+        peers.push((name, input, write, job));
+        // Bookshelf can start and answer normally before Podcasts is installed.
+        if name == "bookshelf" {
+            let (_, input, output, _) = peers.last_mut().unwrap();
+            send(
+                output,
+                &frame(2, name, "probe", json!({"text":"must stay local"})),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(response(input,2).await,Outcome::Error(e) if e.code==ErrorCode::Denied)
+            );
+        }
+    }
+    let [(_, s_in, s_out, _), (_, p_in, p_out, _)] = peers.as_mut_slice() else {
+        unreachable!()
+    };
+    send(
+        p_out,
+        &frame(3, "podcasts", podcast_cues::METHOD, json!({})),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(response(p_in,3).await,Outcome::Error(e) if e.code==ErrorCode::Denied));
+    send(s_out, &grants(1, true)).await.unwrap();
+    let params = json!({"episode":"a".repeat(64),"sha256":"b".repeat(64),"cues":[{"start":0,"text":"fixture"}]});
+    send(s_out, &frame(4, "bookshelf", "probe", params.clone()))
+        .await
+        .unwrap();
+    let Envelope::Request(req) = s_in.receive().await.unwrap() else {
+        panic!("missing handoff")
+    };
+    assert_eq!(req.engine.as_str(), "podcasts");
+    assert_eq!(req.method, podcast_cues::METHOD);
+    assert_eq!(req.params, params);
+    // Simulate the host's private rewrite after the authorization checked in bridge tests.
+    send(
+        p_out,
+        &frame(5, "podcasts", "internal.transcript_ready", req.params),
+    )
+    .await
+    .unwrap();
+    let outcome = response(p_in, 5).await;
+    send(
+        s_out,
+        &Envelope::Reply(Reply {
+            id: req.id,
+            outcome,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response(s_in, 4).await, Outcome::Ok(Value::Null));
+    send(s_out, &grants(2, false)).await.unwrap();
+    send(s_out, &frame(6, "bookshelf", "probe", params))
+        .await
+        .unwrap();
+    assert!(matches!(response(s_in,6).await,Outcome::Error(e) if e.code==ErrorCode::Denied));
+    for (name, _, mut output, job) in peers {
+        send(&mut output, &frame(u64::MAX, name, "stop", Value::Null))
+            .await
+            .unwrap();
+        job.await.unwrap().unwrap();
+    }
+}
