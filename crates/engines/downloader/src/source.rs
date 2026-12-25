@@ -429,7 +429,9 @@ pub(super) fn remove(dir: &Path, name: &str) -> Check<()> {
             let item = item.map_err(|_| WRITE)?;
             let key = format!("{}{}", prefix, item.file_name().to_str().ok_or(UNSAFE)?);
             if !expected.remove(&key) {
-                return Err("This copy contains extra files. Move them before removing the source.");
+                return Err(
+                    "This copy contains extra files. Move them before removing the source.",
+                );
             }
             if metadata(&item.path())?.is_dir() {
                 check(&item.path(), &format!("{key}/"), expected)?
