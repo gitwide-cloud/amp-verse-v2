@@ -25,6 +25,34 @@ pub async fn pick_source(app: AppHandle, folder: bool) -> Result<Option<String>,
 }
 
 #[tauri::command]
+pub async fn pick_download_folder(app: AppHandle) -> Result<Option<String>, &'static str> {
+    let token = app
+        .state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>("pickDownloadFolder", json!({}))
+        .await
+        .map_err(|_| "Choose a folder that allows permanent write access.")?;
+    Ok((!token.is_empty()).then_some(token))
+}
+
+#[tauri::command]
+pub async fn save_download(
+    app: AppHandle,
+    folder: String,
+    job: u32,
+    index: u32,
+) -> Result<String, &'static str> {
+    app.state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>(
+            "saveDownload",
+            json!({"folder":folder,"job":job,"index":index}),
+        )
+        .await
+        .map_err(
+            |_| "Cannot save this download. Check free space and folder access, then try again.",
+        )
+}
+
+#[tauri::command]
 pub async fn pick_folder(
     app: AppHandle,
     title: String,
