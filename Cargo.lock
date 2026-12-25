@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-downloader"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.42"
 dependencies = [
  "amp-downloader",
  "amp-standalone",
