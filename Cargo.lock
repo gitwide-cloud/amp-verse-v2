@@ -79,6 +79,7 @@ dependencies = [
  "amp-player",
  "amp-playlists",
  "amp-process",
+ "amp-server-engine",
  "axum",
  "png",
  "serde_json",

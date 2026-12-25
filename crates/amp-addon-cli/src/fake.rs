@@ -28,6 +28,10 @@ async fn seed(core: &Core, root: &Path) -> Result<(), String> {
     core.install(amp_player::Player::default)
         .await
         .map_err(|_| "Cannot start Player")?;
+    // Bookshelf needs the unpaired server client, even for offline playback.
+    core.install(|| amp_server_engine::Server::new(false))
+        .await
+        .map_err(|_| "Cannot start server client")?;
     core.install(amp_playlists::Playlists::default)
         .await
         .map_err(|_| "Cannot start Playlists")?;
