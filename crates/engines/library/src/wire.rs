@@ -57,6 +57,12 @@ pub struct Artwork {
     pub size: u32,
 }
 #[derive(Deserialize, TS)]
+pub struct ApplyArtwork {
+    pub id: String,
+    pub approved: bool,
+    pub data_url: String,
+}
+#[derive(Deserialize, TS)]
 pub struct SetTags {
     pub id: String,
     #[ts(type = "Tags")]

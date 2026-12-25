@@ -21,6 +21,7 @@ fn main() {
         CatalogSummary::decl(&cfg),
         SongParams::decl(&cfg),
         Artwork::decl(&cfg),
+        ApplyArtwork::decl(&cfg),
         SetTags::decl(&cfg),
         SetCues::decl(&cfg),
         Analysis::decl(&cfg),

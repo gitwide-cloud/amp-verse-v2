@@ -505,7 +505,7 @@ impl LibraryEngine {
                 Event::Batch(done, tracks) => {
                     p.files_done = done;
                     if self.folders.contains_key(&active.folder) {
-                        for (mut track, loc, complete) in tracks {
+                        for (mut track, mut loc, complete) in tracks {
                             if !self.overrides.originals.is_empty()
                                 && self
                                     .overrides
@@ -516,6 +516,9 @@ impl LibraryEngine {
                                 continue;
                             }
                             self.overrides.overlay(&loc.id, &mut track);
+                            if let Some(art) = self.overrides.covers.get(&loc.id) {
+                                loc.art = Some(art.clone());
+                            }
                             if self.book_roots.covers(&loc) {
                                 self.books.insert(loc.id.clone(), (track, loc));
                                 continue;

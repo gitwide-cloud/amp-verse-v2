@@ -1048,6 +1048,7 @@ impl LibraryEngine {
                 self.overrides.detail(&id, &mut result);
                 Ok(result)
             }
+            "apply_artwork" => self.apply_artwork(ctx, p),
             "artwork" => {
                 let Artwork { id, size } = parse(p)?;
                 let i = self.index.lookup(&id)?;
@@ -1058,6 +1059,9 @@ impl LibraryEngine {
                 }
                 if !(1..=1024).contains(&size) {
                     return Err(bad());
+                }
+                if let Some(bytes) = self.overrides.image(ctx, &id)? {
+                    return thumbnail(bytes, size);
                 }
                 let track = &self.index.library.tracks[i];
                 let key = track
@@ -1104,6 +1108,12 @@ impl LibraryEngine {
     }
 }
 fn thumbnail(bytes: Vec<u8>, size: u32) -> Result<Value, ApiError> {
+    Ok(json!(format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(thumbnail_png(bytes, size, true)?)
+    )))
+}
+fn thumbnail_png(bytes: Vec<u8>, size: u32, upscale: bool) -> Result<Vec<u8>, ApiError> {
     if bytes.len() > 8 * 1024 * 1024 {
         return Err(failed());
     }
@@ -1115,15 +1125,15 @@ fn thumbnail(bytes: Vec<u8>, size: u32) -> Result<Value, ApiError> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().map_err(|_| failed())?.thumbnail(size, size);
+    let mut image = reader.decode().map_err(|_| failed())?;
+    if upscale || image.width().max(image.height()) > size {
+        image = image.thumbnail(size, size);
+    }
     let mut out = Cursor::new(Vec::new());
     image
         .write_to(&mut out, image::ImageFormat::Png)
         .map_err(|_| failed())?;
-    Ok(json!(format!(
-        "data:image/png;base64,{}",
-        STANDARD.encode(out.into_inner())
-    )))
+    Ok(out.into_inner())
 }
 fn addon_doc(name: &str) -> Option<AddonDoc> {
     use schemars::schema_for;
@@ -1230,6 +1240,7 @@ impl Engine for LibraryEngine {
                 "visibility_default",
                 "set_visibility",
                 "set_visibility_default",
+                "apply_artwork",
                 "set_tags",
                 "set_cues",
                 "artwork",

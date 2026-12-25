@@ -5,6 +5,7 @@ use rusqlite::{Connection, params};
 type R<T> = Result<T, ApiError>;
 #[derive(Default)]
 pub(super) struct Tags {
+    pub(super) covers: HashMap<String, std::sync::Arc<str>>,
     rows: HashMap<String, Value>,
     pub(super) originals: HashMap<PathBuf, PathBuf>,
 }
@@ -23,9 +24,83 @@ fn open(c: &Ctx) -> R<Connection> {
         db.execute_batch("PRAGMA journal_mode=TRUNCATE")
             .map_err(|_| failed())?;
     }
-    db.execute_batch("CREATE TABLE IF NOT EXISTS sorted_copies(original TEXT PRIMARY KEY,copy TEXT NOT NULL);CREATE TABLE IF NOT EXISTS tag_overrides(song_id TEXT PRIMARY KEY,fields TEXT NOT NULL);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS approved_covers(song_id TEXT PRIMARY KEY,png BLOB NOT NULL,preview TEXT NOT NULL);CREATE TABLE IF NOT EXISTS sorted_copies(original TEXT PRIMARY KEY,copy TEXT NOT NULL);CREATE TABLE IF NOT EXISTS tag_overrides(song_id TEXT PRIMARY KEY,fields TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tag_proposals(song_id TEXT,field TEXT,proposal TEXT NOT NULL,PRIMARY KEY(song_id,field));").map_err(|_|failed())?;
     Ok(db)
+}
+fn approved_image(url: &str) -> R<Vec<u8>> {
+    let (head, payload) = url.split_once(',').ok_or_else(bad)?;
+    let expected = match head {
+        "data:image/png;base64" => image::ImageFormat::Png,
+        "data:image/jpeg;base64" => image::ImageFormat::Jpeg,
+        _ => return Err(bad()),
+    };
+    if payload.len() > 900 * 1024 {
+        return Err(bad());
+    }
+    let bytes = STANDARD.decode(payload).map_err(|_| bad())?;
+    if image::guess_format(&bytes).ok() != Some(expected) {
+        return Err(bad());
+    }
+    // Decode under the same limits as library.artwork. Re-encode pixels only.
+    thumbnail_png(bytes, 1024, false).map_err(|_| bad())
+}
+impl Tags {
+    pub(super) fn image(&self, c: &Ctx, id: &str) -> R<Option<Vec<u8>>> {
+        if !self.covers.contains_key(id) {
+            return Ok(None);
+        }
+        open(c)?
+            .query_row(
+                "SELECT png FROM approved_covers WHERE song_id=? AND length(png)<=8388608",
+                [id],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .map_err(|_| failed())
+    }
+}
+impl LibraryEngine {
+    pub(super) fn apply_artwork(&mut self, c: &Ctx, p: Value) -> R<Value> {
+        let input: wire::ApplyArtwork = parse(p)?;
+        let id = input.id.as_str();
+        if !input.approved {
+            return Err(bad());
+        }
+        let i = self.index.lookup(id)?;
+        let t = &self.index.library.tracks[i];
+        let rule = &layout::rules(&c.settings().get())[organize::kind(t)];
+        let existing = self.index.locations[i].art.is_some()
+            || t.preparation.extensions.contains_key("artwork_id")
+            || self.overrides.covers.contains_key(id);
+        match rule["artwork"].as_str() {
+            Some("replace") if !existing || rule["fill_missing"] != true => {}
+            Some("add_missing") if !existing => {}
+            _ => return Ok(json!({"changed":false})),
+        }
+        let bytes = approved_image(&input.data_url)?;
+        let preview = thumbnail(bytes.clone(), 48)?;
+        let art: std::sync::Arc<str> = preview.as_str().ok_or_else(failed)?.into();
+        let changed = open(c)?
+            .execute(
+                "INSERT INTO approved_covers(song_id,png,preview) VALUES(?,?,?)
+                 ON CONFLICT(song_id) DO UPDATE SET png=excluded.png,preview=excluded.preview
+                 WHERE png<>excluded.png",
+                params![id, bytes, art.as_ref()],
+            )
+            .map_err(|_| failed())?
+            != 0;
+        if changed {
+            self.overrides.covers.insert(id.into(), art.clone());
+            self.index.locations[i].art = Some(art);
+            self.shared_order = None;
+            c.announce(
+                "library.changed",
+                json!({"added":[],"removed":[],"changed":[id]}),
+            );
+        }
+        Ok(json!({"changed":changed}))
+    }
 }
 fn field(name: &str) -> &str {
     match name {
@@ -171,6 +246,16 @@ impl Tags {
             let (id, fields) = row.map_err(|_| failed())?;
             out.rows
                 .insert(id, serde_json::from_str(&fields).map_err(|_| failed())?);
+        }
+        let mut covers = db
+            .prepare("SELECT song_id,preview FROM approved_covers WHERE length(preview)<32768")
+            .map_err(|_| failed())?;
+        for row in covers
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|_| failed())?
+        {
+            let (id, preview) = row.map_err(|_| failed())?;
+            out.covers.insert(id, preview.into());
         }
         let mut aliases = db
             .prepare("SELECT original,copy FROM sorted_copies")

@@ -16,6 +16,7 @@ export type CatalogPage = { reused_digest?: string, revision: string, total: num
 export type CatalogSummary = { revision: string, total: number, };
 export type SongParams = { id: string, };
 export type Artwork = { id: string, size: number, };
+export type ApplyArtwork = { id: string, approved: boolean, data_url: string, };
 export type SetTags = { id: string, tags: Tags, };
 export type SetCues = { id: string, cues: Cue[], };
 export type Analysis = "done" | "yours" | "new_cues" | "waiting" | "running" | "failed";

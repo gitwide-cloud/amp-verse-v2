@@ -1968,3 +1968,73 @@ async fn books_preview_plan_and_undo_use_bookshelf_without_touching_music() {
     assert_eq!(steps[1].params["entry"]["to"], "Unsorted");
     assert_eq!(steps[1].params["undo"], true);
 }
+
+#[tokio::test]
+async fn approved_artwork_is_library_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("songs");
+    fs::create_dir(&root).unwrap();
+    let original = root.join("untouched.wav");
+    let bytes = tone(220.);
+    fs::write(&original, &bytes).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let id = e.index.locations[0].id.clone();
+    let cover = |v: u8| {
+        let mut out = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(4, 4, image::Rgb([v, 0, 0]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        json!({"id":id,"approved":true,"data_url":format!("data:image/png;base64,{}",STANDARD.encode(out.into_inner()))})
+    };
+    assert!(
+        !call(&mut e, &c, "apply_artwork", cover(1)).await["changed"]
+            .as_bool()
+            .unwrap()
+    );
+    for (mode, fill, v, changed) in [
+        ("add_missing", false, 1, true),
+        ("add_missing", false, 2, false),
+        ("replace", true, 2, false),
+        ("replace", false, 2, true),
+        ("replace", false, 2, false),
+    ] {
+        call(
+            &mut e,
+            &c,
+            "set_organize_rules",
+            json!({"music":{"artwork":mode,"fill_missing":fill}}),
+        )
+        .await;
+        assert_eq!(
+            call(&mut e, &c, "apply_artwork", cover(v)).await["changed"],
+            changed
+        );
+    }
+    for value in [
+        "file:///tmp/cover.png",
+        "https://example.invalid/",
+        "data:image/png;base64,aaaa",
+    ] {
+        assert!(
+            e.apply_artwork(&c, json!({"id":id,"approved":true,"data_url":value}))
+                .is_err()
+        );
+    }
+    let mut unapproved = cover(3);
+    unapproved["approved"] = json!(false);
+    assert!(e.apply_artwork(&c, unapproved).is_err());
+    e.stop().await;
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    finish_scan(&mut e, &c).await;
+    assert!(e.index.locations[0].art.is_some());
+    let art = call(&mut e, &c, "artwork", json!({"id":id,"size":4})).await;
+    assert_eq!(art, cover(2)["data_url"]);
+    assert_eq!(fs::read(original).unwrap(), bytes);
+}
