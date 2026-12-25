@@ -280,7 +280,7 @@ pub struct LibraryEngine {
     offline: offline::Offline,
     paired: paired::Paired,
     generation: u64,
-    pending: Option<tokio::sync::oneshot::Receiver<paired::Paired>>,
+    pending: Option<tokio::sync::mpsc::Receiver<paired::Paired>>,
     comparison: Option<tokio::task::JoinHandle<()>>,
     refresh: Option<tokio::task::JoinHandle<()>>,
     events: Option<tokio::sync::broadcast::Receiver<Announcement>>,
@@ -289,7 +289,7 @@ pub struct LibraryEngine {
     books: HashMap<String, (data::Track, Location)>,
     scans: scans::Queue,
     cached_pages: catalog::PageIndex,
-    shared_order: Option<(String, Vec<usize>)>,
+    shared_order: Option<(String, Vec<usize>, usize)>,
     folders: BTreeMap<PathBuf, String>,
     index: Index,
     last_scan: Option<u64>,
@@ -446,7 +446,7 @@ impl LibraryEngine {
             "publish_catalog" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library") =>
             {
                 if p["generation"] == self.generation
-                    && let Some(mut rx) = self.pending.take()
+                    && let Some(rx) = self.pending.as_mut()
                     && let Ok(remote) = rx.try_recv()
                 {
                     self.paired = remote;
@@ -614,11 +614,23 @@ impl LibraryEngine {
                     revision: expected,
                     digest,
                 } = parse(p)?;
-                let (revision, rows) = self.shared_order.get_or_insert_with(|| {
+                // Appends preserve existing indices. Continue the earlier snapshot
+                // until a fresh request picks up newly scanned tracks.
+                let scanning = self.scans.running();
+                let len = self.index.locations.len();
+                if expected.is_none()
+                    && self.shared_order.as_ref().is_some_and(|(id, _, n)| {
+                        *n != len || id.starts_with(catalog::SCANNING) != scanning
+                    })
+                {
+                    self.shared_order = None;
+                }
+                let (revision, rows, _) = self.shared_order.get_or_insert_with(|| {
                     use std::hash::{BuildHasher, RandomState};
                     let (order, _) = search::indices(&self.index.library, &self.index.docs, "", "");
                     // Opaque generation identifier, never used for authorization.
-                    let generation = RandomState::new().hash_one(0_u64).to_string();
+                    let prefix = if scanning { catalog::SCANNING } else { "" };
+                    let generation = format!("{prefix}{}", RandomState::new().hash_one(0_u64));
                     (
                         generation,
                         order
@@ -626,6 +638,7 @@ impl LibraryEngine {
                             .map(|(i, _)| i)
                             .filter(|&i| self.index.privacy.shared(&self.index.locations[i].id))
                             .collect(),
+                        len,
                     )
                 });
                 if expected.as_ref().is_some_and(|value| value != revision) {

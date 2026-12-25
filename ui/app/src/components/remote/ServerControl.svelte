@@ -181,8 +181,11 @@
           <label for="manual-server">Server IP and port or pairing link</label>
           <input id="manual-server" type="text" bind:value={address} placeholder="192.168.1.20:18791"
             autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="350" disabled={!!pairingWith} />
-          <p class="hint">On Wi-Fi, use the address under Manual pairing. For VPN, paste your private pairing link.</p>
-          {#if problem}<p role="alert" class="hint">{problem}</p>{/if}
+          {#if problem}
+            <p role="alert"><strong>Couldn’t connect.</strong> {problem}</p>
+          {:else}
+            <p class="hint">Enter the server’s IP and port. If your VPN requires verification, paste a fresh private pairing link.</p>
+          {/if}
           <button class="amp-btn primary" type="submit" disabled={!!pairingWith || !address.trim()}>{pairingWith === 'manual' ? 'Connecting…' : 'Connect'}</button>
         </form>
       {:else if found.length}

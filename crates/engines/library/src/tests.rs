@@ -53,6 +53,49 @@ async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
 }
 
 #[tokio::test]
+async fn catalog_refreshes_after_startup_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::write(root.join("tone.wav"), tone(440.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), root.clone());
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    let (gate, wait) = std::sync::mpsc::channel();
+    e.scans.before_end = Some(wait);
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    let request = || Request {
+        id: 1,
+        engine: "library".parse().unwrap(),
+        method: "share_catalog".into(),
+        params: json!({"offset":0}),
+        origin: Origin::Engine {
+            engine: "server".parse().unwrap(),
+        },
+    };
+    let first = e.run(request(), &c).await.unwrap();
+    assert!(
+        first["revision"]
+            .as_str()
+            .unwrap()
+            .starts_with(catalog::SCANNING)
+    );
+    gate.send(()).unwrap();
+    finish_scan(&mut e, &c).await;
+    let mut continuation = request();
+    continuation.params["revision"] = first["revision"].clone();
+    assert_eq!(e.run(continuation, &c).await.unwrap(), first);
+    let latest = e.run(request(), &c).await.unwrap();
+    assert_eq!(latest["total"], 1);
+    assert!(
+        !latest["revision"]
+            .as_str()
+            .unwrap()
+            .starts_with(catalog::SCANNING)
+    );
+}
+
+#[tokio::test]
 async fn folder_scan_search_edit_and_reopen() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

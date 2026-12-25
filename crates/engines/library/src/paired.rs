@@ -328,15 +328,25 @@ impl LibraryEngine {
             return Ok(Value::Null);
         };
         let ctx = ctx.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
         self.pending = Some(rx);
         self.refresh = Some(tokio::spawn(async move {
-            for delay in [0, 5, 30, 120] {
+            let mut delays = [0, 5, 30, 120].into_iter();
+            while let Some(delay) = delays.next() {
                 tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
                 let Ok(source) = catalog::source(&ctx).await else {
                     continue;
                 };
-                let offline = catalog::sync(&ctx).await.is_err();
+                let sync = catalog::sync(&ctx).await;
+                let scanning = sync.as_ref().is_ok_and(|info| {
+                    info["revision"]
+                        .as_str()
+                        .is_some_and(|v| v.starts_with(catalog::SCANNING))
+                });
+                if scanning {
+                    delays = [30, 30, 30, 120].into_iter();
+                }
+                let offline = sync.is_err();
                 let saved = if offline {
                     Some(offline::Offline::load(&ctx))
                 } else {
@@ -355,7 +365,7 @@ impl LibraryEngine {
                 else {
                     continue;
                 };
-                if tx.send(remote).is_ok() {
+                if tx.send(remote).await.is_ok() {
                     ctx.ask(
                         "library",
                         "publish_catalog",
@@ -363,7 +373,9 @@ impl LibraryEngine {
                     )
                     .await;
                 }
-                break;
+                if !scanning {
+                    break;
+                }
             }
         }));
         Ok(Value::Null)
