@@ -33,7 +33,7 @@ impl Engine for Parent {
                     let mut s = MethodSpec::local(m);
                     s.allowed = vec![OriginKind::Engine];
                     if self.id.as_str() == "playlists"
-                        && matches!(*m, "preview_source" | "import_source")
+                        && matches!(m.as_str(), "preview_source" | "import_source")
                     {
                         s.timeout_ms = 60_000;
                     }
