@@ -3,6 +3,8 @@ const PASSWORD_FILE: &str = "admin.phc";
 mod access;
 mod auth;
 mod backup;
+#[cfg(not(target_os = "android"))]
+pub mod circles;
 mod commands;
 mod companion;
 mod desktop;

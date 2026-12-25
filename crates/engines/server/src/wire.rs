@@ -1,6 +1,42 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
+
+#[derive(Default, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CircleShare {
+    pub lists: bool,
+    pub tags: bool,
+    pub analysis: bool,
+    pub notes: bool,
+    pub skins: bool,
+    pub addons: bool,
+}
+#[derive(Serialize, TS)]
+pub struct CircleMember {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+    pub me: bool,
+}
+#[derive(Serialize, TS)]
+pub struct Circle {
+    pub id: String,
+    pub name: String,
+    pub members: Vec<CircleMember>,
+    pub transport: String,
+    pub last_sync: Option<u64>,
+    pub share: CircleShare,
+}
+#[derive(Serialize, TS)]
+pub struct CircleFeedItem {
+    pub item: String,
+    pub kind: String,
+    pub title: String,
+    pub from: String,
+    pub at: u64,
+    pub entries: u32,
+}
 #[derive(Deserialize, TS)]
 pub struct ControlCommand {
     pub password: String,

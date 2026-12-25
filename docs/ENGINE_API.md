@@ -780,6 +780,30 @@ Only Playlists can call `library.playlist_access {public_only,lists,songs}`. It 
 Local UI can call `playlists.replace_song {id,position,song_id}` (120 s) to replace a single zero-based song slot in a regular playlist or crate and receive `{id}`. The write preserves duplicates and emits `playlists.changed`. Smart rules and nested playlist entries cannot be replaced this way.
 Only Server can resolve `library.partner_song {id}`. It returns the local song record for public tracks only. The server must never forward local paths or the raw record to the peer.
 
+## Circles local playlist API (#58 and #252)
+
+The server crate registers `circles` on the standalone server and desktop with hosting support. Check the manifest before offering these actions. This is the local database and preview stage. A row in this feed has not been sent to another server. There is no contact discovery, partner grant, remote delivery, private GitHub access, Discord relay, signing, member invitation or package installation in these methods. Hide invitation, join, external publication and automatic sync actions until a transport is available. Do not display a last sync when it is null.
+
+All calls below require LocalUi with a 120-second deadline. A change to circle settings or shares announces `circles.changed {id}`. Member IDs and item IDs are opaque. Never substitute a partner, device or filesystem ID for a circle item.
+
+| Method | Input | Output |
+|---|---|---|
+| circles.list | {} | Circle[] |
+| circles.create | {name} | Circle with transport database, one local member and every share switch off |
+| circles.set | {id,share} | Updated Circle. Send all six boolean fields from CircleShare. Only lists can be enabled in this stage. Turning lists off withdraws all references. |
+| circles.leave | {id} | {}. Removes this local circle and its shares. Private imports remain local. |
+| playlists.share_to_circle | {playlist,circle} | {item,entries}. Equivalent to circles.share_playlist {id:circle,playlist}. Stages an opted-in public playlist. Repeating it reuses the same item. |
+| circles.feed | {id,offset,limit} | {items:CircleFeedItem[],total}. Page size 1 to 50. |
+| circles.playlist | {id,item} | {id,name,visibility:"public",updated,songs:[{audio_hash,title,artist,duration_ms}]}. A 16-digit hex string preserves the full hash. |
+| circles.withdraw | {id,item} | {}. Stops including that list in the feed. |
+| circles.import | {item} | {playlist,matched,missing}. Creates a local read-only snapshot, never starts a download. Repetition keeps the original references. |
+
+A circle stores at most 50 outgoing list references. Every preview and feed read rechecks public access to the list and every song through Core. Titles and artists have bounded text checks. Only public music with a recording hash and duration qualifies. Private or unlisted entries, unresolved source tracks, podcasts, books and non-audio files are omitted. There are no raw tags, filenames, album art, fingerprints, notes or media bytes in the projected playlist. Empty or withdrawn lists become unavailable. The first version supports 500 projected songs per list. Never treat this local projection as an authenticated incoming document.
+
+The Playlists engine exposes circle snapshots only in the local list. For a `circle:` ID use `playlists.get` and render `entries` in index order. Each slot has `{index,reference,song}`. Null song means unresolved. The extra `entry_total` counts all references. The usual `song_ids` and `total` cover playable entries only. A unique matching public music hash and exact duration resolve a slot. A duplicate match stays unresolved. Playback uses the current local matches only. Removing an imported copy is allowed. The original references remain read-only. Manual version selection, Wanted and learning exchange remain pending.
+
+Internal calls use only Core. Only Playlists may invoke circles.share_playlist on behalf of a local request. Only Circles may invoke library.circle_tracks and playlists.receive_circle. Only Playlists may invoke library.circle_matches. None of these grant partner access.
+
 ## Partner servers and playlist transfers
 
 The following server calls require LocalUi on a hosting server. Their deadline is 130 seconds. Pairing uses separate pinned TLS identities and single-use invitations. A partner cannot administer or control the host, or write a playlist or file directly to it. Each side must enable network access. A server accepts up to four partners.
