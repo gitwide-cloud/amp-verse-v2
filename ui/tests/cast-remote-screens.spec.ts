@@ -58,3 +58,37 @@ test('Remote control password needs 6 characters and matching entries', async ({
   await expect(page.getByText('The two passwords don\'t match.')).toBeVisible()
   await expect(on).toBeDisabled()
 })
+
+test('Remote pairs manually on a phone when discovery is empty', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 })
+  const links: string[] = []
+  let paired = false
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    server.onMessage(m => ws.send(m))
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      if (r.kind !== 'request' || r.engine !== 'server') return server.send(m)
+      const reply = (data: object) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ...data }))
+      if (r.method === 'remote_status') return reply({ ok: { host: false, paired, name: 'OfficeComp' } })
+      if (r.method === 'discover') return reply({ ok: [] })
+      if (r.method === 'connect') {
+        links.push(r.params.link)
+        if (links.length === 1) return reply({ error: { code: 'timeout', message: 'Server did not respond.' } })
+        paired = true
+        return reply({ ok: {} })
+      }
+      if (r.method === 'control') return reply({ ok: r.params.method === 'position' ? null : [] })
+      server.send(m)
+    })
+  })
+  await page.goto('http://127.0.0.1:18790/#/remote')
+  await page.getByRole('button', { name: 'Manual search' }).click()
+  const input = page.getByLabel('Server IP and port or pairing link')
+  await input.fill(' 192.168.1.178:18791 ')
+  await input.press('Enter')
+  await expect(page.getByText('Server did not respond.', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'OfficeComp' })).toBeVisible()
+  expect(links).toEqual(['ampverse://192.168.1.178:18791', 'ampverse://192.168.1.178:18791'])
+})
