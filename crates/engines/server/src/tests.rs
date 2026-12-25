@@ -791,6 +791,50 @@ async fn lan_pairing_shares_media_by_default_and_respects_local_overrides() {
         .unwrap();
     assert!(host.incoming(&ctx, remote, &old_sync()).await.is_err());
     assert!(host.incoming(&ctx, vpn, &old_sync()).await.is_err());
+    {
+        let key = auth::device_key().unwrap();
+        let id = host
+            .registry()
+            .unwrap()
+            .register(
+                &STANDARD.encode(key.verifying_key().to_bytes()),
+                Some("Renew"),
+                now() - 2 * 86400,
+            )
+            .unwrap();
+        let packet = |method: &str, params: Value| auth::sign(&key, &id, method, params, now());
+        let access = || packet("sync", json!({"since":0,"catalog_offset":0}));
+        assert!(host.incoming(&ctx, remote, &access()).await.is_err());
+        let start = packet("renew_start", json!({}));
+        let challenge = host.incoming(&ctx, remote, &start).await.unwrap();
+        assert!(host.incoming(&ctx, remote, &start).await.is_err());
+        assert!(
+            host.incoming(
+                &ctx,
+                remote,
+                &packet("renew_finish", json!({"challenge":"incorrect"}))
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            host.incoming(&ctx, remote, &packet("renew_finish", challenge.clone()))
+                .await
+                .is_ok()
+        );
+        assert!(
+            host.incoming(&ctx, remote, &packet("renew_finish", challenge))
+                .await
+                .is_err()
+        );
+        host.incoming(&ctx, remote, &access()).await.unwrap();
+        host.registry().unwrap().revoke(&id).unwrap();
+        assert!(
+            host.incoming(&ctx, remote, &packet("renew_start", json!({})))
+                .await
+                .is_err()
+        );
+    }
     ctx.settings().set(json!({"away_days":1,"trusted_vpn":format!("{}/32",vpn.ip()),"remote":{"mode":"direct","address":"203.0.113.4:18791"}})).unwrap();
     host.incoming(&ctx, vpn, &old_sync()).await.unwrap();
     host.incoming(&ctx, remote, &old_sync()).await.unwrap();
@@ -1004,7 +1048,15 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
     assert_eq!(snapshot["require_lan_code"], false);
     assert_eq!(snapshot["trusted_vpn"], "");
     assert_eq!(snapshot["away_days"], 7);
-    for days in [0, 366] {
+    for days in [0, 3, 7, 10, 30, 365] {
+        assert_eq!(
+            call(&core, "set_launcher", json!({"away_days":days}))
+                .await
+                .unwrap()["away_days"],
+            days
+        );
+    }
+    for days in [366, 1000] {
         assert!(
             call(&core, "set_launcher", json!({"away_days":days}))
                 .await

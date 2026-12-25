@@ -726,6 +726,7 @@ On the server, local launcher_status reports require_lan_code (default false). L
 Android Pair server accepts IP:port, an ampverse:// short address, or an invitation. The app asks for confirmation and passes the link to server.connect. A plain IP uses first-use trust on the local subnet. A short name or local device ID uses LAN discovery. Short addresses cannot replace a saved server identity. Full invitation links keep their pin and single-use code.
 
 
+
 ### Staged downloads
 
 The local host writes a new audio file under the Library engine’s inbox and calls `library.receive_download {path}` with its filename only (LocalUi, 120 seconds). The reply is `{id,pending:true}`. A durable queue submits desktop downloads to Genius. Android waits for a paired server and Wi-Fi, then calls `server.upload_song` with the local ID, content SHA-256 and paired server fingerprint. This engine-only form checks the inbox path and hash. The existing local UI form still accepts a song ID.
@@ -772,3 +773,9 @@ The source rechecks the pairing, permissions, list and file hashes before confir
 The current limit is 500 visible slots per list and 256 MiB per file. Only public audio is eligible for transfer and matching. Private items are hidden before preview. Counts for matched and missing refer to unique files. Skipped counts visible but ineligible entries. The server upload pool has a 10 GiB limit alongside each partner's configured disk cap. A changed source requires a fresh preview.
 
 `library.playlist_visibility {playlist}` is a LocalUi read returning `{visibility}` with the playlist override or library default. `library.circle_catalog` accepts an optional sizes array of at most 500 file sizes for public matching. `playlists.receive_partner {id,name,song_ids,partner,playlist}` accepts only the local Server engine and returns `{id}`. It remembers receipts even after local deletion.
+
+### Explicit away access renewal
+`server.renew_access {}` (LocalUi on a paired client, 130000 ms) uses signed
+`renew_start` and `renew_finish` messages with a single-use 60-second challenge.
+Success returns `{"renewed":true}`. The server requires a current media grant and
+an unrevoked device. Set `away_days` to 1–365 (default 7) or 0 to disable expiry.
