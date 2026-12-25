@@ -142,7 +142,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     private fun pairingShortcut() {
         if (android.os.Build.VERSION.SDK_INT < 25) return
         runCatching {
-            val service = activity.getSystemService(android.content.pm.ShortcutManager::class.java)
+            val service = activity.getSystemService(android.content.pm.ShortcutManager::class.java) ?: return
             if (service.dynamicShortcuts.any { it.id == "pair-server" }) return
             val open = Intent(activity, activity.javaClass).setAction(Intent.ACTION_VIEW)
                 .setData(android.net.Uri.parse("ampverse://pair"))
