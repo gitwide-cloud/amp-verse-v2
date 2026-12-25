@@ -30,7 +30,7 @@ mod search;
 mod shelf;
 mod silence;
 mod transcript;
-const METHODS: &str = "organize_sources server_list download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "organize_transfer organize_sources server_list download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     paired: paired::Client,
@@ -120,6 +120,9 @@ impl Engine for Bookshelf {
                 )
                 .map(|name| {
                     let mut spec = MethodSpec::local(name);
+                    if name == "organize_transfer" {
+                        spec.timeout_ms = 540000;
+                    }
                     if matches!(name, "server_list" | "download" | "download_series") {
                         spec.timeout_ms = 120000;
                     }
@@ -154,6 +157,7 @@ impl Engine for Bookshelf {
         paired::install(&db)?;
         search::install(&db)?;
         folders::install(&db, &c)?;
+        organize::install(&db)?;
         db.execute_batch(include_str!("transcript.sql"))
             .map_err(fail)?;
         #[cfg(not(target_os = "android"))]
@@ -270,6 +274,14 @@ impl Bookshelf {
     }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
         let db = self.db.as_ref().ok_or_else(|| fail(()))?;
+        if m == "organize_transfer" {
+            if self.scan.as_ref().is_some_and(|t| !t.is_finished()) {
+                return Ok(json!({"skipped":true}));
+            }
+            let result = organize::transfer(db, &p)?;
+            c.announce("bookshelf.changed", json!({"id":p["entry"]["id"]}));
+            return Ok(result);
+        }
         if m == "organize_sources" {
             return organize::page(db, &p);
         }

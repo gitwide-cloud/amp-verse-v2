@@ -33,7 +33,9 @@ fn official_topics(id: &str) -> &'static [&'static str] {
     }
 }
 fn timeout_ms(id: &str, method: &str) -> u64 {
-    if id == "downloader" && matches!(method, "inspect_source" | "add_source") {
+    if id == "bookshelf" && method == "organize_transfer" {
+        540000
+    } else if id == "downloader" && matches!(method, "inspect_source" | "add_source") {
         30000
     } else {
         5000
@@ -65,7 +67,7 @@ impl Engine for Proxy {
                     if p.id.as_str() == "bookshelf"
                         && matches!(
                             export.name.as_str(),
-                            "share" | "read_track" | "organize_sources"
+                            "share" | "read_track" | "organize_sources" | "organize_transfer"
                         )
                     {
                         spec.allowed = vec![OriginKind::Engine];
