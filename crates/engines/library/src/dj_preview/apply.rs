@@ -252,10 +252,16 @@ impl LibraryEngine {
                 continue;
             }
             let mut req = list.clone();
-            let key = format!(
-                "{:x}",
-                Sha256::digest(json!([j.source, kind, list["name"]]).to_string().as_bytes())
-            );
+            let name = list.get("_source_name").unwrap_or(&list["name"]);
+            let mut identity = json!([j.source, kind, name]);
+            if let Some(n) = list["_ordinal"].as_u64().filter(|&n| n > 1) {
+                identity.as_array_mut().ok_or_else(bad)?.push(json!(n));
+            }
+            if let Some(fields) = req.as_object_mut() {
+                fields.remove("_source_name");
+                fields.remove("_ordinal");
+            }
+            let key = format!("{:x}", Sha256::digest(identity.to_string().as_bytes()));
             if !keys.insert(key.clone()) {
                 return Err(ApiError::new(
                     ErrorCode::BadParams,

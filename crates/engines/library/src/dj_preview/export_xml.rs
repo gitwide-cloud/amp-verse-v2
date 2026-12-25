@@ -95,7 +95,6 @@ pub(super) fn playlists(
         return Ok(());
     };
     let mut budget = MAX_BYTES as usize;
-    let mut names = std::collections::HashSet::new();
     for n in tree.descendants().filter(|n| {
         n.has_tag_name("NODE")
             && (n.attribute("Type") == Some("1") || n.attribute("TYPE") == Some("PLAYLIST"))
@@ -110,11 +109,7 @@ pub(super) fn playlists(
         }
         parts.reverse();
         let name = parts.join(" / ");
-        if name.trim().is_empty()
-            || name.len() > 1024
-            || names.len() >= 4096
-            || !names.insert(name.clone())
-        {
+        if name.trim().is_empty() || name.len() > 1024 || out.playlists.len() >= 4096 {
             return Err(invalid());
         }
         let mut paths = Vec::new();
@@ -215,6 +210,21 @@ mod tests {
  </PLAYLIST></NODE></SUBNODES></NODE></SUBNODES></NODE></PLAYLISTS></NML>"#,
         );
     }
+    #[test]
+    fn duplicate_export_names_keep_their_members() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("rekordbox.xml");
+        let xml = r#"<DJ_PLAYLISTS><COLLECTION><TRACK TrackID="8" Location="file:///a.wav"/></COLLECTION><PLAYLISTS>
+        <NODE Type="1" Name="Mix"><TRACK Key="8"/></NODE>
+        <NODE Type="1" Name="Mix"><TRACK Key="8"/><TRACK Key="8"/></NODE>
+        </PLAYLISTS></DJ_PLAYLISTS>"#;
+        fs::write(&file, xml).unwrap();
+        let export = rekordbox::Rekordbox.scan(&file).unwrap();
+        assert_eq!(export.playlists.len(), 2);
+        assert_eq!(export.playlists[1].paths.len(), 2);
+        assert_eq!(fs::read_to_string(file).unwrap(), xml);
+    }
+
     #[test]
     fn reject_invalid_exports() {
         let dir = tempfile::tempdir().unwrap();

@@ -149,6 +149,43 @@ fn unique(map: &mut HashMap<String, Option<usize>>, key: String, i: usize) {
         })
         .or_insert(Some(i));
 }
+// A generated display suffix must never claim a literal name in this
+// export. The internal identity below is independent of that suffix.
+fn labels(items: &[List]) -> Vec<(String, usize)> {
+    let mut reserved = items
+        .iter()
+        .map(|l| l.name.trim().to_owned())
+        .collect::<std::collections::HashSet<_>>();
+    let mut counts = HashMap::new();
+    let mut suffixes = HashMap::new();
+    items
+        .iter()
+        .map(|item| {
+            let original = item.name.trim();
+            let ordinal = counts.entry(original).or_insert(0usize);
+            *ordinal += 1;
+            if *ordinal == 1 && original.len() <= 256 {
+                return (original.to_owned(), 1);
+            }
+            // Bound the search even if thousands of long names share a
+            // prefix. The readers admit at most 500,000 lists, so ten bytes
+            // leave room for every possible suffix and the separator.
+            let base = &original[..original.floor_char_boundary(246)];
+            if *ordinal == 1 && reserved.insert(base.to_owned()) {
+                return (base.to_owned(), 1);
+            }
+            let next = suffixes.entry(base).or_insert(1usize);
+            loop {
+                *next += 1;
+                let display = format!("{base} ({next})");
+                if reserved.insert(display.clone()) {
+                    return (display, *ordinal);
+                }
+            }
+        })
+        .collect()
+}
+
 fn plan(export: Export, songs: Vec<Song>, reader: &dyn DjSource) -> Value {
     let (mut paths, mut hashes, mut audio) = (HashMap::new(), HashMap::new(), HashMap::new());
     for (i, s) in songs.iter().enumerate() {
@@ -168,8 +205,9 @@ fn plan(export: Export, songs: Vec<Song>, reader: &dyn DjSource) -> Value {
     let (mut with_cues, mut total, mut conflicts, mut grids, mut bpm_key) = (0, 0, 0, 0, 0);
     let mut examples = Vec::new();
     let mut drives = HashMap::<String, String>::new();
+    let mut exact_rows = BTreeMap::new();
     let mut warnings = Vec::new();
-    for (key, mut t) in export.tracks {
+    for (key, t) in export.tracks {
         let alias = if key.as_bytes().get(1) == Some(&b':') && key.is_char_boundary(2) {
             let drive = key[..2].to_string();
             let mapped = drives
@@ -196,12 +234,23 @@ fn plan(export: Export, songs: Vec<Song>, reader: &dyn DjSource) -> Value {
             .and_then(|h| audio.get(h))
             .copied()
             .flatten();
-        let Some(i) = by_path.or(by_hash).or(by_audio) else {
+        // A filename can have been reused for a different recording.
+        // In that case use an unambiguous content match, never the stale path.
+        let path_conflict = by_path.filter(|&i| {
+            matches!((&t.hash, &songs[i].hash),
+            (Some(a),Some(b)) if valid_hash(a)&&valid_hash(b)&&!a.eq_ignore_ascii_case(b))
+        });
+        let verified_path = by_path.filter(|i| Some(*i) != path_conflict);
+        let Some(i) = verified_path.or(by_hash).or(by_audio) else {
+            if let Some(stale) = path_conflict {
+                other_version.push(json!({"path":t.path,"song":songs[stale].id,"reason":"Different version, skipped"}));
+                continue;
+            }
             unmatched.push(json!({"path":t.path,"title":t.title,"artist":t.artist}));
             continue;
         };
         let song = &songs[i];
-        let exact = (by_path == Some(i) || by_hash == Some(i))
+        let exact = (verified_path == Some(i) || by_hash == Some(i))
             && !matches!((&t.hash,&song.hash),(Some(a),Some(b)) if !a.eq_ignore_ascii_case(b));
         matched.insert(key, i);
         if !exact {
@@ -209,6 +258,22 @@ fn plan(export: Export, songs: Vec<Song>, reader: &dyn DjSource) -> Value {
                 .push(json!({"path":t.path,"song":song.id,"reason":"Different version, skipped"}));
             continue;
         }
+        // Multiple export aliases may point at one recording. Keep every
+        // playlist slot, but prepare at most one change per song for undo.
+        let metadata = !t.cues.is_empty()
+            || !t.grids.is_empty()
+            || t.bpm.is_some()
+            || t.key.is_some()
+            || !t.title.is_empty()
+            || !t.artist.is_empty()
+            || t.color.is_some();
+        let priority = (metadata, verified_path.is_some(), by_hash.is_some());
+        if exact_rows.get(&i).is_none_or(|(rank, _)| priority > *rank) {
+            exact_rows.insert(i, (priority, t));
+        }
+    }
+    for (i, (_, mut t)) in exact_rows {
+        let song = &songs[i];
         if reader.inspect(&mut t, &song.path).is_err() {
             warnings.push(json!({"song":song.id,"reason":"Could not read all DJ metadata."}));
             continue;
@@ -232,9 +297,11 @@ fn plan(export: Export, songs: Vec<Song>, reader: &dyn DjSource) -> Value {
     }
     let mut collections = Vec::new();
     let mut lists = |kind: &str, items: Vec<List>| {
+        let labels = labels(&items);
         items
             .into_iter()
-            .map(|l| {
+            .zip(labels)
+            .map(|(l, (name, ordinal))| {
                 let ids = l
                     .paths
                     .iter()
@@ -244,9 +311,14 @@ fn plan(export: Export, songs: Vec<Song>, reader: &dyn DjSource) -> Value {
                 if hits > 0
                     || (reader.app() == "engine_dj" && kind == "playlists" && l.paths.is_empty())
                 {
-                    collections.push(json!({"kind":kind,"name":l.name,"ids":ids}));
+                    let mut list = json!({"kind":kind,"name":name,"ids":ids});
+                    if ordinal != 1 || name != l.name {
+                        list["_source_name"] = json!(l.name);
+                        list["_ordinal"] = json!(ordinal);
+                    }
+                    collections.push(list);
                 }
-                json!({"name":l.name,"tracks":l.paths.len(),"matched":hits,"note":l.note})
+                json!({"name":name,"tracks":l.paths.len(),"matched":hits,"note":l.note})
             })
             .collect::<Vec<_>>()
     };
@@ -458,6 +530,99 @@ mod tests {
         assert_eq!(r["cues"]["total"], 1);
         assert_eq!(r["cues"]["conflicts"], 1);
     }
+    #[test]
+    fn reused_filename_does_not_redirect_track_edits_or_playlist_slots() {
+        let digest = "a".repeat(64);
+        let mut export = Export::default();
+        for (path, hash, pos) in [
+            ("stale.wav", digest.clone(), 1.0),
+            ("other.wav", "c".repeat(64), 2.0),
+            ("moved.wav", digest.clone(), 3.0),
+            ("version.wav", "b".repeat(64), 4.0),
+        ] {
+            export.tracks.insert(
+                path.into(),
+                Track {
+                    path: path.into(),
+                    hash: Some(hash),
+                    audio: (path == "version.wav").then(|| "recording".into()),
+                    cues: vec![json!({"position":pos})],
+                    ..Default::default()
+                },
+            );
+        }
+        export.playlists.push(List {
+            name: "Mix".into(),
+            paths: ["stale.wav", "other.wav", "stale.wav", "version.wav"]
+                .map(String::from)
+                .to_vec(),
+            note: None,
+        });
+        let songs = [
+            "stale.wav",
+            "other.wav",
+            "moved.wav",
+            "version.wav",
+            "audio.wav",
+        ]
+        .into_iter()
+        .map(|path| Song {
+            id: path.into(),
+            path: path.into(),
+            hash: Some(if path == "moved.wav" {
+                digest.clone()
+            } else {
+                "f".repeat(64)
+            }),
+            audio: (path == "audio.wav").then(|| "recording".into()),
+            stamp: Value::Null,
+            has_cues: false,
+        })
+        .collect();
+        let r = plan(export, songs, &virtualdj::VirtualDj);
+        assert_eq!(r["other_version"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            r["_lists"][0]["ids"],
+            json!(["moved.wav", "moved.wav", "audio.wav"])
+        );
+        assert_eq!(r["_rows"].as_array().unwrap().len(), 1);
+        assert_eq!(r["_rows"][0]["id"], "moved.wav");
+        assert_eq!(r["_rows"][0]["cues"][0]["position"], 3.0);
+    }
+
+    #[test]
+    fn repeated_names_reserve_literal_suffixes_and_fit_utf8_limits() {
+        let large = "é".repeat(140);
+        let items = ["Mix", "Mix", "Mix (2)", &large, &large].map(|s| List {
+            name: s.to_owned(),
+            paths: vec![],
+            note: None,
+        });
+        let result = labels(&items);
+        assert_eq!(
+            &result[..3],
+            &[
+                ("Mix".to_string(), 1),
+                ("Mix (3)".to_string(), 2),
+                ("Mix (2)".to_string(), 1)
+            ]
+        );
+        assert!(result.iter().all(|(s, _)| s.len() <= 256));
+        assert_ne!(result[3].0, result[4].0);
+        let many = (0..1000)
+            .map(|i| List {
+                name: format!("{large}{i}"),
+                paths: vec![],
+                note: None,
+            })
+            .collect::<Vec<_>>();
+        let distinct = labels(&many)
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(distinct.len(), many.len());
+    }
+
     #[test]
     fn dj_preview_refuses_dtd() {
         let d = tempfile::tempdir().unwrap();
