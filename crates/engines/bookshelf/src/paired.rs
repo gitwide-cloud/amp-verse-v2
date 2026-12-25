@@ -124,7 +124,10 @@ fn safe_book(book: &V, state: &V) -> V {
 pub(super) fn share(db: &Connection, p: &V) -> R<V> {
     let peer = p["device"].as_str().ok_or_else(bad)?;
     if p["op"] == "list" {
-        let offset = p["offset"].as_u64().unwrap_or_default();
+        let offset = i64::try_from(p["offset"].as_u64().unwrap_or_default()).map_err(|_| bad())?;
+        if offset > 100000 {
+            return Err(bad());
+        }
         let mut query = db
             .prepare("SELECT id FROM books ORDER BY id LIMIT 13 OFFSET ?")
             .map_err(fail)?;
