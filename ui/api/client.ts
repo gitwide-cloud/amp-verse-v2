@@ -1,3 +1,4 @@
+import { browserPlayer } from './web-player'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { ExportWav, WavChunk } from './lab'
@@ -73,8 +74,18 @@ async function send(message: Envelope) {
   await transmit(message)
 }
 
+let webPlayer: ReturnType<typeof browserPlayer> | undefined
 export function request(engine: string, method: string, params: Request['params']): Promise<Reply> {
   const id = nextId++
+  if (typeof location !== 'undefined' && location.protocol === 'https:' && location.port === '18793' && !nativeTransport()) {
+    if (engine === 'player') {
+      webPlayer ??= browserPlayer(new Audio(), data => receive({ kind: 'announcement', ...data }))
+      return webPlayer(id, method, params)
+    }
+    if (engine === 'library' && method === 'artwork' && params && typeof params === 'object' && 'id' in params && typeof params.id === 'string') {
+      return Promise.resolve({ id, ok: '/media/' + encodeURIComponent(params.id) + '/art' })
+    }
+  }
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject })
     send({ kind: 'request', id, engine, method, params }).catch(error => {

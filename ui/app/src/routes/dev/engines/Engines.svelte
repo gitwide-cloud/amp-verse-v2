@@ -13,6 +13,33 @@
   let filter = $state('')
   let messages = $state<Announcement[]>([])
 
+  let setup = $state<{url:string, setup:string, fingerprint:string} | null>(null)
+  let invite = $state<{link:string, qr_svg:string} | null>(null)
+  let browserCode = $state('')
+  let problem = $state('')
+  let clearCode: ReturnType<typeof setTimeout>
+  let clearInvite: ReturnType<typeof setTimeout>
+  async function pairFor(kind: 'app' | 'browser' | 'status') {
+    problem = ''
+    const status = await request('server', 'web_status', {})
+    if ('error' in status) { problem = status.error.message; return }
+    setup = status.ok as NonNullable<typeof setup>
+    if (kind === 'status') return
+    if (kind === 'app') {
+      const result = await request('server', 'pair_start', {controller:true})
+      if ('error' in result) { problem = result.error.message; return }
+      invite = result.ok as NonNullable<typeof invite>
+      clearTimeout(clearInvite)
+      clearInvite = setTimeout(() => { invite = null }, 300000)
+    } else {
+      const result = await request('server', 'web_pair_code', {})
+      if ('error' in result) { problem = result.error.message; return }
+      browserCode = (result.ok as {code:string}).code
+      clearTimeout(clearCode)
+      clearCode = setTimeout(() => { browserCode = '' }, 120000)
+    }
+  }
+
   async function refresh() {
     const result = await request('core', 'manifest', {})
     if ('error' in result) throw new Error(result.error.message)
@@ -45,6 +72,24 @@
   }
 </script>
 
+{#if engines.some(e => e.id === 'server') && ['127.0.0.1', 'localhost'].includes(location.hostname) && location.protocol === 'http:'}
+  <h1>Pair a device</h1>
+  <p>Turn on network access in the server first. Share a one-time code only with the person pairing.</p>
+  <button onclick={() => pairFor('status')}>Show web addresses</button>
+  <button onclick={() => pairFor('browser')}>New browser code</button>
+  <button onclick={() => pairFor('app')}>New Android pairing link</button>
+  {#if problem}<p role="alert">{problem}</p>{/if}
+  {#if setup}
+    <p>Certificate setup <code>{setup.setup}</code> · Player <code>{setup.url}</code></p>
+    <p>Check the CA fingerprint on your device before trusting it <code>{setup.fingerprint}</code></p>
+  {/if}
+  {#if browserCode}<p>Browser code (2 minutes) <strong>{browserCode}</strong></p>{/if}
+  {#if invite?.link}
+    <p>Scan or copy this private link within 5 minutes.</p>
+    <img alt="One-time Android pairing QR" width="250" height="250" src={'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(invite.qr_svg)} />
+    <p><input aria-label="Private pairing link" size="90" readonly value={invite.link} onclick={e => e.currentTarget.select()} /></p>
+  {/if}
+{/if}
 <h1>Engines</h1>
 <table>
   <thead><tr><th>Engine</th><th>Version</th><th>State</th></tr></thead>
