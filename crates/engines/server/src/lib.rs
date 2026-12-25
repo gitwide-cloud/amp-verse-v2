@@ -181,9 +181,12 @@ impl Server {
     fn registry(&mut self) -> Result<&mut auth::Auth> {
         self.auth.as_mut().ok_or_else(denied)
     }
-    fn web_enabled(&self,ctx:&Ctx)->bool{
-        let settings=ctx.settings().get();
-        self.host && settings["lan"]==true && settings["web"]["lan_enabled"]!=false && launcher::has_web_assets()
+    fn web_enabled(&self, ctx: &Ctx) -> bool {
+        let settings = ctx.settings().get();
+        self.host
+            && settings["lan"] == true
+            && settings["web"]["lan_enabled"] != false
+            && launcher::has_web_assets()
     }
     async fn listen(&mut self, ctx: &Ctx) -> Result<&Listener> {
         if !self.host {
@@ -219,11 +222,9 @@ impl Server {
                 certificate,
                 address,
             });
-            if self.web_enabled(ctx) {
-                // A busy HTTPS port must not take down the local admin console.
-                if self.ensure_gateway(ctx).await.is_err() {
-                    ctx.announce("server.web_status", json!({"running":false}));
-                }
+            // A busy HTTPS port must not take down the local admin console.
+            if self.web_enabled(ctx) && self.ensure_gateway(ctx).await.is_err() {
+                ctx.announce("server.web_status", json!({"running":false}));
             }
         }
         self.listener.as_ref().ok_or_else(failed)
@@ -656,15 +657,23 @@ impl Server {
             "devices" => {
                 let mut d = self.registry()?.devices();
                 if self.web.is_some() {
-                    d.as_array_mut().ok_or_else(failed)?.extend(web_server::browser_devices(&self.profile.join("engines/server"))?);
-                } else if d.is_null() {return Err(failed());}
+                    d.as_array_mut()
+                        .ok_or_else(failed)?
+                        .extend(web_server::browser_devices(
+                            &self.profile.join("engines/server"),
+                        )?);
+                } else if d.is_null() {
+                    return Err(failed());
+                }
                 Ok(d)
             }
             "revoke" => {
                 let device = parse::<DeviceId>(p)?.device;
-                if device.starts_with("browser:"){
-                    web_server::revoke_browser(&self.profile.join("engines/server"),&device)?;
-                } else {self.registry()?.revoke(&device)?;}
+                if device.starts_with("browser:") {
+                    web_server::revoke_browser(&self.profile.join("engines/server"), &device)?;
+                } else {
+                    self.registry()?.revoke(&device)?;
+                }
                 self.uploads.cancel(&device);
                 self.sessions.remove(&device);
                 self.commands.revoke(&device);
@@ -965,15 +974,21 @@ impl Server {
                 Ok(Value::Null)
             }
             "web_status" | "web_pair_code" if self.host => {
-                if !self.web_enabled(ctx) {return Err(denied());}
+                if !self.web_enabled(ctx) {
+                    return Err(denied());
+                }
                 self.ensure_gateway(ctx).await?;
-                let gateway=self.web.as_ref().ok_or_else(failed)?;
-                if m=="web_pair_code"{return gateway.pair_code()}
-                let mut address=self.listener.as_ref().ok_or_else(failed)?.address;
+                let gateway = self.web.as_ref().ok_or_else(failed)?;
+                if m == "web_pair_code" {
+                    return gateway.pair_code();
+                }
+                let mut address = self.listener.as_ref().ok_or_else(failed)?.address;
                 address.set_port(18793);
-                let mut setup=address;
+                let mut setup = address;
                 setup.set_port(18794);
-                Ok(json!({"running":true,"url":format!("https://{address}/"),"setup":format!("http://{setup}/"),"fingerprint":transport::fingerprint(gateway.root_cert())?}))
+                Ok(
+                    json!({"running":true,"url":format!("https://{address}/"),"setup":format!("http://{setup}/"),"fingerprint":transport::fingerprint(gateway.root_cert())?}),
+                )
             }
             "launcher_status" => self.launcher_status(ctx),
             "set_launcher" => self.set_launcher(ctx, p).await,

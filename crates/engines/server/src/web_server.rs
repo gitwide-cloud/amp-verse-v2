@@ -183,6 +183,16 @@ impl Site {
         let (mut parts, body) = req.into_parts();
         let forbidden = || StatusCode::FORBIDDEN.into_response();
 
+        // A link from the plain HTTP certificate page is a cross-site navigation.
+        // Keep strict Origin checks on POST, the websocket, assets and authenticated routes.
+        if parts.method == "GET"
+            && matches!(parts.uri.path(), "/" | "/web/pair")
+            && parts.uri.query().is_none()
+            && header(&parts.headers, "sec-fetch-mode") == Some("navigate")
+            && header(&parts.headers, "sec-fetch-dest") == Some("document")
+        {
+            parts.headers.remove("sec-fetch-site");
+        }
         let h = &parts.headers;
         let retire = parts.method == "DELETE" && parts.uri.path() == "/_amp/session";
         let pair = parts.uri.path() == "/web/pair";
