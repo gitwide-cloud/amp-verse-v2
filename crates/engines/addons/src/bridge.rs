@@ -467,3 +467,7 @@ async fn made_books_use_only_official_lab_with_an_active_grant() {
     }
     core.stop().await;
 }
+
+#[cfg(all(test, windows))]
+#[path = "made_test.rs"]
+mod made_test;

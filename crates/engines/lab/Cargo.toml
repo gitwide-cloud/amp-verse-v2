@@ -19,7 +19,7 @@ tempfile="3"
 tempfile="3"
 
 [target.'cfg(windows)'.dependencies]
-windows={version="0.62.2",features=["Media_MediaProperties","Media_Transcoding","Storage_Streams","Win32_System_WinRT"]}
+windows={version="0.62.2",features=["Media_MediaProperties","Media_Transcoding","Storage_Streams","Win32_System_WinRT","Win32_System_SystemInformation"]}
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 zip={version="9.10",default-features=false,features=["deflate"]}

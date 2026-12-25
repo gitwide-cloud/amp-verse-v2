@@ -20,7 +20,47 @@ use windows::{
 };
 type Result<T> = std::result::Result<T, ApiError>;
 
-fn transcode(source: &Path, destination: &Path) -> windows::core::Result<()> {
+/// The host deliberately strips all inherited environment variables. Windows
+/// resolves media components using %SystemRoot% in registered module paths.
+/// Derive this directory from the OS, never from an add-on or the parent.
+pub fn initialize_media() {
+    use std::os::windows::ffi::OsStringExt;
+    let mut dir = [0u16; 32768];
+    // SAFETY: the binding passes the length of this writable buffer.
+    let n =
+        unsafe { windows::Win32::System::SystemInformation::GetWindowsDirectoryW(Some(&mut dir)) }
+            as usize;
+    if n > 0 && n < dir.len() {
+        let root = std::ffi::OsString::from_wide(&dir[..n]);
+        // SAFETY: Windows supports changing process environment variables. The
+        // standalone calls this before starting any runtime or worker threads.
+        unsafe {
+            std::env::set_var("SystemRoot", &root);
+            std::env::set_var("windir", root);
+        }
+    }
+}
+
+// The process host gives add-ons canonical paths. StorageFile requires
+// ordinary drive or UNC names, including when the profile is on a mapped share.
+fn storage_path(path: &Path) -> Result<HSTRING> {
+    let Some(text) = path.to_str() else {
+        return Ok(HSTRING::from(path.as_os_str()));
+    };
+    let name = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        std::path::PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        std::path::PathBuf::from(rest)
+    } else {
+        return Ok(HSTRING::from(path.as_os_str()));
+    };
+    if !name.is_absolute() || name.canonicalize().map_err(|_| failed())? != path {
+        return Err(failed());
+    }
+    Ok(HSTRING::from(name.as_os_str()))
+}
+
+fn transcode(source: &HSTRING, destination: &HSTRING) -> windows::core::Result<()> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -33,8 +73,7 @@ fn transcode(source: &Path, destination: &Path) -> windows::core::Result<()> {
         RoInitialize(RO_INIT_MULTITHREADED)?;
     }
     let _guard = Apartment;
-    let open =
-        |path: &Path| StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join();
+    let open = |path: &HSTRING| StorageFile::GetFileFromPathAsync(path)?.join();
     let input = open(source)?;
     let output = open(destination)?;
     let profile = MediaEncodingProfile::CreateM4a(AudioEncodingQuality::Medium)?;
@@ -174,14 +213,17 @@ pub fn encode(
         .tempfile_in(dir)
         .map_err(|_| failed())?
         .into_temp_path();
-    let result = std::thread::scope(|s| s.spawn(|| transcode(&wav, &output)).join())
+    let source = storage_path(&wav)?;
+    let destination = storage_path(&output)?;
+    let result = std::thread::scope(|s| s.spawn(|| transcode(&source, &destination)).join())
         .map_err(|_| failed())?;
-    result.map_err(|_err| {
-        #[cfg(test)]
-        eprintln!("Windows AAC: {_err:?}");
+    result.map_err(|err| {
         ApiError::new(
             ErrorCode::Failed,
-            "Windows could not encode the audiobook as AAC.",
+            format!(
+                "Windows could not encode the audiobook as AAC (0x{:08X}).",
+                err.code().0
+            ),
         )
     })?;
     let mut file = File::options()
@@ -228,7 +270,13 @@ mod tests {
             ],
             text: vec![],
         };
-        let output = encode(temp.path(), &render, "Title", "Writer".into()).unwrap();
+        let output = encode(
+            &temp.path().canonicalize().unwrap(),
+            &render,
+            "Title",
+            "Writer".into(),
+        )
+        .unwrap();
         let book = temp.path().join("Title.m4b");
         output.persist_noclobber(&book).unwrap();
         assert_eq!(
