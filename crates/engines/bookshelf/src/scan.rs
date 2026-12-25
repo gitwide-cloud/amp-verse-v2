@@ -102,7 +102,11 @@ fn has_audio(folder: &Path) -> bool {
                     })
         })
 }
-fn collect(dir: &Path, parent: Option<String>) -> std::io::Result<Batch> {
+fn collect(
+    dir: &Path,
+    parent: Option<String>,
+    organized: &std::collections::HashSet<PathBuf>,
+) -> std::io::Result<Batch> {
     let mut children = vec![];
     let mut tracks = vec![];
     let mut records = vec![];
@@ -115,7 +119,7 @@ fn collect(dir: &Path, parent: Option<String>) -> std::io::Result<Batch> {
             children.push(path);
             continue;
         }
-        if !ty.is_file() {
+        if !ty.is_file() || organized.contains(&path) {
             continue;
         }
         let logical = amp_pcm::audio_name(&path);
@@ -259,6 +263,15 @@ fn insert_folder(
         let mut link = tx.prepare("INSERT OR IGNORE INTO book_folders VALUES(?,?)")?;
         for (data, tracks) in books {
             let id = data["book"]["id"].as_str();
+            // The scanner normally derives IDs from paths. A sorted book keeps
+            // its existing ID, even if its new folder would group it differently.
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM organized_paths WHERE book=?)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                continue;
+            }
             link.execute(rusqlite::params![id, owner])?;
             let added =
                 insert.execute(rusqlite::params![id, data.to_string(), tracks.to_string()])?;
@@ -295,11 +308,17 @@ pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
         event("failed", 0, 0, total);
         return;
     };
+    let Ok(organized) = organize::tracked(&db) else {
+        event("failed", 0, 0, total);
+        return;
+    };
+    let organized = std::sync::Arc::new(organized);
     let mut failed = false;
     while let Some((dir, parent)) = dirs.pop() {
+        let organized = organized.clone();
         let label = dir.file_name().and_then(|s| s.to_str()).map(str::to_owned);
         let Ok(Ok((children, books, siblings, skipped))) =
-            tokio::task::spawn_blocking(move || collect(&dir, parent)).await
+            tokio::task::spawn_blocking(move || collect(&dir, parent, &organized)).await
         else {
             failed = true;
             done += 1;

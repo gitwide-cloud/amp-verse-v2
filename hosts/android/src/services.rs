@@ -241,7 +241,9 @@ async fn connect(
                 .retain(|origin| matches!(origin, OriginKind::LocalUi | OriginKind::Engine));
         }
         if name == "bookshelf" {
-            manifest.methods.retain(|m| m.name != "share");
+            manifest
+                .methods
+                .retain(|m| !matches!(m.name.as_str(), "share" | "organize_transfer"));
             for spec in manifest
                 .methods
                 .iter_mut()

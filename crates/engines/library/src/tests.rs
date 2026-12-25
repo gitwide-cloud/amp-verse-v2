@@ -1767,3 +1767,76 @@ async fn dj_preview_is_read_only_and_matches_the_recording() {
     );
     e.stop().await;
 }
+
+#[tokio::test]
+async fn books_preview_plan_and_undo_use_bookshelf_without_touching_music() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let books = root.join("Books");
+    let music = root.join("Music");
+    fs::create_dir_all(books.join("Writer/Title")).unwrap();
+    fs::create_dir(&music).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), root.join("profile"));
+    c.settings().set(json!({"home":music})).unwrap();
+    let mut engine = LibraryEngine::default();
+    let page = json!({"items":[{"id":"b","root":books,"from":"Unsorted","group":true,"bytes":100,"transfer":true,
+        "tags":{"author":"Writer","title":"Title","series":null}}],"skipped":0});
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("bookshelf.organize_sources".into(), Outcome::Ok(page));
+    let options = json!({"kind":"books","mode":"sort","pattern":"{author}/{series}/{title}"});
+    let result = engine
+        .organize(&c, "organize_preview", options)
+        .await
+        .unwrap();
+    assert_eq!(result["conflicts"], 1);
+    assert_eq!(
+        result["examples"][0]["to_path"],
+        json!(books.join("Writer/Title (2)"))
+    );
+    let plan = json!({"kind":"books","scope":"all"});
+    assert_eq!(
+        engine
+            .organize(&c, "organize_plan", plan.clone())
+            .await
+            .unwrap()["unchanged"],
+        1
+    );
+    engine
+        .organize(
+            &c,
+            "set_organize_rules",
+            json!({"books":{"mode":"sort","pattern":"{author}/{series}/{title}"}}),
+        )
+        .await
+        .unwrap();
+    let run = engine.organize(&c, "organize_plan", plan).await.unwrap();
+    assert_eq!(run["moves"], 1);
+    assert!(!books.join("Writer/Title (2)").exists());
+    assert!(!music.join("Writer").exists());
+    fake.replies.lock().unwrap().insert(
+        "bookshelf.organize_transfer".into(),
+        Outcome::Ok(json!({"moved":true})),
+    );
+    engine.run_sort(&c, &run).unwrap();
+    engine
+        .sort_step(&c, &json!({"job":run["job"],"index":0}))
+        .await
+        .unwrap();
+    if let Some(task) = engine.sort_task.take() {
+        task.await.unwrap();
+    }
+    let undone = engine.undo_sorted(&c).await.unwrap().unwrap();
+    assert_eq!(undone["undone"], 1);
+    let calls = fake.calls.lock().unwrap();
+    let steps = calls
+        .iter()
+        .filter(|r| r.method == "organize_transfer")
+        .collect::<Vec<_>>();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].params["entry"]["from"], "Unsorted");
+    assert_eq!(steps[1].params["entry"]["to"], "Unsorted");
+    assert_eq!(steps[1].params["undo"], true);
+}

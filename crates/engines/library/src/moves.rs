@@ -313,7 +313,32 @@ impl LibraryEngine {
             return Ok(json!({"skipped":true,"reason":"Playback is active or unknown."}));
         }
         if book {
-            return Ok(json!({"skipped":true,"reason":"Bookshelf supports previews only."}));
+            if self.scans.running() {
+                return Ok(json!({"skipped":true}));
+            }
+            let token = record
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|n| n.to_str())
+                .ok_or_else(bad)?;
+            let result = match c
+                .ask(
+                    "bookshelf",
+                    "organize_transfer",
+                    json!({"job":token,"entry":e,"undo":undo}),
+                )
+                .await
+            {
+                Outcome::Ok(result) if result["moved"] == true => result,
+                Outcome::Ok(_) => return Ok(json!({"skipped":true})),
+                Outcome::Error(err) => return Err(err),
+            };
+            if undo {
+                fs::remove_file(record).map_err(|_| failed())?;
+            } else {
+                store(&record, &json!({"book":true}))?;
+            }
+            return Ok(result);
         }
         let i = self.index.lookup(&e.id)?;
         let loc = &self.index.locations[i];
