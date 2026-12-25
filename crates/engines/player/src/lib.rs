@@ -70,6 +70,7 @@ enum Sleep {
     Chapter(usize),
 }
 struct Mixer {
+    rolling: paired::Rolling,
     tap: Option<cast_tap::Tap>,
     ads: ads::Schedule,
     sleep: Option<Sleep>,
@@ -96,6 +97,7 @@ impl Default for Mixer {
     fn default() -> Self {
         Self {
             tap: None,
+            rolling: Default::default(),
             original: vec![],
             list: None,
             smart: false,
@@ -373,6 +375,17 @@ impl Mixer {
         }
     }
     fn changed(&mut self, ctx: &Ctx, queue: bool) {
+        if self.status == Status::Stopped && self.stream_boundary().is_none() {
+            self.rolling = paired::Rolling::default();
+        } else {
+            self.rolling.sync(
+                ctx,
+                &self.ids,
+                self.index,
+                self.settings.repeat == Repeat::All || self.smart,
+                self.status == Status::Playing,
+            );
+        }
         self.dirty = false;
         if queue {
             ctx.announce("player.queue", self.queue())
@@ -572,7 +585,8 @@ impl Player {
             )
         };
         let remote = if !resume && id.starts_with("server:") {
-            Some(episode::Stream::open_server(ctx, id.clone(), 0.).await?)
+            let cache = self.mixer.lock().unwrap().rolling.focus(&id);
+            Some(episode::Stream::open_cached(ctx, id.clone(), 0., cache).await?)
         } else {
             None
         };
@@ -962,7 +976,8 @@ impl Player {
                         if name == "set_speed" {
                             return Err(bad());
                         }
-                        episode::Stream::open_server(ctx, request.episode, seconds).await?
+                        let cache = self.mixer.lock().unwrap().rolling.focus(&request.episode);
+                        episode::Stream::open_cached(ctx, request.episode, seconds, cache).await?
                     } else {
                         episode::Stream::open_at_rate(ctx, request, rate).await?
                     };
@@ -1345,6 +1360,7 @@ impl Engine for Player {
         self.remember(None);
         let mut mixer = self.mixer.lock().unwrap();
         mixer.tap = None;
+        mixer.rolling = paired::Rolling::default();
         mixer.reset()
     }
 }
