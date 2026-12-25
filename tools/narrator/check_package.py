@@ -79,7 +79,7 @@ def check(path):
                 "Expected a native, single-platform Lab package")
         require(size == manifest["size_bytes"] + archive.getinfo("addon.json").file_size,
                 "Incorrect declared size")
-        for notice in ("libopus", "audiopus_sys", "rust-opus", "Narration"):
+        for notice in ("libopus", "opusic-sys", "rust-opus", "Narration"):
             require(archive.read(f"LICENSES/{notice}.txt").strip(), "Missing audio license")
         for name, spec in assets.items():
             if name.endswith(".txt"):

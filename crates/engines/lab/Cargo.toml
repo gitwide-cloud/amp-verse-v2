@@ -29,6 +29,5 @@ zip={version="9.10",default-features=false,features=["deflate"]}
 image={version="0.25",default-features=false,features=["jpeg","png"]}
 roxmltree="0.21"
 base64="0.22"
-opus="0.3.1"
-audiopus_sys={version="0.2.2",features=["static"]}
+opus="0.4.0"
 lopdf={version="0.48",default-features=false}
