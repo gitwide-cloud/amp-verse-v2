@@ -402,6 +402,115 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun pickDownloadFolder(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        )
+        startActivityForResult(invoke, intent, "downloadFolderPicked")
+    }
+
+    private fun folderToken(uri: android.net.Uri) =
+        "saf:" + java.util.UUID.nameUUIDFromBytes(uri.toString().toByteArray(Charsets.UTF_8))
+
+    @ActivityCallback
+    fun downloadFolderPicked(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK) return invoke.resolveObject("")
+        try {
+            val uri = requireNotNull(result.data?.data)
+            require(uri.scheme == "content" && DocumentsContract.getTreeDocumentId(uri).isNotEmpty())
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            activity.contentResolver.takePersistableUriPermission(uri, flags)
+            invoke.resolveObject(folderToken(uri))
+        } catch (_: Exception) {
+            invoke.reject("Choose a writable folder that allows permanent access.")
+        }
+    }
+
+    @Command
+    fun saveDownload(invoke: Invoke) {
+        val args = invoke.getArgs()
+        worker.execute {
+            try {
+                invoke.resolveObject(deliverDownload(args.getString("folder"), args.getLong("job"), args.getLong("index")))
+            } catch (_: Exception) {
+                invoke.reject("Could not save the download.")
+            }
+        }
+    }
+
+    private val downloadLock = Any()
+    private fun deliverDownload(folder: String, job: Long, index: Long): String = synchronized(downloadLock) {
+        val service = requireNotNull(services["downloader"])
+        fun read(offset: Long): org.json.JSONObject {
+            val params = org.json.JSONObject().put("job", job).put("index", index).put("offset", offset)
+            val request = org.json.JSONObject().put("kind", "request").put("id", 1)
+                .put("engine", "downloader").put("method", "read_completed").put("params", params)
+            val reply = requireNotNull(service.call(request.toString().toByteArray(Charsets.UTF_8)))
+            require(reply.size <= limit)
+            val part = org.json.JSONObject(String(reply, Charsets.UTF_8)).getJSONObject("ok")
+            require(part.getLong("offset") == offset)
+            return part
+        }
+
+        var part = read(0)
+        val length = part.getLong("length")
+        val name = part.getString("name")
+        require(length in 1L..9007199254740991L && name.toByteArray().size in 1..240 &&
+            !name.startsWith('.') && !name.endsWith(' ') && !name.endsWith('.') &&
+            name.none { it.isISOControl() || it in "\\/:*?\"<>|" })
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "application/octet-stream"
+        val resolver = activity.contentResolver
+        val system = folder == "downloads"
+        val destination = if (system) {
+            require(android.os.Build.VERSION.SDK_INT >= 29)
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+        } else {
+            val tree = resolver.persistedUriPermissions.first {
+                it.isReadPermission && it.isWritePermission && folderToken(it.uri) == folder
+            }.uri
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            requireNotNull(DocumentsContract.createDocument(resolver, parent, mime, name))
+        }
+        try {
+            requireNotNull(resolver.openOutputStream(destination, "w")).use { out ->
+                var offset = 0L
+                while (offset < length) {
+                    require(part.getString("name") == name && part.getLong("length") == length)
+                    val encoded = part.getString("data")
+                    require(encoded.length in 1..262144)
+                    val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                    require(bytes.isNotEmpty() && offset + bytes.size <= length)
+                    out.write(bytes)
+                    offset += bytes.size
+                    if (offset < length) part = read(offset)
+                }
+            }
+            val display = resolver.query(destination, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            } ?: name
+            if (system && android.os.Build.VERSION.SDK_INT >= 29) {
+                val publish = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                check(resolver.update(destination, publish, null, null) == 1)
+            }
+            display
+        } catch (e: Exception) {
+            if (system) resolver.delete(destination, null, null)
+            else DocumentsContract.deleteDocument(resolver, destination)
+            throw e
+        }
+    }
+
+    @Command
     fun pickFolder(invoke: Invoke) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         val start = invoke.getArgs().optString("start", "")
@@ -616,6 +725,15 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                 val message=org.json.JSONObject(args.getString("data"))
                 val result=if(target=="dj" && message.optString("method")=="load_file"){
                     opened.duplicate(message.getJSONObject("params").getString("path")).use { service.callFile(data,it) }
+                } else if (target == "lab" && message.optString("method") == "import_download") {
+                    val inbox = File(File(activity.applicationInfo.dataDir).canonicalFile, "engines/lab/inbox")
+                    val file = File(message.getJSONObject("params").getString("path"))
+                    if (file.parentFile != inbox || file.canonicalFile != file || !file.isFile) {
+                        return@execute invoke.reject("Invalid staged Lab file.")
+                    }
+                    android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use {
+                        service.callFile(data, it)
+                    }
                 } else if (target == "downloader" && message.optString("method") in setOf("inspect_source", "add_source")) {
                     val source = stagedSource
                     if (source == null || message.getJSONObject("params").getString("path") != source.absolutePath ||
