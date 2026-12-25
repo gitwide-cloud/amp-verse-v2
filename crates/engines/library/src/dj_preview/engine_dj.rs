@@ -133,6 +133,19 @@ fn markers(t: &mut Track, mut data: &[u8], rate: f64, is_loop: bool) -> R<()> {
         // Loop pads have their own bank. They must not replace hot pads 1..8.
         t.cues.push(json!({"slot":if is_loop{i+8}else{i},"position":start/rate,"kind":if is_loop{"loop"}else{"hot"},"length":end.map(|x|(x-start)/rate),"name":name,"color":format!("#{r:02X}{g:02X}{b:02X}"),"set_by":"import:engine_dj"}));
     }
+    if !is_loop && !data.is_empty() {
+        let adjusted = f64::from_be_bytes(take(&mut data)?);
+        take::<1>(&mut data)?;
+        let default = f64::from_be_bytes(take(&mut data)?);
+        if !adjusted.is_finite() || !default.is_finite() {
+            return Err(invalid());
+        }
+        let main = if adjusted >= 0. { adjusted } else { default };
+        // Leave the two pad banks available, even when some pads are currently empty.
+        if main >= 0. && !(adjusted == 0. && default == 0.) {
+            t.cues.push(json!({"slot":17,"position":main/rate,"kind":"main","name":"Main cue","set_by":"import:engine_dj"}));
+        }
+    }
     Ok(())
 }
 fn grid(mut data: &[u8]) -> R<(f64, Vec<f64>)> {
@@ -328,6 +341,16 @@ fn lists(
             return Err(invalid());
         }
     }
+    // PlaylistEntity has no rows for empty lists. A folder has children.
+    let parents = lists
+        .values()
+        .map(|(_, parent)| *parent)
+        .collect::<std::collections::HashSet<_>>();
+    for (&id, (title, _)) in &lists {
+        if id > 0 && !title.trim().is_empty() && !parents.contains(&id) {
+            entries.entry(id).or_default();
+        }
+    }
     let mut names = std::collections::HashSet::new();
     for (mut list, mut nodes) in entries {
         let mut parts = Vec::new();
@@ -352,7 +375,7 @@ fn lists(
             .keys()
             .find(|id| !links.contains(id))
             .copied()
-            .ok_or_else(invalid)?;
+            .unwrap_or(0);
         let mut paths = Vec::new();
         while current != 0 {
             let (track, next) = nodes.remove(&current).ok_or_else(invalid)?;
@@ -395,7 +418,7 @@ mod tests {
  CREATE TABLE Information(uuid TEXT); INSERT INTO Information VALUES('local');
  CREATE TABLE PlaylistEntity(id INTEGER,listId INTEGER,trackId INTEGER,nextEntityId INTEGER,databaseUuid TEXT);
  INSERT INTO Track VALUES(2,'../Contents/b.wav','B','Test',120),(3,'../Contents/a.wav','A','Test',123);
- INSERT INTO Playlist VALUES(7,'Set',0),(9,'Main',7);
+ INSERT INTO Playlist VALUES(7,'Set',0),(9,'Main',7),(11,'Later',7);
  INSERT INTO PlaylistEntity VALUES(5,9,2,0,'local'),(6,9,3,5,'local'),(8,9,3,6,'foreign');").unwrap();
         let mut grid = 48000f64.to_be_bytes().to_vec();
         grid.extend(480000f64.to_be_bytes());
@@ -417,7 +440,9 @@ mod tests {
             let enabled = u8::from(i == 0);
             loops.extend([enabled, enabled, 255, 1, 2, 3]);
         }
-        hot.extend([0; 17]);
+        hot.extend(36000f64.to_be_bytes());
+        hot.push(0);
+        hot.extend(12000f64.to_be_bytes());
         db.execute(
             "INSERT INTO PerformanceData VALUES (3,?1,?2,?3,NULL)",
             rusqlite::params![compressed(&grid), compressed(&hot), loops],
@@ -439,22 +464,62 @@ mod tests {
             let export = EngineDj.scan(root).unwrap();
             let t = &export.tracks[&key("a.wav")];
             assert_eq!(t.grids, vec![0.25]);
-            assert_eq!(t.cues.len(), 2);
+            assert_eq!(t.cues.len(), 3);
             assert_eq!(t.cues[0]["slot"], 1);
             assert_eq!(t.cues[0]["position"], 1.125);
             assert_eq!(t.cues[0]["color"], "#0102FF");
             assert_eq!(t.cues[0]["name"], "Cue");
             assert_eq!(t.cues[0]["set_by"], "import:engine_dj");
-            assert_eq!(t.cues[1]["slot"], 9);
-            assert_eq!(t.cues[1]["length"], 2.25);
+            assert_eq!(t.cues[1]["slot"], 17);
+            assert_eq!(t.cues[1]["kind"], "main");
+            assert_eq!(t.cues[1]["position"], 0.75);
+            assert_eq!(t.cues[2]["slot"], 9);
+            assert_eq!(t.cues[2]["length"], 2.25);
+            assert_eq!(export.playlists.len(), 2);
+            assert_eq!(export.playlists[1].name, "Set / Later");
+            assert!(export.playlists[1].paths.is_empty());
             assert_eq!(export.playlists[0].name, "Set / Main");
             assert_eq!(
                 export.playlists[0].paths,
                 [String::new(), key("a.wav"), key("b.wav")]
             );
         }
+        let export = EngineDj.scan(&dir).unwrap();
+        let song = Song {
+            path: tmp.path().join("Contents").join("a.wav"),
+            id: "a".into(),
+            hash: None,
+            audio: None,
+            stamp: Value::Null,
+            has_cues: false,
+        };
+        let mut result = plan(export, vec![song], &EngineDj);
+        apply::assert_roundtrip(&result["_rows"][0]);
+        destination(&mut result, Some(tmp.path()));
+        assert_eq!(result["_lists"][1]["root"], json!(tmp.path()));
+        assert_eq!(result["_lists"][1]["empty_playlist"], true);
+        let mut ambiguous = plan(EngineDj.scan(&dir).unwrap(), vec![], &EngineDj);
+        assert_eq!(ambiguous["_lists"].as_array().unwrap().len(), 1);
+        destination(&mut ambiguous, None);
+        assert_eq!(ambiguous["_lists"], json!([]));
+        assert!(ambiguous["playlists"][1]["note"].is_string());
         assert_eq!(original, fs::read(path).unwrap());
         assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+    #[test]
+    fn main_cue_fallback_and_validation() {
+        let mut data = 0u64.to_be_bytes().to_vec();
+        data.extend((-1f64).to_be_bytes());
+        data.push(0);
+        data.extend(24000f64.to_be_bytes());
+        let mut track = Track::default();
+        markers(&mut track, &data, 48000., false).unwrap();
+        assert_eq!(track.cues[0]["position"], 0.5);
+        markers(&mut track, &[0; 25], 48000., false).unwrap();
+        assert_eq!(track.cues.len(), 1);
+        assert!(markers(&mut track, &data[..24], 48000., false).is_err());
+        data[8..16].copy_from_slice(&f64::NAN.to_be_bytes());
+        assert!(markers(&mut track, &data, 48000., false).is_err());
     }
     #[test]
     fn rejects_active_cyclic_and_malformed_exports() {
