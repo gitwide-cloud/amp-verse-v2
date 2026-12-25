@@ -17,14 +17,17 @@ fn initial() -> rustls::quic::Suite {
         .quic_suite()
         .unwrap()
 }
-pub(super) fn listen(addr: SocketAddr, cfg: ServerConfig) -> Result<Endpoint, ApiError> {
-    // rustls also looks up the mandatory Initial suite when accepting a QUIC connection.
-    // AMP clients still restrict application traffic to AES-256 or ChaCha20.
+// Both rustls endpoints check for the Initial suite. Keep it last so AMP peers
+// negotiate one of the existing 256-bit suites for the stream.
+fn media_provider() -> Arc<rustls::crypto::CryptoProvider> {
     let mut tls = provider();
     Arc::make_mut(&mut tls)
         .cipher_suites
         .push(rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256);
-    let mut cfg = ServerConfig::builder_with_provider(tls)
+    tls
+}
+pub(super) fn listen(addr: SocketAddr, cfg: ServerConfig) -> Result<Endpoint, ApiError> {
+    let mut cfg = ServerConfig::builder_with_provider(media_provider())
         .with_protocol_versions(&[&TLS13])
         .map_err(|_| failed())?
         .with_no_client_auth()
@@ -121,7 +124,7 @@ async fn connect_media(addr: SocketAddr, cert: &str) -> Result<(Endpoint, Connec
     let der = CertificateDer::from(decode_cert(cert)?);
     let mut roots = RootCertStore::empty();
     roots.add(der.clone()).map_err(|_| invalid())?;
-    let mut cfg = ClientConfig::builder_with_provider(provider())
+    let mut cfg = ClientConfig::builder_with_provider(media_provider())
         .with_protocol_versions(&[&TLS13])
         .map_err(|_| failed())?
         .with_root_certificates(roots)
