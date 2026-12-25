@@ -58,6 +58,27 @@ public final class AutoBrowserTest {
             .setSearchQuery("friday night").build()).build();
         play(voice,"playlists.p");
     }
+    @Test public void savedParentAndShowVoice() throws Exception {
+        // The car restores a saved parent directly, without first fetching its root.
+        String parent="podcasts/show:feed";
+        MediaItem episode=children(parent,0).get(0);
+        assertEquals("podcasts",episode.mediaMetadata.extras.getString("amp.tab"));
+        assertEquals(parent,episode.mediaMetadata.extras.getString("amp.parent"));
+        MediaItem voice=new MediaItem.Builder().setRequestMetadata(new MediaItem.RequestMetadata.Builder()
+            .setSearchQuery("Show").build()).build();
+        play(voice,"podcasts.ep");
+        MediaItem playing=null;
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        do {
+            playing=main(()->browser.getCurrentMediaItem());
+            if(playing!=null && episode.mediaId.equals(playing.mediaId)) break;
+            Thread.sleep(25);
+        } while(System.nanoTime()<deadline);
+        assertNotNull(playing);
+        assertEquals(episode.mediaId,playing.mediaId);
+        assertEquals(Boolean.TRUE,playing.mediaMetadata.isPlayable);
+        assertEquals(4,children("root",0).size());
+    }
     @Test public void bookJumps() throws Exception {
         children("root",0);
         play(children("bookshelf",0).get(0),"bookshelf.book");

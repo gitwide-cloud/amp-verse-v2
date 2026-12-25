@@ -21,6 +21,7 @@ final class AutoPlayer extends SimpleBasePlayer {
     private PlaybackException failure;
     private String song="";
     AutoPlayer(AmpLibraryService service) { super(Looper.getMainLooper()); owner=service; }
+    String browseParent(){ return queueParent(selected); }
     boolean spoken(){return book || selected!=null && selected.spoken();}
     private static long ms(JSONObject o,String field){return (long)(1000*o.optDouble(field,0));}
     void receive(String topic,JSONObject data){
