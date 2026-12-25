@@ -60,7 +60,7 @@ async fn run(
                 .map_err(|_| failed())?,
         );
     }
-    let mut cmd = tokio::process::Command::from(amp_process::command(&worker(dir)));
+    let mut cmd = tokio::process::Command::from(amp_process::command(worker(dir)));
     let mut child = cmd
         .current_dir(dir)
         .env_clear()
