@@ -615,6 +615,12 @@ async fn paired_library_merges_audio_and_forgets_on_unpair() {
     assert_eq!(remote["id"], format!("server:{source}:elsewhere"));
     assert_eq!(remote["path"], "");
     assert_eq!(remote["on"], json!(["OFFICECOMP"]));
+    let detail = call(&mut engine, &ctx, "song", json!({"id":remote["id"]})).await;
+    assert_eq!(detail["title"], "Levels");
+    assert_eq!(detail["tags"]["artist"], "Avicii");
+    assert_eq!(detail["path"], "");
+    assert_eq!(detail["cues"], json!([]));
+    assert_eq!(detail["preparation"]["cue_in"], 0.0);
     engine.attach(&ctx, json!({})).unwrap();
     assert_eq!(engine.stats()["devices"], 1);
     assert_eq!(engine.stats()["songs"], 1);

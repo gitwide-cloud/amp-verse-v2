@@ -96,7 +96,13 @@ impl Paired {
         }
     }
     pub fn song(&self, id: &str) -> Option<Value> {
-        self.ids.get(id).map(|&i| json!(self.row(i)))
+        let track = self.track(id)?;
+        Some(json!({
+            "id": track.id, "title": track.title, "path": "", "size": track.size,
+            "tags": { "title": track.title, "artist": track.artist },
+            "cues": [],
+            "preparation": { "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }
+        }))
     }
     fn unique(&self, index: &Index, i: usize) -> bool {
         !self
