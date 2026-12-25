@@ -11,6 +11,7 @@ fn main() {
         Get::decl(&cfg),
         Rename::decl(&cfg),
         Add::decl(&cfg),
+        ReplaceSong::decl(&cfg),
         Remove::decl(&cfg),
         Move::decl(&cfg),
         CreateSmart::decl(&cfg),

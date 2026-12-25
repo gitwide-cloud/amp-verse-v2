@@ -35,6 +35,12 @@ pub struct Add {
     pub position: Option<usize>,
 }
 #[derive(Deserialize, Serialize, TS)]
+pub struct ReplaceSong {
+    pub id: String,
+    pub position: usize,
+    pub song_id: String,
+}
+#[derive(Deserialize, Serialize, TS)]
 pub struct Remove {
     pub id: String,
     pub positions: Vec<usize>,

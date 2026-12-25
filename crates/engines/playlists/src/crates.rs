@@ -183,16 +183,20 @@ pub(super) async fn dispatch(
             return Ok(json!(Members { song_ids: queue }));
         }
         "create_crate" => {}
-        "add" => {
-            let a: Add = parse(p)?;
-            let pos = a.position.unwrap_or(entries.len());
-            if pos > entries.len() || a.song_ids.iter().any(|s| s.is_empty() || s.len() > 512) {
+        "add" | "replace_song" => {
+            let (range, ids) = insertion(method, p, entries.len())?;
+            if method == "replace_song" && !matches!(entries[range.start], Entry::Song { .. }) {
                 return Err(bad());
             }
-            entries.splice(
-                pos..pos,
-                a.song_ids.into_iter().map(|id| Entry::Song { id }),
-            );
+            for id in &ids {
+                if id.is_empty() || id.len() > 512 {
+                    return Err(bad());
+                }
+                if id.starts_with("server:") {
+                    Member::server(id.clone())?;
+                }
+            }
+            entries.splice(range, ids.into_iter().map(|id| Entry::Song { id }));
         }
         "crate_add_playlist" => {
             let a: CrateAddPlaylist = parse(p)?;

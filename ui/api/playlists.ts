@@ -6,6 +6,7 @@ export type Create = { folder?: string, name: string, };
 export type Get = { id: string, limit?: number, offset?: number, };
 export type Rename = { id: string, name: string, };
 export type Add = { id: string, song_ids: Array<string>, position?: number, };
+export type ReplaceSong = { id: string, position: number, song_id: string, };
 export type Remove = { id: string, positions: Array<number>, };
 export type Move = { id: string, from: number, to: number, };
 export type CreateSmart = { folder?: string, name: string, filters: Array<Filter>, };

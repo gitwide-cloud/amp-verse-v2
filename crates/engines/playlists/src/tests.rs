@@ -235,7 +235,33 @@ async fn server_only_playlist_without_local_folders_can_play_after_restart() {
     let id = call(&ctx, "create", json!({"name":"Paired"})).await["id"].clone();
     let song = format!("server:{}:fixture", "a".repeat(64));
     call(&ctx, "add", json!({"id":id,"song_ids":[song,song]})).await;
-    call(&ctx, "remove", json!({"id":id,"positions":[1]})).await;
+    let other = format!("server:{}:other", "b".repeat(64));
+    call(&ctx, "add", json!({"id":id,"song_ids":[song]})).await;
+    call(
+        &ctx,
+        "replace_song",
+        json!({"id":id,"position":1,"song_id":other}),
+    )
+    .await;
+    assert_eq!(
+        call(&ctx, "get", json!({"id":id})).await["song_ids"],
+        json!([song, other, song])
+    );
+    for (position, replacement) in [(3, song.as_str()), (1, "server:invalid")] {
+        let req = Request {
+            id: 1,
+            engine: "playlists".parse().unwrap(),
+            method: "replace_song".into(),
+            origin: Origin::LocalUi,
+            params: json!({"id":id,"position":position,"song_id":replacement}),
+        };
+        assert!(dispatch(Playlists::default(), req, &ctx).await.is_err());
+        assert_eq!(
+            call(&ctx, "get", json!({"id":id})).await["song_ids"],
+            json!([song, other, song])
+        );
+    }
+    call(&ctx, "remove", json!({"id":id,"positions":[1,2]})).await;
     assert_eq!(
         call(&ctx, "get", json!({"id":id})).await["song_ids"],
         json!([song])
@@ -355,6 +381,12 @@ async fn crates_expand_live_smart_lists_and_never_expose_hidden_entries() {
         &c,
         "crate_add_playlist",
         json!({"id":id,"playlist_id":list["id"]}),
+    )
+    .await;
+    call(
+        &c,
+        "replace_song",
+        json!({"id":id,"position":1,"song_id":"b"}),
     )
     .await;
     let request = |method: &str, origin| Request {

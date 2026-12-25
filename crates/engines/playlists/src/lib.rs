@@ -353,18 +353,35 @@ async fn indexed(
     ask(ctx, "player", "play", json!({"queue_index":0})).await?;
     Ok(json!(Members { song_ids }))
 }
+fn insertion(
+    method: &str,
+    params: Value,
+    len: usize,
+) -> Result<(std::ops::Range<usize>, Vec<String>)> {
+    if method == "replace_song" {
+        let ReplaceSong {
+            position, song_id, ..
+        } = parse(params)?;
+        if position >= len {
+            return Err(bad());
+        }
+        return Ok((position..position + 1, vec![song_id]));
+    }
+    let Add {
+        song_ids, position, ..
+    } = parse(params)?;
+    let pos = position.unwrap_or(len);
+    if pos > len {
+        return Err(bad());
+    }
+    Ok((pos..pos, song_ids))
+}
 fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
     let (mut p, mut tracks) = store::members(root, key)?;
     match method {
         "rename" => p.name = name(parse::<Rename>(params)?.name)?,
-        "add" => {
-            let Add {
-                song_ids, position, ..
-            } = parse(params)?;
-            let pos = position.unwrap_or(tracks.len());
-            if pos > tracks.len() {
-                return Err(bad());
-            }
+        "add" | "replace_song" => {
+            let (range, song_ids) = insertion(method, params, tracks.len())?;
             let mut paths = HashMap::new();
             if song_ids.iter().any(|id| !id.starts_with("server:")) {
                 for t in scan(root)?.tracks {
@@ -385,7 +402,7 @@ fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
                     }
                 })
                 .collect::<Result<Vec<_>>>()?;
-            tracks.splice(pos..pos, add);
+            tracks.splice(range, add);
         }
         "remove" => {
             let Remove { mut positions, .. } = parse(params)?;
@@ -748,6 +765,7 @@ impl Engine for Playlists {
                 "rename",
                 "delete",
                 "add",
+                "replace_song",
                 "remove",
                 "move",
                 "create_smart",
