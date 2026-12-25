@@ -227,7 +227,16 @@ async fn remote(c: &Ctx, p: V) -> R<V> {
         Outcome::Error(e) => Err(e),
     }
 }
-async fn download(c: &Ctx, server: &str, key: &str) -> R<()> {
+fn check_space(total: u64, saved: u64, available: u64) -> R<()> {
+    if total.checked_sub(saved).ok_or_else(bad)? > available {
+        return Err(ApiError::new(
+            ErrorCode::Failed,
+            "Not enough space for this audiobook. Free some space and retry.",
+        ));
+    }
+    Ok(())
+}
+async fn download(c: &Ctx, server: &str, key: &str, saved: &mut Option<u64>) -> R<()> {
     let mut data = remote(c, json!({"op":"detail","source":server,"id":key})).await?;
     if id(&data["book"])? != key {
         return Err(bad());
@@ -262,8 +271,7 @@ async fn download(c: &Ctx, server: &str, key: &str) -> R<()> {
             .ok_or_else(bad)?;
     }
     let mut got = 0;
-    let mut progress = Instant::now();
-    let mut local = vec![];
+    let mut targets = Vec::with_capacity(list.len());
     for (i, track) in list.iter().enumerate() {
         let ext = track["ext"]
             .as_str()
@@ -277,6 +285,20 @@ async fn download(c: &Ctx, server: &str, key: &str) -> R<()> {
         let revision = format!("{:x}", Sha256::digest(format!("{server}:{track}")));
         let path = root.join(format!("{i}-{revision}.{ext}"));
         let len = track["length"].as_u64().ok_or_else(bad)?;
+        let offset = match path.symlink_metadata() {
+            Ok(m) if m.is_file() && m.len() <= len => m.len(),
+            Ok(_) => return Err(bad()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(fail(e)),
+        };
+        got += offset;
+        targets.push((path, len, offset));
+    }
+    *saved = Some(got);
+    check_space(total, got, fs2::available_space(&root).map_err(fail)?)?;
+    let mut progress = Instant::now();
+    let mut local = vec![];
+    for (i, (track, (path, len, mut offset))) in list.iter().zip(targets).enumerate() {
         if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
             return Err(bad());
         }
@@ -285,11 +307,9 @@ async fn download(c: &Ctx, server: &str, key: &str) -> R<()> {
             .append(true)
             .open(&path)
             .map_err(fail)?;
-        let mut offset = file.metadata().map_err(fail)?.len();
-        if offset > len {
+        if file.metadata().map_err(fail)?.len() != offset {
             return Err(bad());
         }
-        got += offset;
         while offset < len {
             let mobile = c.settings().get()["download_on_mobile_data"] == true;
             let chunk=remote(c,json!({"op":"read","source":server,"id":key,"track":i,"expected":track,"offset":offset,"mobile":mobile})).await?;
@@ -305,6 +325,7 @@ async fn download(c: &Ctx, server: &str, key: &str) -> R<()> {
             file.write_all(&bytes).map_err(fail)?;
             offset += bytes.len() as u64;
             got += bytes.len() as u64;
+            *saved = Some(got);
             if progress.elapsed().as_millis() >= 500 && got < total {
                 progress = Instant::now();
                 let mut state = read_state(&db, server, key)?;
@@ -449,6 +470,9 @@ impl Client {
     }
 
     pub(super) async fn enqueue(&mut self, c: &Ctx, p: &V, series: bool) -> R<V> {
+        if series && p["series"].as_str().is_none_or(|s| s.trim().is_empty()) {
+            return Err(bad());
+        }
         self.ensure_catalog(c).await?;
         while self.tasks.try_join_next().is_some() {}
         let db = open(c)?;
@@ -473,14 +497,19 @@ impl Client {
             let c = c.clone();
             let queue = self.queue.clone();
             let size = book["size"].clone();
-            self.tasks.spawn(async move{
-let _guard=queue.lock().await;
-if download(&c,&server,&key).await.is_err()&&let Ok(db)=open(&c)&&let Ok(mut state)=read_state(&db,&server,&key){
-state["offline"]=json!("failed");
-let _=save(&db,&server,&key,&state);
-c.announce("bookshelf.download",json!({"id":key,"state":"failed","size":size,"got":state["got"].as_u64().unwrap_or_default()}));
-}
-});
+            self.tasks.spawn(async move {
+                let _guard = queue.lock().await;
+                let mut saved = None;
+                if let Err(error) = download(&c, &server, &key, &mut saved).await
+                    && let Ok(db) = open(&c)
+                    && let Ok(mut state) = read_state(&db, &server, &key)
+                {
+                    state["offline"] = json!("failed");
+                    if let Some(got) = saved { state["got"] = json!(got); }
+                    let _ = save(&db, &server, &key, &state);
+                    c.announce("bookshelf.download", json!({"id":key,"state":"failed","size":size,"got":state["got"].as_u64().unwrap_or_default(),"message":error.message}));
+                }
+            });
             queued += 1;
         }
         if queued == 0 {
@@ -612,6 +641,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn storage_limit_accounts_for_resumable_bytes() {
+        assert!(check_space(100, 20, 79).is_err());
+        assert!(check_space(100, 20, 80).is_ok());
+        assert!(check_space(100, 100, 0).is_ok());
+        assert!(check_space(100, 101, 0).is_err());
+    }
     #[tokio::test]
     async fn interrupted_download_resumes_and_plays_from_phone() {
         let tmp = tempfile::tempdir().unwrap();
@@ -632,7 +668,7 @@ mod tests {
             file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
                 .unwrap();
         }
-        let data = json!({"book":{"id":key,"locked":false,"duration":32.768,"title":"Fixture"},"chapters":[{"index":0,"title":"First","start":0,"end":32.768}]});
+        let data = json!({"book":{"id":key,"locked":false,"duration":32.768,"title":"Fixture","series":"Generated"},"chapters":[{"index":0,"title":"First","start":0,"end":32.768}]});
         host.execute(
             "INSERT INTO books VALUES(?,?,?)",
             rusqlite::params![
@@ -717,7 +753,21 @@ mod tests {
             "failed"
         );
         assert!(record(shelf.db.as_ref().unwrap(), &key).is_err());
-        download(&c, &server, &key).await.unwrap();
+        assert_eq!(fake.events.lock().unwrap().last().unwrap()["got"], CHUNK);
+        shelf.stop().await;
+        shelf.start(c.clone()).await.unwrap();
+        let listing = shelf.paired.list(&c).await.unwrap();
+        assert_eq!(listing["books"][0]["offline"], "failed");
+        assert_eq!(listing["books"][0]["got"], CHUNK);
+        assert_eq!(
+            shelf
+                .paired
+                .enqueue(&c, &json!({"series":"Generated"}), true)
+                .await
+                .unwrap()["queued"],
+            1
+        );
+        shelf.paired.tasks.join_next().await.unwrap().unwrap();
         assert_eq!(
             &*fake.offsets.lock().unwrap(),
             &[0, CHUNK, CHUNK, CHUNK * 2]
@@ -742,12 +792,60 @@ mod tests {
         assert_eq!(page["books"][0]["offline"], "none");
         assert_eq!(page["books"][0]["got"], 0);
         assert_eq!(fs::read(audio).unwrap(), wav);
-        download(&c, &server, &key).await.unwrap();
+        download(&c, &server, &key, &mut None).await.unwrap();
         assert_eq!(
             shelf.paired.list(&c).await.unwrap()["books"][0]["offline"],
             "done"
         );
         assert_eq!(fake.offsets.lock().unwrap().len(), 4);
+        for n in ["2", "3"] {
+            let mut next = data.clone();
+            let next_id = n.repeat(64);
+            next["book"]["id"] = json!(next_id);
+            fake.db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO books VALUES(?,?,?)",
+                    rusqlite::params![
+                        next_id,
+                        next.to_string(),
+                        json!([{"path":path,"start":0}]).to_string()
+                    ],
+                )
+                .unwrap();
+        }
+        shelf.stop().await;
+        shelf.start(c.clone()).await.unwrap();
+        assert!(
+            shelf
+                .paired
+                .enqueue(&c, &json!({"series":" "}), true)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            shelf
+                .paired
+                .enqueue(&c, &json!({"series":"Generated"}), true)
+                .await
+                .unwrap()["queued"],
+            2
+        );
+        while let Some(result) = shelf.paired.tasks.join_next().await {
+            result.unwrap();
+        }
+        shelf.stop().await;
+        shelf.start(c.clone()).await.unwrap();
+        let listing = shelf.paired.list(&c).await.unwrap();
+        let books = listing["books"].as_array().unwrap();
+        assert_eq!(books.len(), 3);
+        assert!(
+            books
+                .iter()
+                .all(|b| b["offline"] == "done" && b["got"] == wav.len())
+        );
+        assert_eq!(fake.offsets.lock().unwrap().len(), 10);
         shelf.stop().await;
     }
 }
