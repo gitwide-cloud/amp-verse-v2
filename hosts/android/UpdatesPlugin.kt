@@ -159,7 +159,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                 setPadding(40, 16, 40, 0)
             }
             val link = android.widget.EditText(activity).apply {
-                hint = "Private pairing link"
+                hint = "IP:port or pairing link"
                 isSingleLine = true
                 isSaveEnabled = false
                 inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -168,17 +168,23 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             val address = android.widget.EditText(activity).apply {
                 hint = "Server IP (optional override)"
                 isSingleLine = true
-                setText(android.net.Uri.parse(link.text.toString()).host.orEmpty())
+                visibility = if (uri.contains("&code=")) android.view.View.VISIBLE else android.view.View.GONE
             }
             fields.addView(link)
             fields.addView(address)
             val prompt = android.app.AlertDialog.Builder(activity)
                 .setTitle("Pair AMP Verse server")
-                .setMessage("Only use a link from your own server. Check the address before pairing.")
+                .setMessage("On home Wi-Fi, enter your server’s IP and port. For VPN or extra verification, paste its private link.")
                 .setView(fields).setNegativeButton("Cancel", null).setPositiveButton("Pair", null).create()
             prompt.show()
             prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val value = link.text.toString().trim()
+                val targetLink = if (value.startsWith("ampverse://")) value else "ampverse://$value"
+                if (value.isNotEmpty() && value.length <= 350 && !value.contains("&code=")) {
+                    pairLink(org.json.JSONObject().put("link", targetLink).toString())
+                    prompt.dismiss()
+                    return@setOnClickListener
+                }
                 val parsed = android.net.Uri.parse(value)
                 if (value.length > 350 || !value.startsWith("ampverse://") || parsed.port !in 1..65535 ||
                     !parsed.isHierarchical || parsed.getQueryParameter("code")?.matches(Regex("[0-9]{8}")) != true ||
@@ -201,7 +207,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         if(intent.action!=Intent.ACTION_VIEW) return
         if (intent.data?.scheme == "ampverse") {
             intent.dataString?.takeIf { it.length <= 350 }?.let {
-                if (it == "ampverse://pair" || it.contains("&code=")) pairPrompt(it) else pairLink(it)
+                pairPrompt(it)
             }
             intent.data = null
             return

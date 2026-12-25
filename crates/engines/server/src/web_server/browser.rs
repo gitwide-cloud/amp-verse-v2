@@ -220,7 +220,7 @@ pub(super) async fn pair(site: &Site, req: axum::extract::Request, ip: IpAddr) -
     let Some(pair) = pair else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let direct = discovery::same_lan(ip);
+    let direct = discovery::easy_pair(&site.ctx, ip);
     let Some(token) = site
         .browsers
         .lock()

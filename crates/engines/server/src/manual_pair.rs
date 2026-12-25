@@ -89,7 +89,7 @@ impl ServerCertVerifier for Capture {
             .supported_schemes()
     }
 }
-pub(super) async fn certificate(address: SocketAddr, fp: &str) -> Result<String> {
+pub(super) async fn certificate(address: SocketAddr, fp: Option<&str>) -> Result<String> {
     use std::sync::Arc;
     let capture = Arc::new(Capture::default());
     let config = rustls::ClientConfig::builder_with_provider(transport::provider())
@@ -107,7 +107,7 @@ pub(super) async fn certificate(address: SocketAddr, fp: &str) -> Result<String>
             .connect(name, stream)
             .await;
         let cert = capture.0.get().ok_or_else(failed)?;
-        if format!("{:x}", Sha256::digest(cert)) != fp {
+        if fp.is_some_and(|expected| format!("{:x}", Sha256::digest(cert)) != expected) {
             return Err(ApiError::new(
                 ErrorCode::Denied,
                 "Server fingerprint does not match the invitation.",

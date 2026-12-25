@@ -35,6 +35,7 @@ pub fn register_launcher(host: std::sync::Arc<dyn LauncherHost>) {
 struct Patch {
     start_with_os: Option<bool>,
     lan_enabled: Option<bool>,
+    require_lan_code: Option<bool>,
     port: Option<u16>,
     name: Option<String>,
 }
@@ -84,7 +85,7 @@ impl Server {
         let mut status = json!({
           "state":"running","message":null,"version":snapshot["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")),
           "songs":snapshot["songs"].as_u64().unwrap_or_default(),"devices":count,"addresses":addresses,
-          "server_name":server_name,"lan_enabled":enabled,"port":port,"start_with_os":startup,
+          "server_name":server_name,"lan_enabled":enabled,"require_lan_code":ctx.settings().get()["require_lan_code"]==true,"port":port,"start_with_os":startup,
           "update":{"available":snapshot["update"].is_string(),"version":snapshot["update"]},
         });
         if self.launcher_previous != status {
@@ -98,6 +99,9 @@ impl Server {
         let change: Patch = parse(p)?;
         let before = ctx.settings().get();
         let mut cfg = before.clone();
+        if let Some(on) = change.require_lan_code {
+            cfg["require_lan_code"] = json!(on);
+        }
         let mut pending = None;
         if let Some(name) = change.name {
             let name = name.trim();
