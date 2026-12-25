@@ -1,0 +1,572 @@
+//! Paired shelf. Only opaque book IDs and track indexes cross the network.
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::{
+    fs,
+    io::{Read, Seek, SeekFrom, Write},
+    time::Instant,
+};
+type R<T> = Result<T, ApiError>;
+const CHUNK: u64 = 256 * 1024;
+pub(super) fn install(db: &Connection) -> R<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS shelf_peers(peer TEXT NOT NULL,id TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(peer,id));UPDATE shelf_peers SET state=json_set(state,'$.offline','failed') WHERE json_extract(state,'$.offline')='downloading';").map_err(fail)
+}
+fn id(p: &V) -> R<&str> {
+    p["id"]
+        .as_str()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(bad)
+}
+fn read_state(db: &Connection, peer: &str, id: &str) -> R<V> {
+    let state: Option<String> = db
+        .query_row(
+            "SELECT state FROM shelf_peers WHERE peer=? AND id=?",
+            rusqlite::params![peer, id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(fail)?;
+    serde_json::from_str(state.as_deref().unwrap_or("{}")).map_err(fail)
+}
+fn save(db: &Connection, peer: &str, id: &str, state: &V) -> R<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO shelf_peers VALUES(?,?,?)",
+        rusqlite::params![peer, id, state.to_string()],
+    )
+    .map_err(fail)?;
+    Ok(())
+}
+fn record(db: &Connection, id: &str) -> R<(V, Vec<V>)> {
+    let (data, tracks): (String, String) = db
+        .query_row("SELECT data,tracks FROM books WHERE id=?", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|_| missing())?;
+    let data: V = serde_json::from_str(&data).map_err(fail)?;
+    if data["book"]["locked"] != false {
+        return Err(missing());
+    }
+    Ok((data, serde_json::from_str(&tracks).map_err(fail)?))
+}
+
+fn description(t: &V) -> R<V> {
+    let path = Path::new(t["path"].as_str().ok_or_else(bad)?);
+    let meta = path.symlink_metadata().map_err(fail)?;
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .ok_or_else(bad)?
+        .to_ascii_lowercase();
+    if !meta.is_file()
+        || !path.is_absolute()
+        || !matches!(
+            ext.as_str(),
+            "mp3" | "aac" | "wav" | "flac" | "m4a" | "m4b" | "ogg" | "opus"
+        )
+    {
+        return Err(bad());
+    }
+    let stamp = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+    Ok(json!({"start":t["start"],"length":meta.len(),"ext":ext,"stamp":stamp}))
+}
+pub(super) fn read_track(db: &Connection, p: &V) -> R<V> {
+    let (_, tracks) = record(db, id(p)?)?;
+    let track = tracks
+        .get(p["track"].as_u64().ok_or_else(bad)? as usize)
+        .ok_or_else(bad)?;
+    let info = description(track)?;
+    let len = info["length"].as_u64().ok_or_else(bad)?;
+    let offset = p["offset"].as_u64().filter(|n| *n < len).ok_or_else(bad)?;
+    if let Some(v) = p.get("expected")
+        && v != &info
+    {
+        return Err(bad());
+    }
+    let mut data = vec![0; (len - offset).min(CHUNK) as usize];
+    let mut file = fs::File::open(track["path"].as_str().ok_or_else(bad)?).map_err(fail)?;
+    file.seek(SeekFrom::Start(offset)).map_err(fail)?;
+    file.read_exact(&mut data).map_err(fail)?;
+    Ok(json!({"offset":offset,"length":len,"data":STANDARD.encode(data)}))
+}
+fn safe_book(book: &V, state: &V) -> V {
+    let mut out = json!({});
+    for key in [
+        "id",
+        "title",
+        "author",
+        "series",
+        "series_index",
+        "kind",
+        "duration",
+        "files",
+        "chapters",
+        "locked",
+        "speed",
+        "added",
+        "narrator",
+    ] {
+        out[key] = book[key].clone();
+    }
+    out["position"] = json!(state["position"].as_f64().unwrap_or_default());
+    out["last_played"] = state["updated"].clone();
+    out["finished"] = json!(state["finished"] == true);
+    out["cover"] = json!(
+        book["cover"]
+            .as_str()
+            .filter(|s| s.starts_with("data:image/") && s.len() <= 32768)
+    );
+    out
+}
+pub(super) fn share(db: &Connection, p: &V) -> R<V> {
+    let peer = p["device"].as_str().ok_or_else(bad)?;
+    if p["op"] == "list" {
+        let offset = p["offset"].as_u64().unwrap_or_default();
+        let mut query = db
+            .prepare("SELECT id FROM books ORDER BY id LIMIT 13 OFFSET ?")
+            .map_err(fail)?;
+        let rows = query
+            .query_map([offset], |r| r.get::<_, String>(0))
+            .map_err(fail)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(fail)?;
+        let mut books = vec![];
+        for key in rows.iter().take(12) {
+            let Ok((data, tracks)) = record(db, key) else {
+                continue;
+            };
+            let mut book = safe_book(&data["book"], &read_state(db, peer, key)?);
+            book["id"] = json!(key);
+            book["size"] = json!(
+                tracks
+                    .iter()
+                    .filter_map(|t| description(t).ok()?["length"].as_u64())
+                    .sum::<u64>()
+            );
+            books.push(book);
+        }
+        return Ok(json!({"books":books,"next":(rows.len()>12).then_some(offset+12)}));
+    }
+    if p["op"] == "read" {
+        return read_track(db, p);
+    }
+    let key = id(p)?;
+    let (data, tracks) = record(db, key)?;
+    let mut state = read_state(db, peer, key)?;
+    if p["op"] == "progress" {
+        let position = p["position"]
+            .as_f64()
+            .filter(|t| *t >= 0. && Some(*t) <= data["book"]["duration"].as_f64())
+            .ok_or_else(bad)?;
+        let updated = p["updated"]
+            .as_u64()
+            .filter(|v| *v <= now() + 300)
+            .ok_or_else(bad)?;
+        if updated >= state["updated"].as_u64().unwrap_or_default() {
+            let mut marks = vec![];
+            if let Some(values) = p["marks"].as_array() {
+                for mark in values.iter().take(500) {
+                    if let (Some(at), Some(key)) = (mark["at"].as_f64(), mark["id"].as_str())
+                        && key.len() <= 64
+                        && at >= 0.
+                        && Some(at) <= data["book"]["duration"].as_f64()
+                    {
+                        marks.push(json!({"id":key,"at":at}));
+                    }
+                }
+            }
+            state = json!({"position":position,"updated":updated,"marks":marks,"finished":p["finished"]==true});
+            save(db, peer, key, &state)?;
+        }
+        return Ok(state);
+    }
+    if p["op"] != "detail" {
+        return Err(bad());
+    }
+    let tracks = tracks.iter().map(description).collect::<R<Vec<_>>>()?;
+    let book = safe_book(&data["book"], &state);
+    let chapters = data["chapters"]
+        .as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .map(|c| json!({"index":c["index"],"title":c["title"],"start":c["start"],"end":c["end"]}))
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"book":book,"chapters":chapters,"bookmarks":state["marks"].as_array().cloned().unwrap_or_default(),"tracks":tracks}),
+    )
+}
+
+async fn remote(c: &Ctx, p: V) -> R<V> {
+    match c.ask("server", "bookshelf", p).await {
+        Outcome::Ok(v) => Ok(v),
+        Outcome::Error(e) => Err(e),
+    }
+}
+async fn download(c: &Ctx, server: &str, key: &str) -> R<()> {
+    let mut data = remote(c, json!({"op":"detail","source":server,"id":key})).await?;
+    if id(&data["book"])? != key {
+        return Err(bad());
+    }
+    let db = open(c)?;
+    let tracks = data["tracks"].take();
+    let list = tracks.as_array().ok_or_else(bad)?;
+    if list.is_empty() {
+        return Err(bad());
+    }
+    let root = c.data_dir().join("bookshelf").join(key);
+    fs::create_dir_all(&root).map_err(fail)?;
+    if root.canonicalize().map_err(fail)?
+        != c.data_dir()
+            .canonicalize()
+            .map_err(fail)?
+            .join("bookshelf")
+            .join(key)
+    {
+        return Err(bad());
+    }
+    let mut total = 0u64;
+    for track in list {
+        total = total
+            .checked_add(
+                track["length"]
+                    .as_u64()
+                    .filter(|s| *s > 0)
+                    .ok_or_else(bad)?,
+            )
+            .filter(|s| *s <= 128 * 1024 * 1024 * 1024)
+            .ok_or_else(bad)?;
+    }
+    let mut got = 0;
+    let mut progress = Instant::now();
+    let mut local = vec![];
+    for (i, track) in list.iter().enumerate() {
+        let ext = track["ext"]
+            .as_str()
+            .filter(|e| {
+                matches!(
+                    *e,
+                    "mp3" | "aac" | "wav" | "flac" | "m4a" | "m4b" | "ogg" | "opus"
+                )
+            })
+            .ok_or_else(bad)?;
+        let revision = format!("{:x}", Sha256::digest(format!("{server}:{track}")));
+        let path = root.join(format!("{i}-{revision}.{ext}"));
+        let len = track["length"].as_u64().ok_or_else(bad)?;
+        if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+            return Err(bad());
+        }
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(fail)?;
+        let mut offset = file.metadata().map_err(fail)?.len();
+        if offset > len {
+            return Err(bad());
+        }
+        got += offset;
+        while offset < len {
+            let mobile = c.settings().get()["download_on_mobile_data"] == true;
+            let chunk=remote(c,json!({"op":"read","source":server,"id":key,"track":i,"expected":track,"offset":offset,"mobile":mobile})).await?;
+            if chunk["length"] != len || chunk["offset"] != offset {
+                return Err(bad());
+            }
+            let bytes = STANDARD
+                .decode(chunk["data"].as_str().ok_or_else(bad)?)
+                .map_err(fail)?;
+            if bytes.len() as u64 != (len - offset).min(CHUNK) {
+                return Err(bad());
+            }
+            file.write_all(&bytes).map_err(fail)?;
+            offset += bytes.len() as u64;
+            got += bytes.len() as u64;
+            if progress.elapsed().as_millis() >= 500 && got < total {
+                progress = Instant::now();
+                let mut state = read_state(&db, server, key)?;
+                state["got"] = json!(got);
+                save(&db, server, key, &state)?;
+                c.announce(
+                    "bookshelf.download",
+                    json!({"id":key,"state":"downloading","got":got,"size":total}),
+                );
+            }
+        }
+        file.sync_all().map_err(fail)?;
+        local.push(json!({"path":path,"start":track["start"]}));
+    }
+    let tx = db.unchecked_transaction().map_err(fail)?;
+    let inserted = tx
+        .execute(
+            "INSERT OR IGNORE INTO books VALUES(?,?,?)",
+            rusqlite::params![key, data.to_string(), json!(local).to_string()],
+        )
+        .map_err(fail)?;
+    if inserted == 0 {
+        return Err(bad());
+    }
+    let mut state = read_state(&tx, server, key)?;
+    state["got"] = json!(got);
+    state["offline"] = json!("done");
+    save(&tx, server, key, &state)?;
+    tx.commit().map_err(fail)?;
+    c.announce(
+        "bookshelf.download",
+        json!({"id":key,"state":"done","got":got,"size":total}),
+    );
+    c.announce("bookshelf.changed", json!({"id":key}));
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Client {
+    source: String,
+    pub(super) catalog: Vec<V>,
+    queue: std::sync::Arc<tokio::sync::Mutex<()>>,
+    tasks: tokio::task::JoinSet<()>,
+}
+impl Client {
+    pub(super) async fn list(&mut self, c: &Ctx) -> R<V> {
+        let db = open(c)?;
+        let mut offset = 0;
+        let mut all = vec![];
+        self.catalog.clear();
+        self.source.clear();
+        loop {
+            let page = remote(c, json!({"op":"list","offset":offset})).await?;
+            if page.is_null() {
+                return Ok(V::Null);
+            }
+            let source = page["source"]
+                .as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(bad)?;
+            if offset > 0 && self.source != source {
+                return Err(bad());
+            }
+            self.source = source.into();
+            for mut book in page["books"].as_array().ok_or_else(bad)?.clone() {
+                let key = id(&book)?.to_owned();
+                let mut state = read_state(&db, source, &key)?;
+                if let Some(change) = state.get("pending").cloned()
+                    && let Ok(reply) = remote(c, change.clone()).await
+                {
+                    state = read_state(&db, source, &key)?;
+                    if state["pending"] == change {
+                        state.as_object_mut().ok_or_else(bad)?.remove("pending");
+                        save(&db, source, &key, &state)?;
+                        book["position"] = reply["position"].clone();
+                        book["last_played"] = reply["updated"].clone();
+                    }
+                }
+                book["offline"] = json!(state["offline"].as_str().unwrap_or("none"));
+                book["got"] = json!(state["got"].as_u64().unwrap_or_default());
+                if all.len() >= 6 {
+                    book["cover"] = V::Null;
+                }
+                all.push(book);
+            }
+            let Some(next) = page["next"].as_u64() else {
+                self.catalog = all;
+                return Ok(json!({"name":page["name"],"books":self.catalog}));
+            };
+            if next <= offset || next > 100000 {
+                return Err(bad());
+            }
+            offset = next;
+        }
+    }
+    pub(super) fn enqueue(&mut self, c: &Ctx, p: &V, series: bool) -> R<V> {
+        while self.tasks.try_join_next().is_some() {}
+        let db = open(c)?;
+        let mut queued = 0;
+        for book in &self.catalog {
+            let key = id(book)?;
+            if series {
+                if !p["series"].is_string() || p["series"] != book["series"] {
+                    continue;
+                }
+            } else if key != id(p)? {
+                continue;
+            }
+            let mut state = read_state(&db, &self.source, key)?;
+            if matches!(state["offline"].as_str(), Some("done" | "downloading")) {
+                continue;
+            }
+            state["offline"] = json!("downloading");
+            save(&db, &self.source, key, &state)?;
+            let key = key.to_string();
+            let server = self.source.clone();
+            let c = c.clone();
+            let queue = self.queue.clone();
+            let size = book["size"].clone();
+            self.tasks.spawn(async move{
+let _guard=queue.lock().await;
+if download(&c,&server,&key).await.is_err()&&let Ok(db)=open(&c)&&let Ok(mut state)=read_state(&db,&server,&key){
+state["offline"]=json!("failed");
+let _=save(&db,&server,&key,&state);
+c.announce("bookshelf.download",json!({"id":key,"state":"failed","size":size,"got":state["got"].as_u64().unwrap_or_default()}));
+}
+});
+            queued += 1;
+        }
+        if queued == 0 {
+            return Err(missing());
+        }
+        Ok(json!({"queued":queued}))
+    }
+    pub(super) async fn play(&self, c: &Ctx, p: &V) -> R<V> {
+        let key = id(p)?;
+        let mut data = remote(c, json!({"op":"detail","source":self.source,"id":key})).await?;
+        if id(&data["book"])? != key {
+            return Err(bad());
+        }
+        let tracks = data["tracks"].as_array_mut().ok_or_else(bad)?;
+        for (i, track) in tracks.iter_mut().enumerate() {
+            track["path"] = json!(format!("bookstream:{}:{key}:{i}", self.source));
+        }
+        let book = &data["book"];
+        let pos = book["position"].as_f64().unwrap_or_default();
+        let seconds = if Some(pos) >= book["duration"].as_f64() {
+            0.
+        } else {
+            pos
+        };
+        Ok(
+            json!({"book":{"source":format!("book:{key}"),"title":book["title"],"duration":book["duration"],"seconds":seconds,"speed":1.0,"tracks":data["tracks"],"chapters":data["chapters"]}}),
+        )
+    }
+}
+
+impl Client {
+    pub(super) fn progress(&mut self, db: &Connection, c: &Ctx, p: &V) -> R<()> {
+        let key = id(p)?;
+        if self.source.is_empty() || !self.catalog.iter().any(|b| b["id"] == key) {
+            return Ok(());
+        }
+        let (position, marks, finished) = if let Ok((data, _)) = record(db, key) {
+            let marks = data["bookmarks"]
+                .as_array()
+                .ok_or_else(bad)?
+                .iter()
+                .map(|m| json!({"id":m["id"],"at":m["at"]}))
+                .collect::<Vec<_>>();
+            (
+                data["book"]["position"].clone(),
+                marks,
+                data["book"]["finished"] == true,
+            )
+        } else {
+            (p["position"].clone(), vec![], false)
+        };
+        if position.as_f64().is_none() {
+            return Err(bad());
+        }
+        let mut state = read_state(db, &self.source, key)?;
+        let change = json!({"op":"progress","source":self.source,"id":key,"position":position,"updated":now(),"marks":marks,"finished":finished});
+        state["pending"] = change.clone();
+        save(db, &self.source, key, &state)?;
+        let c = c.clone();
+        self.tasks.spawn(async move {
+            let _ = remote(&c, change).await;
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    struct Fixture {
+        db: Mutex<Connection>,
+        offsets: Mutex<Vec<u64>>,
+        events: Mutex<Vec<V>>,
+    }
+    #[async_trait]
+    impl Backend for Fixture {
+        fn announce(&self, _: &EngineId, topic: &str, p: V) {
+            if topic == "bookshelf.download" {
+                self.events.lock().unwrap().push(p)
+            }
+        }
+        async fn ask(&self, _: &EngineId, target: EngineId, m: &str, mut p: V) -> Outcome {
+            assert_eq!(target.as_str(), "server");
+            assert_eq!(m, "bookshelf");
+            p["device"] = json!("fixture");
+            if p["op"] == "read" {
+                let mut reads = self.offsets.lock().unwrap();
+                reads.push(p["offset"].as_u64().unwrap());
+                if reads.len() == 2 {
+                    return Outcome::error(ErrorCode::Failed, "Fixture interruption");
+                }
+            }
+            let mut out = share(&self.db.lock().unwrap(), &p).unwrap();
+            if p["op"] == "list" {
+                out["source"] = json!("a".repeat(64));
+                out["name"] = json!("Fixture");
+            }
+            Outcome::Ok(out)
+        }
+        fn get(&self, _: &EngineId) -> V {
+            json!({})
+        }
+        fn set(&self, _: &EngineId, _: V) -> R<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_download_resumes_and_plays_from_phone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Connection::open_in_memory().unwrap();
+        host.execute_batch("CREATE TABLE books(id TEXT PRIMARY KEY,data TEXT,tracks TEXT);")
+            .unwrap();
+        install(&host).unwrap();
+        let key = "1".repeat(64);
+        let mut wav=b"RIFF\x24\x00\x08\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\0\x08\0".to_vec();
+        wav.resize(524332, 0);
+        let path = tmp.path().join("audio.wav");
+        fs::write(&path, &wav).unwrap();
+        let data = json!({"book":{"id":key,"locked":false,"duration":32.768,"title":"Fixture"},"chapters":[{"index":0,"title":"First","start":0,"end":32.768}]});
+        host.execute(
+            "INSERT INTO books VALUES(?,?,?)",
+            rusqlite::params![
+                key,
+                data.to_string(),
+                json!([{"path":path,"start":0}]).to_string()
+            ],
+        )
+        .unwrap();
+        let fake = Arc::new(Fixture {
+            db: Mutex::new(host),
+            offsets: Mutex::new(vec![]),
+            events: Mutex::new(vec![]),
+        });
+        let c = Ctx::new(
+            "bookshelf".parse().unwrap(),
+            tmp.path().join("phone"),
+            fake.clone(),
+        );
+        let mut shelf = Bookshelf::default();
+        shelf.start(c.clone()).await.unwrap();
+        let page = shelf.paired.list(&c).await.unwrap();
+        assert_eq!(page["books"][0]["offline"], "none");
+        let server = "a".repeat(64);
+        assert!(download(&c, &server, &key).await.is_err());
+        assert!(record(shelf.db.as_ref().unwrap(), &key).is_err());
+        download(&c, &server, &key).await.unwrap();
+        assert_eq!(
+            &*fake.offsets.lock().unwrap(),
+            &[0, CHUNK, CHUNK, CHUNK * 2]
+        );
+        assert_eq!(fake.events.lock().unwrap().last().unwrap()["state"], "done");
+        let params = shelf.play_params(json!({"id":key}), &c, now()).unwrap();
+        let audio = params["book"]["tracks"][0]["path"].as_str().unwrap();
+        assert_eq!(fs::read(audio).unwrap(), wav);
+        assert!(lofty::read_from_path(audio).is_ok());
+        shelf.stop().await;
+    }
+}

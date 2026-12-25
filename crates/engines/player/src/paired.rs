@@ -8,6 +8,7 @@ const CHUNK: usize = 256 * 1024;
 pub(super) struct Reader {
     ctx: Ctx,
     runtime: Handle,
+    track: Option<u64>,
     source: String,
     id: String,
     length: u64,
@@ -36,6 +37,7 @@ impl Reader {
         let mut reader = Self {
             ctx: ctx.clone(),
             runtime: Handle::current(),
+            track: None,
             source: source.into(),
             id: id.into(),
             length: 0,
@@ -47,16 +49,53 @@ impl Reader {
         Ok(reader)
     }
 
+    pub async fn book(ctx: &Ctx, stream: &str) -> Result<Self, ApiError> {
+        let mut parts = stream.split(':');
+        let source = parts.next().ok_or_else(bad)?;
+        let id = parts.next().ok_or_else(bad)?;
+        let track = parts
+            .next()
+            .ok_or_else(bad)?
+            .parse::<u64>()
+            .map_err(|_| bad())?;
+        let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        if parts.next().is_some() || !valid(id) || (source != "local" && !valid(source)) {
+            return Err(bad());
+        }
+        let mut reader = Self {
+            ctx: ctx.clone(),
+            runtime: Handle::current(),
+            source: source.into(),
+            id: id.into(),
+            track: Some(track),
+            length: 0,
+            offset: 0,
+            chunk_start: 0,
+            chunk: vec![],
+        };
+        reader.fetch().await.map_err(|_| failed())?;
+        Ok(reader)
+    }
     async fn fetch(&mut self) -> io::Result<()> {
-        let Outcome::Ok(reply) = self
-            .ctx
-            .ask(
+        let (engine, method, params) = if let Some(track) = self.track {
+            let (e, m) = if self.source == "local" {
+                ("bookshelf", "read_track")
+            } else {
+                ("server", "bookshelf")
+            };
+            (
+                e,
+                m,
+                json!({"op":"read","id":self.id,"source":self.source,"track":track,"offset":self.offset}),
+            )
+        } else {
+            (
                 "server",
                 "stream_read",
                 json!({"source":self.source,"id":self.id,"offset":self.offset}),
             )
-            .await
-        else {
+        };
+        let Outcome::Ok(reply) = self.ctx.ask(engine, method, params).await else {
             return Err(io::Error::other("Server audio unavailable"));
         };
         let length = reply["length"]

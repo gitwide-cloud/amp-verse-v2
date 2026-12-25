@@ -75,7 +75,7 @@ impl Engine for Proxy {
             && let Origin::Engine { engine } = &r.origin
             && !matches!(
                 (engine.as_str(), r.method.as_str()),
-                ("player", "set_position") | ("library", "folders")
+                ("player", "set_position" | "read_track") | ("library", "folders")
             )
         {
             return Outcome::error(ErrorCode::Denied, "Access to Bookshelf was denied.");
@@ -194,6 +194,12 @@ async fn connect(
         for spec in &mut manifest.methods {
             spec.allowed
                 .retain(|origin| matches!(origin, OriginKind::LocalUi | OriginKind::Engine));
+        }
+        if name == "bookshelf" {
+            manifest.methods.retain(|m| m.name != "share");
+            if let Some(spec) = manifest.methods.iter_mut().find(|m| m.name == "read_track") {
+                spec.allowed = vec![OriginKind::Engine];
+            }
         }
         if name == "bookshelf"
             && let Some(spec) = manifest

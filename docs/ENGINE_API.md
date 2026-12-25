@@ -721,3 +721,12 @@ Android Pair server accepts IP:port, an ampverse:// short address, or an invitat
 The local host writes a new audio file under the Library engine’s inbox and calls `library.receive_download {path}` with its filename only (LocalUi, 120 seconds). The reply is `{id,pending:true}`. A durable queue submits desktop downloads to Genius. Android waits for a paired server and Wi-Fi, then calls `server.upload_song` with the local ID, content SHA-256 and paired server fingerprint. This engine-only form checks the inbox path and hash. The existing local UI form still accepts a song ID.
 
 Internal `server.upload_result {source,song_id,id}` (Library only, 130 seconds) returns the server fingerprint, song ID and analysis fields. Internal `library.inbox_update` (Library only, 120 seconds) records the receipt, checks completed analysis and rechecks the local file before applying it. Only manual or high-confidence online tags with artist and title enable organizing. Pending entries retry every 30 seconds.
+
+### Personal paired Bookshelf (#209)
+
+Bookshelf uses the signed server pairing with media access. This gives personal devices access to the server's unlocked books including those marked private for social sharing. Device revocations and explicit media denials apply. Guests, partners, circles and Companion have no route here. Local file paths, transcripts, private notes and bookmark quotes stay on the source device. Last position and bookmark times are separated by paired device in the profile's database.
+
+- `bookshelf.server_list {}` returns null without a pairing, otherwise `{name,books}` with offline status, got and size. On the server the internal `share` route returns at most 12 items per page. Local permission library.read is required for the client add-on.
+- `bookshelf.play {id,from_server:true}` streams chapters through Player using signed range reads of at most 256 KiB. Local playback still works from a completed copy.
+- `bookshelf.download {id}` and `download_series {series}` return `{queued}` after a shelf refresh. One transfer at a time writes under Bookshelf app storage. Retry after interruption resumes an unchanged track at its stored byte count. `bookshelf.download` announces ID, state, got and size.
+- `bookshelf.set_download_on_mobile_data {on}` opts into mobile data on Android. Wi-Fi is the default. The mobile data preference applies to downloads only.

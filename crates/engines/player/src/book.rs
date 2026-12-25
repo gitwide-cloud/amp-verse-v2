@@ -58,6 +58,13 @@ impl Book {
             }
         }
         for track in &b.tracks {
+            if track
+                .path
+                .to_str()
+                .is_some_and(|s| s.starts_with("bookstream:"))
+            {
+                continue;
+            }
             let ext = track
                 .path
                 .extension()
