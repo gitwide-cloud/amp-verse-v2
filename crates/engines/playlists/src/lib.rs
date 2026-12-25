@@ -743,6 +743,11 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
         .await
         .map_err(|_| failed())??;
     let audience = match &req.origin {
+        Origin::Addon { id }
+            if req.method == "list" || matches!(id.as_str(), "remote" | "discord") =>
+        {
+            Some(true)
+        }
         Origin::Engine { engine } if engine.as_str() == "server" => {
             Some(req.params["partner_public"] == true)
         }
@@ -839,6 +844,16 @@ impl Engine for Playlists {
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
                 if matches!(name,"receive_partner"|"dj_plan_list"|"dj_apply_list"){ spec.allowed=vec![OriginKind::Engine]; }
+                if name == "list" {
+                    spec.allowed.push(OriginKind::Addon);
+                    spec.permission=Some("playlists.read".into());
+                    spec.addon_doc=Some(AddonDoc{
+                        params:json!({"type":"object","additionalProperties":false}),
+                        reply:json!({"type":"array","items":{"type":"object","required":["id","name"]}}),
+                        params_example:json!({}),
+                        reply_example:json!([{"id":"example","name":"Public playlist"}]),
+                    });
+                }
                 if name == "get" {
                     spec.allowed.push(OriginKind::Addon);
                     spec.permission=Some("playlists.read".into());

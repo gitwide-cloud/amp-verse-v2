@@ -375,10 +375,13 @@ Player sends interleaved stereo PCM via Core to cast.push_pcm while outputs are 
 | --- | --- | --- |
 | pair_code | {} | {code,expires_in} for a five-minute single-use pairing challenge |
 | status | {} | {paired,guild} |
+| connect | {guild,register?} | {guild,state}. Explicit local start, with optional guild command registration |
+| gateway_status | {} | {guild,state}. Poll for connected or an error |
+| disconnect | {} | null, keeps the pairing and role rules |
 | unpair | {} | null, removes the credential and guild roles |
 | set_roles | {command,roles} | null, stores the allowed role IDs for one command. An empty list permits all roles. |
 
-See [gateway integration](DISCORD_PROGRESS.md). No LocalUi endpoint accepts a Discord identity or token.
+The new methods are LocalUi only with a 5 s deadline. Standalone Remote exports these as `remote.discord.connect`, `remote.discord.gateway_status` and `remote.discord.disconnect`. See [gateway integration](DISCORD_PROGRESS.md). No LocalUi endpoint accepts a bot token or verified member identity.
 
 ### Remote
 
@@ -444,7 +447,8 @@ An add-on must run with the base package alone. Package its own sub-engines alon
 
 ### Paired LAN control (development)
 - `server.control` accepts `ControlCommand { engine, method, params, password }` from LocalUi on a paired client (130 s). It sends a signed request over pinned TLS to the paired LAN address only. Never save the password with presets or history.
-- `remote.apply_control` accepts `{ ip, command }` only from the server engine (123 s). The transport supplies the address. The target must enable Remote and authenticate the password. Both methods return the selected action's result or error. An absent optional engine returns `not_installed`.
+- `remote.apply_control` accepts `{ ip, command, controller? }` only from Server (123 s). Server supplies the peer address and determines controller status after authentication. Other callers on the transport need Remote enabled and the control password. Local screens, add-ons and guests cannot call this internal export. An absent optional engine returns `not_installed`.
+- Standalone Remote requires `player.read` for playback status, volume and queue, `player.control` for playback changes, and `library.read` for shared song metadata. `player.settings` returns only `{volume}` to add-ons. The playlist picker requests `playlists.read` and shows public playlists. Starting one reads the public song IDs, then calls `player.set_queue` and `player.play` using the live playback grant. This path starts at the first track and does not apply saved playlist shuffle or repeat options. The Remote update needs approval for the new read permissions. Discord commands use the optional gateway described above. Voice streaming is unavailable.
 - Library supports song with an id and returns only title, artist and art (256 px PNG data URL or null). Player supports state, position, settings, queue, play, pause, stop, next, previous, seek, enqueue and set_volume. Playlists supports list and play. DJ supports state, load, play, pause, cue, sync, set_tempo, set_fader, set_crossfader, set_eq and set_filter. DJ AI supports requests, plan, skip, play_next, mix_now and remove_request. Guest and Discord commands remain separate.
 
 ### Library catalog sharing

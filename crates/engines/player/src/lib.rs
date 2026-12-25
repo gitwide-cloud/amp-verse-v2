@@ -1081,6 +1081,9 @@ impl Player {
             "state" => return Ok(m.report()),
             "position" => return Ok(json!(m.position())),
             "queue" => return Ok(json!(m.queue())),
+            "settings" if matches!(req.origin, Origin::Addon { .. }) => {
+                return Ok(json!({"volume":m.settings.volume}));
+            }
             "settings" => return Ok(json!(m.settings)),
             "pause" => {
                 if m.status == Status::Playing {
@@ -1185,6 +1188,23 @@ fn expose_to_addons(spec: &mut MethodSpec) {
             "player.control"
         }
         "pause" | "stop" | "next" | "previous" => "player.control",
+        "settings" => {
+            reply = json!({"type":"object","required":["volume"],"properties":{"volume":{"type":"number","minimum":0,"maximum":1}}});
+            reply_example = json!({"volume":0.5});
+            "player.read"
+        }
+        "set_volume" => {
+            params["properties"] = json!({"volume":{"type":"number","minimum":0,"maximum":1}});
+            params["required"] = json!(["volume"]);
+            params_example = json!({"volume":0.5});
+            "player.control"
+        }
+        "enqueue" => {
+            params["properties"] = json!({"ids":{"type":"array","items":{"type":"string","minLength":1}},"position":{"enum":["next","end"]}});
+            params["required"] = json!(["ids", "position"]);
+            params_example = json!({"ids":["example"],"position":"next"});
+            "player.control"
+        }
         "seek" => {
             params["properties"] = json!({"seconds":{"type":"number","minimum":0}});
             params["required"] = json!(["seconds"]);

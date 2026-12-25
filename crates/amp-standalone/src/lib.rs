@@ -32,6 +32,13 @@ impl Engine for Parent {
                 .map(|m| {
                     let mut s = MethodSpec::local(m);
                     s.allowed = vec![OriginKind::Engine];
+                    if matches!(
+                        (self.id.as_str(), m.as_str()),
+                        ("player", "play" | "next" | "previous" | "set_queue")
+                            | ("playlists", "play" | "list" | "get")
+                    ) {
+                        s.timeout_ms = 120000;
+                    }
                     if self.id.as_str() == "bookshelf" && m == "add_made" {
                         s.timeout_ms = made_books::TIMEOUT_MS;
                     }
@@ -46,7 +53,47 @@ impl Engine for Parent {
     async fn start(&mut self, _: Ctx) -> Result<(), ApiError> {
         Ok(())
     }
-    async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+    async fn handle(&mut self, mut r: Request, _: &Ctx) -> Outcome {
+        // A standalone controller must obtain both playlist read and playback
+        // grants. Never give playlist reads an implicit playback capability.
+        if self.id.as_str() == "playlists"
+            && r.method == "play"
+            && matches!(&r.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"))
+        {
+            r.method = "get".into();
+            r.params = json!({"id":r.params["id"]});
+            let details = match self.forward(r.clone()).await {
+                Outcome::Ok(value) => value,
+                other => return other,
+            };
+            let ids = &details["song_ids"];
+            if ids.as_array().is_none_or(Vec::is_empty) {
+                return Outcome::error(
+                    ErrorCode::NotFound,
+                    "This playlist has no available songs.",
+                );
+            }
+            // Parent is a dynamic transport adapter, not a trusted local engine.
+            // Route both operations through host Core with the same add-on identity.
+            r.engine = "player".parse().expect("static engine id");
+            r.method = "set_queue".into();
+            r.params = json!({"ids":ids,"start":0});
+            if let Outcome::Error(e) = self.forward(r.clone()).await {
+                return Outcome::Error(e);
+            }
+            r.method = "play".into();
+            r.params = json!({"queue_index":0});
+            return match self.forward(r).await {
+                Outcome::Ok(_) => Outcome::Ok(json!({"song_ids":ids})),
+                other => other,
+            };
+        }
+        self.forward(r).await
+    }
+    async fn stop(&mut self) {}
+}
+impl Parent {
+    async fn forward(&self, r: Request) -> Outcome {
         let (tx, rx) = oneshot::channel();
         if self.calls.send((r, tx)).await.is_ok()
             && let Ok(o) = rx.await
@@ -55,7 +102,6 @@ impl Engine for Parent {
         }
         Outcome::error(ErrorCode::Failed, "The host disconnected.")
     }
-    async fn stop(&mut self) {}
 }
 fn invalid() -> io::Error {
     io::Error::other("Invalid add-on session")
@@ -86,6 +132,11 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
     .await
 }
 
+fn discord_granted(params: &Value) -> bool {
+    params["grants"].as_array().is_some_and(|grants| {
+        grants.iter().any(|g| g == "discord") && grants.iter().any(|g| g == "net.internet")
+    })
+}
 fn transcript_granted(params: &Value) -> bool {
     params["grants"]
         .as_array()
@@ -113,6 +164,7 @@ async fn exchange(
         return Err(invalid());
     }
     let mut can_send_transcript = transcript_granted(&hello.params);
+    let mut can_connect_discord = discord_granted(&hello.params);
     let (core, mut calls_rx) = start(dir, &manifest, engines).await?;
     let mut events = core.subscribe();
     let mut pending = std::collections::BTreeMap::<u64, oneshot::Sender<Outcome>>::new();
@@ -141,11 +193,24 @@ async fn exchange(
            r.engine=target.parse().map_err(|_|invalid())?;
            r.method=method.to_owned();
            let router=core.clone();
-           // Only the host proxy writes this pipe. It checks the grant and exact
-           // Bookshelf identity before forwarding this private export.
+           if target=="discord" && r.method=="connect" {
+               // Serialize this decision with grant revocation on the same pipe.
+               let reply=if can_connect_discord{
+                   router.request(r,Origin::LocalUi).await
+               }else{
+                   Reply{id:r.id,outcome:Outcome::error(ErrorCode::Denied,"Allow Discord and internet access before connecting.")}
+               };
+               send(&mut output,&Envelope::Reply(reply)).await?;
+               continue;
+           }
+           // The host checks explicit caller identities before mapping private
+           // exports. Ordinary public method names never elevate a caller.
            let origin = if id=="podcasts" && r.method=="internal.transcript_ready" {
                r.method=podcast_cues::METHOD.into();
                Origin::Engine {engine:"bookshelf".parse().map_err(|_|invalid())?}
+           } else if id=="remote" && r.method=="internal.apply_control" {
+               r.method="apply_control".into();
+               Origin::Engine{engine:"server".parse().map_err(|_|invalid())?}
            } else if id=="bookshelf" && let Some(method)=r.method.strip_prefix("internal.") && made_books::method(method) {
                r.method=method.to_owned();
                Origin::Engine{engine:"lab".parse().map_err(|_|invalid())?}
@@ -155,6 +220,14 @@ async fn exchange(
         Envelope::Reply(reply)=>{if let Some(wait)=pending.remove(&reply.id){let _=wait.send(reply.outcome);}}
         Envelope::Announcement(event) if event.engine.as_str()=="addons" && event.topic=="addons.grants"=>{
             can_send_transcript=transcript_granted(&event.data);
+            let new_grant=discord_granted(&event.data);
+            if id=="remote" && can_connect_discord && !new_grant {
+                let req=Request{id:0,engine:"discord".parse().map_err(|_|invalid())?,method:"disconnect".into(),origin:Origin::LocalUi,params:json!({})};
+                if !matches!(core.request(req,Origin::LocalUi).await.outcome,Outcome::Ok(_)|Outcome::Error(ApiError{code:ErrorCode::NotInstalled,..})){
+                    return Err(invalid());
+                }
+            }
+            can_connect_discord=new_grant;
         }
         Envelope::Announcement(_)=>{}
         _=>return Err(invalid()),
@@ -196,7 +269,7 @@ async fn start(
         ("library", "song songs stats artwork"),
         (
             "player",
-            "play pause stop next previous seek queue set_queue enqueue",
+            "play pause stop next previous seek queue set_queue enqueue state position settings set_volume",
         ),
         ("playlists", "list get play"),
     ] {
