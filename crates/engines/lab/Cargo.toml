@@ -4,6 +4,7 @@ version="2.0.0-alpha.14"
 edition="2024"
 publish=false
 [dependencies]
+amp-process={path="../../amp-process"}
 amp-pcm={path="../../amp-pcm"}
 amp-lab-dsp={path="dsp"}
 amp-engine-sdk={path="../../amp-engine-sdk"}
@@ -17,3 +18,16 @@ rand="0.8"
 tempfile="3"
 [dev-dependencies]
 tempfile="3"
+
+[target.'cfg(windows)'.dependencies]
+sha2="0.10"
+winreg="0.56"
+windows={version="0.62.2",features=["Media_MediaProperties","Media_Transcoding","Storage_Streams","Win32_System_WinRT","Win32_System_SystemInformation"]}
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+zip={version="9.10",default-features=false,features=["deflate"]}
+image={version="0.25",default-features=false,features=["jpeg","png"]}
+roxmltree="0.21"
+base64="0.22"
+opus="0.4.0"
+lopdf={version="0.48",default-features=false}

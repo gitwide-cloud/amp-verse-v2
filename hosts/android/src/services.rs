@@ -165,6 +165,12 @@ fn metadata(id: &str) -> Option<Value> {
         _ => return None,
     };
     let mut info: Value = serde_json::from_str(raw).ok()?;
+    if id == "lab" {
+        info["uses"].as_object_mut()?.remove("bookshelf");
+        info["permissions"]
+            .as_array_mut()?
+            .retain(|p| p["name"] != made_books::PERMISSION);
+    }
     if id == "bookshelf" {
         // Android has no speech worker. Do not expose the desktop grant or load
         // previously bulk-granted access into the native add-on's Core policy.

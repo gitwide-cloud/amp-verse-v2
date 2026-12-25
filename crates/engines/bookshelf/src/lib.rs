@@ -23,6 +23,8 @@ mod export;
 mod folders;
 #[cfg(not(target_os = "android"))]
 mod jobs;
+#[cfg(not(target_os = "android"))]
+mod made;
 mod organize;
 mod paired;
 #[path = "../../quicktime.rs"]
@@ -116,11 +118,14 @@ impl Engine for Bookshelf {
             methods: METHODS
                 .split_whitespace()
                 .chain(
-                    "transcribe jobs job cancel"
+                    "transcribe jobs job cancel made_folder add_made"
                         .split_whitespace()
                         .filter(|_| !cfg!(target_os = "android")),
                 )
                 .map(|name| {
+                    if made_books::method(name) {
+                        return made_books::spec(name);
+                    }
                     let mut spec = MethodSpec::local(name);
                     if name == "organize_transfer" {
                         spec.timeout_ms = 540000;
@@ -182,6 +187,20 @@ impl Engine for Bookshelf {
         self.db = None;
     }
     async fn handle(&mut self, r: Request, c: &Ctx) -> Outcome {
+        #[cfg(not(target_os = "android"))]
+        if made_books::method(&r.method) {
+            if !made_books::sender(&r.origin) {
+                return Outcome::error(ErrorCode::Denied, "Only Lab can register an audiobook.");
+            }
+            let ctx = c.clone();
+            return match tokio::task::spawn_blocking(move || made::run(&ctx, &r.method, r.params))
+                .await
+            {
+                Ok(Ok(v)) => Outcome::Ok(v),
+                Ok(Err(e)) => Outcome::Error(e),
+                Err(_) => Outcome::Error(fail(())),
+            };
+        }
         if matches!(
             r.method.as_str(),
             "server_list" | "download" | "download_series"
@@ -400,7 +419,18 @@ impl Bookshelf {
                 .ok_or_else(bad)
         };
         match m {
-            "get" => return Ok(data),
+            "get" => {
+                let bytes = db
+                    .query_row(
+                        "SELECT bytes FROM shelf_completed WHERE id=?",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(fail)?;
+                paired::local_status(book, bytes);
+                return Ok(data);
+            }
             "transcript" => {
                 return transcript::page(
                     db,

@@ -1675,6 +1675,13 @@ async fn dj_preview_is_read_only_and_matches_the_recording() {
     )
     .unwrap();
     fs::write(
+        root.join("MyLists/Set.vdjfolder"),
+        format!(
+            r#"<VirtualFolder><Song FilePath="{path}"/><Song FilePath="{path}"/></VirtualFolder>"#
+        ),
+    )
+    .unwrap();
+    fs::write(
         root.join("MyLists/Smart.vdjfolder"),
         r#"<VirtualFolder Filter="artist is Band"/>"#,
     )
@@ -1718,7 +1725,8 @@ async fn dj_preview_is_read_only_and_matches_the_recording() {
     assert_eq!(t["key"], "8A");
     assert_eq!(preview["playlists"][0]["matched"], 1);
     assert_eq!(preview["crates"][0]["matched"], 1);
-    assert!(preview["playlists"][1]["note"].is_string());
+    assert_eq!(preview["playlists"][1]["name"], "Set (2)");
+    assert!(preview["playlists"][2]["note"].is_string());
     assert_eq!(
         call(&mut e, &c, "dj_import_plan", job.clone()).await,
         preview
@@ -1752,7 +1760,9 @@ async fn dj_preview_is_read_only_and_matches_the_recording() {
             .iter()
             .filter(|r| r.method == "dj_plan_list")
             .collect::<Vec<_>>();
-        assert_eq!(lists.len(), 2);
+        assert_eq!(lists.len(), 3);
+        assert_ne!(lists[1].params["key"], lists[2].params["key"]);
+        assert_eq!(lists[2].params["tracks"], json!(["One.wav", "One.wav"]));
         assert!(
             lists
                 .iter()
@@ -1768,7 +1778,7 @@ async fn dj_preview_is_read_only_and_matches_the_recording() {
             .collect::<Vec<_>>();
         assert_eq!(
             applied,
-            json!([false, false, true, true])
+            json!([false, false, false, true, true, true])
                 .as_array()
                 .unwrap()
                 .clone()

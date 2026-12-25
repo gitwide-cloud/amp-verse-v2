@@ -23,7 +23,10 @@ pub fn read(root: &Path, id: &str) -> Result<Option<Vec<u8>>, String> {
     }
     let db = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(err)?;
-    db.query_row("SELECT data FROM artwork WHERE id=?1", [id], |r| r.get(0))
+    // Enforce the same 8 MiB ceiling as save before allocating the blob.
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")
+        .map_err(err)?;
+    db.query_row("SELECT CASE WHEN length(data) BETWEEN 1 AND 8388608 THEN data END FROM artwork WHERE id=?1", [id], |r| r.get(0))
         .optional()
         .map_err(err)
 }

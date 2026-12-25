@@ -55,13 +55,28 @@ pub(super) fn quote(db: &Connection, id: &str, at: f64) -> Result<String, ApiErr
     Ok(parts.join(" ").chars().take(2000).collect())
 }
 pub(super) fn save(db: &Connection, id: &str, p: &V, ctx: &Ctx) -> Result<(), ApiError> {
+    let transaction =
+        rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
+            .map_err(fail)?;
+    let (txt, jsonfile) = stage(&transaction, id, p, ctx)?;
+    let dir = ctx.data_dir().join("transcripts");
+    txt.persist(dir.join(format!("{id}.txt"))).map_err(fail)?;
+    jsonfile
+        .persist(dir.join(format!("{id}.json")))
+        .map_err(fail)?;
+    transaction.commit().map_err(fail)
+}
+
+pub(super) fn stage(
+    db: &rusqlite::Transaction<'_>,
+    id: &str,
+    p: &V,
+    ctx: &Ctx,
+) -> Result<(tempfile::NamedTempFile, tempfile::NamedTempFile), ApiError> {
     let segments = p["segments"]
         .as_array()
         .filter(|s| !s.is_empty())
         .ok_or_else(bad)?;
-    let transaction =
-        rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
-            .map_err(fail)?;
     let raw: String = db
         .query_row("SELECT data FROM books WHERE id=?", [id], |r| r.get(0))
         .map_err(fail)?;
@@ -148,12 +163,7 @@ pub(super) fn save(db: &Connection, id: &str, p: &V, ctx: &Ctx) -> Result<(), Ap
         params![data.to_string(), id],
     )
     .map_err(fail)?;
-    txt.persist(dir.join(format!("{id}.txt"))).map_err(fail)?;
-    jsonfile
-        .persist(dir.join(format!("{id}.json")))
-        .map_err(fail)?;
-    transaction.commit().map_err(fail)?;
-    Ok(())
+    Ok((txt, jsonfile))
 }
 pub(super) fn forget(ctx: &Ctx, id: &str) -> Result<(), ApiError> {
     for ext in ["txt", "json"] {

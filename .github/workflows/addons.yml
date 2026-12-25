@@ -10,9 +10,9 @@ on:
         type: string
   push:
     branches: [main]
-    paths: ['addons/**', 'tools/addon-*.mjs', '.github/workflows/addons.yml', 'crates/amp-addon*/**', 'crates/engines/addons/**']
+    paths: ['addons/**', 'tools/addon-*.mjs', 'tools/narrator/**', 'crates/engines/lab/**', '.github/workflows/addons.yml', 'crates/amp-addon*/**', 'crates/engines/addons/**']
   pull_request:
-    paths: ['addons/**', 'tools/addon-*.mjs', '.github/workflows/addons.yml', 'crates/amp-addon*/**', 'crates/engines/addons/**']
+    paths: ['addons/**', 'tools/addon-*.mjs', 'tools/narrator/**', 'crates/engines/lab/**', '.github/workflows/addons.yml', 'crates/amp-addon*/**', 'crates/engines/addons/**']
 permissions:
   contents: read
 env:
@@ -53,7 +53,7 @@ jobs:
         with:
           node-version: 24
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libopus-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libopus-dev cmake g++ unzip
       - name: Build and validate platform package
         shell: bash
         env:
@@ -66,6 +66,12 @@ jobs:
           ext=''
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
           "target/debug/amp-addon$ext" publish "addons/$ID" --out .
+      - name: Verify the packaged Lab narrator with generated text
+        if: matrix.id == 'lab'
+        env:
+          PACKAGE: ${{ matrix.name }}
+        shell: bash
+        run: python tools/narrator/check_package.py "$PACKAGE"
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.id }}-${{ matrix.platform }}

@@ -183,6 +183,11 @@ fn collect(
         children.len() >= 2 && children.iter().filter(|p| has_audio(p)).take(2).count() == 2;
     Ok((children, records, siblings, skipped))
 }
+#[cfg(not(target_os = "android"))]
+pub(super) fn made_record(path: &Path) -> Option<(V, V)> {
+    let track = read(path.to_owned())?;
+    Some(record(path, &[track], false))
+}
 fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
     let id = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
     let first = tracks.first();

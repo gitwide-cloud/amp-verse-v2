@@ -13,6 +13,11 @@ pub(crate) const TRANSCRIPT: &str = "podcasts.transcript";
 
 pub const PERMISSIONS: &[Permission] = &[
     Permission {
+        name: "bookshelf.create",
+        allows: "Official Lab only, register locally made audiobooks with aligned text",
+        label: "Add audiobooks you make to Bookshelf",
+    },
+    Permission {
         name: TRANSCRIPT,
         allows: "Official Bookshelf only, share timed transcript cues for matching downloaded episodes",
         label: "Send transcribed episode cues to Podcasts",
@@ -166,7 +171,7 @@ mod tests {
                 assert_eq!(label(p.name).as_deref(), Some(p.label));
             }
         }
-        assert_eq!(names.len(), 23);
+        assert_eq!(names.len(), 24);
         for bad in [
             "",
             "admin",

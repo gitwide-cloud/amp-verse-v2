@@ -16,10 +16,20 @@ use std::{
     io::{BufWriter, Read, Seek, SeekFrom},
     path::Path,
 };
+#[cfg(not(target_os = "android"))]
+pub mod audiobook;
+#[cfg(not(target_os = "android"))]
+pub mod document;
 mod editor;
+#[cfg(windows)]
+pub mod m4b;
+#[cfg(not(target_os = "android"))]
+mod make;
 mod names;
 #[cfg(not(target_os = "android"))]
 pub mod narration;
+#[cfg(not(target_os = "android"))]
+pub mod voices;
 pub use names::{RecordingInfo, RecordingSource, Rename};
 mod filters;
 pub use amp_lab_dsp::deck_filters;
@@ -29,6 +39,32 @@ pub use editor::*;
 mod stem_mix;
 #[derive(Serialize, TS)]
 pub struct IdList(pub Vec<String>);
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct MakeAudiobook {
+    pub path: String,
+    pub title: String,
+    #[ts(optional=nullable)]
+    pub author: Option<String>,
+    pub voice: String,
+    pub speed: f64,
+    pub chapters_at_headings: bool,
+    pub skip_notes: bool,
+}
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct TtsPreview {
+    #[ts(optional=nullable)]
+    pub path: Option<String>,
+    pub voice: String,
+    pub speed: f64,
+}
+#[derive(Serialize, TS)]
+pub struct AudiobookQueued {
+    pub job: String,
+    pub pages: usize,
+    pub minutes: f64,
+}
 #[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ImportSong {
@@ -83,6 +119,8 @@ struct Capture {
 #[derive(Default)]
 pub struct Lab {
     capture: Option<Capture>,
+    #[cfg(not(target_os = "android"))]
+    books: make::Jobs,
 }
 fn id() -> String {
     format!("{:032x}", rand::random::<u128>())
@@ -93,13 +131,36 @@ fn check(id: &str) -> Result<(), ApiError> {
     }
     Ok(())
 }
-fn save(ctx: &Ctx, id: &str, t: &Trial) -> Result<(), ApiError> {
+async fn save(ctx: &Ctx, id: &str, t: &Trial) -> Result<(), ApiError> {
     let mut tmp = tempfile::NamedTempFile::new_in(ctx.data_dir()).map_err(|_| failed())?;
     serde_json::to_writer(&mut tmp, t).map_err(|_| failed())?;
     tmp.as_file().sync_all().map_err(|_| failed())?;
-    tmp.persist(ctx.data_dir().join(format!("{id}.json")))
-        .map_err(|_| failed())?;
-    Ok(())
+    persist_trial(
+        tmp.into_temp_path(),
+        &ctx.data_dir().join(format!("{id}.json")),
+    )
+    .await
+}
+
+async fn persist_trial(tmp: tempfile::TempPath, path: &Path) -> Result<(), ApiError> {
+    // Windows SMB can briefly deny replacement after the prior read closes.
+    // Preserve the synced temp file and the previous trial across retries.
+    #[cfg(windows)]
+    let tmp = {
+        let mut pending = tmp;
+        for delay in [10, 20, 40, 80, 160] {
+            match pending.persist(path) {
+                Ok(()) => return Ok(()),
+                Err(e) if matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                    pending = e.path;
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                Err(_) => return Err(failed()),
+            }
+        }
+        pending
+    };
+    tmp.persist(path).map_err(|_| failed())
 }
 impl Capture {
     fn new(dir: &Path) -> Result<Self, ApiError> {
@@ -317,7 +378,8 @@ impl Lab {
                         votes: vec![],
                         heard: 0,
                     },
-                )?;
+                )
+                .await?;
                 Ok(json!(Test { test }))
             }
             "ab_test_vote" | "ab_test_results" | "ab_test_audio" => {
@@ -358,7 +420,7 @@ impl Lab {
                     let bit = if a { 1 } else { 2 };
                     if t.heard & bit == 0 {
                         t.heard |= bit;
-                        save(ctx, &test, &t)?;
+                        save(ctx, &test, &t).await?;
                     }
                     return Ok(audio);
                 }
@@ -375,7 +437,7 @@ impl Lab {
                         _ => return Err(bad()),
                     };
                     t.votes.push(if a ^ swap { "a" } else { "b" }.into());
-                    save(ctx, &test, &t)?;
+                    save(ctx, &test, &t).await?;
                 }
                 if t.votes.len() < n || m == "ab_test_vote" {
                     return Ok(
@@ -402,6 +464,20 @@ impl Engine for Lab {
                     allowed: vec![OriginKind::LocalUi, OriginKind::Engine],
                     ..MethodSpec::local("filters")
                 },
+                #[cfg(not(target_os = "android"))]
+                MethodSpec::local("tts_voices"),
+                #[cfg(not(target_os = "android"))]
+                MethodSpec {
+                    timeout_ms: 360000,
+                    ..MethodSpec::local("tts_preview")
+                },
+                #[cfg(not(target_os = "android"))]
+                MethodSpec {
+                    timeout_ms: 360000,
+                    ..MethodSpec::local("make_audiobook")
+                },
+                #[cfg(not(target_os = "android"))]
+                MethodSpec::local("cancel"),
                 MethodSpec::local("record_start"),
                 MethodSpec::local("push_pcm"),
                 MethodSpec::local("record_stop"),
@@ -438,16 +514,31 @@ impl Engine for Lab {
                 MethodSpec::local("ab_test_vote"),
                 MethodSpec::local("ab_test_results"),
             ],
-            topics: vec![],
+            topics: vec![
+                #[cfg(not(target_os = "android"))]
+                "lab.job".into(),
+            ],
             module: Some("lab".parse().unwrap()),
             topic_permissions: Default::default(),
             depends_on: vec!["lab.filters".parse().unwrap()],
         }
     }
     async fn start(&mut self, _ctx: Ctx) -> Result<(), ApiError> {
+        #[cfg(windows)]
+        self.books.resume(_ctx);
         Ok(())
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
+        #[cfg(not(target_os = "android"))]
+        if matches!(
+            r.method.as_str(),
+            "make_audiobook" | "tts_preview" | "tts_voices" | "cancel"
+        ) {
+            return match self.books.request(ctx, &r.method, r.params).await {
+                Ok(data) => Outcome::Ok(data),
+                Err(e) => Outcome::Error(e),
+            };
+        }
         if r.method == "filters" {
             if !matches!(r.origin, Origin::LocalUi)
                 && !matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="dj")
@@ -474,7 +565,12 @@ impl Engine for Lab {
             Err(e) => Outcome::Error(e),
         }
     }
-    async fn stop(&mut self) {}
+    async fn stop(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.books = Default::default();
+        }
+    }
 }
 #[cfg(test)]
 mod tests;

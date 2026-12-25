@@ -28,7 +28,7 @@ impl Plan {
     pub const CHAPTER_PAUSE_MS: u32 = 1200;
 }
 
-fn heading(line: &str) -> Option<&str> {
+pub(super) fn heading(line: &str) -> Option<&str> {
     let hashes = line.len() - line.trim_start_matches('#').len();
     if (1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace) {
         return Some(line[hashes..].trim().trim_end_matches('#').trim());
