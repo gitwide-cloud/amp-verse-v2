@@ -113,6 +113,52 @@ fn revision_digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
+// A preparation record only carries the content key. Directory sidecars and
+// other songs' artwork are shared assets, never a single move's property.
+fn carry_artwork(e: &Move, prep: &data::Preparation) -> R<()> {
+    if e.root == e.destination {
+        return Ok(());
+    }
+    let Some(id) = prep
+        .extensions
+        .get("artwork_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let read = |root: &Path| -> R<Option<Vec<u8>>> {
+        let relative = Path::new("ampdj/artwork.ampdb");
+        if !root.join(relative).try_exists().map_err(|_| failed())? {
+            return Ok(None);
+        }
+        journal::checked(root, relative, false)?;
+        let bytes = data::artwork::read(root, id).map_err(|_| failed())?;
+        if bytes.as_deref().is_some_and(|b| revision_digest(b) != id) {
+            return Err(failed());
+        }
+        Ok(bytes)
+    };
+    if read(&e.destination)?.is_some() {
+        return Ok(());
+    }
+    let bytes = read(&e.root)?.ok_or_else(missing)?;
+    journal::checked(
+        &e.destination,
+        Path::new("ampdj/artwork.ampdb"),
+        !e.destination
+            .join("ampdj/artwork.ampdb")
+            .try_exists()
+            .map_err(|_| failed())?,
+    )?;
+    if data::artwork::save(&e.destination, &bytes).map_err(|_| failed())? != id
+        || read(&e.destination)?.is_none()
+    {
+        return Err(failed());
+    }
+    Ok(())
+}
+
 fn revision(path: &Path) -> Option<String> {
     data::preparation::revision(path)
         .as_deref()
@@ -332,6 +378,7 @@ fn recover_publication(e: &Move, record: &Path) -> R<bool> {
     }
     let target = journal::checked(&e.destination, &e.to, false)?;
     verify(&target, &row.published_id, &row.hash)?;
+    carry_artwork(e, &intended)?;
     intended.extensions.remove("_amp_sync");
     intended
         .extensions
@@ -391,6 +438,7 @@ fn publish(e: &Move, copy: Copy, undo: bool) -> R<data::Preparation> {
         fs::remove_file(record).map_err(|_| failed())?;
         return Ok(prev);
     }
+    carry_artwork(e, &preparation)?;
     // Close the writer before measuring identity. SMB can assign a provisional
     // index while the create handle remains open across a rename.
     let stage = stage.into_temp_path();
@@ -477,7 +525,15 @@ fn resume(e: &Move, record: &Path) -> R<data::Preparation> {
         {
             return Err(failed());
         }
+        carry_artwork(e, &prep)?;
         if !e.copy {
+            if identity(&source)? != row.original_id
+                || identity(&target)? != row.published_id
+                || revision(&source) != row.original_metadata
+                || revision(&target) != row.published_metadata
+            {
+                return Err(failed());
+            }
             fs::remove_file(source).map_err(|_| failed())?
         }
     } else if e.copy {
@@ -811,6 +867,81 @@ mod tests {
             .unwrap();
         }
     }
+    #[test]
+    fn cross_root_artwork_follows_copy_move_and_recovery_without_claiming_sidecars() {
+        for (copy, recovery) in [(true, false), (false, false), (false, true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut e, record) = fixture(temp.path());
+            e.copy = copy;
+            data::storage::register(&e.root);
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(4, 4)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let bytes = png.into_inner();
+            let id = data::artwork::save(&e.root, &bytes).unwrap();
+            let mut prep = data::Preparation::default();
+            prep.extensions.insert("artwork_id".into(), json!(id));
+            data::preparation::save(&e.root, &e.from, &prep).unwrap();
+            let source_cover = e.root.join("cover.png");
+            let target_cover = e.destination.join("cover.png");
+            fs::write(&source_cover, &bytes).unwrap();
+            fs::write(&target_cover, b"other album").unwrap();
+            if recovery {
+                interrupted(&e, &record, true);
+                assert!(recover_publication(&e, &record).unwrap());
+                resume(&e, &record).unwrap();
+            } else {
+                let staged = stage(&e, record.clone(), false).unwrap();
+                publish(&e, staged, false).unwrap();
+            }
+            assert_eq!(e.root.join(&e.from).exists(), copy);
+            assert_eq!(
+                data::preparation::load(&e.destination.join(&e.to))
+                    .unwrap()
+                    .extensions["artwork_id"],
+                id
+            );
+            assert_eq!(
+                data::artwork::read(&e.destination, &id).unwrap().unwrap(),
+                bytes
+            );
+            let store = e.destination.join("ampdj/artwork.ampdb");
+            let stamp = identity(&store).unwrap();
+            carry_artwork(&e, &prep).unwrap();
+            assert_eq!(identity(&store).unwrap(), stamp);
+            let undo = reverse(&e);
+            let staged = stage(&undo, record, true).unwrap();
+            publish(&undo, staged, true).unwrap();
+            assert_eq!(data::artwork::read(&e.root, &id).unwrap().unwrap(), bytes);
+            assert_eq!(fs::read(source_cover).unwrap(), bytes);
+            assert_eq!(fs::read(target_cover).unwrap(), b"other album");
+            assert!(e.root.join(&e.from).exists());
+            assert!(!e.destination.join(&e.to).exists());
+        }
+    }
+    #[test]
+    fn corrupt_artwork_cannot_retire_the_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut e, record) = fixture(temp.path());
+        e.copy = false;
+        data::storage::register(&e.root);
+        let id = data::artwork::save(&e.root, b"expected").unwrap();
+        let mut prep = data::Preparation::default();
+        prep.extensions.insert("artwork_id".into(), json!(id));
+        data::preparation::save(&e.root, &e.from, &prep).unwrap();
+        let db = rusqlite::Connection::open(e.root.join("ampdj/artwork.ampdb")).unwrap();
+        db.execute("UPDATE artwork SET data=?1", [b"changed".as_slice()])
+            .unwrap();
+        drop(db);
+        let staged = stage(&e, record.clone(), false).unwrap();
+        assert!(publish(&e, staged, false).is_err());
+        assert!(!record.exists());
+        assert!(e.root.join(&e.from).exists());
+        assert!(!e.destination.join(&e.to).exists());
+        assert!(data::artwork::read(&e.destination, &id).unwrap().is_none());
+    }
+
     #[test]
     fn retry_pre_receipt_at_either_publication_boundary() {
         for saved in [false, true] {

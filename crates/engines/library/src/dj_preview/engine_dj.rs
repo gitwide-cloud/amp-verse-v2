@@ -351,7 +351,6 @@ fn lists(
             entries.entry(id).or_default();
         }
     }
-    let mut names = std::collections::HashSet::new();
     for (mut list, mut nodes) in entries {
         let mut parts = Vec::new();
         while list != 0 {
@@ -364,7 +363,7 @@ fn lists(
         }
         parts.reverse();
         let name = parts.join(" / ");
-        if name.is_empty() || name.len() > 1024 || !names.insert(name.clone()) {
+        if name.is_empty() || name.len() > 1024 {
             return Err(invalid());
         }
         let links = nodes

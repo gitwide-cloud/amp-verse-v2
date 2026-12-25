@@ -290,17 +290,22 @@ impl DjSource for Serato {
         }
         let crates = root.join("Subcrates");
         if crates.try_exists().map_err(|_| invalid())? && plain(&crates)?.is_dir() {
+            let mut files = Vec::new();
             for entry in fs::read_dir(crates).map_err(|_| invalid())? {
                 let path = entry.map_err(|_| invalid())?.path();
                 if path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("crate"))
                 {
-                    if out.crates.len() >= 4096 {
+                    if files.len() >= 4096 {
                         return Err(invalid());
                     }
-                    load(&path, &mut budget, &mut out, true)?
+                    files.push(path);
                 }
+            }
+            files.sort_unstable();
+            for path in files {
+                load(&path, &mut budget, &mut out, true)?
             }
         }
         if !found && out.crates.is_empty() {

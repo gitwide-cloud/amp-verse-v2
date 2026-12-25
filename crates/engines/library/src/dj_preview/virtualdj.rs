@@ -131,8 +131,17 @@ fn entries(
     if depth > 8 || !plain(dir)?.is_dir() {
         return Err(invalid());
     }
+    // Keep duplicate-name ordinals stable when filesystem order changes.
+    let mut files = Vec::new();
     for entry in fs::read_dir(dir).map_err(|_| missing())? {
         let file = entry.map_err(|_| failed())?.path();
+        if files.len() >= 4096 {
+            return Err(invalid());
+        }
+        files.push(file);
+    }
+    files.sort_unstable();
+    for file in files {
         if plain(&file)?.is_dir() {
             budget.files = budget.files.checked_sub(1).ok_or_else(invalid)?;
             entries(budget, &file, export, crate_folder, depth + 1)?;
