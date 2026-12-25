@@ -1,0 +1,299 @@
+use super::*;
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File},
+    io::{BufReader, Read, Seek, SeekFrom, Write},
+    path::Path,
+};
+const MAX_PACKAGE: u64 = 64 * 1024 * 1024;
+const MAX_ENTRIES: usize = 1024;
+const INVALID: &str = "Choose a valid single-disk source ZIP or folder.";
+const LARGE: &str = "Use at most 64 MiB and 1024 source entries.";
+const UNSAFE: &str = "Remove unsafe paths, links, duplicate names or special files.";
+const MANIFEST: &str = "Check provider.json and the program or script it names.";
+const WRITE: &str = "Could not save the source in this profile.";
+type Check<T> = Result<T, &'static str>;
+pub(super) fn error(message: &'static str) -> ApiError {
+    ApiError::new(
+        if message == WRITE {
+            ErrorCode::Failed
+        } else {
+            ErrorCode::BadParams
+        },
+        message,
+    )
+}
+
+#[derive(Deserialize, TS)]
+pub struct SourcePath {
+    pub path: String,
+}
+#[derive(Serialize, TS)]
+pub struct SourceReview {
+    pub name: String,
+    pub description: String,
+    pub hosts: Vec<String>,
+    pub runtime: String,
+    pub files: usize,
+    pub size: usize,
+}
+pub(super) struct Snapshot {
+    pub path: String,
+    pub review: SourceReview,
+    files: BTreeMap<String, Vec<u8>>,
+    entry: String,
+}
+
+fn safe(path: &str) -> bool {
+    path.len() <= 240
+        && path.split('/').count() <= 16
+        && path.split('/').all(|s| {
+            let stem = s
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim_end()
+                .to_ascii_uppercase();
+            !s.is_empty()
+                && !s.ends_with([' ', '.'])
+                && s.bytes()
+                    .all(|b| (32..127).contains(&b) && !br#"<>:"\|?*~"#.contains(&b))
+                && !matches!(
+                    stem.as_str(),
+                    "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                )
+                && !((stem.starts_with("LPT") || stem.starts_with("COM"))
+                    && stem.len() == 4
+                    && stem.as_bytes()[3].is_ascii_digit())
+        })
+}
+#[derive(Default)]
+struct Files {
+    seen: HashSet<String>,
+    size: u64,
+    items: BTreeMap<String, Vec<u8>>,
+}
+impl Files {
+    fn check(&mut self, name: &str) -> Check<()> {
+        if !safe(name) || !self.seen.insert(name.to_ascii_lowercase()) {
+            return Err(UNSAFE);
+        }
+        if self.seen.len() > MAX_ENTRIES {
+            return Err(LARGE);
+        }
+        Ok(())
+    }
+    fn read(&mut self, name: &str, input: impl Read, len: u64) -> Check<()> {
+        self.size = self
+            .size
+            .checked_add(len)
+            .filter(|n| *n <= MAX_PACKAGE)
+            .ok_or(LARGE)?;
+        if name.rsplit('/').next() == Some("provider.json") && len > 65536 {
+            return Err(MANIFEST);
+        }
+        let mut data = Vec::with_capacity(len as usize);
+        input
+            .take(len + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| INVALID)?;
+        if data.len() as u64 != len {
+            return Err(INVALID);
+        }
+        self.items.insert(name.into(), data);
+        Ok(())
+    }
+    fn folder(&mut self, root: &Path, prefix: &str) -> Check<()> {
+        for f in fs::read_dir(root).map_err(|_| INVALID)? {
+            let f = f.map_err(|_| INVALID)?;
+            let name = format!("{}{}", prefix, f.file_name().to_str().ok_or(UNSAFE)?);
+            self.check(&name)?;
+            let meta = metadata(&f.path())?;
+            if meta.is_dir() {
+                self.folder(&f.path(), &format!("{name}/"))?;
+            } else {
+                self.read(
+                    &name,
+                    File::open(f.path()).map_err(|_| INVALID)?,
+                    meta.len(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+    fn archive(&mut self, path: &Path) -> Check<()> {
+        let mut reader = BufReader::new(File::open(path).map_err(|_| INVALID)?);
+        let n = count(&mut reader)?;
+        let mut archive = zip::ZipArchive::new(reader).map_err(|_| INVALID)?;
+        if archive.len() != n || archive.has_overlapping_files().map_err(|_| INVALID)? {
+            return Err(UNSAFE);
+        }
+        for i in 0..n {
+            let file = archive.by_index(i).map_err(|_| INVALID)?;
+            let full = file.name().map_err(|_| INVALID)?.to_string();
+            let name = full.strip_suffix('/').unwrap_or(&full);
+            self.check(name)?;
+            let kind = file.unix_mode().unwrap_or(0) & 0o170000;
+            if file.name_raw() != full.as_bytes()
+                || file.is_symlink()
+                || (kind != 0 && kind != if file.is_dir() { 0o040000 } else { 0o100000 })
+            {
+                return Err(UNSAFE);
+            }
+            let len = file.size();
+            if file.is_dir() {
+                if len != 0 {
+                    return Err(INVALID);
+                }
+            } else {
+                self.read(name, file, len)?
+            }
+        }
+        Ok(())
+    }
+}
+fn metadata(path: &Path) -> Check<fs::Metadata> {
+    let m = fs::symlink_metadata(path).map_err(|_| INVALID)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return Err(UNSAFE);
+        }
+    }
+    if !m.is_file() && !m.is_dir() {
+        return Err(UNSAFE);
+    }
+    Ok(m)
+}
+// ZIP's name index collapses exact duplicates. Check the original count before opening entries.
+fn count<R: Read + Seek>(r: &mut R) -> Check<usize> {
+    let size = r.seek(SeekFrom::End(0)).map_err(|_| INVALID)?;
+    if size > MAX_PACKAGE {
+        return Err(LARGE);
+    }
+    let mut tail = vec![0; size.min(65535 + 22) as usize];
+    r.seek(SeekFrom::End(-(tail.len() as i64)))
+        .map_err(|_| INVALID)?;
+    r.read_exact(&mut tail).map_err(|_| INVALID)?;
+    let i = tail
+        .windows(22)
+        .rposition(|w| w.starts_with(b"PK\x05\x06"))
+        .ok_or(INVALID)?;
+    let end = &tail[i..];
+    let word = |i| u16::from_le_bytes([end[i], end[i + 1]]) as usize;
+    if word(20) + 22 != end.len() || word(4) != 0 || word(6) != 0 || word(8) != word(10) {
+        return Err(INVALID);
+    }
+    if word(10) > MAX_ENTRIES {
+        return Err(LARGE);
+    }
+    Ok(word(10))
+}
+
+pub(super) fn inspect(path: String) -> Check<Snapshot> {
+    let input = Path::new(&path);
+    if !input.is_absolute() {
+        return Err(INVALID);
+    }
+    let mut files = Files::default();
+    if metadata(input)?.is_dir() {
+        files.folder(input, "")?
+    } else if input
+        .extension()
+        .is_some_and(|v| v.eq_ignore_ascii_case("zip"))
+    {
+        files.archive(input)?
+    } else {
+        return Err(INVALID);
+    }
+    let mut roots = files.items.keys().filter_map(|name| {
+        name.strip_suffix("provider.json")
+            .filter(|p| p.is_empty() || p.ends_with('/'))
+    });
+    let root = roots.next().ok_or(MANIFEST)?.to_owned();
+    if roots.next().is_some() || root.matches('/').count() > 1 {
+        return Err(MANIFEST);
+    }
+    let items = files
+        .items
+        .into_iter()
+        .map(|(name, data)| Ok((name.strip_prefix(&root).ok_or(MANIFEST)?.to_string(), data)))
+        .collect::<Check<BTreeMap<_, _>>>()?;
+    let m: provider::Manifest =
+        serde_json::from_slice(&items["provider.json"]).map_err(|_| MANIFEST)?;
+    if !m.valid()
+        || !safe(&m.name)
+        || m.hosts
+            .iter()
+            .any(|h| h.is_empty() || h.chars().any(|c| c.is_whitespace() || c.is_control()))
+    {
+        return Err(MANIFEST);
+    }
+    let python = m.amp_runtime.is_some();
+    let run = m.run.get(usize::from(python)).ok_or(MANIFEST)?;
+    let mut entry = run.strip_prefix("./").unwrap_or(run).to_string();
+    if !safe(&entry) || entry.starts_with('-') {
+        return Err(MANIFEST);
+    }
+    if cfg!(windows) && !python && Path::new(&entry).extension().is_none() {
+        entry.push_str(".exe")
+    }
+    if !items.contains_key(&entry)
+        || (python && !entry.ends_with(".py"))
+        || (!python && cfg!(windows) && !entry.to_ascii_lowercase().ends_with(".exe"))
+    {
+        return Err(MANIFEST);
+    }
+    let review = SourceReview {
+        name: m.name,
+        description: m.description,
+        hosts: m.hosts,
+        runtime: if python { "python" } else { "program" }.into(),
+        files: items.len(),
+        size: files.size as usize,
+    };
+    Ok(Snapshot {
+        path,
+        review,
+        files: items,
+        entry,
+    })
+}
+
+impl Snapshot {
+    pub(super) fn install(self, dir: &Path) -> Check<Value> {
+        let target = dir.join(&self.review.name);
+        fs::create_dir_all(dir).map_err(|_| WRITE)?;
+        if !metadata(dir)?.is_dir() {
+            return Err(UNSAFE);
+        }
+        if target.try_exists().map_err(|_| WRITE)?
+            || provider::Registry::load(dir)
+                .map_err(|_| WRITE)?
+                .all()
+                .iter()
+                .any(|p| p.name().eq_ignore_ascii_case(&self.review.name))
+        {
+            return Err("A source with this name is already installed.");
+        }
+        let staged = tempfile::tempdir_in(dir.parent().ok_or(WRITE)?).map_err(|_| WRITE)?;
+        for (name, data) in self.files {
+            let file = staged.path().join(&name);
+            fs::create_dir_all(file.parent().ok_or(WRITE)?).map_err(|_| WRITE)?;
+            let mut output = File::create_new(file).map_err(|_| WRITE)?;
+            output.write_all(&data).map_err(|_| WRITE)?;
+            if name == self.entry && self.review.runtime == "program" {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    output
+                        .set_permissions(fs::Permissions::from_mode(0o700))
+                        .map_err(|_| WRITE)?;
+                }
+            }
+        }
+        fs::rename(staged.path(), target).map_err(|_| WRITE)?;
+        Ok(json!(self.review))
+    }
+}
