@@ -36,6 +36,8 @@ fn official_topics(id: &str) -> &'static [&'static str] {
 fn timeout_ms(id: &str, method: &str) -> u64 {
     if id == "lab" && matches!(method, "make_audiobook" | "tts_preview") {
         360000
+    } else if id == "remote" && matches!(method, "apply_control" | "internal.apply_control") {
+        123000
     } else if id == "bookshelf" && method == "add_made" {
         made_books::TIMEOUT_MS
     } else if id == "bookshelf" && method == "organize_transfer" {
@@ -73,6 +75,10 @@ impl Engine for Proxy {
                 }
                 let mut spec = MethodSpec::local(&export.name);
                 spec.timeout_ms = timeout_ms(p.id.as_str(), &export.name);
+                if p.id.as_str() == "remote" && export.name == "apply_control" {
+                    spec.allowed = vec![OriginKind::Engine];
+                    return spec;
+                }
                 if !export.callers.is_empty() {
                     spec.allowed.push(OriginKind::Engine);
                     if p.id.as_str() == "bookshelf"
@@ -137,6 +143,15 @@ impl Engine for Proxy {
                 ErrorCode::Denied,
                 "This engine cannot call that add-on method.",
             );
+        }
+        if self.package.id.as_str() == "remote" && req.method == "apply_control" {
+            if !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "server") {
+                return Outcome::error(
+                    ErrorCode::Denied,
+                    "Only Server can forward remote controls.",
+                );
+            }
+            req.method = "internal.apply_control".into();
         }
         if self.package.id.as_str() == "podcasts" && req.method == podcast_cues::METHOD {
             // Older proxies dispatch exports as LocalUi. Never elevate that route.
@@ -465,6 +480,83 @@ async fn made_books_use_only_official_lab_with_an_active_grant() {
         assert_eq!(r.outcome, Outcome::Ok(Value::Null));
         core.grant(&lab, made_books::PERMISSION, false).unwrap();
     }
+    core.stop().await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_server_can_forward_official_remote_controls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let core = Core::new(tmp.path().to_owned()).unwrap();
+    let (calls, mut rx) = mpsc::channel(1);
+    let package: Package =
+        serde_json::from_str(include_str!("../../../../addons/remote/addon.json")).unwrap();
+    core.install_addon(
+        Box::new(Proxy {
+            package,
+            calls,
+            shutdown: None,
+            done: oneshot::channel().1,
+        }),
+        AddonAccess {
+            uses: Default::default(),
+            requested: Default::default(),
+            grants: Default::default(),
+        },
+    )
+    .await
+    .unwrap();
+    let params = serde_json::json!({"controller":true,"ip":"127.0.0.1","command":{"engine":"player","method":"pause","params":{}}});
+    let call = |origin, method: &str| {
+        core.request(
+            Request {
+                id: 1,
+                engine: "remote".parse().unwrap(),
+                method: method.into(),
+                params: params.clone(),
+                origin: Origin::LocalUi,
+            },
+            origin,
+        )
+    };
+    for origin in [
+        Origin::LocalUi,
+        Origin::Engine {
+            engine: "library".parse().unwrap(),
+        },
+        Origin::Guest {
+            session: "fixture".into(),
+        },
+    ] {
+        assert!(
+            matches!(call(origin,"apply_control").await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+    }
+    assert!(matches!(
+        call(Origin::LocalUi, "internal.apply_control")
+            .await
+            .outcome,
+        Outcome::Error(_)
+    ));
+    let reply = async {
+        let (r, tx) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.method, "internal.apply_control");
+        assert_eq!(r.params, params);
+        tx.send(Outcome::Ok(Value::Null)).unwrap();
+    };
+    let (r, _) = tokio::join!(
+        call(
+            Origin::Engine {
+                engine: "server".parse().unwrap()
+            },
+            "apply_control"
+        ),
+        reply
+    );
+    assert_eq!(r.outcome, Outcome::Ok(Value::Null));
     core.stop().await;
 }
 

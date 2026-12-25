@@ -32,6 +32,13 @@ impl Engine for Parent {
                 .map(|m| {
                     let mut s = MethodSpec::local(m);
                     s.allowed = vec![OriginKind::Engine];
+                    if matches!(
+                        (self.id.as_str(), m.as_str()),
+                        ("player", "play" | "next" | "previous" | "set_queue")
+                            | ("playlists", "play" | "list" | "get")
+                    ) {
+                        s.timeout_ms = 120000;
+                    }
                     if self.id.as_str() == "bookshelf" && m == "add_made" {
                         s.timeout_ms = made_books::TIMEOUT_MS;
                     }
@@ -46,7 +53,43 @@ impl Engine for Parent {
     async fn start(&mut self, _: Ctx) -> Result<(), ApiError> {
         Ok(())
     }
-    async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+    async fn handle(&mut self, mut r: Request, ctx: &Ctx) -> Outcome {
+        // A standalone controller must obtain both playlist read and playback
+        // grants. Never give playlist reads an implicit playback capability.
+        if self.id.as_str() == "playlists"
+            && r.method == "play"
+            && matches!(&r.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"))
+        {
+            r.method = "get".into();
+            r.params = json!({"id":r.params["id"]});
+            let details = match self.forward(r).await {
+                Outcome::Ok(value) => value,
+                other => return other,
+            };
+            let ids = &details["song_ids"];
+            if ids.as_array().is_none_or(Vec::is_empty) {
+                return Outcome::error(
+                    ErrorCode::NotFound,
+                    "This playlist has no available songs.",
+                );
+            }
+            if let Outcome::Error(e) = ctx
+                .ask("player", "set_queue", json!({"ids":ids,"start":0}))
+                .await
+            {
+                return Outcome::Error(e);
+            }
+            return match ctx.ask("player", "play", json!({"queue_index":0})).await {
+                Outcome::Ok(_) => Outcome::Ok(json!({"song_ids":ids})),
+                other => other,
+            };
+        }
+        self.forward(r).await
+    }
+    async fn stop(&mut self) {}
+}
+impl Parent {
+    async fn forward(&self, r: Request) -> Outcome {
         let (tx, rx) = oneshot::channel();
         if self.calls.send((r, tx)).await.is_ok()
             && let Ok(o) = rx.await
@@ -55,7 +98,6 @@ impl Engine for Parent {
         }
         Outcome::error(ErrorCode::Failed, "The host disconnected.")
     }
-    async fn stop(&mut self) {}
 }
 fn invalid() -> io::Error {
     io::Error::other("Invalid add-on session")
@@ -141,11 +183,14 @@ async fn exchange(
            r.engine=target.parse().map_err(|_|invalid())?;
            r.method=method.to_owned();
            let router=core.clone();
-           // Only the host proxy writes this pipe. It checks the grant and exact
-           // Bookshelf identity before forwarding this private export.
+           // The host checks explicit caller identities before mapping private
+           // exports. Ordinary public method names never elevate a caller.
            let origin = if id=="podcasts" && r.method=="internal.transcript_ready" {
                r.method=podcast_cues::METHOD.into();
                Origin::Engine {engine:"bookshelf".parse().map_err(|_|invalid())?}
+           } else if id=="remote" && r.method=="internal.apply_control" {
+               r.method="apply_control".into();
+               Origin::Engine{engine:"server".parse().map_err(|_|invalid())?}
            } else if id=="bookshelf" && let Some(method)=r.method.strip_prefix("internal.") && made_books::method(method) {
                r.method=method.to_owned();
                Origin::Engine{engine:"lab".parse().map_err(|_|invalid())?}
@@ -196,7 +241,7 @@ async fn start(
         ("library", "song songs stats artwork"),
         (
             "player",
-            "play pause stop next previous seek queue set_queue enqueue",
+            "play pause stop next previous seek queue set_queue enqueue state position settings set_volume",
         ),
         ("playlists", "list get play"),
     ] {

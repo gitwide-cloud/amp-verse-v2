@@ -770,6 +770,7 @@ dependencies = [
  "amp-engine-sdk",
  "amp-lab",
  "amp-lab-dsp",
+ "amp-remote",
  "async-trait",
  "jni 0.21.1",
  "ndk-context",

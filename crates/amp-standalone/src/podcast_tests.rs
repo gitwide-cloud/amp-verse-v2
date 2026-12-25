@@ -66,6 +66,124 @@ async fn response(input: &mut Input, expected_id: u64) -> Outcome {
 }
 
 #[tokio::test]
+async fn remote_control_crosses_only_private_route_and_respects_host_grants() {
+    tokio::time::timeout(std::time::Duration::from_secs(12), remote_round_trip())
+        .await
+        .unwrap();
+}
+
+async fn remote_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, child) = tokio::io::duplex(16384);
+    let (read, write) = tokio::io::split(child);
+    let job = tokio::spawn(exchange(
+        "remote",
+        vec![|| Box::new(amp_remote::Remote::default())],
+        tmp.path().join("remote"),
+        serde_json::from_str(include_str!("../../../addons/remote/addon.json")).unwrap(),
+        read,
+        write,
+    ));
+    let (read, mut output) = tokio::io::split(host);
+    let mut input = Reader::new(BufReader::new(read));
+    send(
+        &mut output,
+        &frame(
+            1,
+            "remote",
+            "hello",
+            json!({"api":1,"grants":["player.read","player.control","playlists.read"]}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(response(&mut input, 1).await, Outcome::Ok(_)));
+    let command = |engine: &str, method: &str| json!({"controller":true,"ip":"127.0.0.1","command":{"engine":engine,"method":method,"params":{"id":"mix"}}});
+    for (id, method, p) in [
+        (2, "apply_control", command("player", "pause")),
+        (3, "internal.apply_control", command("core", "settings.set")),
+    ] {
+        send(&mut output, &frame(id, "remote", method, p))
+            .await
+            .unwrap();
+        assert!(
+            matches!(response(&mut input,id).await, Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+    }
+    async fn answer(
+        input: &mut Input,
+        output: &mut tokio::io::WriteHalf<Pipe>,
+        target: &str,
+        method: &str,
+        outcome: Outcome,
+    ) {
+        let Envelope::Request(r) = input.receive().await.unwrap() else {
+            panic!("expected host call")
+        };
+        assert_eq!(r.engine.as_str(), target);
+        assert_eq!(r.method, method);
+        send(output, &Envelope::Reply(Reply { id: r.id, outcome }))
+            .await
+            .unwrap();
+    }
+    send(
+        &mut output,
+        &frame(
+            4,
+            "remote",
+            "internal.apply_control",
+            command("player", "state"),
+        ),
+    )
+    .await
+    .unwrap();
+    answer(
+        &mut input,
+        &mut output,
+        "player",
+        "state",
+        Outcome::Ok(json!({"state":"playing"})),
+    )
+    .await;
+    assert_eq!(
+        response(&mut input, 4).await,
+        Outcome::Ok(json!({"state":"playing"}))
+    );
+    send(
+        &mut output,
+        &frame(
+            5,
+            "remote",
+            "internal.apply_control",
+            command("playlists", "play"),
+        ),
+    )
+    .await
+    .unwrap();
+    answer(
+        &mut input,
+        &mut output,
+        "playlists",
+        "get",
+        Outcome::Ok(json!({"song_ids":["one"]})),
+    )
+    .await;
+    answer(
+        &mut input,
+        &mut output,
+        "player",
+        "set_queue",
+        Outcome::error(ErrorCode::Denied, "Playback permission revoked."),
+    )
+    .await;
+    assert!(matches!(response(&mut input,5).await,Outcome::Error(e) if e.code==ErrorCode::Denied));
+    send(&mut output, &frame(u64::MAX, "remote", "stop", Value::Null))
+        .await
+        .unwrap();
+    job.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn podcast_standalones_enforce_grants_before_sending_and_require_private_dispatch() {
     tokio::time::timeout(std::time::Duration::from_secs(10), round_trip())
         .await

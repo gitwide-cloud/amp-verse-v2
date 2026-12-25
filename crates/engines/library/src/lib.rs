@@ -961,7 +961,7 @@ impl LibraryEngine {
                     &query.unwrap_or_default(),
                     &sort.unwrap_or_default(),
                 );
-                let guest = matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"));
+                let guest = matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if matches!(engine.as_str(),"remote"|"discord"));
                 let shared = guest
                     || matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
                 if guest {
@@ -1007,7 +1007,7 @@ impl LibraryEngine {
                     ));
                 }
                 let controller = p["controller"] == true
-                    && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="remote");
+                    && matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if engine.as_str()=="remote");
                 let SongParams { id } = parse(p)?;
                 let lab = matches!(&req.origin, Origin::Addon {id} | Origin::Engine {engine:id} if id.as_str()=="lab");
                 if (matches!(req.origin, Origin::LocalUi) || lab)
@@ -1023,7 +1023,7 @@ impl LibraryEngine {
                 if partner && self.index.privacy.level(l) != Visibility::Public {
                     return Err(missing());
                 }
-                if matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"))
+                if matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if matches!(engine.as_str(),"remote"|"discord"))
                 {
                     if !self.index.privacy.shared(l)
                         || (!controller && self.index.privacy.level(l) != Visibility::Public)
@@ -1051,7 +1051,7 @@ impl LibraryEngine {
             "artwork" => {
                 let Artwork { id, size } = parse(p)?;
                 let i = self.index.lookup(&id)?;
-                if matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"server"|"remote"|"discord"))
+                if matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if matches!(engine.as_str(),"server"|"remote"|"discord"))
                     && !self.index.privacy.shared(&self.index.locations[i])
                 {
                     return Err(missing());

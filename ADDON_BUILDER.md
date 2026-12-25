@@ -716,6 +716,74 @@ Only the following calls and events are exposed. List each target in `uses` and 
 }
 ```
 
+#### `player.enqueue` - `player.control` - 5000 ms
+
+```json
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "ids": {
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "position": {
+        "enum": [
+          "next",
+          "end"
+        ]
+      }
+    },
+    "required": [
+      "ids",
+      "position"
+    ],
+    "type": "object"
+  },
+  "reply": {
+    "type": "null"
+  },
+  "params_example": {
+    "ids": [
+      "example"
+    ],
+    "position": "next"
+  },
+  "reply_example": null
+}
+```
+
+#### `player.set_volume` - `player.control` - 5000 ms
+
+```json
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "volume": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      }
+    },
+    "required": [
+      "volume"
+    ],
+    "type": "object"
+  },
+  "reply": {
+    "type": "null"
+  },
+  "params_example": {
+    "volume": 0.5
+  },
+  "reply_example": null
+}
+```
+
 #### `player.state` - `player.read` - 5000 ms
 
 ```json
@@ -802,11 +870,97 @@ Only the following calls and events are exposed. List each target in `uses` and 
 }
 ```
 
+#### `player.settings` - `player.read` - 5000 ms
+
+```json
+{
+  "params": {
+    "additionalProperties": false,
+    "type": "object"
+  },
+  "reply": {
+    "properties": {
+      "volume": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      }
+    },
+    "required": [
+      "volume"
+    ],
+    "type": "object"
+  },
+  "params_example": {},
+  "reply_example": {
+    "volume": 0.5
+  }
+}
+```
+
 Event `player.position` needs `player.read`. Its data matches the `player.position` reply above.
 
 Event `player.queue` needs `player.read`. Its data matches the `player.queue` reply above.
 
 Event `player.state` needs `player.read`. Its data matches the `player.state` reply above.
+
+### playlists 2.0.0-alpha.4 (Lite, Full, Server)
+
+#### `playlists.list` - `playlists.read` - 120000 ms
+
+```json
+{
+  "params": {
+    "additionalProperties": false,
+    "type": "object"
+  },
+  "reply": {
+    "items": {
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "type": "array"
+  },
+  "params_example": {},
+  "reply_example": [
+    {
+      "id": "example",
+      "name": "Public playlist"
+    }
+  ]
+}
+```
+
+#### `playlists.get` - `playlists.read` - 120000 ms
+
+```json
+{
+  "params": {
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  },
+  "reply": {
+    "type": "object"
+  },
+  "params_example": {
+    "id": "example"
+  },
+  "reply_example": {
+    "id": "example",
+    "song_ids": []
+  }
+}
+```
 
 ### Permission catalog
 

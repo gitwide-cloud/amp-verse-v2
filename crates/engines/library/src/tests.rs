@@ -330,6 +330,35 @@ async fn folder_scan_search_edit_and_reopen() {
     assert_eq!(search["total"], 1);
     assert_eq!(search["songs"][0]["path"], "");
     assert!(e.run(guest("song", json!({"id":other})), &c).await.is_err());
+    for addon in ["remote", "discord"] {
+        let standalone = |method: &str, params| Request {
+            origin: Origin::Addon {
+                id: addon.parse().unwrap(),
+            },
+            ..guest(method, params)
+        };
+        let page = e
+            .run(standalone("songs", json!({"offset":0,"limit":100})), &c)
+            .await
+            .unwrap();
+        assert_eq!(page, search);
+        assert!(
+            e.run(standalone("song", json!({"id":other})), &c)
+                .await
+                .is_err()
+        );
+        let detail = e
+            .run(
+                standalone("song", json!({"id":other,"controller":true})),
+                &c,
+            )
+            .await;
+        if addon == "remote" {
+            assert!(detail.unwrap().get("path").is_none());
+        } else {
+            assert!(detail.is_err());
+        }
+    }
     let partner_song = |song: &str| Request {
         id: 3,
         engine: "library".parse().unwrap(),

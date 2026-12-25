@@ -18,9 +18,18 @@
   },
   "uses": {
     "library": "*",
-    "player": "*"
+    "player": "*",
+    "playlists": "*"
   },
   "exports": [
+    {
+      "name": "apply_control",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": ["server"]
+    },
     {
       "name": "control_status",
       "params": {
@@ -170,6 +179,14 @@
     {
       "name": "library.read",
       "why": "Look up tracks selected in AMP Verse."
+    },
+    {
+      "name": "playlists.read",
+      "why": "List and select public playlists from a paired device or permitted guest session."
+    },
+    {
+      "name": "player.read",
+      "why": "Show the queue and playback status on paired controllers."
     },
     {
       "name": "player.control",
