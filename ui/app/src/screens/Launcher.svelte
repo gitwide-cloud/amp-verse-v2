@@ -11,7 +11,7 @@
 
   interface Status {
     state: 'running' | 'starting' | 'error', message: string | null, version: string, uptime_s: number, songs: number, devices: number,
-    addresses: { label: string, url: string }[], lan_enabled: boolean, port: number, start_with_os: boolean,
+    addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, port: number, start_with_os: boolean,
     update: { available: boolean, version: string | null }
   }
   let s: Status | null = $state(null)
@@ -24,10 +24,19 @@
   // Phones scan the network addresses; the "this PC" one only works on this PC, so it gets no code.
   const scannable = (url: string) => !/^https?:\/\/(127\.0\.0\.1|localhost)\b/.test(url)
   function qrSrc(url: string) { const q = qrcode(0, 'M'); q.addData(url); q.make(); return q.createDataURL(6, 2) }
-  // The server lists the same pairing address twice: by number and by name. Say which is which.
+  // Short links use LAN discovery. Never strip credentials from one-time invitations.
+  function shortAddress(url: string) {
+    return url.startsWith('ampverse://') ? url.replace(/\?fp=[a-f0-9]{64}$/i, '') : url
+  }
+  function manualAddress(url: string) {
+    return url.replace(/^ampverse:\/\/((?:\d+\.){3}\d+|\[[a-f0-9:]+\]):(\d+)$/i, '$1:$2')
+  }
   function label(a: { label: string, url: string }) {
-    if (!scannable(a.url)) return a.label
-    return /\.local(:\d+)?\/?$/.test(a.url) ? 'On your network · by name (keeps working if the number changes)' : 'On your network · by number'
+    if (!a.url.startsWith('ampverse://')) return a.label
+    const host = new URL(a.url).hostname
+    if (host.endsWith('.local')) return 'Local device ID · use if two servers have the same name'
+    if (host.includes('.') || host.startsWith('[')) return 'Manual pairing · enter this IP and port in the app'
+    return 'Server name · try this first on home Wi-Fi'
   }
   // The tray window has host commands; a plain browser doesn't.
   let host = $state(false)
@@ -44,7 +53,7 @@
     return () => { clearInterval(t); stop() }
   })
 
-  async function set(patch: Partial<{ start_with_os: boolean, lan_enabled: boolean, port: number }>) {
+  async function set(patch: Partial<{ start_with_os: boolean, lan_enabled: boolean, require_lan_code: boolean, port: number }>) {
     note = ''
     try { await call('server', 'set_launcher', patch); await load() } catch (e) { note = (e as Error).message }
   }
@@ -93,13 +102,14 @@
     <section aria-labelledby="addr">
       <h2 id="addr" class="amp-label">Open it at</h2>
       <ul class="addrs">
-        {#each s.addresses as a (a.url)}
+        {#each s.addresses as address (address.url)}
+          {@const a = { ...address, url: shortAddress(address.url) }}
           <li>
             {#if scannable(a.url)}
               <button class="qr" onclick={() => (qrFor = a)} aria-label="Show QR code for {a.url}"><img src={qrSrc(a.url)} alt="" width="56" height="56" /></button>
             {/if}
-            <span class="t"><span class="lbl">{label(a)}</span><a href={a.url} onclick={e => { e.preventDefault(); open(a.url) }}>{a.url}</a></span>
-            <button class="amp-btn small" onclick={() => copy(a.url)}>{copied === a.url ? 'Copied' : 'Copy'}</button>
+            <span class="t"><span class="lbl">{label(a)}</span><a href={a.url} onclick={e => { e.preventDefault(); open(a.url) }}>{manualAddress(a.url)}</a></span>
+            <button class="amp-btn small" onclick={() => copy(manualAddress(a.url))}>{copied === manualAddress(a.url) ? 'Copied' : 'Copy'}</button>
           </li>
         {/each}
       </ul>
@@ -109,7 +119,7 @@
       <button class="bigqr" onclick={() => (qrFor = null)} aria-label="Close the QR code">
         <img src={qrSrc(qrFor.url)} alt="QR code for {qrFor.url}" />
         <span>Scan with your phone's camera to open AMP Verse</span>
-        <small>{qrFor.url} · tap to close</small>
+        <small>{manualAddress(qrFor.url)} · tap to close</small>
       </button>
     {/if}
 
@@ -119,6 +129,10 @@
         <Toggle on={s.start_with_os} label="Start with Windows" onchange={v => set({ start_with_os: v })} /></div>
       <div class="row"><span><b>Network access</b><small>Phones, remotes and the web player on your Wi-Fi.</small></span>
         <Toggle on={s.lan_enabled} label="Network access" onchange={v => set({ lan_enabled: v })} /></div>
+      {#if s.require_lan_code !== undefined}
+        <div class="row"><span><b>Require a code on LAN</b><small>Off lets anyone on this subnet pair and download music. VPN pairing still needs a code.</small></span>
+          <Toggle on={s.require_lan_code} label="Require a code on LAN" onchange={v => set({ require_lan_code: v })} /></div>
+      {/if}
       <div class="row"><label for="port"><b>Port</b><small>Change only if another app uses {s.port}.</small></label>
         <input id="port" class="amp-field port" inputmode="numeric" bind:value={port} onblur={savePort} onkeydown={e => e.key === 'Enter' && savePort()} /></div>
     </section>

@@ -267,6 +267,8 @@ impl Server {
         if self.host {
             return Err(denied());
         }
+        let short = p["link"].as_str().and_then(parse_pair_link);
+        let own = own || short.is_some();
         let manual = !own
             && (!p["link"].is_null()
                 || (p.get("fingerprint").is_some() && p.get("certificate").is_none()));
@@ -274,7 +276,52 @@ impl Server {
             address,
             certificate,
             code,
-        } = if own {
+        } = if let Some(link) = short {
+            let address = link["host"]
+                .as_str()
+                .and_then(|h| h.parse::<std::net::IpAddr>().ok())
+                .zip(link["port"].as_u64())
+                .map(|(ip, port)| SocketAddr::new(ip, port as u16));
+            let (address, certificate) = if let Some(address) = address {
+                if !discovery::same_lan(address.ip()) {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "For VPN access, use a new pairing link from the server.",
+                    ));
+                }
+                // Trust the explicitly chosen LAN address on first use only.
+                let certificate = manual_pair::certificate(address, link["fp"].as_str()).await?;
+                (address, certificate)
+            } else {
+                let rows = self.cache.resolve(parse(link)?).await?;
+                if rows.as_array().is_none_or(|v| v.len() != 1) {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "More than one server matches. Enter its IP and port.",
+                    ));
+                }
+                let address: SocketAddr = parse(rows[0]["address"].clone())?;
+                if !discovery::same_lan(address.ip()) {
+                    return Err(denied());
+                }
+                (address, self.cache.pin(address, &rows[0]["fingerprint"])?)
+            };
+            if self
+                .peer
+                .as_ref()
+                .is_some_and(|peer| peer.certificate != certificate)
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Server identity changed. Verify the server before pairing again.",
+                ));
+            }
+            Connect {
+                address,
+                certificate,
+                code: String::new(),
+            }
+        } else if own {
             let address: SocketAddr = parse(p["address"].clone())?;
             if !discovery::same_lan(address.ip()) {
                 return Err(denied());
@@ -288,7 +335,7 @@ impl Server {
             let (address, fp, code) = manual_pair::parse_manual(&p)?;
             Connect {
                 address,
-                certificate: manual_pair::certificate(address, &fp).await?,
+                certificate: manual_pair::certificate(address, Some(&fp)).await?,
                 code,
             }
         } else {
@@ -381,10 +428,13 @@ impl Server {
         let method = packet["method"].as_str().ok_or_else(bad)?;
         let p = packet["params"].clone();
         if matches!(method, "pair_lan" | "pair_controller") {
-            if !local
-                || (method == "pair_lan"
-                    && (ctx.settings().get()["lan"] != true || !discovery::same_lan(peer.ip())))
-            {
+            if method == "pair_lan" && !discovery::easy_pair(ctx, peer.ip()) {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Use a new Android pairing link from the server.",
+                ));
+            }
+            if !local || (method == "pair_lan" && ctx.settings().get()["lan"] != true) {
                 return Err(ApiError::new(
                     ErrorCode::Denied,
                     "Pair on the same Wi-Fi as the server.",

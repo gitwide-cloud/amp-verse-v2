@@ -211,7 +211,7 @@ impl Site {
             return browser::pair(self, hyper::Request::from_parts(parts, body), ip).await;
         }
         if pair {
-            return browser::form(h, discovery::same_lan(ip));
+            return browser::form(h, discovery::easy_pair(&self.ctx, ip));
         }
         let path = parts.uri.path();
         if path == "/"

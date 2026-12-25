@@ -35,6 +35,9 @@ fn matches_network(ip: IpAddr, interface: &if_addrs::IfAddr) -> bool {
         _ => false,
     }
 }
+pub(super) fn easy_pair(ctx: &Ctx, ip: IpAddr) -> bool {
+    ctx.settings().get()["require_lan_code"] != true && same_lan(ip)
+}
 pub(super) fn same_lan(ip: IpAddr) -> bool {
     private(ip)
         && if_addrs::get_if_addrs()

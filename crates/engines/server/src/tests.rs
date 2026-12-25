@@ -881,6 +881,13 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
         json!([{"label":"On this PC","url":"http://127.0.0.1:18790/"}])
     );
     assert_eq!(snapshot["devices"], 0);
+    assert_eq!(snapshot["require_lan_code"], false);
+    for on in [true, false] {
+        let state = call(&core, "set_launcher", json!({"require_lan_code":on}))
+            .await
+            .unwrap();
+        assert_eq!(state["require_lan_code"], on);
+    }
     let renamed = call(&core, "set_launcher", json!({"name":"  Home  "}))
         .await
         .unwrap();
@@ -1224,6 +1231,25 @@ async fn desktop_key_sharing_requires_owner_grant_and_unlocked_offers() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn short_links_cannot_pair_outside_the_lan() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), d.path().join("client"));
+    let mut client = Server::new(false);
+    for link in ["ampverse://203.0.113.1:18791", "ampverse://127.0.0.1:18791"] {
+        assert_eq!(
+            client
+                .connect(&ctx, json!({"link":link}), false)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
+    assert!(client.peer.is_none());
 }
 
 #[tokio::test]
