@@ -87,9 +87,13 @@ Search matches all query words without case sensitivity across v1 columns. See [
 - Player checkpoints the outgoing source on a playback switch, pause, stop and orderly shutdown. Music retains the playlist, queue, shuffle permutation, repeat mode, track and position. Each book and downloaded episode keeps its own position and speed. The private player profile stores playback metadata including source paths for reopening spoken media. No PCM or stems are stored. `player.memory_error {message}` reports a failed save.
 - Startup and navigation never trigger a restore. Temporary previews and opened external files have no saved slot. DJ decks own their separate transports and are unaffected.
 
+### Cast output
+
+Only the Cast engine can call `player.cast_tap {enabled:boolean}` (5 s, returns null). Enable it while routing audio and disable it after stopping the last output. Repeated enabling is safe. While playing, Player sends the rendered mix through Core to `cast.push_pcm {samples:number[]}` as signed 16-bit stereo at 48 kHz, left sample first. Temporary previews stay local. The tap buffers at most 200 ms in memory, drops old samples on overload and stops on engine shutdown.
+
 ### Player methods
 
-All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
+The following methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
 
 | Method | Parameters | Effect or result |
 | --- | --- | --- |
@@ -355,14 +359,15 @@ The following methods take LocalUi requests with 5,000 ms timeouts unless noted.
 
 | Method | Input | Result |
 | --- | --- | --- |
-| outputs | {discover?} | List with id, name, active and ms. Set discover to true for LAN DLNA discovery. 12 s. |
+| outputs | {discover?, watch?} | Output list with id, name, kind, note, active, volume and ms. Set discover to true for LAN Google Cast and DLNA discovery. Starts five-minute Google refreshes. Send watch=false on closing the last picker to pause them. 12 s. |
+| forget | {output} | Stop one discovered Google output, clear its stored identity and return outputs. Manual pins stay configured. |
 | start | {outputs} list of IDs | Output list. 10 s. A failed output does not stop successful ones. |
 | stop | {output?} | Output list. Omit the ID to stop all. |
 | set_delay | {output,ms} | Saved offset from −5000 to +5000 ms and updated list. Negative offsets delay the other feeds. |
 | obs_feed_url, amp_feed_url | {} | Current WAV stream URL. OBS stays on loopback. AMP uses a private LAN interface when available and accepts only private peers there. Treat the random URL as private. |
 | push_pcm | {samples} | null. Feed interleaved signed 16-bit stereo at 48 kHz in blocks up to one second. |
 
-The streams need a PCM producer. The local AMP feed is a pull endpoint. It does not enroll another server. See [Google Cast configuration and transport limitations](CAST_PROGRESS.md).
+Player sends interleaved stereo PCM via Core to cast.push_pcm while outputs are active. LocalUi can also supply PCM. Cast calls player.cast_tap {enabled} through Core to toggle delivery. The local AMP feed is a pull endpoint. It does not enroll another server. See [Google Cast configuration and transport limitations](CAST_PROGRESS.md).
 
 ### Discord
 

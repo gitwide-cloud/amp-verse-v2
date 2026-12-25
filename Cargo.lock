@@ -173,6 +173,7 @@ version = "2.0.0-alpha.14"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",
+ "mdns-sd",
  "rand 0.8.8",
  "roxmltree",
  "serde",

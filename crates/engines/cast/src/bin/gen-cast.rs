@@ -8,6 +8,7 @@ fn main() {
         Start::decl(&c),
         Volume::decl(&c),
         Delay::decl(&c),
+        Forget::decl(&c),
         Stop::decl(&c),
         Audio::decl(&c),
     ] {

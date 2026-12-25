@@ -427,3 +427,6 @@ async fn build_manifest_and_private_calls() {
 
 #[cfg(all(feature = "mobile", target_os = "android"))]
 pub use amp_server_engine::{parse_pair_link, register_auto_vault, register_vault};
+
+#[cfg(all(feature = "cast", target_os = "android"))]
+pub use amp_cast::register_cast_discovery;
