@@ -853,3 +853,25 @@ Local UI only. DJ methods have a 600 second deadline. Poll `dj_import_plan` unti
 * Watch `library.dj_import {job,done,total,state}` for conflicts, importing, undoing, failed, done or undone. Counts cover songs and collections with changes.
 
 Library calls `playlists.dj_plan_list` with a stable hash of the app, export location, collection kind and name, plus the matched song IDs. Playlists also get the validated library root and relative track paths. The returned before/after snapshot is journaled locally before calling `playlists.dj_apply_list` with that snapshot and `undo`. Both methods require Library engine origin and have a 120 second timeout. The stable ID permits reimport in place. A changed local collection stops reimport and undo with `busy`. User-created lists with matching names retain their own IDs.
+
+### Cue review and learning (#256)
+
+Claude can wire the Analysis screen to these methods. Only the local UI can answer or undo a suggestion. Reanalysis and partner updates can propose cues. Neither may add, move or delete a saved cue.
+
+| Method | Parameters | Result |
+|---|---|---|
+| `library.cue_suggestions_summary` | `{}` | `{songs,total}` counts songs and pending suggestions |
+| `library.cue_suggestions` | `{song?,offset?,limit?}` | Newest first, default 50, maximum 500 |
+| `library.cue_suggestion_answer` | `{suggestion,action}` | `{suggestion}` for undo |
+| `library.cue_suggestion_undo` | `{suggestion}` | Reopens the item and withdraws that decision's learning example. A conflicting edit returns `busy` and keeps the edit. |
+| `player.preview` | `{song,from}` | Play from the supplied seconds for up to five seconds using the current output. The existing `{path}` form still plays a file preview. |
+| `player.preview_stop` | `{resume_main:true}` | Ends the preview and resumes previously playing audio |
+| `genius.learning.status` | `{}` | Existing counters plus `cues: {examples,accepted,rejected,imported,by_app}` when Library is available |
+
+Each item contains `suggestion`, `song`, `kind` (add, move or replace), `cue` (position in seconds, kind, name and optional slot or loop length), `reason`, `confidence` and `source`. For moves and replacements, `replaces` has the existing id, slot, position, name and set_by. Use `player.preview` with the same song and either position to compare. Subscribe to `library.cue_suggestions {song,count}` for badge updates. Library review methods use the default 5 s timeout. Player preview uses its existing timeout.
+
+- `add` takes the first free slot 1–8. A full deck returns `busy`. `replace` requires the exact cue shown in the proposal. A changed cue also returns `busy`.
+- `skip` hides just this recommendation. `never_for_song` hides pending recommendations and stops new recommendations on that song. Both can be undone by suggestion ID.
+- Profile-local cue history records decisions and imported cues. Matching phrase and bar features and energy influence future local intro/outro ranking. Imported examples have twice the weight of ordinary examples. Peer tuning has one quarter of the local weight.
+- `library.cue_learning` is restricted to Genius. `library.cue_share` and `library.cue_receive` are restricted to Server. During partner catalog browsing, the sender must enable `share.analysis` and the receiver must enable `share.learn_from`. Both default off. Signed partner requests are checked against server-side grants. Public songs and explicitly granted Unlisted songs can send up to eight cue positions keyed by the audio ID. Private songs never contribute to the export. No labels, file paths or media are sent with cues.
+- Peer reception requires an exact audio version. Remote timing is only a suggestion. A paused or removed peer, or disabling learn_from, drops the received tuning and pending suggestions from that peer. Anonymized tuning uses only Public examples, with reduced bar, energy and phrase features. The Library guard for Circle export permits Public only. Circle transport is still pending.

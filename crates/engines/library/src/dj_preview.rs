@@ -30,7 +30,7 @@ trait DjSource: Send + Sync {
         Ok(())
     }
 }
-mod apply;
+pub(super) mod apply;
 const READERS: &[&dyn DjSource] = &[&virtualdj::VirtualDj, &mixxx::Mixxx, &serato::Serato];
 
 #[derive(Default)]

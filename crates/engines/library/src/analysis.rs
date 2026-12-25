@@ -416,6 +416,9 @@ impl LibraryEngine {
                     .into_owned()
             });
         self.overrides.overlay(&loc.id, track);
+        if method == "apply_analysis" && matches!(state(&track.preparation), Analysis::Done) {
+            cue_review::analyzed(ctx, &loc.id, &track.preparation)?;
+        }
         self.index.docs[i] = search::document(track);
         self.shared_order = None;
         ctx.announce(

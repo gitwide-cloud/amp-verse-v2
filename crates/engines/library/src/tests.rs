@@ -1,7 +1,7 @@
 use super::*;
 use std::{fs, sync::Arc, time::Instant};
 
-fn tone(hz: f64) -> Vec<u8> {
+pub(super) fn tone(hz: f64) -> Vec<u8> {
     let mut bytes = b"RIFF".to_vec();
     bytes.extend(1636u32.to_le_bytes());
     bytes.extend(b"WAVEfmt ");
@@ -24,7 +24,7 @@ fn tone(hz: f64) -> Vec<u8> {
     }
     bytes
 }
-async fn call(e: &mut LibraryEngine, c: &Ctx, method: &str, params: Value) -> Value {
+pub(super) async fn call(e: &mut LibraryEngine, c: &Ctx, method: &str, params: Value) -> Value {
     let req = Request {
         id: 1,
         engine: "library".parse().unwrap(),
@@ -37,7 +37,7 @@ async fn call(e: &mut LibraryEngine, c: &Ctx, method: &str, params: Value) -> Va
         Outcome::Error(err) => panic!("{method} {err:?}"),
     }
 }
-async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
+pub(super) async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
     tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while !call(e, c, "scans", json!({}))
             .await

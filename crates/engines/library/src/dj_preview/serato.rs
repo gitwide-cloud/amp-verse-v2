@@ -30,8 +30,11 @@ fn text(bytes: &[u8]) -> R<String> {
         return Err(invalid());
     }
     let words = bytes
-        .chunks_exact(2)
-        .map(|v| u16::from_be_bytes([v[0], v[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_be_bytes)
         .collect::<Vec<_>>();
     String::from_utf16(&words)
         .map(|v| v.trim_end_matches('\0').to_owned())

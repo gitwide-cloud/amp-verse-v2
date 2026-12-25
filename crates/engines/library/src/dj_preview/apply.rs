@@ -110,7 +110,7 @@ fn desired(
     serde_json::to_value(p).map_err(|_| failed())
 }
 
-fn record(row: &Value, before: &Value, after: &Value) -> Value {
+pub(crate) fn record(row: &Value, before: &Value, after: &Value) -> Value {
     let mut fields = json!({});
     for (name, v) in after.as_object().unwrap() {
         if before.get(name) != Some(v) {
@@ -122,7 +122,7 @@ fn record(row: &Value, before: &Value, after: &Value) -> Value {
 }
 
 impl LibraryEngine {
-    fn dj_current(&self, row: &Value) -> R<(usize, Value, Option<Vec<u8>>)> {
+    pub(crate) fn dj_current(&self, row: &Value) -> R<(usize, Value, Option<Vec<u8>>)> {
         let i = self.index.lookup(row["id"].as_str().ok_or_else(bad)?)?;
         let loc = &self.index.locations[i];
         let path = loc.root.join(&loc.relative);
@@ -140,7 +140,7 @@ impl LibraryEngine {
         Ok((i, serde_json::to_value(p).map_err(|_| failed())?, rev))
     }
 
-    fn dj_apply(&mut self, ctx: &Ctx, item: &Value, undo: bool) -> R<()> {
+    pub(crate) fn dj_apply(&mut self, ctx: &Ctx, item: &Value, undo: bool) -> R<()> {
         let (i, mut value, rev) = self.dj_current(item)?;
         let mut changed = false;
         for (name, delta) in item["fields"].as_object().ok_or_else(bad)? {
@@ -338,7 +338,18 @@ impl LibraryEngine {
                     Outcome::Error(e) => Err(e),
                 }
             } else {
-                self.dj_apply(ctx, item, undo)
+                self.dj_apply(ctx, item, undo).and_then(|_| {
+                    if item["fields"]["manual_cues"].is_object() {
+                        let id = item["id"].as_str().ok_or_else(bad)?;
+                        let i = self.index.lookup(id)?;
+                        cue_review::track_imports(
+                            ctx,
+                            id,
+                            &self.index.library.tracks[i].preparation,
+                        )?;
+                    }
+                    Ok(())
+                })
             };
             if let Err(e) = result {
                 announce(i, total, "failed");

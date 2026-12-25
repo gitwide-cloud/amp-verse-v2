@@ -31,6 +31,8 @@ fn main() {
         Page::decl(&cfg),
         Tags::decl(&cfg),
         Cue::decl(&cfg),
+        CueSuggestion::decl(&cfg),
+        CueSuggestionAnswer::decl(&cfg),
         Preparation::decl(&cfg),
         Song::decl(&cfg),
         Stats::decl(&cfg),

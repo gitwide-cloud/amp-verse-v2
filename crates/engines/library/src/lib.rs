@@ -13,6 +13,7 @@ mod analysis;
 mod books;
 mod browse;
 mod catalog;
+mod cue_review;
 mod dj_preview;
 mod journal;
 mod layout;
@@ -508,6 +509,24 @@ impl LibraryEngine {
             return self.organize(ctx, &req.method, p).await;
         }
         match req.method.as_str() {
+            "cue_suggestions"
+            | "cue_suggestions_summary"
+            | "cue_suggestion_answer"
+            | "cue_suggestion_undo"
+                if matches!(req.origin, Origin::LocalUi) =>
+            {
+                self.review(ctx, &req.method, p)
+            }
+            "cue_learning" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="genius") => {
+                self.review(ctx, &req.method, p)
+            }
+            "cue_share" | "cue_receive" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
+                self.review(ctx, &req.method, p)
+            }
+            "set_cues" if !matches!(req.origin, Origin::LocalUi) => Err(ApiError::new(
+                ErrorCode::Denied,
+                "Only the local editor can change saved cues.",
+            )),
             "dj_scan" | "dj_sources" | "dj_import_plan"
                 if matches!(req.origin, Origin::LocalUi) =>
             {
@@ -1122,6 +1141,13 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "cue_suggestions",
+                "cue_suggestions_summary",
+                "cue_suggestion_answer",
+                "cue_suggestion_undo",
+                "cue_learning",
+                "cue_share",
+                "cue_receive",
                 "dj_scan",
                 "dj_sources",
                 "dj_import_plan",
@@ -1221,7 +1247,10 @@ impl Engine for LibraryEngine {
                 }
                 if matches!(
                     name,
-                    "download_path"
+                    "cue_learning"
+                        | "cue_share"
+                        | "cue_receive"
+                        | "download_path"
                         | "download_finished"
                         | "attach_catalog"
                         | "publish_copies"
@@ -1275,6 +1304,7 @@ impl Engine for LibraryEngine {
             .collect(),
             topics: vec![
                 "library.dj_import".into(),
+                "library.cue_suggestions".into(),
                 "library.organize".into(),
                 "library.scan".into(),
                 "library.changed".into(),

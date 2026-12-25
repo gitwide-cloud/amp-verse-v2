@@ -1,6 +1,6 @@
 use super::*;
 #[path = "../../../audio_id.rs"]
-mod audio_id;
+pub(super) mod audio_id;
 fn have(index: &Index, remote: &[Value]) -> Result<Value, ApiError> {
     if remote.len() > 1000 {
         return Err(bad());
