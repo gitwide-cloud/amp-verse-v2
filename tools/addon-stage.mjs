@@ -1,3 +1,4 @@
+import { stagePython } from './downloader-python.mjs'
 import assert from 'node:assert/strict'
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -26,6 +27,7 @@ export function stage(root, id, platform, binary, dest) {
   }
   mkdirSync(join(dest, 'bin', platform), { recursive: true })
   copyFileSync(binary, join(dest, entry))
+  if (id === 'downloader' && platform === 'windows-x64') stagePython(dest, platform)
   writeFileSync(join(dest, 'addon.json'), JSON.stringify({ ...manifest, version: job.version, entry: { [platform]: entry } }))
 }
 
