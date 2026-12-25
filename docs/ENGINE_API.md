@@ -87,9 +87,13 @@ Search matches all query words without case sensitivity across v1 columns. See [
 - Player checkpoints the outgoing source on a playback switch, pause, stop and orderly shutdown. Music retains the playlist, queue, shuffle permutation, repeat mode, track and position. Each book and downloaded episode keeps its own position and speed. The private player profile stores playback metadata including source paths for reopening spoken media. No PCM or stems are stored. `player.memory_error {message}` reports a failed save.
 - Startup and navigation never trigger a restore. Temporary previews and opened external files have no saved slot. DJ decks own their separate transports and are unaffected.
 
+### Cast output
+
+Only the Cast engine can call `player.cast_tap {enabled:boolean}` (5 s, returns null). Enable it while routing audio and disable it after stopping the last output. Repeated enabling is safe. While playing, Player sends the rendered mix through Core to `cast.push_pcm {samples:number[]}` as signed 16-bit stereo at 48 kHz, left sample first. Temporary previews stay local. The tap buffers at most 200 ms in memory, drops old samples on overload and stops on engine shutdown.
+
 ### Player methods
 
-All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
+The following methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
 
 | Method | Parameters | Effect or result |
 | --- | --- | --- |
