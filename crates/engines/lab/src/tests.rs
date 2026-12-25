@@ -651,6 +651,7 @@ async fn phone_recording_with_extra_tracks_survives_reopen() {
     let ctx = fake.ctx("lab".parse().unwrap(), dir.path().join("recordings"));
     let path = dir.path().join("Phone recording.m4a");
     fs::write(&path, include_bytes!("voice-fixture.mp4")).unwrap();
+    amp_pcm::decode(&path).expect("multi-track audio must decode");
     fake.replies
         .lock()
         .unwrap()

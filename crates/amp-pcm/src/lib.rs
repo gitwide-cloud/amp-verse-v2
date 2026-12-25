@@ -96,7 +96,7 @@ pub fn source_blocks(
         )
         .map_err(|_| INVALID)?
         .format;
-    // Phone MP4s may start with video, subtitles or timecode instead of audio.
+    // Phone MP4s may list video, captions or timecode ahead of the AAC stream.
     let (track, mut decoder) = format
         .tracks()
         .iter()
