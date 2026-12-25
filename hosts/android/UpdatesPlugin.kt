@@ -280,6 +280,127 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         """.trimIndent(), null)
     }
 
+    private fun safeSourceName(name: String): Boolean {
+        val base = name.substringBefore('.').trimEnd().uppercase()
+        return name.length in 1..240 && !name.endsWith('.') && !name.endsWith(' ') &&
+            name.all { it in ' '..'~' && it !in "\\/:*?\"<>|~" } &&
+            base !in setOf("CON", "AUX", "NUL", "PRN") && !base.matches(Regex("(COM|LPT)[0-9]"))
+    }
+
+    @Volatile private var stagedSource: File? = null
+
+    // Only the current import is kept between inspection and installation.
+    @Synchronized
+    private fun stageSource(uri: android.net.Uri, folder: Boolean): String {
+        require(uri.scheme == "content" && !uri.authority.isNullOrEmpty())
+        val resolver = activity.contentResolver
+        val treeId = if (folder) DocumentsContract.getTreeDocumentId(uri) else null
+        fun document(id: String) = DocumentsContract.buildDocumentUriUsingTree(uri, id)
+        val root = treeId?.let { document(it) } ?: uri
+        val label = resolver.query(root, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+        val name = label?.takeIf { safeSourceName(it) } ?: if (folder) "source" else "source.zip"
+        if (!folder) require(name.endsWith(".zip", ignoreCase = true))
+        stagedSource = null
+        val cache = File(activity.cacheDir.canonicalFile, "amp-source")
+        check(cache.canonicalFile == cache && (cache.isDirectory || cache.mkdir()))
+        cache.listFiles()?.forEach { old ->
+            if (old.name.matches(Regex("[a-f0-9-]{36}")) && old.canonicalFile == old) {
+                old.listFiles()?.forEach { file -> check(file.delete()) }
+                check(old.delete())
+            }
+        }
+        val stage = File(cache, java.util.UUID.randomUUID().toString())
+        check(stage.mkdir())
+        val dest = File(stage, if (folder) "$name.zip" else name)
+        val maxBytes = 64L * 1024 * 1024
+        try {
+            var remaining = maxBytes
+            var entries = 0
+            val buffer = ByteArray(32768)
+            fun copyFile(from: android.net.Uri, out: java.io.OutputStream, manifest: Boolean) {
+                var size = 0L
+                requireNotNull(resolver.openInputStream(from)).use { input ->
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        size += n
+                        remaining -= n
+                        require(n > 0 && remaining >= 0 && (!manifest || size <= 65536))
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
+            if (treeId == null) {
+                dest.outputStream().use { copyFile(uri, it, false) }
+            } else {
+                val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val seen = hashSetOf(treeId)
+                fun visit(parent: String, zip: java.util.zip.ZipOutputStream, prefix: String, depth: Int) {
+                    val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, parent)
+                    val names = hashSetOf<String>()
+                    requireNotNull(resolver.query(children, columns, null, null, null)).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            entries++
+                            require(entries <= 1024 && depth <= 16)
+                            val id = requireNotNull(cursor.getString(0))
+                            val child = requireNotNull(cursor.getString(1))
+                            val relative = prefix + child
+                            require(id.length in 1..4096 && seen.add(id))
+                            require(safeSourceName(child) && relative.length <= 240 && names.add(child.lowercase()))
+                            if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                visit(id, zip, "$relative/", depth + 1)
+                            } else {
+                                zip.putNextEntry(java.util.zip.ZipEntry(relative))
+                                copyFile(document(id), zip, child == "provider.json")
+                                zip.closeEntry()
+                            }
+                        }
+                    }
+                }
+                java.util.zip.ZipOutputStream(dest.outputStream().buffered()).use { zip ->
+                    visit(treeId, zip, "", 1)
+                }
+            }
+            require(dest.length() in 1L..maxBytes)
+            stagedSource = dest
+            return dest.absolutePath
+        } catch (e: Exception) {
+            dest.delete()
+            stage.delete()
+            throw e
+        }
+    }
+
+    @Command
+    fun pickSource(invoke: Invoke) {
+        val intent = if (invoke.getArgs().getBoolean("folder")) {
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+            }
+        }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivityForResult(invoke, intent, "sourcePicked")
+    }
+
+    @ActivityCallback
+    fun sourcePicked(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK) return invoke.resolveObject("")
+        val folder = invoke.getArgs().getBoolean("folder")
+        worker.execute {
+            try {
+                invoke.resolveObject(stageSource(requireNotNull(result.data?.data), folder))
+            } catch (_: Exception) {
+                invoke.reject("Could not copy the selected source.")
+            }
+        }
+    }
+
     @Command
     fun pickFolder(invoke: Invoke) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -495,7 +616,22 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                 val message=org.json.JSONObject(args.getString("data"))
                 val result=if(target=="dj" && message.optString("method")=="load_file"){
                     opened.duplicate(message.getJSONObject("params").getString("path")).use { service.callFile(data,it) }
-                }else service.call(data)
+                } else if (target == "downloader" && message.optString("method") in setOf("inspect_source", "add_source")) {
+                    val source = stagedSource
+                    if (source == null || message.getJSONObject("params").getString("path") != source.absolutePath ||
+                        source.canonicalFile != source || !source.isFile) {
+                        return@execute invoke.reject("Select the source again.")
+                    }
+                    android.os.ParcelFileDescriptor.open(source, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use {
+                        service.callFile(data, it)
+                    }.also { reply ->
+                        if (message.optString("method") == "add_source" && reply.size <= limit &&
+                            org.json.JSONObject(String(reply, Charsets.UTF_8)).has("ok")) {
+                            source.delete()
+                            source.parentFile?.delete()
+                        }
+                    }
+                } else service.call(data)
                 require(result.size <= limit)
                 invoke.resolveObject(String(result, Charsets.UTF_8))
             } catch (_: IllegalArgumentException) { invoke.reject("too_large") }
