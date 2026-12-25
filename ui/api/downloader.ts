@@ -3,3 +3,5 @@ export type Search = { provider: string, query: string, };
 export type Download = { provider: string, item: string, format: string | null, };
 export type Cancel = { job: number, };
 export type Job = { job: number, phase: string, title: string, detail: string, files: number, done: number, total: number, failed: number, };
+export type SourcePath = { path: string, };
+export type SourceReview = { name: string, description: string, hosts: Array<string>, runtime: string, files: number, size: number, };

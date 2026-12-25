@@ -185,3 +185,9 @@ Downloader › **Add source** › **Import a source…**, then pick the folder (
 ## Safety for people installing sources
 
 A source is a program. It runs with **your** permissions on this computer and can do anything you can. AMP Verse limits what it's given (a clean environment, its own folder, one output file), but it doesn't sandbox it. Install sources only from people you trust, or read the code first.
+
+## Reviewing an import
+
+Call `downloader.inspect_source {path}` with an absolute folder or ZIP path. The response contains name, description, hosts, runtime (python or program), files and size in bytes. After approval call `downloader.add_source {path}` with the same path to install exactly the bytes reviewed. Both methods are local only, allow 30 seconds and return the same review. Neither starts the program. A new inspection replaces the previous review. Duplicate providers are refused.
+
+Include provider.json at the root or in a single enclosing folder. Use at most 64 MiB compressed and expanded, 1024 entries, a 64 KiB manifest and 16 levels of printable ASCII relative paths up to 240 bytes. Exclude device names, links, special files, tildes and Windows reserved characters. Use up to 80 ASCII letters, digits, spaces, hyphens or underscores for the provider name. A successful import validates the package structure. Running it still requires a compatible platform and runtime.

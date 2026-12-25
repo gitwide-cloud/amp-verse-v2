@@ -328,6 +328,7 @@ dependencies = [
  "tokio",
  "ts-rs",
  "url",
+ "zip",
 ]
 
 [[package]]
