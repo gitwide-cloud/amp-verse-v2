@@ -2,7 +2,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-pub(super) async fn serve(ctx: &Ctx, _id: &str, method: &str, p: Value) -> Result<Value> {
+pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result<Value> {
     match method {
         "catalog" => {
             if p.get("scope").is_some_and(|s| *s != json!({"all":true})) {
@@ -60,7 +60,7 @@ pub(super) async fn serve(ctx: &Ctx, _id: &str, method: &str, p: Value) -> Resul
             }
             Ok(reply)
         }
-        "playlist_list" => Ok(json!([])),
+        "playlist_list" | "playlist_get" => super::partner_send::serve(ctx, id, p).await,
         _ => Err(denied()),
     }
 }

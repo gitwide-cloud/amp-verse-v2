@@ -17,6 +17,8 @@ mod partner;
 mod partner_copy;
 #[cfg(not(target_os = "android"))]
 mod partner_plan;
+#[cfg(not(target_os = "android"))]
+mod partner_send;
 mod web_ca;
 mod web_grants;
 mod web_server;
@@ -115,6 +117,8 @@ pub struct Server {
     auth: Option<auth::Auth>,
     #[cfg(not(target_os = "android"))]
     partners: Option<auth::Auth>,
+    #[cfg(not(target_os = "android"))]
+    partner_poll: Option<partner_send::Poll>,
     listener: Option<Listener>,
     advertisement: Option<discovery::Mdns>,
     cache: discovery::Cache,
@@ -1086,9 +1090,8 @@ impl Server {
             "set_launcher" => self.set_launcher(ctx, p).await,
             #[cfg(not(target_os = "android"))]
             "partners" | "partner_invite" | "partner_connect" | "partner_unpair"
-            | "partner_set" | "partner_playlists" | "copy_estimate" => {
-                self.partner_local(ctx, m, p).await
-            }
+            | "partner_set" | "partner_playlists" | "copy_estimate" | "playlist_targets"
+            | "send_playlist" => self.partner_local(ctx, m, p).await,
             "pair_start" => self.invite(ctx, p["controller"] == true).await,
             "pair_finish" => self.finish(p),
             "set_lan" => {
@@ -1253,6 +1256,10 @@ impl Engine for Server {
                 "partner_playlists",
                 #[cfg(not(target_os = "android"))]
                 "copy_estimate",
+                #[cfg(not(target_os = "android"))]
+                "playlist_targets",
+                #[cfg(not(target_os = "android"))]
+                "send_playlist",
                 "pair_start",
                 "pair_finish",
                 "connect",
@@ -1338,6 +1345,10 @@ impl Engine for Server {
             .to_owned();
         if self.host {
             self.auth = Some(auth::Auth::open(&dir)?);
+            #[cfg(not(target_os = "android"))]
+            {
+                self.partner_poll = Some(partner_send::poll(ctx.clone()));
+            }
             if ctx.settings().get()["lan"] == true
                 || dir.join("devices.sqlite3").exists()
                     && !self
@@ -1384,6 +1395,10 @@ impl Engine for Server {
         }
     }
     async fn stop(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.partner_poll = None;
+        }
         self.uploads = Default::default();
         self.poller = None;
         self.advertisement = None;

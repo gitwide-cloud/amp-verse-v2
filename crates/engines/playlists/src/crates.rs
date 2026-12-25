@@ -41,6 +41,58 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
+// A local snapshot can refer to songs in multiple roots. Store the ids,
+// never paths supplied by the sending server. The receipt survives deletion
+// so a pending offer does not resurrect a locally deleted playlist.
+pub(super) fn receive(ctx: &Ctx, p: Value) -> Result<Value> {
+    let job = p["id"]
+        .as_str()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(bad)?;
+    let id = format!("crate:{job}");
+    let mut cfg = ctx.settings().get();
+    if cfg["partner_receipts"][job].is_object() {
+        return Ok(json!({"id":id}));
+    }
+    let ids: Vec<String> = parse(p["song_ids"].clone())?;
+    if ids.is_empty()
+        || ids.len() > 500
+        || ids
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 512 || id.starts_with("server:"))
+    {
+        return Err(bad());
+    }
+    let mut all = load(ctx)?;
+    if all.contains_key(&id) {
+        return Err(bad());
+    }
+    let count = ids.len();
+    let summary = Summary {
+        id: id.clone(),
+        kind: "crate".into(),
+        smart: false,
+        name: name(parse(p["name"].clone())?)?,
+        folder: String::new(),
+    };
+    let info = CrateInfo {
+        entries: ids.into_iter().map(|id| Entry::Song { id }).collect(),
+        played: BTreeMap::new(),
+        play_limit: 1,
+        auto_reset: AutoReset::Off,
+        last_reset: Some(now()),
+        remaining: count,
+        total: count,
+    };
+    all.insert(id.clone(), Crate { summary, info });
+    cfg["crates"] = json!(all);
+    cfg["partner_receipts"][job] =
+        json!({"kind":"partner","name":p["partner"],"playlist":p["playlist"]});
+    ctx.settings().set(cfg)?;
+    ctx.announce("playlists.changed", Changed { id: id.clone() });
+    Ok(json!({"id":id}))
+}
+
 async fn expand(
     ctx: &Ctx,
     roots: &[Folder],
@@ -82,7 +134,14 @@ async fn expand(
         entries.push(entry);
     }
     let mut seen = HashSet::new();
-    songs.retain(|id| seen.insert(id.clone()));
+    if !c
+        .summary
+        .id
+        .strip_prefix("crate:")
+        .is_some_and(|job| ctx.settings().get()["partner_receipts"][job].is_object())
+    {
+        songs.retain(|id| seen.insert(id.clone()));
+    }
     if let Some(public) = audience {
         let allowed = project(ctx, public, &[&c.summary.id], &songs).await?;
         if allowed.lists.is_empty() {

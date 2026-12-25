@@ -262,6 +262,8 @@ impl Server {
             ));
         }
         match m {
+            "playlist_targets" => super::partner_send::targets(ctx).await,
+            "send_playlist" => super::partner_send::send(ctx, p).await,
             "copy_estimate" => super::partner_plan::estimate(ctx, p).await,
             "partners" => {
                 let devices = self.partners_db(ctx)?.devices();
@@ -276,6 +278,7 @@ impl Server {
                     };
                     row.remove("certificate");
                     row.remove("local_id");
+                    row.remove("outbox");
                     let seen = d["last_seen"].as_u64().unwrap_or_default();
                     row.insert("last_seen".into(), json!(seen * 1000));
                     row.insert("online".into(), json!(now().saturating_sub(seen) < 120));
@@ -377,6 +380,9 @@ impl Server {
                             } else {
                                 json!(address(value)?)
                             };
+                        }
+                        if let Some(v) = p.get("receive_playlists") {
+                            row["receive_playlists"] = json!(v.as_bool().ok_or_else(bad)?);
                         }
                         if let Some(sync) = p.get("sync") {
                             if !matches!(sync["mode"].as_str(), Some("all" | "off" | "playlists"))

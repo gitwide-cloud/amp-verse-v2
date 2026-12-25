@@ -689,6 +689,12 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
     Ok(json!(saved))
 }
 async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
+    if req.method == "receive_partner" {
+        if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+            return Err(bad());
+        }
+        return crates::receive(ctx, req.params);
+    }
     if req.method == "set_options" {
         return set_options(engine, ctx, req).await;
     }
@@ -770,6 +776,7 @@ impl Engine for Playlists {
                 "move",
                 "create_smart",
                 "create_crate",
+                "receive_partner",
                 "crate_add_playlist",
                 "crate_reset",
                 "crate_settings",
@@ -782,6 +789,7 @@ impl Engine for Playlists {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if name=="receive_partner"{ spec.allowed=vec![OriginKind::Engine]; }
                 if name == "get" {
                     spec.allowed.push(OriginKind::Addon);
                     spec.permission=Some("playlists.read".into());

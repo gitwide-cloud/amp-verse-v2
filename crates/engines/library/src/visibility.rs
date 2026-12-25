@@ -47,14 +47,25 @@ impl LibraryEngine {
         struct Page {
             offset: usize,
             limit: usize,
+            sizes: Option<std::collections::HashSet<u64>>,
         }
-        let Page { offset, limit } = parse(params)?;
+        let Page {
+            offset,
+            limit,
+            sizes,
+        } = parse(params)?;
+        if sizes.as_ref().is_some_and(|v| !circle || v.len() > 500) {
+            return Err(bad());
+        }
         if !(1..=100).contains(&limit) {
             return Err(bad());
         }
         let mut songs = Vec::new();
         let mut total = 0;
         for (i, loc) in self.index.locations.iter().enumerate() {
+            if sizes.as_ref().is_some_and(|v| !v.contains(&loc.size)) {
+                continue;
+            }
             let level = self.index.privacy.level(loc);
             if level == Visibility::Private || (circle && level != Visibility::Public) {
                 continue;
