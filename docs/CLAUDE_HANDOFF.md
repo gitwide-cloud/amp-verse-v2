@@ -4,6 +4,10 @@ Read this with [ENGINE_API.md](ENGINE_API.md) and the linked issues. The decisio
 
 ## What changed
 
+- Alpha 47, #213. In Addons.svelte, exclude `server` from `builtIn`. The client engine exists even when hosting is absent. Use `addons.list` for installation state. Offer Get when absent, Enable after explicit grants, and Open when running. Open calls `addons.open_server {}` to focus the desktop launcher. See ENGINE_API.md for the permission sequence. Test with a fresh desktop profile and verify that viewing the card leaves LAN sharing off.
+- Alpha 47, #206 and #209. Refresh the device list after manual catalog sync. Paired Bookshelf playback and downloads can reload the server catalog after service restart. Verify both after reopening Android with a paired server.
+- Alpha 47, #256. Engine DJ imports reserve slot 17 for the main cue. A single configured music root is required for empty playlist import. Surface the preview reason when skipped.
+
 - [Alpha 40](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.40) and [#242](https://github.com/gitwide-cloud/amp-verse-v2/pull/242) connect Add-on Manager to the server updater. `addons.app_status` returns edition `server`. Show Server in the Updates tab where the client currently falls back to Full. Windows asks for confirmation on the host. Linux installation is manual. Windows installers are unsigned.
 - The launcher shows the scan state. On startup the index fills in batches. A count of zero can be temporary. The client refreshes provisional catalogs and the server keeps a page sequence stable during append-only scans. A visibility change must invalidate old pages.
 - Remote → Manual search accepts a private IP and port or a private invitation. An explicit IP can be reached across a routed VPN. The server decides whether to allow the source. Errors appear above Connect. Discovery broadcasts may stay within one subnet.
