@@ -819,8 +819,8 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                             service.callFile(data, it)
                         }
                     } finally {
-                        // Android source inspection never starts a provider or needs a second copy.
-                        if (stagedSource == source) {
+                        // Preserve the private, reviewed selection until approval or the next picker.
+                        if (message.optString("method") == "add_source" && stagedSource == source) {
                             stagedSource = null
                             source.delete()
                             source.parentFile?.delete()

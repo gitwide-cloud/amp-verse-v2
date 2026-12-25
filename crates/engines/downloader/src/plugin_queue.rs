@@ -26,6 +26,8 @@ pub struct Completion {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
+    #[serde(default)]
+    pub direct: bool,
     pub destination: Option<crate::Destination>,
     pub folder: Option<String>,
     #[serde(default)]
@@ -538,6 +540,24 @@ impl Queue {
                 return;
             }
         };
+        // A different source installed while this job waited must never take
+        // over a reviewed direct URL or turn it into a subprocess request.
+        if spec.direct
+            && !spec.urls.iter().all(|raw| {
+                url::Url::parse(raw).is_ok_and(|url| {
+                    registry
+                        .find(&url)
+                        .is_ok_and(|p| p.direct() && p.name() == spec.title)
+                })
+            })
+        {
+            self.update(record.id, |r| {
+                r.failed = r.total;
+                r.done = r.total;
+                r.detail = "The selected direct source changed. Check the source and retry.".into();
+            });
+            return;
+        }
         for (index, url) in spec.urls.iter().enumerate() {
             self.update(record.id, |r| {
                 r.detail = format!("Downloading / converting song {} of {}", index + 1, r.total)

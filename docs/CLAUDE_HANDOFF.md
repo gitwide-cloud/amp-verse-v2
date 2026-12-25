@@ -70,3 +70,15 @@ Link matching local tracks immediately. Keep unresolved titles in place and offe
 ## Verification still needed
 
 Test real VPN and off-network streaming, server self-update, desktop hosting, simultaneous partner copies, revocation during transfer, mixed-visibility nested lists, and missing-track resolution. On the Pixel 7, LAN pairing and catalog visibility were observed with 19,963 server songs and two local test tracks. This does not verify playback, audio output or a four-server sync.
+
+## Downloader portable direct audio
+
+In `ui/app/src/screens/Downloader.svelte`, derive `direct = review?.runtime === 'direct'` and `inspectOnly = android && !direct`.
+
+* Change the unconditional Android return in `addSource()` to `if (android && review?.runtime !== 'direct') return`. Use the original `pick_source` selection for both `inspect_source {path}` and `add_source {path}`. A second picker selection replaces the staged ZIP. If approval fails, ask the user to select and inspect it again. Refresh `providers {}` after success.
+* Explain in Import that Android can install direct audio instructions and inspect desktop programs. In Review show “Direct audio instructions” for direct on every platform. Show sites, size and “Downloader fetches audio directly on this device. This source contains no program.” Keep program warnings only for executable formats.
+* For direct, use the Add title and Cancel / Add source buttons, including on Android. Only show the close-only unsupported-runtime dialog for `inspectOnly`. Keep existing desktop Python/program confirmation.
+* Prompt for a direct HTTPS audio file on one of the listed sites. Handle the engine's rejection of webpage URLs or text search. Preview gives one song with a filename-based title. Keep existing queue, cancel, delivery and destination controls. Original works without a converter. Only offer conversion formats supported on that device.
+* The host APK and Downloader APK both need this update. Check successful import, replacement after inspection, removal, transfer cancellation, and byte-identical delivery to a temporary Library. Pairing is unnecessary for download. Android Library analysis is still deferred.
+
+The test ZIP layout and URL restrictions are in the portable direct audio section of ENGINE_API.md.

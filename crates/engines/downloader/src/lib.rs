@@ -166,16 +166,20 @@ impl Downloader {
                 .map_err(|_| failed())?
                 .map_err(source::error)?;
                 let review = json!(snapshot.review);
-                // Android has no compatible runtime. Drop the inspected bytes immediately.
-                if !cfg!(target_os = "android") {
+                if !cfg!(target_os = "android") || snapshot.review.runtime == "direct" {
                     self.pending = Some(snapshot);
                 }
                 return Ok(review);
             }
-            if cfg!(target_os = "android") {
+            if cfg!(target_os = "android")
+                && !self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|s| s.review.runtime == "direct")
+            {
                 return Err(ApiError::new(
                     ErrorCode::Denied,
-                    "This source needs a compatible runtime. Open it in Downloader on a compatible computer.",
+                    "Android requires a direct audio source without a program.",
                 ));
             }
             let snapshot = self
@@ -227,6 +231,12 @@ impl Downloader {
         match m {
             "resolve" | "import_playlist" => {
                 let url = p["url"].as_str().ok_or_else(bad)?;
+                if selected.direct() && !valid(url) {
+                    return Err(ApiError::new(
+                        ErrorCode::BadParams,
+                        "Paste a direct HTTPS audio file link from a host listed by this source.",
+                    ));
+                }
                 let list = preview::resolve(selected, url, valid).await?;
                 m3u::call(ctx, list, url, m == "import_playlist").await
             }
@@ -237,6 +247,12 @@ impl Downloader {
                 }
                 if valid(&q) {
                     return Ok(json!([{"item":q}]));
+                }
+                if selected.direct() {
+                    return Err(ApiError::new(
+                        ErrorCode::BadParams,
+                        "Paste a direct HTTPS audio file link from a host listed by this source.",
+                    ));
                 }
                 let v = provider::process::call(selected, json!({"verb":"search","query":q}))
                     .await
@@ -282,6 +298,7 @@ impl Downloader {
                     return Err(bad());
                 }
                 let spec = plugin_queue::Spec {
+                    direct: selected.direct(),
                     destination: d.destination,
                     folder: d.folder,
                     bindings: vec![],
