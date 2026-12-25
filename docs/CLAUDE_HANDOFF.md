@@ -31,7 +31,11 @@ In Alpha 41, `away_days` is 1–365, default 7. Signed sync at home or on the tr
 
 **Invite by link** should work from another town without joining the home VPN. The owner creates a short-lived invitation and sends it privately by text or email. A client opens it, verifies the server identity, sees the server and requested access, then taps Join. Only the authenticated exchange consumes the one-use invitation. Email previews and web crawlers must never consume it. Issue a distinct revocable key per device. Never put the server private key in the URL or log the invitation.
 
-Under the proposed default, the invitation starts one away window. LAN or trusted VPN sync renews it. Decide how remote-only family members renew before shipping. A personal invite cannot create a partner or administrator. This needs an externally reachable authenticated endpoint or a rendezvous and relay service. Existing LAN links alone cannot do this.
+Under the proposed default, the invitation starts one away window. LAN or trusted VPN sync renews it. Pedro also wants explicit remote renewal, described below. A personal invite cannot create a partner or administrator. This needs an externally reachable authenticated endpoint or a rendezvous and relay service. Existing LAN links alone cannot do this.
+## After Alpha 41 — explicit renewal
+
+Remote → Sync calls `server.renew_access`. It asks the paired server for a fresh single-use challenge and sends a signed answer. The owner can set 3, 7 (default), 10, 30, custom 1–365 days or Off (`away_days: 0`). Expired devices can perform that handshake before receiving media. Ordinary away playback and background requests cannot refresh the deadline. Off still enforces signatures, anti-replay, media permission and revocation. A valid device key can renew from away, so a lost device must be revoked. This requires an existing pairing and a reachable server. It does not implement invitation delivery or NAT traversal.
+
 ## What to design and wire next
 
 ### Visibility and editing
@@ -51,7 +55,7 @@ A phone paired with both servers can select a playlist or crate on one and choos
 
 Show the destination, missing file count, bytes and space available before copying. Preserve order, metadata and analysis. Match existing recordings before copying. Keep cue and grid timing specific to the exact version. Register completed copies in the destination library so its paired devices can use them. Mirroring is additive. Never propagate deletions. Respect the owner's schedule, bandwidth cap, disk cap, pause, resume and cancel.
 
-Pedro's reference is BitTorrent Sync, now Resilio Sync. The goal is private, encrypted, resumable peer transfers. With four servers, different authorized partners may supply verified pieces of the same byte-identical file. Verify each piece and the completed file before publication. A similar title, fingerprint or alternate encoding cannot substitute for the exact bytes. No public swarm or phone seeding. This is a target design. Partner transport, copy estimates and visibility are in development. Multi-source downloads and automatic internet connectivity are not shipped.
+Pedro's reference is BitTorrent Sync, now Resilio Sync. The goal is private, encrypted, resumable peer transfers. With four servers, different authorized partners may supply verified pieces of the same byte-identical file. Verify each piece and the completed file before publication. A similar title, fingerprint or alternate encoding cannot substitute for the exact bytes. No public swarm or phone seeding. Pedro deferred general torrent support in Downloader. Keep it separate from private server transfers. This is a target design. Partner transport, copy estimates and visibility are in development. Multi-source downloads and automatic internet connectivity are not shipped.
 
 ### Circles and Downloader
 

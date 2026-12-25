@@ -103,6 +103,17 @@
     }
     opening = false
   }
+  let renewing = $state(false)
+  async function renewAccess() {
+    if (renewing) return
+    renewing = true
+    try {
+      await call('server', 'renew_access')
+      say('Access renewed. Syncing your library.')
+    } catch (e) {
+      say((e as Error).message || 'Couldn’t renew access. Check your connection and pairing.')
+    } finally { renewing = false }
+  }
   async function unpair() {
     try { await call('server', 'unpair'); await load() } catch { say('Couldn\'t forget the server.') }
   }
@@ -172,6 +183,9 @@
       {/if}
     </div>
 
+    {#if paired}
+      <button class="amp-btn small" disabled={renewing} onclick={renewAccess}>{renewing ? 'Syncing…' : 'Sync'}</button>
+    {/if}
     {#if !paired}
       <div class="lhead"><span class="amp-label">On your Wi-Fi</span><button class="amp-btn small" disabled={looking || !!pairingWith} onclick={() => { manual = false; address = ''; void discover() }}>{looking ? 'Looking…' : 'Look again'}</button></div>
       <button class="amp-btn small" aria-expanded={manual} disabled={!!pairingWith}

@@ -17,7 +17,7 @@ pub(super) const DEFAULT_AWAY_DAYS: u64 = 7;
 pub(super) fn away_days(cfg: &Value) -> u64 {
     cfg["away_days"]
         .as_u64()
-        .filter(|days| (1..=365).contains(days))
+        .filter(|days| *days <= 365)
         .unwrap_or(DEFAULT_AWAY_DAYS)
 }
 const INVITE_SECONDS: u64 = 300;
@@ -103,6 +103,7 @@ impl Auth {
             CREATE TABLE IF NOT EXISTS desktop_keys(id TEXT PRIMARY KEY, allowed INTEGER NOT NULL DEFAULT 0);
             CREATE TRIGGER IF NOT EXISTS clear_controller_media AFTER UPDATE OF revoked ON devices
             WHEN NEW.revoked=1 BEGIN DELETE FROM controller_media WHERE id=NEW.id; END;
+            CREATE TABLE IF NOT EXISTS renewals(device TEXT PRIMARY KEY,token TEXT NOT NULL,expires INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS used(
                 device TEXT NOT NULL,nonce TEXT NOT NULL,expires INTEGER NOT NULL,
                 PRIMARY KEY(device,nonce));
@@ -312,6 +313,49 @@ impl Auth {
         self.list().map(Value::Array).unwrap_or(Value::Null)
     }
 
+    pub(super) fn renew(&self, id: &str, response: Option<&str>, now: u64) -> Result<Value> {
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(unavailable)?;
+        let value = if let Some(token) = response {
+            if token.len() != 32
+                || tx
+                    .execute(
+                        "DELETE FROM renewals WHERE device=?1 AND token=?2 AND expires>?3",
+                        params![id, token, now],
+                    )
+                    .map_err(unavailable)?
+                    != 1
+            {
+                return Err(denied());
+            }
+            if tx
+                .execute(
+                    "UPDATE devices SET last_sync=?2 WHERE id=?1 AND revoked=0 AND last_seen<=?2",
+                    params![id, now],
+                )
+                .map_err(unavailable)?
+                != 1
+            {
+                return Err(denied());
+            }
+            json!({"renewed":true})
+        } else {
+            let mut bytes = [0u8; 24];
+            OsRng.try_fill_bytes(&mut bytes).map_err(unavailable)?;
+            let token = STANDARD.encode(bytes);
+            tx.execute(
+                "INSERT OR REPLACE INTO renewals(device,token,expires) VALUES(?1,?2,?3)",
+                params![id, token, now + 60],
+            )
+            .map_err(unavailable)?;
+            json!({"challenge":token})
+        };
+        tx.commit().map_err(unavailable)?;
+        Ok(value)
+    }
+
     pub fn revoke(&mut self, id: &str) -> Result<()> {
         let updated = self
             .connect()?
@@ -371,7 +415,7 @@ impl Auth {
             .map_err(unavailable)?
             .ok_or_else(denied)?;
         // Don't resurrect expired nonces or extend away access through clock rollback.
-        if now < last || (!lan && now.saturating_sub(sync) >= away_days * DAY) {
+        if now < last || (!lan && away_days != 0 && now.saturating_sub(sync) >= away_days * DAY) {
             return Err(denied());
         }
         public(&raw)?
@@ -493,6 +537,26 @@ mod tests {
                 .is_err()
         );
         assert_eq!(auth.devices()[0]["revoked"], true);
+    }
+    #[test]
+    fn no_deadline_still_checks_signatures_replay_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = Auth::open(dir.path()).unwrap();
+        let key = dummy(1);
+        let id = pair(&mut auth, &key);
+        let t = START + 400 * DAY;
+        let packet = sign(&key, &id, "sync", json!({}), t);
+        assert!(
+            auth.verify_request(&sign(&dummy(2), &id, "sync", json!({}), t), false, t, 0)
+                .is_err()
+        );
+        assert!(auth.verify_request(&packet, false, t, 0).is_ok());
+        assert!(auth.verify_request(&packet, false, t, 0).is_err());
+        auth.revoke(&id).unwrap();
+        assert!(
+            auth.verify_request(&sign(&key, &id, "sync", json!({}), t), false, t, 0)
+                .is_err()
+        );
     }
     #[test]
     fn only_lan_sync_restores_expired_remote_access() {
