@@ -494,7 +494,6 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
-    pub(super) mod blocks;
     use super::*;
     #[tokio::test]
     async fn partner_resume_survives_long_pause_but_client_upload_expires() {
