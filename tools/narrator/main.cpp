@@ -20,6 +20,16 @@
 namespace {
 using json = nlohmann::json;
 using Tokens = std::vector<int64_t>;
+
+// Expose only the failed operation as a process status. No documents,
+// model diagnostics, file paths or input-derived data leave the worker.
+enum Stage : int {
+    runtime_load = 10, session_create = 11, dictionary_load = 12,
+    request_read = 20, request_validate = 21, tokenize = 22, voice_read = 23,
+    inference = 30, output_shape = 31, token_duration = 32, word_alignment = 33,
+    pcm_validate = 34, packet_write = 35
+};
+Stage stage = runtime_load;
 void check(bool valid) {
     if (!valid) throw std::runtime_error("invalid narration data");
 }
@@ -52,7 +62,11 @@ struct Speech {
     Ort::Session session{env, ORT_TSTR("kokoro.onnx"), options()};
     Ort::MemoryInfo cpu = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     std::ifstream voice{"af_heart.bin", std::ios::binary};
-    json lexicon = json::parse(std::ifstream("lexicon.json"));
+    json lexicon;
+    Speech() {
+        stage = dictionary_load;
+        lexicon = json::parse(std::ifstream("lexicon.json"));
+    }
     static constexpr int64_t space = 16;
 
     Tokens word(const std::string& original) const {
@@ -92,6 +106,7 @@ struct Speech {
         const size_t phonemes = tokens.size()-1;
         check(phonemes && phonemes <= 180 && !words.empty());
         std::array<float,256> style{};
+        stage = voice_read;
         voice.seekg(static_cast<std::streamoff>(phonemes*sizeof(style)));
         check(static_cast<bool>(voice.read(reinterpret_cast<char*>(style.data()), sizeof(style))));
         tokens.push_back(0);
@@ -105,16 +120,20 @@ struct Speech {
         };
         const char* names[]{"input_ids","style","speed"};
         const char* outputs[]{"waveform","/encoder/Gather_output_0"};
+        stage = inference;
         auto out = session.Run(Ort::RunOptions{nullptr}, names, inputs, 3, outputs, 2);
+        stage = output_shape;
         auto count = out[0].GetTensorTypeAndShapeInfo().GetElementCount();
         check(count && count <= 480000 && out[1].GetTensorTypeAndShapeInfo().GetElementCount()==tokens.size());
         auto times = out[1].GetTensorData<int64_t>();
         auto samples = out[0].GetTensorData<float>();
+        stage = token_duration;
         std::vector<uint64_t> frames{0};
         for (size_t i=0; i<tokens.size(); ++i) {
             check(times[i]>0 && times[i]<=800);
             frames.push_back(frames.back()+600*times[i]);
         }
+        stage = word_alignment;
         for (auto& w : words) {
             auto pos = frames.at(w.at("frame").get<size_t>());
             check(pos<count);
@@ -123,11 +142,13 @@ struct Speech {
         auto header = json{{"frames",count},{"words",words},{"last",last}}.dump();
         check(header.size()<=131072);
         uint32_t len=static_cast<uint32_t>(header.size());
+        stage = pcm_validate;
         std::vector<int16_t> pcm(count);
         for(size_t i=0;i<count;i++) {
             check(std::isfinite(samples[i]));
             pcm[i]=static_cast<int16_t>(std::clamp(samples[i],-1.f,1.f)*32767);
         }
+        stage = packet_write;
         std::cout.write(reinterpret_cast<const char*>(&len),4);
         std::cout.write(header.data(),len);
         std::cout.write(reinterpret_cast<const char*>(pcm.data()),pcm.size()*2);
@@ -136,6 +157,7 @@ struct Speech {
     }
 
     void paragraph(const json& request) {
+        stage = request_validate;
         float speed = request.at("speed").get<float>();
         check(speed>=0.75f && speed<=1.5f && request.at("rate")==24000 && request.at("voice")=="af_heart");
         std::istringstream text(request.at("text").get<std::string>());
@@ -143,6 +165,7 @@ struct Speech {
         Tokens tokens{0};
         auto words = json::array();
         while (text >> raw) {
+            stage = tokenize;
             auto ids=word(raw);
             if (!words.empty() && (tokens.size()+ids.size()>180 || words.size()>=24)) {
                 send(tokens,words,speed,false);
@@ -161,8 +184,10 @@ struct Speech {
 int main() {
     try {
         runtime();
+        stage = session_create;
         Speech speech;
         while (std::cin.peek()!=EOF) {
+            stage = request_read;
             uint32_t size=0;
             check(static_cast<bool>(std::cin.read(reinterpret_cast<char*>(&size),4)));
             check(size>0 && size<=1048576);
@@ -173,6 +198,6 @@ int main() {
         return 0;
     } catch (...) {
         // Never echo untrusted text, file paths or runtime exceptions.
-        return 1;
+        return static_cast<int>(stage);
     }
 }
