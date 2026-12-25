@@ -17,18 +17,25 @@
   import Folders from './Folders.svelte'
   import Tools from './Tools.svelte'
 
-  let { tab, onstats }: { tab: Tab, onstats?: (s: { waiting: number }) => void } = $props()
-  const shown = tabs
+  import type { Snippet } from 'svelte'
+  // The same Library everywhere (Pedro's rule): the Player shows this hub under Now Playing, with its
+  // own tabs (Up next) added in front via `extra` and drawn by `children`.
+  let { tab, onstats, base = '#/library/', extra = [], children }: {
+    tab: string, onstats?: (s: { waiting: number }) => void, base?: string,
+    extra?: { id: string, name: string }[], children?: Snippet<[string]>,
+  } = $props()
+  const shown = $derived([...extra, ...tabs])
+  const isExtra = $derived(extra.some(e => e.id === tab))
 </script>
 
 <div class="hub">
   <nav class="tabs" data-part="tabs" aria-label="Library sections">
-    {#each shown as t}<a href="#/library/{t.id}" class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
+    {#each shown as t}<a href="{base}{t.id}" class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
   </nav>
   {#if tab === 'songs' || tab === 'playlists'}<ResumePlayback owner="music" />{/if}
   <div class="body">
-    {#if tab === 'songs'}<LibrarySetup />{/if}
-    {#if tab === 'songs'}<Library {onstats} />
+    {#if isExtra}{@render children?.(tab)}
+    {:else if tab === 'songs'}<LibrarySetup /><Library {onstats} />
     {:else if tab === 'playlists'}<Playlists />
     {:else if tab === 'analysis'}<div class="pad"><Analysis /></div>
     {:else if tab === 'folders'}<div class="pad"><Folders /></div>
