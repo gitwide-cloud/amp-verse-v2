@@ -295,6 +295,13 @@ pub struct PartnerPlaylist {
     pub bytes: u64,
 }
 #[derive(Serialize, Deserialize, TS)]
+pub struct PartnerFolder {
+    pub id: String,
+    pub name: String,
+    pub songs: u64,
+    pub bytes: u64,
+}
+#[derive(Serialize, Deserialize, TS)]
 pub struct PartnerCatalog {
     pub id: String,
     pub offset: u64,

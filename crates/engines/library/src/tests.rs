@@ -53,6 +53,50 @@ pub(super) async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
 }
 
 #[tokio::test]
+async fn partner_folder_handles_are_public_only_and_peer_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sensitive-folder-name");
+    fs::create_dir(&root).unwrap();
+    for i in 0..3 {
+        fs::write(root.join(format!("test{i}.wav")), tone(220. + i as f64)).unwrap();
+    }
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), dir.path().join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let folder = e.index.locations[0].folder.clone();
+    let song = e.index.locations[0].id.clone();
+    e.index
+        .privacy
+        .folders
+        .insert(folder.clone(), Visibility::Public);
+    for (loc, level) in e.index.locations.iter().zip([
+        Visibility::Public,
+        Visibility::Unlisted,
+        Visibility::Private,
+    ]) {
+        e.index.privacy.songs.insert(loc.id.clone(), level);
+    }
+    let list = json!({"folder_peer":"one"});
+    let groups = e.partner_folders(&c, &list).unwrap();
+    assert_eq!(groups[0]["songs"], 1);
+    assert!(!groups.to_string().contains("sensitive-folder-name"));
+    assert_eq!(e.partner_folders(&c, &list).unwrap(), groups);
+    let handle = &groups[0]["id"];
+    let page = json!({"folder_peer":"one","folder":handle,"offset":0});
+    assert_eq!(e.partner_folders(&c, &page).unwrap()["ids"], json!([song]));
+    assert!(
+        e.partner_folders(&c, &json!({"folder_peer":"two","folder":handle}))
+            .is_err()
+    );
+    e.index.privacy.folders.insert(folder, Visibility::Private);
+    assert_eq!(e.partner_folders(&c, &list).unwrap(), json!([]));
+    assert!(e.partner_folders(&c, &page).is_err());
+}
+
+#[tokio::test]
 async fn circle_tracks_exclude_unlisted_private_books_and_unknowns() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("music");

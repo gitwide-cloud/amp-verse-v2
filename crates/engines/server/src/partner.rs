@@ -99,6 +99,8 @@ fn allowed(m: &str) -> bool {
         "catalog"
             | "song_meta"
             | "fetch_file"
+            | "folder_list"
+            | "folder_get"
             | "playlist_list"
             | "playlist_get"
             | "analysis_get"
@@ -398,6 +400,9 @@ impl Server {
                             return Ok(json!({}));
                         }
                         self.drop_partner(ctx, id).await.map(|_| json!({}))
+                    }
+                    "partner_folders" => {
+                        partner_plan::folders(request(ctx, id, "folder_list", json!({})).await?)
                     }
                     "partner_playlists" => request(ctx, id, "playlist_list", json!({}))
                         .await

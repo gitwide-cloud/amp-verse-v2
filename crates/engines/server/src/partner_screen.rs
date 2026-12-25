@@ -21,6 +21,7 @@ pub(super) fn validate_sync(sync: &Value) -> Result<()> {
         || !valid_time(&config.window.end)
         || config.playlists.len() > 500
         || config.folders.len() > 500
+        || config.folders.iter().any(|s| !partner_plan::folder_id(s))
     {
         return Err(bad());
     }
