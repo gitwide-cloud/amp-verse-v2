@@ -283,13 +283,11 @@ impl Server {
                 .zip(link["port"].as_u64())
                 .map(|(ip, port)| SocketAddr::new(ip, port as u16));
             let (address, certificate) = if let Some(address) = address {
-                if !discovery::same_lan(address.ip()) {
-                    return Err(ApiError::new(
-                        ErrorCode::Denied,
-                        "For VPN access, use a new pairing link from the server.",
-                    ));
+                // A VPN client may route to a different subnet. The server checks
+                // the source network and code policy before accepting pair_lan.
+                if !discovery::private(address.ip()) {
+                    return Err(denied());
                 }
-                // Trust the explicitly chosen LAN address on first use only.
                 let certificate = manual_pair::certificate(address, link["fp"].as_str()).await?;
                 (address, certificate)
             } else {

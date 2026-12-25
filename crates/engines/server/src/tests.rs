@@ -1234,12 +1234,16 @@ async fn desktop_key_sharing_requires_owner_grant_and_unlocked_offers() {
 }
 
 #[tokio::test]
-async fn short_links_cannot_pair_outside_the_lan() {
+async fn short_links_reject_public_and_loopback_addresses() {
     let d = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());
     let ctx = fake.ctx("server".parse().unwrap(), d.path().join("client"));
     let mut client = Server::new(false);
-    for link in ["ampverse://203.0.113.1:18791", "ampverse://127.0.0.1:18791"] {
+    for link in [
+        "ampverse://203.0.113.1:18791",
+        "ampverse://127.0.0.1:18791",
+        "ampverse://[::ffff:127.0.0.1]:18791",
+    ] {
         assert_eq!(
             client
                 .connect(&ctx, json!({"link":link}), false)

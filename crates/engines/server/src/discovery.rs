@@ -17,8 +17,8 @@ pub(super) fn name(ctx: &Ctx) -> String {
         .take(48)
         .collect()
 }
-fn private(ip: IpAddr) -> bool {
-    lan(ip) && !ip.is_loopback()
+pub(super) fn private(ip: IpAddr) -> bool {
+    lan(ip) && !ip.to_canonical().is_loopback()
 }
 fn matches_network(ip: IpAddr, interface: &if_addrs::IfAddr) -> bool {
     match (ip, interface) {
@@ -286,6 +286,7 @@ fn subnet_restricts_pairing() {
         "192.168.11.9".parse().unwrap(),
         &interface
     ));
+    assert!(private("192.168.11.9".parse().unwrap()));
     assert!(!same_lan("203.0.113.9".parse().unwrap()));
     assert!(!same_lan("127.0.0.1".parse().unwrap()));
 }
