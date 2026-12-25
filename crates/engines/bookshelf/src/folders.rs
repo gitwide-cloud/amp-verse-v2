@@ -10,6 +10,23 @@ pub(super) fn install(db: &Connection, c: &Ctx) -> Result<(), ApiError> {
     // Older versions retained each audio file path but not the selected ancestor.
     // Recover only its direct parent. Locked AAX rows have no stored file path.
     let tx = db.unchecked_transaction().map_err(fail)?;
+    // Previous migrations could treat the app-private offline cache as selected roots.
+    // Drop only that synthetic classification, retaining the books and all track files.
+    let cache = c.data_dir().join("bookshelf");
+    for root in list(&tx)? {
+        let path = Path::new(&root);
+        if path.parent() == Some(cache.as_path())
+            && path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            tx.execute("DELETE FROM book_folders WHERE path=?", [&root])
+                .map_err(fail)?;
+            tx.execute("DELETE FROM folders WHERE path=?", [&root])
+                .map_err(fail)?;
+        }
+    }
     {
         let mut old = tx
             .prepare(
@@ -34,6 +51,9 @@ pub(super) fn install(db: &Connection, c: &Ctx) -> Result<(), ApiError> {
             let Some(parent) = Path::new(&path).parent().filter(|p| p.is_absolute()) else {
                 continue;
             };
+            if parent == cache.join(&id) {
+                continue;
+            }
             let Some(parent) = parent.to_str() else {
                 continue;
             };

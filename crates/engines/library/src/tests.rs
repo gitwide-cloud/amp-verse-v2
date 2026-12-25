@@ -1118,6 +1118,16 @@ async fn staged_download_registers_and_is_pending_across_restart() {
     let c = fake.ctx("library".parse().unwrap(), root);
     let mut engine = LibraryEngine::default();
     engine.start(c.clone()).await.unwrap();
+    engine.apply_roots(&c, vec![inbox.clone()]).unwrap();
+    assert!(
+        engine
+            .receive_download(&c, json!({"path":"tone.wav"}))
+            .await
+            .is_err()
+    );
+    assert!(engine.index.locations.is_empty());
+    assert!(!engine.folders.contains_key(&inbox));
+    engine.apply_roots(&c, vec![]).unwrap();
     for name in ["../tone.wav", "junk.wav", "bad.exe"] {
         assert!(
             engine

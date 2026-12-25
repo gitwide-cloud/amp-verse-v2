@@ -104,29 +104,47 @@ impl Engine for Proxy {
         } else {
             None
         };
-        let id = r.id;
-        let Ok(data) = serde_json::to_string(&Envelope::Request(r)) else {
-            return Outcome::error(ErrorCode::BadParams, "Invalid Android request.");
-        };
-        if data.len() > LIMIT {
-            return Outcome::error(ErrorCode::BadParams, "too_large");
+        let paged = shelf_pages::supported(&r) && r.params.is_object();
+        if paged {
+            r.params[shelf_pages::ENABLE] = json!(true)
         }
-        let result = self
-            .native
-            .run_mobile_plugin_async::<String>("callAddon", json!({"id":self.owner,"data":data}))
-            .await;
-        match result {
-            Ok(s) if s.len() <= LIMIT => {
-                if let Ok(Envelope::Reply(reply)) = serde_json::from_str(&s)
-                    && reply.id == id
-                {
-                    return reply.outcome;
-                }
-            }
-            Err(e) if e.to_string().contains("too_large") => {
+        let mut pages = shelf_pages::Reader::default();
+        loop {
+            let Ok(data) = serde_json::to_string(&Envelope::Request(r.clone())) else {
+                return Outcome::error(ErrorCode::BadParams, "Invalid Android request.");
+            };
+            if data.len() > LIMIT {
                 return Outcome::error(ErrorCode::BadParams, "too_large");
             }
-            _ => {}
+            let result = self
+                .native
+                .run_mobile_plugin_async::<String>(
+                    "callAddon",
+                    json!({"id":self.owner,"data":data}),
+                )
+                .await;
+            match result {
+                Ok(s) if s.len() <= LIMIT => {
+                    let Ok(Envelope::Reply(reply)) = serde_json::from_str(&s) else {
+                        break;
+                    };
+                    if reply.id != r.id {
+                        break;
+                    }
+                    if !paged {
+                        return reply.outcome;
+                    }
+                    match pages.accept(&r, reply) {
+                        Some(shelf_pages::Step::Done(result)) => return result,
+                        Some(shelf_pages::Step::Next(next)) => r = next,
+                        None => break,
+                    }
+                }
+                Err(e) if e.to_string().contains("too_large") => {
+                    return Outcome::error(ErrorCode::BadParams, "too_large");
+                }
+                _ => break,
+            }
         }
         Outcome::error(ErrorCode::Failed, "Android service unavailable.")
     }
