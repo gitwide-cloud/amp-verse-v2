@@ -292,20 +292,10 @@ fn run_ocr(
 }
 
 fn ocr(pdf: &Pdf, ids: impl Iterator<Item = ObjectId>, pages: usize) -> Result<Document> {
-    use std::{env, fs, time::Instant};
-    let path = env::var_os("PATH").ok_or_else(pictures)?;
-    let executable = env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| {
-            dir.join(if cfg!(windows) {
-                "tesseract.exe"
-            } else {
-                "tesseract"
-            })
-        })
-        .find(|file| file.is_file())
-        .ok_or_else(pictures)?;
-    let temp = tempfile::tempdir().map_err(|_| invalid())?;
+    use std::{fs, time::Instant};
+    let executable = super::ocr_tool::find().ok_or_else(pictures)?;
+    let temp = super::ocr_tool::workspace(std::env::var_os("AMP_ADDON_DATA").map(Into::into))
+        .map_err(|_| invalid())?;
     let image = temp.path().join("page.png");
     let base = temp.path().join("out");
     let output = base.with_extension("txt");
@@ -331,9 +321,7 @@ fn ocr(pdf: &Pdf, ids: impl Iterator<Item = ObjectId>, pages: usize) -> Result<D
         scan_pixels(scan.content, scan.width, scan.height, &mut pixels_left)?
             .save_with_format(&image, image::ImageFormat::Png)
             .map_err(|_| invalid())?;
-        let mut cmd = amp_process::command(&executable);
-
-        cmd.arg(&image).arg(&base).current_dir(temp.path());
+        let mut cmd = super::ocr_tool::command(&executable, temp.path());
         let page = run_ocr(&mut cmd, &output, MAX_TEXT - text.len(), deadline)?;
         add(&mut text, &page, false)?;
         fs::remove_file(&output).map_err(|_| invalid())?;

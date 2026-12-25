@@ -456,6 +456,7 @@ dependencies = [
  "tokio",
  "ts-rs",
  "windows",
+ "winreg",
  "zip",
 ]
 
