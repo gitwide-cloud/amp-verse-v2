@@ -170,7 +170,7 @@ fn write_m4a(input: &Path, out: &mut File, kbps: u32, stop: &AtomicBool) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Path};
+    use super::{Path, convert};
     use std::fs;
     fn tone(dir: &Path) -> std::path::PathBuf {
         let p = dir.join("fixture.wav");
