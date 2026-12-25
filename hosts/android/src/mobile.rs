@@ -38,13 +38,14 @@ pub async fn pick_download_folder(app: AppHandle) -> Result<Option<String>, &'st
 pub async fn save_download(
     app: AppHandle,
     folder: String,
+    transfer_id: String,
     job: u32,
     index: u32,
 ) -> Result<String, &'static str> {
     app.state::<PluginHandle<Wry>>()
         .run_mobile_plugin_async::<String>(
             "saveDownload",
-            json!({"folder":folder,"job":job,"index":index}),
+            json!({"folder":folder,"transferId":transfer_id,"job":job,"index":index}),
         )
         .await
         .map_err(
