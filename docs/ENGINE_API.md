@@ -644,7 +644,7 @@ Play replaces the queue with one ephemeral file ID and sends title and artist on
 
 `player.set_speed {rate}` also applies to downloaded podcast episodes and survives seeking within the same episode. The supported range is 0.5–3. The Android Auto action cycles through 1, 1.25, 1.5 and 2.
 
-Read the optional boolean `resume_on_connect` with `core.settings.get {"engine":"auto"}`. When absent, books and podcasts resume by default and music waits for Play. Preserve unrelated keys on save. The car browser uses content URIs for artwork and preserves the source tab in hierarchical media IDs and metadata. The car host controls how it displays tabs and restores navigation.
+Read the optional boolean `resume_on_connect` with `core.settings.get {"engine":"auto"}`. When absent, books and podcasts resume by default and music waits for Play. Preserve unrelated keys on save. The car browser uses content URIs for artwork and preserves the source tab in hierarchical media IDs and metadata. Queued tracks inherit their source browse parent. The media service can resolve saved folder and show IDs after a cold start or catalog eviction. A show voice match selects a playable episode with spoken controls and a Podcasts parent. The car host controls how it displays tabs and restores navigation.
 
 The Android build stages `AutoBrowserTest` under androidTest and a private fake media service under debug. Use an isolated emulator for instrumentation and DHU. Release builds exclude the fake service. The catalog fixture uses a generated list and a fake Core and can run on a JVM with org.json and assertions enabled.
 

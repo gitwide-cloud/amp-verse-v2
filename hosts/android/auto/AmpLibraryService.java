@@ -104,6 +104,7 @@ public class AmpLibraryService extends MediaLibraryService {
 
     void refreshQueue(){
         long token=projection.generation();
+        String parent=player.browseParent();
         io.execute(()->{
             JSONObject queue=object(catalog.call("player","queue"));
             JSONArray ids=queue.optJSONArray("ids");
@@ -113,7 +114,7 @@ public class AmpLibraryService extends MediaLibraryService {
                 String id=ids.optString(i);
                 JSONObject song=id.startsWith("server:")?obj("title",catalog.title(id)):object(catalog.call("library","song","id",id));
                 if(!text(song,"title").isEmpty()) {
-                    Row row=catalog.remember(item("library","song",id,text(song,"title"),"Songs"));
+                    Row row=catalog.remember(item(parent,"song",id,text(song,"title"),"Songs"));
                     entries.add(media(row,autoTarget));
                 }
             }
@@ -217,7 +218,7 @@ public class AmpLibraryService extends MediaLibraryService {
         @Override public ListenableFuture<LibraryResult<MediaItem>> onGetItem(MediaLibrarySession s,ControllerInfo c,String id){
             if(id.equals("root")) return onGetLibraryRoot(s,c,null);
             return io.submit(()->{
-                Row row=catalog.lookup(id);
+                Row row=catalog.resolve(id);
                 return row==null ? LibraryResult.ofError(SessionError.ERROR_BAD_VALUE) : LibraryResult.ofItem(media(row,c.getPackageName()),null);
             });
         }
@@ -236,14 +237,16 @@ public class AmpLibraryService extends MediaLibraryService {
                 List<MediaItem> result=new ArrayList<>();
                 for(MediaItem request:requests){
                     String q=request.requestMetadata.searchQuery;
+                    Row row;
                     if(q!=null) {
                         List<Row> matches=catalog.search(q);
-                        if(!matches.isEmpty()) result.add(media(matches.get(0),c.getPackageName()));
-                    } else {
-                        Row row=catalog.lookup(request.mediaId);
-                        if(row!=null)result.add(media(row,c.getPackageName()));
+                        row=matches.isEmpty()?null:matches.get(0);
+                    } else row=catalog.resolve(request.mediaId);
+                    row=catalog.playable(row);
+                    if(row!=null) {
+                        result.add(media(row,c.getPackageName()));
+                        break;
                     }
-                    if(!result.isEmpty()) break;
                 }
                 return result;
             });

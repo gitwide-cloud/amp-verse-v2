@@ -84,6 +84,27 @@ public final class AutoCatalogTest {
         assert episode.tab().equals("podcasts");
         assert episode.progress==1./6.;
         assert model.play(episode) && calls.contains("podcasts.play:e");
+        Row voiceShow=model.search("test show").get(0);
+        assert voiceShow.folder;
+        Row voiceEpisode=model.playable(voiceShow);
+        assert voiceEpisode.spoken() && !voiceEpisode.folder;
+        assert voiceEpisode.title.equals("Test Episode");
+        assert voiceEpisode.parent.equals(voiceShow.id) && voiceEpisode.tab().equals("podcasts");
+        assert model.play(voiceEpisode);
+        assert model.playable(songsFolder)==null;
+        assert queueParent(forYou.get(1)).equals("foryou");
+        assert queueParent(first.get(0)).equals(songsFolder.id);
+        // A cold projection and a catalog that has evicted the parent must both
+        // honor a car's saved Browse destination.
+        AutoCatalog cold=new AutoCatalog(AutoCatalogTest::core);
+        assert cold.children(voiceEpisode.parent,0,50).get(0).id.equals(voiceEpisode.id);
+        assert cold.children(songsFolder.id,0,50).get(0).id.equals(first.get(0).id);
+        assert cold.resolve("podcasts/show:unlisted")==null;
+        assert cold.resolve("library/folder:unknown")==null;
+        for(int i=0;i<2100;i++) cold.remember(item("library","song","id"+i,"Tone","Songs"));
+        assert cold.lookup(songsFolder.id)==null;
+        assert cold.children(songsFolder.id,1,50).get(0).key.equals("s51");
+        assert cold.root().size()==4;
         assert model.play(model.search("DJ").get(0)) && calls.contains("dj.ai.start:");
         assert model.play(model.search("Play my library").get(0));
         assert model.search("no match").isEmpty();

@@ -91,6 +91,37 @@ final class AutoCatalog {
     }
     synchronized Row remember(Row row) { known.put(row.id,row); return row; }
     synchronized Row lookup(String id) { return known.get(id); }
+    // Media3 can request a saved parent before the car has browsed its tab again.
+    // Rebuild only catalog-issued folders. Never treat a controller ID as a Core key.
+    Row resolve(String id) {
+        Row cached=lookup(id);
+        if(cached!=null) return cached;
+        if(id==null || id.isEmpty()) return null;
+        String tab=id.split("/",2)[0];
+        for(Row root:root()) if(root.id.equals(tab)) {
+            if(id.equals(tab)) return root;
+            if(tab.equals("podcasts") && id.startsWith("podcasts/show:")) {
+                for(Row show:shows(tab)) if(show.id.equals(id)) return remember(show);
+            } else if((tab.equals("library") || tab.equals("bookshelf")) && id.startsWith(tab+"/folder:")) {
+                for(Row child:children(tab,0,50)) if(child.folder && child.id.equals(id)) return child;
+            }
+            break;
+        }
+        return null;
+    }
+
+    static String queueParent(Row selected) {
+        return selected==null || selected.spoken() ? "library" : selected.parent;
+    }
+
+    // Voice search can match a show, but a folder cannot become a playable MediaItem.
+    Row playable(Row row) {
+        if(row==null || !row.folder) return row;
+        if(!row.kind.equals("show")) return null;
+        List<Row> entries=episodes(row.id,row.key,false);
+        return entries.isEmpty()?null:remember(entries.get(0));
+    }
+
     List<Row> root() {
         Set<String> enabled=new HashSet<>();
         for (JSONObject m:rows(call("core","manifest"))) {
@@ -244,8 +275,7 @@ final class AutoCatalog {
     List<Row> children(String parent,int number,int size) {
         if(number<0 || size<=0 || (long)number*Math.min(50,size)>Integer.MAX_VALUE-50) return Collections.emptyList();
         if(parent.equals("root")) return page(root(),number,size);
-        Row source=lookup(parent);
-        if(source==null) {root(); source=lookup(parent);}
+        Row source=resolve(parent);
         if(source==null) return Collections.emptyList();
         List<Row> out=new ArrayList<>();
         if(source.kind.equals("show")) out=episodes(parent,source.key,false);
@@ -327,8 +357,7 @@ final class AutoCatalog {
             case "book": return call("bookshelf","play","id",row.key)!=null;
             case "episode": return call("podcasts","play","episode",row.key)!=null;
             case "show":
-                List<Row> episodes=episodes(row.id,row.key,false);
-                return !episodes.isEmpty() && play(episodes.get(0));
+                return play(playable(row));
             case "song":
                 if(call("player","play","song",row.key)!=null) return true;
                 // The server can disappear after browsing but before the first chunk.
