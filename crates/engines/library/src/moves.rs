@@ -10,6 +10,64 @@ type R<T> = Result<T, ApiError>;
 struct Receipt {
     hash: String,
     original_metadata: Option<String>,
+    #[serde(default)]
+    original_id: String,
+    #[serde(default)]
+    published_id: String,
+    #[serde(default)]
+    published_metadata: Option<String>,
+}
+// A digest does not distinguish our file from an unrelated identical replacement.
+// Pair stable file keys with creation time when available to detect recycled IDs.
+fn identity(path: &Path) -> R<String> {
+    let file = fs::File::open(path).map_err(|_| failed())?;
+    let meta = file.metadata().map_err(|_| failed())?;
+    if !meta.is_file() {
+        return Err(bad());
+    }
+    #[cfg(unix)]
+    let key = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(windows)]
+    let key = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns a live handle and info is a writable native structure.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(failed());
+        }
+        (
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        )
+    };
+    if key.1 == 0 || key.1 == u64::MAX {
+        return Err(bad());
+    }
+    serde_json::to_string(&(key, meta.created().ok())).map_err(|_| failed())
+}
+
+fn receipt(path: &Path) -> R<Receipt> {
+    let r: Receipt = serde_json::from_reader(fs::File::open(path).map_err(|_| failed())?)
+        .map_err(|_| failed())?;
+    if r.original_id.is_empty() || r.published_id.is_empty() {
+        return Err(ApiError::new(
+            ErrorCode::Failed,
+            "This older sort journal has no file identities. No files were removed for this item.",
+        ));
+    }
+    Ok(r)
+}
+fn verify(path: &Path, id: &str, hash: &str) -> R<()> {
+    if identity(path)? != id || journal::digest(path)? != hash || identity(path)? != id {
+        return Err(failed());
+    }
+    Ok(())
 }
 fn revision(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
@@ -117,6 +175,7 @@ fn stage(e: &Move, record: PathBuf, undo: bool) -> R<Copy> {
     data::storage::register(&e.root);
     data::storage::register(&e.destination);
     let source = journal::checked(&e.root, &e.from, false)?;
+    let source_id = identity(&source)?;
     let metadata = source.metadata().map_err(|_| missing())?;
     if metadata.len() != e.bytes
         || e.modified
@@ -132,9 +191,13 @@ fn stage(e: &Move, record: PathBuf, undo: bool) -> R<Copy> {
     }
     let after = data::preparation::revision(&target);
     let receipt = if undo {
-        let row: Receipt = serde_json::from_reader(fs::File::open(&record).map_err(|_| failed())?)
-            .map_err(|_| failed())?;
-        if row.original_metadata != revision(&target) {
+        let row = receipt(&record)?;
+        if row.published_id != source_id
+            || row.original_metadata != revision(&target)
+            || (e.copy
+                && (identity(&target)? != row.original_id
+                    || row.published_metadata != revision(&source)))
+        {
             return Err(failed());
         }
         row
@@ -151,6 +214,9 @@ fn stage(e: &Move, record: PathBuf, undo: bool) -> R<Copy> {
         Receipt {
             hash: journal::digest(&source)?,
             original_metadata: revision(&source),
+            original_id: source_id.clone(),
+            published_id: String::new(),
+            published_metadata: None,
         }
     };
     let stage = journal::staged(&source, &target)?;
@@ -158,6 +224,7 @@ fn stage(e: &Move, record: PathBuf, undo: bool) -> R<Copy> {
     if stage.as_file().metadata().map_err(|_| failed())?.len() != e.bytes
         || journal::digest(stage.path())? != receipt.hash
         || journal::digest(&source)? != receipt.hash
+        || identity(&source)? != source_id
     {
         return Err(failed());
     }
@@ -182,20 +249,27 @@ fn publish(e: &Move, copy: Copy, undo: bool) -> R<data::Preparation> {
         source,
         target,
         record,
-        receipt,
+        mut receipt,
         preparation,
         before,
         after,
     } = copy;
+    let source_id = if undo {
+        receipt.published_id.clone()
+    } else {
+        receipt.original_id.clone()
+    };
     if journal::checked(&e.root, &e.from, false)? != source
         || journal::checked(&e.destination, &e.to, !(undo && e.copy))? != target
         || data::preparation::revision(&source) != before
+        || identity(&source)? != source_id
     {
         return Err(failed());
     }
     if undo && e.copy {
-        if journal::digest(&target)? != receipt.hash
-            || journal::digest(&source)? != receipt.hash
+        verify(&target, &receipt.original_id, &receipt.hash)?;
+        verify(&source, &receipt.published_id, &receipt.hash)?;
+        if revision(&source) != receipt.published_metadata
             || revision(&target) != receipt.original_metadata
         {
             return Err(failed());
@@ -205,22 +279,35 @@ fn publish(e: &Move, copy: Copy, undo: bool) -> R<data::Preparation> {
         fs::remove_file(record).map_err(|_| failed())?;
         return Ok(prev);
     }
+    // Close the writer before measuring identity. SMB can assign a provisional
+    // index while the create handle remains open across a rename.
+    let stage = stage.into_temp_path();
+    let staged_id = identity(&stage)?;
     stage.persist_noclobber(&target).map_err(|_| failed())?;
-    if journal::digest(&target)? != receipt.hash {
-        return Err(failed());
-    }
+    verify(&target, &staged_id, &receipt.hash)?;
     if data::preparation::save_if_unchanged(&e.destination, &e.to, &preparation, after.as_deref())
         .is_err()
     {
-        if journal::digest(&target)? == receipt.hash {
+        if verify(&target, &staged_id, &receipt.hash).is_ok() {
             fs::remove_file(&target).map_err(|_| failed())?
         }
         return Err(failed());
     }
     if !undo {
-        store(&record, &receipt)?
+        receipt.published_id = staged_id.clone();
+        receipt.published_metadata = revision(&target);
+        if let Err(error) = store(&record, &receipt) {
+            // Publication failed before we could journal it. Never retire the source.
+            if verify(&target, &staged_id, &receipt.hash).is_ok()
+                && revision(&target) == receipt.published_metadata
+            {
+                fs::remove_file(&target).map_err(|_| failed())?;
+            }
+            return Err(error);
+        }
     }
-    if journal::digest(&source)? != receipt.hash || data::preparation::revision(&source) != before {
+    verify(&source, &source_id, &receipt.hash)?;
+    if identity(&target)? != staged_id || data::preparation::revision(&source) != before {
         return Err(failed());
     }
     if !e.copy {
@@ -230,6 +317,35 @@ fn publish(e: &Move, copy: Copy, undo: bool) -> R<data::Preparation> {
         fs::remove_file(record).map_err(|_| failed())?
     }
     Ok(preparation)
+}
+
+// A receipt is durable before source retirement. A crash here must not be
+// confused with a completed move, or cause a second destination to be created.
+fn resume(e: &Move, record: &Path) -> R<data::Preparation> {
+    let row = receipt(record)?;
+    let target = journal::checked(&e.destination, &e.to, false)?;
+    verify(&target, &row.published_id, &row.hash)?;
+    let prep = data::preparation::load(&target).map_err(|_| failed())?;
+    if analysis::moved_id(&prep).as_ref() != Some(&e.id) {
+        return Err(failed());
+    }
+    if e.root.join(&e.from).try_exists().map_err(|_| failed())? {
+        let source = journal::checked(&e.root, &e.from, false)?;
+        verify(&source, &row.original_id, &row.hash)?;
+        if revision(&source) != row.original_metadata
+            || revision(&target) != row.published_metadata
+            || identity(&target)? != row.published_id
+            || identity(&source)? != row.original_id
+        {
+            return Err(failed());
+        }
+        if !e.copy {
+            fs::remove_file(source).map_err(|_| failed())?
+        }
+    } else if e.copy {
+        return Err(missing());
+    }
+    Ok(prep)
 }
 
 impl LibraryEngine {
@@ -294,7 +410,7 @@ impl LibraryEngine {
             .join("file-journal")
             .join(&plan.job)
             .join(format!("{n}.receipt"));
-        if record.try_exists().map_err(|_| failed())? {
+        if plan.kind == "books" && record.try_exists().map_err(|_| failed())? {
             return Ok(json!({"completed":true}));
         }
         c.announce("library.organize",json!({"job":plan.job,"done":n,"total":plan.moves.len(),"state":"running","current":e.from}));
@@ -342,9 +458,11 @@ impl LibraryEngine {
         }
         let i = self.index.lookup(&e.id)?;
         let loc = &self.index.locations[i];
+        let retry = !undo && record.try_exists().map_err(|_| failed())?;
+        let indexed_target = retry && loc.root == e.destination && loc.relative == e.to;
         if !self.index.privacy.keeps_audience(loc, &e.destination)
-            || loc.root != e.root
-            || loc.relative != e.from
+            || (!indexed_target && (loc.root != e.root || loc.relative != e.from))
+            || !self.folders.contains_key(&e.root)
             || loc.root != loc.folder
             || !self.folders.contains_key(&e.destination)
             || self.book_roots.contains(&e.destination)
@@ -353,16 +471,25 @@ impl LibraryEngine {
             return Ok(json!({"skipped":true,"reason":"Unavailable, private or scanning."}));
         }
         let entry = e.clone();
-        let copy = tokio::task::spawn_blocking(move || stage(&entry, record, undo))
-            .await
-            .map_err(|_| failed())??;
-        if !idle(c, &e).await? {
-            return Ok(json!({"skipped":true,"reason":"Playback is active or unknown."}));
-        }
-        let entry = e.clone();
-        let prep = tokio::task::spawn_blocking(move || publish(&entry, copy, undo))
-            .await
-            .map_err(|_| failed())??;
+        let prep = if retry {
+            if !inactive(c, &e.id, &e.destination.join(&e.to)).await? {
+                return Ok(json!({"skipped":true,"reason":"Playback is active or unknown."}));
+            }
+            tokio::task::spawn_blocking(move || resume(&entry, &record))
+                .await
+                .map_err(|_| failed())??
+        } else {
+            let copy = tokio::task::spawn_blocking(move || stage(&entry, record, undo))
+                .await
+                .map_err(|_| failed())??;
+            if !idle(c, &e).await? {
+                return Ok(json!({"skipped":true,"reason":"Playback is active or unknown."}));
+            }
+            let entry = e.clone();
+            tokio::task::spawn_blocking(move || publish(&entry, copy, undo))
+                .await
+                .map_err(|_| failed())??
+        };
         if e.copy {
             if undo {
                 self.overrides.alias(c, e.destination.join(&e.to), None)?
@@ -387,7 +514,7 @@ impl LibraryEngine {
             "library.changed",
             json!({"added":[],"removed":[],"changed":[e.id]}),
         );
-        Ok(json!({"moved":true,"id":e.id,"path":path}))
+        Ok(json!({"moved":true,"id":e.id,"path":path,"completed":retry}))
     }
 
     pub(super) async fn undo_sorted(&mut self, c: &Ctx) -> R<Option<Value>> {
@@ -431,5 +558,106 @@ impl LibraryEngine {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture(dir: &Path) -> (Move, PathBuf) {
+        let base = dir.canonicalize().unwrap();
+        let root = base.join("HDD");
+        let destination = base.join("NAS");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&destination).unwrap();
+        let from = PathBuf::from("before.wav");
+        let input = root.join(&from);
+        let bytes = crate::tests::tone(220.);
+        fs::write(&input, &bytes).unwrap();
+        let id = data::song_registry::legacy_id(&input.to_string_lossy());
+        let entry = Move {
+            root,
+            from,
+            id,
+            copy: true,
+            destination,
+            to: "after.wav".into(),
+            bytes: bytes.len() as u64,
+            modified: None,
+        };
+        (entry, base.join("0.receipt"))
+    }
+    #[test]
+    fn interruption_after_receipt_retires_only_the_verified_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut entry, record) = fixture(temp.path());
+        let source = entry.root.join(&entry.from);
+        let target = entry.destination.join(&entry.to);
+        let copy = stage(&entry, record.clone(), false).unwrap();
+        publish(&entry, copy, false).unwrap();
+        // Copy leaves the same state as a move interrupted immediately after journaling.
+        entry.copy = false;
+        let held = temp.path().join("saved.wav");
+        for path in [&source, &target] {
+            fs::rename(path, &held).unwrap();
+            fs::copy(&held, path).unwrap();
+            assert!(resume(&entry, &record).is_err());
+            assert!(source.exists() && target.exists() && record.exists());
+            fs::remove_file(path).unwrap();
+            fs::rename(&held, path).unwrap();
+        }
+        let prep = resume(&entry, &record).unwrap();
+        assert_eq!(analysis::moved_id(&prep), Some(entry.id.clone()));
+        assert!(!source.exists());
+        resume(&entry, &record).unwrap();
+        let undo = reverse(&entry);
+        let copy = stage(&undo, record.clone(), true).unwrap();
+        publish(&undo, copy, true).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), crate::tests::tone(220.));
+        assert!(!target.exists() && !record.exists());
+    }
+    #[test]
+    fn copy_undo_refuses_replacement_or_later_cue_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let (entry, record) = fixture(temp.path());
+        let source = entry.root.join(&entry.from);
+        let target = entry.destination.join(&entry.to);
+        let copy = stage(&entry, record.clone(), false).unwrap();
+        publish(&entry, copy, false).unwrap();
+        let undo = reverse(&entry);
+        let held = temp.path().join("saved.wav");
+        for path in [&source, &target] {
+            fs::rename(path, &held).unwrap();
+            fs::copy(&held, path).unwrap();
+            assert!(stage(&undo, record.clone(), true).is_err());
+            fs::remove_file(path).unwrap();
+            fs::rename(&held, path).unwrap();
+        }
+        let (mut prep, revision) = data::preparation::load_with_revision(&target).unwrap();
+        prep.cue_in = 0.03;
+        data::preparation::save_if_unchanged(
+            &entry.destination,
+            &entry.to,
+            &prep,
+            revision.as_deref(),
+        )
+        .unwrap();
+        assert!(stage(&undo, record.clone(), true).is_err());
+        assert!(source.exists() && target.exists() && record.exists());
+    }
+    #[test]
+    fn failed_receipt_rolls_back_our_target_without_deleting_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut entry, record) = fixture(temp.path());
+        entry.copy = false;
+        let copy = stage(&entry, record.clone(), false).unwrap();
+        fs::write(&record, b"other job").unwrap();
+        assert!(publish(&entry, copy, false).is_err());
+        assert_eq!(fs::read(&record).unwrap(), b"other job");
+        assert_eq!(
+            fs::read(entry.root.join(&entry.from)).unwrap(),
+            crate::tests::tone(220.)
+        );
+        assert!(!entry.destination.join(&entry.to).exists());
     }
 }
