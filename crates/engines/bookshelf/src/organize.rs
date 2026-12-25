@@ -1,6 +1,5 @@
 //! File sorting is routed only through Library. Never accept source paths from callers.
 use super::*;
-use std::fs;
 fn files(db: &Connection, id: &str) -> Result<(PathBuf, V, Vec<V>), ApiError> {
     let(owner,body,tracks):(String,String,String)=db.query_row("SELECT f.path,b.data,b.tracks FROM books b JOIN book_folders f ON b.id=f.book WHERE b.id=? ORDER BY f.path LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|missing())?;
     let data: V = serde_json::from_str(&body).map_err(fail)?;
