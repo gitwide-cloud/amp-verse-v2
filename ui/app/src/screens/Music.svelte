@@ -13,6 +13,7 @@
   import { call, listen } from '../lib/engine'
   import { player } from '../lib/player.svelte'
   import { skips } from '../lib/skips.svelte'
+  import SkipSwitch from '../components/SkipSwitch.svelte'
   import PlayAllBar from '../components/PlayAllBar.svelte'
   import { songInfos, type SongInfo } from '../lib/songs'
   import { tileColor } from '../lib/library'
@@ -117,14 +118,14 @@
     {#if view === 'songs'}
       {#if songs.length}<PlayAllBar {query} onerror={m => (note = m)} />{/if}
       {#if !songs.length}<p class="calm">{query ? `Nothing matches “${query}”.` : 'No music yet. Add a folder in Library → Folders.'}</p>{/if}
+      {#if songs.length}<div class="listhead" aria-hidden="true"><span>Song</span><span title="On = left out of Play all and Shuffle">Skip</span></div>{/if}
       <ul class="rows" data-part="list">
         {#each opened ? songs : songs.slice(0, FIRST_ROWS) as s, i (s.id)}
           <li><button class="row" class:now={player.song === s.id} onclick={() => playSong(i)}>
             <span class="tile" style:background={s.art ? `center/cover url("${s.art}")` : tileColor(s.id)}></span>
             <span class="t"><span class="title">{s.title}</span><span class="sub">{s.artist ?? 'Unknown artist'}</span></span>
             {#if player.song === s.id}<span class="eq" aria-label="Playing">▮▮▮</span>{/if}
-            {#if skips.has(s.id)}<span class="skipped">Skipped</span>{/if}
-          </button></li>
+          </button><SkipSwitch id={s.id} title={s.title} /></li>
         {/each}
       </ul>
       {#if total > songs.length}<p class="calm">Showing {songs.length} of {total}. Search to narrow it down.</p>{/if}
@@ -178,7 +179,8 @@
 </main>
 
 <style>
-  .skipped { flex: none; font-size: 11px; font-weight: 700; color: var(--amp-warn); }
+  .rows li:has(:global(.skip.on)) .t { opacity: .55; }
+  .rows li :global(.skip) { margin: 0 8px; }
   .mix { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--amp-text-muted); }
   .mix select { font-size: 13px; padding: 6px 8px; }
   .music { flex: 1 1 600px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 18px; }
@@ -187,6 +189,7 @@
   .bar :global(label) { flex: 1 1 220px; }
   .more { margin-left: auto; font-size: 13px; color: var(--amp-accent); text-decoration: none; font-weight: 700; }
   .rows { list-style: none; margin: 0; padding: 0; }
+  .listhead { display: flex; justify-content: space-between; padding: 0 10px 4px 6px; font: 700 11px var(--amp-font); letter-spacing: .08em; text-transform: uppercase; color: var(--amp-text-dim); }
   .rows li { display: flex; align-items: center; border-top: 1px solid var(--amp-line); }
   .row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 8px 6px; border: 0; background: none; color: var(--amp-text); text-align: left; cursor: pointer; border-radius: 8px; font: 14px var(--amp-font); }
   .row:hover { background: var(--amp-raised-low); }
