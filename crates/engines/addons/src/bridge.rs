@@ -28,13 +28,15 @@ const BOOK_TOPICS: [&str; 6] = [
 fn official_topics(id: &str) -> &'static [&'static str] {
     match id {
         "bookshelf" => &BOOK_TOPICS,
-        "lab" => &["lab.job"],
+        "lab" => &["lab.job", "lab.stems"],
         "downloader" => &["downloader.providers", "downloader.queue"],
         _ => &[],
     }
 }
 fn timeout_ms(id: &str, method: &str) -> u64 {
-    if id == "lab" && matches!(method, "make_audiobook" | "tts_preview") {
+    if id == "dj" && method == "load_stems" {
+        120000
+    } else if id == "lab" && matches!(method, "make_audiobook" | "tts_preview") {
         360000
     } else if id == "bookshelf" && method == "add_made" {
         made_books::TIMEOUT_MS

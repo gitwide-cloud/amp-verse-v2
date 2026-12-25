@@ -29,3 +29,9 @@ The script verifies SHA-256 before and after copying and refuses to overwrite mi
 `AMP_STEMS_MODEL` and `ORT_DYLIB_PATH` independently override the fallback locations. Keep the runtime path absolute. An invalid override fails verification. Other platforms still require explicit paths.
 
 Keep the staged folder local. The [model listing](https://huggingface.co/csukuangfj/sherpa-onnx-spleeter-2stems-fp16) does not establish redistribution rights for this converted file. The public installer and release workflow must omit the model until those rights are confirmed.
+
+## Lab four-part CPU worker
+
+The separate opt-in Lab worker uses the [SCNet INT8 ONNX conversion](https://huggingface.co/square-zero-labs/scnet) at revision af9bf78fdf676109a67211b32a3b54a1069acd40. The [author confirms MIT coverage of trained weights and conversions](https://github.com/starrytong/SCNet/issues/35). The package checks the model and MIT notice against tools/narrator/assets.json and includes LICENSES/narration/SCNet.txt. This does not change the licensing decision for Spleeter above.
+
+On Windows x64, the native Release worker and ONNX Runtime 1.22.1 CPU (4 threads) processed an 11-second stereo 48 kHz synthetic tone and pulse fixture in 7.41 s including Python generation, model load and reconstruction checks. The packaged check requires four non-silent sources and reconstruction error below -60 dB relative to input. This checks signal integrity only. It does not measure perceptual separation quality. No music collection was accessed.

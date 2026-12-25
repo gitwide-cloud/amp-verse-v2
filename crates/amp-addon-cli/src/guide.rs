@@ -21,6 +21,7 @@ fn generate() -> (String, Value) {
             .methods
             .into_iter()
             .filter(|s| s.allowed.contains(&OriginKind::Addon))
+            .filter(|s| !matches!(s.name.as_str(), "stem_source" | "register_stems"))
         {
             let permission = spec.permission.expect("Missing permission");
             let doc = spec.addon_doc.expect("Missing schema");

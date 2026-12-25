@@ -805,3 +805,48 @@ fn automatic_headphones_share_the_mix_at_the_selected_level_when_no_device_is_av
     assert_eq!(mixed[0], 0.);
     assert!((mixed[1] - 0.075).abs() < 1e-5);
 }
+
+#[tokio::test]
+async fn lab_bass_only_uses_local_prepared_set() {
+    let tone = amp_pcm::tone();
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    let p = json!({"deck":"a","song":"s","prepared":true});
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":tone.path()})),
+    );
+    assert!(
+        dj.run(request(false, "load_stems", p.clone()), &ctx)
+            .await
+            .is_err()
+    );
+    core.replies.lock().unwrap().insert("library.song".into(),Outcome::Ok(json!({"path":tone.path(),"lab_stems":{"vocals":tone.path(),"drums":tone.path(),"bass":tone.path(),"melody":tone.path()}})));
+    dj.run(request(false, "load_stems", p), &ctx).await.unwrap();
+    dj.run(
+        request(
+            false,
+            "set_stem_gains",
+            json!({"deck":"a","vocals":0,"drums":0,"backing":0,"bass":1}),
+        ),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let mut mixer = dj.mixer.lock().unwrap();
+    assert_eq!(mixer.decks[0].state().stem_gains, vec![0., 0., 0., 1.]);
+    mixer.decks[0].playing = true;
+    mixer.cross = -1.;
+    let mut buf = [0.; 4096];
+    mixer.render(&mut buf);
+    assert!(buf.iter().any(|s| s.abs() > 0.001));
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.method == "song")
+    );
+}

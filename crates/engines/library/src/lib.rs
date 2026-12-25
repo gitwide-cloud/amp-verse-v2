@@ -16,6 +16,7 @@ mod catalog;
 mod cue_review;
 mod dj_preview;
 mod journal;
+mod lab_parts;
 mod layout;
 mod metadata;
 mod moves;
@@ -405,6 +406,9 @@ impl LibraryEngine {
             .ok_or_else(missing)
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        if matches!(req.method.as_str(), "stem_source" | "register_stems") {
+            return lab_parts::run(&self.index, ctx, &req);
+        }
         if matches!(
             req.method.as_str(),
             "download" | "downloads" | "remove_download" | "download_path" | "download_finished"
@@ -1046,6 +1050,10 @@ impl LibraryEngine {
                 result["path"] = json!(row.path);
                 result["size"] = json!(row.size);
                 self.overrides.detail(&id, &mut result);
+                if matches!(&req.origin,Origin::Engine{engine:id}|Origin::Addon{id} if id.as_str()=="dj")
+                {
+                    result["lab_stems"] = json!(lab_parts::saved(ctx, l));
+                }
                 Ok(result)
             }
             "artwork" => {
@@ -1171,6 +1179,8 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "stem_source",
+                "register_stems",
                 "cue_suggestions",
                 "cue_suggestions_summary",
                 "cue_suggestion_answer",
@@ -1253,6 +1263,16 @@ impl Engine for LibraryEngine {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if matches!(name, "stem_source" | "register_stems") {
+                    spec.allowed = vec![OriginKind::Engine, OriginKind::Addon];
+                    spec.permission = Some("library.read".into());
+                    spec.addon_doc = Some(AddonDoc {
+                        params: json!({"type":"object","required":["id"]}),
+                        reply: json!({"type":"object"}),
+                        params_example: json!({"id":"example"}),
+                        reply_example: json!({}),
+                    });
+                }
                 if let Some(doc) = addon_doc(name) {
                     spec.allowed.push(OriginKind::Addon);
                     spec.permission = Some("library.read".into());

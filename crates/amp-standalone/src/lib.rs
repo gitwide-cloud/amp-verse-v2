@@ -193,7 +193,10 @@ async fn start(
         ("podcasts", podcast_cues::METHOD),
         ("lab", "filters"),
         ("genius", "result"),
-        ("library", "song songs stats artwork"),
+        (
+            "library",
+            "song songs stats artwork stem_source register_stems",
+        ),
         (
             "player",
             "play pause stop next previous seek queue set_queue enqueue",

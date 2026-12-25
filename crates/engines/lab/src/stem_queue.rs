@@ -16,7 +16,7 @@ const PARTS: [&str; 4] = ["vocals", "drums", "bass", "melody"];
 type R<T> = Result<T, ApiError>;
 
 #[derive(Deserialize, TS)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(untagged)]
 pub enum StemSelection {
     Song { song_id: String },
     Selection { song_ids: Vec<String> },
@@ -102,6 +102,9 @@ impl Queue {
                 entry.cancel.send_replace(true);
             }
             return Ok(json!(*entry.status.borrow()));
+        }
+        if !p.as_object().is_some_and(|o| o.len() == 1) {
+            return Err(bad());
         }
         let selection: StemSelection = parse(p)?;
         match &selection {
@@ -220,7 +223,11 @@ impl Work {
                         }
                         .into();
                     });
+                    // Leave headroom for other requests under Core's 50/s add-on limit.
+                    let mut pace = tokio::time::interval(std::time::Duration::from_millis(25));
+                    pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     for id in ids {
+                        pace.tick().await;
                         if *cancel.borrow() {
                             break;
                         }
@@ -334,7 +341,7 @@ async fn one(
     tokio::select! {
         biased;
         _=cancel.changed()=>return Err(failed()),
-        result=worker::separate(&path,tmp.path(),progress)=>result?,
+        result=worker::separate(&path,tmp.path(),ms,progress)=>result?,
     }
     let mut stems = json!({});
     let mut frames = None;
@@ -364,12 +371,154 @@ async fn one(
     // Once published, let registration finish. A timeout may have committed
     // remotely, so never remove published outputs on an ambiguous failure.
     fs::rename(tmp.path(), &target).map_err(|_| failed())?;
-    ask(
+    let registration = ask(
         c,
         "library",
         "register_stems",
         json!({"id":song,"revision":revision,"stems":stems}),
     )
-    .await?;
+    .await;
+    if let Err(e) = registration {
+        if matches!(
+            e.code,
+            ErrorCode::BadParams
+                | ErrorCode::Denied
+                | ErrorCode::NotInstalled
+                | ErrorCode::NotFound
+                | ErrorCode::RateLimited
+        ) {
+            for name in PARTS {
+                let _ = fs::remove_file(target.join(format!("{name}.wav")));
+            }
+            let _ = fs::remove_dir(target);
+        }
+        return Err(e);
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod worker {
+    use super::*;
+    pub fn available() -> bool {
+        true
+    }
+    pub async fn separate(path: &Path, out: &Path, _: u64, mut emit: impl FnMut(u8)) -> R<()> {
+        emit(25);
+        if path.ends_with("wait") {
+            std::future::pending::<()>().await;
+        }
+        for name in PARTS {
+            let mut w = hound::WavWriter::create(
+                out.join(format!("{name}.wav")),
+                hound::WavSpec {
+                    channels: 2,
+                    sample_rate: 48000,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            for _ in 0..96 {
+                w.write_sample(11i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    async fn status(q: &mut Queue, c: &Ctx, job: &Value, goal: &str) -> Value {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let j = q
+                    .request(c, "stems_status", json!({"job":job["job"]}))
+                    .unwrap();
+                if j["state"] == goal && (goal != "preparing" || j["song_pct"] == 25) {
+                    return j;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    #[tokio::test]
+    async fn only_explicit_preparation_publishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(FakeCore::default());
+        let c = core.ctx("lab".parse().unwrap(), dir.path().to_owned());
+        let mut q = Queue::default();
+        assert_eq!(
+            q.request(&c, "stems_status", json!({})).unwrap()["jobs"],
+            json!([])
+        );
+        for p in [
+            json!({}),
+            json!({"song_ids":[]}),
+            json!({"song_id":"x","playlist_id":"p"}),
+        ] {
+            assert!(q.request(&c, "stems_prepare", p).is_err());
+        }
+        assert!(core.calls.lock().unwrap().is_empty());
+        let reply = |method: &str, v| {
+            core.replies
+                .lock()
+                .unwrap()
+                .insert(method.into(), Outcome::Ok(v));
+        };
+        reply("playlists.get", json!({"total":2,"song_ids":["x","x"]}));
+        reply(
+            "library.stem_source",
+            json!({"path":dir.path().join("song"),"revision":"r","duration_ms":1}),
+        );
+        reply("library.register_stems", json!({}));
+        let j = q
+            .request(&c, "stems_estimate", json!({"playlist_id":"p"}))
+            .unwrap();
+        let s = status(&mut q, &c, &j, "done").await;
+        assert_eq!(s["total"], 1);
+        assert_eq!(s["estimated_bytes"], 944);
+        assert!(!dir.path().join("four-stems").exists());
+        let j = q
+            .request(&c, "stems_prepare", json!({"song_ids":["x","x"]}))
+            .unwrap();
+        assert_eq!(status(&mut q, &c, &j, "done").await["done"], 1);
+        let params = core.calls.lock().unwrap().last().unwrap().params.clone();
+        for name in PARTS {
+            assert!(Path::new(params["stems"][name].as_str().unwrap()).is_file());
+        }
+        reply("library.stem_source", params);
+        let j = q
+            .request(&c, "stems_prepare", json!({"song_id":"x"}))
+            .unwrap();
+        assert_eq!(status(&mut q, &c, &j, "done").await["reused"], 1);
+        reply(
+            "library.stem_source",
+            json!({"path":dir.path().join("wait"),"revision":"r","duration_ms":1}),
+        );
+        let j = q
+            .request(&c, "stems_prepare", json!({"song_id":"x"}))
+            .unwrap();
+        status(&mut q, &c, &j, "preparing").await;
+        q.request(&c, "stems_cancel", json!({"job":j["job"]}))
+            .unwrap();
+        status(&mut q, &c, &j, "cancelled").await;
+        assert_eq!(
+            fs::read_dir(dir.path().join("four-stems")).unwrap().count(),
+            1
+        );
+        assert_eq!(
+            core.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.method == "register_stems")
+                .count(),
+            1
+        );
+    }
 }

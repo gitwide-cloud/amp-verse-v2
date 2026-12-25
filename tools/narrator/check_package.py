@@ -63,10 +63,31 @@ def exercise(worker):
     require(index == len(paragraphs) and not words and chunks >= 3, "Incomplete response")
 
 
+def separate(exe):
+    from array import array
+    from math import sin, tau
+    count = 528000
+    tone = array("f")
+    for n in range(count):
+        t = n / 48000
+        v = .2 * sin(tau * 88 * t) + .16 * sin(tau * 440 * t)
+        tone.extend((v, v + .15 * sin(tau * 220 * t) * (n % 12000 < 1800)))
+    result = subprocess.run([str(exe)], cwd=exe.parent, env={}, input=tone.tobytes(),
+                            capture_output=True, timeout=180, check=True)
+    stems = array("h", result.stdout)
+    require(len(stems) == count * 8, "Missing stem frames")
+    for i in range(4):
+        require(max(stems[2*i::8]) > 10, "Silent stem")
+    err = sum((tone[n*2+c] - sum(stems[8*n+c:8*n+8:2])/32768)**2
+              for n in range(count) for c in (0, 1))
+    require(err < 1e-6 * sum(x*x for x in tone), "Poor stem reconstruction")
+
+
 def check(path):
     platform = "windows-x64" if os.name == "nt" else "linux-x64"
     runtime, digest = RUNTIMES[platform]
     helper = "amp-narrator.exe" if os.name == "nt" else "amp-narrator"
+    separator = helper.replace("narrator", "separate")
     assets = json.loads(Path(__file__).with_name("assets.json").read_bytes())
     packed = path.stat().st_size
     require(0 < packed <= LIMIT, "Archive exceeds size limit")
@@ -87,6 +108,8 @@ def check(path):
                 require(hashlib.sha256(content).hexdigest() == spec["sha256"], "Wrong notice")
         files = {
             helper: None,
+            separator: None,
+            "scnet.int8.onnx": assets["scnet.int8.onnx"]["sha256"],
             runtime: digest,
             "af_heart.bin": assets["af_heart.bin"]["sha256"],
             "kokoro.onnx": "55b2f730a6e01dc0b60318d2a54b6a93d651866a7fd78ac66b04ae19bd785e30",
@@ -100,12 +123,13 @@ def check(path):
             require(expected is None or actual == expected, "Unexpected voice asset")
             target = Path(folder, name)
             target.write_bytes(data)
-            if name == helper and os.name != "nt":
+            if name in (helper, separator) and os.name != "nt":
                 mode = archive.getinfo(member).external_attr >> 16
                 require(mode & stat.S_IXUSR, "Narrator lacks Linux execute bit")
                 target.chmod(0o700)
         print(f"Lab {platform} package {packed:,} bytes, expanded {size:,} bytes", flush=True)
         exercise(Path(folder, helper))
+        separate(Path(folder, separator))
 
 
 if __name__ == "__main__":
