@@ -17,7 +17,15 @@ fn initial() -> rustls::quic::Suite {
         .quic_suite()
         .unwrap()
 }
-pub(super) fn listen(addr: SocketAddr, mut cfg: ServerConfig) -> Result<Endpoint, ApiError> {
+pub(super) fn listen(addr: SocketAddr, cfg: ServerConfig) -> Result<Endpoint, ApiError> {
+    // rustls also looks up the mandatory Initial suite when accepting a QUIC connection.
+    // AMP clients still restrict application traffic to AES-256 or ChaCha20.
+    let mut cfg =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&TLS13])
+            .map_err(|_| failed())?
+            .with_no_client_auth()
+            .with_cert_resolver(cfg.cert_resolver.clone());
     cfg.alpn_protocols = vec![ALPN.to_vec()];
     let crypto = QuicServerConfig::with_initial(Arc::new(cfg), initial()).map_err(|_| failed())?;
     let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(crypto));
@@ -115,6 +123,14 @@ async fn connect_media(addr: SocketAddr, cert: &str) -> Result<(Endpoint, Connec
         .map_err(|_| failed())?
         .with_root_certificates(roots)
         .with_no_client_auth();
+    // rustls also looks up the mandatory Initial suite when accepting a QUIC connection.
+    // AMP clients still restrict application traffic to AES-256 or ChaCha20.
+    let mut cfg =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&TLS13])
+            .map_err(|_| failed())?
+            .with_no_client_auth()
+            .with_cert_resolver(cfg.cert_resolver.clone());
     cfg.alpn_protocols = vec![ALPN.to_vec()];
     let crypto = QuicClientConfig::with_initial(Arc::new(cfg), initial()).map_err(|_| failed())?;
     let bind = if addr.is_ipv4() {
