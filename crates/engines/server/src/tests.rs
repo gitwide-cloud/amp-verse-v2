@@ -618,6 +618,49 @@ fn mobile_vault_rejects_wrong_device_and_corrupt_secrets() {
 }
 
 #[tokio::test]
+async fn routed_app_pairing_requires_opt_in_and_respects_revocation() {
+    let profile = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), profile.path().to_owned());
+    let mut host = Server::new(true);
+    host.auth = Some(auth::Auth::open(profile.path()).unwrap());
+    let key = auth::device_key().unwrap();
+    let addr = "172.30.217.8:18791".parse::<SocketAddr>().unwrap();
+    let pair = json!({"method":"pair_lan","params":{"name":"Fixture","device_key":STANDARD.encode(key.verifying_key().to_bytes())}});
+    let cfg = json!({"lan":true,"trusted_vpn":"172.30.217.0/24"});
+    assert!(discovery::trusted_vpn(&cfg, addr.ip()));
+    assert!(!discovery::trusted_vpn(
+        &cfg,
+        "172.30.218.8".parse().unwrap()
+    ));
+    assert!(!discovery::trusted_vpn(&json!({}), addr.ip()));
+    for (lan, code) in [(false, false), (true, true)] {
+        ctx.settings()
+            .set(json!({"lan":lan,"require_lan_code":code,"trusted_vpn":cfg["trusted_vpn"]}))
+            .unwrap();
+        assert!(host.incoming(&ctx, addr, &pair).await.is_err());
+    }
+    ctx.settings().set(cfg).unwrap();
+    let response = host.incoming(&ctx, addr, &pair).await.unwrap();
+    let id = response["device"].as_str().unwrap();
+    if !discovery::same_lan(addr.ip()) {
+        let claim = auth::sign(&key, id, "admin_claim", json!({}), now());
+        assert_eq!(
+            host.incoming(&ctx, addr, &claim).await.unwrap_err().code,
+            ErrorCode::Denied
+        );
+    }
+    assert!(host.incoming(&ctx, addr, &pair).await.is_err());
+    host.registry().unwrap().revoke(id).unwrap();
+    assert!(host.incoming(&ctx, addr, &pair).await.is_err());
+    assert!(
+        host.incoming(&ctx, addr, &auth::sign(&key, id, "sync", json!({}), now()))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn lan_pairing_shares_media_by_default_and_respects_local_overrides() {
     let profile = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());
@@ -799,7 +842,7 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
             now(),
         )
         .unwrap();
-    let addr = "192.168.0.2:18791".parse().unwrap();
+    let addr = "127.0.0.1:18791".parse().unwrap();
     let packet = |m: &str, p: Value| auth::sign(&key, &id, m, p, now());
     fake.replies.lock().unwrap().extend([
         ("remote.apply_control".into(), Outcome::Ok(Value::Null)),
@@ -882,6 +925,30 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
     );
     assert_eq!(snapshot["devices"], 0);
     assert_eq!(snapshot["require_lan_code"], false);
+    assert_eq!(snapshot["trusted_vpn"], "");
+    for cidr in [
+        "0.0.0.0/0",
+        "203.0.113.0/24",
+        "192.168.0.0/15",
+        "10.0.1.1/24",
+        "10.0.0.0/33",
+        "10.0.0.0",
+        "::1/128",
+    ] {
+        assert!(
+            call(&core, "set_launcher", json!({"trusted_vpn":cidr}))
+                .await
+                .is_err()
+        );
+    }
+    for cidr in ["10.1.1.0/24", "172.16.1.2/32", ""] {
+        assert_eq!(
+            call(&core, "set_launcher", json!({"trusted_vpn":cidr}))
+                .await
+                .unwrap()["trusted_vpn"],
+            cidr
+        );
+    }
     for on in [true, false] {
         let state = call(&core, "set_launcher", json!({"require_lan_code":on}))
             .await
@@ -1234,12 +1301,16 @@ async fn desktop_key_sharing_requires_owner_grant_and_unlocked_offers() {
 }
 
 #[tokio::test]
-async fn short_links_cannot_pair_outside_the_lan() {
+async fn short_links_reject_public_and_loopback_addresses() {
     let d = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());
     let ctx = fake.ctx("server".parse().unwrap(), d.path().join("client"));
     let mut client = Server::new(false);
-    for link in ["ampverse://203.0.113.1:18791", "ampverse://127.0.0.1:18791"] {
+    for link in [
+        "ampverse://203.0.113.1:18791",
+        "ampverse://127.0.0.1:18791",
+        "ampverse://[::ffff:127.0.0.1]:18791",
+    ] {
         assert_eq!(
             client
                 .connect(&ctx, json!({"link":link}), false)

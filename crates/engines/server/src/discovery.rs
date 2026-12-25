@@ -17,8 +17,8 @@ pub(super) fn name(ctx: &Ctx) -> String {
         .take(48)
         .collect()
 }
-fn private(ip: IpAddr) -> bool {
-    lan(ip) && !ip.is_loopback()
+pub(super) fn private(ip: IpAddr) -> bool {
+    lan(ip) && !ip.to_canonical().is_loopback()
 }
 fn matches_network(ip: IpAddr, interface: &if_addrs::IfAddr) -> bool {
     match (ip, interface) {
@@ -34,6 +34,32 @@ fn matches_network(ip: IpAddr, interface: &if_addrs::IfAddr) -> bool {
         }
         _ => false,
     }
+}
+pub(super) fn vpn_network(cidr: &str) -> Option<(u32, u32)> {
+    let (network, prefix) = cidr.split_once('/')?;
+    if !prefix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let prefix = prefix
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=32).contains(n))?;
+    let network = network.parse::<std::net::Ipv4Addr>().ok()?;
+    let mask = u32::MAX << (32 - prefix);
+    let base = network.to_bits();
+    (network.is_private()
+        && base & !mask == 0
+        && std::net::Ipv4Addr::from_bits(base | !mask).is_private())
+    .then_some((base, mask))
+}
+pub(super) fn trusted_vpn(cfg: &Value, ip: IpAddr) -> bool {
+    let IpAddr::V4(ip) = ip.to_canonical() else {
+        return false;
+    };
+    cfg["trusted_vpn"]
+        .as_str()
+        .and_then(vpn_network)
+        .is_some_and(|(base, mask)| ip.to_bits() & mask == base)
 }
 pub(super) fn easy_pair(ctx: &Ctx, ip: IpAddr) -> bool {
     ctx.settings().get()["require_lan_code"] != true && same_lan(ip)
@@ -286,6 +312,7 @@ fn subnet_restricts_pairing() {
         "192.168.11.9".parse().unwrap(),
         &interface
     ));
+    assert!(private("192.168.11.9".parse().unwrap()));
     assert!(!same_lan("203.0.113.9".parse().unwrap()));
     assert!(!same_lan("127.0.0.1".parse().unwrap()));
 }

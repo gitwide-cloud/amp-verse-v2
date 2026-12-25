@@ -108,6 +108,37 @@ fn http(listener: tokio::net::TcpListener, core: Core) -> tokio::task::JoinHandl
         axum::serve(listener, app).await
     })
 }
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn install_update(
+    installer: amp_updater::Installer,
+    tx: &UnboundedSender<Command>,
+) -> Result<(), amp_api::ApiError> {
+    let prompt = format!(
+        "AMP Verse Server {} is ready. The installer is unsigned. Its SHA-256 matches GitHub. Disconnect clients and stop the server to install now?",
+        installer.tag()
+    );
+    if rfd::MessageDialog::new()
+        .set_title("AMP Verse Server")
+        .set_description(prompt)
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show()
+        == rfd::MessageDialogResult::Ok
+    {
+        installer.launch()?;
+        let _ = tx.send(Command::Stop);
+    }
+    Ok(())
+}
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn install_update(
+    _: amp_updater::Installer,
+    _: &UnboundedSender<Command>,
+) -> Result<(), amp_api::ApiError> {
+    Err(amp_api::ApiError::new(
+        amp_api::ErrorCode::NotImplemented,
+        "Install this update manually from GitHub Releases.",
+    ))
+}
 async fn check_update() -> Option<String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
@@ -190,6 +221,15 @@ async fn session(state: &Arc<Shared>, rx: &mut UnboundedReceiver<Command>) -> io
         });
     }
     let core = amp_common::start_at(amp_common::Host::Server, state.profile.clone()).await?;
+    let tx = state.tx.clone();
+    core.install(move || {
+        let tx = tx.clone();
+        amp_updater::Updater::server(env!("CARGO_PKG_VERSION"), move |installer| {
+            install_update(installer, &tx)
+        })
+    })
+    .await
+    .map_err(|_| io::Error::other("Server updater failed to start"))?;
     let mut serving = http(listener, core.clone());
     let mut status = tokio::time::interval(Duration::from_secs(3));
     status.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -243,11 +283,9 @@ async fn session(state: &Arc<Shared>, rx: &mut UnboundedReceiver<Command>) -> io
                 _=>{}
             },
             _=status.tick()=>{
-                if count {
+                if count && let Some(stats)=call(&core,"library","stats",json!({})).await {
                     count=false;
-                    if let Some(stats)=call(&core,"library","stats",json!({})).await {
-                        state.info.lock().unwrap()["songs"]=stats["songs"].clone();
-                    }
+                    state.info.lock().unwrap()["songs"]=stats["songs"].clone();
                 }
                 let report=call(&core,"server","launcher_status",json!({})).await.unwrap_or_else(||json!({"state":"running","port":PORT.load(Ordering::Acquire),"devices":0}));
                 *state.status.lock().unwrap()=report;

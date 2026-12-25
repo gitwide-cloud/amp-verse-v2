@@ -66,10 +66,11 @@ fn asset_name(tag: &str, lite: bool, android: bool) -> String {
     format!("AMP-Verse{edition}-{tag}-x64-setup.exe")
 }
 
+use super::Edition;
 pub fn select(
     releases: &[Release],
     installed: &str,
-    lite: bool,
+    edition: Edition,
     alpha: bool,
 ) -> Result<Option<super::Update>, String> {
     let current = version(installed)?;
@@ -86,7 +87,15 @@ pub fn select(
             {
                 return None;
             }
-            let name = filename(tag, lite);
+            let name = match edition {
+                Edition::Server => match (std::env::consts::OS, std::env::consts::ARCH) {
+                    ("windows", "x86_64") => format!("AMP-Verse-Server-{tag}-x64-setup.exe"),
+                    ("linux", "x86_64") => format!("amp-server-{tag}-linux-x86_64.tar.gz"),
+                    _ => return None,
+                },
+                Edition::Lite => filename(tag, true),
+                Edition::Full => filename(tag, false),
+            };
             let mut assets = r.assets.iter().filter(|a| a.name == name);
             let a = assets.next()?;
             let hash = a.digest.as_ref()?.strip_prefix("sha256:")?;
@@ -116,6 +125,33 @@ pub fn select(
 mod tests {
     use super::*;
     #[test]
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    fn server_ignores_desktop_packages() {
+        let tag = "v2.0.0-alpha.39";
+        let mut r = release(tag, true);
+        let pick = |r: &Release| {
+            super::select(
+                std::slice::from_ref(r),
+                "2.0.0-alpha.38",
+                Edition::Server,
+                true,
+            )
+            .unwrap()
+        };
+        assert!(pick(&r).is_none());
+        let name = if cfg!(windows) {
+            format!("AMP-Verse-Server-{tag}-x64-setup.exe")
+        } else {
+            format!("amp-server-{tag}-linux-x86_64.tar.gz")
+        };
+        r.assets.push(Asset {
+            name: name.clone(),
+            size: 100,
+            digest: Some(format!("sha256:{}", "b".repeat(64))),
+        });
+        assert_eq!(pick(&r).unwrap().name, name);
+    }
+    #[test]
     fn mobile_uses_signed_edition_only() {
         for (lite, expected) in [
             (true, "amp-verse-lite-v2.0.0-alpha.19.apk"),
@@ -141,37 +177,37 @@ mod tests {
         releases: &[Release],
         installed: &str,
     ) -> Result<Option<super::super::Update>, String> {
-        super::select(releases, installed, false, true)
+        super::select(releases, installed, false.into(), true)
     }
     #[test]
     fn alpha_is_numeric_edition_specific_and_opt_in() {
         let mut r = release("v2.0.0-alpha.15", true);
         let list = std::slice::from_ref(&r);
         assert!(
-            super::select(list, "2.0.0-alpha.9", false, true)
+            super::select(list, "2.0.0-alpha.9", false.into(), true)
                 .unwrap()
                 .is_some()
         );
         assert!(
-            super::select(list, "2.0.0-alpha.9", false, false)
+            super::select(list, "2.0.0-alpha.9", false.into(), false)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            super::select(list, "2.0.0-alpha.9", true, true)
+            super::select(list, "2.0.0-alpha.9", true.into(), true)
                 .unwrap()
                 .is_none()
         );
         assert!(select(list, "2.0.0-alpha.15").unwrap().is_none());
         r.assets[0].name = filename(&r.tag_name, true);
         assert!(
-            super::select(std::slice::from_ref(&r), "2.0.0-alpha.9", true, true)
+            super::select(std::slice::from_ref(&r), "2.0.0-alpha.9", true.into(), true)
                 .unwrap()
                 .is_some()
         );
         r.assets[0].digest = None;
         assert!(
-            super::select(&[r], "2.0.0-alpha.9", true, true)
+            super::select(&[r], "2.0.0-alpha.9", true.into(), true)
                 .unwrap()
                 .is_none()
         );

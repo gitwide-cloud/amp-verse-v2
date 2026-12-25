@@ -174,7 +174,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             fields.addView(address)
             val prompt = android.app.AlertDialog.Builder(activity)
                 .setTitle("Pair AMP Verse server")
-                .setMessage("On home Wi-Fi, enter your server’s IP and port. For VPN or extra verification, paste its private link.")
+                .setMessage("On home Wi-Fi or a trusted VPN, enter your server’s IP and port. For extra verification, paste its private link.")
                 .setView(fields).setNegativeButton("Cancel", null).setPositiveButton("Pair", null).create()
             prompt.show()
             prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {

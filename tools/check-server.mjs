@@ -49,7 +49,7 @@ try {
   }
   assert.equal(await request(1, 'core', 'ping'), 'pong')
   const engines = await request(2, 'core', 'manifest')
-  const expected = 'core demo library player playlists stems skins addons ui quick deep genius cast discord remote dj dj.ai server'.split(' ')
+  const expected = 'core demo library player playlists stems skins addons ui quick deep genius cast discord remote dj dj.ai server updater'.split(' ')
   assert.deepEqual(engines.map(e => e.id).sort(), expected.sort())
   for (const engine of engines) assert.equal(engine.state, 'running', engine.id)
   assert.deepEqual(await request(3, 'demo', 'echo', { hello: 'v2' }), { hello: 'v2' })
@@ -58,6 +58,8 @@ try {
   await access(join(profile, 'logs', 'core.log'))
   await access(join(profile, 'logs', 'server.log'))
   const status = await request(6, 'server', 'launcher_status')
+  assert.equal((await request(8, 'addons', 'app_status')).edition, 'server')
+  assert.equal(status.trusted_vpn, '')
   assert.equal(status.state, 'running')
   assert.equal(status.port, 18790)
   assert.equal(status.lan_enabled, false)

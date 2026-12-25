@@ -36,6 +36,7 @@ struct Patch {
     start_with_os: Option<bool>,
     lan_enabled: Option<bool>,
     require_lan_code: Option<bool>,
+    trusted_vpn: Option<String>,
     port: Option<u16>,
     name: Option<String>,
 }
@@ -85,7 +86,7 @@ impl Server {
         let mut status = json!({
           "state":"running","message":null,"version":snapshot["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")),
           "songs":snapshot["songs"].as_u64().unwrap_or_default(),"devices":count,"addresses":addresses,
-          "server_name":server_name,"lan_enabled":enabled,"require_lan_code":ctx.settings().get()["require_lan_code"]==true,"port":port,"start_with_os":startup,
+          "server_name":server_name,"lan_enabled":enabled,"trusted_vpn":cfg["trusted_vpn"].as_str().unwrap_or(""),"require_lan_code":cfg["require_lan_code"]==true,"port":port,"start_with_os":startup,
           "update":{"available":snapshot["update"].is_string(),"version":snapshot["update"]},
         });
         if self.launcher_previous != status {
@@ -99,6 +100,16 @@ impl Server {
         let change: Patch = parse(p)?;
         let before = ctx.settings().get();
         let mut cfg = before.clone();
+        if let Some(cidr) = change.trusted_vpn {
+            let cidr = cidr.trim();
+            if !cidr.is_empty() && discovery::vpn_network(cidr).is_none() {
+                return Err(ApiError::new(
+                    ErrorCode::BadParams,
+                    "Enter the private IPv4 VPN network in CIDR format, or leave it empty.",
+                ));
+            }
+            cfg["trusted_vpn"] = json!(cidr);
+        }
         if let Some(on) = change.require_lan_code {
             cfg["require_lan_code"] = json!(on);
         }

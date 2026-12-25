@@ -87,7 +87,7 @@ test('Remote pairs manually on a phone when discovery is empty', async ({ page }
   const input = page.getByLabel('Server IP and port or pairing link')
   await input.fill(' 192.168.1.178:18791 ')
   await input.press('Enter')
-  await expect(page.getByText('Server did not respond.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Couldn’t connect. Server did not respond.' })).toBeVisible()
   await page.getByRole('button', { name: 'Connect', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'OfficeComp' })).toBeVisible()
   expect(links).toEqual(['ampverse://192.168.1.178:18791', 'ampverse://192.168.1.178:18791'])

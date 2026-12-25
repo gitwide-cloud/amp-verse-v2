@@ -29,6 +29,11 @@ pub(super) struct Queue {
     waiting: VecDeque<(String, PathBuf)>,
     active: Option<Active>,
 }
+impl Queue {
+    pub(super) fn running(&self) -> bool {
+        self.active.is_some()
+    }
+}
 struct Active {
     auto: Option<Vec<String>>,
     folder: PathBuf,
@@ -529,7 +534,7 @@ impl LibraryEngine {
                         }
                         p.added += change.added.len();
                         p.updated += change.changed.len();
-                        if !change.added.is_empty() || !change.changed.is_empty() {
+                        if !change.changed.is_empty() {
                             self.shared_order = None;
                         }
                         if done % 250 == 0 || !change.added.is_empty() || !change.changed.is_empty()
