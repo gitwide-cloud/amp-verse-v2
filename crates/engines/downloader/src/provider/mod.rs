@@ -181,13 +181,30 @@ impl Registry {
                 Err(_) => eprintln!("Skipping invalid download provider."),
             }
         }
+        Ok(Self::sorted(providers))
+    }
+    pub(crate) fn sources(managed: &Path, trusted: Option<&Path>) -> Result<Self> {
+        let mut entries = Self::load(managed)?.providers;
+        if let Some(dir) = trusted.filter(|d| *d != managed) {
+            for p in Self::load(dir)?.providers {
+                if !entries
+                    .iter()
+                    .any(|r| r.name().eq_ignore_ascii_case(p.name()))
+                {
+                    entries.push(p)
+                }
+            }
+        }
+        Ok(Self::sorted(entries))
+    }
+    fn sorted(mut providers: Vec<Provider>) -> Self {
         providers.sort_by(|a, b| {
             let catch_all = |p: &Provider| p.manifest.hosts.iter().any(|h| h == "*");
             catch_all(a)
                 .cmp(&catch_all(b))
                 .then_with(|| a.name().cmp(b.name()))
         });
-        Ok(Self { providers })
+        Self { providers }
     }
 
     pub fn find(&self, url: &Url) -> Result<&Provider> {

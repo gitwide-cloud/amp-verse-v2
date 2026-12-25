@@ -12,7 +12,7 @@ fn parse<T: serde::de::DeserializeOwned>(p: Value) -> Result<T, ApiError> {
     serde_json::from_value(p).map_err(|_| bad())
 }
 mod source;
-pub use source::{SourcePath, SourceReview};
+pub use source::{RemoveSource, SourcePath, SourceReview};
 pub mod engine;
 pub mod name_match;
 pub mod plugin_queue;
@@ -119,14 +119,38 @@ impl Downloader {
             self.queue.cancel(id.into());
             return Ok(Value::Null);
         }
+        let managed = ctx.data_dir().join("providers");
+        if m == "remove_source" {
+            let name = parse::<RemoveSource>(p)?.name;
+            if self.queue.using_provider(&name) {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "Wait for this source's active downloads to finish.",
+                ));
+            }
+            let key = name.clone();
+            tokio::task::spawn_blocking(move || source::remove(&managed, &key))
+                .await
+                .map_err(|_| failed())?
+                .map_err(source::error)?;
+            self.pending = None;
+            ctx.announce(
+                "downloader.providers",
+                json!({"name":name,"action":"removed"}),
+            );
+            return Ok(Value::Null);
+        }
         if matches!(m, "inspect_source" | "add_source") {
             let path = parse::<SourcePath>(p)?.path;
             if m == "inspect_source" {
                 self.pending = None;
-                let dir = self.providers.clone().ok_or_else(failed)?;
+                let trusted = self.providers.clone();
                 let snapshot = tokio::task::spawn_blocking(move || {
                     let snapshot = source::inspect(path)?;
-                    snapshot.available(&dir)?;
+                    snapshot.available(&managed)?;
+                    if let Some(dir) = trusted.as_deref().filter(|p| *p != managed) {
+                        snapshot.available(dir)?;
+                    }
                     Ok::<_, &'static str>(snapshot)
                 })
                 .await
@@ -150,13 +174,17 @@ impl Downloader {
                 .take()
                 .filter(|s| s.path == path)
                 .ok_or_else(|| source::error("Check this source before adding it."))?;
-            let dir = self.providers.clone().ok_or_else(failed)?;
-            return tokio::task::spawn_blocking(move || snapshot.install(&dir))
-                .await
-                .map_err(|_| failed())?
-                .map_err(source::error);
+            if let Some(dir) = self.providers.as_deref().filter(|p| *p != managed) {
+                snapshot.available(dir).map_err(source::error)?;
+            }
+            let review = snapshot.install(managed).await.map_err(source::error)?;
+            ctx.announce(
+                "downloader.providers",
+                json!({"name":review["name"],"action":"added"}),
+            );
+            return Ok(review);
         }
-        let Some(dir) = &self.providers else {
+        if self.providers.is_none() && !managed.is_dir() {
             if m == "providers" {
                 return Ok(json!([]));
             }
@@ -165,7 +193,8 @@ impl Downloader {
                 "Install a download provider first.",
             ));
         };
-        let registry = provider::Registry::load(dir).map_err(|_| failed())?;
+        let registry = provider::Registry::sources(&managed, self.providers.as_deref())
+            .map_err(|_| failed())?;
         if m == "providers" {
             return Ok(json!(
                 registry.all().iter().map(|p| p.name()).collect::<Vec<_>>()
@@ -247,7 +276,7 @@ impl Downloader {
                     urls: vec![d.item],
                     local: None,
                     out: ctx.data_dir().join("downloads"),
-                    providers: dir.clone(),
+                    providers: selected.dir.parent().ok_or_else(failed)?.to_owned(),
                     converter,
                     format,
                     bitrate: "256".into(),
@@ -318,6 +347,7 @@ impl Engine for Downloader {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: vec![
                 MethodSpec::local("providers"),
+                MethodSpec::local("remove_source"),
                 MethodSpec {
                     timeout_ms: 30000,
                     ..MethodSpec::local("inspect_source")
@@ -335,15 +365,13 @@ impl Engine for Downloader {
                 MethodSpec::local("read_completed"),
                 MethodSpec::local("cancel"),
             ],
-            topics: vec!["downloader.queue".into()],
+            topics: vec!["downloader.queue".into(), "downloader.providers".into()],
             module: Some("downloader".parse().unwrap()),
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
-        self.providers
-            .get_or_insert_with(|| ctx.data_dir().join("providers"));
         self.queue.ctx = Some(ctx);
         Ok(())
     }

@@ -57,6 +57,13 @@ async fn provider_selection_and_cancel() {
         dl.run("queue", json!({}), &ctx).await.unwrap()[0]["job"],
         job["job"]
     );
+    assert_eq!(
+        dl.run("remove_source", json!({"name":"fixture"}), &ctx)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Busy
+    );
     let row = dl.run("queue", json!({}), &ctx).await.unwrap();
     assert_eq!(row[0]["destination"], "folder");
     assert_eq!(row[0]["folder"], "selected");
@@ -158,13 +165,14 @@ fn source_manifest() -> String {
 }
 
 #[tokio::test]
-async fn only_reviewed_bytes_are_installed_and_no_code_runs() {
+async fn only_approved_unchanged_source_is_pinged_and_removable() {
     let temp = tempfile::tempdir().unwrap();
-    let ctx = context(temp.path());
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("downloader".parse().unwrap(), temp.path().into());
     let input = temp.path().join("incoming");
     std::fs::create_dir(&input).unwrap();
     std::fs::write(input.join("provider.json"), source_manifest()).unwrap();
-    let script = "raise RuntimeError('must never run')";
+    let script = "# fake source";
     std::fs::write(input.join("test.py"), script).unwrap();
     let mut dl = Downloader::default();
     dl.start(ctx.clone()).await.unwrap();
@@ -184,6 +192,17 @@ async fn only_reviewed_bytes_are_installed_and_no_code_runs() {
         dl.run("providers", json!({}), &ctx).await.unwrap(),
         json!([])
     );
+    assert!(!temp.path().join("fixture-pings").exists());
+    std::fs::write(input.join("test.py"), "# reject").unwrap();
+    dl.run("inspect_source", p.clone(), &ctx).await.unwrap();
+    let err = dl.run("add_source", p.clone(), &ctx).await.unwrap_err();
+    assert!(err.message.contains("declined"));
+    assert_eq!(
+        std::fs::read(temp.path().join("fixture-pings")).unwrap(),
+        b"p"
+    );
+    assert!(!ctx.data_dir().join("providers/Direct link").exists());
+    assert!(fake.events.lock().unwrap().is_empty());
     std::fs::write(input.join("test.py"), script).unwrap();
     dl.run("inspect_source", p.clone(), &ctx).await.unwrap();
     assert_eq!(dl.run("add_source", p.clone(), &ctx).await.unwrap(), review);
@@ -198,10 +217,39 @@ async fn only_reviewed_bytes_are_installed_and_no_code_runs() {
     let error = dl.run("inspect_source", p.clone(), &ctx).await.unwrap_err();
     assert!(error.message.contains("already installed"));
     assert!(dl.run("add_source", p, &ctx).await.is_err());
+    assert_eq!(
+        std::fs::read(temp.path().join("fixture-pings")).unwrap(),
+        b"pp"
+    );
+    let extra = ctx.data_dir().join("providers/Direct link/extra.txt");
+    std::fs::write(&extra, "unmanaged").unwrap();
+    let remove = json!({"name":"Direct link"});
+    assert!(dl.run("remove_source", remove.clone(), &ctx).await.is_err());
+    assert!(extra.exists());
+    std::fs::remove_file(extra).unwrap();
+    for name in ["..", "../incoming", "/incoming", "a/b"] {
+        assert!(
+            dl.run("remove_source", json!({"name":name}), &ctx)
+                .await
+                .is_err()
+        );
+    }
+    dl.run("remove_source", remove, &ctx).await.unwrap();
+    assert_eq!(
+        dl.run("providers", json!({}), &ctx).await.unwrap(),
+        json!([])
+    );
+    assert!(input.join("test.py").is_file());
+    let events = fake.events.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    for (event, action) in events.iter().zip(["added", "removed"]) {
+        assert_eq!(event.topic, "downloader.providers");
+        assert_eq!(event.data, json!({"name":"Direct link","action":action}));
+    }
 }
 
-#[test]
-fn zip_with_wrapper_and_bad_entries() {
+#[tokio::test]
+async fn zip_with_wrapper_and_bad_entries() {
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
     let temp = tempfile::tempdir().unwrap();
@@ -223,7 +271,14 @@ fn zip_with_wrapper_and_bad_entries() {
     };
     let package = build("").unwrap();
     assert_eq!(package.review.name, "Direct link");
-    package.install(&temp.path().join("providers")).unwrap();
+    package
+        .install(temp.path().join("providers"))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(temp.path().join("fixture-pings")).unwrap(),
+        b"p"
+    );
     for bad in [
         "../outside",
         "direct/Test.py",
@@ -284,7 +339,7 @@ fn human_errors_and_source_file_limits() {
 
 #[test]
 fn source_review_and_install_remain_local_only() {
-    for method in ["inspect_source", "add_source"] {
+    for method in ["inspect_source", "add_source", "remove_source"] {
         let spec = Downloader::default()
             .manifest()
             .methods
@@ -293,4 +348,54 @@ fn source_review_and_install_remain_local_only() {
             .unwrap();
         assert_eq!(spec.allowed, vec![OriginKind::LocalUi]);
     }
+}
+
+#[tokio::test]
+async fn trusted_and_unmanaged_sources_are_never_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = context(tmp.path());
+    let trusted = tmp.path().join("trusted");
+    for (dir, name) in [
+        (trusted.clone(), "manual"),
+        (tmp.path().join("providers"), "legacy"),
+    ] {
+        let root = dir.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("provider.json"),
+            source_manifest().replace("Direct link", name),
+        )
+        .unwrap();
+        std::fs::write(root.join("test.py"), "# fake").unwrap();
+    }
+    let mut dl = Downloader::trusted(trusted.clone());
+    dl.start(ctx.clone()).await.unwrap();
+    for name in ["manual", "legacy"] {
+        assert!(
+            dl.run("remove_source", json!({"name":name}), &ctx)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        dl.run("providers", json!({}), &ctx).await.unwrap(),
+        json!(["legacy", "manual"])
+    );
+    let input = tmp.path().join("incoming");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::write(input.join("provider.json"), source_manifest()).unwrap();
+    std::fs::write(input.join("test.py"), "# fake").unwrap();
+    for method in ["inspect_source", "add_source"] {
+        dl.run(method, json!({"path":input}), &ctx).await.unwrap();
+    }
+    assert!(!trusted.join("Direct link").exists());
+    assert_eq!(
+        dl.run("providers", json!({}), &ctx).await.unwrap(),
+        json!(["Direct link", "legacy", "manual"])
+    );
+    dl.run("remove_source", json!({"name":"Direct link"}), &ctx)
+        .await
+        .unwrap();
+    assert!(trusted.join("manual/test.py").is_file());
+    assert!(ctx.data_dir().join("providers/legacy/test.py").is_file());
 }

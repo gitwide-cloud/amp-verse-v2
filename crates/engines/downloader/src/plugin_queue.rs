@@ -119,6 +119,20 @@ impl Queue {
         }
         queue
     }
+    pub(super) fn using_provider(&self, name: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .items
+            .iter()
+            .any(|item| {
+                item.record.spec.title.eq_ignore_ascii_case(name)
+                    && matches!(
+                        item.record.phase.as_str(),
+                        "Queued" | "Downloading" | "Converting" | "Canceling"
+                    )
+            })
+    }
     pub(super) fn jobs(&self) -> Vec<crate::Job> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner

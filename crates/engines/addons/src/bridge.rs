@@ -25,6 +25,20 @@ const BOOK_TOPICS: [&str; 6] = [
     "bookshelf.job",
     "bookshelf.download",
 ];
+fn official_topics(id: &str) -> &'static [&'static str] {
+    match id {
+        "bookshelf" => &BOOK_TOPICS,
+        "downloader" => &["downloader.providers", "downloader.queue"],
+        _ => &[],
+    }
+}
+fn timeout_ms(id: &str, method: &str) -> u64 {
+    if id == "downloader" && matches!(method, "inspect_source" | "add_source") {
+        30000
+    } else {
+        5000
+    }
+}
 struct Proxy {
     package: Package,
     calls: mpsc::Sender<Call>,
@@ -45,6 +59,7 @@ impl Engine for Proxy {
             .iter()
             .map(|export| {
                 let mut spec = MethodSpec::local(&export.name);
+                spec.timeout_ms = timeout_ms(p.id.as_str(), &export.name);
                 if !export.callers.is_empty() {
                     spec.allowed.push(OriginKind::Engine);
                     if p.id.as_str() == "bookshelf"
@@ -61,11 +76,11 @@ impl Engine for Proxy {
             module: Some(p.id.clone()),
             version: p.version.clone(),
             methods,
-            topics: if p.id.as_str() == "bookshelf" {
-                BOOK_TOPICS.map(String::from).into()
-            } else {
-                vec![]
-            },
+            topics: official_topics(p.id.as_str())
+                .iter()
+                .copied()
+                .map(String::from)
+                .collect(),
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
@@ -202,7 +217,7 @@ async fn serve(
                 let Some((mut req,reply))=call else{break};
                 serial+=1;
                 req.id=serial;
-                deadline.as_mut().reset(tokio::time::Instant::now()+Duration::from_secs(5));
+                deadline.as_mut().reset(tokio::time::Instant::now()+Duration::from_millis(timeout_ms(id.as_str(),&req.method)));
                 pending=Some(reply);
                 send(&mut process.input,&Envelope::Request(req)).await?;
             }
@@ -216,7 +231,7 @@ async fn serve(
                     if let Some(target)=pending.take(){let _=target.send(reply.outcome);}
                 }
                 Envelope::Reply(reply) if reply.id<serial && reply.id!=0=>continue,
-                Envelope::Announcement(a) if id.as_str()=="bookshelf" && &a.engine==id && BOOK_TOPICS.contains(&a.topic.as_str())=>{
+                Envelope::Announcement(a) if &a.engine==id && official_topics(id.as_str()).contains(&a.topic.as_str())=>{
                     core.announce(id,&a.topic,a.data);
                 }
                 Envelope::Request(req)=>{

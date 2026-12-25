@@ -407,7 +407,8 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | --- | --- | --- |
 | providers | {} | Available provider names |
 | inspect_source | {path} | LocalUi, 30 s. Check one absolute folder or ZIP, returning name, description, hosts, runtime, files and size. Never executes the source. |
-| add_source | {path} | LocalUi, 30 s. After explicit review, repeat validation and require unchanged package contents. Return the source review. Android refuses this call until a compatible runtime is available. |
+| add_source | {path} | LocalUi, 30 s. After LocalUi approval, repeat validation and require unchanged package contents. Ping the staged program once with an eight-second deadline, require a successful response, verify contents again and publish atomically. Return the source review. Android refuses this call until a compatible runtime is available. |
+| remove_source | {name} | LocalUi, 5 s. Removes only an imported copy with a valid file receipt. Returns null. Active jobs return busy. Manual providers and additional files are protected. |
 | search | {provider,query} | Up to 100 accepted HTTPS items from the provider, or a direct matching URL. 30 s. |
 | download | {provider,item,format?} | {job}. Original by default, MP3 or M4A with an installed converter. |
 | queue | {} | List with job, phase, done, total, failed, title (provider and link without query or fragment), detail and files (count). Provider errors show a failure count. No local paths. |
@@ -415,7 +416,7 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 
 The Android host command `pick_source {folder?}` opens the system ZIP picker by default or a folder picker for true. Cancel returns null. Use the returned private path once for inspection, then select again if needed. Import limits are 50 MiB compressed and expanded, 200 files and 40 characters per source name.
 
-The `downloader.queue` event sends `{job, phase}` on every job phase change. Refresh `queue` for details.
+The `downloader.providers` event sends `{name, action}` with action `added` or `removed` after successful changes. Refresh `providers` to get the new list. The `downloader.queue` event sends `{job, phase}` on every job phase change. Refresh `queue` for details.
 
 No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.
 

@@ -12,6 +12,7 @@ const INVALID: &str = "Choose a valid single-disk source ZIP or folder.";
 const LARGE: &str = "Use at most 50 MiB, 200 files and 1,024 total entries.";
 const UNSAFE: &str = "Remove unsafe paths, links, duplicate names or special files.";
 const MANIFEST: &str = "Check provider.json and the program or script it names.";
+const RECEIPT: &str = ".ampverse-import.json";
 const WRITE: &str = "Could not save the source in this profile.";
 type Check<T> = Result<T, &'static str>;
 pub(super) fn error(message: &'static str) -> ApiError {
@@ -37,6 +38,11 @@ pub struct SourceReview {
     pub runtime: String,
     pub files: usize,
     pub size: usize,
+}
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveSource {
+    pub name: String,
 }
 pub(super) struct Snapshot {
     pub path: String,
@@ -231,6 +237,9 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
         .into_iter()
         .map(|(name, data)| Ok((name.strip_prefix(&root).ok_or(MANIFEST)?.to_string(), data)))
         .collect::<Check<BTreeMap<_, _>>>()?;
+    if items.keys().any(|k| k.eq_ignore_ascii_case(RECEIPT)) {
+        return Err(UNSAFE);
+    }
     let m: provider::Manifest =
         serde_json::from_slice(&items["provider.json"]).map_err(|_| MANIFEST)?;
     if m.name.is_empty() || m.name.chars().count() > 40 {
@@ -295,22 +304,21 @@ impl Snapshot {
         }
         Ok(())
     }
-    pub(super) fn install(self, dir: &Path) -> Check<Value> {
+    fn stage(&self, dir: &Path) -> Check<tempfile::TempDir> {
         let current = inspect(self.path.clone())?;
         if current.files != self.files {
             return Err("This source changed after inspection. Check it again.");
         }
         drop(current);
-        let target = dir.join(&self.review.name);
         fs::create_dir_all(dir).map_err(|_| WRITE)?;
         self.available(dir)?;
         let staged = tempfile::tempdir_in(dir.parent().ok_or(WRITE)?).map_err(|_| WRITE)?;
-        for (name, data) in self.files {
-            let file = staged.path().join(&name);
+        for (name, data) in &self.files {
+            let file = staged.path().join(name);
             fs::create_dir_all(file.parent().ok_or(WRITE)?).map_err(|_| WRITE)?;
             let mut output = File::create_new(file).map_err(|_| WRITE)?;
-            output.write_all(&data).map_err(|_| WRITE)?;
-            if name == self.entry && self.review.runtime == "program" {
+            output.write_all(data).map_err(|_| WRITE)?;
+            if name == &self.entry && self.review.runtime == "program" {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
@@ -320,7 +328,117 @@ impl Snapshot {
                 }
             }
         }
-        fs::rename(staged.path(), target).map_err(|_| WRITE)?;
-        Ok(json!(self.review))
+        Ok(staged)
     }
+
+    // Called only by the explicit LocalUi approval, never inspection or enumeration.
+    pub(super) async fn install(self, dir: PathBuf) -> Check<Value> {
+        let (staged, snapshot, dir) = tokio::task::spawn_blocking(move || {
+            let staged = self.stage(&dir)?;
+            Ok::<_, &'static str>((staged, self, dir))
+        })
+        .await
+        .map_err(|_| WRITE)??;
+        let provider = provider::Provider {
+            dir: staged.path().canonicalize().map_err(|_| WRITE)?,
+            manifest: serde_json::from_slice(&snapshot.files["provider.json"])
+                .map_err(|_| MANIFEST)?,
+        };
+        // Bound the single ping separately from ordinary provider jobs. Never expose
+        // provider stderr, filesystem errors or arbitrary output to the UI.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            provider::process::ping(&provider),
+        )
+        .await
+        .map_err(|_| "The source took too long to answer ping.")?
+        .map_err(|e| match e {
+            provider::Error::Msg(_) if snapshot.review.runtime == "python" => {
+                "The Python runtime is unavailable. Install a compatible Downloader package."
+            }
+            provider::Error::Provider { message, .. }
+                if message == "Provider declined the request." =>
+            {
+                "The source declined ping."
+            }
+            _ => "The source failed its ping check. Check the program and runtime.",
+        })?;
+        tokio::task::spawn_blocking(move || {
+            // Programs may write in their working directory. Publish exactly the reviewed package.
+            let mut checked = Files::default();
+            if !metadata(staged.path())?.is_dir() {
+                return Err(UNSAFE);
+            }
+            checked.folder(staged.path(), "")?;
+            if checked.items != snapshot.files {
+                return Err("The source changed during ping. Nothing was installed.");
+            }
+            snapshot.available(&dir)?;
+            let target = dir.join(&snapshot.review.name);
+            let mut marker = File::create_new(staged.path().join(RECEIPT)).map_err(|_| WRITE)?;
+            serde_json::to_writer(&mut marker, &snapshot.files.keys().collect::<Vec<_>>())
+                .map_err(|_| WRITE)?;
+            drop(marker);
+            fs::rename(staged.path(), target).map_err(|_| WRITE)?;
+            Ok(json!(snapshot.review))
+        })
+        .await
+        .map_err(|_| WRITE)?
+    }
+}
+
+// Remove only a managed copy. Never follow links, recurse through unknown files,
+// or remove a manually configured provider with the same display name.
+pub(super) fn remove(dir: &Path, name: &str) -> Check<()> {
+    if !safe(name)
+        || name.contains('/')
+        || name.len() > 40
+        || name.trim() != name
+        || !metadata(dir)?.is_dir()
+    {
+        return Err(UNSAFE);
+    }
+    let root = dir.join(name);
+    let marker = root.join(RECEIPT);
+    if !metadata(&root)?.is_dir() || !marker.exists() {
+        return Err("This source was not imported by Downloader.");
+    }
+    let meta = metadata(&marker)?;
+    if !meta.is_file() || meta.len() > 65536 {
+        return Err(UNSAFE);
+    }
+    let names: Vec<String> =
+        serde_json::from_reader(File::open(&marker).map_err(|_| WRITE)?.take(65536))
+            .map_err(|_| UNSAFE)?;
+    if names.is_empty() || names.len() > MAX_FILES || !names.iter().any(|n| n == "provider.json") {
+        return Err(UNSAFE);
+    }
+    let mut expected = HashSet::from([RECEIPT.to_string()]);
+    for n in names {
+        if !safe(&n) || !expected.insert(n.clone()) {
+            return Err(UNSAFE);
+        }
+        let mut path = n.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            expected.insert(parent.into());
+            path = parent;
+        }
+    }
+    fn check(folder: &Path, prefix: &str, expected: &mut HashSet<String>) -> Check<()> {
+        for item in fs::read_dir(folder).map_err(|_| WRITE)? {
+            let item = item.map_err(|_| WRITE)?;
+            let key = format!("{}{}", prefix, item.file_name().to_str().ok_or(UNSAFE)?);
+            if !expected.remove(&key) {
+                return Err("This copy contains extra files. Move them before removing the source.");
+            }
+            if metadata(&item.path())?.is_dir() {
+                check(&item.path(), &format!("{key}/"), expected)?
+            }
+        }
+        Ok(())
+    }
+    check(&root, "", &mut expected)?;
+    let trash = tempfile::tempdir_in(dir.parent().ok_or(WRITE)?).map_err(|_| WRITE)?;
+    fs::rename(root, trash.path().join("source")).map_err(|_| WRITE)?;
+    trash.close().map_err(|_| WRITE)
 }

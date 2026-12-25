@@ -58,6 +58,21 @@ fn split(provider: &Provider) -> Result<(String, Vec<String>)> {
 
 pub(crate) async fn call(provider: &Provider, request: Value) -> Result<Value> {
     #[cfg(test)]
+    if request["verb"] == "ping" {
+        // Never launch even a synthetic provider from an engine test.
+        use std::io::Write;
+        let root = provider.dir.parent().unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(root.join("fixture-pings"))?
+            .write_all(b"p")?;
+        if std::fs::read(provider.dir.join("test.py"))? == b"# reject" {
+            return Err(fail(provider, "Provider declined the request."));
+        }
+        return Ok(json!({"ok":true}));
+    }
+    #[cfg(test)]
     if provider.name() == "fixture" {
         return match request["verb"].as_str() {
             Some("search") => Ok(
