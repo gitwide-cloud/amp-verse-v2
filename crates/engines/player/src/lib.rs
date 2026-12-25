@@ -163,7 +163,7 @@ impl Mixer {
         let id = self.ids.get(self.index)?;
         let next = self.successor()?;
         if let Some(s) = &self.episode {
-            if !id.starts_with("server:") || s.request.episode != *id {
+            if s.interrupted() || !id.starts_with("server:") || s.request.episode != *id {
                 return None;
             }
         } else if !self.ids.get(next)?.starts_with("server:")
@@ -585,8 +585,23 @@ impl Player {
             )
         };
         let remote = if !resume && id.starts_with("server:") {
-            let cache = self.mixer.lock().unwrap().rolling.focus(&id);
-            Some(episode::Stream::open_cached(ctx, id.clone(), 0., cache).await?)
+            let (cache, position) = {
+                let mut m = self.mixer.lock().unwrap();
+                let resume_interrupted = p.song.is_none()
+                    && p.queue_index.is_none()
+                    && m.episode
+                        .as_ref()
+                        .is_some_and(|s| s.request.episode == id && s.interrupted());
+                (
+                    m.rolling.focus(&id),
+                    if resume_interrupted {
+                        m.position().seconds
+                    } else {
+                        0.
+                    },
+                )
+            };
+            Some(episode::Stream::open_cached(ctx, id.clone(), position, cache).await?)
         } else {
             None
         };
@@ -624,6 +639,9 @@ impl Player {
                     m.index = index
                 }
                 m.current = clip;
+                if let Some(stream) = &remote {
+                    m.frame = stream.position();
+                }
                 m.episode = remote;
             }
             m.status = Status::Playing;

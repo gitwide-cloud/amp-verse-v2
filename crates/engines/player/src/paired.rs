@@ -23,6 +23,7 @@ pub(super) struct Reader {
     track: Option<u64>,
     cache: Cache,
     background: bool,
+    cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
     source: String,
     id: String,
     length: u64,
@@ -64,6 +65,7 @@ impl Reader {
             track: None,
             cache,
             background: false,
+            cancelled: None,
             source: source.into(),
             id: id.into(),
             length: 0,
@@ -96,6 +98,7 @@ impl Reader {
             track: Some(track),
             cache: Cache::default(),
             background: false,
+            cancelled: None,
             length: 0,
             offset: 0,
             chunk_start: 0,
@@ -106,7 +109,30 @@ impl Reader {
         reader.fetch().await.map_err(|_| failed())?;
         Ok(reader)
     }
+    pub(super) fn playback_lease(&mut self) -> tokio::sync::oneshot::Sender<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.cancelled = Some(rx);
+        tx
+    }
+
     async fn fetch(&mut self) -> io::Result<()> {
+        let Some(mut cancelled) = self.cancelled.take() else {
+            return self.range(false).await;
+        };
+        // The decoder runs on its own thread. During a Wi-Fi to VPN handoff
+        // keep it alive at the exact byte offset, while allowing stop, seek
+        // or a queue replacement to cancel even an in-flight range.
+        let result = tokio::select! {
+            biased;
+            _=&mut cancelled=>return Err(io::Error::new(io::ErrorKind::ConnectionAborted,"Playback cancelled")),
+            r=tokio::time::timeout(Duration::from_secs(75),self.range(true))=>r
+                .map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"Playback connection interrupted"))?,
+        };
+        self.cancelled = Some(cancelled);
+        result
+    }
+
+    async fn range(&mut self, established: bool) -> io::Result<()> {
         let cache = self.cache.clone();
         let foreground = self.track.is_none() && !self.background;
         if foreground && self.variant.is_some() && cache.read(self) {
@@ -146,10 +172,13 @@ impl Reader {
                         return Ok(());
                     }
                     if foreground
-                        && start.elapsed() < Duration::from_secs(4)
-                        && let Some(ms) = delays.next()
+                        && (established || start.elapsed() < Duration::from_secs(4))
+                        && let Some(ms) = delays.next().or_else(|| established.then_some(2000))
                     {
                         tokio::time::sleep(Duration::from_millis(ms)).await;
+                        if cache.read(self) {
+                            return Ok(());
+                        }
                         continue;
                     }
                     return Err(io::Error::other("Server audio unavailable"));

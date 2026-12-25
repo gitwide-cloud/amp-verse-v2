@@ -414,6 +414,64 @@ mod tests {
         assert_eq!(r.chunk.len(), 1024);
         assert_eq!(core.calls.lock().unwrap()[0].params["offset"], 1024);
     }
+    #[tokio::test]
+    async fn established_range_survives_a_vpn_reconnect_and_stop_cancels_an_inflight_read() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let key = &queue()[0];
+        let mut r = Reader::new(&ctx, key, Cache::default()).unwrap();
+        r.length = 1024;
+        r.variant = Some("mp3-fixture".into());
+        r.offset = 300;
+        let _lease = r.playback_lease();
+        answer(
+            &core,
+            Outcome::Error(ApiError::new(ErrorCode::Failed, "Network unavailable")),
+        );
+        let (result, ()) = tokio::join!(r.fetch(), async {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while core.calls.lock().unwrap().len() < 4 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            answer(&core, ok(300));
+        });
+        result.unwrap();
+        let calls = core.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 5);
+        assert!(calls.iter().all(|req| req.params == calls[0].params));
+        assert_eq!(r.chunk_start, 300);
+        assert_eq!(r.chunk.len(), 724);
+        let backend = Arc::new(Delayed {
+            release: Default::default(),
+            requests: Mutex::default(),
+        });
+        let ctx = Ctx::new(
+            "player".parse().unwrap(),
+            dir.path().into(),
+            backend.clone(),
+        );
+        let mut r = Reader::new(&ctx, key, Cache::default()).unwrap();
+        let lease = r.playback_lease();
+        let active = tokio::spawn(async move { r.fetch().await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while backend.requests.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await
+            }
+        })
+        .await
+        .unwrap();
+        drop(lease);
+        let error = tokio::time::timeout(Duration::from_secs(2), active)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+    }
     fn queue() -> Vec<String> {
         (0..7)
             .map(|i| format!("server:{}:song{i}", "a".repeat(64)))
