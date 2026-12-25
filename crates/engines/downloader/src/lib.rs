@@ -123,13 +123,27 @@ impl Downloader {
             let path = parse::<SourcePath>(p)?.path;
             if m == "inspect_source" {
                 self.pending = None;
-                let snapshot = tokio::task::spawn_blocking(move || source::inspect(path))
-                    .await
-                    .map_err(|_| failed())?
-                    .map_err(source::error)?;
+                let dir = self.providers.clone().ok_or_else(failed)?;
+                let snapshot = tokio::task::spawn_blocking(move || {
+                    let snapshot = source::inspect(path)?;
+                    snapshot.available(&dir)?;
+                    Ok::<_, &'static str>(snapshot)
+                })
+                .await
+                .map_err(|_| failed())?
+                .map_err(source::error)?;
                 let review = json!(snapshot.review);
-                self.pending = Some(snapshot);
+                // Android has no compatible runtime. Drop the inspected bytes immediately.
+                if !cfg!(target_os = "android") {
+                    self.pending = Some(snapshot);
+                }
                 return Ok(review);
+            }
+            if cfg!(target_os = "android") {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "This source needs a compatible runtime. Open it in Downloader on a compatible computer.",
+                ));
             }
             let snapshot = self
                 .pending

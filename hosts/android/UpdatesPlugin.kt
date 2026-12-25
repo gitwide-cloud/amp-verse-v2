@@ -289,7 +289,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Volatile private var stagedSource: File? = null
 
-    // Only the current import is kept between inspection and installation.
+    // Only the current selection is kept, until the Downloader service inspects it.
     @Synchronized
     private fun stageSource(uri: android.net.Uri, folder: Boolean): String {
         require(uri.scheme == "content" && !uri.authority.isNullOrEmpty())
@@ -297,11 +297,14 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         val treeId = if (folder) DocumentsContract.getTreeDocumentId(uri) else null
         fun document(id: String) = DocumentsContract.buildDocumentUriUsingTree(uri, id)
         val root = treeId?.let { document(it) } ?: uri
-        val label = resolver.query(root, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
+        // A cloud document provider may expose a readable stream without a display name.
+        val label = runCatching {
+            resolver.query(root, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull()
         val name = label?.takeIf { safeSourceName(it) } ?: if (folder) "source" else "source.zip"
-        if (!folder) require(name.endsWith(".zip", ignoreCase = true))
+        val zipName = if (folder) "$name.zip" else name.takeIf { it.endsWith(".zip", ignoreCase = true) } ?: "source.zip"
         stagedSource = null
         val cache = File(activity.cacheDir.canonicalFile, "amp-source")
         check(cache.canonicalFile == cache && (cache.isDirectory || cache.mkdir()))
@@ -313,11 +316,12 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val stage = File(cache, java.util.UUID.randomUUID().toString())
         check(stage.mkdir())
-        val dest = File(stage, if (folder) "$name.zip" else name)
-        val maxBytes = 64L * 1024 * 1024
+        val dest = File(stage, zipName)
+        val maxBytes = 50L * 1024 * 1024
         try {
             var remaining = maxBytes
             var entries = 0
+            var files = 0
             val buffer = ByteArray(32768)
             fun copyFile(from: android.net.Uri, out: java.io.OutputStream, manifest: Boolean) {
                 var size = 0L
@@ -352,6 +356,8 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                             if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
                                 visit(id, zip, "$relative/", depth + 1)
                             } else {
+                                files++
+                                require(files <= 200)
                                 zip.putNextEntry(java.util.zip.ZipEntry(relative))
                                 copyFile(document(id), zip, child == "provider.json")
                                 zip.closeEntry()
@@ -375,13 +381,13 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun pickSource(invoke: Invoke) {
-        val intent = if (invoke.getArgs().getBoolean("folder")) {
+        val intent = if (invoke.getArgs().optBoolean("folder", false)) {
             Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         } else {
             Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
-                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                // Some SAF providers use a vendor MIME type. Validate actual ZIP bytes in the engine.
             }
         }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -391,7 +397,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     @ActivityCallback
     fun sourcePicked(invoke: Invoke, result: ActivityResult) {
         if (result.resultCode != Activity.RESULT_OK) return invoke.resolveObject("")
-        val folder = invoke.getArgs().getBoolean("folder")
+        val folder = invoke.getArgs().optBoolean("folder", false)
         worker.execute {
             try {
                 invoke.resolveObject(stageSource(requireNotNull(result.data?.data), folder))
@@ -743,11 +749,14 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                         source.canonicalFile != source || !source.isFile) {
                         return@execute invoke.reject("Select the source again.")
                     }
-                    android.os.ParcelFileDescriptor.open(source, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use {
-                        service.callFile(data, it)
-                    }.also { reply ->
-                        if (message.optString("method") == "add_source" && reply.size <= limit &&
-                            org.json.JSONObject(String(reply, Charsets.UTF_8)).has("ok")) {
+                    try {
+                        android.os.ParcelFileDescriptor.open(source, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use {
+                            service.callFile(data, it)
+                        }
+                    } finally {
+                        // Android source inspection never starts a provider or needs a second copy.
+                        if (stagedSource == source) {
+                            stagedSource = null
                             source.delete()
                             source.parentFile?.delete()
                         }

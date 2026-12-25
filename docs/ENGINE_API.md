@@ -406,10 +406,14 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | Method | Input | Result |
 | --- | --- | --- |
 | providers | {} | Available provider names |
+| inspect_source | {path} | LocalUi, 30 s. Check one absolute folder or ZIP, returning name, description, hosts, runtime, files and size. Never executes the source. |
+| add_source | {path} | LocalUi, 30 s. After explicit review, repeat validation and require unchanged package contents. Return the source review. Android refuses this call until a compatible runtime is available. |
 | search | {provider,query} | Up to 100 accepted HTTPS items from the provider, or a direct matching URL. 30 s. |
 | download | {provider,item,format?} | {job}. Original by default, MP3 or M4A with an installed converter. |
 | queue | {} | List with job, phase, done, total, failed, title (provider and link without query or fragment), detail and files (count). Provider errors show a failure count. No local paths. |
 | cancel | {job} | null |
+
+The Android host command `pick_source {folder?}` opens the system ZIP picker by default or a folder picker for true. Cancel returns null. Use the returned private path once for inspection, then select again if needed. Import limits are 50 MiB compressed and expanded, 200 files and 40 characters per source name.
 
 The `downloader.queue` event sends `{job, phase}` on every job phase change. Refresh `queue` for details.
 

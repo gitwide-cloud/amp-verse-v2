@@ -9,7 +9,7 @@ import java.nio.file.Files;
 import java.util.UUID;
 
 final class SourceArchive {
-    static final int LIMIT = 64 * 1024 * 1024;
+    static final int LIMIT = 50 * 1024 * 1024;
     static final long AUDIO_LIMIT = 4L * 1024 * 1024 * 1024;
     interface Import { byte[] run(String path) throws Exception; }
 

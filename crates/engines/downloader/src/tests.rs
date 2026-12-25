@@ -178,6 +178,14 @@ async fn only_reviewed_bytes_are_installed_and_no_code_runs() {
         json!([])
     );
     std::fs::write(input.join("test.py"), "edited").unwrap();
+    let err = dl.run("add_source", p.clone(), &ctx).await.unwrap_err();
+    assert!(err.message.contains("changed"));
+    assert_eq!(
+        dl.run("providers", json!({}), &ctx).await.unwrap(),
+        json!([])
+    );
+    std::fs::write(input.join("test.py"), script).unwrap();
+    dl.run("inspect_source", p.clone(), &ctx).await.unwrap();
     assert_eq!(dl.run("add_source", p.clone(), &ctx).await.unwrap(), review);
     assert_eq!(
         dl.run("providers", json!({}), &ctx).await.unwrap(),
@@ -187,7 +195,8 @@ async fn only_reviewed_bytes_are_installed_and_no_code_runs() {
         std::fs::read_to_string(ctx.data_dir().join("providers/Direct link/test.py")).unwrap(),
         script
     );
-    dl.run("inspect_source", p.clone(), &ctx).await.unwrap();
+    let error = dl.run("inspect_source", p.clone(), &ctx).await.unwrap_err();
+    assert!(error.message.contains("already installed"));
     assert!(dl.run("add_source", p, &ctx).await.is_err());
 }
 
@@ -241,7 +250,47 @@ fn invalid_run_and_oversize_are_rejected() {
     std::fs::write(path.join("provider.json"), source_manifest()).unwrap();
     std::fs::File::create(path.join("test.py"))
         .unwrap()
-        .set_len(64 * 1024 * 1024 + 1)
+        .set_len(50 * 1024 * 1024 + 1)
         .unwrap();
     assert!(inspect().is_err());
+}
+
+#[test]
+fn human_errors_and_source_file_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let check = || source::inspect(root.to_string_lossy().into_owned());
+    assert!(check().err().unwrap().contains("no provider.json"));
+    std::fs::write(root.join("test.py"), "# fake fixture").unwrap();
+    let manifest = |n| source_manifest().replace("Direct link", &"a".repeat(n));
+    std::fs::write(root.join("provider.json"), manifest(41)).unwrap();
+    assert!(check().err().unwrap().contains("40"));
+    std::fs::write(root.join("provider.json"), manifest(40)).unwrap();
+    assert!(check().is_ok());
+    let zip = temp.path().join("many.zip");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    for i in 0..201 {
+        writer.start_file(format!("part{i}.txt"), options).unwrap();
+    }
+    writer.finish().unwrap();
+    assert!(
+        source::inspect(zip.to_string_lossy().into_owned())
+            .err()
+            .unwrap()
+            .contains("200 files")
+    );
+}
+
+#[test]
+fn source_review_and_install_remain_local_only() {
+    for method in ["inspect_source", "add_source"] {
+        let spec = Downloader::default()
+            .manifest()
+            .methods
+            .into_iter()
+            .find(|s| s.name == method)
+            .unwrap();
+        assert_eq!(spec.allowed, vec![OriginKind::LocalUi]);
+    }
 }

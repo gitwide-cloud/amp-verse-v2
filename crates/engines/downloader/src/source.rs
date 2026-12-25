@@ -5,10 +5,11 @@ use std::{
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
 };
-const MAX_PACKAGE: u64 = 64 * 1024 * 1024;
+const MAX_PACKAGE: u64 = 50 * 1024 * 1024;
+const MAX_FILES: usize = 200;
 const MAX_ENTRIES: usize = 1024;
 const INVALID: &str = "Choose a valid single-disk source ZIP or folder.";
-const LARGE: &str = "Use at most 64 MiB and 1024 source entries.";
+const LARGE: &str = "Use at most 50 MiB, 200 files and 1,024 total entries.";
 const UNSAFE: &str = "Remove unsafe paths, links, duplicate names or special files.";
 const MANIFEST: &str = "Check provider.json and the program or script it names.";
 const WRITE: &str = "Could not save the source in this profile.";
@@ -84,6 +85,9 @@ impl Files {
         Ok(())
     }
     fn read(&mut self, name: &str, input: impl Read, len: u64) -> Check<()> {
+        if self.items.len() >= MAX_FILES {
+            return Err(LARGE);
+        }
         self.size = self
             .size
             .checked_add(len)
@@ -193,7 +197,11 @@ fn count<R: Read + Seek>(r: &mut R) -> Check<usize> {
 
 pub(super) fn inspect(path: String) -> Check<Snapshot> {
     let input = Path::new(&path);
-    if !input.is_absolute() {
+    if !input.is_absolute()
+        || input
+            .components()
+            .any(|p| matches!(p, std::path::Component::ParentDir))
+    {
         return Err(INVALID);
     }
     let mut files = Files::default();
@@ -211,7 +219,10 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
         name.strip_suffix("provider.json")
             .filter(|p| p.is_empty() || p.ends_with('/'))
     });
-    let root = roots.next().ok_or(MANIFEST)?.to_owned();
+    let root = roots
+        .next()
+        .ok_or("This folder has no provider.json.")?
+        .to_owned();
     if roots.next().is_some() || root.matches('/').count() > 1 {
         return Err(MANIFEST);
     }
@@ -222,6 +233,9 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
         .collect::<Check<BTreeMap<_, _>>>()?;
     let m: provider::Manifest =
         serde_json::from_slice(&items["provider.json"]).map_err(|_| MANIFEST)?;
+    if m.name.is_empty() || m.name.chars().count() > 40 {
+        return Err("Use a source name between 1 and 40 characters.");
+    }
     if !m.valid()
         || !safe(&m.name)
         || m.hosts
@@ -262,9 +276,11 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
 }
 
 impl Snapshot {
-    pub(super) fn install(self, dir: &Path) -> Check<Value> {
+    pub(super) fn available(&self, dir: &Path) -> Check<()> {
         let target = dir.join(&self.review.name);
-        fs::create_dir_all(dir).map_err(|_| WRITE)?;
+        if !dir.try_exists().map_err(|_| WRITE)? {
+            return Ok(());
+        }
         if !metadata(dir)?.is_dir() {
             return Err(UNSAFE);
         }
@@ -277,6 +293,17 @@ impl Snapshot {
         {
             return Err("A source with this name is already installed.");
         }
+        Ok(())
+    }
+    pub(super) fn install(self, dir: &Path) -> Check<Value> {
+        let current = inspect(self.path.clone())?;
+        if current.files != self.files {
+            return Err("This source changed after inspection. Check it again.");
+        }
+        drop(current);
+        let target = dir.join(&self.review.name);
+        fs::create_dir_all(dir).map_err(|_| WRITE)?;
+        self.available(dir)?;
         let staged = tempfile::tempdir_in(dir.parent().ok_or(WRITE)?).map_err(|_| WRITE)?;
         for (name, data) in self.files {
             let file = staged.path().join(&name);
