@@ -96,11 +96,18 @@ pub fn source_blocks(
         )
         .map_err(|_| INVALID)?
         .format;
-    let track = format.default_track().ok_or(INVALID)?;
+    // Phone MP4s may start with video, subtitles or timecode instead of audio.
+    let (track, mut decoder) = format
+        .tracks()
+        .iter()
+        .find_map(|track| {
+            get_codecs()
+                .make(&track.codec_params, &DecoderOptions::default())
+                .ok()
+                .map(|decoder| (track, decoder))
+        })
+        .ok_or("Unsupported audio codec.")?;
     let id = track.id;
-    let mut decoder = get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|_| "Unsupported audio codec.")?;
     let params = &track.codec_params;
     let duration = match (params.n_frames, params.sample_rate) {
         (Some(n), Some(rate)) if rate > 0 => n as f64 / f64::from(rate),

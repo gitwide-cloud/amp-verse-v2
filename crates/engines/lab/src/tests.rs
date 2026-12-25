@@ -641,3 +641,44 @@ async fn import_library_song() {
     assert_eq!(timeline["frames"], 4800);
     assert_eq!(timeline["rate"], 48000);
 }
+
+// Generated 3.4 s mono AAC tone in MP4. Track 0 is black video, followed
+// by 48 kHz audio, a caption and timecode data. No user media.
+#[tokio::test]
+async fn phone_recording_with_extra_tracks_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("lab".parse().unwrap(), dir.path().join("recordings"));
+    let path = dir.path().join("Phone recording.m4a");
+    fs::write(&path, include_bytes!("voice-fixture.mp4")).unwrap();
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("library.song".into(), Outcome::Ok(json!({"path":path})));
+    let mut lab = Lab::default();
+    let rec = lab
+        .run("import_song", json!({"song":"voice"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.run("recordings", json!({}), &ctx).await.unwrap()[0],
+        rec["recording"]
+    );
+    fs::remove_file(path).unwrap();
+    drop(lab);
+    let mut reopened = Lab::default();
+    assert_eq!(
+        reopened.run("recordings", json!({}), &ctx).await.unwrap()[0],
+        rec["recording"]
+    );
+    let data = reopened.run("timeline", rec, &ctx).await.unwrap();
+    assert_eq!(data["rate"], 48000);
+    assert!((160000..=166000).contains(&data["frames"].as_u64().unwrap()));
+    assert!(
+        data["peaks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.as_u64().unwrap() > 1000)
+    );
+}

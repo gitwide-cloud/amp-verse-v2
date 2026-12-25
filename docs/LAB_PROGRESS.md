@@ -24,6 +24,12 @@ All methods below allow LocalUi only. Timeout is 5 seconds unless marked. Audio 
 | ab_test_vote | {test,choice} | {completed,total,next} |
 | ab_test_results | {test} | progress until finished, then votes, transitions and settings |
 
+### Android imports
+
+The host accepts only a selected Library song ID for `import_song`. The Lab add-on needs `library.read`. A server song is downloaded through the regular offline flow. Its verified copy remains in Library until removed. The Android host passes the file through the same private inbox and read-only descriptor as `import_download`. Neither the original nor the staging file is needed for later playback of the imported WAV.
+
+The synthetic fixture in `crates/engines/lab/src/voice-fixture.mp4` is 3.4 seconds of mono 48 kHz 440 Hz AAC, black 16×16 video, one subtitle and a timecode data stream. The audio is track two. The test opens it as an M4A, removes the source and checks the recording after reopening Lab.
+
 For WAV export, use the recording ID from record_stop or project_render. Start at byte_offset 0 and append each bytes array as Uint8Array to the client-selected destination. Advance by bytes.length until the offset equals total_bytes. Offsets here count bytes, not stereo frames. A client can resume from any byte before EOF. The engine never accepts a destination path.
 
 Each clip holds recording, track (0–31), start on the timeline, offset into the recording, frames, linear gain (0–4), fade_in and fade_out lengths. Adjust offset and frames to trim, change start to move and reuse a recording for repeated samples. Both fade lengths default conceptually to zero and must be sent explicitly. Split outside fade regions to preserve the existing envelope. A project supports 256 clips and one hour. Overlaps mix additively with final saturation to 16 bits. Save accepts the entire clip list. Keep the project ID in client state.
