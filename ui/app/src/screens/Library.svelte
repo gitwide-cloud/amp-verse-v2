@@ -10,7 +10,8 @@
   import Visibility from '../components/partners/Visibility.svelte'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
   import { LEVELS, type Visibility as Level } from '../lib/partners'
-  import { Dialog, FIRST_ROWS, afterStage } from '@amp/kit'
+  import { hostCommand, inApp } from '@amp/api'
+  import { Dialog, HoldButton, FIRST_ROWS, afterStage } from '@amp/kit'
   import { scans } from '../lib/scans.svelte'
   import { call, listen, EngineError } from '../lib/engine'
   import { player } from '../lib/player.svelte'
@@ -143,6 +144,54 @@
   }
   const pctOf = (id: string) => { const g = getting[id]; return g && g.size ? Math.floor((g.got / g.size) * 100) : 0 }
 
+  const android = inApp() && /Android/i.test(navigator.userAgent)
+  type Verified = { id: string, bytes: number, sha256: string, backed_up: boolean, android_confirmation?: boolean }
+  let cleanup = $state<{ title: string, files: Verified[], skipped: number, checking: boolean, error: string } | null>(null)
+  let badges = $state(new Set<string>())
+  let releaseBusy = $state(false)
+  let previewRun = 0
+  function cancelPreview() { if (!releaseBusy) { previewRun++; cleanup = null } }
+  async function previewFiles(ids: string[], title: string) {
+    const runId = ++previewRun
+    cleanup = { title, files: [], skipped: 0, checking: true, error: '' }
+    for (const id of new Set(ids)) {
+      if (runId !== previewRun || !cleanup) return
+      try {
+        const f = await call<Verified>('library', 'cleanup_preview', { id })
+        if (runId !== previewRun || !cleanup) return
+        if (!f.backed_up || f.id !== id || !/^[0-9a-f]{64}$/.test(f.sha256)) throw new Error('Unverified')
+        cleanup.files.push(f)
+        badges = new Set(badges).add(id)
+      } catch {
+        if (runId !== previewRun || !cleanup) return
+        cleanup.skipped++
+        badges = new Set([...badges].filter(v => v !== id))
+      }
+    }
+    if (cleanup && runId === previewRun) cleanup.checking = false
+  }
+  async function releaseLocal() {
+    if (!cleanup || releaseBusy || cleanup.checking) return
+    releaseBusy = true
+    try {
+      const original = cleanup.files.find(f => f.android_confirmation)
+      if (original) {
+        await hostCommand('request_music_cleanup', { id: original.id, sha256: original.sha256, confirm: true })
+        say('Confirm on Android. Rescan the folder after removal.')
+      } else {
+        for (const f of cleanup.files) {
+          await call('library', 'cleanup_remove', { id: f.id, sha256: f.sha256, confirm: true })
+          kept = new Set([...kept].filter(id => id !== f.id))
+          badges = new Set([...badges].filter(id => id !== f.id))
+        }
+        say('Local copies removed. You can stream or download them again.')
+      }
+      cleanup = null
+      stopPicking()
+    } catch (e) {
+      if (cleanup) cleanup.error = (e as Error).message || 'Refresh the list and check your server connection.'
+    } finally { releaseBusy = false; void loadOffline() }
+  }
   let addingFolder = $state(false)
   let pickFor: { title: string, ids: string[] } | null = $state(null)
   let lists: { id: string, name: string, smart: boolean }[] = $state([])
@@ -233,7 +282,8 @@
     { label: 'Add to playlist…', onselect: () => openPicker(s) },
     isServer(s.id)
       ? (kept.has(s.id)
-        ? { label: 'Remove from this device', hint: 'Keeps playing from your server', divider: true, onselect: () => void removeOffline(s.id) }
+        ? android ? { label: 'Check backup & free space…', divider: true, onselect: () => void previewFiles([s.id], s.title) }
+        : { label: 'Remove from this device', hint: 'Keeps playing from your server', divider: true, onselect: () => void removeOffline(s.id) }
         : getting[s.id]
           ? { label: `Saving… ${pctOf(s.id)}%`, hint: 'One song at a time', divider: true, onselect: () => {} }
           : { label: 'Keep on this device', hint: 'Plays without the server', divider: true, onselect: () => void keepOffline([s.id]) })
@@ -241,6 +291,7 @@
       : s.id in sending
         ? { label: `Sending to server… ${sending[s.id]}%`, divider: true, onselect: () => {} }
         : { label: 'Send to my server', hint: 'Your server keeps and analyses a copy', divider: true, onselect: () => void sendToServer([s.id]) },
+    android && canSend && !isServer(s.id) ? { label: 'Check backup & free space…', onselect: () => void previewFiles([s.id], s.title) } : null,
     soon('Send to DJ⚡Ai', 'the DJ engine'),
     soon('Re-analyze', 'Genius'),
     soon('Edit cues & energy', 'Genius'),
@@ -271,6 +322,9 @@
       {#if stats.analysed !== null}· {stats.analysed.toLocaleString()} analysed{/if}
       {#if stats.waiting}· <span class="accent">{stats.waiting} waiting for analysis</span>{/if}
     </div>
+    {#if android && kept.size}
+      <button class="amp-btn" style="min-height:48px" onclick={() => previewFiles([...kept], 'Offline music')}>Free up space…</button>
+    {/if}
     {#if stats.songs}<PlayAllBar {query} onerror={say} />
       {#if !picking}<div class="bulk"><button class="amp-btn small" onclick={() => startPicking()}>Select songs…</button>
         <span class="dim">Change who can see, skip, add to a playlist or analyse many songs at once. Tip: right-click or long-press a song.</span></div>{/if}
@@ -305,7 +359,7 @@
                 <div class="song">
                   {#if picking}<span class={['tick', picked.has(s.id) && 'on']} aria-hidden="true">{picked.has(s.id) ? '✓' : ''}</span>{/if}
                   <span class="art" style:background={art(s)}></span>
-                  <div><div class="title">{s.title}</div><div class="artist">{s.artist}{#if getting[s.id]}<span class="xfer"> · Saving {pctOf(s.id)}%</span>{:else if kept.has(s.id)}<span class="xfer"> · On this device</span>{:else if s.id in sending}<span class="xfer"> · Sending {sending[s.id]}%</span>{/if}</div></div>
+                  <div><div class="title">{s.title}</div><div class="artist">{s.artist}{#if badges.has(s.id)}<span class="xfer"> · Backed up</span>{/if}{#if getting[s.id]}<span class="xfer"> · Saving {pctOf(s.id)}%</span>{:else if kept.has(s.id)}<span class="xfer"> · On this device</span>{:else if s.id in sending}<span class="xfer"> · Sending {sending[s.id]}%</span>{/if}</div></div>
                   {#if s.analysis !== 'failed'}<span class={['dia', s.analysis === 'waiting' || s.analysis === 'running' ? 'pending' : 'got']}
                     title={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}
                     aria-label={s.analysis === 'waiting' || s.analysis === 'running' ? 'Waiting for analysis' : 'Analysis received'}></span>{/if}
@@ -352,6 +406,21 @@
   {#if toast}<div class="toast" data-part="toast" role="status">{toast}</div>{/if}
 </main>
 
+<Dialog open={cleanup !== null} title="Free up space" onclose={cancelPreview}>
+  {#if cleanup}
+    <p>{cleanup.title}</p>
+    <p role="status">{cleanup.checking ? 'Checking the original on your server…' : cleanup.files.length ? 'Backed up' : 'No verified copies'} · {cleanup.files.length} verified · {(cleanup.files.reduce((n, f) => n + f.bytes, 0) / 1048576).toFixed(1)} MB</p>
+    {#if cleanup.skipped}<p>{cleanup.skipped} kept on this phone. An exact server copy could not be verified.</p>{/if}
+    {#if cleanup.files.length}<p>Remove verified copies from this phone only. Streaming requires a server connection. Download again before travelling.</p>{/if}
+    {#if cleanup.error}<p role="alert">{cleanup.error}</p>{/if}
+  {/if}
+  {#snippet actions()}
+    <button class="amp-btn" disabled={releaseBusy} onclick={cancelPreview}>Close</button>
+    {#if cleanup && !cleanup.checking && cleanup.files.length && !cleanup.error}
+      <HoldButton label="Hold to remove" done="Checking…" onconfirm={releaseLocal} />
+    {/if}
+  {/snippet}
+</Dialog>
 <AddFolderDialog open={addingFolder} onclose={() => (addingFolder = false)} onadded={() => { void load(); say('Folder added and scanned') }} />
 
 <Dialog open={pickFor !== null} title="Add to playlist" onclose={() => (pickFor = null)}>
