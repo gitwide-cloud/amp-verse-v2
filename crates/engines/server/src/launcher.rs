@@ -7,6 +7,10 @@ use std::{
 
 pub trait LauncherHost: Send + std::marker::Sync {
     fn snapshot(&self) -> Value;
+    fn open_desktop_launcher(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn close_desktop_launcher(&self) {}
     fn web_events(&self) -> Option<tokio::sync::broadcast::Receiver<Announcement>> {
         None
     }
@@ -26,6 +30,24 @@ pub(super) fn web_asset(path: &str) -> Option<(String, Vec<u8>)> {
 pub(super) fn has_web_assets() -> bool {
     web_asset("index.html").is_some()
 }
+pub(super) fn open_desktop() -> Result<Value> {
+    HOST.get()
+        .ok_or_else(failed)?
+        .open_desktop_launcher()
+        .map_err(|_| {
+            ApiError::new(
+                ErrorCode::Failed,
+                "Could not open the desktop server launcher.",
+            )
+        })?;
+    Ok(Value::Null)
+}
+pub(super) fn close_desktop() {
+    if let Some(host) = HOST.get() {
+        host.close_desktop_launcher();
+    }
+}
+
 pub fn register_launcher(host: std::sync::Arc<dyn LauncherHost>) {
     let _ = HOST.set(host);
 }
@@ -61,7 +83,7 @@ fn links(name: &str, address: SocketAddr, certificate: &str) -> Result<[Value; 3
 }
 
 impl Server {
-    pub(super) fn launcher_status(&mut self, ctx: &Ctx) -> Result<Value> {
+    pub(super) async fn launcher_status(&mut self, ctx: &Ctx) -> Result<Value> {
         let cfg = ctx.settings().get();
         let port = port(&cfg);
         let enabled = cfg["lan"] == true;
@@ -84,12 +106,26 @@ impl Server {
         }
         let host = HOST.get();
         let snapshot = host.map(|h| h.snapshot()).unwrap_or_default();
+        // The desktop shares its live library; it has no separate tray counter.
+        let songs = if self.desktop {
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                ctx.ask("library", "stats", json!({})),
+            )
+            .await
+            {
+                Ok(Outcome::Ok(v)) => v["songs"].as_u64(),
+                _ => self.launcher_previous["songs"].as_u64(),
+            }
+        } else {
+            snapshot["songs"].as_u64()
+        };
         let startup = host.is_some_and(|h| h.startup(None).unwrap_or(false));
         let devices = self.registry()?.devices();
         let count = active(&devices, now());
         let mut status = json!({
           "state":"running","message":null,"version":snapshot["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")),
-          "songs":snapshot["songs"].as_u64().unwrap_or_default(),"devices":count,"addresses":addresses,
+          "songs":songs.unwrap_or_default(),"devices":count,"addresses":addresses,
           "server_name":server_name,"lan_enabled":enabled,"away_days":auth::away_days(&cfg),"trusted_vpn":cfg["trusted_vpn"].as_str().unwrap_or(""),"require_lan_code":cfg["require_lan_code"]==true,"port":port,"start_with_os":startup,
           "update":{"available":snapshot["update"].is_string(),"version":snapshot["update"]},
         });
@@ -202,7 +238,7 @@ impl Server {
         if let Some((host, listener)) = pending {
             host.replace(listener)
         }
-        self.launcher_status(ctx)
+        self.launcher_status(ctx).await
     }
 }
 

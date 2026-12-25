@@ -1,4 +1,9 @@
 [[permission]]
+identifier = "allow-launcher-api"
+description = "Allow the local server launcher to request only its host controls."
+commands.allow = ["api_send"]
+
+[[permission]]
 identifier = "allow-main-commands"
 description = "Allow the main window to send engine requests and set its playback icon."
 commands.allow = ["api_send", "take_opened_file", "open_server_ui", "set_taskbar_icon"]
