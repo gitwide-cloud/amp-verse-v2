@@ -432,7 +432,9 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.getArgs()
         worker.execute {
             try {
-                invoke.resolveObject(deliverDownload(args.getString("folder"), args.getLong("job"), args.getLong("index")))
+                invoke.resolveObject(deliverDownload(
+                    args.getString("folder"), args.getString("transferId"), args.getLong("job"), args.getLong("index")
+                ))
             } catch (_: Exception) {
                 invoke.reject("Could not save the download.")
             }
@@ -440,7 +442,8 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private val downloadLock = Any()
-    private fun deliverDownload(folder: String, job: Long, index: Long): String = synchronized(downloadLock) {
+    private fun deliverDownload(folder: String, transferId: String, job: Long, index: Long): String = synchronized(downloadLock) {
+        require(transferId.isNotBlank())
         val service = requireNotNull(services["downloader"])
         fun read(offset: Long): org.json.JSONObject {
             val params = org.json.JSONObject().put("job", job).put("index", index).put("offset", offset)
@@ -449,7 +452,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             val reply = requireNotNull(service.call(request.toString().toByteArray(Charsets.UTF_8)))
             require(reply.size <= limit)
             val part = org.json.JSONObject(String(reply, Charsets.UTF_8)).getJSONObject("ok")
-            require(part.getLong("offset") == offset)
+            require(part.getString("transfer_id") == transferId && part.getLong("offset") == offset)
             return part
         }
 
