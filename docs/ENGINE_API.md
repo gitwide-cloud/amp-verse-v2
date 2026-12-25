@@ -823,3 +823,19 @@ These methods require LocalUi on a hosting server and use a 130-second deadline.
 ### Opt-in partner mirrors
 
 `server.partner_set {id,sync}` enables an additive mirror only for explicit `mode:"all"` or `mode:"playlists"` with a nonempty list of playlist IDs. Unselected folders or playlists never turn into a whole-library job. A host checks due schedules every 30 seconds. Mirror jobs use the same copy controls, storage cap, local-time window and verified download pipeline as manual jobs. The next due time persists across restarts. Completion schedules the next run after `every_days`; failure retries after 15 minutes. A cancelled run waits for its next interval. Disabling sync or changing its scope cancels the pending mirror. Unpairing and pausing stop partner transfers without deleting songs. The scheduler never propagates deletions. `server.partner_tick` is reserved for the server engine and cannot be invoked by a UI or partner.
+
+### Lab recording labels (#74)
+
+Both methods require LocalUi and have a 5 s timeout.
+
+- `lab.recordings_info {}` returns `RecordingInfo[]` in recording ID order. Each item has
+  `recording`, `name`, `frames` (48 kHz stereo frames) and `source` (mic, render, song or stems).
+  The older `recordings` and `projects` methods still return IDs. The list skips unreadable WAVs.
+  A recording with missing or unreadable metadata displays as Recording plus its short ID,
+  using mic as the legacy fallback. Stems is reserved for future stem output.
+- `lab.rename {recording, name}` or `lab.rename {project, name}` returns null.
+  Send exactly one ID and a trimmed display label of 1–160 characters without controls.
+  Refresh the list after success. Recording labels live in a sibling JSON file.
+  Renames leave the audio untouched and refuse to replace unknown or damaged metadata.
+  Projects return optional `name` in `project_get`. Project saves preserve the last explicit rename.
+  Existing renders retain their labels after a project rename.
