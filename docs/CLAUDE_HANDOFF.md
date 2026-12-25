@@ -70,3 +70,9 @@ Link matching local tracks immediately. Keep unresolved titles in place and offe
 ## Verification still needed
 
 Test real VPN and off-network streaming, server self-update, desktop hosting, simultaneous partner copies, revocation during transfer, mixed-visibility nested lists, and missing-track resolution. On the Pixel 7, LAN pairing and catalog visibility were observed with 19,963 server songs and two local test tracks. This does not verify playback, audio output or a four-server sync.
+
+### Paired playlist backup and browsing
+
+Library schedules backup in the background. A paired client can call `server.device_playlists {}` for its own list, including private and unlisted items. Pass `{"device":"public"}` for public playlists from devices that still have media access. For details use `{"device":"<owner ID>","id":"<playlist ID>"}` with the owner returned on the list row. The server's local UI must specify the device. Paginate both calls with offset (default 0) and limit (default 100, maximum 200).
+
+List results have items and total. Each item has device, id, kind, name and visibility. Details add song_ids in playback order and total. Owner details include matching local_ids, filters, options and crate state. A null song ID means the server has no matching music yet. Other devices get only public mapped membership, without private metadata. Do not treat these snapshots as permission to edit the source or delete music. Restore actions and a version chooser are separate work.

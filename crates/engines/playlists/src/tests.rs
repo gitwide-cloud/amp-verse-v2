@@ -560,3 +560,46 @@ async fn dj_lists_guard_edits_and_update_without_duplicates() {
     }
     drop(core);
 }
+
+#[tokio::test]
+async fn playlist_backup_snapshot_uses_stable_ids_and_no_paths() {
+    let (_dir, fake, ctx) = fixture();
+    let saved=crates::receive(&ctx,json!({"id":"b".repeat(64),"name":"Mix","song_ids":["A","B","A"],"partner":"Peer","playlist":"Original"})).unwrap();
+    fake.replies.lock().unwrap().insert(
+        "library.playlist_access".into(),
+        Outcome::Ok(json!({"lists":[saved["id"]],"songs":["A","A"]})),
+    );
+    let request = |origin| Request {
+        id: 1,
+        engine: "playlists".parse().unwrap(),
+        method: "backup_snapshot".into(),
+        params: json!({}),
+        origin,
+    };
+    let mut engine = Playlists::default();
+    assert!(matches!(
+        engine.handle(request(Origin::LocalUi), &ctx).await,
+        Outcome::Error(_)
+    ));
+    let reply = engine
+        .handle(
+            request(Origin::Engine {
+                engine: "server".parse().unwrap(),
+            }),
+            &ctx,
+        )
+        .await;
+    let Outcome::Ok(snapshot) = reply else {
+        panic!("backup failed: {reply:?}")
+    };
+    let row = snapshot
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == saved["id"])
+        .unwrap();
+    assert!(row.get("folder").is_none());
+    assert_eq!(row["song_ids"], json!(["A", "B", "A"]));
+    assert_eq!(row["public_song_ids"], json!(["A", "A"]));
+    assert_eq!(row["crate"]["entries"][1]["id"], "B");
+}
