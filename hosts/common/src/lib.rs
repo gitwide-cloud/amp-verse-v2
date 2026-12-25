@@ -1,4 +1,6 @@
 pub mod delivery;
+#[cfg(any(feature = "mobile", test))]
+pub mod lab_import;
 #[cfg(not(target_os = "android"))]
 pub mod setup;
 use amp_api::{Envelope, Origin};
