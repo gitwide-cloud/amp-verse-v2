@@ -338,6 +338,7 @@ impl Client {
         let db = open(c)?;
         let mut offset = 0;
         let mut all = vec![];
+        let mut covers = 0;
         self.catalog.clear();
         self.source.clear();
         loop {
@@ -403,7 +404,8 @@ impl Client {
                 }
                 book["offline"] = json!(state["offline"].as_str().unwrap_or("none"));
                 book["got"] = json!(state["got"].as_u64().unwrap_or_default());
-                if all.len() >= 6 {
+                covers += book["cover"].as_str().map_or(0, str::len);
+                if covers > 128 * 1024 {
                     book["cover"] = V::Null;
                 }
                 all.push(book);
