@@ -16,6 +16,11 @@
     "security": {
       "capabilities": [
         {
+          "identifier": "launcher",
+          "windows": ["desktop-server-launcher"],
+          "permissions": ["allow-launcher-api", "core:event:allow-listen", "core:event:allow-unlisten"]
+        },
+        {
           "identifier": "console",
           "windows": [
             "main"
