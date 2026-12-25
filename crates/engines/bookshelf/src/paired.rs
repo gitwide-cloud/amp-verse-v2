@@ -52,7 +52,7 @@ fn record(db: &Connection, id: &str) -> R<(V, Vec<V>)> {
 fn description(t: &V) -> R<V> {
     let path = Path::new(t["path"].as_str().ok_or_else(bad)?);
     let meta = path.symlink_metadata().map_err(fail)?;
-    let ext = path
+    let ext = amp_pcm::audio_name(path)
         .extension()
         .and_then(|s| s.to_str())
         .ok_or_else(bad)?
