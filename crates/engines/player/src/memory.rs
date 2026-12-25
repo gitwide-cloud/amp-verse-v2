@@ -188,7 +188,7 @@ impl Player {
                 }
                 (
                     None,
-                    Some(episode::Stream::open_book(book, s.seconds).await?),
+                    Some(episode::Stream::open_book(ctx, book, s.seconds).await?),
                 )
             }
             Source::Podcast(req, rate)
