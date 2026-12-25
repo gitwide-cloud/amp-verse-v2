@@ -81,7 +81,22 @@ fn decode(path: &Path, source: Box<dyn MediaSource>) -> Result<(Vec<f32>, usize)
     Ok((mono, rate as usize))
 }
 
-fn fingerprint(samples: &[f32], rate: usize) -> Result<String, ApiError> {
+// Vote on each bit of adjacent frame pairs, preserving temporal order.
+fn simhash(words: &[u32]) -> u64 {
+    let mut votes = [0_i32; 64];
+    for pair in words.chunks(2) {
+        let bits = (u64::from(pair[0]) << 32) | u64::from(*pair.last().unwrap());
+        for (i, v) in votes.iter_mut().enumerate() {
+            *v += if bits & (1 << i) != 0 { 1 } else { -1 };
+        }
+    }
+    votes
+        .iter()
+        .enumerate()
+        .fold(0, |hash, (i, v)| hash | (u64::from(*v > 0) << i))
+}
+
+fn fingerprint(samples: &[f32], rate: usize) -> Result<(String, u64), ApiError> {
     let config = Configuration::preset_test2();
     let mut fp = Fingerprinter::new(&config);
     // The preset resamples mono PCM to 11,025 Hz internally.
@@ -92,9 +107,12 @@ fn fingerprint(samples: &[f32], rate: usize) -> Result<String, ApiError> {
     }
     fp.finish();
     if fp.fingerprint().is_empty() {
-        return Ok(String::new());
+        return Ok((String::new(), 0));
     }
-    Ok(URL_SAFE_NO_PAD.encode(FingerprintCompressor::from(&config).compress(fp.fingerprint())))
+    Ok((
+        URL_SAFE_NO_PAD.encode(FingerprintCompressor::from(&config).compress(fp.fingerprint())),
+        simhash(fp.fingerprint()),
+    ))
 }
 
 fn loudness(samples: &[f32], rate: usize) -> Result<(f64, f64), ApiError> {
@@ -143,14 +161,17 @@ pub fn scan_file(path: &Path, prior: Option<f64>) -> Result<Value, ApiError> {
         let silence_out =
             samples.iter().rev().take_while(|x| x.abs() < 0.001).count() as f64 / rate as f64;
         let (lufs, true_peak) = meter.join().map_err(|_| failed())??;
-        let fingerprint = fp.join().map_err(|_| failed())??;
+        let (fingerprint, audio_hash) = fp.join().map_err(|_| failed())??;
         let energy = (1. + (lufs + 36.) * 0.25 + (bpm - 70.).max(0.) / 55.).clamp(1., 10.);
-        Ok(
-            json!({ "duration":duration,"bpm":bpm,"key":key,"bpm_confidence":bpm_confidence,
+        let mut out = json!({ "duration":duration,"bpm":bpm,"key":key,"bpm_confidence":bpm_confidence,
                 "key_confidence":key_confidence,"confidence":(bpm_confidence+key_confidence)/2.,
                 "lufs":lufs,"true_peak":true_peak,"energy":energy,"silence_in":silence_in,"silence_out":silence_out,
-                "fingerprint":fingerprint,"content_hash":content_hash }),
-        )
+                "fingerprint":fingerprint,"content_hash":content_hash });
+        if !fingerprint.is_empty() {
+            out["audio_id"] = json!({"fp":fingerprint,"duration_ms":(duration*1000.).round() as u64,"algo":2, "leading_ms":(silence_in*1000.).round() as u64});
+            out["audio_hash"] = json!(audio_hash);
+        }
+        Ok(out)
     })
 }
 // Positive RMS changes, smoothed across one frame to tolerate quantization jitter.
@@ -367,6 +388,9 @@ mod tests {
         let compressed = URL_SAFE_NO_PAD
             .decode(out["fingerprint"].as_str().unwrap())
             .unwrap();
+        assert_eq!(out["audio_id"]["fp"], out["fingerprint"]);
+        assert_eq!(out["audio_id"]["leading_ms"], 1000);
+        assert!(out["audio_hash"].is_u64());
         assert!(compressed.len() > 4);
         assert_eq!(compressed[0], Configuration::preset_test2().id());
     }

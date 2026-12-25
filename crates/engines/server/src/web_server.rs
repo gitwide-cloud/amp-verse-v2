@@ -403,6 +403,9 @@ impl Site {
 fn public_event(mut event: Announcement) -> Announcement {
     // A deletion or a visibility switch can name tracks that are already private.
     // The library screens use this topic solely as a signal to reload a filtered page.
+    if event.topic == "playlists.changed" {
+        event.data = json!({});
+    }
     if event.topic == "library.changed" {
         event.data = json!({"added":[],"changed":[],"removed":[],"ids":[]});
     }

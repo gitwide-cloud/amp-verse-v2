@@ -1,3 +1,4 @@
+mod crates;
 mod exchange;
 mod store;
 pub mod wire;
@@ -22,6 +23,7 @@ use wire::*;
 pub struct Playlists {
     locations: std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, PathBuf>>>,
 }
+#[derive(Clone)]
 struct Folder {
     paired_only: bool,
     music: PathBuf,
@@ -164,6 +166,7 @@ fn prefix(root: &Path, smart: bool) -> String {
 }
 fn summary(root: &Path, smart: bool, id: &str, name: String) -> Summary {
     Summary {
+        kind: if smart { "smart" } else { "playlist" }.into(),
         id: prefix(root, smart) + id,
         name,
         smart,
@@ -196,18 +199,51 @@ fn resolve<'a>(roots: &'a [Folder], id: &'a str) -> Result<(&'a Folder, bool, &'
     }
     Err(missing())
 }
-async fn indexed(ctx: &Ctx, roots: Vec<Folder>, method: String, params: Value) -> Result<Value> {
+#[derive(serde::Deserialize)]
+struct Projection {
+    lists: Vec<String>,
+    songs: Vec<String>,
+}
+async fn project(
+    ctx: &Ctx,
+    public_only: bool,
+    lists: &[&str],
+    songs: &[String],
+) -> Result<Projection> {
+    parse(
+        ask(
+            ctx,
+            "library",
+            "playlist_access",
+            json!({"public_only":public_only,"lists":lists,"songs":songs}),
+        )
+        .await?,
+    )
+}
+
+async fn indexed(
+    ctx: &Ctx,
+    roots: Vec<Folder>,
+    method: String,
+    params: Value,
+    audience: Option<bool>,
+) -> Result<Value> {
+    let page = if audience.is_some() && method == "get" {
+        Some(parse::<Get>(params.clone())?)
+    } else {
+        None
+    };
     let play = method == "play";
     let explicit = if play {
         parse::<Play>(params.clone())?.shuffle
     } else {
         None
     };
-    let (playlist, filters, query, manual_total) =
+    let (mut playlist, mut filters, query, manual_total) =
         tokio::task::spawn_blocking(move || -> Result<_> {
             let id = params["id"].as_str().ok_or_else(bad)?;
             let (root, smart, key) = resolve(&roots, id)?;
-            let (offset, limit) = if play {
+            let (offset, limit) = if play || audience.is_some() {
                 (0, usize::MAX)
             } else {
                 let page: Get = parse(params.clone())?;
@@ -249,7 +285,7 @@ async fn indexed(ctx: &Ctx, roots: Vec<Folder>, method: String, params: Value) -
         })
         .await
         .map_err(|_| failed())??;
-    let (song_ids, total) = if let Some((total, mut page)) = manual_total {
+    let (mut song_ids, mut total) = if let Some((total, mut page)) = manual_total {
         if page.iter().any(Option::is_none) {
             let mut data = ask(ctx, "library", "ids_for_paths", query).await?;
             let ids: Vec<Option<String>> = parse(data["ids"].take())?;
@@ -259,9 +295,13 @@ async fn indexed(ctx: &Ctx, roots: Vec<Folder>, method: String, params: Value) -
             }
         }
         (
-            page.into_iter()
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(missing)?,
+            if audience.is_some() {
+                page.into_iter().flatten().collect::<Vec<_>>()
+            } else {
+                page.into_iter()
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(missing)?
+            },
             total,
         )
     } else {
@@ -271,9 +311,27 @@ async fn indexed(ctx: &Ctx, roots: Vec<Folder>, method: String, params: Value) -
             parse(data["total"].take())?,
         )
     };
+    if let Some(public_only) = audience {
+        let visible = project(ctx, public_only, &[&playlist.id], &song_ids).await?;
+        if visible.lists.is_empty() {
+            return Err(missing());
+        }
+        song_ids = visible.songs;
+        total = song_ids.len();
+        if let Some(page) = page {
+            song_ids = song_ids
+                .into_iter()
+                .skip(page.offset.unwrap_or_default())
+                .take(page.limit.unwrap_or(usize::MAX))
+                .collect();
+        }
+        playlist.folder.clear();
+        filters.clear();
+    }
     let options = options(ctx, &playlist.id)?;
     if !play {
         return Ok(json!(Details {
+            crate_info: None,
             options,
             playlist,
             filters,
@@ -295,18 +353,35 @@ async fn indexed(ctx: &Ctx, roots: Vec<Folder>, method: String, params: Value) -
     ask(ctx, "player", "play", json!({"queue_index":0})).await?;
     Ok(json!(Members { song_ids }))
 }
+fn insertion(
+    method: &str,
+    params: Value,
+    len: usize,
+) -> Result<(std::ops::Range<usize>, Vec<String>)> {
+    if method == "replace_song" {
+        let ReplaceSong {
+            position, song_id, ..
+        } = parse(params)?;
+        if position >= len {
+            return Err(bad());
+        }
+        return Ok((position..position + 1, vec![song_id]));
+    }
+    let Add {
+        song_ids, position, ..
+    } = parse(params)?;
+    let pos = position.unwrap_or(len);
+    if pos > len {
+        return Err(bad());
+    }
+    Ok((pos..pos, song_ids))
+}
 fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
     let (mut p, mut tracks) = store::members(root, key)?;
     match method {
         "rename" => p.name = name(parse::<Rename>(params)?.name)?,
-        "add" => {
-            let Add {
-                song_ids, position, ..
-            } = parse(params)?;
-            let pos = position.unwrap_or(tracks.len());
-            if pos > tracks.len() {
-                return Err(bad());
-            }
+        "add" | "replace_song" => {
+            let (range, song_ids) = insertion(method, params, tracks.len())?;
             let mut paths = HashMap::new();
             if song_ids.iter().any(|id| !id.starts_with("server:")) {
                 for t in scan(root)?.tracks {
@@ -327,7 +402,7 @@ fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
                     }
                 })
                 .collect::<Result<Vec<_>>>()?;
-            tracks.splice(pos..pos, add);
+            tracks.splice(range, add);
         }
         "remove" => {
             let Remove { mut positions, .. } = parse(params)?;
@@ -623,13 +698,52 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     let roots = tokio::task::spawn_blocking(move || engine.folders(&context, roots))
         .await
         .map_err(|_| failed())??;
+    let audience = match &req.origin {
+        Origin::Engine { engine } if engine.as_str() == "server" => Some(false),
+        Origin::Engine { engine } if matches!(engine.as_str(), "remote" | "discord") => Some(true),
+        _ => None,
+    };
+    if req.method == "create_crate"
+        || req.params["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("crate:"))
+    {
+        return crates::dispatch(ctx, roots, req, audience).await;
+    }
+    let listing = req.method == "list";
+    let extra = if listing {
+        crates::summaries(ctx, &req.params)?
+    } else {
+        vec![]
+    };
     if matches!(req.method.as_str(), "get" | "play") {
-        return indexed(ctx, roots, req.method, req.params).await;
+        return indexed(ctx, roots, req.method, req.params, audience).await;
     }
     let action = tokio::task::spawn_blocking(move || run(&req.method, req.params, roots))
         .await
         .map_err(|_| failed())??;
+    let action = match action {
+        Action::Reply(mut v) if listing => {
+            v.as_array_mut().ok_or_else(failed)?.extend(extra);
+            Action::Reply(v)
+        }
+        other => other,
+    };
     match action {
+        Action::Reply(v) if listing && audience.is_some() => {
+            let mut lists: Vec<Summary> = parse(v)?;
+            let ids: Vec<_> = lists.iter().map(|l| l.id.as_str()).collect();
+            let allowed = project(ctx, audience.unwrap_or(true), &ids, &[])
+                .await?
+                .lists
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>();
+            lists.retain_mut(|l| {
+                l.folder.clear();
+                allowed.contains(&l.id)
+            });
+            Ok(json!(lists))
+        }
         Action::Reply(v) => Ok(v),
         Action::Changed(id) => {
             ctx.announce("playlists.changed", Changed { id: id.clone() });
@@ -651,9 +765,14 @@ impl Engine for Playlists {
                 "rename",
                 "delete",
                 "add",
+                "replace_song",
                 "remove",
                 "move",
                 "create_smart",
+                "create_crate",
+                "crate_add_playlist",
+                "crate_reset",
+                "crate_settings",
                 "smart_preview",
                 "import",
                 "export",
