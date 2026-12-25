@@ -11,6 +11,18 @@ pub(super) struct Tags {
 fn open(c: &Ctx) -> R<Connection> {
     std::fs::create_dir_all(c.data_dir()).map_err(|_| failed())?;
     let db = Connection::open(c.data_dir().join("library.sqlite")).map_err(|_| failed())?;
+    // SMB can briefly misreport a deleted journal as a directory on the next
+    // write (SQLITE_CANTOPEN_ISDIR). Truncate the rollback journal in place
+    // instead of deleting and recreating it. Keep existing WAL profiles intact.
+    #[cfg(windows)]
+    if db
+        .pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+        .map_err(|_| failed())?
+        == "delete"
+    {
+        db.execute_batch("PRAGMA journal_mode=TRUNCATE")
+            .map_err(|_| failed())?;
+    }
     db.execute_batch("CREATE TABLE IF NOT EXISTS sorted_copies(original TEXT PRIMARY KEY,copy TEXT NOT NULL);CREATE TABLE IF NOT EXISTS tag_overrides(song_id TEXT PRIMARY KEY,fields TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tag_proposals(song_id TEXT,field TEXT,proposal TEXT NOT NULL,PRIMARY KEY(song_id,field));").map_err(|_|failed())?;
     Ok(db)
@@ -370,4 +382,27 @@ impl LibraryEngine {
         }
         Ok(json!({"reviewed":count}))
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn tag_journal_survives_rapid_commits_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = std::sync::Arc::new(FakeCore::default())
+        .ctx("library".parse().unwrap(), dir.path().to_owned());
+    let journal = c.data_dir().join("library.sqlite-journal");
+    let mut tags = Tags::default();
+    for title in ["First", "Corrected", "Accepted"] {
+        tags.update(&c, "song", &json!({"title":title}), false)
+            .unwrap();
+        assert_eq!(std::fs::metadata(&journal).unwrap().len(), 0);
+    }
+    let mut db = open(&c).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute("DELETE FROM tag_overrides", []).unwrap();
+    tx.rollback().unwrap();
+    drop(db);
+    let recovered = Tags::load(&c).unwrap();
+    assert_eq!(recovered.rows["song"]["title"]["value"], "Accepted");
+    assert_eq!(std::fs::metadata(journal).unwrap().len(), 0);
 }
