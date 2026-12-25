@@ -32,6 +32,9 @@ impl Engine for Parent {
                 .map(|m| {
                     let mut s = MethodSpec::local(m);
                     s.allowed = vec![OriginKind::Engine];
+                    if self.id.as_str() == "bookshelf" && m == "add_made" {
+                        s.timeout_ms = made_books::TIMEOUT_MS;
+                    }
                     s
                 })
                 .collect(),
@@ -143,6 +146,9 @@ async fn exchange(
            let origin = if id=="podcasts" && r.method=="internal.transcript_ready" {
                r.method=podcast_cues::METHOD.into();
                Origin::Engine {engine:"bookshelf".parse().map_err(|_|invalid())?}
+           } else if id=="bookshelf" && let Some(method)=r.method.strip_prefix("internal.") && made_books::method(method) {
+               r.method=method.to_owned();
+               Origin::Engine{engine:"lab".parse().map_err(|_|invalid())?}
            } else {Origin::LocalUi};
            tasks.spawn(async move{router.request(r,origin).await});
         }
@@ -183,6 +189,7 @@ async fn start(
     let (calls, calls_rx) = mpsc::channel(32);
     for (engine, methods) in [
         ("server", "bookshelf"),
+        ("bookshelf", "made_folder add_made"),
         ("podcasts", podcast_cues::METHOD),
         ("lab", "filters"),
         ("genius", "result"),
