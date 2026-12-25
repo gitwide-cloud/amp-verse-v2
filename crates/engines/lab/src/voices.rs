@@ -71,7 +71,7 @@ fn encode(mut samples: Vec<i16>) -> Result<Vec<u8>, ApiError> {
     let packets = end.div_ceil(480);
     samples.resize(packets * 480, 0);
     let mut buf = [0; 1500];
-    for (i, frame) in samples.chunks_exact(480).enumerate() {
+    for (i, frame) in samples.as_chunks::<480>().0.iter().enumerate() {
         let n = encoder.encode(frame, &mut buf).map_err(|_| failed())?;
         let last = i + 1 == packets;
         page(
@@ -92,8 +92,11 @@ pub fn preview(render: &audiobook::Render) -> Result<Value, ApiError> {
         .map_err(|_| failed())?;
     let data = encode(
         bytes
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(i16::from_le_bytes)
             .collect(),
     )?;
     Ok(json!({"audio":format!("data:audio/ogg;base64,{}",STANDARD.encode(data))}))
