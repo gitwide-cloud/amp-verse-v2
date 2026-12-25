@@ -603,6 +603,16 @@ impl LibraryEngine {
                 Ok(self.enqueue(roots, ctx))
             }
             "default_visibility" => Ok(json!(self.index.privacy.default)),
+            "playlist_visibility" => {
+                let id = p["playlist"]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty() && v.len() <= 256)
+                    .ok_or_else(bad)?;
+                let policy = &self.index.privacy;
+                Ok(
+                    json!({"visibility":policy.playlists.get(id).copied().unwrap_or(policy.default)}),
+                )
+            }
             "playlist_access" => {
                 if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="playlists") {
                     return Err(ApiError::new(
@@ -1048,6 +1058,7 @@ impl Engine for LibraryEngine {
                 "share_catalog",
                 "song",
                 "default_visibility",
+                "playlist_visibility",
                 "set_default_visibility",
                 "playlist_access",
                 "visibility_summary",
