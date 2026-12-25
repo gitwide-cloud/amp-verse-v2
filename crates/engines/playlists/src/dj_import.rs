@@ -135,7 +135,7 @@ fn playlist(engine: &Playlists, ctx: &Ctx, p: &Value, key: &str, prepare: bool) 
         }
         let mut list = empty(name(parse(p["name"].clone())?)?);
         list.tracks = parse(p["tracks"].clone())?;
-        if list.tracks.is_empty() {
+        if list.tracks.is_empty() && p["empty_playlist"] != true {
             return Err(bad());
         }
         let mut after = list.import_document(&folder).map_err(save_error)?;

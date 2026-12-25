@@ -1239,7 +1239,7 @@ impl Server {
                     json!({"running":true,"url":format!("https://{address}/"),"setup":format!("http://{setup}/"),"fingerprint":transport::fingerprint(gateway.root_cert())?}),
                 )
             }
-            "launcher_status" => self.launcher_status(ctx),
+            "launcher_status" => self.launcher_status(ctx).await,
             "set_launcher" => self.set_launcher(ctx, p).await,
             #[cfg(not(target_os = "android"))]
             "partners" | "partner_invite" | "partner_connect" | "partner_unpair"

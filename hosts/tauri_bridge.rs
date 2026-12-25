@@ -113,6 +113,10 @@ async fn api_send(
     topics: State<'_, Topics>,
     window: tauri::WebviewWindow,
 ) -> Result<(), &'static str> {
+    #[cfg(not(target_os="android"))]
+    if window.label()==desktop_host::LAUNCHER {
+        return desktop_host::launcher_api(&window,&core,envelope).await;
+    }
     if window.label() != "main" { return Err("Local API access denied.") }
     if let Some(req) = topics.receive(envelope)? {
         #[cfg(target_os="android")]
@@ -123,7 +127,7 @@ async fn api_send(
             return window.emit("api",Envelope::Reply(reply)).map_err(|_| "Failed to deliver reply");
         }
         window
-            .emit("api", local_request(&core, req).await)
+            .emit_to("main","api", local_request(&core, req).await)
             .map_err(|_| "Failed to deliver reply")?;
     }
     Ok(())
@@ -144,7 +148,8 @@ pub fn run() {
                 taskbar::set_taskbar_icon
             ];
             move |invoke:tauri::ipc::Invoke<tauri::Wry>| {
-                if invoke.message.webview_ref().label()!="main" {
+                let label=invoke.message.webview_ref().label();
+                if label!="main" && !(label==desktop_host::LAUNCHER && invoke.message.command()=="api_send") {
                     invoke.resolver.reject("Host commands are unavailable here.");
                     return true;
                 }
@@ -177,12 +182,17 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     match events.recv().await {
-                        Ok(event) if handle.state::<Topics>().accepts(&event.topic) => {
+                        Ok(event) => {
+                            #[cfg(not(target_os="android"))]
+                            if event.topic=="server.launcher" {
+                                let _=handle.emit_to(desktop_host::LAUNCHER,"api",Envelope::Announcement(event.clone()));
+                            }
+                            if !handle.state::<Topics>().accepts(&event.topic){continue;}
                             if handle.emit_to("main","api", Envelope::Announcement(event)).is_err() {
                                 break;
                             }
                         }
-                        Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Lagged(_)) => continue,
                         Err(RecvError::Closed) => break,
                     }
                 }

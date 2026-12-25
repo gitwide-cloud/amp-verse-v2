@@ -55,6 +55,13 @@ impl Server {
                     "Install Server first.",
                 ));
             }
+            "open" if self.host && state["enabled"] == true => return launcher::open_desktop(),
+            "open" => {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Enable Server in Add-ons before opening its launcher.",
+                ));
+            }
             "remove" => state = Value::Null,
             "grant" => {
                 let permission = p["permission"].as_str().ok_or_else(bad)?;
@@ -86,6 +93,7 @@ impl Server {
                 }
             } else {
                 self.end_sharing();
+                launcher::close_desktop();
             }
             self.sessions.clear();
             self.admin_status = None;
@@ -99,6 +107,49 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn server_browse_open_requires_install_and_enable_without_side_effects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = std::sync::Arc::new(FakeCore::default());
+        let ctx = core.ctx("server".parse().unwrap(), tmp.path().into());
+        let mut server = Server::desktop();
+        let open = json!({"method":"open"});
+        assert_eq!(
+            server
+                .desktop_host(&ctx, open.clone())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotInstalled
+        );
+        server
+            .desktop_host(&ctx, json!({"method":"install"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            server.desktop_host(&ctx, open).await.unwrap_err().code,
+            ErrorCode::Denied
+        );
+        assert!(!server.host && server.listener.is_none());
+        assert_eq!(ctx.settings().get()["desktop_host"]["enabled"], false);
+    }
+
+    #[tokio::test]
+    async fn server_browse_launcher_counts_shared_songs_without_a_tray_host() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), tmp.path().into());
+        fake.replies
+            .lock()
+            .unwrap()
+            .insert("library.stats".into(), Outcome::Ok(json!({"songs":42})));
+        let mut s = Server::desktop();
+        s.auth = Some(auth::Auth::open(tmp.path()).unwrap());
+        let status = s.launcher_status(&ctx).await.unwrap();
+        assert_eq!(status["songs"], 42);
+        assert_eq!(status["addresses"], json!([]));
+        assert!(s.listener.is_none());
+    }
     #[tokio::test]
     async fn desktop_host_is_opt_in_and_revocable() {
         let d = tempfile::tempdir().unwrap();

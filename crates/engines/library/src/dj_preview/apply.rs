@@ -219,6 +219,13 @@ impl LibraryEngine {
                     tracks.push(&loc.relative);
                 }
             }
+            if req["empty_playlist"] == true
+                && !self
+                    .folders
+                    .contains_key(&parse::<PathBuf>(req["root"].clone())?)
+            {
+                return Err(missing());
+            }
             req["tracks"] = json!(tracks);
             out.push(req);
         }

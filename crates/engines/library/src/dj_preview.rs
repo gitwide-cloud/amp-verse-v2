@@ -241,7 +241,9 @@ fn plan(export: Export, songs: Vec<Song>, reader: &dyn DjSource) -> Value {
                     .filter_map(|path| matched.get(path).map(|i| &songs[*i].id))
                     .collect::<Vec<_>>();
                 let hits = ids.len();
-                if hits > 0 {
+                if hits > 0
+                    || (reader.app() == "engine_dj" && kind == "playlists" && l.paths.is_empty())
+                {
                     collections.push(json!({"kind":kind,"name":l.name,"ids":ids}));
                 }
                 json!({"name":l.name,"tracks":l.paths.len(),"matched":hits,"note":l.note})
@@ -251,6 +253,33 @@ fn plan(export: Export, songs: Vec<Song>, reader: &dyn DjSource) -> Value {
     let crates = lists("crates", export.crates);
     let playlists = lists("playlists", export.playlists);
     json!({"_lists":collections,"_rows":rows,"state":"ready","matched":matched.len(),"unmatched":unmatched,"other_version":other_version,"crates":crates,"playlists":playlists,"cues":{"songs":with_cues,"total":total,"conflicts":conflicts},"grids":grids,"bpm_key":bpm_key,"examples":examples,"warnings":warnings})
+}
+fn destination(result: &mut Value, folder: Option<&Path>) {
+    if let Some(lists) = result["_lists"].as_array_mut() {
+        lists.retain_mut(|list| {
+            if list["kind"] != "playlists" || !list["ids"].as_array().is_some_and(Vec::is_empty) {
+                return true;
+            }
+            if let Some(root) = folder {
+                list["root"] = json!(root);
+                list["empty_playlist"] = json!(true);
+                true
+            } else {
+                false
+            }
+        });
+    }
+    if folder.is_none()
+        && let Some(lists) = result["playlists"].as_array_mut()
+    {
+        for list in lists
+            .iter_mut()
+            .filter(|list| list["tracks"] == 0 && list["note"].is_null())
+        {
+            list["note"] =
+                json!("Empty playlist skipped. Import with one music folder configured.");
+        }
+    }
 }
 pub(super) struct Job {
     id: String,
@@ -362,9 +391,17 @@ impl LibraryEngine {
             .collect();
         let id = data::coordination::token();
         let source = format!("{}:{}", reader.app(), normalized(&root.to_string_lossy()));
+        let sole_folder =
+            (self.folders.len() == 1).then(|| self.folders.keys().next().unwrap().clone());
         let (send, receive) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
-            let _ = send.send(reader.scan(&root).map(|e| plan(e, songs, reader)));
+            let _ = send.send(reader.scan(&root).map(|e| {
+                let mut result = plan(e, songs, reader);
+                if reader.app() == "engine_dj" {
+                    destination(&mut result, sole_folder.as_deref());
+                }
+                result
+            }));
         });
         self.dj_job = Some(Job {
             id: id.clone(),

@@ -60,7 +60,7 @@ pub(crate) async fn handle(version: &str, req: &Request, ctx: &Ctx) -> Result<Va
     let method = match req.method.as_str() {
         "retry" => "enable",
         "install" | "grant" | "enable" | "disable" | "remove" => req.method.as_str(),
-        "open_server" => return call(ctx, json!({"method":"status"})).await,
+        "open_server" => return call(ctx, json!({"method":"open"})).await,
         _ => {
             return Err(ApiError::new(
                 ErrorCode::NotImplemented,
@@ -75,4 +75,41 @@ pub(crate) async fn handle(version: &str, req: &Request, ctx: &Ctx) -> Result<Va
     .await?;
     ctx.announce("addons.changed", json!({"id":"server"}));
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn server_browse_client_presence_does_not_mean_installed_and_open_is_explicit() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("addons".parse().unwrap(), dir.path().into());
+        let version = "2.0.0-alpha.46";
+        let reply = |v| {
+            fake.replies
+                .lock()
+                .unwrap()
+                .insert("server.desktop_host".into(), Outcome::Ok(v));
+        };
+        reply(json!({"installed":false,"enabled":false,"running":false}));
+        assert!(installed(version, &ctx).await.unwrap().is_none());
+        reply(json!({"installed":true,"enabled":true,"running":true}));
+        let info = installed(version, &ctx).await.unwrap().unwrap();
+        assert_eq!(info["version"], version);
+        assert_eq!(info["state"], "running");
+        reply(Value::Null);
+        let request = Request {
+            id: 1,
+            engine: "addons".parse().unwrap(),
+            method: "open_server".into(),
+            params: json!({}),
+            origin: Origin::LocalUi,
+        };
+        assert!(handle(version, &request, &ctx).await.unwrap().is_null());
+        assert_eq!(
+            fake.calls.lock().unwrap().last().unwrap().params,
+            json!({"method":"open"})
+        );
+    }
 }
