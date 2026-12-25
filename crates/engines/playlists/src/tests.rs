@@ -493,6 +493,23 @@ async fn dj_lists_guard_edits_and_update_without_duplicates() {
         ErrorCode::Denied
     );
     let baseline = call(&ctx, "list", json!({})).await;
+    let mut empty = json!({"kind":"playlists","root":root,"key":"d".repeat(64),"name":"Play later","ids":[],"tracks":[]});
+    assert!(send("dj_plan_list", empty.clone()).is_err());
+    empty["empty_playlist"] = json!(true);
+    let delta = send("dj_plan_list", empty.clone()).unwrap();
+    assert_eq!(delta["after"]["tracks"], json!([]));
+    apply(&delta, false).unwrap();
+    assert_eq!(send("dj_plan_list", empty).unwrap(), Value::Null);
+    assert!(
+        call(&ctx, "list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|list| list["name"] == "Play later")
+    );
+    apply(&delta, true).unwrap();
+    assert_eq!(call(&ctx, "list", json!({})).await, baseline);
     for kind in ["crates", "playlists"] {
         let first = json!({"kind":kind,"root":root,"key":"a".repeat(64),"name":"Set","ids":["a","b","a"],"tracks":["a.wav","b.wav","a.wav"]});
         let delta = send("dj_plan_list", first.clone()).unwrap();
