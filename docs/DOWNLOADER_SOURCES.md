@@ -6,6 +6,12 @@ Only build or install sources for music you have the right to download: your own
 
 This guide is everything a person, or an AI like Claude or Gemini, needs to write one. You can paste this whole file into an AI chat and ask: "Write an AMP Verse Downloader source for <site>, following this guide."
 
+## Where a source can run
+
+On Windows or Linux, select **Add source → Import a source** and choose a folder or ZIP. A successful inspection verifies package structure. It does not prove that a provider works or that its runtime is installed. Python providers need Python 3 bundled with the add-on or configured by the host. Installing Python in your usual shell may have no effect on the isolated add-on process.
+
+Android can browse and inspect a source ZIP or folder using the system picker. This build does not run imported desktop programs or Python sources on Android. Storage permission cannot supply a missing runtime.
+
 ## What a source is on disk
 
 One folder:
@@ -37,8 +43,8 @@ my-source/
 | `description` | One line shown in Add source. |
 | `hosts` | Which links this source handles. Exact hosts (`music.example.com`), wildcards (`*.example.com`), or `*` for any. Downloader only sends `http`/`https` links. |
 | `path_prefixes` | Optional. If set, the link's path must start with one of these (e.g. `"/track/"`). |
-| `run` | The program to start, relative to the folder. With `amp_runtime: "python"`, the second item is your `.py` file and AMP Verse runs it with its own bundled Python (no install needed). Without it, the first item is an executable inside the folder (`run.exe` on Windows; `.exe` is added if missing). |
-| `amp_runtime` | `"python"` to use the bundled Python 3. Leave it out for a compiled program. |
+| `run` | The program to start, relative to the folder. With `amp_runtime: "python"`, the second item is your `.py` file and the desktop add-on needs a compatible Python runtime to run it. Without it, the first item is an executable inside the folder (`run.exe` on Windows; `.exe` is added if missing). |
+| `amp_runtime` | `"python"` to request Python 3. Leave it out for a compiled program. |
 | `timeout_secs` | Longest one request may take. Default 180. |
 
 ## How Downloader talks to your source

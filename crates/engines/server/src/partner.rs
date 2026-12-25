@@ -450,6 +450,22 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn partner_invites_are_one_use_pinned_bidirectional_and_isolated() {
+        // Library coordination binds one profile for the lifetime of the process.
+        if std::env::var_os("AMP_TEST_PARTNER_HOST").is_none() {
+            let status = tokio::process::Command::from(amp_process::command(
+                std::env::current_exe().unwrap(),
+            ))
+            .args([
+                "--exact",
+                "partner::tests::partner_invites_are_one_use_pinned_bidirectional_and_isolated",
+            ])
+            .env("AMP_TEST_PARTNER_HOST", "1")
+            .status()
+            .await
+            .unwrap();
+            assert!(status.success());
+            return;
+        }
         let one = tempfile::tempdir().unwrap();
         let two = tempfile::tempdir().unwrap();
         let a = host(one.path()).await;
