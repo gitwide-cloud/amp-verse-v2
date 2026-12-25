@@ -1,0 +1,256 @@
+//! In-process conversion for Android and isolated add-ons. AMP's decoder
+//! supplies bounded, interleaved 48 kHz stereo blocks. Never buffer a whole song.
+use super::{Error, Path};
+use mp4::{AacConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig};
+use rusty_aac::{AacEncoder, AacEncoderConfig};
+use rusty_mp3::{Mp3Encoder, Mp3EncoderConfig};
+use std::{
+    fs::File,
+    io::{Seek, Write},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tempfile::NamedTempFile;
+
+const RATE: u32 = 48_000;
+const MAX_FRAMES: u64 = RATE as u64 * 12 * 60 * 60;
+const WRITE_ERROR: &str = "Cannot write the converted audio.";
+const ENCODE_ERROR: &str = "Cannot encode this audio.";
+
+struct Cancel(Arc<AtomicBool>);
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+pub(super) async fn convert(src: &Path, dst: &Path, bitrate: &str, mp3: bool) -> super::Result<()> {
+    let kbps = bitrate
+        .trim_end_matches('k')
+        .parse::<u32>()
+        .ok()
+        .filter(|v| matches!(*v, 64 | 80 | 96 | 112 | 128 | 160 | 192 | 224 | 256 | 320))
+        .ok_or_else(|| Error::Msg("Unsupported audio bitrate.".into()))?;
+    let parent = dst
+        .parent()
+        .ok_or_else(|| Error::Msg(WRITE_ERROR.into()))?
+        .to_owned();
+    let input = src.to_owned();
+    let stop = Arc::new(AtomicBool::new(false));
+    let _cancel = Cancel(stop.clone());
+    let job = tokio::task::spawn_blocking(move || -> super::Result<NamedTempFile> {
+        let mut tmp = NamedTempFile::new_in(parent)?;
+        let out = tmp.as_file_mut();
+        if mp3 {
+            write_mp3(&input, out, kbps, &stop)
+        } else {
+            write_m4a(&input, out, kbps, &stop)
+        }
+        .map_err(Error::Msg)?;
+        out.sync_all()?;
+        if out.metadata()?.len() == 0 {
+            return Err(Error::Msg(ENCODE_ERROR.into()));
+        }
+        Ok(tmp)
+    });
+    // The worker owns only a temporary file. A timed-out or cancelled task
+    // cannot publish a partial output even if a blocking write finishes late.
+    let tmp = tokio::time::timeout(Duration::from_secs(1800), job)
+        .await
+        .map_err(|_| Error::Msg("Audio conversion timed out.".into()))?
+        .map_err(|_| Error::Msg(ENCODE_ERROR.into()))??;
+    tmp.persist_noclobber(dst).map_err(|e| Error::Io(e.error))?;
+    Ok(())
+}
+
+fn blocks(
+    input: &Path,
+    stop: &AtomicBool,
+    mut emit: impl FnMut(&[f32]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut frames = 0u64;
+    amp_pcm::blocks(input, 0., |samples, _| {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Conversion cancelled.".into());
+        }
+        frames += (samples.len() / 2) as u64;
+        if frames > MAX_FRAMES {
+            return Err("Local conversion supports up to 12 hours.".into());
+        }
+        emit(&samples)
+    })?;
+    if frames == 0 {
+        return Err(ENCODE_ERROR.into());
+    }
+    Ok(())
+}
+
+fn write_mp3(input: &Path, out: &mut File, kbps: u32, stop: &AtomicBool) -> Result<(), String> {
+    let mut encoder = Mp3Encoder::new(Mp3EncoderConfig {
+        bitrate_kbps: kbps,
+        vbr_quality: None,
+    });
+    let drain = |enc: &mut Mp3Encoder, file: &mut File| -> Result<(), String> {
+        while let Ok(bytes) = enc.next_packet() {
+            file.write_all(&bytes).map_err(|_| WRITE_ERROR)?;
+        }
+        Ok(())
+    };
+    blocks(input, stop, |samples| {
+        encoder
+            .push_pcm_f32(samples, 2, RATE)
+            .map_err(|_| ENCODE_ERROR)?;
+        drain(&mut encoder, out)
+    })?;
+    encoder.finish();
+    drain(&mut encoder, out)?;
+    // The streaming encoder reserves the first frame for the final Info tag.
+    if let Some(tag) = encoder.lame_tag_frame() {
+        out.rewind().map_err(|_| WRITE_ERROR)?;
+        out.write_all(tag).map_err(|_| WRITE_ERROR)?;
+    }
+    Ok(())
+}
+
+fn write_m4a(input: &Path, out: &mut File, kbps: u32, stop: &AtomicBool) -> Result<(), String> {
+    let mut encoder = AacEncoder::new(AacEncoderConfig {
+        bitrate_bps: kbps * 1000,
+        ..Default::default()
+    });
+    encoder.set_streaming(true);
+    let brand = "M4A ".parse().map_err(|_| ENCODE_ERROR)?;
+    let config = Mp4Config {
+        major_brand: brand,
+        minor_version: 0,
+        compatible_brands: vec![brand, "isom".parse().map_err(|_| ENCODE_ERROR)?],
+        timescale: RATE,
+    };
+    let mut writer = Mp4Writer::write_start(out, &config).map_err(|_| WRITE_ERROR)?;
+    let mut track = TrackConfig::from(AacConfig {
+        bitrate: kbps * 1000,
+        ..Default::default()
+    });
+    track.timescale = RATE;
+    writer.add_track(&track).map_err(|_| WRITE_ERROR)?;
+    let mut timestamp = 0;
+    let mut drain = |enc: &mut AacEncoder| -> Result<(), String> {
+        while let Ok(packet) = enc.next_packet() {
+            writer
+                .write_sample(
+                    1,
+                    &Mp4Sample {
+                        start_time: timestamp,
+                        duration: packet.duration,
+                        rendering_offset: 0,
+                        is_sync: true,
+                        bytes: packet.data.into(),
+                    },
+                )
+                .map_err(|_| WRITE_ERROR)?;
+            timestamp += u64::from(packet.duration);
+        }
+        Ok(())
+    };
+    blocks(input, stop, |samples| {
+        encoder
+            .push_pcm(samples, 2, RATE)
+            .map_err(|_| ENCODE_ERROR)?;
+        drain(&mut encoder)
+    })?;
+    encoder.finish();
+    drain(&mut encoder)?;
+    if timestamp == 0 {
+        return Err(ENCODE_ERROR.into());
+    }
+    writer.write_end().map_err(|_| WRITE_ERROR.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Path};
+    use std::fs;
+    fn tone(dir: &Path) -> std::path::PathBuf {
+        let p = dir.join("fixture.wav");
+        let mut data = b"RIFF".to_vec();
+        data.extend(16036u32.to_le_bytes());
+        data.extend(b"WAVEfmt ");
+        data.extend(16u32.to_le_bytes());
+        for n in [1u16, 1] {
+            data.extend(n.to_le_bytes());
+        }
+        for n in [8000u32, 16000] {
+            data.extend(n.to_le_bytes());
+        }
+        for n in [2u16, 16] {
+            data.extend(n.to_le_bytes());
+        }
+        data.extend(b"data");
+        data.extend(16000u32.to_le_bytes());
+        for n in 0..8000 {
+            data.extend(
+                ((10000. * (std::f64::consts::TAU * 440. * n as f64 / 8000.).sin()) as i16)
+                    .to_le_bytes(),
+            );
+        }
+        fs::write(&p, data).unwrap();
+        p
+    }
+    #[tokio::test]
+    async fn both_local_formats_round_trip_a_generated_tone() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = tone(dir.path());
+        let original = fs::read(&src).unwrap();
+        for (mp3, name) in [(true, "song.mp3"), (false, "song.m4a")] {
+            let dst = dir.path().join(name);
+            super::super::convert(Path::new(""), &src, &dst, "256k", mp3)
+                .await
+                .unwrap();
+            let bytes = fs::read(&dst).unwrap();
+            if mp3 {
+                assert_eq!(bytes[0], 0xff);
+            } else {
+                assert_eq!(&bytes[4..12], b"ftypM4A ");
+            }
+            let pcm = amp_pcm::decode(&dst).unwrap();
+            assert!(
+                (94500..105600).contains(&pcm.len()),
+                "{name} decoded {} samples",
+                pcm.len()
+            );
+            let mid = &pcm[24000..72000];
+            let level = mid.iter().map(|v| v * v).sum::<f32>() / mid.len() as f32;
+            assert!((0.01..0.12).contains(&level), "{name} power {level}");
+            let crossings = mid
+                .windows(3)
+                .step_by(2)
+                .filter(|s| s[0] <= 0. && s[2] > 0.)
+                .count();
+            assert!(
+                (215..=225).contains(&crossings),
+                "{name} pitch {}",
+                crossings * 2
+            );
+            assert_eq!(fs::read(&src).unwrap(), original);
+        }
+    }
+    #[tokio::test]
+    async fn corrupt_input_and_existing_output_never_replace_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("bad.wav");
+        let dst = dir.path().join("existing.mp3");
+        fs::write(&src, b"invalid").unwrap();
+        assert!(convert(&src, &dst, "256k", true).await.is_err());
+        assert!(!dst.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        fs::write(&dst, b"keep").unwrap();
+        assert!(
+            convert(&tone(dir.path()), &dst, "256k", true)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(&dst).unwrap(), b"keep");
+    }
+}

@@ -6,6 +6,10 @@ publish=false
 [dependencies]
 sha2="0.10"
 amp-process = { path = "../../amp-process" }
+amp-pcm = { path = "../../amp-pcm" }
+rusty_mp3 = "=1.8.1"
+rusty_aac = "=2.3.1"
+mp4 = "=0.14.0"
 amp-engine-sdk={path="../../amp-engine-sdk"}
 async-trait="0.1"
 base64="0.22"

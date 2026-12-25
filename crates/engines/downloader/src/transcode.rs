@@ -1,6 +1,9 @@
 use crate::provider::{Error, Result};
 use std::path::Path;
+mod local;
+#[cfg(not(target_os = "android"))]
 use std::process::Stdio;
+#[cfg(not(target_os = "android"))]
 use tokio::process::Command;
 
 pub async fn convert(
@@ -10,6 +13,17 @@ pub async fn convert(
     bitrate: &str,
     mp3: bool,
 ) -> Result<()> {
+    #[cfg(not(target_os = "android"))]
+    if !program.as_os_str().is_empty() {
+        return external(program, src, dst, bitrate, mp3).await;
+    }
+    #[cfg(target_os = "android")]
+    let _ = program;
+    local::convert(src, dst, bitrate, mp3).await
+}
+
+#[cfg(not(target_os = "android"))]
+async fn external(program: &Path, src: &Path, dst: &Path, bitrate: &str, mp3: bool) -> Result<()> {
     let mut command = Command::from(amp_process::command(program));
     command
         .args([
