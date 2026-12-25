@@ -90,6 +90,8 @@ fn chapters(mut points: Vec<(f64, String, Option<f64>)>, duration: f64) -> Vec<A
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Analysis {
+    #[serde(default)]
+    revision: u8,
     pub digest: [u8; 32],
     pub duration: f64,
     pub bytes: u64,
@@ -97,6 +99,17 @@ pub struct Analysis {
     hashes: Vec<u32>,
     #[serde(default)]
     pub transcript: Vec<AdSegment>,
+}
+const REVISION: u8 = 1;
+impl Analysis {
+    pub fn current(&self, digest: [u8; 32]) -> bool {
+        self.revision == REVISION && self.digest == digest
+    }
+    pub fn keep_cues(&mut self, old: Option<&Self>) {
+        if let Some(previous) = old.filter(|a| a.digest == self.digest) {
+            self.transcript.clone_from(&previous.transcript);
+        }
+    }
 }
 fn fingerprint(window: &[f32]) -> u32 {
     // Relative short-time energy and zero crossings, independent of recording gain.
@@ -159,13 +172,21 @@ fn local_marks(
     duration: f64,
 ) -> Vec<AdSegment> {
     let mut marks = chapters(points, duration);
-    marks.extend(chapters(
+    let embedded = if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+    {
+        std::fs::File::open(path)
+            .ok()
+            .and_then(|mut f| crate::chapters::id3(&mut f))
+            .unwrap_or_default()
+    } else {
         crate::chapters::embedded(path, if duration > 0. { duration } else { f64::MAX })
             .into_iter()
             .map(|(s, t)| (s, t, None))
-            .collect(),
-        duration,
-    ));
+            .collect()
+    };
+    marks.extend(chapters(embedded, duration));
     marks
 }
 fn scan(
@@ -197,6 +218,7 @@ fn scan(
     let duration = frames as f64 / 48000.;
     let marks = local_marks(path, points, duration);
     Some(Analysis {
+        revision: REVISION,
         digest,
         bytes,
         duration,
@@ -382,10 +404,12 @@ mod tests {
     fn embedded_markers_do_not_modify_file() {
         let file = tempfile::Builder::new().suffix(".mp3").tempfile().unwrap();
         let mut frames = vec![];
-        for (start, title) in [(0u32, "Intro"), (10000, "Ad break"), (40000, "Part 2")] {
+        for (start, title) in [(0u32, "Intro"), (10000, "Ad break"), (55000, "Part 2")] {
             let mut c = vec![b'c', 0];
             c.extend(start.to_be_bytes());
-            c.extend([0; 12]);
+            // The ad ends before the next chapter. Do not skip the following 15 seconds.
+            c.extend((if start == 10000 { 40000u32 } else { 0 }).to_be_bytes());
+            c.extend([0; 8]);
             c.extend(b"TIT2");
             c.extend((title.len() as u32 + 1).to_be_bytes());
             c.extend([0, 0, 3]);
@@ -407,6 +431,30 @@ mod tests {
             (10., 40.)
         );
         assert_eq!(Sha256::digest(std::fs::read(file.path()).unwrap()), before);
+    }
+    #[test]
+    fn revisiting_old_analysis_keeps_only_matching_transcript_cues() {
+        let old = Analysis {
+            digest: [1; 32],
+            transcript: chapters(vec![(10., "Ad".into(), Some(30.))], 60.),
+            ..Default::default()
+        };
+        assert!(!old.current([1; 32]));
+        let mut refreshed = Analysis {
+            digest: [1; 32],
+            revision: REVISION,
+            ..Default::default()
+        };
+        refreshed.keep_cues(Some(&old));
+        assert!(refreshed.current([1; 32]));
+        assert_eq!(refreshed.transcript.len(), 1);
+        let mut replacement = Analysis {
+            digest: [2; 32],
+            revision: REVISION,
+            ..Default::default()
+        };
+        replacement.keep_cues(Some(&refreshed));
+        assert!(replacement.transcript.is_empty());
     }
     #[test]
     fn rss_soundbite_and_chapters() {

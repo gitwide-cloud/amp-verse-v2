@@ -589,6 +589,7 @@ async fn podcast_ad_jump_and_undo_preserve_audio() {
         )
         .await
         .unwrap();
+    call(&mut player, &ctx, "set_speed", json!({"rate":1.5})).await;
     let segments = json!({"episode":episode,"segments":[{"start":0.5,"end":12.5,"source":"chapters","confidence":0.95}]});
     player
         .run(req("set_skip_segments", segments.clone()), &ctx)
@@ -615,6 +616,17 @@ async fn podcast_ad_jump_and_undo_preserve_audio() {
             .unwrap()
             >= 12.5
     );
+    assert_eq!(
+        player.mixer.lock().unwrap().episode.as_ref().unwrap().rate,
+        1.5
+    );
+    // A refined chapter boundary must not invalidate an already visible Undo.
+    let mut segments = segments;
+    segments["segments"][0]["start"] = json!(0.7);
+    player
+        .run(req("set_skip_segments", segments.clone()), &ctx)
+        .await
+        .unwrap();
     call(&mut player, &ctx, "seek", json!({"seconds":0.5})).await;
     player
         .run(req("set_skip_segments", segments), &ctx)
