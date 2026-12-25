@@ -519,6 +519,9 @@ impl LibraryEngine {
                                 self.index.library.tracks[i] = track;
                                 self.index.locations[i] = loc;
                             } else {
+                                // A newly indexed row cannot belong to a local in-flight job. The queue is not persisted.
+                                let mut track = track;
+                                analysis::reconcile_loaded(&mut track.preparation);
                                 if complete
                                     && let Some(ids) = &mut active.auto
                                     && matches!(
