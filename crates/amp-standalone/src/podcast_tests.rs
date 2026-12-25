@@ -118,7 +118,7 @@ async fn remote_round_trip() {
         outcome: Outcome,
     ) {
         let Envelope::Request(r) = input.receive().await.unwrap() else {
-            panic!("expected host call")
+            panic!("expected host call to {target}.{method}")
         };
         assert_eq!(r.engine.as_str(), target);
         assert_eq!(r.method, method);

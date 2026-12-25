@@ -53,7 +53,7 @@ impl Engine for Parent {
     async fn start(&mut self, _: Ctx) -> Result<(), ApiError> {
         Ok(())
     }
-    async fn handle(&mut self, mut r: Request, ctx: &Ctx) -> Outcome {
+    async fn handle(&mut self, mut r: Request, _: &Ctx) -> Outcome {
         // A standalone controller must obtain both playlist read and playback
         // grants. Never give playlist reads an implicit playback capability.
         if self.id.as_str() == "playlists"
@@ -62,7 +62,7 @@ impl Engine for Parent {
         {
             r.method = "get".into();
             r.params = json!({"id":r.params["id"]});
-            let details = match self.forward(r).await {
+            let details = match self.forward(r.clone()).await {
                 Outcome::Ok(value) => value,
                 other => return other,
             };
@@ -73,13 +73,17 @@ impl Engine for Parent {
                     "This playlist has no available songs.",
                 );
             }
-            if let Outcome::Error(e) = ctx
-                .ask("player", "set_queue", json!({"ids":ids,"start":0}))
-                .await
-            {
+            // Parent is a dynamic transport adapter, not a trusted local engine.
+            // Route both operations through host Core with the same add-on identity.
+            r.engine = "player".parse().expect("static engine id");
+            r.method = "set_queue".into();
+            r.params = json!({"ids":ids,"start":0});
+            if let Outcome::Error(e) = self.forward(r.clone()).await {
                 return Outcome::Error(e);
             }
-            return match ctx.ask("player", "play", json!({"queue_index":0})).await {
+            r.method = "play".into();
+            r.params = json!({"queue_index":0});
+            return match self.forward(r).await {
                 Outcome::Ok(_) => Outcome::Ok(json!({"song_ids":ids})),
                 other => other,
             };
