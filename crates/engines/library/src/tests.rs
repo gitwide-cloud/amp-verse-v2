@@ -909,6 +909,90 @@ async fn visibility_batch_is_atomic_and_announces_once() {
 
 #[cfg(not(target_os = "android"))]
 #[tokio::test]
+async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("songs");
+    fs::create_dir(&root).unwrap();
+    for (name, hz) in [("prior.wav", 240.), ("new.wav", 340.)] {
+        fs::write(root.join(name), tone(hz)).unwrap()
+    }
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let id = |name: &str| {
+        e.index
+            .locations
+            .iter()
+            .find(|l| l.relative == Path::new(name))
+            .unwrap()
+            .id
+            .clone()
+    };
+    let prior = id("prior.wav");
+    let new = id("new.wav");
+    let apply = |id: &str, state: &str, fields: Value| Request {
+        id: 1,
+        engine: "library".parse().unwrap(),
+        method: "apply_analysis".into(),
+        origin: Origin::Engine {
+            engine: "genius".parse().unwrap(),
+        },
+        params: json!({"id":id,"state":state,"fields":fields}),
+    };
+    e.run(
+        apply(
+            &prior,
+            "done",
+            json!({"bpm":{"value":124.,"source":"deep"}}),
+        ),
+        &c,
+    )
+    .await
+    .unwrap();
+    for state in ["running", "running", "failed"] {
+        e.run(apply(&prior, state, json!({})), &c).await.unwrap();
+    }
+    let i = e.index.lookup(&prior).unwrap();
+    assert!(matches!(e.index.row(i).analysis, Analysis::Done));
+    assert_eq!(e.index.row(i).bpm, Some(124.));
+    e.run(apply(&new, "failed", json!({})), &c).await.unwrap();
+    assert!(matches!(
+        e.index.row(e.index.lookup(&new).unwrap()).analysis,
+        Analysis::Failed
+    ));
+    for id in [&prior, &new] {
+        e.run(apply(id, "running", json!({})), &c).await.unwrap();
+    }
+    call(&mut e, &c, "rescan", json!({"folder":root})).await;
+    finish_scan(&mut e, &c).await;
+    assert!(matches!(
+        e.index.row(e.index.lookup(&new).unwrap()).analysis,
+        Analysis::Running
+    ));
+    e.stop().await;
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    finish_scan(&mut e, &c).await;
+    assert!(matches!(
+        e.index.row(e.index.lookup(&new).unwrap()).analysis,
+        Analysis::Waiting
+    ));
+    assert!(matches!(
+        e.index.row(e.index.lookup(&prior).unwrap()).analysis,
+        Analysis::Done
+    ));
+    assert_eq!(e.stats()["waiting"], 1);
+    assert_eq!(e.stats()["analysed"], 1);
+    assert_eq!(fs::read(root.join("prior.wav")).unwrap(), tone(240.));
+    assert_eq!(fs::read(root.join("new.wav")).unwrap(), tone(340.));
+    e.stop().await;
+}
+
+#[tokio::test]
 async fn only_explicit_auto_setting_queues_new_songs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -1148,88 +1232,4 @@ async fn staged_download_registers_and_is_pending_across_restart() {
         id
     );
     restarted.stop().await;
-}
-
-#[tokio::test]
-async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    let root = base.join("songs");
-    fs::create_dir(&root).unwrap();
-    for (name, hz) in [("prior.wav", 240.), ("new.wav", 340.)] {
-        fs::write(root.join(name), tone(hz)).unwrap()
-    }
-    let fake = Arc::new(FakeCore::default());
-    let c = fake.ctx("library".parse().unwrap(), base.join("profile"));
-    let mut e = LibraryEngine::default();
-    e.start(c.clone()).await.unwrap();
-    call(&mut e, &c, "add_folder", json!({"path":root})).await;
-    finish_scan(&mut e, &c).await;
-    let id = |name: &str| {
-        e.index
-            .locations
-            .iter()
-            .find(|l| l.relative == Path::new(name))
-            .unwrap()
-            .id
-            .clone()
-    };
-    let prior = id("prior.wav");
-    let new = id("new.wav");
-    let apply = |id: &str, state: &str, fields: Value| Request {
-        id: 1,
-        engine: "library".parse().unwrap(),
-        method: "apply_analysis".into(),
-        origin: Origin::Engine {
-            engine: "genius".parse().unwrap(),
-        },
-        params: json!({"id":id,"state":state,"fields":fields}),
-    };
-    e.run(
-        apply(
-            &prior,
-            "done",
-            json!({"bpm":{"value":124.,"source":"deep"}}),
-        ),
-        &c,
-    )
-    .await
-    .unwrap();
-    for state in ["running", "running", "failed"] {
-        e.run(apply(&prior, state, json!({})), &c).await.unwrap();
-    }
-    let i = e.index.lookup(&prior).unwrap();
-    assert!(matches!(e.index.row(i).analysis, Analysis::Done));
-    assert_eq!(e.index.row(i).bpm, Some(124.));
-    e.run(apply(&new, "failed", json!({})), &c).await.unwrap();
-    assert!(matches!(
-        e.index.row(e.index.lookup(&new).unwrap()).analysis,
-        Analysis::Failed
-    ));
-    for id in [&prior, &new] {
-        e.run(apply(id, "running", json!({})), &c).await.unwrap();
-    }
-    call(&mut e, &c, "rescan", json!({"folder":root})).await;
-    finish_scan(&mut e, &c).await;
-    assert!(matches!(
-        e.index.row(e.index.lookup(&new).unwrap()).analysis,
-        Analysis::Running
-    ));
-    e.stop().await;
-    let mut e = LibraryEngine::default();
-    e.start(c.clone()).await.unwrap();
-    finish_scan(&mut e, &c).await;
-    assert!(matches!(
-        e.index.row(e.index.lookup(&new).unwrap()).analysis,
-        Analysis::Waiting
-    ));
-    assert!(matches!(
-        e.index.row(e.index.lookup(&prior).unwrap()).analysis,
-        Analysis::Done
-    ));
-    assert_eq!(e.stats()["waiting"], 1);
-    assert_eq!(e.stats()["analysed"], 1);
-    assert_eq!(fs::read(root.join("prior.wav")).unwrap(), tone(240.));
-    assert_eq!(fs::read(root.join("new.wav")).unwrap(), tone(340.));
-    e.stop().await;
 }
