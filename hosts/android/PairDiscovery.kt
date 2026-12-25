@@ -12,7 +12,11 @@ import org.json.JSONObject
 
 /** Collect all matching service advertisements. Rust verifies the certificate and LAN restrictions. */
 @Suppress("DEPRECATION")
-internal class PairDiscovery(context: Context, private val complete: (String) -> Unit) {
+internal class PairDiscovery(context: Context, private val cast: Boolean = false, private val complete: (String) -> Unit) {
+    private val multicast = if (cast) runCatching {
+        context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+            ?.createMulticastLock("AMP Verse Cast")
+    }.getOrNull() else null
     private val nsd = context.applicationContext.getSystemService(NsdManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val pending = ArrayDeque<NsdServiceInfo>()
@@ -23,7 +27,10 @@ internal class PairDiscovery(context: Context, private val complete: (String) ->
     fun start() {
         main.post {
             main.postDelayed({ finish() }, 4600)
-            runCatching { nsd.discoverServices("_ampverse._tcp.", NsdManager.PROTOCOL_DNS_SD, discovery) }
+            runCatching {
+                multicast?.acquire()
+                nsd.discoverServices(if (cast) "_googlecast._tcp." else "_ampverse._tcp.", NsdManager.PROTOCOL_DNS_SD, discovery)
+            }
                 .onFailure { finish() }
         }
     }
@@ -33,6 +40,7 @@ internal class PairDiscovery(context: Context, private val complete: (String) ->
         closed = true
         main.removeCallbacksAndMessages(null)
         runCatching { nsd.stopServiceDiscovery(discovery) }
+        runCatching { if (multicast?.isHeld == true) multicast.release() }
         complete(results.toString())
     }
 
@@ -73,6 +81,12 @@ internal class PairDiscovery(context: Context, private val complete: (String) ->
             val host = if (address is Inet6Address) "[$literal]" else literal
             val fields = info.attributes
             fun txt(key: String) = fields[key]?.toString(Charsets.UTF_8)
+            if (cast) {
+                results.put(JSONObject().put("ip", literal).put("port", info.port)
+                    .put("id", txt("id")).put("fn", txt("fn"))
+                    .put("md", txt("md").orEmpty()).put("ca", txt("ca").orEmpty()))
+                return@runCatching
+            }
             val certificate = buildString {
                 for (i in 0 until 38) append(txt("cert$i") ?: break)
             }

@@ -355,14 +355,15 @@ The following methods take LocalUi requests with 5,000 ms timeouts unless noted.
 
 | Method | Input | Result |
 | --- | --- | --- |
-| outputs | {discover?} | List with id, name, active and ms. Set discover to true for LAN DLNA discovery. 12 s. |
+| outputs | {discover?, watch?} | Output list with id, name, kind, note, active, volume and ms. Set discover to true for LAN Google Cast and DLNA discovery. Starts five-minute Google refreshes. Send watch=false on closing the last picker to pause them. 12 s. |
+| forget | {output} | Stop one discovered Google output, clear its stored identity and return outputs. Manual pins stay configured. |
 | start | {outputs} list of IDs | Output list. 10 s. A failed output does not stop successful ones. |
 | stop | {output?} | Output list. Omit the ID to stop all. |
 | set_delay | {output,ms} | Saved offset from −5000 to +5000 ms and updated list. Negative offsets delay the other feeds. |
 | obs_feed_url, amp_feed_url | {} | Current WAV stream URL. OBS stays on loopback. AMP uses a private LAN interface when available and accepts only private peers there. Treat the random URL as private. |
 | push_pcm | {samples} | null. Feed interleaved signed 16-bit stereo at 48 kHz in blocks up to one second. |
 
-The streams need a PCM producer. The local AMP feed is a pull endpoint. It does not enroll another server. See [Google Cast configuration and transport limitations](CAST_PROGRESS.md).
+Player sends interleaved stereo PCM via Core to cast.push_pcm while outputs are active. LocalUi can also supply PCM. Cast calls player.cast_tap {enabled} through Core to toggle delivery. The local AMP feed is a pull endpoint. It does not enroll another server. See [Google Cast configuration and transport limitations](CAST_PROGRESS.md).
 
 ### Discord
 
