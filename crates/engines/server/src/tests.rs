@@ -680,7 +680,7 @@ async fn lan_pairing_shares_media_by_default_and_respects_local_overrides() {
             now(),
         )
         .unwrap();
-    let addr = "192.168.0.2:18791".parse().unwrap();
+    let addr = "127.0.0.1:18791".parse().unwrap();
     let packet = |method: &str, params: Value| auth::sign(&key, &id, method, params, now());
     let sync = || packet("sync", json!({"since":0,"catalog_offset":0}));
     let stream = || packet("stream", json!({"id":"song","offset":0}));
@@ -757,19 +757,81 @@ async fn lan_pairing_shares_media_by_default_and_respects_local_overrides() {
         STANDARD.decode(reply["data"].as_str().unwrap()).unwrap(),
         std::fs::read(tone.path()).unwrap()
     );
-    for packet in [sync(), stream()] {
-        assert!(
-            host.incoming(&ctx, "203.0.113.2:1234".parse().unwrap(), &packet)
+    let remote = "203.0.113.2:1234".parse().unwrap();
+    let old_key = auth::device_key().unwrap();
+    let old_id = host
+        .registry()
+        .unwrap()
+        .register(
+            &STANDARD.encode(old_key.verifying_key().to_bytes()),
+            Some("Away"),
+            now() - 2 * 86400,
+        )
+        .unwrap();
+    let old_sync = || {
+        auth::sign(
+            &old_key,
+            &old_id,
+            "sync",
+            json!({"since":0,"catalog_offset":0}),
+            now(),
+        )
+    };
+    let vpn = [
+        "10.89.37.11:1234",
+        "172.26.13.9:1234",
+        "192.168.119.222:1234",
+    ]
+    .into_iter()
+    .map(|s| s.parse::<SocketAddr>().unwrap())
+    .find(|a| !discovery::same_lan(a.ip()))
+    .unwrap();
+    ctx.settings()
+        .set(json!({"away_days":1,"remote":{"mode":"direct"}}))
+        .unwrap();
+    assert!(host.incoming(&ctx, remote, &old_sync()).await.is_err());
+    assert!(host.incoming(&ctx, vpn, &old_sync()).await.is_err());
+    ctx.settings().set(json!({"away_days":1,"trusted_vpn":format!("{}/32",vpn.ip()),"remote":{"mode":"direct"}})).unwrap();
+    host.incoming(&ctx, vpn, &old_sync()).await.unwrap();
+    host.incoming(&ctx, remote, &old_sync()).await.unwrap();
+    let page = host.incoming(&ctx, remote, &sync()).await.unwrap();
+    assert_eq!(page["catalog"]["songs"][0]["title"], "Tone");
+    assert!(page.get("remote").is_none());
+    let chunk = host.incoming(&ctx, remote, &stream()).await.unwrap();
+    assert_eq!(chunk["data"], reply["data"]);
+    for method in [
+        "admin",
+        "admin_claim",
+        "admin_unlock",
+        "control",
+        "key_exchange",
+        "command_next",
+        "ui_session",
+    ] {
+        assert_eq!(
+            host.incoming(&ctx, remote, &packet(method, json!({})))
                 .await
-                .is_err()
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
         );
     }
+    ctx.settings()
+        .set(json!({"remote":{"mode":"off"}}))
+        .unwrap();
+    assert!(host.incoming(&ctx, remote, &sync()).await.is_err());
+    assert!(host.incoming(&ctx, remote, &stream()).await.is_err());
+    ctx.settings()
+        .set(json!({"remote":{"mode":"direct"}}))
+        .unwrap();
     assert!(
         host.incoming(&ctx, addr, &packet("has_song", json!({"id":"song"})))
             .await
             .is_err()
     );
     host.run(&ctx, grant(false)).await.unwrap();
+    assert!(host.incoming(&ctx, remote, &sync()).await.is_err());
+    assert!(host.incoming(&ctx, remote, &stream()).await.is_err());
     assert!(host.incoming(&ctx, addr, &stream()).await.is_err());
     assert!(host.incoming(&ctx, addr, &sync()).await.is_err());
     host.incoming(
@@ -784,7 +846,14 @@ async fn lan_pairing_shares_media_by_default_and_respects_local_overrides() {
     .unwrap();
     host.run(&ctx, grant(true)).await.unwrap();
     host.registry().unwrap().revoke(&id).unwrap();
-    assert_eq!(host.registry().unwrap().devices()[0]["media_access"], false);
+    assert!(
+        !host
+            .registry()
+            .unwrap()
+            .controller_media(&id)
+            .unwrap_or(false)
+    );
+    assert!(host.incoming(&ctx, remote, &stream()).await.is_err());
     assert!(host.run(&ctx, grant(true)).await.is_err());
     assert!(host.incoming(&ctx, addr, &stream()).await.is_err());
 }
@@ -926,6 +995,20 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
     assert_eq!(snapshot["devices"], 0);
     assert_eq!(snapshot["require_lan_code"], false);
     assert_eq!(snapshot["trusted_vpn"], "");
+    assert_eq!(snapshot["away_days"], 7);
+    for days in [0, 366] {
+        assert!(
+            call(&core, "set_launcher", json!({"away_days":days}))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        call(&core, "set_launcher", json!({"away_days":21}))
+            .await
+            .unwrap()["away_days"],
+        21
+    );
     for cidr in [
         "0.0.0.0/0",
         "203.0.113.0/24",
@@ -1228,7 +1311,7 @@ async fn desktop_key_sharing_requires_owner_grant_and_unlocked_offers() {
             now(),
         )
         .unwrap();
-    let ip = "192.168.0.2:18791".parse().unwrap();
+    let ip = "127.0.0.1:18791".parse().unwrap();
     let packet =
         |m: &str, desktop: bool| auth::sign(&key, &id, m, json!({"desktop":desktop}), now());
     fake.replies.lock().unwrap().insert(
@@ -1379,6 +1462,9 @@ async fn vpn_private_controller_can_sync_stream_and_control_without_admin() {
     host.auth = Some(auth::Auth::open(d.path()).unwrap());
     let key = auth::device_key().unwrap();
     let public = STANDARD.encode(key.verifying_key().to_bytes());
+    ctx.settings()
+        .set(json!({"trusted_vpn":"10.201.49.0/24"}))
+        .unwrap();
     let addr = "10.201.49.77:39001".parse().unwrap();
     let pair = |code: String| json!({"method":"pair_controller","params":{"device_key":public,"name":"Fixture","code":code}});
     let partner = host.registry().unwrap().pair_start(now()).unwrap();

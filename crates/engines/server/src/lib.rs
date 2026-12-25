@@ -464,10 +464,20 @@ impl Server {
             return Ok(response);
         }
         let config = ctx.settings().get();
-        if !local && config["remote"]["mode"].as_str().unwrap_or("off") == "off" {
+        let local = peer.ip().is_loopback()
+            || discovery::trusted_vpn(&config, peer.ip())
+            || discovery::same_lan(peer.ip());
+        if !local
+            && (!matches!(
+                config["remote"]["mode"].as_str(),
+                Some("manual" | "direct" | "tailscale" | "tunnel")
+            ) || !matches!(method, "sync" | "stream"))
+        {
             return Err(denied());
         }
-        let device = self.registry()?.verify(packet, local, now())?;
+        let device =
+            self.registry()?
+                .verify_request(packet, local, now(), auth::away_days(&config))?;
         let grant = config["companion"].get(&device);
         if method == "companion" {
             if !local || grant != Some(&Value::Bool(true)) {
@@ -508,9 +518,6 @@ impl Server {
         }
         let role = self.registry()?.controller(&device)?;
         if role.is_some() {
-            if !local {
-                return Err(denied());
-            }
             match method {
                 "unpair" => return self.manage("revoke", json!({"device":device})),
                 "admin_claim" | "admin_unlock" | "admin" => {
@@ -1005,7 +1012,7 @@ impl Server {
             "sync" if !self.host => {
                 let result = self.send(ctx, m, p).await?;
                 let mut config = ctx.settings().get();
-                if config["remote"] != result["remote"] {
+                if result.get("remote").is_some() && config["remote"] != result["remote"] {
                     config["remote"] = result["remote"].clone();
                     ctx.settings().set(config)?;
                 }
