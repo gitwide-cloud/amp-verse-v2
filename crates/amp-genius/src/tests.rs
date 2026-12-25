@@ -617,3 +617,44 @@ async fn catalog_mixed_batch_only_checks_phone_files_and_rejects_malformed_sourc
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].params["ids"], json!(["local"]));
 }
+
+#[tokio::test]
+async fn reconcile_failed_worker_preserves_reason_and_advances_queue() {
+    let (_dir, fake, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    fake.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::error(ErrorCode::Timeout, "Fixture timeout"),
+    );
+    g.enqueue(vec!["one".into(), "two".into()], Priority::Normal)
+        .unwrap();
+    g.schedule(&c);
+    let task = g.task.as_ref().unwrap();
+    while !task.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let completion = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.method == "complete")
+        .unwrap()
+        .params
+        .clone();
+    assert_eq!(completion["code"], "timeout");
+    assert!(!completion.to_string().contains("Fixture timeout"));
+    let err = g.complete(&c, completion).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Timeout);
+    assert_eq!(g.jobs[0].id, "two");
+    let a = fake.events.lock().unwrap().last().unwrap().data.clone();
+    assert_eq!(a["operation"], "quick");
+    assert_eq!(a["retryable"], true);
+    assert_eq!(a["state"], "waiting");
+    assert_eq!(
+        fake.calls.lock().unwrap().last().unwrap().params["state"],
+        "waiting"
+    );
+    g.stop().await;
+}

@@ -22,6 +22,21 @@ pub(super) fn state(p: &Preparation) -> Analysis {
         .unwrap_or(Analysis::Waiting)
 }
 
+// A queued retry may fail after quick fields have already been published.
+// Keep the last completed status distinct from the latest attempt.
+fn previous(p: &Preparation) -> Option<Value> {
+    p.extensions
+        .get("genius_before_run")
+        .filter(|s| matches!(s.as_str(), Some("done" | "yours" | "new_cues")))
+        .cloned()
+}
+pub(super) fn reconcile_loaded(p: &mut Preparation) {
+    if matches!(state(p), Analysis::Running) {
+        let prior = previous(p).unwrap_or_else(|| json!("waiting"));
+        p.extensions.insert("genius_state".into(), prior);
+        p.extensions.remove("genius_before_run");
+    }
+}
 pub(super) fn moved_id(p: &Preparation) -> Option<String> {
     let id = p.extensions.get("genius_song_id")?.as_str()?;
     let hash = id.strip_prefix("song_")?;
@@ -163,8 +178,29 @@ fn merge(p: &mut Preparation, request: &Apply) -> Result<(), ApiError> {
     }
     p.schema_version = Some(1);
     p.extensions.insert("genius".into(), saved);
-    p.extensions
-        .insert("genius_state".into(), json!(request.state));
+    let mut next = json!(request.state);
+    match request.state {
+        Analysis::Running => {
+            let prior = state(p);
+            if matches!(prior, Analysis::Done | Analysis::Yours | Analysis::NewCues) {
+                p.extensions
+                    .insert("genius_before_run".into(), json!(prior));
+            }
+        }
+        Analysis::Failed | Analysis::Waiting => {
+            let prior = state(p);
+            if let Some(previous) = previous(p) {
+                next = previous
+            } else if matches!(prior, Analysis::Done | Analysis::Yours | Analysis::NewCues) {
+                next = json!(prior)
+            }
+            p.extensions.remove("genius_before_run");
+        }
+        _ => {
+            p.extensions.remove("genius_before_run");
+        }
+    }
+    p.extensions.insert("genius_state".into(), next);
     p.validate().map_err(|_| bad())
 }
 

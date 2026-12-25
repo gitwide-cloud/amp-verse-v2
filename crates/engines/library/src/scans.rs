@@ -505,7 +505,7 @@ impl LibraryEngine {
                 Event::Batch(done, tracks) => {
                     p.files_done = done;
                     if self.folders.contains_key(&active.folder) {
-                        for (track, loc, complete) in tracks {
+                        for (mut track, loc, complete) in tracks {
                             if self.book_roots.covers(&loc) {
                                 self.books.insert(loc.id.clone(), (track, loc));
                                 continue;
@@ -519,6 +519,8 @@ impl LibraryEngine {
                                 self.index.library.tracks[i] = track;
                                 self.index.locations[i] = loc;
                             } else {
+                                // A newly indexed row cannot belong to a local in-flight job. The queue is not persisted.
+                                analysis::reconcile_loaded(&mut track.preparation);
                                 if complete
                                     && let Some(ids) = &mut active.auto
                                     && matches!(
