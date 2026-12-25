@@ -60,6 +60,9 @@ impl Engine for Proxy {
             .exports
             .iter()
             .map(|export| {
+                if p.id.as_str() == "podcasts" && export.name == podcast_cues::METHOD {
+                    return podcast_cues::spec();
+                }
                 let mut spec = MethodSpec::local(&export.name);
                 spec.timeout_ms = timeout_ms(p.id.as_str(), &export.name);
                 if !export.callers.is_empty() {
@@ -93,7 +96,19 @@ impl Engine for Proxy {
     async fn start(&mut self, _: Ctx) -> Result<(), ApiError> {
         Ok(())
     }
-    async fn handle(&mut self, req: Request, _: &Ctx) -> Outcome {
+    async fn handle(&mut self, mut req: Request, _: &Ctx) -> Outcome {
+        if self.package.id.as_str() == "podcasts"
+            && req.method == podcast_cues::METHOD
+            && (!podcast_cues::sender(&req.origin)
+                || !self.package.exports.iter().any(|e| {
+                    e.name == req.method
+                        && e.callers
+                            .iter()
+                            .any(|caller| caller.as_str() == "bookshelf")
+                }))
+        {
+            return Outcome::error(ErrorCode::Denied, "Only Bookshelf can share a transcript.");
+        }
         if let Origin::Engine { engine } = &req.origin
             && !self
                 .package
@@ -105,6 +120,10 @@ impl Engine for Proxy {
                 ErrorCode::Denied,
                 "This engine cannot call that add-on method.",
             );
+        }
+        if self.package.id.as_str() == "podcasts" && req.method == podcast_cues::METHOD {
+            // Older proxies dispatch exports as LocalUi. Never elevate that route.
+            req.method = "internal.transcript_ready".into();
         }
         let (reply, wait) = oneshot::channel();
         if self.calls.send((req, reply)).await.is_err() {
@@ -273,4 +292,74 @@ async fn serve(
         }
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn podcast_handoff_requires_both_identity_and_live_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::new(dir.path().to_owned()).unwrap();
+    let target = "podcasts".parse::<EngineId>().unwrap();
+    let shelf = "bookshelf".parse::<EngineId>().unwrap();
+    let other = "community.fixture.reader".parse::<EngineId>().unwrap();
+    let grant = podcast_cues::PERMISSION;
+    let (tx, mut rx) = mpsc::channel(2);
+    for id in [&target, &shelf, &other] {
+        let mut package: Package = serde_json::from_str(if id == &target {
+            include_str!("../../../../addons/podcasts/addon.json")
+        } else {
+            include_str!("../../../../addons/bookshelf/addon.json")
+        })
+        .unwrap();
+        package.id = id.clone();
+        let proxy = Proxy {
+            package,
+            calls: tx.clone(),
+            shutdown: None,
+            done: oneshot::channel().1,
+        };
+        let access = AddonAccess {
+            uses: [(target.clone(), "*".parse().unwrap())]
+                .into_iter()
+                .collect(),
+            requested: [grant.to_owned()].into_iter().collect(),
+            grants: Default::default(),
+        };
+        core.install_addon(Box::new(proxy), access).await.unwrap();
+    }
+    let call = |origin| {
+        core.request(
+            Request {
+                id: 1,
+                origin: Origin::LocalUi,
+                engine: target.clone(),
+                method: podcast_cues::METHOD.to_owned(),
+                params: Value::Null,
+            },
+            origin,
+        )
+    };
+    let from = |id: &EngineId| Origin::Addon { id: id.clone() };
+    core.grant(&other, grant, true).unwrap();
+    for origin in [Origin::LocalUi, from(&other), from(&shelf)] {
+        assert!(
+            matches!(call(origin).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+    }
+    assert!(rx.try_recv().is_err());
+    core.grant(&shelf, grant, true).unwrap();
+    let reply = async {
+        let (r, tx) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.method, "internal.transcript_ready");
+        tx.send(Outcome::Ok(Value::Null)).unwrap();
+    };
+    let (result, _) = tokio::join!(call(from(&shelf)), reply);
+    assert!(matches!(result.outcome, Outcome::Ok(_)));
+    core.grant(&shelf, grant, false).unwrap();
+    assert!(
+        matches!(call(from(&shelf)).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+    );
+    core.stop().await;
 }

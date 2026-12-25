@@ -1,5 +1,6 @@
 pub mod app_updates;
 pub mod lan;
+pub mod podcast_cues;
 #[cfg(any(test, target_os = "android"))]
 pub mod shelf_pages;
 pub use amp_api::*;

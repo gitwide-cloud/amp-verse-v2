@@ -110,7 +110,13 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
            r.engine=target.parse().map_err(|_|invalid())?;
            r.method=method.to_owned();
            let router=core.clone();
-           tasks.spawn(async move{router.request(r,Origin::LocalUi).await});
+           // Only the host proxy writes this pipe. It checks the grant and exact
+           // Bookshelf identity before forwarding this private export.
+           let origin = if id=="podcasts" && r.method=="internal.transcript_ready" {
+               r.method=podcast_cues::METHOD.into();
+               Origin::Engine {engine:"bookshelf".parse().map_err(|_|invalid())?}
+           } else {Origin::LocalUi};
+           tasks.spawn(async move{router.request(r,origin).await});
         }
         Envelope::Reply(reply)=>{if let Some(wait)=pending.remove(&reply.id){let _=wait.send(reply.outcome);}}
         Envelope::Announcement(_)=>{}
@@ -140,6 +146,7 @@ async fn start(
     let (calls, calls_rx) = mpsc::channel(32);
     for (engine, methods) in [
         ("server", "bookshelf"),
+        ("podcasts", podcast_cues::METHOD),
         ("lab", "filters"),
         ("genius", "result"),
         ("library", "song songs stats artwork"),

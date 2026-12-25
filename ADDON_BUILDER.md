@@ -814,6 +814,7 @@ Permission names alone do not make a feature available. Screen rendering, file, 
 
 | Permission | Scope | User sees |
 |---|---|---|
+| `podcasts.transcript` | Official Bookshelf only, share timed transcript cues for matching downloaded episodes | Send transcribed episode cues to Podcasts |
 | `library.read` | Library song list, search, song details, artwork | Read your music library |
 | `library.add` | Register a file it saved through files.download | Add songs it downloads to your library |
 | `player.read` | Now playing, queue, position (and player.* events) | See what's playing |

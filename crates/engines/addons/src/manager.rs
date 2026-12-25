@@ -72,6 +72,8 @@ impl Manager {
     fn needs(core: &Core, p: &Package) -> Vec<EngineId> {
         p.uses
             .iter()
+            // Speech jobs work independently. Core checks the optional target at call time.
+            .filter(|(id, _)| !(p.id.as_str() == "bookshelf" && id.as_str() == "podcasts"))
             .filter(|(id, range)| {
                 !core.engine_status(id).is_some_and(|(v, state)| {
                     state == "running" && range.parse().is_ok_and(|r| amp_core::compatible(&r, &v))
@@ -551,6 +553,33 @@ impl Engine for Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn podcasts_are_optional_for_bookshelf_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path().to_owned()).unwrap();
+        let mut package: Package =
+            serde_json::from_str(include_str!("../../../../addons/bookshelf/addon.json")).unwrap();
+        assert!(
+            package
+                .permissions
+                .iter()
+                .any(|g| g.name == podcast_cues::PERMISSION)
+        );
+        assert!(package.uses.keys().any(|id| id.as_str() == "podcasts"));
+        assert!(
+            !Manager::needs(&core, &package)
+                .iter()
+                .any(|id| id.as_str() == "podcasts")
+        );
+        package.id = "community.fixture.shelf".parse().unwrap();
+        assert!(
+            Manager::needs(&core, &package)
+                .iter()
+                .any(|id| id.as_str() == "podcasts")
+        );
+        core.stop().await;
+    }
+
     #[tokio::test]
     async fn local_and_admin_status_always_read_the_app_engine() {
         let dir = tempfile::tempdir().unwrap();
