@@ -71,6 +71,14 @@ impl Engine for Proxy {
         EVENTS.lock().unwrap().remove(&self.manifest.id);
     }
     async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+        // Android can inspect source archives, but this APK has no provider runtime.
+        // Also protect callers using older Downloader service APKs.
+        if self.owner.as_str() == "downloader" && r.method == "add_source" {
+            return Outcome::error(
+                ErrorCode::Denied,
+                "This source needs a compatible runtime. Open it in Downloader on a compatible computer.",
+            );
+        }
         if self.owner.as_str() == "bookshelf"
             && let Origin::Engine { engine } = &r.origin
             && !matches!(
