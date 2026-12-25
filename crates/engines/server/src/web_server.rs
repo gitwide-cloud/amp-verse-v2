@@ -723,6 +723,44 @@ async fn web_exchange_strips_ticket_and_denies_admin_and_replays() {
 }
 
 #[tokio::test]
+async fn remote_view_settings_never_reach_core_from_playback_sessions() {
+    let profile = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let address = SocketAddr::from(([127, 0, 0, 1], 18793));
+    let site = Site {
+        hostname: "fixture.local:18793".into(),
+        browsers: Default::default(),
+        ctx: fake.ctx("server".parse().unwrap(), profile.path().into()),
+        address,
+        grants: Default::default(),
+    };
+    for browser in [false, true] {
+        let session = Session {
+            device: "fixture".into(),
+            admin: false,
+            browser,
+        };
+        for method in ["settings.get", "settings.set"] {
+            let request = Request {
+                id: 1,
+                engine: "core".parse().unwrap(),
+                method: method.into(),
+                params: json!({"engine":"ui"}),
+                origin: Origin::LocalUi,
+            };
+            assert!(matches!(
+                site.dispatch(&session, request, address.ip()).await,
+                Outcome::Error(ApiError {
+                    code: ErrorCode::Denied,
+                    ..
+                })
+            ));
+        }
+    }
+    assert!(fake.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{Message as Frame, client::IntoClientRequest};
