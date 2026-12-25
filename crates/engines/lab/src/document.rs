@@ -35,8 +35,13 @@ pub fn extract(path: &Path, skip_notes: bool) -> Result<Document> {
         .and_then(|v| v.to_str())
         .ok_or_else(invalid)?
         .to_ascii_lowercase();
+    let limit = match ext.as_str() {
+        "txt" | "md" | "markdown" => MAX_TEXT,
+        "pdf" | "epub" | "docx" => MAX_FILE,
+        _ => return Err(invalid()),
+    };
     let m = fs::symlink_metadata(path).map_err(|_| invalid())?;
-    if !m.is_file() || m.len() > MAX_FILE as u64 {
+    if !m.is_file() || m.len() > limit as u64 {
         return Err(invalid());
     }
     #[cfg(windows)]
@@ -49,10 +54,10 @@ pub fn extract(path: &Path, skip_notes: bool) -> Result<Document> {
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(|_| invalid())?
-        .take((MAX_FILE + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| invalid())?;
-    if bytes.len() > MAX_FILE {
+    if bytes.len() > limit {
         return Err(invalid());
     }
     let doc = match ext.as_str() {
@@ -92,7 +97,10 @@ impl Package {
         })
     }
     fn read(&mut self, key: &str) -> Result<String> {
-        if key.contains([':', '\\', '\0']) || key.split('/').any(|s| matches!(s, "" | ".." | ".")) {
+        if key.len() > 4096
+            || key.contains([':', '\\', '\0'])
+            || key.split('/').any(|s| matches!(s, "" | ".." | "."))
+        {
             return Err(invalid());
         }
         let f = self.zip.by_name(key).map_err(|_| invalid())?;
@@ -133,15 +141,17 @@ fn attr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
     n.attributes().find(|a| a.name() == name).map(|a| a.value())
 }
 fn add(text: &mut String, s: &str, heading: bool) -> Result<()> {
-    if !s.trim().is_empty() {
+    let s = s.trim();
+    if !s.is_empty() {
+        let extra = if heading { 4 } else { 2 };
+        if s.len().saturating_add(extra) > MAX_TEXT.saturating_sub(text.len()) {
+            return Err(invalid());
+        }
         if heading {
             text.push_str("# ")
         }
-        text.push_str(s.trim());
+        text.push_str(s);
         text.push_str("\n\n");
-        if text.len() > MAX_TEXT {
-            return Err(invalid());
-        }
     }
     Ok(())
 }
@@ -184,7 +194,8 @@ fn docx(pkg: &mut Package) -> Result<Document> {
     Ok(Document { text, pages })
 }
 fn resolve(base: &str, href: &str) -> Result<String> {
-    if href.is_empty()
+    if base.len() > 4096
+        || href.is_empty()
         || href.starts_with('/')
         || href.contains([':', '\\', '\0'])
         || href.len() > 4096
@@ -203,7 +214,11 @@ fn resolve(base: &str, href: &str) -> Result<String> {
             s => parts.push(s),
         }
     }
-    Ok(parts.join("/"))
+    let path = parts.join("/");
+    if path.len() > 4096 {
+        return Err(invalid());
+    }
+    Ok(path)
 }
 fn inline(n: Node<'_, '_>, skip_notes: bool) -> String {
     let mut text = String::new();
@@ -220,7 +235,14 @@ fn inline(n: Node<'_, '_>, skip_notes: bool) -> String {
             text.push_str(v.text().unwrap_or_default())
         }
     }
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut compact = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !compact.is_empty() {
+            compact.push(' ');
+        }
+        compact.push_str(word);
+    }
+    compact
 }
 fn epub(pkg: &mut Package, skip_notes: bool) -> Result<Document> {
     let container = pkg.read("META-INF/container.xml")?;
@@ -252,6 +274,9 @@ fn epub(pkg: &mut Package, skip_notes: bool) -> Result<Document> {
                 let Some(target) = attr(n, "href").or_else(|| attr(n, "src")) else {
                     continue;
                 };
+                if target.len() > 4096 {
+                    return Err(invalid());
+                }
                 let (page, anchor) = target.split_once('#').unwrap_or((target, ""));
                 let Ok(page) = resolve(&path, page) else {
                     continue;
@@ -273,7 +298,7 @@ fn epub(pkg: &mut Package, skip_notes: bool) -> Result<Document> {
                 titles.entry((page, anchor.to_owned())).or_insert(title);
             }
         }
-        if files.insert(id, path).is_some() {
+        if files.len() >= 8192 || files.insert(id, path).is_some() {
             return Err(invalid());
         }
     }

@@ -442,6 +442,7 @@ dependencies = [
  "amp-pcm",
  "async-trait",
  "hound",
+ "image",
  "lopdf",
  "rand 0.8.8",
  "roxmltree",

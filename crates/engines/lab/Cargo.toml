@@ -20,5 +20,6 @@ tempfile="3"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 zip={version="9.10",default-features=false,features=["deflate"]}
+image={version="0.25",default-features=false,features=["jpeg","png"]}
 roxmltree="0.21"
 lopdf={version="0.48",default-features=false}
