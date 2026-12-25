@@ -10,14 +10,18 @@ The Git Data adapter checks private repository status and rejects truncated tree
 
 ## Opt-in connector
 
-The host may open a single-use `connector::Connector::open_enrolled` for an enrolled circle with an explicitly enabled local record. Pass the trusted circle id and repository as owner/name. The connector looks up only the matching OS vault entry under service `cloud.gitwide.ampverse.v2` and account `circle-<lowercase-owner>/<lowercase-name>`. It never falls back to personal GitHub, device or partner credentials. Drop it immediately after the operation, on opt-out or revocation. Caller-controlled request fields must never determine enrollment or the enabled flag.
+The local actor can prepare a binding with `connector::enrollment::enroll` after explicit consent. It accepts an existing local circle and a private repository in owner/name form. The only remote operation during enrollment is a repository metadata read to confirm its name, numeric identity, private status, main branch and write access. Enrollment does not write a member profile, start sync or authorize other members. No screen or incoming Core request can invoke it.
+
+The dedicated OS vault entry holds both the repository credential and per-member identity. Existing entries are never deliberately overwritten. SQLite holds the public binding only. If vault deletion fails, the binding remains revoked for a later cleanup attempt. Leaving a local-only circle skips vault access.
+
+The host may open a single-use `connector::Connector::open_enrolled` with the trusted local circle id and explicit opt-in. It never falls back to personal GitHub, device or partner credentials. Repository identity is checked on every repository metadata read. Each outbound call requires a live local binding. Drop the connector immediately after the operation, on opt-out or revocation. Caller-controlled request fields must never determine enrollment or the enabled flag.
 
 The connector accepts only the required Git Data routes at api.github.com over HTTPS. It rejects redirects, public repositories and repository name mismatches. It enforces response limits and keeps a rolling 600-request hourly budget and 403/429 backoff in the local Circles database. Both reads and writes consume the same budget. Tests substitute an in-memory sender, synthetic credentials and a temporary database. No code calls the connector on startup.
 
 ## Required before activation
 
-- Enroll a member with a stable shared circle id and separately pinned roster. Use the OS vault for member keys and single-repository credentials.
-- Wire verified enrollment, local opt-in and account revocation to the host. Do not expose the connector directly through Core.
+- Establish a stable shared circle id and independently pinned roster across all servers. Remote join and owner approval remain unavailable.
+- Wire the local credential prompt to host enrollment and opt-in. Do not expose the connector directly through Core.
 - Serialize sync with changes to local sharing. Add compare-based incremental reads, replay protection, offline cache replacement, member revocation and user-visible sync errors.
 - Keep Discord notifications and read-only attachment receipt separate. Do not send any file metadata until a user has enrolled and explicitly enabled sharing.
 

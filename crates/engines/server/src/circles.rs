@@ -189,6 +189,7 @@ async fn run(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
     let info = get(&db, circle)?;
     let reply = match method {
         "leave" => {
+            transport::connector::enrollment::forget(&db, circle)?;
             db.execute("DELETE FROM circles WHERE id=?", [circle])
                 .map_err(database)?;
             json!({})
