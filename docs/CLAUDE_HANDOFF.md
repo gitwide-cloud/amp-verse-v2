@@ -1,0 +1,68 @@
+# AMP Verse v2 handoff for Claude
+
+Read this with [ENGINE_API.md](ENGINE_API.md) and the linked issues. The decisions below reflect Pedro's latest instructions. Treat prospective features as design guidance. Check the active build's manifest before showing an action.
+
+## What changed
+
+- [Alpha 40](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.40) and [#242](https://github.com/gitwide-cloud/amp-verse-v2/pull/242) connect Add-on Manager to the server updater. `addons.app_status` returns edition `server`. Show Server in the Updates tab where the client currently falls back to Full. Windows asks for confirmation on the host. Linux installation is manual. Windows installers are unsigned.
+- The launcher shows the scan state. On startup the index fills in batches. A count of zero can be temporary. The client refreshes provisional catalogs and the server keeps a page sequence stable during append-only scans. A visibility change must invalidate old pages.
+- Remote → Manual search accepts a private IP and port or a private invitation. An explicit IP can be reached across a routed VPN. The server decides whether to allow the source. Errors appear above Connect. Discovery broadcasts may stay within one subnet.
+- [Alpha 41 integration #246](https://github.com/gitwide-cloud/amp-verse-v2/pull/246) combines desktop hosting [#243](https://github.com/gitwide-cloud/amp-verse-v2/pull/243), away access [#244](https://github.com/gitwide-cloud/amp-verse-v2/pull/244), and playlist creation [#245](https://github.com/gitwide-cloud/amp-verse-v2/pull/245). Check the release tag and installed version before relying on these changes.
+- Alpha 41 fixes paired `library.song` details. A catalog row had no nested `tags.artist`. Both playlist and player treated that as a failed lookup even when playback worked. Paired details now include tags, available preparation fields, empty cues when unavailable and no local path.
+- In Library → Playlists, **+ New** opens **Playlist**, **Smart playlist** and **Crate**. The chooser opens the existing forms. Verify `playlists.create_crate` and related actions separately. The engine implementation is tracked under [#129](https://github.com/gitwide-cloud/amp-verse-v2/issues/129) and [#247](https://github.com/gitwide-cloud/amp-verse-v2/pull/247).
+
+## Three separate relationships
+
+| Relationship | Who joins | What is shared |
+| --- | --- | --- |
+| Personal device | Pair on the local LAN or a trusted VPN. Keep the private invitation option. | Browse, stream, keep offline, make lists and upload. Only the server can delete server files. |
+| Partner | Server owners exchange an invitation and pin each other's identity. | Authorized files, lists, crates, tags, Genius and DJ data. No administrator rights. |
+| Circle | Members join a data-sharing group. | Permitted metadata, list entries, rules, analysis and selected notes. No audio, video, PDFs, books, embedded media, local paths or credentials. |
+
+### Desktop and away access
+
+The optional **Server** add-on turns the desktop into a host while the app runs. It uses the current library and player. A separate server PC and second library setup are unnecessary. Keep hosting off until the owner enables it. Hide Server on phones. In Browse, use the Server mark S, show installed state and provide a way to open the launcher. See [#213](https://github.com/gitwide-cloud/amp-verse-v2/issues/213).
+
+The launcher uses `server.launcher_status` and `server.set_launcher`. `trusted_vpn` accepts one network-aligned private IPv4 CIDR. Empty disables that extra range. Only trust a subnet dedicated to VPN clients. With LAN access enabled and `require_lan_code` off, anyone there can pair and download music. Revoked keys stay revoked. This does not grant browser or admin access.
+
+In Alpha 41, `away_days` is 1–365, default 7. Signed sync at home or on the trusted VPN renews away access. A remote sync does not extend it. After expiry, reconnect at home or through the trusted VPN. Only authorized media sync and streaming are available away. A reachable direct address is still needed. Automatic peer discovery over the internet, NAT traversal and relay fallback are future work. Do not imply that saving a VPN range changes a router or firewall.
+
+### Third pairing option proposed by Pedro
+
+**Invite by link** should work from another town without joining the home VPN. The owner creates a short-lived invitation and sends it privately by text or email. A client opens it, verifies the server identity, sees the server and requested access, then taps Join. Only the authenticated exchange consumes the one-use invitation. Email previews and web crawlers must never consume it. Issue a distinct revocable key per device. Never put the server private key in the URL or log the invitation.
+
+Under the proposed default, the invitation starts one away window. LAN or trusted VPN sync renews it. Pedro also wants explicit remote renewal, described below. A personal invite cannot create a partner or administrator. This needs an externally reachable authenticated endpoint or a rendezvous and relay service. Existing LAN links alone cannot do this.
+## After Alpha 41 — explicit renewal
+
+Remote → Sync calls `server.renew_access`. It asks the paired server for a fresh single-use challenge and sends a signed answer. The owner can set 3, 7 (default), 10, 30, custom 1–365 days or Off (`away_days: 0`). Expired devices can perform that handshake before receiving media. Ordinary away playback and background requests cannot refresh the deadline. Off still enforces signatures, anti-replay, media permission and revocation. A valid device key can renew from away, so a lost device must be revoked. This requires an existing pairing and a reachable server. It does not implement invitation delivery or NAT traversal.
+
+## What to design and wire next
+
+### Visibility and editing
+
+Apply visibility to individual songs, folders, playlists, smart playlists, crates, mixes, books and notes. Offer **Privacy** and **Edit** in the list menu. Keep song-specific actions on each row. Support changing the recording for just one entry while preserving order, repeated entries and the original shared list.
+
+- **Private** stays on this device. Exclude private items from shared search, counts, suggestions, direct ID requests, copies and outgoing backups.
+- **Unlisted** is available at home. Partners may see a limited title and artist and ask for access. Circles see nothing. New music defaults to Unlisted.
+- **Public** is eligible for permitted partners and circles. A public collection cannot publish a restricted child. Apply the child's own permissions before paging and counting.
+- A book and its bookmark notes have separate visibility. New notes and mixes should default to Private. Sharing a book title does not share its notes. Do not assume support for named recipients.
+
+See [Partners #57](https://github.com/gitwide-cloud/amp-verse-v2/issues/57) and [visibility #139](https://github.com/gitwide-cloud/amp-verse-v2/issues/139). Changes in the partner and item-visibility branches need integration and tests before UI rollout. Gate actions on working API methods. Keep transient catalog errors retryable instead of permanently caching a missing-song label.
+
+### Partner copies
+
+A phone paired with both servers can select a playlist or crate on one and choose **Copy to…** on the other. An owner can also browse a partner from the destination server. The servers transfer directly. The phone can close without stopping the job.
+
+Show the destination, missing file count, bytes and space available before copying. Preserve order, metadata and analysis. Match existing recordings before copying. Keep cue and grid timing specific to the exact version. Register completed copies in the destination library so its paired devices can use them. Mirroring is additive. Never propagate deletions. Respect the owner's schedule, bandwidth cap, disk cap, pause, resume and cancel.
+
+Pedro's reference is BitTorrent Sync, now Resilio Sync. The goal is private, encrypted, resumable peer transfers. With four servers, different authorized partners may supply verified pieces of the same byte-identical file. Verify each piece and the completed file before publication. A similar title, fingerprint or alternate encoding cannot substitute for the exact bytes. No public swarm or phone seeding. Pedro deferred general torrent support in Downloader. Keep it separate from private server transfers. This is a target design. Partner transport, copy estimates and visibility are in development. Multi-source downloads and automatic internet connectivity are not shipped.
+
+### Circles and Downloader
+
+[Circles #58](https://github.com/gitwide-cloud/amp-verse-v2/issues/58) depends on Partners identity and visibility. Keep the shared payload data-only regardless of transport. Discord or a shared database can coordinate updates. Peer sync is another option under consideration. Circle membership never grants partner file access.
+
+Link matching local tracks immediately. Keep unresolved titles in place and offer **Send missing to Wanted** with the list name and source. Downloader should search only when requested. Recheck matches as files arrive. Offer **Choose version** per entry for studio, live, music video, remix or a manual alternative. Preserve the original reference so the owner can switch back. Never silently match on title alone. Avoid importing cues or grids onto a different version.
+
+## Verification still needed
+
+Test real VPN and off-network streaming, server self-update, desktop hosting, simultaneous partner copies, revocation during transfer, mixed-visibility nested lists, and missing-track resolution. On the Pixel 7, LAN pairing and catalog visibility were observed with 19,963 server songs and two local test tracks. This does not verify playback, audio output or a four-server sync.

@@ -478,17 +478,37 @@ impl Server {
         let local = peer.ip().is_loopback()
             || discovery::trusted_vpn(&config, peer.ip())
             || discovery::same_lan(peer.ip());
+        let renewing = matches!(method, "renew_start" | "renew_finish");
         if !local
             && (!matches!(
                 config["remote"]["mode"].as_str(),
                 Some("manual" | "direct" | "tailscale" | "tunnel")
-            ) || !matches!(method, "sync" | "stream"))
+            ) || (!renewing && !matches!(method, "sync" | "stream")))
         {
             return Err(denied());
         }
-        let device =
-            self.registry()?
-                .verify_request(packet, local, now(), auth::away_days(&config))?;
+        let device = self.registry()?.verify_request(
+            packet,
+            local,
+            now(),
+            if renewing {
+                0
+            } else {
+                auth::away_days(&config)
+            },
+        )?;
+        if renewing {
+            let registry = self.registry()?;
+            if registry.controller(&device)?.is_none() || !registry.controller_media(&device)? {
+                return Err(denied());
+            }
+            let token = if method == "renew_finish" {
+                Some(p["challenge"].as_str().ok_or_else(bad)?)
+            } else {
+                None
+            };
+            return registry.renew(&device, token, now());
+        }
         let grant = config["companion"].get(&device);
         if method == "companion" {
             if !local || grant != Some(&Value::Bool(true)) {
@@ -1007,6 +1027,21 @@ impl Server {
                 }
                 Ok(answer)
             }
+            "renew_access" if !self.host => {
+                let challenge = self.send(ctx, "renew_start", json!({})).await?;
+                let token = challenge["challenge"]
+                    .as_str()
+                    .filter(|t| t.len() == 32)
+                    .ok_or_else(bad)?;
+                let result = self
+                    .send(ctx, "renew_finish", json!({"challenge":token}))
+                    .await?;
+                if result["renewed"] != true {
+                    return Err(denied());
+                }
+                self.attach_catalog(ctx);
+                Ok(result)
+            }
             "connect" | "pair_lan" => {
                 let result = self.connect(ctx, p, m == "pair_lan").await?;
                 self.sessions.clear();
@@ -1244,6 +1279,7 @@ impl Engine for Server {
                 "backups",
                 "restore",
                 "remote_status",
+                "renew_access",
                 "set_remote",
                 "connection_log",
                 "set_admin",

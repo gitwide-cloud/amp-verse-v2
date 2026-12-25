@@ -19,6 +19,8 @@
   let problem = $state('')
   let note = $state('')
   let awayDays = $state<number | undefined>(undefined)
+  let customDays = $state(false)
+  const intervals = [3, 7, 10, 30, 0]
   let vpn = $state<string | undefined>(undefined)
   let port = $state('')
   let copied = $state('')
@@ -157,16 +159,29 @@
         </div>
       {/if}
       {#if typeof s.away_days === 'number'}
-        <label for="away-days"><b>Days away from home</b><small>When remote access is on, paired devices can sync and stream for 1–365 days after their last sync on your LAN or trusted VPN.</small></label>
+        <label for="away-days"><b>Require a handshake</b><small>Renew through Remote → Sync or by syncing at home. Off removes the deadline. Revoked devices stay blocked.</small></label>
+        {@const custom = customDays || !intervals.includes(awayDays ?? s.away_days)}
         <div class="row">
-          <input id="away-days" class="amp-field port" type="number" min="1" max="365" step="1"
-            value={awayDays ?? s.away_days} oninput={e => awayDays = e.currentTarget.valueAsNumber} />
-          <button class="amp-btn" disabled={awayDays === undefined || !Number.isInteger(awayDays) || awayDays < 1 || awayDays > 365 || awayDays === s.away_days}
+          <select id="away-days" class="amp-field" value={custom ? 'custom' : String(awayDays ?? s.away_days)}
+            onchange={e => {
+              customDays = e.currentTarget.value === 'custom'
+              awayDays = customDays ? undefined : Number(e.currentTarget.value)
+            }}>
+            {#each intervals as days}
+              <option value={String(days)}>{days ? days + ' days' : 'Off'}</option>
+            {/each}
+            <option value="custom">Custom</option>
+          </select>
+          {#if custom}
+            <input aria-label="Custom days" class="amp-field port" type="number" min="1" max="365" step="1"
+              value={awayDays ?? (s.away_days || 7)} oninput={e => awayDays = e.currentTarget.valueAsNumber} />
+          {/if}
+          <button class="amp-btn" disabled={awayDays === undefined || !Number.isInteger(awayDays) || awayDays < (custom ? 1 : 0) || awayDays > 365 || awayDays === s.away_days}
             onclick={async () => {
               const days = awayDays
               if (days === undefined) return
               await set({ away_days: days })
-              if (s?.away_days === days) awayDays = undefined
+              if (s?.away_days === days) { awayDays = undefined; customDays = false }
             }}>Save</button>
         </div>
       {/if}

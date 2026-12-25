@@ -105,10 +105,10 @@ impl Server {
         let before = ctx.settings().get();
         let mut cfg = before.clone();
         if let Some(days) = change.away_days {
-            if !(1..=365).contains(&days) {
+            if days > 365 {
                 return Err(ApiError::new(
                     ErrorCode::BadParams,
-                    "Choose between 1 and 365 days.",
+                    "Choose 1–365 days or turn the deadline off.",
                 ));
             }
             cfg["away_days"] = json!(days);

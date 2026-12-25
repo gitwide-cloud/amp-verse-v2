@@ -715,3 +715,9 @@ Only LocalUi may call these methods (five-second request deadline).
 On the server, local launcher_status reports require_lan_code (default false). Local set_launcher accepts the same boolean. Turning it on requires a private invitation for new app clients and a browser code for new web sessions. Existing devices keep their grants. With it off, any device on the same private subnet can pair and download the library. Routed pairing still requires verification.
 
 Android Pair server accepts IP:port, an ampverse:// short address, or an invitation. The app asks for confirmation and passes the link to server.connect. A plain IP uses first-use trust on the local subnet. A short name or local device ID uses LAN discovery. Short addresses cannot replace a saved server identity. Full invitation links keep their pin and single-use code.
+
+### Explicit away access renewal
+`server.renew_access {}` (LocalUi on a paired client, 130000 ms) uses signed
+`renew_start` and `renew_finish` messages with a single-use 60-second challenge.
+Success returns `{"renewed":true}`. The server requires a current media grant and
+an unrevoked device. Set `away_days` to 1–365 (default 7) or 0 to disable expiry.
