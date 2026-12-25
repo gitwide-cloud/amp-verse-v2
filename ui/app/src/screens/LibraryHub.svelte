@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts">
+  import ResumePlayback from '../components/ResumePlayback.svelte'
   // The Library module: nearly every library feature, one tab each. Its sub-engines are
   // Library, Playlists and Genius.
   import Library from './Library.svelte'
@@ -24,6 +25,7 @@
   <nav class="tabs" data-part="tabs" aria-label="Library sections">
     {#each shown as t}<a href="#/library/{t.id}" class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
   </nav>
+  {#if tab === 'songs' || tab === 'playlists'}<ResumePlayback owner="music" />{/if}
   <div class="body">
     {#if tab === 'songs'}<LibrarySetup />{/if}
     {#if tab === 'songs'}<Library {onstats} />
