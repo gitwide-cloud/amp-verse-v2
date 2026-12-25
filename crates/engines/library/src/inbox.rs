@@ -174,7 +174,9 @@ impl LibraryEngine {
         }
         let profile = ctx.data_dir().canonicalize().map_err(|_| missing())?;
         let folder = profile.join("inbox");
-        if folder.canonicalize().map_err(|_| missing())? != folder {
+        if self.book_roots.contains(&folder)
+            || folder.canonicalize().map_err(|_| missing())? != folder
+        {
             return Err(bad());
         }
         let path = folder.join(name);

@@ -11,6 +11,7 @@ struct Track {
     cover: Option<String>,
     number: Option<u32>,
     seconds: f64,
+    bytes: Option<u64>,
 }
 fn natural(name: &Path) -> String {
     let mut out = String::new();
@@ -78,6 +79,7 @@ fn read(path: PathBuf) -> Option<Track> {
             .or_else(|| field(ItemKey::AlbumArtist)),
         number: tag.and_then(|t| t.track()),
         seconds,
+        bytes: path.metadata().ok().map(|m| m.len()),
         path,
     })
 }
@@ -195,7 +197,7 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
     let mut files = vec![];
     for track in tracks {
         let mut start = duration;
-        files.push(json!({"path":track.path,"start":start}));
+        files.push(json!({"path":track.path,"start":start,"bytes":track.bytes}));
         duration += track.seconds;
         while start < duration {
             let end = if tracks.len() == 1 {
