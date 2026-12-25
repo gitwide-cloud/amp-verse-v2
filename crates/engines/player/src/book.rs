@@ -1,7 +1,7 @@
 use super::*;
 use std::path::PathBuf;
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(super) struct Book {
     pub source: String,
     tracks: Vec<Track>,
@@ -12,12 +12,12 @@ pub(super) struct Book {
     #[serde(skip)]
     pub voice: voice::Settings,
 }
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct Track {
     path: PathBuf,
     start: f64,
 }
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct Chapter {
     start: f64,
     title: String,
@@ -31,6 +31,9 @@ impl Book {
                 "Only Bookshelf may open a book.",
             ));
         }
+        Self::from_saved(p)
+    }
+    pub(super) fn from_saved(p: Value) -> Result<Arc<Self>, ApiError> {
         let rate = p
             .get("speed")
             .map_or(Some(1.), Value::as_f64)

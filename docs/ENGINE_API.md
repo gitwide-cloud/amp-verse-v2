@@ -80,6 +80,15 @@ Search matches all query words without case sensitivity across v1 columns. See [
 
 ## Player
 
+### Playback memory
+
+- `player.memory {}` (LocalUi, 5 s) returns `{music,bookshelf,podcasts}`. Each entry is null or its latest saved `PlaybackMemory` with owner, item ID, seconds, IDs in play order, zero-based queue index, playlist ID, smart flag, shuffle and repeat. Reading this does not change playback.
+- `player.restore {owner,id?}` (LocalUi, 60 s) opens a saved session **paused** and returns the player state. Use `music`, `bookshelf`, or `podcasts`. Omit ID for the latest item, or pass a book ID without the `book:` prefix or an episode ID. Missing snapshots return `not_found`. A missing or unavailable recording leaves current playback alone. Call `player.play {}` explicitly to resume.
+- Player checkpoints the outgoing source on a playback switch, pause, stop and orderly shutdown. Music retains the playlist, queue, shuffle permutation, repeat mode, track and position. Each book and downloaded episode keeps its own position and speed. The private player profile stores playback metadata including source paths for reopening spoken media. No PCM or stems are stored. `player.memory_error {message}` reports a failed save.
+- Startup and navigation never trigger a restore. Temporary previews and opened external files have no saved slot. DJ decks own their separate transports and are unaffected.
+
+### Player methods
+
 All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
 
 | Method | Parameters | Effect or result |
