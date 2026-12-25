@@ -12,7 +12,14 @@ use std::{
 };
 
 const MAX_SKEW_SECONDS: u64 = 300;
-const WEEK: u64 = 7 * 24 * 3600;
+const DAY: u64 = 24 * 3600;
+pub(super) const DEFAULT_AWAY_DAYS: u64 = 7;
+pub(super) fn away_days(cfg: &Value) -> u64 {
+    cfg["away_days"]
+        .as_u64()
+        .filter(|days| (1..=365).contains(days))
+        .unwrap_or(DEFAULT_AWAY_DAYS)
+}
 const INVITE_SECONDS: u64 = 300;
 type Result<T> = std::result::Result<T, ApiError>;
 
@@ -316,7 +323,18 @@ impl Auth {
         Ok(())
     }
 
-    pub fn verify(&mut self, packet: &Value, lan: bool, now: u64) -> Result<String> {
+    #[cfg(test)]
+    fn verify(&mut self, packet: &Value, lan: bool, now: u64) -> Result<String> {
+        self.verify_request(packet, lan, now, DEFAULT_AWAY_DAYS)
+    }
+
+    pub(super) fn verify_request(
+        &mut self,
+        packet: &Value,
+        lan: bool,
+        now: u64,
+        away_days: u64,
+    ) -> Result<String> {
         if packet.as_object().is_none_or(|o| o.len() != 6) {
             return Err(denied());
         }
@@ -353,7 +371,7 @@ impl Auth {
             .map_err(unavailable)?
             .ok_or_else(denied)?;
         // Don't resurrect expired nonces or extend away access through clock rollback.
-        if now < last || (!lan && now.saturating_sub(sync) >= WEEK) {
+        if now < last || (!lan && now.saturating_sub(sync) >= away_days * DAY) {
             return Err(denied());
         }
         public(&raw)?
@@ -373,7 +391,7 @@ impl Auth {
         if inserted != 1 {
             return Err(denied());
         }
-        let renewal = if method == "sync" { now } else { sync };
+        let renewal = if lan && method == "sync" { now } else { sync };
         tx.execute(
             "UPDATE devices SET last_sync=?1,last_seen=?2 WHERE id=?3",
             params![renewal, now, device],
@@ -483,7 +501,16 @@ mod tests {
         let key = dummy(1);
         let id = pair(&mut auth, &key);
         let packet = |method: &str, time| sign(&key, &id, method, json!({}), time);
-        let expiry = START + WEEK;
+        let expiry = START + DEFAULT_AWAY_DAYS * DAY;
+        assert!(
+            auth.verify_request(&packet("sync", START + DAY), false, START + DAY, 1)
+                .is_err()
+        );
+        assert!(
+            auth.verify(&packet("sync", expiry - 2), false, expiry - 2)
+                .is_ok()
+        );
+        assert_eq!(auth.devices()[0]["last_sync"], START);
         assert!(
             auth.verify(&packet("read", expiry - 1), false, expiry - 1)
                 .is_ok()
@@ -502,7 +529,7 @@ mod tests {
             auth.verify(&packet("sync", expiry + 2), false, expiry + 2)
                 .is_ok()
         );
-        assert_eq!(auth.devices()[0]["last_sync"], expiry + 2);
+        assert_eq!(auth.devices()[0]["last_sync"], expiry + 1);
         assert!(
             auth.verify(&packet("read", expiry + 1), false, expiry + 1)
                 .is_err()

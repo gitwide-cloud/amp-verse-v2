@@ -429,6 +429,34 @@ fn fallback(remote: &Value) -> Option<SocketAddr> {
     Some(addr)
 }
 
+pub(super) fn direct_address(remote: &Value) -> Option<SocketAddr> {
+    if remote["mode"] != "direct" {
+        return None;
+    }
+    fallback(remote)
+}
+
+pub(super) fn apply_direct(cfg: &mut Value, address: &Value) -> bool {
+    let previous = &cfg["remote"];
+    if !previous.is_null() && previous["advertised"] != true {
+        return false;
+    }
+    let next = if address.is_null() {
+        Value::Null
+    } else {
+        let candidate = json!({"mode":"direct","address":address,"advertised":true});
+        if direct_address(&candidate).is_none() {
+            return false;
+        }
+        candidate
+    };
+    if *previous == next {
+        return false;
+    }
+    cfg["remote"] = next;
+    true
+}
+
 pub(super) async fn send_paired(
     ctx: &Ctx,
     peer: &super::Peer,
@@ -489,6 +517,23 @@ mod tests {
         for mode in ["off", "tunnel", "unknown"] {
             assert!(fallback(&json!({"mode":mode,"address":"192.0.2.3:9876"})).is_none());
         }
+    }
+
+    #[test]
+    fn advertised_addresses_rotate_clear_and_preserve_local_override() {
+        let mut cfg = json!({});
+        assert!(!apply_direct(&mut cfg, &json!("127.0.0.1:18791")));
+        for addr in ["203.0.113.1:18791", "203.0.113.2:18791"] {
+            assert!(apply_direct(&mut cfg, &json!(addr)));
+            assert_eq!(fallback(&cfg["remote"]), addr.parse().ok());
+            assert!(!apply_direct(&mut cfg, &json!(addr)));
+        }
+        assert!(apply_direct(&mut cfg, &Value::Null));
+        assert!(cfg["remote"].is_null());
+        cfg["remote"] = json!({"mode":"manual","address":"203.0.113.5:1234"});
+        assert!(!apply_direct(&mut cfg, &json!("203.0.113.1:18791")));
+        assert!(!apply_direct(&mut cfg, &Value::Null));
+        assert_eq!(cfg["remote"]["address"], "203.0.113.5:1234");
     }
 
     #[tokio::test]

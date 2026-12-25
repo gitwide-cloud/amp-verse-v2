@@ -1,7 +1,7 @@
 [package]
 publish = false
 name = "amp-desktop"
-version = "2.0.0-alpha.40"
+version = "2.0.0-alpha.41"
 edition = "2024"
 
 [features]
@@ -22,7 +22,7 @@ image = { version="0.25", default-features=false, features=["png"] }
 amp-api = { path = "../../crates/amp-api" }
 amp-core = { path = "../../crates/amp-core" }
 tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "signal"] }
-amp-common = { path = "../common", default-features = false }
+amp-common = { path = "../common", default-features = false, features = ["desktop-host"] }
 tauri = { version = "2", features = [] }
 
 [build-dependencies]

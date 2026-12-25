@@ -60,6 +60,12 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await expect(page.getByText('Added to Screen test')).toBeVisible()
 
   await page.getByRole('link', { name: 'Playlists' }).click()
+  for (const choice of ['Playlist', 'Smart playlist', 'Crate']) {
+    await page.getByRole('button', { name: '+ New', exact: true }).click()
+    await page.getByRole('button', { name: choice, exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'New ' + choice.toLowerCase(), exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
   await page.getByRole('complementary', { name: 'Playlists' }).getByRole('button', { name: 'Screen test' }).click()
   await expect(page.getByRole('heading', { name: 'Screen test' })).toBeVisible()
   await expect(page.getByText('1 song', { exact: true })).toBeVisible()

@@ -459,7 +459,7 @@ mod tests {
         let (key, id) = pair(&mut host, "Studio");
         let (other, second) = pair(&mut host, "Office");
         let sign = |method: &str, p: Value| auth::sign(&key, &id, method, p, now());
-        let addr = "192.168.1.3:18791".parse().unwrap();
+        let addr = "127.0.0.1:18791".parse().unwrap();
         let mut wav = fs::read(amp_pcm::tone().path()).unwrap();
         wav.resize(CHUNK + 100, 0);
         let hash = format!("{:x}", Sha256::digest(&wav));

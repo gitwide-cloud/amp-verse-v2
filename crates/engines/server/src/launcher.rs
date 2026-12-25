@@ -37,6 +37,7 @@ struct Patch {
     lan_enabled: Option<bool>,
     require_lan_code: Option<bool>,
     trusted_vpn: Option<String>,
+    away_days: Option<u64>,
     port: Option<u16>,
     name: Option<String>,
 }
@@ -67,6 +68,9 @@ impl Server {
         let server_name = discovery::name(ctx);
         let mut addresses =
             vec![json!({"label":"On this PC","url":format!("http://127.0.0.1:{port}/")})];
+        if self.desktop {
+            addresses.clear();
+        }
         // Only advertise the authenticated pairing transport. The admin UI is loopback-only.
         if enabled
             && let Some(listener) = &self.listener
@@ -86,7 +90,7 @@ impl Server {
         let mut status = json!({
           "state":"running","message":null,"version":snapshot["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")),
           "songs":snapshot["songs"].as_u64().unwrap_or_default(),"devices":count,"addresses":addresses,
-          "server_name":server_name,"lan_enabled":enabled,"trusted_vpn":cfg["trusted_vpn"].as_str().unwrap_or(""),"require_lan_code":cfg["require_lan_code"]==true,"port":port,"start_with_os":startup,
+          "server_name":server_name,"lan_enabled":enabled,"away_days":auth::away_days(&cfg),"trusted_vpn":cfg["trusted_vpn"].as_str().unwrap_or(""),"require_lan_code":cfg["require_lan_code"]==true,"port":port,"start_with_os":startup,
           "update":{"available":snapshot["update"].is_string(),"version":snapshot["update"]},
         });
         if self.launcher_previous != status {
@@ -100,6 +104,15 @@ impl Server {
         let change: Patch = parse(p)?;
         let before = ctx.settings().get();
         let mut cfg = before.clone();
+        if let Some(days) = change.away_days {
+            if !(1..=365).contains(&days) {
+                return Err(ApiError::new(
+                    ErrorCode::BadParams,
+                    "Choose between 1 and 365 days.",
+                ));
+            }
+            cfg["away_days"] = json!(days);
+        }
         if let Some(cidr) = change.trusted_vpn {
             let cidr = cidr.trim();
             if !cidr.is_empty() && discovery::vpn_network(cidr).is_none() {
@@ -122,6 +135,9 @@ impl Server {
             cfg["name"] = json!(name);
         }
         let renamed = cfg["name"] != before["name"] && cfg["lan"] == true;
+        if self.desktop && change.port.is_some() {
+            return Err(bad());
+        }
         if let Some(next) = change.port {
             if next < 1024 {
                 return Err(bad());

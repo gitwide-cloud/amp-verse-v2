@@ -11,13 +11,14 @@
 
   interface Status {
     state: 'running' | 'starting' | 'error', message: string | null, version: string, uptime_s: number, songs: number, devices: number,
-    addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, trusted_vpn?: string, port: number, start_with_os: boolean,
+    addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, trusted_vpn?: string, away_days?: number, port: number, start_with_os: boolean,
     update: { available: boolean, version: string | null }
   }
   let scanning = $state(false)
   let s: Status | null = $state(null)
   let problem = $state('')
   let note = $state('')
+  let awayDays = $state<number | undefined>(undefined)
   let vpn = $state<string | undefined>(undefined)
   let port = $state('')
   let copied = $state('')
@@ -61,7 +62,7 @@
     return () => { clearInterval(t); stop() }
   })
 
-  async function set(patch: Partial<{ start_with_os: boolean, lan_enabled: boolean, require_lan_code: boolean, trusted_vpn: string, port: number }>) {
+  async function set(patch: Partial<{ start_with_os: boolean, lan_enabled: boolean, require_lan_code: boolean, trusted_vpn: string, away_days: number, port: number }>) {
     note = ''
     try { await call('server', 'set_launcher', patch); await load() } catch (e) { note = (e as Error).message }
   }
@@ -152,6 +153,20 @@
               if (range === undefined) return
               await set({ trusted_vpn: range })
               if (s?.trusted_vpn === range) vpn = undefined
+            }}>Save</button>
+        </div>
+      {/if}
+      {#if typeof s.away_days === 'number'}
+        <label for="away-days"><b>Days away from home</b><small>When remote access is on, paired devices can sync and stream for 1–365 days after their last sync on your LAN or trusted VPN.</small></label>
+        <div class="row">
+          <input id="away-days" class="amp-field port" type="number" min="1" max="365" step="1"
+            value={awayDays ?? s.away_days} oninput={e => awayDays = e.currentTarget.valueAsNumber} />
+          <button class="amp-btn" disabled={awayDays === undefined || !Number.isInteger(awayDays) || awayDays < 1 || awayDays > 365 || awayDays === s.away_days}
+            onclick={async () => {
+              const days = awayDays
+              if (days === undefined) return
+              await set({ away_days: days })
+              if (s?.away_days === days) awayDays = undefined
             }}>Save</button>
         </div>
       {/if}
