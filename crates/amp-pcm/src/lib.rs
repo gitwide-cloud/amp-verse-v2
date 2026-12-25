@@ -21,6 +21,28 @@ pub fn filter_hz(filter: f32) -> f32 {
     }
 }
 
+/// Use the underlying audio extension as a decoder hint without renaming a download.
+pub fn audio_name(path: &Path) -> &Path {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("download"))
+        && let Some(stem) = path.file_stem()
+        && let inner = Path::new(stem)
+        && inner
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "mp3" | "wav" | "m4a" | "m4b" | "ogg" | "opus" | "flac"
+                )
+            })
+    {
+        return inner;
+    }
+    path
+}
+
 pub fn decode(path: &Path) -> Result<Vec<f32>, String> {
     let mut song = Vec::new();
     blocks(path, 0., |samples, _| {
@@ -43,7 +65,7 @@ pub fn blocks(
     let file = File::open(path).map_err(|_| "Cannot open this song.")?;
     source_blocks(
         Box::new(file),
-        path.extension().and_then(|e| e.to_str()),
+        audio_name(path).extension().and_then(|e| e.to_str()),
         seconds,
         emit,
     )
@@ -233,7 +255,7 @@ pub fn opened(path: &Path) -> Result<Opened, String> {
     let file = File::open(path).map_err(|_| INVALID)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+    if let Some(ext) = audio_name(path).extension().and_then(|s| s.to_str()) {
         hint.with_extension(ext);
     }
     if let Ok(mut media) = get_probe().format(

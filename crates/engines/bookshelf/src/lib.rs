@@ -604,8 +604,11 @@ mod tests {
         let mut wav=b"RIFF\xa4\x3e\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x80\x3e\0\0".to_vec();
         wav.resize(16044, 0);
         for i in 1..=12 {
-            std::fs::write(dir.join(format!("Part {i}.wav")), &wav).unwrap();
+            let suffix = if i == 2 { ".DOWNLOAD" } else { "" };
+            std::fs::write(dir.join(format!("Part {i}.wav{suffix}")), &wav).unwrap();
         }
+        std::fs::write(dir.join("Bad.mp3.download"), b"partial").unwrap();
+        std::fs::write(dir.join("Part 1.wav.download"), &wav).unwrap();
         std::fs::write(dir.join("Locked.aax"), []).unwrap();
         let fake = Arc::new(FakeCore::default());
         let ctx = fake.ctx("bookshelf".parse().unwrap(), tmp.path().join("profile"));
@@ -620,6 +623,16 @@ mod tests {
         let b = rows.iter().find(|r| r["locked"] == false).unwrap();
         assert_eq!(b["visibility"], "private");
         assert_eq!(b["files"], 12);
+        assert!(
+            fake.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| event.data["skipped"] == "Bad.mp3.download")
+        );
+        let wrapped = dir.join("Part 2.wav.DOWNLOAD");
+        assert!(amp_pcm::decode(&wrapped).is_ok());
+        assert_eq!(std::fs::read(wrapped).unwrap(), wav);
         let id = &b["id"];
         shelf
             .call("set_position", json!({"id":id,"position":4}), &ctx)

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { installed } from '../lib/modules.svelte'
+  import { dj } from '../lib/dj.svelte'
   import { Dialog, HoldButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { songInfos, type SongInfo } from '../lib/songs'
@@ -184,6 +186,18 @@
   }
   const listMenu = (): MenuItem[] => [
     { label: 'Play', onselect: () => play() },
+    ...(installed.engines.has('dj') && installed.engines.has('dj.ai') ? [{
+      label: 'Send to DJ', onselect: () => act(async () => {
+        if (!selected) return
+        const playlist = selected.id
+        await call('dj.ai', 'start', { playlist_id: playlist, energy_style: dj.prefs.style })
+        dj.setPrefs({ playlist })
+        location.hash = '/dj'
+      })
+    }] : []),
+    ...(installed.engines.has('lab') ? [{
+      label: 'Send to Lab', onselect: () => { if (selected) location.hash = '/lab/playlist/' + encodeURIComponent(selected.id) }
+    }] : []),
     ...(kind === 'crate' ? [
       { label: 'Add a playlist…', divider: true, onselect: () => (dialog = 'addlist') },
       { label: 'Reset plays', onselect: resetPlays },
