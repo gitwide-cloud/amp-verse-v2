@@ -1,6 +1,6 @@
 [package]
 name = "amp-package-dj"
-version = "2.0.0-alpha.49"
+version = "2.0.0-alpha.50"
 edition = "2024"
 publish = false
 
