@@ -89,6 +89,7 @@ pub struct RecordPlay {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct Summary {
+    pub kind: String,
     pub id: String,
     pub name: String,
     pub smart: bool,
@@ -118,12 +119,52 @@ pub struct SetOptions {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct Details {
+    #[serde(rename = "crate", skip_serializing_if = "Option::is_none")]
+    #[ts(optional, rename = "crate")]
+    pub crate_info: Option<CrateInfo>,
     #[serde(default)]
     pub options: Options,
     pub total: usize,
     pub playlist: Summary,
     pub song_ids: Vec<String>,
     pub filters: Vec<Filter>,
+}
+#[derive(Deserialize, Serialize, TS)]
+#[serde(tag = "type")]
+pub enum Entry {
+    Song { id: String },
+    Playlist { id: String },
+}
+#[derive(Deserialize, Serialize, TS)]
+pub enum AutoReset {
+    Off,
+    WhenFinished,
+    NextDay,
+}
+#[derive(Deserialize, Serialize, TS)]
+pub struct CrateInfo {
+    pub entries: Vec<Entry>,
+    pub played: std::collections::BTreeMap<String, u32>,
+    pub play_limit: u32,
+    pub auto_reset: AutoReset,
+    pub last_reset: Option<i64>,
+    pub remaining: usize,
+    pub total: usize,
+}
+#[derive(Deserialize, Serialize, TS)]
+pub struct CrateAddPlaylist {
+    pub id: String,
+    pub playlist_id: String,
+    #[ts(optional)]
+    pub position: Option<usize>,
+}
+#[derive(Deserialize, Serialize, TS)]
+pub struct CrateSettings {
+    pub id: String,
+    #[ts(optional)]
+    pub play_limit: Option<u32>,
+    #[ts(optional)]
+    pub auto_reset: Option<AutoReset>,
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct Changed {

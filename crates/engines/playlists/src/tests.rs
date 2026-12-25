@@ -288,3 +288,112 @@ async fn mixed_playlists_keep_server_order_and_local_path_identity() {
         1
     );
 }
+
+#[tokio::test]
+async fn shared_smart_list_filters_before_paging_and_playback() {
+    let (_dir, core, c) = fixture();
+    let saved = call(&c, "create_smart", json!({"name":"Mix","filters":[]})).await;
+    let id = saved["id"].clone();
+    let request = |method: &str| Request {
+        id: 1,
+        engine: "playlists".parse().unwrap(),
+        origin: Origin::Engine {
+            engine: "remote".parse().unwrap(),
+        },
+        method: method.into(),
+        params: json!({"id":id,"offset":1,"limit":1}),
+    };
+    {
+        let mut replies = core.replies.lock().unwrap();
+        replies.insert(
+            "library.match".into(),
+            Outcome::Ok(json!({"song_ids":["private","a","b"],"total":3})),
+        );
+        replies.insert(
+            "library.playlist_access".into(),
+            Outcome::Ok(json!({"lists":[id],"songs":["a","b"]})),
+        );
+    }
+    let page = dispatch(Playlists::default(), request("get"), &c)
+        .await
+        .unwrap();
+    assert_eq!(page["song_ids"], json!(["b"]));
+    assert_eq!(page["playlist"]["folder"], "");
+    assert_eq!(page["total"], 2);
+    let played = dispatch(Playlists::default(), request("play"), &c)
+        .await
+        .unwrap();
+    assert_eq!(played["song_ids"], json!(["a", "b"]));
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "playlist_access" && r.params["public_only"] == true)
+    );
+    core.replies.lock().unwrap().insert(
+        "library.playlist_access".into(),
+        Outcome::Ok(json!({"lists":[],"songs":[]})),
+    );
+    assert_eq!(
+        dispatch(Playlists::default(), request("get"), &c)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+}
+#[tokio::test]
+async fn crates_expand_live_smart_lists_and_never_expose_hidden_entries() {
+    let (_dir, core, c) = fixture();
+    let list = call(&c, "create_smart", json!({"name":"Secret","filters":[]})).await;
+    let saved = call(&c, "create_crate", json!({"name":"Party"})).await;
+    let id = saved["id"].clone();
+    assert_eq!(saved["kind"], "crate");
+    call(&c, "add", json!({"id":id,"song_ids":["a","b","a"]})).await;
+    call(
+        &c,
+        "crate_add_playlist",
+        json!({"id":id,"playlist_id":list["id"]}),
+    )
+    .await;
+    let request = |method: &str, origin| Request {
+        id: 1,
+        engine: "playlists".parse().unwrap(),
+        method: method.into(),
+        params: json!({"id":id,"playlist_id":id}),
+        origin,
+    };
+    assert!(
+        dispatch(
+            Playlists::default(),
+            request("crate_add_playlist", Origin::LocalUi),
+            &c
+        )
+        .await
+        .is_err()
+    );
+    for songs in [vec!["b", "c"], vec!["b", "c", "d"]] {
+        core.replies.lock().unwrap().insert(
+            "library.match".into(),
+            Outcome::Ok(json!({"song_ids":songs,"total":songs.len()})),
+        );
+        let page = call(&c, "get", json!({"id":id})).await;
+        assert_eq!(page["total"], songs.len() + 1);
+        assert_eq!(page["song_ids"][1], "b");
+    }
+    core.replies.lock().unwrap().insert(
+        "library.playlist_access".into(),
+        Outcome::Ok(json!({"lists":[],"songs":[]})),
+    );
+    let remote = Origin::Engine {
+        engine: "remote".parse().unwrap(),
+    };
+    assert_eq!(
+        dispatch(Playlists::default(), request("get", remote), &c)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+}

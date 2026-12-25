@@ -603,6 +603,15 @@ impl LibraryEngine {
                 Ok(self.enqueue(roots, ctx))
             }
             "default_visibility" => Ok(json!(self.index.privacy.default)),
+            "playlist_access" => {
+                if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="playlists") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Playlists may project shared items.",
+                    ));
+                }
+                self.playlist_access(p)
+            }
             "visibility_summary" => Ok(self.visibility_summary()),
             "set_default_visibility" => self.change_visibility(ctx, "set_visibility_default", p),
             "visibility_default" => Ok(json!({"visibility":self.index.privacy.default})),
@@ -786,9 +795,14 @@ impl LibraryEngine {
                     &query.unwrap_or_default(),
                     &sort.unwrap_or_default(),
                 );
-                let shared =
-                    matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
-                if shared {
+                let guest = matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"));
+                let shared = guest
+                    || matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
+                if guest {
+                    rows.retain(|(i, _)| {
+                        self.index.privacy.level(&self.index.locations[*i]) == Visibility::Public
+                    });
+                } else if shared {
                     rows.retain(|(i, _)| self.index.privacy.shared(&self.index.locations[*i]));
                 }
                 if let Some(skip) = skip {
@@ -817,6 +831,8 @@ impl LibraryEngine {
                 }))
             }
             "song" => {
+                let controller = p["controller"] == true
+                    && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="remote");
                 let SongParams { id } = parse(p)?;
                 if matches!(req.origin, Origin::LocalUi)
                     && let Some(row) = self.paired.song(&id)
@@ -825,6 +841,16 @@ impl LibraryEngine {
                 }
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
+                if matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"))
+                {
+                    if !self.index.privacy.shared(l)
+                        || (!controller && self.index.privacy.level(l) != Visibility::Public)
+                    {
+                        return Err(missing());
+                    }
+                    let row = self.index.row(i);
+                    return Ok(json!({"id":row.id,"title":row.title,"tags":{"artist":row.artist}}));
+                }
                 // Server uses song for both paired-device existence checks and streaming.
                 if matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server")
                     && !self.index.privacy.shared(l)
@@ -842,7 +868,7 @@ impl LibraryEngine {
             "artwork" => {
                 let Artwork { id, size } = parse(p)?;
                 let i = self.index.lookup(&id)?;
-                if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server")
+                if matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"server"|"remote"|"discord"))
                     && !self.index.privacy.shared(&self.index.locations[i])
                 {
                     return Err(missing());
@@ -1010,6 +1036,7 @@ impl Engine for LibraryEngine {
                 "song",
                 "default_visibility",
                 "set_default_visibility",
+                "playlist_access",
                 "visibility_summary",
                 "visibility_default",
                 "set_visibility",
@@ -1073,6 +1100,7 @@ impl Engine for LibraryEngine {
                         | "register_upload"
                         | "forget_upload"
                         | "skipped"
+                        | "playlist_access"
                         | "partner_catalog"
                         | "circle_catalog"
                         | "share_catalog"

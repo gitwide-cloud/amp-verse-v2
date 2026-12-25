@@ -73,6 +73,32 @@ impl LibraryEngine {
         }
         Ok(json!({"songs":songs,"total":total}))
     }
+    // Shared containers never confer access to the songs or lists they contain.
+    pub(super) fn playlist_access(&self, p: Value) -> Result<Value, ApiError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Access {
+            public_only: bool,
+            lists: Vec<String>,
+            songs: Vec<String>,
+        }
+        let Access {
+            public_only,
+            mut lists,
+            mut songs,
+        } = parse(p)?;
+        let visible = |level: Visibility| {
+            level == Visibility::Public || (!public_only && level == Visibility::Unlisted)
+        };
+        let policy = &self.index.privacy;
+        lists.retain(|id| visible(policy.playlists.get(id).copied().unwrap_or(policy.default)));
+        songs.retain(|id| {
+            self.index
+                .lookup(id)
+                .is_ok_and(|i| visible(policy.level(&self.index.locations[i])))
+        });
+        Ok(json!({"lists":lists,"songs":songs}))
+    }
     pub(super) fn visibility_summary(&self) -> Value {
         let mut public = 0;
         let mut private = 0;

@@ -168,6 +168,50 @@ async fn folder_scan_search_edit_and_reopen() {
         json!({"ids":[other],"visibility":"unlisted"}),
     )
     .await;
+    for (playlist, visibility) in [
+        ("playlist", "public"),
+        ("smart", "private"),
+        ("crate", "public"),
+    ] {
+        call(
+            &mut e,
+            &c,
+            "set_visibility",
+            json!({"playlist":playlist,"visibility":visibility}),
+        )
+        .await;
+    }
+    let project = |public_only: bool| {
+        e.playlist_access(json!({"public_only":public_only,"lists":["playlist","smart","crate","default"],"songs":[id,other,e.index.locations[2].id,"unknown",id]})).unwrap()
+    };
+    assert_eq!(
+        project(true),
+        json!({"lists":["playlist","crate"],"songs":[id,id]})
+    );
+    assert_eq!(
+        project(false),
+        json!({"lists":["playlist","crate","default"],"songs":[id,other,id]})
+    );
+    assert_eq!(
+        visibility::Policy::load(&c).unwrap().playlists["smart"],
+        Visibility::Private
+    );
+    let guest = |method: &str, params| Request {
+        id: 2,
+        engine: "library".parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::Engine {
+            engine: "remote".parse().unwrap(),
+        },
+    };
+    let search = e
+        .run(guest("songs", json!({"offset":0,"limit":100})), &c)
+        .await
+        .unwrap();
+    assert_eq!(search["total"], 1);
+    assert_eq!(search["songs"][0]["path"], "");
+    assert!(e.run(guest("song", json!({"id":other})), &c).await.is_err());
     let partner = e
         .audience_page(false, json!({"offset":0,"limit":10}))
         .unwrap();
@@ -837,11 +881,9 @@ async fn visibility_batch_is_atomic_and_announces_once() {
             )
             .is_err()
     );
-    assert!(
-        !engine
-            .index
-            .privacy
-            .shared(&engine.index.locations[engine.index.lookup(&ids[0]).unwrap()])
+    assert_eq!(
+        engine.index.privacy.songs.get(&ids[0]),
+        Some(&Visibility::Private)
     );
 }
 
