@@ -128,7 +128,7 @@ fn write_m4a(input: &Path, out: &mut File, kbps: u32, stop: &AtomicBool) -> Resu
         compatible_brands: vec![brand, "isom".parse().map_err(|_| ENCODE_ERROR)?],
         timescale: RATE,
     };
-    let mut writer = Mp4Writer::write_start(out, &config).map_err(|_| WRITE_ERROR)?;
+    let mut writer = Mp4Writer::write_start(&mut *out, &config).map_err(|_| WRITE_ERROR)?;
     let mut track = TrackConfig::from(AacConfig {
         bitrate: kbps * 1000,
         ..Default::default()
@@ -165,7 +165,46 @@ fn write_m4a(input: &Path, out: &mut File, kbps: u32, stop: &AtomicBool) -> Resu
     if timestamp == 0 {
         return Err(ENCODE_ERROR.into());
     }
-    writer.write_end().map_err(|_| WRITE_ERROR.to_string())
+    writer.write_end().map_err(|_| WRITE_ERROR)?;
+    // mp4 0.14 writes a zero-length SLConfigDescriptor. ISO/IEC 14496-14
+    // requires predefined=2. Correct only our own muxer's final metadata.
+    complete_mp4_descriptor(out).map_err(|_| WRITE_ERROR.to_string())
+}
+
+fn complete_mp4_descriptor(out: &mut File) -> std::io::Result<()> {
+    use std::io::{ErrorKind::InvalidData, Read, SeekFrom};
+    out.seek(SeekFrom::Start(24))?;
+    let mut header = [0u8; 16];
+    out.read_exact(&mut header)?;
+    if &header[4..8] != b"mdat" {
+        return Err(InvalidData.into());
+    }
+    let size = u32::from_be_bytes(header[..4].try_into().unwrap());
+    let media_size = if size == 1 {
+        u64::from_be_bytes(header[8..].try_into().unwrap())
+    } else {
+        u64::from(size)
+    };
+    let start = 24u64.checked_add(media_size).ok_or(InvalidData)?;
+    // The pinned single-track writer puts esds in the fixed moov prefix,
+    // before variable-length sample tables. Require its exact AAC-LC profile
+    // and reserved descriptor layout. No media or chunk offsets are moved.
+    out.seek(SeekFrom::Start(start))?;
+    let mut prefix = [0u8; 512];
+    let n = out.metadata()?.len().saturating_sub(start).min(512) as usize;
+    out.read_exact(&mut prefix[..n])?;
+    if n < 8 || &prefix[4..8] != b"moov" {
+        return Err(InvalidData.into());
+    }
+    let offset = prefix[..n]
+        .windows(39)
+        .position(|atom| {
+            atom.starts_with(b"\x00\x00\x00\x27esds\x00\x00\x00\x00\x03\x19")
+                && atom.ends_with(&[5, 2, 0x11, 0x90, 6, 0, 0])
+        })
+        .ok_or(InvalidData)?;
+    out.seek(SeekFrom::Start(start + offset as u64 + 37))?;
+    out.write_all(&[1, 2])
 }
 
 #[cfg(test)]
@@ -214,7 +253,7 @@ mod tests {
             } else {
                 assert_eq!(&bytes[4..12], b"ftypM4A ");
             }
-            let pcm = amp_pcm::decode(&dst).unwrap();
+            let pcm = amp_pcm::decode(&dst).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(
                 (94500..105600).contains(&pcm.len()),
                 "{name} decoded {} samples",
