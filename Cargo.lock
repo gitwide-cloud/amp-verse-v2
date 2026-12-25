@@ -585,8 +585,12 @@ name = "amp-package-remote"
 version = "2.0.0-alpha.49"
 dependencies = [
  "amp-discord",
+ "amp-process",
  "amp-remote",
  "amp-standalone",
+ "dbus",
+ "rustix",
+ "tempfile",
 ]
 
 [[package]]

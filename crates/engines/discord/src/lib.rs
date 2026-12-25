@@ -44,6 +44,15 @@ pub trait Vault: Send + Sync {
 pub struct OsVault;
 impl OsVault {
     fn entry() -> Result<keyring::Entry, ApiError> {
+        #[cfg(target_os = "linux")]
+        if std::env::var("AMP_ADDON_ID").as_deref() == Ok("remote")
+            && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
+        {
+            return Err(ApiError::new(
+                ErrorCode::Failed,
+                "Start Remote in a Linux user session with an available Secret Service vault.",
+            ));
+        }
         keyring::Entry::new("cloud.gitwide.ampverse.discord", "bot").map_err(|_| failed())
     }
 }
