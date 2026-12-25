@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop_host;
 mod taskbar;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod updates;

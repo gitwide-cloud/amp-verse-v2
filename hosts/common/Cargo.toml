@@ -6,6 +6,7 @@ edition = "2024"
 
 [features]
 default = ["full"]
+desktop-host = ["dep:amp-server-engine"]
 lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-ui", "dep:amp-skins", "dep:amp-stems"]
 dj = ["lite", "dep:amp-dj", "dep:amp-dj-ai"]
 lab = ["lite", "dep:amp-lab"]

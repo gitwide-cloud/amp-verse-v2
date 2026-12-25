@@ -22,7 +22,7 @@ image = { version="0.25", default-features=false, features=["png"] }
 amp-api = { path = "../../crates/amp-api" }
 amp-core = { path = "../../crates/amp-core" }
 tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "signal"] }
-amp-common = { path = "../common", default-features = false }
+amp-common = { path = "../common", default-features = false, features = ["desktop-host"] }
 tauri = { version = "2", features = [] }
 
 [build-dependencies]
