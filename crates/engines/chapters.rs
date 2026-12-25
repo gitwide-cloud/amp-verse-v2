@@ -17,7 +17,12 @@ pub(super) fn embedded(path: &Path, seconds: f64) -> Marks {
             let size = f.metadata().map(|m| m.len()).unwrap_or_default();
             mp4(&mut f, size, 0, &mut 4096)
         }
-        "mp3" => id3(&mut f),
+        "mp3" => id3(&mut f).map(|chapters| {
+            chapters
+                .into_iter()
+                .map(|(start, title, _)| (start, title))
+                .collect()
+        }),
         _ => None,
     }
     .unwrap_or_default();
@@ -106,7 +111,8 @@ fn frame<'a>(data: &mut &'a [u8], sync: bool) -> Option<([u8; 4], &'a [u8])> {
     *data = rest;
     Some((name, if flags[1] == 0 { frame } else { &[] }))
 }
-fn id3(f: &mut impl Read) -> Option<Marks> {
+type TimedMarks = Vec<(f64, String, Option<f64>)>;
+pub(super) fn id3(f: &mut impl Read) -> Option<TimedMarks> {
     let h = bytes::<10>(f)?;
     if &h[..3] != b"ID3" || !matches!(h[3], 3 | 4) || h[5] & 0xc0 != 0 {
         return None;
@@ -125,7 +131,9 @@ fn id3(f: &mut impl Read) -> Option<Marks> {
         }
         let mut info = p.get(p.iter().position(|b| *b == 0)? + 1..)?;
         let start = u32::from_be_bytes(bytes(&mut info)?) as f64 / 1000.;
-        bytes::<12>(&mut info)?;
+        let end = u32::from_be_bytes(bytes(&mut info)?);
+        let end = (end != 0 && end != u32::MAX).then_some(end as f64 / 1000.);
+        bytes::<8>(&mut info)?;
         while let Some((key, text)) = frame(&mut info, h[3] == 4) {
             if &key != b"TIT2" || text.is_empty() || text.len() > 4096 {
                 continue;
@@ -148,7 +156,11 @@ fn id3(f: &mut impl Read) -> Option<Marks> {
                 }
                 _ => continue,
             };
-            marks.push((start, title.trim_matches(['\0', '\u{feff}']).to_string()));
+            marks.push((
+                start,
+                title.trim_matches(['\0', '\u{feff}']).to_string(),
+                end,
+            ));
             break;
         }
         if marks.len() >= 4096 {
@@ -193,6 +205,6 @@ mod tests {
         let mut buf = b"ID3\x04\0\0\0\0\0\x28CHAP\0\0\0\x1e\0\0c\0\0\0\x03\xe8".to_vec();
         buf.extend([0; 12]);
         buf.extend(b"TIT2\0\0\0\x02\0\0\x03A");
-        assert_eq!(id3(&mut &buf[..]).unwrap(), vec![(1., "A".into())]);
+        assert_eq!(id3(&mut &buf[..]).unwrap(), vec![(1., "A".into(), None)]);
     }
 }

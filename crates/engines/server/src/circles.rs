@@ -1,5 +1,6 @@
 //! Local Circles database and a deliberately narrow public playlist projection.
 //! Persist references, never song snapshots. Every read rechecks visibility.
+pub mod transport;
 use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,16 @@ struct Song {
     duration_ms: u64,
 }
 
+impl Song {
+    fn valid(&self) -> bool {
+        label(&self.title)
+            && (self.artist.is_empty() || label(&self.artist))
+            && self.audio_hash.len() == 16
+            && self.audio_hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && (1..=86_400_000).contains(&self.duration_ms)
+    }
+}
+
 async fn projection(ctx: &Ctx, playlist: &str, item: &str, at: i64) -> Result<Value> {
     let data = ok(ctx
         .ask(
@@ -134,13 +145,7 @@ async fn projection(ctx: &Ctx, playlist: &str, item: &str, at: i64) -> Result<Va
     if songs.len() > ids.len() {
         return Err(bad());
     }
-    songs.retain(|s| {
-        label(&s.title)
-            && (s.artist.is_empty() || label(&s.artist))
-            && s.audio_hash.len() == 16
-            && s.audio_hash.bytes().all(|b| b.is_ascii_hexdigit())
-            && (1..=86_400_000).contains(&s.duration_ms)
-    });
+    songs.retain(Song::valid);
     if songs.is_empty() {
         return Err(missing());
     }
@@ -184,6 +189,7 @@ async fn run(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
     let info = get(&db, circle)?;
     let reply = match method {
         "leave" => {
+            transport::connector::enrollment::forget(&db, circle)?;
             db.execute("DELETE FROM circles WHERE id=?", [circle])
                 .map_err(database)?;
             json!({})

@@ -209,15 +209,20 @@ impl Podcasts {
             AdMode::On => true,
         }
     }
+    fn cached(&self, id: &str) -> Option<&crate::ads::Analysis> {
+        let digest = self.data.cache.digest(id)?;
+        self.data.analysis.get(id).filter(|a| a.current(digest))
+    }
     fn segments(&self, id: &str) -> Vec<AdSegment> {
-        let Some(a) = self.data.analysis.get(id) else {
+        let Some(a) = self.cached(id) else {
             return vec![];
         };
         let show = self.show(id);
         crate::ads::segments(
             a,
-            self.data.analysis.iter().filter_map(|(k, other)| {
-                (k != id && show.is_some() && self.show(k) == show).then_some(other)
+            self.data.analysis.keys().filter_map(|k| {
+                self.cached(k)
+                    .filter(|_| k != id && show.is_some() && self.show(k) == show)
             }),
         )
     }
@@ -245,7 +250,7 @@ impl Podcasts {
             .data
             .analysis
             .get(&e.id)
-            .is_some_and(|a| a.digest == digest)
+            .is_some_and(|a| a.current(digest))
         {
             return;
         }
@@ -323,9 +328,10 @@ impl Podcasts {
                     return Err(bad());
                 }
                 let id = p["episode"].as_str().ok_or_else(bad)?.to_owned();
-                let a: crate::ads::Analysis = parse(p["analysis"].clone())?;
+                let mut a: crate::ads::Analysis = parse(p["analysis"].clone())?;
                 if self.data.cache.digest(&id) == Some(a.digest) {
                     let mut state = self.data.clone();
+                    a.keep_cues(state.analysis.get(&id));
                     state.analysis.insert(id.clone(), a);
                     self.commit(ctx, state, vec![id]).await?;
                     self.refresh_ads(ctx).await;
@@ -340,17 +346,19 @@ impl Podcasts {
                     .data
                     .analysis
                     .get(&episode)
-                    .is_none_or(|a| a.digest != digest)
+                    .is_none_or(|a| !a.current(digest))
                 {
                     if !self.data.cache.contains(&path, &episode) {
                         return Err(missing());
                     }
-                    let analysis = crate::ads::analyze(e, path, digest)
+                    let mut analysis = crate::ads::analyze(e, path, digest)
                         .await
                         .ok_or_else(failed)?;
                     let mut state = self.data.clone();
+                    analysis.keep_cues(state.analysis.get(&episode));
                     state.analysis.insert(episode.clone(), analysis);
                     self.commit(ctx, state, vec![episode.clone()]).await?;
+                    self.refresh_ads(ctx).await;
                 }
                 return Ok(json!(self.segments(&episode)));
             }
@@ -469,8 +477,7 @@ impl Podcasts {
                 let path = self.ensure(ctx, &e).await?;
                 let early = if req.method == "play"
                     && self.enabled(&episode)
-                    && self.data.analysis.get(&episode).map(|a| a.digest)
-                        != self.data.cache.digest(&episode)
+                    && self.cached(&episode).is_none()
                 {
                     let local = path.clone();
                     let source = e.clone();
