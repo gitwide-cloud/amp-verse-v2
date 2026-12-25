@@ -132,6 +132,11 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
     .await
 }
 
+fn discord_granted(params: &Value) -> bool {
+    params["grants"].as_array().is_some_and(|grants| {
+        grants.iter().any(|g| g == "discord") && grants.iter().any(|g| g == "net.internet")
+    })
+}
 fn transcript_granted(params: &Value) -> bool {
     params["grants"]
         .as_array()
@@ -159,6 +164,7 @@ async fn exchange(
         return Err(invalid());
     }
     let mut can_send_transcript = transcript_granted(&hello.params);
+    let mut can_connect_discord = discord_granted(&hello.params);
     let (core, mut calls_rx) = start(dir, &manifest, engines).await?;
     let mut events = core.subscribe();
     let mut pending = std::collections::BTreeMap::<u64, oneshot::Sender<Outcome>>::new();
@@ -187,6 +193,16 @@ async fn exchange(
            r.engine=target.parse().map_err(|_|invalid())?;
            r.method=method.to_owned();
            let router=core.clone();
+           if target=="discord" && r.method=="connect" {
+               // Serialize this decision with grant revocation on the same pipe.
+               let reply=if can_connect_discord{
+                   router.request(r,Origin::LocalUi).await
+               }else{
+                   Reply{id:r.id,outcome:Outcome::error(ErrorCode::Denied,"Allow Discord and internet access before connecting.")}
+               };
+               send(&mut output,&Envelope::Reply(reply)).await?;
+               continue;
+           }
            // The host checks explicit caller identities before mapping private
            // exports. Ordinary public method names never elevate a caller.
            let origin = if id=="podcasts" && r.method=="internal.transcript_ready" {
@@ -204,6 +220,14 @@ async fn exchange(
         Envelope::Reply(reply)=>{if let Some(wait)=pending.remove(&reply.id){let _=wait.send(reply.outcome);}}
         Envelope::Announcement(event) if event.engine.as_str()=="addons" && event.topic=="addons.grants"=>{
             can_send_transcript=transcript_granted(&event.data);
+            let new_grant=discord_granted(&event.data);
+            if id=="remote" && can_connect_discord && !new_grant {
+                let req=Request{id:0,engine:"discord".parse().map_err(|_|invalid())?,method:"disconnect".into(),origin:Origin::LocalUi,params:json!({})};
+                if !matches!(core.request(req,Origin::LocalUi).await.outcome,Outcome::Ok(_)|Outcome::Error(ApiError{code:ErrorCode::NotInstalled,..})){
+                    return Err(invalid());
+                }
+            }
+            can_connect_discord=new_grant;
         }
         Envelope::Announcement(_)=>{}
         _=>return Err(invalid()),

@@ -11,6 +11,12 @@ impl Engine for Fixture {
             module: None,
             methods: if self.0 == "bookshelf" {
                 vec![MethodSpec::local("probe")]
+            } else if self.0 == "discord" {
+                vec![
+                    MethodSpec::local("connect"),
+                    MethodSpec::local("disconnect"),
+                    MethodSpec::local("gateway_status"),
+                ]
             } else {
                 vec![podcast_cues::spec()]
             },
@@ -23,6 +29,14 @@ impl Engine for Fixture {
         Ok(())
     }
     async fn handle(&mut self, request: Request, ctx: &Ctx) -> Outcome {
+        if self.0 == "discord" {
+            if request.method != "gateway_status" {
+                ctx.settings()
+                    .set(json!({"active":request.method=="connect"}))
+                    .unwrap();
+            }
+            return Outcome::Ok(ctx.settings().get()["active"].clone());
+        }
         if self.0 == "bookshelf" {
             ctx.ask("podcasts", podcast_cues::METHOD, request.params)
                 .await
@@ -78,7 +92,9 @@ async fn remote_round_trip() {
     let (read, write) = tokio::io::split(child);
     let job = tokio::spawn(exchange(
         "remote",
-        vec![|| Box::new(amp_remote::Remote::default())],
+        vec![|| Box::new(amp_remote::Remote::default()), || {
+            Box::new(Fixture("discord"))
+        }],
         tmp.path().join("remote"),
         serde_json::from_str(include_str!("../../../addons/remote/addon.json")).unwrap(),
         read,
@@ -98,6 +114,46 @@ async fn remote_round_trip() {
     .await
     .unwrap();
     assert!(matches!(response(&mut input, 1).await, Outcome::Ok(_)));
+    send(
+        &mut output,
+        &frame(15, "remote", "discord.connect", json!({"guild":"45"})),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(response(&mut input,15).await,Outcome::Error(e) if e.code==ErrorCode::Denied));
+    for (seq, names) in [
+        (1, vec!["discord", "net.internet"]),
+        (2, vec!["discord"]),
+        (3, vec!["discord", "net.internet"]),
+        (4, vec!["net.internet"]),
+    ] {
+        send(
+            &mut output,
+            &Envelope::Announcement(Announcement {
+                engine: "addons".parse().unwrap(),
+                topic: "addons.grants".into(),
+                seq,
+                data: json!({"grants":names}),
+            }),
+        )
+        .await
+        .unwrap();
+        let method = if seq % 2 == 1 {
+            "discord.connect"
+        } else {
+            "discord.gateway_status"
+        };
+        send(
+            &mut output,
+            &frame(seq + 20, "remote", method, json!({"guild":"45"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            response(&mut input, seq + 20).await,
+            Outcome::Ok(json!(seq % 2 == 1))
+        );
+    }
     let command = |engine: &str, method: &str| json!({"controller":true,"ip":"127.0.0.1","command":{"engine":engine,"method":method,"params":{"id":"mix"}}});
     for (id, method, p) in [
         (2, "apply_control", command("player", "pause")),

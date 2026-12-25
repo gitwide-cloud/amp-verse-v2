@@ -143,6 +143,30 @@
       "callers": []
     },
     {
+      "name": "discord.connect",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "discord.disconnect",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "discord.gateway_status",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
       "name": "discord.pair_code",
       "params": {
         "type": "object"

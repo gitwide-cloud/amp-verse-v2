@@ -1,7 +1,9 @@
 pub mod gateway;
+mod transport;
 use amp_engine_sdk::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 use ts_rs::TS;
 fn bad() -> ApiError {
     ApiError::new(ErrorCode::BadParams, "Check the request parameters.")
@@ -33,6 +35,9 @@ pub struct PairCode {
     pub expires_in: u32,
 }
 pub trait Vault: Send + Sync {
+    fn load(&self) -> Result<String, ApiError> {
+        Err(denied())
+    }
     fn store(&self, token: &str) -> Result<(), ApiError>;
     fn clear(&self) -> Result<(), ApiError>;
 }
@@ -43,6 +48,14 @@ impl OsVault {
     }
 }
 impl Vault for OsVault {
+    fn load(&self) -> Result<String, ApiError> {
+        Self::entry()?.get_password().map_err(|_| {
+            ApiError::new(
+                ErrorCode::Failed,
+                "Set the bot credential in the OS vault before connecting.",
+            )
+        })
+    }
     fn store(&self, token: &str) -> Result<(), ApiError> {
         Self::entry()?.set_password(token).map_err(|_| failed())
     }
@@ -53,15 +66,18 @@ impl Vault for OsVault {
         }
     }
 }
+type Invitation = Arc<Mutex<Option<(String, Instant, u8)>>>;
 pub struct Discord {
-    vault: Box<dyn Vault>,
-    invite: Option<(String, Instant, u8)>,
+    vault: Arc<dyn Vault>,
+    invite: Invitation,
+    connection: Option<transport::Connection>,
 }
 impl Default for Discord {
     fn default() -> Self {
         Self {
-            vault: Box::new(OsVault),
-            invite: None,
+            vault: Arc::new(OsVault),
+            invite: Default::default(),
+            connection: None,
         }
     }
 }
@@ -77,13 +93,18 @@ impl Discord {
         code: &str,
         token: &str,
     ) -> Result<(), ApiError> {
-        let (key, deadline, tries) = self.invite.take().ok_or_else(denied)?;
+        let (key, deadline, tries) = self
+            .invite
+            .lock()
+            .map_err(|_| failed())?
+            .take()
+            .ok_or_else(denied)?;
         if deadline <= Instant::now() || !id(guild) || token.trim().is_empty() {
             return Err(denied());
         }
         if code != key {
             if tries > 1 {
-                self.invite = Some((key, deadline, tries - 1))
+                *self.invite.lock().map_err(|_| failed())? = Some((key, deadline, tries - 1))
             }
             return Err(denied());
         }
@@ -141,6 +162,12 @@ impl Discord {
     async fn run(&mut self, m: &str, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
         let mut s = ctx.settings().get();
         match m {
+            "connect" => self.connect(ctx, parse(p)?).await,
+            "disconnect" => {
+                self.disconnect().await;
+                Ok(Value::Null)
+            }
+            "gateway_status" => Ok(self.gateway_status()),
             "status" => {
                 let guild = s["guild"].as_str().map(str::to_owned);
                 Ok(json!(Status {
@@ -156,14 +183,16 @@ impl Discord {
                     "{:08}",
                     rand::Rng::gen_range(&mut rand::thread_rng(), 0..100000000u32)
                 );
-                self.invite = Some((code.clone(), Instant::now() + Duration::from_secs(300), 5));
+                *self.invite.lock().map_err(|_| failed())? =
+                    Some((code.clone(), Instant::now() + Duration::from_secs(300), 5));
                 Ok(json!(PairCode {
                     code,
                     expires_in: 300
                 }))
             }
             "unpair" => {
-                self.invite = None;
+                self.disconnect().await;
+                *self.invite.lock().map_err(|_| failed())? = None;
                 self.vault.clear()?;
                 s["guild"] = Value::Null;
                 s["roles"] = json!({});
@@ -196,6 +225,9 @@ impl Engine for Discord {
             methods: vec![
                 MethodSpec::local("pair_code"),
                 MethodSpec::local("status"),
+                MethodSpec::local("connect"),
+                MethodSpec::local("disconnect"),
+                MethodSpec::local("gateway_status"),
                 MethodSpec::local("unpair"),
                 MethodSpec::local("set_roles"),
             ],
@@ -215,7 +247,10 @@ impl Engine for Discord {
         }
     }
     async fn stop(&mut self) {
-        self.invite = None;
+        self.disconnect().await;
+        if let Ok(mut invite) = self.invite.lock() {
+            *invite = None;
+        }
     }
 }
 #[cfg(test)]

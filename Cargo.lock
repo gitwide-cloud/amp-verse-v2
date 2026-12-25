@@ -296,13 +296,18 @@ version = "2.0.0-alpha.14"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",
+ "futures-util",
  "keyring",
  "rand 0.8.8",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-native-tls",
+ "tokio-tungstenite",
  "ts-rs",
+ "zeroize",
 ]
 
 [[package]]
