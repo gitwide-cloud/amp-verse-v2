@@ -95,13 +95,36 @@ fn check(id: &str) -> Result<(), ApiError> {
     }
     Ok(())
 }
-fn save(ctx: &Ctx, id: &str, t: &Trial) -> Result<(), ApiError> {
+async fn save(ctx: &Ctx, id: &str, t: &Trial) -> Result<(), ApiError> {
     let mut tmp = tempfile::NamedTempFile::new_in(ctx.data_dir()).map_err(|_| failed())?;
     serde_json::to_writer(&mut tmp, t).map_err(|_| failed())?;
     tmp.as_file().sync_all().map_err(|_| failed())?;
-    tmp.persist(ctx.data_dir().join(format!("{id}.json")))
-        .map_err(|_| failed())?;
-    Ok(())
+    persist_trial(
+        tmp.into_temp_path(),
+        &ctx.data_dir().join(format!("{id}.json")),
+    )
+    .await
+}
+
+async fn persist_trial(tmp: tempfile::TempPath, path: &Path) -> Result<(), ApiError> {
+    // Windows SMB can briefly deny replacement after the prior read closes.
+    // Preserve the synced temp file and the previous trial across retries.
+    #[cfg(windows)]
+    let tmp = {
+        let mut pending = tmp;
+        for delay in [10, 20, 40, 80, 160] {
+            match pending.persist(path) {
+                Ok(()) => return Ok(()),
+                Err(e) if matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                    pending = e.path;
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                Err(_) => return Err(failed()),
+            }
+        }
+        pending
+    };
+    tmp.persist(path).map_err(|_| failed())
 }
 impl Capture {
     fn new(dir: &Path) -> Result<Self, ApiError> {
@@ -319,7 +342,8 @@ impl Lab {
                         votes: vec![],
                         heard: 0,
                     },
-                )?;
+                )
+                .await?;
                 Ok(json!(Test { test }))
             }
             "ab_test_vote" | "ab_test_results" | "ab_test_audio" => {
@@ -360,7 +384,7 @@ impl Lab {
                     let bit = if a { 1 } else { 2 };
                     if t.heard & bit == 0 {
                         t.heard |= bit;
-                        save(ctx, &test, &t)?;
+                        save(ctx, &test, &t).await?;
                     }
                     return Ok(audio);
                 }
@@ -377,7 +401,7 @@ impl Lab {
                         _ => return Err(bad()),
                     };
                     t.votes.push(if a ^ swap { "a" } else { "b" }.into());
-                    save(ctx, &test, &t)?;
+                    save(ctx, &test, &t).await?;
                 }
                 if t.votes.len() < n || m == "ab_test_vote" {
                     return Ok(
