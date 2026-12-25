@@ -23,6 +23,10 @@ export function build(source, cli, output) {
     const binary = join(target, 'release', id + (process.platform === 'win32' ? '.exe' : ''))
     const dest = join(work, 'stage')
     stage(dirname(folder), id, platform, binary, dest)
+    if (id === 'lab') {
+      execFileSync(process.execPath, [join(import.meta.dirname, 'narrator', 'build.mjs'), work, dest, platform],
+        { stdio: 'inherit' })
+    }
     const archive = join(work, job.name)
     execFileSync(cli, ['pack', dest, '--out', archive, '--catalog-id', id], { stdio: 'inherit' })
     execFileSync(cli, ['check', archive, '--catalog-id', id], { stdio: 'inherit' })

@@ -19,8 +19,6 @@ use std::{
 #[cfg(not(target_os = "android"))]
 pub mod audiobook;
 #[cfg(not(target_os = "android"))]
-pub mod voices;
-#[cfg(not(target_os = "android"))]
 pub mod document;
 mod editor;
 #[cfg(windows)]
@@ -28,6 +26,8 @@ pub mod m4b;
 mod names;
 #[cfg(not(target_os = "android"))]
 pub mod narration;
+#[cfg(not(target_os = "android"))]
+pub mod voices;
 pub use names::{RecordingInfo, RecordingSource, Rename};
 mod filters;
 pub use amp_lab_dsp::deck_filters;
