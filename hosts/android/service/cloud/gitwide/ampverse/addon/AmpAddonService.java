@@ -61,6 +61,23 @@ public final class AmpAddonService extends Service {
         } catch (Exception error) { return null; }
     }
 
+    private boolean sourceRequest(JSONObject request) {
+        String method = request.optString("method");
+        return "downloader".equals(request.optString("engine"))
+            && ("inspect_source".equals(method) || "add_source".equals(method));
+    }
+
+    private boolean labImport(JSONObject request) {
+        return "lab".equals(request.optString("engine")) && "import_download".equals(request.optString("method"));
+    }
+
+    private byte[] checkedDispatch(byte[] data) {
+        if (data == null || data.length > LIMIT) throw new IllegalArgumentException("too_large");
+        byte[] result = dispatch(data);
+        if (result == null) throw new IllegalArgumentException("too_large");
+        return result;
+    }
+
     @Override public IBinder onBind(Intent intent) {
         return new IAmpAddon.Stub() {
             public void subscribe(IAmpHost client) { checkCaller(); host = client; }
@@ -70,18 +87,42 @@ public final class AmpAddonService extends Service {
                 try (file) {
                     if (data == null || data.length > LIMIT) throw new IllegalArgumentException();
                     JSONObject request = new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
+                    if (sourceRequest(request) && getPackageName().endsWith(".downloader")) {
+                        if (file.getStatSize() > SourceArchive.LIMIT) throw new IllegalArgumentException();
+                        JSONObject params = request.getJSONObject("params");
+                        try (var input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(file)) {
+                            return SourceArchive.withFile(getCacheDir(), params.getString("path"), input, path -> {
+                                params.put("path", path);
+                                return checkedDispatch(request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            });
+                        }
+                    }
+                    if (labImport(request) && getPackageName().endsWith(".lab")) {
+                        if (file.getStatSize() > SourceArchive.AUDIO_LIMIT) throw new IllegalArgumentException();
+                        JSONObject params = request.getJSONObject("params");
+                        try (var input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(file)) {
+                            return SourceArchive.withAudio(getCacheDir(), params.getString("name"), input, path -> {
+                                params.put("path", path);
+                                return checkedDispatch(request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            });
+                        }
+                    }
                     if (!"dj".equals(request.getString("engine")) || !"load_file".equals(request.getString("method")))
                         throw new IllegalArgumentException();
                     request.getJSONObject("params").put("path", "/proc/self/fd/" + file.getFd());
                     return call(request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                } catch(Exception e) { throw new IllegalArgumentException("Cannot open selected audio"); }
+                } catch(Exception e) { throw new IllegalArgumentException("Cannot open selected file"); }
             }
             public byte[] call(byte[] data) {
                 checkCaller();
                 if (data == null || data.length > LIMIT) throw new IllegalArgumentException("too_large");
-                byte[] result = dispatch(data);
-                if (result == null) throw new IllegalArgumentException("too_large");
-                return result;
+                if (getPackageName().endsWith(".downloader") || getPackageName().endsWith(".lab")) {
+                    try {
+                        JSONObject request = new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
+                        if (sourceRequest(request) || labImport(request)) throw new SecurityException("Select the file in AMP Verse.");
+                    } catch (org.json.JSONException invalid) { throw new IllegalArgumentException("Invalid request"); }
+                }
+                return checkedDispatch(data);
             }
         };
     }

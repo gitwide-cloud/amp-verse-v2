@@ -322,6 +322,7 @@ dependencies = [
  "amp-engine-sdk",
  "amp-process",
  "async-trait",
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -329,6 +330,7 @@ dependencies = [
  "tokio",
  "ts-rs",
  "url",
+ "uuid",
  "zip",
 ]
 
@@ -508,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-downloader"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.42"
 dependencies = [
  "amp-downloader",
  "amp-standalone",
