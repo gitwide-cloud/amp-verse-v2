@@ -110,3 +110,9 @@ List results have items and total. Each item has device, id, kind, name and visi
 ## Android Library storage (pending host and server release)
 
 Add a Backed up marker only for exact copies verified with library.cleanup_preview. Distinguish waiting, matching recording, analyzed, and verified original. Settings → Storage should preview selection and bytes, then require hold-to-confirm for Free up space. Separate music and books. Use the dedicated Android system confirmation for originals, and a fresh verification for every deletion. Keep playlist records and playback history available when streaming. Show Keep on device for trips using full-quality originals. See the client backup section in ENGINE_API.md. No UI edits were made by Codex.
+
+### Background music streaming in Alpha 50
+
+Playing paired music warms the current track and up to four more queue entries, capped at 8 MiB per track in memory. Longer tracks can be partially cached. This is temporary buffering. Only explicit offline saves should show the offline badge. Compressed playback requests prefer 96 kbps on supported servers. Original quality remains available through playlist downloads.
+
+Keep the current song selected after an interruption. The decoder retries established reads for up to 75 seconds. Play resumes an interrupted song. Authorization is refreshed in the background. An explicit denial clears that source, and an unreachable server cannot extend cached access beyond 90 seconds after the last successful check. Cellular still needs a working route to the server.

@@ -962,6 +962,52 @@ Event `player.state` needs `player.read`. Its data matches the `player.state` re
 }
 ```
 
+#### `playlists.preview_source` - `library.read` - 120000 ms
+
+```json
+{
+  "params": {
+    "properties": {
+      "body": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "body"
+    ],
+    "type": "object"
+  },
+  "reply": {},
+  "params_example": {
+    "body": "#EXTM3U"
+  },
+  "reply_example": {}
+}
+```
+
+#### `playlists.import_source` - `playlists.write` - 120000 ms
+
+```json
+{
+  "params": {
+    "properties": {
+      "body": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "body"
+    ],
+    "type": "object"
+  },
+  "reply": {},
+  "params_example": {
+    "body": "#EXTM3U"
+  },
+  "reply_example": {}
+}
+```
+
 ### Permission catalog
 
 Permission names alone do not make a feature available. Screen rendering, file, display, streaming and media brokers are pending.

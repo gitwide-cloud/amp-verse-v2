@@ -1022,6 +1022,28 @@
           "permission": "playlists.read",
           "timeout_ms": 120000
         },
+        "import_source": {
+          "doc": {
+            "params": {
+              "properties": {
+                "body": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "body"
+              ],
+              "type": "object"
+            },
+            "params_example": {
+              "body": "#EXTM3U"
+            },
+            "reply": {},
+            "reply_example": {}
+          },
+          "permission": "playlists.write",
+          "timeout_ms": 120000
+        },
         "list": {
           "doc": {
             "params": {
@@ -1047,6 +1069,28 @@
             ]
           },
           "permission": "playlists.read",
+          "timeout_ms": 120000
+        },
+        "preview_source": {
+          "doc": {
+            "params": {
+              "properties": {
+                "body": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "body"
+              ],
+              "type": "object"
+            },
+            "params_example": {
+              "body": "#EXTM3U"
+            },
+            "reply": {},
+            "reply_example": {}
+          },
+          "permission": "library.read",
           "timeout_ms": 120000
         }
       },
