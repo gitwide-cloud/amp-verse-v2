@@ -167,6 +167,7 @@ mod tests {
         assert_eq!(p["_lists"][0]["ids"], json!(["a", "a"]));
         assert_eq!(p["playlists"][0]["tracks"], 3);
         let row = &p["_rows"][0];
+        apply::assert_roundtrip(row);
         assert_eq!(row["grids"], json!([0.25]));
         assert_eq!(row["bpm"], 124.);
         assert_eq!(row["key"], "Am");
