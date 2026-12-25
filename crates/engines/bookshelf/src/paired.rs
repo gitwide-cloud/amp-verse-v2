@@ -1,5 +1,7 @@
 //! Paired shelf. Only opaque book IDs and track indexes cross the network.
 use super::*;
+#[cfg(any(test, target_os = "android"))]
+mod cleanup;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     fs,
@@ -369,6 +371,34 @@ async fn download(c: &Ctx, server: &str, key: &str, saved: &mut Option<u64>) -> 
         local.push(json!({"path":path,"start":track["start"]}));
     }
     let tx = db.unchecked_transaction().map_err(fail)?;
+    let mut state = read_state(&tx, server, key)?;
+
+    if let Some(history) = state.as_object_mut().and_then(|s| s.remove("history")) {
+        if history["book"]["last_played"].as_u64().unwrap_or_default()
+            >= data["book"]["last_played"].as_u64().unwrap_or_default()
+        {
+            for field in ["position", "last_played", "finished", "speed"] {
+                if let Some(value) = history["book"].get(field) {
+                    data["book"][field] = value.clone();
+                }
+            }
+        }
+        if let Some(old) = history["bookmarks"].as_array() {
+            let mut marks = old.clone();
+            for mark in data["bookmarks"].as_array().into_iter().flatten() {
+                if let Some(local) = marks.iter_mut().find(|m| m["id"] == mark["id"]) {
+                    local["at"] = mark["at"].clone();
+                } else {
+                    marks.push(mark.clone());
+                }
+            }
+            data["bookmarks"] = json!(marks);
+        }
+        if let Some(chapters) = history.get("chapters") {
+            data["chapters"] = chapters.clone();
+        }
+    }
+
     let inserted = tx
         .execute(
             "INSERT OR IGNORE INTO books VALUES(?,?,?)",
@@ -378,7 +408,6 @@ async fn download(c: &Ctx, server: &str, key: &str, saved: &mut Option<u64>) -> 
     if inserted == 0 {
         return Err(bad());
     }
-    let mut state = read_state(&tx, server, key)?;
     state["got"] = json!(got);
     state["offline"] = json!("done");
     save(&tx, server, key, &state)?;
@@ -393,6 +422,8 @@ async fn download(c: &Ctx, server: &str, key: &str, saved: &mut Option<u64>) -> 
 
 #[derive(Default)]
 pub(super) struct Client {
+    #[cfg(any(test, target_os = "android"))]
+    cleanup: cleanup::Cleanup,
     source: String,
     pub(super) catalog: Vec<V>,
     queue: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -909,6 +940,91 @@ mod tests {
             );
         }
         assert_eq!(fake.offsets.lock().unwrap().len(), 10);
+
+        fake.offline
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let db = open(&c).unwrap();
+        let (mut metadata, tracks) = record(&db, &key).unwrap();
+        let managed = PathBuf::from(tracks[0]["path"].as_str().unwrap());
+        metadata["bookmarks"] = json!([{"id":"test","at":1.2,"note":"private fixture"}]);
+        metadata["book"]["position"] = json!(11);
+        metadata["book"]["last_played"] = json!(now() + 100);
+        db.execute(
+            "UPDATE books SET data=? WHERE id=?",
+            rusqlite::params![metadata.to_string(), key],
+        )
+        .unwrap();
+        let preview = shelf
+            .paired
+            .cleanup(&c, "cleanup_preview", &json!({"id":key}))
+            .unwrap();
+        shelf.paired.tasks.join_next().await.unwrap().unwrap();
+        let mut confirm = json!({"id":key,"job":preview["job"]});
+        assert_eq!(
+            shelf
+                .paired
+                .cleanup(&c, "cleanup_status", &confirm)
+                .unwrap()["state"],
+            "ready"
+        );
+        assert!(
+            shelf
+                .paired
+                .cleanup(&c, "cleanup_remove", &confirm)
+                .is_err()
+        );
+        confirm["confirm"] = json!(true);
+        let mut damaged = wav.clone();
+        damaged[100] ^= 1;
+        fs::write(&managed, &damaged).unwrap();
+        shelf
+            .paired
+            .cleanup(&c, "cleanup_remove", &confirm)
+            .unwrap();
+        shelf.paired.tasks.join_next().await.unwrap().unwrap();
+        assert_eq!(
+            shelf
+                .paired
+                .cleanup(&c, "cleanup_status", &confirm)
+                .unwrap()["state"],
+            "failed"
+        );
+        assert!(managed.is_file());
+        fs::write(&managed, &wav).unwrap();
+        let preview = shelf
+            .paired
+            .cleanup(&c, "cleanup_preview", &json!({"id":key}))
+            .unwrap();
+        shelf.paired.tasks.join_next().await.unwrap().unwrap();
+        assert!(
+            shelf
+                .paired
+                .cleanup(&c, "cleanup_remove", &confirm)
+                .is_err()
+        );
+        confirm["job"] = preview["job"].clone();
+        shelf
+            .paired
+            .cleanup(&c, "cleanup_remove", &confirm)
+            .unwrap();
+        shelf.paired.tasks.join_next().await.unwrap().unwrap();
+        assert_eq!(
+            shelf
+                .paired
+                .cleanup(&c, "cleanup_status", &confirm)
+                .unwrap()["state"],
+            "removed"
+        );
+        assert!(!managed.exists());
+        assert_eq!(fs::read(path).unwrap(), wav);
+        let state = read_state(&db, &server, &key).unwrap();
+        assert_eq!(state["offline"], "none");
+        assert_eq!(state["history"]["bookmarks"][0]["note"], "private fixture");
+        download(&c, &server, &key, &mut None).await.unwrap();
+        let (restored, _) = record(&db, &key).unwrap();
+        assert_eq!(restored["bookmarks"][0]["note"], "private fixture");
+        assert_eq!(restored["book"]["position"], 11);
+
         shelf.stop().await;
     }
 }
