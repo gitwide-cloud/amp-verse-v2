@@ -31,6 +31,7 @@ export type PartnerInvite = { address: string, code: string, certificate: string
 export type PartnerConnect = { text: string, } | { address: string, certificate: string, code: string, name?: string, };
 export type PartnerSet = { share?: PartnerShare, id: string, name?: string, sharing?: "on" | "paused", sync?: SyncSettings, receive_playlists?: boolean, tailscale?: string | null, };
 export type PartnerPlaylist = { id: string, name: string, kind: "playlist" | "smart" | "crate", songs: number, bytes: number, };
+export type PartnerFolder = { id: string, name: string, songs: number, bytes: number, };
 export type PartnerCatalog = { id: string, offset: number, limit: number, query?: string, };
 export type PartnerPage = { songs: Array<({id:string, title:string, artist:string|null, access:'request'} | Omit<import('./library').SongRow, 'path'>) & {have:'same'|'other_version'|'no'}>, total: number, seq: number, };
 export type AccessSong = { id: string, title: string, artist: string, };

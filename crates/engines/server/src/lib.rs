@@ -24,6 +24,8 @@ mod partner_mirror;
 #[cfg(not(target_os = "android"))]
 mod partner_plan;
 #[cfg(not(target_os = "android"))]
+mod partner_recovery;
+#[cfg(not(target_os = "android"))]
 mod partner_screen;
 #[cfg(not(target_os = "android"))]
 mod partner_send;
@@ -1241,9 +1243,9 @@ impl Server {
             "set_launcher" => self.set_launcher(ctx, p).await,
             #[cfg(not(target_os = "android"))]
             "partners" | "partner_invite" | "partner_connect" | "partner_unpair"
-            | "partner_set" | "partner_playlists" | "copy_estimate" | "playlist_targets"
-            | "send_playlist" | "access_requests" | "access_answer" | "access_ask"
-            | "partner_catalog" | "copy" | "jobs" | "job_control" | "copy_pause"
+            | "partner_set" | "partner_playlists" | "partner_folders" | "copy_estimate"
+            | "playlist_targets" | "send_playlist" | "access_requests" | "access_answer"
+            | "access_ask" | "partner_catalog" | "copy" | "jobs" | "job_control" | "copy_pause"
             | "copy_resume" | "copy_cancel" => self.partner_local(ctx, m, p).await,
             "device_invite" => Err(ApiError::new(
                 ErrorCode::NotImplemented,
@@ -1419,6 +1421,8 @@ impl Engine for Server {
                 #[cfg(not(target_os = "android"))]
                 "partner_playlists",
                 #[cfg(not(target_os = "android"))]
+                "partner_folders",
+                #[cfg(not(target_os = "android"))]
                 "partner_tick",
                 #[cfg(not(target_os = "android"))]
                 "copy_estimate",
@@ -1552,6 +1556,7 @@ impl Engine for Server {
             self.auth = Some(auth::Auth::open(&dir)?);
             #[cfg(not(target_os = "android"))]
             {
+                self.partner_jobs.recover(&ctx)?;
                 self.partner_poll = Some(partner_send::poll(ctx.clone()));
                 self.partner_timer = Some(partner_mirror::timer(ctx.clone()));
             }
