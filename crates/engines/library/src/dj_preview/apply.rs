@@ -71,8 +71,7 @@ fn desired(
         if include["colors"] == true {
             cue["color"] = marker["color"].clone();
         }
-        let matches =
-            |c: &Value| c["id"] == id || (number.is_some() && c["number"] == number.unwrap());
+        let matches = |c: &Value| c["id"] == id || number.is_some_and(|n| c["number"] == n);
         let manual = result["manual_cues"]
             .as_array()
             .unwrap()
@@ -184,7 +183,48 @@ impl LibraryEngine {
         Ok(())
     }
 
-    pub(crate) fn dj_write(&mut self, ctx: &Ctx, method: &str, p: Value) -> R<Value> {
+    fn collection_requests(&self, j: &Job, include: &Value) -> R<Vec<Value>> {
+        use sha2::{Digest, Sha256};
+        let mut out = vec![];
+        let mut keys = std::collections::HashSet::new();
+        for list in &j.lists {
+            let kind = list["kind"].as_str().ok_or_else(bad)?;
+            if include[kind] != true {
+                continue;
+            }
+            let mut req = list.clone();
+            let key = format!(
+                "{:x}",
+                Sha256::digest(json!([j.source, kind, list["name"]]).to_string().as_bytes())
+            );
+            if !keys.insert(key.clone()) {
+                return Err(ApiError::new(
+                    ErrorCode::BadParams,
+                    "Two DJ lists have the same name. Rename one before importing.",
+                ));
+            }
+            req["key"] = json!(key);
+            let mut tracks = Vec::new();
+            for id in list["ids"].as_array().ok_or_else(bad)? {
+                let i = self.index.lookup(id.as_str().ok_or_else(bad)?)?;
+                let loc = &self.index.locations[i];
+                if kind == "playlists" {
+                    if !req["root"].is_null() && req["root"] != json!(loc.root) {
+                        return Err(ApiError::new(
+                            ErrorCode::BadParams,
+                            "This playlist spans music folders. Import a single-folder playlist or a crate.",
+                        ));
+                    }
+                    req["root"] = json!(loc.root);
+                    tracks.push(&loc.relative);
+                }
+            }
+            req["tracks"] = json!(tracks);
+            out.push(req);
+        }
+        Ok(out)
+    }
+    pub(crate) async fn dj_write(&mut self, ctx: &Ctx, method: &str, p: Value) -> R<Value> {
         if self.scans.running() {
             return Err(ApiError::new(
                 ErrorCode::Busy,
@@ -198,6 +238,7 @@ impl LibraryEngine {
         let dir = ctx.data_dir().join("dj-imports");
         let path = dir.join(format!("{id}.json"));
         let undo = method == "dj_import_undo";
+        let completed = path.with_extension("done");
         let announce = |done: usize, total: usize, state: &str| {
             ctx.announce(
                 "library.dj_import",
@@ -220,6 +261,12 @@ impl LibraryEngine {
                 return Err(bad());
             }
             if path.try_exists().map_err(|_| failed())? {
+                if !completed.try_exists().map_err(|_| failed())? {
+                    return Err(ApiError::new(
+                        ErrorCode::Busy,
+                        "A previous import stopped early. Undo it before retrying.",
+                    ));
+                }
                 return Ok(json!({"job":id,"state":"already_imported"}));
             }
             let options = if method == "dj_resolve" {
@@ -238,19 +285,19 @@ impl LibraryEngine {
                 return Err(bad());
             }
             let include = &options["include"];
-            if include["playlists"] == true || include["crates"] == true {
-                return Err(ApiError::new(
-                    ErrorCode::NotImplemented,
-                    "List import is not available in this build.",
-                ));
-            }
+            let collections = self.collection_requests(j, include)?;
             let mut conflicts = Vec::new();
             let mut items = Vec::new();
-            for row in &j.rows {
-                let (_, before, _) = self.dj_current(row)?;
-                let after = desired(row, include, &before, choices, policy, &mut conflicts)?;
-                if after != before {
-                    items.push(record(row, &before, &after));
+            if ["cues", "loops", "grids", "bpm_key", "colors", "tags"]
+                .iter()
+                .any(|k| include[*k] == true)
+            {
+                for row in &j.rows {
+                    let (_, before, _) = self.dj_current(row)?;
+                    let after = desired(row, include, &before, choices, policy, &mut conflicts)?;
+                    if after != before {
+                        items.push(record(row, &before, &after));
+                    }
                 }
             }
             let options = options.clone();
@@ -262,13 +309,38 @@ impl LibraryEngine {
                 return Ok(json!({"job":id,"state":"conflicts"}));
             }
             j.pending = None;
+            for collection in collections {
+                match ctx.ask("playlists", "dj_plan_list", collection).await {
+                    Outcome::Ok(list) if list.is_object() => items.push(json!({"list":list})),
+                    Outcome::Ok(Value::Null) => {}
+                    Outcome::Ok(_) => return Err(failed()),
+                    Outcome::Error(e) => return Err(e),
+                }
+            }
             fs::create_dir_all(dir).map_err(|_| failed())?;
             data::coordination::atomic_write(&path, &items).map_err(|_| failed())?;
             items
         };
         let total = items.len();
         for (i, item) in items.iter().enumerate() {
-            if let Err(e) = self.dj_apply(ctx, item, undo) {
+            let result = if let Some(list) = item.get("list") {
+                let mut args = list.clone();
+                args["undo"] = json!(undo);
+                if args["kind"] == "playlists"
+                    && !self
+                        .folders
+                        .contains_key(&parse::<PathBuf>(args["root"].clone())?)
+                {
+                    return Err(missing());
+                }
+                match ctx.ask("playlists", "dj_apply_list", args).await {
+                    Outcome::Ok(_) => Ok(()),
+                    Outcome::Error(e) => Err(e),
+                }
+            } else {
+                self.dj_apply(ctx, item, undo)
+            };
+            if let Err(e) = result {
                 announce(i, total, "failed");
                 return Err(e);
             }
@@ -277,7 +349,12 @@ impl LibraryEngine {
             }
         }
         if undo {
+            if completed.try_exists().map_err(|_| failed())? {
+                fs::remove_file(completed).map_err(|_| failed())?
+            }
             fs::remove_file(path).map_err(|_| failed())?
+        } else {
+            data::coordination::atomic_write(&completed, &true).map_err(|_| failed())?;
         }
         announce(total, total, if undo { "undone" } else { "done" });
         Ok(if undo { json!({}) } else { json!({"job":id}) })

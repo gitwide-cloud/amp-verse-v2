@@ -1,4 +1,5 @@
 mod crates;
+mod dj_import;
 mod exchange;
 mod store;
 pub mod wire;
@@ -700,6 +701,12 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
     Ok(json!(saved))
 }
 async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
+    if matches!(req.method.as_str(), "dj_plan_list" | "dj_apply_list") {
+        let context = ctx.clone();
+        return tokio::task::spawn_blocking(move || dj_import::dispatch(&engine, &context, req))
+            .await
+            .map_err(|_| failed())?;
+    }
     if req.method == "receive_partner" {
         if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
             return Err(bad());
@@ -790,6 +797,7 @@ impl Engine for Playlists {
                 "create_smart",
                 "create_crate",
                 "receive_partner",
+"dj_plan_list","dj_apply_list",
                 "crate_add_playlist",
                 "crate_reset",
                 "crate_settings",
@@ -802,7 +810,7 @@ impl Engine for Playlists {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if name=="receive_partner"{ spec.allowed=vec![OriginKind::Engine]; }
+                if matches!(name,"receive_partner"|"dj_plan_list"|"dj_apply_list"){ spec.allowed=vec![OriginKind::Engine]; }
                 if name == "get" {
                     spec.allowed.push(OriginKind::Addon);
                     spec.permission=Some("playlists.read".into());

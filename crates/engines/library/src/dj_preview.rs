@@ -174,22 +174,35 @@ fn plan(export: Export, songs: Vec<Song>, reader: &dyn DjSource) -> Value {
                 .push(json!({"song":song.id,"cues":t.cues,"grids":t.grids,"bpm":t.bpm,"key":t.key,"color":t.color,"bpm_locked":t.locked}))
         }
     }
-    let lists = |items: Vec<List>| {
+    let mut collections = Vec::new();
+    let mut lists = |kind: &str, items: Vec<List>| {
         items
             .into_iter()
             .map(|l| {
-                let hits = l.paths.iter().filter(|p| matched.contains_key(*p)).count();
+                let ids = l
+                    .paths
+                    .iter()
+                    .filter_map(|path| matched.get(path).map(|i| &songs[*i].id))
+                    .collect::<Vec<_>>();
+                let hits = ids.len();
+                if hits > 0 {
+                    collections.push(json!({"kind":kind,"name":l.name,"ids":ids}));
+                }
                 json!({"name":l.name,"tracks":l.paths.len(),"matched":hits,"note":l.note})
             })
             .collect::<Vec<_>>()
     };
-    json!({"_rows":rows,"state":"ready","matched":matched.len(),"unmatched":unmatched,"other_version":other_version,"crates":lists(export.crates),"playlists":lists(export.playlists),"cues":{"songs":with_cues,"total":total,"conflicts":conflicts},"grids":grids,"bpm_key":bpm_key,"examples":examples,"warnings":warnings})
+    let crates = lists("crates", export.crates);
+    let playlists = lists("playlists", export.playlists);
+    json!({"_lists":collections,"_rows":rows,"state":"ready","matched":matched.len(),"unmatched":unmatched,"other_version":other_version,"crates":crates,"playlists":playlists,"cues":{"songs":with_cues,"total":total,"conflicts":conflicts},"grids":grids,"bpm_key":bpm_key,"examples":examples,"warnings":warnings})
 }
 pub(super) struct Job {
     id: String,
     receive: oneshot::Receiver<R<Value>>,
     result: Option<R<Value>>,
     rows: Vec<Value>,
+    lists: Vec<Value>,
+    source: String,
     pending: Option<Value>,
     conflicts: Vec<Value>,
 }
@@ -199,6 +212,10 @@ impl Job {
             match self.receive.try_recv() {
                 Ok(result) => {
                     self.result = Some(result.map(|mut r| {
+                        self.lists = serde_json::from_value(
+                            r.as_object_mut().unwrap().remove("_lists").unwrap(),
+                        )
+                        .unwrap();
                         self.rows = serde_json::from_value(
                             r.as_object_mut().unwrap().remove("_rows").unwrap(),
                         )
@@ -288,6 +305,7 @@ impl LibraryEngine {
             })
             .collect();
         let id = data::coordination::token();
+        let source = format!("{}:{}", reader.app(), normalized(&root.to_string_lossy()));
         let (send, receive) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
             let _ = send.send(reader.scan(&root).map(|e| plan(e, songs, reader)));
@@ -297,6 +315,8 @@ impl LibraryEngine {
             receive,
             result: None,
             rows: Vec::new(),
+            lists: Vec::new(),
+            source,
             pending: None,
             conflicts: vec![],
         });

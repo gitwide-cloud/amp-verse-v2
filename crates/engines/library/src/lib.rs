@@ -516,7 +516,7 @@ impl LibraryEngine {
             "dj_import" | "dj_conflicts" | "dj_resolve" | "dj_import_undo"
                 if matches!(req.origin, Origin::LocalUi) =>
             {
-                self.dj_write(ctx, &req.method, p)
+                self.dj_write(ctx, &req.method, p).await
             }
             "book_roots" if matches!(req.origin, Origin::Engine{ref engine} if engine.as_str()=="library") => {
                 self.apply_roots(ctx, parse(p)?)

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn checked(path: &Path, directory: bool) -> Result<(), ApiError> {
+pub(super) fn checked(path: &Path, directory: bool) -> Result<(), ApiError> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             #[cfg(windows)]

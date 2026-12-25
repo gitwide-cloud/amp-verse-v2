@@ -1562,6 +1562,53 @@ async fn dj_preview_is_read_only_and_matches_the_recording() {
         before,
         call(&mut e, &c, "songs", json!({"offset":0,"limit":10})).await
     );
+    let collections = json!({"job":job["job"],"include":{"crates":true,"playlists":true}});
+    assert_eq!(
+        e.dj_write(&c, "dj_import", collections.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotInstalled
+    );
+    fake.calls.lock().unwrap().clear();
+    fake.replies.lock().unwrap().insert(
+        "playlists.dj_plan_list".into(),
+        Outcome::Ok(json!({"kind":"crates","before":null,"after":{"name":"Mine"}})),
+    );
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("playlists.dj_apply_list".into(), Outcome::Ok(Value::Null));
+    call(&mut e, &c, "dj_import", collections).await;
+    call(&mut e, &c, "dj_import_undo", job.clone()).await;
+    {
+        let calls = fake.calls.lock().unwrap();
+        let lists = calls
+            .iter()
+            .filter(|r| r.method == "dj_plan_list")
+            .collect::<Vec<_>>();
+        assert_eq!(lists.len(), 2);
+        assert!(
+            lists
+                .iter()
+                .all(|r| matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="library"))
+        );
+        assert_eq!(lists[0].params["kind"], "crates");
+        assert_eq!(lists[1].params["tracks"], json!(["One.wav"]));
+        assert_eq!(lists[1].params["ids"], json!([t["song"]]));
+        let applied = calls
+            .iter()
+            .filter(|r| r.method == "dj_apply_list")
+            .map(|r| r.params["undo"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            applied,
+            json!([false, false, true, true])
+                .as_array()
+                .unwrap()
+                .clone()
+        );
+    }
     let request = json!({"job":job["job"],"include":{"cues":true,"loops":true,"grids":true,"bpm_key":true,"colors":true},"on_conflict":"keep_mine"});
     assert_eq!(call(&mut e, &c, "dj_import", request.clone()).await, job);
     let first = data::preparation::load(&file).unwrap();
@@ -1619,7 +1666,10 @@ async fn dj_preview_is_read_only_and_matches_the_recording() {
     changed[1].seconds = 0.023;
     call(&mut e, &c, "set_cues", json!({"id":song,"cues":changed})).await;
     assert_eq!(
-        e.dj_write(&c, "dj_import_undo", job).unwrap_err().code,
+        e.dj_write(&c, "dj_import_undo", job)
+            .await
+            .unwrap_err()
+            .code,
         ErrorCode::Busy
     );
     assert_eq!(
