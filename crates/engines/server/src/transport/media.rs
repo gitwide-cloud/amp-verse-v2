@@ -200,9 +200,19 @@ impl Media {
             let (mut tx, mut rx) = conn.open_bi().await.map_err(|_| failed())?;
             tx.write_all(&req).await.map_err(|_| failed())?;
             tx.finish().map_err(|_| failed())?;
-            rx.read_to_end(BLOCK + HEADER + 1)
-                .await
-                .map_err(|_| failed())
+            // Detect a dropped network promptly without cutting short a slow transfer.
+            let reply = rx.read_to_end(BLOCK + HEADER + 1);
+            tokio::pin!(reply);
+            tokio::select! {
+                result = &mut reply => result,
+                ack = timeout(Duration::from_secs(3), tx.stopped()) => {
+                    if !matches!(ack, Ok(Ok(None))) {
+                        return Err(failed());
+                    }
+                    reply.await
+                }
+            }
+            .map_err(|_| failed())
         })
         .await;
         match result {
