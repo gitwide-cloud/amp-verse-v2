@@ -29,11 +29,16 @@ fn scope(row: &Value) -> Option<Value> {
     let sync = &row["sync"];
     match sync["mode"].as_str()? {
         "all" => Some(json!({"all":true})),
-        "playlists"
-            if sync["playlists"].as_array().is_some_and(|a| !a.is_empty())
-                && sync["folders"].as_array().is_none_or(Vec::is_empty) =>
-        {
-            Some(json!({"playlists":sync["playlists"]}))
+        "playlists" => {
+            let mut filter = json!({});
+            for field in ["playlists", "folders"] {
+                if sync[field].as_array().is_some_and(|v| !v.is_empty()) {
+                    filter[field] = sync[field].clone();
+                }
+            }
+            partner_plan::selection(&json!({"from":"mirror","scope":filter}))
+                .ok()
+                .map(|(_, s)| s)
         }
         _ => None,
     }
@@ -113,6 +118,19 @@ pub(super) fn tick(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partner_folder_mirror_never_widens_invalid_scope() {
+        let id = "abc123abc123abc123abc123abc123ab";
+        let mut row = json!({"sharing":"on","sync":{"mode":"playlists","folders":[id]}});
+        assert_eq!(scope(&row), Some(json!({"folders":[id]})));
+        row["sync"]["playlists"] = json!(["songs"]);
+        assert_eq!(
+            scope(&row),
+            Some(json!({"folders":[id],"playlists":["songs"]}))
+        );
+        row["sync"]["folders"] = json!(["/not/a/folder/id"]);
+        assert!(scope(&row).is_none());
+    }
     #[tokio::test]
     async fn disabled_empty_paused_and_future_mirrors_never_expand_to_all() {
         let temp = tempfile::tempdir().unwrap();

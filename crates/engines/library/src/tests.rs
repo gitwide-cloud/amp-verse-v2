@@ -53,6 +53,50 @@ pub(super) async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
 }
 
 #[tokio::test]
+async fn partner_folder_handles_are_public_only_and_peer_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sensitive-folder-name");
+    fs::create_dir(&root).unwrap();
+    for i in 0..3 {
+        fs::write(root.join(format!("test{i}.wav")), tone(220. + i as f64)).unwrap();
+    }
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), dir.path().join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let folder = e.index.locations[0].folder.clone();
+    let song = e.index.locations[0].id.clone();
+    e.index
+        .privacy
+        .folders
+        .insert(folder.clone(), Visibility::Public);
+    for (loc, level) in e.index.locations.iter().zip([
+        Visibility::Public,
+        Visibility::Unlisted,
+        Visibility::Private,
+    ]) {
+        e.index.privacy.songs.insert(loc.id.clone(), level);
+    }
+    let list = json!({"folder_peer":"one"});
+    let groups = e.partner_folders(&c, &list).unwrap();
+    assert_eq!(groups[0]["songs"], 1);
+    assert!(!groups.to_string().contains("sensitive-folder-name"));
+    assert_eq!(e.partner_folders(&c, &list).unwrap(), groups);
+    let handle = &groups[0]["id"];
+    let page = json!({"folder_peer":"one","folder":handle,"offset":0});
+    assert_eq!(e.partner_folders(&c, &page).unwrap()["ids"], json!([song]));
+    assert!(
+        e.partner_folders(&c, &json!({"folder_peer":"two","folder":handle}))
+            .is_err()
+    );
+    e.index.privacy.folders.insert(folder, Visibility::Private);
+    assert_eq!(e.partner_folders(&c, &list).unwrap(), json!([]));
+    assert!(e.partner_folders(&c, &page).is_err());
+}
+
+#[tokio::test]
 async fn circle_tracks_exclude_unlisted_private_books_and_unknowns() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("music");
@@ -1766,4 +1810,77 @@ async fn dj_preview_is_read_only_and_matches_the_recording() {
         source
     );
     e.stop().await;
+}
+
+#[tokio::test]
+async fn books_preview_plan_and_undo_use_bookshelf_without_touching_music() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let books = root.join("Books");
+    let music = root.join("Music");
+    fs::create_dir_all(books.join("Writer/Title")).unwrap();
+    fs::create_dir(&music).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), root.join("profile"));
+    c.settings().set(json!({"home":music})).unwrap();
+    let mut engine = LibraryEngine::default();
+    let page = json!({"items":[{"id":"b","root":books,"from":"Unsorted","group":true,"bytes":100,"transfer":true,
+        "tags":{"author":"Writer","title":"Title","series":null}}],"skipped":0});
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("bookshelf.organize_sources".into(), Outcome::Ok(page));
+    let options = json!({"kind":"books","mode":"sort","pattern":"{author}/{series}/{title}"});
+    let result = engine
+        .organize(&c, "organize_preview", options)
+        .await
+        .unwrap();
+    assert_eq!(result["conflicts"], 1);
+    assert_eq!(
+        result["examples"][0]["to_path"],
+        json!(books.join("Writer/Title (2)"))
+    );
+    let plan = json!({"kind":"books","scope":"all"});
+    assert_eq!(
+        engine
+            .organize(&c, "organize_plan", plan.clone())
+            .await
+            .unwrap()["unchanged"],
+        1
+    );
+    engine
+        .organize(
+            &c,
+            "set_organize_rules",
+            json!({"books":{"mode":"sort","pattern":"{author}/{series}/{title}"}}),
+        )
+        .await
+        .unwrap();
+    let run = engine.organize(&c, "organize_plan", plan).await.unwrap();
+    assert_eq!(run["moves"], 1);
+    assert!(!books.join("Writer/Title (2)").exists());
+    assert!(!music.join("Writer").exists());
+    fake.replies.lock().unwrap().insert(
+        "bookshelf.organize_transfer".into(),
+        Outcome::Ok(json!({"moved":true})),
+    );
+    engine.run_sort(&c, &run).unwrap();
+    engine
+        .sort_step(&c, &json!({"job":run["job"],"index":0}))
+        .await
+        .unwrap();
+    if let Some(task) = engine.sort_task.take() {
+        task.await.unwrap();
+    }
+    let undone = engine.undo_sorted(&c).await.unwrap().unwrap();
+    assert_eq!(undone["undone"], 1);
+    let calls = fake.calls.lock().unwrap();
+    let steps = calls
+        .iter()
+        .filter(|r| r.method == "organize_transfer")
+        .collect::<Vec<_>>();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].params["entry"]["from"], "Unsorted");
+    assert_eq!(steps[1].params["entry"]["to"], "Unsorted");
+    assert_eq!(steps[1].params["undo"], true);
 }

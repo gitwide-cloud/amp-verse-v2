@@ -27,6 +27,7 @@ mod scans;
 mod tag_policy;
 pub use scans::set_scan_logger;
 mod inbox;
+mod partner_folders;
 mod search;
 mod uploads;
 mod visibility;
@@ -775,7 +776,9 @@ impl LibraryEngine {
                         "Only Server can request shared tracks.",
                     ));
                 }
-                if req.method == "partner_summary" {
+                if req.method == "partner_summary" && p.get("folder_peer").is_some() {
+                    self.partner_folders(ctx, &p)
+                } else if req.method == "partner_summary" {
                     self.partner_summary(p)
                 } else {
                     self.audience_page(req.method == "circle_catalog", p)

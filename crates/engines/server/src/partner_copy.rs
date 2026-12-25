@@ -4,6 +4,22 @@ use sha2::{Digest, Sha256};
 
 pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result<Value> {
     match method {
+        "folder_list" | "folder_get" => {
+            let mut req = json!({"folder_peer":id});
+            if method == "folder_get" {
+                let folder = p["folder"]
+                    .as_str()
+                    .filter(|s| partner_plan::folder_id(s))
+                    .ok_or_else(bad)?;
+                let offset = p["offset"]
+                    .as_u64()
+                    .filter(|n| *n <= 500_000)
+                    .ok_or_else(bad)?;
+                req["folder"] = json!(folder);
+                req["offset"] = json!(offset);
+            }
+            ok(ctx.ask("library", "partner_summary", req).await)
+        }
         "song_meta" if p["summary"] == true => partner_screen::summary(ctx, id).await,
         "song_meta" => {
             let song = p["id"].as_str().ok_or_else(bad)?;
@@ -19,7 +35,9 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result
                 .and_then(|s| s.to_str())
                 .ok_or_else(bad)?
                 .to_ascii_lowercase();
-            Ok(json!({"title":meta["title"],"size":meta["size"],"ext":ext}))
+            Ok(
+                json!({"title":meta["title"],"size":meta["size"],"ext":ext,"public":meta["visibility"]=="public"}),
+            )
         }
         "playlist_get" if p["playlist"].is_string() => {
             let row = ok(ctx

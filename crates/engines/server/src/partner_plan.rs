@@ -48,6 +48,57 @@ fn hash(value: Value) -> Result<String> {
     Ok(h.to_ascii_lowercase())
 }
 
+pub(super) fn folder_id(s: &str) -> bool {
+    s.len() == 32
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(super) fn folders(p: Value) -> Result<Value> {
+    let mut groups: Vec<PartnerFolder> = parse(p)?;
+    let mut seen = HashSet::new();
+    for group in &mut groups {
+        if !folder_id(&group.id) || !seen.insert(group.id.clone()) || group.songs == 0 {
+            return Err(bad());
+        }
+        group.name = format!("Music folder {}", &group.id[..6]);
+    }
+    Ok(json!(groups))
+}
+
+#[derive(Default)]
+struct FolderPage {
+    offset: usize,
+    snapshot: Option<(u64, usize)>,
+}
+impl FolderPage {
+    fn append(
+        &mut self,
+        page: Value,
+        selected: &mut std::collections::BTreeSet<String>,
+    ) -> Result<bool> {
+        let total = page["total"]
+            .as_u64()
+            .filter(|n| *n <= 500_000)
+            .ok_or_else(bad)? as usize;
+        let seq = page["seq"].as_u64().ok_or_else(bad)?;
+        let ids: Vec<String> = parse(page["ids"].clone())?;
+        if *self.snapshot.get_or_insert((seq, total)) != (seq, total)
+            || ids.len() > 1000
+            || self.offset + ids.len() > total
+            || (ids.is_empty() && self.offset < total)
+            || ids.iter().any(|id| id.is_empty() || id.len() > 512)
+        {
+            return Err(bad());
+        }
+        self.offset += ids.len();
+        selected.extend(ids);
+        if selected.len() > 500_000 {
+            return Err(bad());
+        }
+        Ok(self.offset == total)
+    }
+}
 pub(super) fn selection(params: &Value) -> Result<(&str, Value)> {
     let id = params
         .get("from")
@@ -89,11 +140,11 @@ pub(super) fn selection(params: &Value) -> Result<(&str, Value)> {
     {
         return Err(bad());
     }
-    if scope["folders"].as_array().is_some_and(|v| !v.is_empty()) {
-        return Err(ApiError::new(
-            ErrorCode::NotImplemented,
-            "This server needs shared folder IDs to copy a folder.",
-        ));
+    if scope["folders"]
+        .as_array()
+        .is_some_and(|v| v.iter().any(|s| !s.as_str().is_some_and(folder_id)))
+    {
+        return Err(bad());
     }
     Ok((id, scope))
 }
@@ -134,6 +185,21 @@ async fn selected(ctx: &Ctx, id: &str, scope: &Value) -> Result<(Vec<Row>, usize
         }
     } else {
         let mut ids = std::collections::BTreeSet::new();
+        for folder in scope["folders"].as_array().into_iter().flatten() {
+            let mut page = FolderPage::default();
+            loop {
+                let response = partner::request(
+                    ctx,
+                    id,
+                    "folder_get",
+                    json!({"folder":folder,"offset":page.offset}),
+                )
+                .await?;
+                if page.append(response, &mut ids)? {
+                    break;
+                }
+            }
+        }
         for list in scope["playlists"].as_array().into_iter().flatten() {
             let response =
                 partner::request(ctx, id, "playlist_get", json!({"playlist":list})).await?;
@@ -258,6 +324,35 @@ mod tests {
         ] {
             assert!(selection(&params).is_err());
         }
+    }
+    #[test]
+    fn partner_folder_pages_are_stable_bounded_and_deduplicated() {
+        let folder = "abc123abc123abc123abc123abc123ab";
+        let remote =
+            json!({"id":folder,"name":"sensitive","path":"sensitive","songs":5,"bytes":42});
+        let safe = folders(json!([remote])).unwrap();
+        assert!(!safe.to_string().contains("sensitive"));
+        assert!(folders(json!([remote, remote])).is_err());
+        assert!(selection(&json!({"from":"p","folders":[folder],"songs":["one"]})).is_ok());
+        let mut ids = std::collections::BTreeSet::from(["one".to_string()]);
+        let mut page = FolderPage::default();
+        assert!(
+            !page
+                .append(json!({"seq":42,"total":2,"ids":["one"]}), &mut ids)
+                .unwrap()
+        );
+        for invalid in [
+            json!({"seq":42,"total":2,"ids":[]}),
+            json!({"seq":43,"total":2,"ids":["two"]}),
+            json!({"seq":42,"total":1,"ids":["two"]}),
+        ] {
+            assert!(page.append(invalid, &mut ids).is_err());
+        }
+        assert!(
+            page.append(json!({"seq":42,"total":2,"ids":["two"]}), &mut ids)
+                .unwrap()
+        );
+        assert_eq!(ids.len(), 2);
     }
     #[test]
     fn excludes_private_and_request_only_and_rejects_stalled_pages() {

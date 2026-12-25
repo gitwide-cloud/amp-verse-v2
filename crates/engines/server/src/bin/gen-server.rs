@@ -36,6 +36,7 @@ fn main() {
         PartnerConnect::decl(&c),
         PartnerSet::decl(&c),
         PartnerPlaylist::decl(&c),
+        PartnerFolder::decl(&c),
         PartnerCatalog::decl(&c),
         PartnerPage::decl(&c),
         AccessSong::decl(&c),

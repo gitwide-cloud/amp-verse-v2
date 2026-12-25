@@ -1,8 +1,9 @@
 //! Read a closed export from a private temporary copy. Never let SQLite create
 //! sidecars beside somebody else's database or follow its journal.
 use super::*;
-use rusqlite::{Connection, OpenFlags};
-use std::{fs, io::Read};
+use rusqlite::Connection;
+#[cfg(test)]
+use std::fs;
 
 pub(super) struct Mixxx;
 fn invalid() -> ApiError {
@@ -13,44 +14,6 @@ fn invalid() -> ApiError {
 }
 fn db_err(_: rusqlite::Error) -> ApiError {
     invalid()
-}
-
-fn snapshot(path: &Path) -> R<Export> {
-    let file = path.join("mixxxdb.sqlite");
-    if !plain(path)?.is_dir() || !plain(&file)?.is_file() {
-        return Err(invalid());
-    }
-    let stable = || -> R<()> {
-        for side in ["mixxxdb.sqlite-wal", "mixxxdb.sqlite-journal"] {
-            if path.join(side).try_exists().map_err(|_| invalid())? {
-                return Err(invalid());
-            }
-        }
-        Ok(())
-    };
-    stable()?;
-    let mut src = fs::File::open(&file).map_err(|_| invalid())?;
-    let before = src.metadata().map_err(|_| invalid())?;
-    let size = before.len();
-    if !(100..=512 * 1024 * 1024).contains(&size) {
-        return Err(invalid());
-    }
-    let mut temp = tempfile::NamedTempFile::new().map_err(|_| failed())?;
-    if std::io::copy(&mut (&mut src).take(size + 1), temp.as_file_mut()).map_err(|_| failed())?
-        != size
-        || plain(&file)?.modified().ok() != before.modified().ok()
-    {
-        return Err(invalid());
-    }
-    stable()?;
-    let db = Connection::open_with_flags(
-        temp.path(),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(db_err)?;
-    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;")
-        .map_err(db_err)?;
-    read(&db)
 }
 
 fn varint(data: &mut &[u8]) -> Option<u64> {
@@ -282,7 +245,7 @@ impl DjSource for Mixxx {
         }
     }
     fn scan(&self, root: &Path) -> R<Export> {
-        snapshot(root)
+        super::snapshot(root, "mixxxdb.sqlite", invalid, read)
     }
 }
 

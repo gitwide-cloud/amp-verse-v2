@@ -152,11 +152,9 @@ impl Summary {
         entry.to = wanted.clone();
         if conflict {
             self.conflicts += 1;
-            if group {
-                self.skipped += 1;
-                return Ok(());
+            if !group {
+                entry.to = data::import_organize::free_path(&entry.destination, &wanted);
             }
-            entry.to = data::import_organize::free_path(&entry.destination, &wanted);
             let mut count = 2;
             while self
                 .reserved
@@ -171,7 +169,15 @@ impl Summary {
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .ok_or_else(bad)?;
-                entry.to = wanted.with_file_name(format!("{stem} ({count}).{ext}"));
+                entry.to = if group {
+                    let folder = wanted
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .ok_or_else(bad)?;
+                    wanted.with_file_name(format!("{folder} ({count})"))
+                } else {
+                    wanted.with_file_name(format!("{stem} ({count}).{ext}"))
+                };
                 count += 1;
             }
         }
@@ -318,18 +324,27 @@ impl LibraryEngine {
         if !requested.is_null() && !requested.is_string() {
             return Err(bad());
         }
-        let dest = if matches!(mode, "leave" | "rename") {
-            None
-        } else {
-            requested
-                .as_str()
-                .or_else(|| settings["home"].as_str())
-                .or_else(|| settings["folders"][0].as_str())
-                .map(folder)
-                .transpose()?
-        };
+        let dest =
+            if matches!(mode, "leave" | "rename") || (category == "books" && requested.is_null()) {
+                None
+            } else {
+                requested
+                    .as_str()
+                    .or_else(|| settings["home"].as_str())
+                    .or_else(|| settings["folders"][0].as_str())
+                    .map(folder)
+                    .transpose()?
+            };
         let mut summary = Summary::default();
         if category == "books" {
+            if !preview
+                && let Some(target) = &dest
+                && !self.book_roots.contains(target)
+            {
+                return Err(error(
+                    "Add the destination folder to Bookshelf before sorting books.",
+                ));
+            }
             let mut offset = 0;
             loop {
                 let page = match c
@@ -346,6 +361,10 @@ impl LibraryEngine {
                     if (scope == "ids" && !ids.contains(id))
                         || selected.as_ref().is_some_and(|s| s != &root)
                     {
+                        continue;
+                    }
+                    if !preview && mode != "leave" && book["transfer"] != true {
+                        summary.skipped += 1;
                         continue;
                     }
                     let entry = Move {
@@ -429,10 +448,6 @@ impl LibraryEngine {
             );
         }
 
-        if category == "books" {
-            summary.skipped += summary.moves.len();
-            summary.moves.clear();
-        }
         let job = data::coordination::token();
         let bytes = summary.moves.iter().map(|e| e.bytes).sum::<u64>();
         let result = json!({"job":job,"moves":summary.moves.len(),"bytes":bytes,"unchanged":summary.unchanged,"conflicts":summary.conflicts,"skipped":summary.skipped});

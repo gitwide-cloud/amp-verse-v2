@@ -120,8 +120,15 @@ impl Uploads {
         if data.len() as u64 != length || final_part != part.sha256.is_some() {
             return Err(bad());
         }
-        self.0
-            .retain(|_, p| p.last.elapsed() < Duration::from_secs(180));
+        // Only the current authenticated pull owns this staging file. Pausing
+        // the job or waiting for a schedule must not expire its verified prefix.
+        // Client uploads keep the original idle timeout.
+        self.0.retain(|owner, p| {
+            p.last.elapsed() < Duration::from_secs(180)
+                || (owner == device
+                    && device.starts_with("partner:")
+                    && part.transfer.as_ref() == Some(&p.transfer))
+        });
         if part.offset == 0 {
             if part.transfer.is_some() {
                 return Err(bad());
@@ -231,6 +238,11 @@ async fn commit(ctx: &Ctx, device: &str, name: &str, p: Pending, id: String) -> 
     ok(ctx
         .ask("library", "add_folder", json!({"path":folder,"scan":false}))
         .await)?;
+    if let Some(peer) = device.strip_prefix("partner:")
+        && ctx.settings().get()["partners"][peer]["sharing"] != "on"
+    {
+        return Err(denied());
+    }
     let path = folder.join(&file);
     staged.persist_noclobber(&path).map_err(|_| failed())?;
     let registration = ok(ctx
@@ -482,6 +494,27 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn partner_resume_survives_long_pause_but_client_upload_expires() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), tmp.path().into());
+        let block = STANDARD.encode(vec![0; CHUNK]);
+        for device in ["phone", "partner:peer"] {
+            let mut uploads = Uploads::default();
+            let mut request =
+                json!({"total":CHUNK*3,"offset":0,"title":"Test","ext":"wav","data":block});
+            let first = uploads
+                .receive(&ctx, device, "Test", request.clone())
+                .await
+                .unwrap();
+            uploads.0.get_mut(device).unwrap().last -= Duration::from_secs(181);
+            request["transfer"] = first["transfer"].clone();
+            request["offset"] = json!(CHUNK);
+            let next = uploads.receive(&ctx, device, "Test", request).await;
+            assert_eq!(next.is_ok(), device == "partner:peer");
+        }
+    }
     #[tokio::test]
     async fn signed_chunks_bind_owner_enforce_limits_and_block_remote_deletion() {
         let profile = tempfile::tempdir().unwrap();
