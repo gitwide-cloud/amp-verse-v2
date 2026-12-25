@@ -355,11 +355,15 @@ name = "amp-downloader"
 version = "2.0.0-alpha.14"
 dependencies = [
  "amp-engine-sdk",
+ "amp-pcm",
  "amp-process",
  "async-trait",
  "base64 0.22.1",
  "http",
+ "mp4",
  "reqwest",
+ "rusty_aac",
+ "rusty_mp3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3496,6 +3500,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mp4"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9ef834d5ed55e494a2ae350220314dc4aacd1c43a9498b00e320e0ea352a5c3"
+dependencies = [
+ "byteorder",
+ "bytes",
+ "num-rational",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "muda"
 version = "0.22.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3689,6 +3707,7 @@ dependencies = [
  "num-bigint",
  "num-integer",
  "num-traits",
+ "serde",
 ]
 
 [[package]]
@@ -4771,6 +4790,18 @@ dependencies = [
  "rubato",
  "rustfft",
 ]
+
+[[package]]
+name = "rusty_aac"
+version = "2.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad17919c00d7ccf33302170fb417709c4090fd76d4c9e842a94043ca371aa33e"
+
+[[package]]
+name = "rusty_mp3"
+version = "1.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad4bac13cf26ab36a6149efe2534f8e11c947b36334eb295cd6171127712d91"
 
 [[package]]
 name = "ryu"

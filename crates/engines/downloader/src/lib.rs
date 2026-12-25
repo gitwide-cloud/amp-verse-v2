@@ -281,15 +281,14 @@ impl Downloader {
                 if !matches!(format.as_str(), "Original" | "MP3" | "M4A") {
                     return Err(bad());
                 }
+                // Android and the isolated package ship the Rust converter.
+                #[cfg(target_os = "android")]
+                let converter = PathBuf::new();
+                #[cfg(not(target_os = "android"))]
                 let converter = std::env::var_os("AMP_CONVERTER")
                     .map(PathBuf::from)
+                    .filter(|path| path.is_absolute() && path.is_file())
                     .unwrap_or_default();
-                if format != "Original" && (!converter.is_absolute() || !converter.is_file()) {
-                    return Err(ApiError::new(
-                        ErrorCode::NotInstalled,
-                        "Install the converter first.",
-                    ));
-                }
                 if (d.destination == Some(Destination::Folder)) != d.folder.is_some()
                     || d.folder.as_ref().is_some_and(|f| {
                         f.trim().is_empty() || f.len() > 4096 || f.chars().any(char::is_control)

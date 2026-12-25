@@ -418,7 +418,7 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | add_source | {path} | LocalUi, 30 s. After LocalUi approval, repeat validation and require unchanged package contents. Ping the staged program once with an eight-second deadline, require a successful response, verify contents again and publish atomically. Return the source review. Android refuses this call until a compatible runtime is available. |
 | remove_source | {name} | LocalUi, 5 s. Removes only an imported copy with a valid file receipt. Returns null. Active jobs return busy. Manual providers and additional files are protected. |
 | search | {provider,query} | Up to 100 accepted HTTPS items from the provider, or a direct matching URL. 30 s. |
-| download | {provider,item,format?} | {job}. Original by default, MP3 or M4A with an installed converter. |
+| download | {provider,item,format?} | {job}. Original keeps the source bytes. MP3 and AAC-LC in M4A use the built-in local converter. |
 | queue | {} | List with job, phase, done, total, failed, title (provider and link without query or fragment), detail and files (count). Provider errors show a failure count. No local paths. |
 | cancel | {job} | null |
 
@@ -426,7 +426,7 @@ The Android host command `pick_source {folder?}` opens the system ZIP picker by 
 
 The `downloader.providers` event sends `{name, action}` with action `added` or `removed` after successful changes. Refresh `providers` to get the new list. The `downloader.queue` event sends `{job, phase}` on every job phase change. Refresh `queue` for details.
 
-No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.
+No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. On desktop an explicit AMP_CONVERTER can override the built-in converter. Android always converts locally in the add-on. Encodes are 48 kHz stereo at a 256 kbps target. A source must be decodable by AMP and at most 12 hours long. Completed files stay inside the engine profile.
 
 ### Lab filter management and add-on boundaries
 
