@@ -99,25 +99,76 @@ async fn standalone_made_book() {
     );
     core.grant(&"lab".parse().unwrap(), made_books::PERMISSION, true)
         .unwrap();
-    let mut events = core.subscribe();
-    let queued = ok(call(&core, "lab", "make_audiobook", params).await);
-    let result = tokio::time::timeout(Duration::from_secs(120), async {
-        loop {
-            let event = events.recv().await.unwrap();
-            if event.topic == "lab.job"
-                && event.data["job"] == queued["job"]
-                && matches!(
-                    event.data["state"].as_str(),
-                    Some("done" | "failed" | "cancelled")
-                )
-            {
-                break event.data;
+    let base = root.join("bookshelf-data/engines/bookshelf");
+    let blocker = base.join("transcripts");
+    // Force an import failure after Lab has already finished the M4B.
+    fs::File::create_new(&blocker).unwrap();
+    let attempt = || async {
+        let mut events = core.subscribe();
+        let queued = ok(call(&core, "lab", "make_audiobook", params.clone()).await);
+        tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.topic == "lab.job"
+                    && event.data["job"] == queued["job"]
+                    && matches!(
+                        event.data["state"].as_str(),
+                        Some("done" | "failed" | "cancelled")
+                    )
+                {
+                    break event.data;
+                }
             }
-        }
-    })
-    .await
-    .unwrap();
+        })
+        .await
+        .unwrap()
+    };
+    let failure = attempt().await;
+    assert_eq!(failure["state"], "failed", "{failure}");
+    let book = base.join("made/Generated book/Generated book.m4b");
+    let sidecar = book.with_extension("json");
+    let stamp = || {
+        [&book, &sidecar].map(|p| {
+            (
+                p.metadata().unwrap().modified().unwrap(),
+                Sha256::digest(fs::read(p).unwrap()),
+            )
+        })
+    };
+    let original = stamp();
+    let receipt = root.join("lab-data/engines/lab").join(format!(
+        "book-registration-{:x}.json",
+        Sha256::digest(b"Generated book")
+    ));
+    let saved_receipt = fs::read(&receipt).unwrap();
+    fs::remove_file(&blocker).unwrap();
+    fs::remove_file(&doc).unwrap();
+    // An otherwise valid replacement with the same job ID is not ours.
+    let held = sidecar.with_extension("held");
+    fs::rename(&sidecar, &held).unwrap();
+    let mut changed = fs::read(&held).unwrap();
+    changed.push(b' ');
+    fs::write(&sidecar, &changed).unwrap();
+    let denied = attempt().await;
+    assert_eq!(denied["state"], "failed", "{denied}");
+    assert_eq!(fs::read(&sidecar).unwrap(), changed);
+    assert_eq!(fs::read(&receipt).unwrap(), saved_receipt);
+    fs::remove_file(&sidecar).unwrap();
+    fs::rename(&held, &sidecar).unwrap();
+    let result = attempt().await;
     assert_eq!(result["state"], "done", "{result}");
+    assert_eq!(result["job"], failure["job"]);
+    assert_eq!(stamp(), original);
+    assert!(!receipt.exists());
+    // Simulate an acknowledgement lost after Bookshelf committed. Repeating
+    // the exact handoff must not add another Library row or change the files.
+    fs::write(&receipt, saved_receipt).unwrap();
+    let repeated = attempt().await;
+    assert_eq!(repeated["state"], "done", "{repeated}");
+    assert_eq!(repeated["book"], result["book"]);
+    assert_eq!(stamp(), original);
+    let list = ok(call(&core, "bookshelf", "list", json!({})).await);
+    assert_eq!(list.as_array().unwrap().len(), 1);
     let id = result["book"].as_str().unwrap();
     let saved = ok(call(&core, "bookshelf", "get", json!({"id":id})).await);
     assert_eq!(saved["book"]["kind"], "tts");
