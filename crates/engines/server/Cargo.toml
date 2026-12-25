@@ -44,3 +44,8 @@ amp-dj={path="../dj"}
 amp-genius={path="../../amp-genius"}
 amp-genius-quick={path="../../amp-genius-quick"}
 amp-genius-deep={path="../../amp-genius-deep"}
+
+[dependencies.quinn]
+version="0.11"
+default-features=false
+features=["runtime-tokio","rustls-ring"]

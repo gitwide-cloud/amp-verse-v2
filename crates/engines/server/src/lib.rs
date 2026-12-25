@@ -117,6 +117,7 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    media: transport::media::Media,
     uploads: music_upload::Uploads,
     launcher_previous: Value,
     boot: Option<std::time::Instant>,
@@ -959,9 +960,24 @@ impl Server {
                 if caller != "player" || p["source"] != source {
                     return Err(denied());
                 }
-                return self
-                    .send(ctx, "stream", json!({"id":p["id"],"offset":p["offset"]}))
-                    .await;
+                let mut params = json!({"id":p["id"],"offset":p["offset"]});
+                if p["playback"] == true {
+                    params["playback"] = json!(true);
+                    params["bytes"] = p["bytes"].clone();
+                    params["variant"] = p["variant"].clone();
+                    params["low_bandwidth"] = p["low_bandwidth"].clone();
+                }
+                let key = self.key.as_ref().ok_or_else(denied)?;
+                let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
+                if let Some(reply) = self
+                    .media
+                    .read(peer.address, &peer.certificate, &packet)
+                    .await?
+                {
+                    return Ok(reply);
+                }
+                // A range read is idempotent. Sign a fresh nonce on pinned TCP fallback.
+                return self.send(ctx, "stream", params).await;
             }
             if !matches!(r.origin, Origin::LocalUi)
                 || (!p["source"].is_null() && p["source"] != source)
@@ -1142,6 +1158,7 @@ impl Server {
                     }
                     ctx.settings().set(s)?;
                     self.key = None;
+                    self.media = Default::default();
                     self.peer = None;
                     self.admin_status = None;
                     self.has_acoustid_key = None;
@@ -1606,6 +1623,7 @@ impl Engine for Server {
         }
     }
     async fn stop(&mut self) {
+        self.media = Default::default();
         #[cfg(not(target_os = "android"))]
         {
             self.partner_poll = None;

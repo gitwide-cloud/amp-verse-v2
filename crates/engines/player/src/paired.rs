@@ -5,6 +5,14 @@ use std::io::{self, Read, Seek, SeekFrom};
 use tokio::runtime::Handle;
 
 const CHUNK: usize = 256 * 1024;
+const FIRST: usize = 32 * 1024;
+fn next_window(current: usize, ms: u128) -> usize {
+    match ms {
+        0..=80 => (current / 2).max(FIRST),
+        300.. => (current * 2).min(CHUNK),
+        _ => current,
+    }
+}
 pub(super) struct Reader {
     ctx: Ctx,
     runtime: Handle,
@@ -13,6 +21,8 @@ pub(super) struct Reader {
     id: String,
     length: u64,
     offset: u64,
+    variant: Option<String>,
+    window: usize,
     chunk_start: u64,
     chunk: Vec<u8>,
 }
@@ -44,6 +54,8 @@ impl Reader {
             offset: 0,
             chunk_start: 0,
             chunk: Vec::new(),
+            variant: None,
+            window: FIRST,
         };
         reader.fetch().await.map_err(|_| failed())?;
         Ok(reader)
@@ -72,6 +84,8 @@ impl Reader {
             offset: 0,
             chunk_start: 0,
             chunk: vec![],
+            variant: None,
+            window: CHUNK,
         };
         reader.fetch().await.map_err(|_| failed())?;
         Ok(reader)
@@ -92,9 +106,10 @@ impl Reader {
             (
                 "server",
                 "stream_read",
-                json!({"source":self.source,"id":self.id,"offset":self.offset}),
+                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"low_bandwidth":self.ctx.settings().get()["low_bandwidth"]!=false}),
             )
         };
+        let start = std::time::Instant::now();
         let Outcome::Ok(reply) = self.ctx.ask(engine, method, params).await else {
             return Err(io::Error::other("Server audio unavailable"));
         };
@@ -112,7 +127,19 @@ impl Reader {
             .filter(|s| s.len() <= CHUNK.div_ceil(3) * 4)
             .ok_or_else(invalid)?;
         let chunk = STANDARD.decode(encoded).map_err(|_| invalid())?;
-        if chunk.len() as u64 != (length - self.offset).min(CHUNK as u64) {
+        let mut expected = CHUNK;
+        if self.track.is_none() {
+            let token = reply["variant"].as_str().unwrap_or("original");
+            if token.len() > 128 || self.variant.as_deref().is_some_and(|old| old != token) {
+                return Err(invalid());
+            }
+            self.variant = Some(token.into());
+            if reply["variant"].is_string() {
+                expected = self.window;
+            }
+            self.window = next_window(self.window, start.elapsed().as_millis());
+        }
+        if chunk.len() as u64 != (length - self.offset).min(expected as u64) {
             return Err(invalid());
         }
         self.length = length;
@@ -162,6 +189,13 @@ impl decode::MediaSource for Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adaptive_window_is_bounded() {
+        assert_eq!(next_window(FIRST, 500), FIRST * 2);
+        assert_eq!(next_window(CHUNK, 500), CHUNK);
+        assert_eq!(next_window(CHUNK, 30), CHUNK / 2);
+        assert_eq!(next_window(FIRST, 30), FIRST);
+    }
     #[tokio::test]
     async fn streamed_audio_uses_core_and_checks_the_requested_offset() {
         let core = Arc::new(FakeCore::default());
