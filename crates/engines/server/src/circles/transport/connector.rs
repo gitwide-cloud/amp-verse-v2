@@ -119,6 +119,7 @@ impl SendRequest for Client {
 
 struct Channel<T> {
     repo: String,
+    repository_id: Option<i64>,
     authorization: HeaderValue,
     budget: Budget,
     sender: T,
@@ -134,6 +135,7 @@ impl<T> Channel<T> {
         authorization.set_sensitive(true);
         Ok(Self {
             repo: repo_name(repo)?,
+            repository_id: None,
             authorization,
             budget,
             sender,
@@ -165,6 +167,9 @@ impl<T: SendRequest> github::Repository for Channel<T> {
                 .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             *req.body_mut() = Some(serde_json::to_vec(&body).map_err(|_| bad())?.into());
         }
+        if let Some(id) = self.repository_id {
+            enrollment::active(&self.budget.db, &self.budget.circle, &self.repo, id)?;
+        }
         self.budget.reserve(clock())?;
         let mut response = self.sender.send(req).await?;
         match response.status().as_u16() {
@@ -193,7 +198,8 @@ impl<T: SendRequest> github::Repository for Channel<T> {
         }
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
         if route.is_empty()
-            && (value["private"] != true
+            && (self.repository_id.is_some_and(|id| value["id"] != id)
+                || value["private"] != true
                 || value["full_name"]
                     .as_str()
                     .is_none_or(|s| !s.eq_ignore_ascii_case(&self.repo)))
@@ -204,58 +210,47 @@ impl<T: SendRequest> github::Repository for Channel<T> {
     }
 }
 
-pub struct Connector(Channel<Client>);
+pub mod enrollment;
+
+fn client() -> Result<Client> {
+    Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("AMP-Verse-Circles")
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|_| denied())
+}
+
+pub struct Connector(Channel<Client>, SigningKey);
 impl Connector {
-    /// Call only with a trusted local enrollment record. Never use a caller-supplied
-    /// URL or reuse the host's personal GitHub login or partner credentials.
-    pub async fn open_enrolled(
-        ctx: &Ctx,
-        circle: &str,
-        repository: &str,
-        enabled: bool,
-    ) -> Result<Self> {
+    pub async fn open_enrolled(ctx: &Ctx, circle: &str, enabled: bool) -> Result<Self> {
         if !enabled || !identifier(circle) {
             return Err(denied());
         }
-        let repo = repo_name(repository)?;
         let db = open(ctx)?;
-        super::super::get(&db, circle)?;
-        let account = format!("circle-{repo}");
-        let token = tokio::task::spawn_blocking(move || {
-            keyring::Entry::new("cloud.gitwide.ampverse.v2", &account)
-                .and_then(|entry| entry.get_password())
-                .map_err(|_| denied())
-        })
-        .await
-        .map_err(|_| denied())??;
-        let client = Client::builder()
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("AMP-Verse-Circles")
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(8))
-            .build()
-            .map_err(|_| denied())?;
-        Ok(Self(Channel::new(
-            &repo,
-            &token,
-            Budget {
-                db,
-                circle: circle.into(),
-            },
-            client,
-        )?))
+        let circle = circle.to_owned();
+        let (db, circle, (repo, repository_id, key, token)) =
+            tokio::task::spawn_blocking(move || {
+                let identity = enrollment::load(&db, &circle)?;
+                Ok::<_, amp_engine_sdk::ApiError>((db, circle, identity))
+            })
+            .await
+            .map_err(|_| denied())??;
+        let mut channel = Channel::new(&repo, &token, Budget { db, circle }, client()?)?;
+        channel.repository_id = Some(repository_id);
+        Ok(Self(channel, key))
     }
-
     pub async fn read(&mut self, member: &str, pin: &VerifyingKey) -> Result<Vec<Value>> {
         let circle = self.0.budget.circle.clone();
         github::read(&mut self.0, &circle, member, pin).await
     }
 
-    pub async fn publish(&mut self, ctx: &Ctx, key: &SigningKey) -> Result<()> {
+    pub async fn publish(&mut self, ctx: &Ctx) -> Result<()> {
         let circle = self.0.budget.circle.clone();
-        github::publish(&mut self.0, ctx, &circle, key).await
+        github::publish(&mut self.0, ctx, &circle, &self.1).await
     }
 }
 
