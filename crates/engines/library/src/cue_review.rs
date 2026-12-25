@@ -285,6 +285,7 @@ pub(super) fn analyzed(ctx: &Ctx, song: &str, p: &Preparation) -> R<()> {
                         "mixxx" => "Mixxx",
                         "rekordbox" => "rekordbox",
                         "traktor" => "Traktor",
+                        "engine_dj" => "Engine DJ",
                         _ => "your DJ software",
                     }
                 )

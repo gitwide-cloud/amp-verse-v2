@@ -2,6 +2,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use tokio::sync::oneshot;
+mod engine_dj;
 mod export_xml;
 mod mixxx;
 mod rekordbox;
@@ -24,6 +25,51 @@ fn plain(path: &Path) -> R<std::fs::Metadata> {
 }
 
 type R<T> = Result<T, ApiError>;
+fn snapshot(
+    path: &Path,
+    filename: &str,
+    invalid: fn() -> ApiError,
+    read: impl FnOnce(&rusqlite::Connection) -> R<Export>,
+) -> R<Export> {
+    use rusqlite::{Connection, OpenFlags};
+    use std::{fs, io::Read};
+    let file = path.join(filename);
+    if !plain(path)?.is_dir() || !plain(&file)?.is_file() {
+        return Err(invalid());
+    }
+    let stable = || -> R<()> {
+        for side in [format!("{filename}-wal"), format!("{filename}-journal")] {
+            if path.join(side).try_exists().map_err(|_| invalid())? {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    };
+    stable()?;
+    let mut src = fs::File::open(&file).map_err(|_| invalid())?;
+    let before = src.metadata().map_err(|_| invalid())?;
+    let size = before.len();
+    if !(100..=512 * 1024 * 1024).contains(&size) {
+        return Err(invalid());
+    }
+    let mut temp = tempfile::NamedTempFile::new().map_err(|_| failed())?;
+    if std::io::copy(&mut (&mut src).take(size + 1), temp.as_file_mut()).map_err(|_| failed())?
+        != size
+        || plain(&file)?.modified().ok() != before.modified().ok()
+    {
+        return Err(invalid());
+    }
+    stable()?;
+    let db = Connection::open_with_flags(
+        temp.path(),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| invalid())?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;")
+        .map_err(|_| invalid())?;
+    read(&db)
+}
+
 trait DjSource: Send + Sync {
     fn app(&self) -> &'static str;
     fn name(&self) -> &'static str;
@@ -40,6 +86,7 @@ const READERS: &[&dyn DjSource] = &[
     &serato::Serato,
     &rekordbox::Rekordbox,
     &traktor::Traktor,
+    &engine_dj::EngineDj,
 ];
 
 #[derive(Default)]

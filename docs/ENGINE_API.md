@@ -855,8 +855,12 @@ LocalUi can preview a supported DJ software folder without saving changes to eit
 | Method | Input | Result | Timeout |
 |---|---|---|---|
 | `library.dj_sources` | {} | Array with app, name, path, found, tracks, crates, playlists and cues. Checks each reader's default folder. | 120 s |
-| `library.dj_scan` | app set to virtualdj, mixxx, serato, rekordbox or traktor and optional absolute export folder path (also accepts the export file for rekordbox and Traktor) | job | 5 s |
+| `library.dj_scan` | app set to virtualdj, mixxx, serato, rekordbox, traktor or engine_dj and optional absolute export folder path (also accepts the export file for rekordbox, Traktor and Engine DJ) | job | 5 s |
 | `library.dj_import_plan` | job | While scanning returns state scanning. Ready results include state ready, matched, unmatched, other_version, crates, playlists, cues, grids, bpm_key and up to ten example tracks. | 5 s |
+
+The `engine_dj` reader detects Music/Engine Library/Database2/m.db. Close Engine DJ first. Pass the absolute path to Engine Library, Database2 or m.db. The reader only opens a temporary read-only SQLite snapshot, rejects a WAL or active journal, and treats paths relative to Engine Library as identifiers. Tracks supply titles, artists and BPM. PerformanceData supplies named quick cues in slots 1–8, independent loops in slots 9–16, RGB colors and grid markers in seconds using the export sample rate. The adjusted grid wins when present. The separate main cue is omitted. Playlist names include parent folders. Entries follow nextEntityId order, and a foreign database UUID never resolves against local track IDs. Empty lists are omitted.
+
+Supported layouts use Track, PerformanceData, Information, Playlist and PlaylistEntity tables with the [Engine DJ Database2 conventions](https://support.denondj.com/en/support/solutions/articles/69000834165-engine-dj-v3-0-support-for-third-party-database-tools) and [documented binary layouts](https://github.com/haivala/dj-usb-tkit/blob/main/docs/ENGINE_DJ.md). Other schemas may be refused. Limits include a 512 MiB snapshot, 100,000 tracks, 4096 playlists, 200,000 entries, 32 folder levels, 1 MiB expanded per compressed field and a shared 128 MiB budget for decoded data and references. Invalid linked lists or malformed marker records fail preview before import.
 
 The `rekordbox` reader detects `rekordbox.xml` under Music or Documents. Export XML from rekordbox first. The encrypted master.db is unsupported. The reader decodes file URLs, reads title, artist, tonality, BPM, TEMPO offsets, named POSITION_MARK cues and loops in seconds, RGB cue colors and playlists by TrackID or file URL.
 
