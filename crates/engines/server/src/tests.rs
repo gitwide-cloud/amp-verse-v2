@@ -3,7 +3,7 @@ use amp_core::Core;
 async fn call(core: &Core, m: &str, p: Value) -> Result<Value> {
     request(core, "server", m, p).await
 }
-async fn request(core: &Core, engine: &str, m: &str, p: Value) -> Result<Value> {
+pub(super) async fn request(core: &Core, engine: &str, m: &str, p: Value) -> Result<Value> {
     ok(core
         .request(
             Request {

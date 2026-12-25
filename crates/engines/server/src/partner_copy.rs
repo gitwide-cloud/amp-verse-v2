@@ -4,6 +4,36 @@ use sha2::{Digest, Sha256};
 
 pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result<Value> {
     match method {
+        "song_meta" if p["summary"] == true => partner_screen::summary(ctx, id).await,
+        "song_meta" => {
+            let song = p["id"].as_str().ok_or_else(bad)?;
+            let meta = ok(ctx
+                .ask("library", "partner_summary", json!({"id":song}))
+                .await)?;
+            if meta["visibility"] != "public" {
+                partner_screen::grant(ctx, id, song, 0)?;
+            }
+            let raw = ok(ctx.ask("library", "song", json!({"id":song})).await)?;
+            let ext = Path::new(raw["path"].as_str().ok_or_else(bad)?)
+                .extension()
+                .and_then(|s| s.to_str())
+                .ok_or_else(bad)?
+                .to_ascii_lowercase();
+            Ok(json!({"title":meta["title"],"size":meta["size"],"ext":ext}))
+        }
+        "playlist_get" if p["playlist"].is_string() => {
+            let row = ok(ctx
+                .ask(
+                    "playlists",
+                    "get",
+                    json!({"id":p["playlist"],"partner_public":true}),
+                )
+                .await)?;
+            ok(ctx
+                .ask("library", "partner_summary", json!({"ids":row["song_ids"]}))
+                .await)
+        }
+        "access_request" => partner_screen::incoming(ctx, id, &p).await,
         "catalog" => {
             if p.get("scope").is_some_and(|s| *s != json!({"all":true})) {
                 return Err(ApiError::new(
@@ -25,7 +55,7 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result
                 .ask(
                     "library",
                     "partner_catalog",
-                    json!({"offset":offset,"limit":limit}),
+                    json!({"offset":offset,"limit":limit,"query":p["query"]}),
                 )
                 .await)
         }
@@ -45,9 +75,18 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result
                 })
                 .transpose()?
                 .unwrap_or(262144);
-            let song = ok(ctx
+            let (song, once) = match ctx
                 .ask("library", "partner_song", json!({"id":song_id}))
-                .await)?;
+                .await
+            {
+                Outcome::Ok(v) => (v, false),
+                Outcome::Error(e) if e.code == ErrorCode::NotFound => {
+                    let once = partner_screen::grant(ctx, id, song_id, offset)?;
+                    let song = ok(ctx.ask("library", "song", json!({"id":song_id})).await)?;
+                    (song, once)
+                }
+                Outcome::Error(e) => return Err(e),
+            };
             let mut reply = stream_song(
                 song,
                 json!({"offset":offset,"sha256":p["sha256"]==true}),
@@ -56,6 +95,15 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result
             .await?;
             if let Some(data) = reply["data"].as_str() {
                 let bytes = STANDARD.decode(data).map_err(|_| failed())?;
+                if once {
+                    partner_screen::consumed(
+                        ctx,
+                        id,
+                        song_id,
+                        offset + bytes.len() as u64,
+                        reply["length"].as_u64().ok_or_else(bad)?,
+                    )?;
+                }
                 reply["sha256"] = json!(format!("{:x}", Sha256::digest(bytes)));
             }
             Ok(reply)
