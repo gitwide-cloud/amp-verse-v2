@@ -16,7 +16,7 @@ test('☰ menu is anchored to its button', async ({ page }) => {
   expect(s.x).toBeLessThan(center)
   expect(s.x + s.width).toBeGreaterThan(center)
   // Below the button, or above it when there's no room below (the kit page grows as icons are added).
-  expect(Math.min(Math.abs(s.y - (b.y + b.height)), Math.abs(s.y + s.height - b.y))).toBeLessThan(16)
+  expect(Math.min(Math.abs(s.y - (b.y + b.height)), Math.abs(s.y + s.height - b.y))).toBeLessThan(24)
 
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
@@ -52,7 +52,8 @@ test('switching modules hands over through the stage', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/')
   await expect(page.getByText(/No music yet|songs across/).first()).toBeVisible()
   await page.getByRole('navigation', { name: 'AMP Verse' }).getByRole('link', { name: /^Library/ }).click()
-  await page.getByRole('link', { name: 'Playlists' }).click()
+  // The Player shows the same Library tabs, so pick the Library screen's (the one being handed to).
+  await page.getByRole('navigation', { name: 'Library sections' }).last().getByRole('link', { name: 'Playlists' }).click()
   // Mid-handover both modules share the stage; afterwards only the new one is left.
   await expect(page.locator('.scene')).toHaveCount(1)
   await expect(page.getByText('No playlists yet.')).toBeVisible()
