@@ -598,6 +598,16 @@ impl Server {
                 self.device_playlists(ctx, Some(&device), &p)
             };
         }
+        if method == "backup_audio" {
+            if !self.host
+                || !local
+                || (role.is_some() && !self.registry()?.controller_media(&device)?)
+            {
+                return Err(denied());
+            }
+            let name = self.registry()?.device_name(&device)?;
+            return music_upload::blocks::receive(ctx, &device, &name, p).await;
+        }
         if method == "bookshelf" {
             if !self.host
                 || (role.is_some() && !self.registry()?.controller_media(&device)?)
@@ -1030,6 +1040,7 @@ impl Server {
                     | "upload_song"
                     | "upload_result"
                     | "backup_playlists"
+                    | "backup_audio"
             )
         {
             use sha2::{Digest, Sha256};
@@ -1041,7 +1052,7 @@ impl Server {
             if p["source"] != source {
                 return Err(denied());
             }
-            if matches!(m, "upload_song" | "backup_playlists") {
+            if matches!(m, "upload_song" | "backup_playlists" | "backup_audio") {
                 #[cfg(target_os = "android")]
                 if MOBILE_VAULT
                     .get()
@@ -1053,6 +1064,9 @@ impl Server {
                 }
                 if m == "backup_playlists" {
                     return self.send_playlists(ctx).await;
+                }
+                if m == "backup_audio" {
+                    return self.backup_audio(ctx, &p).await;
                 }
                 return self
                     .upload_checked(
@@ -1465,6 +1479,7 @@ impl Engine for Server {
                 "backup_playlists",
                 "device_playlists",
                 "upload_result",
+                "backup_audio",
                 "bookshelf",
                 "uploads",
                 "delete_upload",
@@ -1570,13 +1585,13 @@ impl Engine for Server {
                         reply_example: json!(null),
                     });
                 }
-                if m == "upload_song" {
+                if matches!(m, "upload_song" | "backup_audio") {
                     s.allowed.push(OriginKind::Engine);
                 }
-                if matches!(m, "upload_result" | "backup_playlists") {
+                if matches!(m, "upload_result" | "backup_playlists" | "backup_audio") {
                     s.allowed = vec![OriginKind::Engine];
                 }
-                s.timeout_ms = if matches!(m, "upload_song" | "backup_playlists") {
+                s.timeout_ms = if matches!(m, "upload_song" | "backup_playlists" | "backup_audio") {
                     600000
                 } else if m == "discover" && !cfg!(target_os = "android") {
                     4000
