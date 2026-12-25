@@ -483,7 +483,7 @@ Desktop and server hosts register `addons` for LocalUi only. The manager is avai
 
 Package details include id, name, version, publisher, description, official, enabled, state, permissions, size_bytes, runs_on, uses, needs, provides and trust. Each permission includes name, why, label, granted and new. Show the trust notice and permission explanations before approval. Imported packages start without any newly requested grants.
 
-The manager announces `addons.changed` with the affected id and `addons.unavailable` with id and reason on startup failure. During installation and updates, `addons.progress` sends `{id, stage, pct}` for download, verify and unpack. Percentages run from 0 to 100 within each stage. A download without a known length reports only its start and end. Desktop and server local `addons.app_check` refresh the signed catalog alongside the app feed. Manual and daily catalog checks announce `addons.update_ready {id, version}` for newer official releases on this platform, followed by `addons.changed {id}` so the Updates list reloads. The list reports `update_ready` from the verified local cache unless the process is unavailable. Running processes receive `addons.grants` with their current list of grants. Refresh list on `core.engines` to see a proxy go unavailable after a protocol failure.
+The manager announces `addons.changed` with the affected id and `addons.unavailable` with id and reason on startup failure. During installation and updates, `addons.progress` sends `{id, stage, pct}` for download, verify and unpack. Percentages run from 0 to 100 within each stage. A download without a known length reports only its start and end. Desktop and server `addons.app_check` refresh the signed catalog alongside the app feed, including checks forwarded by an authorized server administrator. The app check reply remains the app update or null. A failed app feed request returns an error independently. `addons.catalog_status {cached, warning}` reports the catalog result, including failed verification or an offline fallback. `addons.app_status.catalog_status` on these hosts returns that latest result or null before a check. A failed catalog refresh preserves verified cached entries without announcing them as new. Withdrawing the last pending update still triggers `addons.changed {id}` to clear the previous card. Successful manual and daily catalog checks announce `addons.update_ready {id, version}` for newer official releases on this platform, followed by `addons.changed {id}` so the Updates list reloads. The list reports `update_ready` from the verified local cache unless the process is unavailable. Running processes receive `addons.grants` with their current list of grants. Refresh list on `core.engines` to see a proxy go unavailable after a protocol failure.
 
 #### Add-on call history
 
@@ -518,7 +518,7 @@ Windows desktop and Android Full and Lite use the following LocalUi-only methods
 
 | Method | Params | Result | Timeout |
 | --- | --- | --- | --- |
-| addons.app_status | {} | installed, edition, channel, available | 6 s |
+| addons.app_status | {} | installed, edition, channel, available, catalog_status (desktop and server) | 6 s |
 | addons.app_set_channel | {channel} | null | 6 s |
 | addons.app_check | {} | Update or null | 26 s |
 | addons.app_install | {tag} | null after handoff for local confirmation | 331 s |
