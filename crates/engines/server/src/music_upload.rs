@@ -1,4 +1,5 @@
 //! Permanent song copies are deliberately separate from Genius' transient input.
+pub(super) mod blocks;
 use super::*;
 use rusqlite::{Connection as Database, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -493,6 +494,7 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
+    pub(super) mod blocks;
     use super::*;
     #[tokio::test]
     async fn partner_resume_survives_long_pause_but_client_upload_expires() {

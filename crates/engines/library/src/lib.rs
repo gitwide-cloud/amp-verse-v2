@@ -14,6 +14,7 @@ mod books;
 mod browse;
 mod catalog;
 mod cleanup;
+mod client_backup;
 mod cue_review;
 mod dj_preview;
 mod journal;
@@ -293,6 +294,7 @@ pub struct LibraryEngine {
     organize_plan: Option<organize::Plan>,
     sort_task: Option<tokio::task::JoinHandle<()>>,
     offline: offline::Offline,
+    backup: client_backup::Worker,
     inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
     generation: u64,
@@ -426,6 +428,12 @@ impl LibraryEngine {
             && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library")
         {
             return self.inbox_update(ctx, req.params).await;
+        }
+        if matches!(
+            req.method.as_str(),
+            "backup_item" | "backup_match" | "backup_status" | "backup_apply" | "backup_page"
+        ) {
+            return self.backup_method(ctx, req).await;
         }
         if matches!(req.method.as_str(), "register_upload" | "forget_upload") {
             if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
@@ -1202,6 +1210,11 @@ impl Engine for LibraryEngine {
                 "organize_preview",
                 "organize_plan",
                 "receive_download",
+                "backup_status",
+                "backup_page",
+                "backup_apply",
+                "backup_match",
+                "backup_item",
                 "cleanup_candidates",
                 "cleanup_preview",
                 "cleanup_remove",
@@ -1321,7 +1334,14 @@ impl Engine for LibraryEngine {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 600000;
                 }
-                if name == "inbox_update" {
+                if matches!(
+                    name,
+                    "inbox_update"
+                        | "backup_item"
+                        | "backup_match"
+                        | "backup_apply"
+                        | "backup_page"
+                ) {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 120000;
                 }
@@ -1358,6 +1378,7 @@ impl Engine for LibraryEngine {
                 "library.changed".into(),
                 "library.catalog".into(),
                 "library.download".into(),
+                "library.backup".into(),
             ],
             module: Some("library".parse().unwrap()),
             topic_permissions: Default::default(),
@@ -1395,6 +1416,7 @@ impl Engine for LibraryEngine {
             self.enqueue(self.folders.keys().cloned().collect(), &ctx);
         }
         self.start_inbox(&ctx);
+        self.backup.start(ctx);
         Ok(())
     }
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
@@ -1408,6 +1430,7 @@ impl Engine for LibraryEngine {
             t.abort()
         }
         self.inbox.abort_all();
+        self.backup.stop();
         self.offline.stop();
         if let Some(task) = self.comparison.take() {
             task.abort()

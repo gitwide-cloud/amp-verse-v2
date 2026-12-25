@@ -18,7 +18,7 @@ fn local_hash(path: &Path) -> Result<String, ApiError> {
     Ok(format!("{:x}", h.finalize()))
 }
 
-async fn verified(ctx: &Ctx, id: &str, path: PathBuf) -> Result<String, ApiError> {
+pub(super) async fn verified(ctx: &Ctx, id: &str, path: PathBuf) -> Result<String, ApiError> {
     let (source, raw) = id
         .strip_prefix("server:")
         .and_then(|s| s.split_once(':'))
@@ -63,6 +63,9 @@ impl LibraryEngine {
             return Ok(json!({"files":files}));
         }
         let id = req.params["id"].as_str().ok_or_else(bad)?;
+        if req.method == "cleanup_preview" && !id.starts_with("server:") {
+            return client_backup::original_preview(self, ctx, id).await;
+        }
         let file = self.offline.saved_path(ctx, id).ok_or_else(missing)?;
         let hash = verified(ctx, id, file).await?;
         if req.method == "cleanup_preview" {

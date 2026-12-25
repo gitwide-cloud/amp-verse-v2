@@ -386,6 +386,46 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun requestMusicCleanup(invoke: Invoke) {
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            invoke.reject("Android 11 or later is required for system confirmation.")
+            return
+        }
+        val args = invoke.getArgs()
+        val path = args.optString("path", "")
+        val expected = args.optString("sha256", "")
+        Thread {
+            try {
+                val f = File(path)
+                require(f.isFile && f.canonicalPath == path && expected.length == 64)
+                val resolver = activity.contentResolver
+                val media = android.provider.MediaStore.Audio.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL)
+                val uri = resolver.query(media, arrayOf("_id", "volume_name"), "_data = ?", arrayOf(path), null)?.use {
+                    require(it.count == 1 && it.moveToFirst())
+                    android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.getContentUri(it.getString(1)), it.getLong(0))
+                } ?: error("Missing audio")
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                requireNotNull(resolver.openInputStream(uri)).use { stream ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n < 0) break
+                        digest.update(buf, 0, n)
+                    }
+                }
+                require(digest.digest().joinToString("") { "%02x".format(it) } == expected)
+                val approval = android.provider.MediaStore.createDeleteRequest(resolver, listOf(uri))
+                activity.runOnUiThread {
+                    try {
+                        activity.startIntentSenderForResult(approval.intentSender, 5021, null, 0, 0, 0)
+                        invoke.resolveObject("confirmation_requested")
+                    } catch (_: Exception) { invoke.reject("Could not show the Android confirmation.") }
+                }
+            } catch (_: Exception) { invoke.reject("This song could not be verified. The phone copy was kept.") }
+        }.start()
+    }
+
+    @Command
     fun pickSource(invoke: Invoke) {
         val intent = if (invoke.getArgs().optBoolean("folder", false)) {
             Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)

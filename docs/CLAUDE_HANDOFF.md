@@ -70,3 +70,7 @@ Link matching local tracks immediately. Keep unresolved titles in place and offe
 ## Verification still needed
 
 Test real VPN and off-network streaming, server self-update, desktop hosting, simultaneous partner copies, revocation during transfer, mixed-visibility nested lists, and missing-track resolution. On the Pixel 7, LAN pairing and catalog visibility were observed with 19,963 server songs and two local test tracks. This does not verify playback, audio output or a four-server sync.
+
+## Android Library storage (pending host and server release)
+
+Add a Backed up marker only for exact copies verified with library.cleanup_preview. Distinguish waiting, matching recording, analyzed, and verified original. Settings → Storage should preview selection and bytes, then require hold-to-confirm for Free up space. Separate music and books. Use the dedicated Android system confirmation for originals, and a fresh verification for every deletion. Keep playlist records and playback history available when streaming. Show Keep on device for trips using full-quality originals. See the client backup section in ENGINE_API.md. No UI edits were made by Codex.
