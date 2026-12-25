@@ -5,6 +5,7 @@ use std::{
     io::{BufRead, BufReader, Seek, Write},
 };
 
+pub(super) const SCANNING: &str = "scanning-";
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 // Resolve the local pin through Core even when the paired host is offline.
 pub(super) async fn source(ctx: &Ctx) -> Result<String, ApiError> {
