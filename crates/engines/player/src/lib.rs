@@ -742,7 +742,7 @@ impl Player {
                 } else {
                     book.target(t, name == "next")?
                 };
-                let stream = episode::Stream::open_book(book, target).await?;
+                let stream = episode::Stream::open_book(ctx, book, target).await?;
                 let mut m = self.mixer.lock().unwrap();
                 m.rewind((target * RATE as f64).round() as usize);
                 m.episode = Some(stream);
@@ -889,7 +889,7 @@ impl Player {
                 } else {
                     let book = book::Book::checked(p["book"].clone(), &req.origin)?;
                     let seconds = book.seconds;
-                    episode::Stream::open_book(book, seconds).await?
+                    episode::Stream::open_book(ctx, book, seconds).await?
                 };
                 if self
                     .output

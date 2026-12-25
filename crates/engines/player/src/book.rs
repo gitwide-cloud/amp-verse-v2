@@ -61,6 +61,13 @@ impl Book {
             }
         }
         for track in &b.tracks {
+            if track
+                .path
+                .to_str()
+                .is_some_and(|s| s.starts_with("bookstream:"))
+            {
+                continue;
+            }
             let ext = amp_pcm::audio_name(&track.path)
                 .extension()
                 .unwrap_or_default()

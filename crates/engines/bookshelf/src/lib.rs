@@ -21,6 +21,7 @@ mod export;
 mod folders;
 #[cfg(not(target_os = "android"))]
 mod jobs;
+mod paired;
 #[path = "../../quicktime.rs"]
 mod quicktime;
 mod scan;
@@ -28,9 +29,10 @@ mod search;
 mod shelf;
 mod silence;
 mod transcript;
-const METHODS: &str = "find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "server_list download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
+    paired: paired::Client,
     #[cfg(not(target_os = "android"))]
     worker: Option<jobs::Worker>,
     chapters: tokio::task::JoinSet<()>,
@@ -117,7 +119,10 @@ impl Engine for Bookshelf {
                 )
                 .map(|name| {
                     let mut spec = MethodSpec::local(name);
-                    if name == "folders" {
+                    if matches!(name, "server_list" | "download" | "download_series") {
+                        spec.timeout_ms = 120000;
+                    }
+                    if matches!(name, "folders" | "share" | "read_track") {
                         spec.allowed.push(OriginKind::Engine);
                     }
                     spec
@@ -129,6 +134,7 @@ impl Engine for Bookshelf {
                 "bookshelf.scan",
                 "bookshelf.changed",
                 "bookshelf.progress",
+                "bookshelf.download",
                 "bookshelf.job",
             ]
             .map(String::from)
@@ -141,6 +147,7 @@ impl Engine for Bookshelf {
         std::fs::create_dir_all(c.data_dir()).map_err(fail)?;
         let db = open(&c)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, data TEXT NOT NULL, tracks TEXT NOT NULL);").map_err(fail)?;
+        paired::install(&db)?;
         search::install(&db)?;
         folders::install(&db, &c)?;
         db.execute_batch(include_str!("transcript.sql"))
@@ -160,15 +167,57 @@ impl Engine for Bookshelf {
         {
             self.worker = None;
         }
+        self.paired = Default::default();
         self.chapters.abort_all();
         self.db = None;
     }
     async fn handle(&mut self, r: Request, c: &Ctx) -> Outcome {
+        if matches!(
+            r.method.as_str(),
+            "server_list" | "download" | "download_series"
+        ) {
+            let out = if r.method == "server_list" {
+                self.paired.list(c).await
+            } else {
+                self.paired
+                    .enqueue(c, &r.params, r.method == "download_series")
+            };
+            return match out {
+                Ok(v) => Outcome::Ok(v),
+                Err(e) => Outcome::Error(e),
+            };
+        }
+        if r.method == "play" && r.params["from_server"] == true {
+            return match self.paired.play(c, &r.params).await {
+                Ok(p) => c.ask("player", "play", p).await,
+                Err(e) => Outcome::Error(e),
+            };
+        }
         if r.method == "play" {
             let params = match self.play_params(r.params, c, now()) {
                 Ok(p) => p,
                 Err(e) => return Outcome::Error(e),
             };
+            #[cfg(target_os = "android")]
+            {
+                let mut params = params;
+                let id = params["book"]["source"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim_start_matches("book:")
+                    .to_owned();
+                if let Some(tracks) = params["book"]["tracks"].as_array_mut() {
+                    for (i, t) in tracks.iter_mut().enumerate() {
+                        t["path"] = json!(format!("bookstream:local:{id}:{i}"));
+                    }
+                }
+                let c = c.clone();
+                tokio::spawn(async move {
+                    c.ask("player", "play", params).await;
+                });
+                return Outcome::Ok(V::Null);
+            }
+            #[cfg(not(target_os = "android"))]
             return c.ask("player", "play", params).await;
         }
         match self.call(&r.method, r.params, c) {
@@ -217,6 +266,18 @@ impl Bookshelf {
     }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
         let db = self.db.as_ref().ok_or_else(|| fail(()))?;
+        if m == "share" {
+            return paired::share(db, &p);
+        }
+        if m == "read_track" {
+            return paired::read_track(db, &p);
+        }
+        if m == "set_download_on_mobile_data" {
+            let mut settings = c.settings().get();
+            settings["download_on_mobile_data"] = json!(p["on"].as_bool().ok_or_else(bad)?);
+            c.settings().set(settings)?;
+            return Ok(V::Null);
+        }
         #[cfg(not(target_os = "android"))]
         if matches!(m, "transcribe" | "jobs" | "job" | "cancel") {
             return jobs::call(db, m, &p, c);
@@ -234,7 +295,9 @@ impl Bookshelf {
                 settings["auto_transcribe"] = json!(on);
                 c.settings().set(settings.clone())?;
             }
-            return Ok(json!({"auto_transcribe":settings["auto_transcribe"]==true}));
+            return Ok(
+                json!({"auto_transcribe":settings["auto_transcribe"]==true,"download_on_mobile_data":settings["download_on_mobile_data"]==true}),
+            );
         }
         if m == "folders" {
             return Ok(json!(folders::list(db)?));
@@ -278,6 +341,17 @@ impl Bookshelf {
             .as_str()
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(bad)?;
+        if m == "set_position"
+            && self.paired.catalog.iter().any(|v| v["id"] == id)
+            && !db
+                .query_row("SELECT EXISTS(SELECT 1 FROM books WHERE id=?)", [id], |r| {
+                    r.get::<_, bool>(0)
+                })
+                .map_err(fail)?
+        {
+            self.paired.progress(db, c, &p)?;
+            return Ok(V::Null);
+        }
         let raw: String = db
             .query_row("SELECT data FROM books WHERE id=?", [id], |r| r.get(0))
             .optional()
@@ -420,6 +494,12 @@ impl Bookshelf {
                 rusqlite::params![data.to_string(), id],
             )
             .map_err(fail)?;
+        }
+        if matches!(
+            m,
+            "set_position" | "bookmark" | "remove_bookmark" | "update_bookmark" | "set_finished"
+        ) {
+            self.paired.progress(db, c, &p)?;
         }
         if m == "set_position" {
             let chapter = data["chapters"]
@@ -640,6 +720,37 @@ mod tests {
         let mark = shelf
             .call("bookmark", json!({"id":id,"note":"first"}), &ctx)
             .unwrap();
+        let db = shelf.db.as_ref().unwrap();
+        let page = paired::share(db, &json!({"op":"list","device":"one"})).unwrap();
+        assert_eq!(page["books"].as_array().unwrap().len(), 1);
+        assert_eq!(page["books"][0]["size"], 12 * 16044);
+        let detail = paired::share(db, &json!({"op":"detail","id":id,"device":"one"})).unwrap();
+        assert!(detail["tracks"][0].get("path").is_none());
+        assert_eq!(detail["bookmarks"], json!([]));
+        let read = paired::share(
+            db,
+            &json!({"op":"read","id":id,"device":"one","track":0,"offset":16040}),
+        )
+        .unwrap();
+        assert_eq!(read["data"], "AAAAAA==");
+        assert!(
+            paired::share(
+                db,
+                &json!({"op":"read","id":id,"device":"one","track":12,"offset":0})
+            )
+            .is_err()
+        );
+        let change = json!({"op":"progress","id":id,"device":"one","position":3.0,"updated":5,"marks":[{"id":"a","at":1.0,"note":"private"}]});
+        let state = paired::share(db, &change).unwrap();
+        assert!(state["marks"][0].get("note").is_none());
+        let mut old = change;
+        old["updated"] = json!(4);
+        old["position"] = json!(1);
+        assert_eq!(paired::share(db, &old).unwrap()["position"], 3.0);
+        assert_eq!(
+            paired::share(db, &json!({"op":"detail","id":id,"device":"two"})).unwrap()["book"]["position"],
+            0.0
+        );
         shelf.stop().await;
         shelf.start(ctx.clone()).await.unwrap();
         let data = shelf.call("get", json!({"id":id}), &ctx).unwrap();

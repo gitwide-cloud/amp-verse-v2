@@ -482,7 +482,7 @@ impl Server {
             && (!matches!(
                 config["remote"]["mode"].as_str(),
                 Some("manual" | "direct" | "tailscale" | "tunnel")
-            ) || !matches!(method, "sync" | "stream"))
+            ) || !matches!(method, "sync" | "stream" | "bookshelf"))
         {
             return Err(denied());
         }
@@ -528,6 +528,20 @@ impl Server {
             return self.desktop_exchange(ctx, &device, method, p).await;
         }
         let role = self.registry()?.controller(&device)?;
+        if method == "bookshelf" {
+            if !self.host
+                || (role.is_some() && !self.registry()?.controller_media(&device)?)
+                || !matches!(
+                    p["op"].as_str(),
+                    Some("list" | "detail" | "read" | "progress")
+                )
+            {
+                return Err(denied());
+            }
+            let mut query = p.clone();
+            query["device"] = json!(device);
+            return ok(ctx.ask("bookshelf", "share", query).await);
+        }
         if role.is_some() {
             match method {
                 "unpair" => return self.manage("revoke", json!({"device":device})),
@@ -772,6 +786,51 @@ impl Server {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
+        if m == "bookshelf" {
+            use sha2::{Digest, Sha256};
+            let player = caller == "player" && p["op"] == "read";
+            if self.host
+                || !(player || matches!(&r.origin,Origin::Addon{id} if id.as_str()=="bookshelf"))
+            {
+                return Err(denied());
+            }
+            let Some(peer) = self.peer.as_ref() else {
+                return if p["op"] == "list" {
+                    Ok(Value::Null)
+                } else {
+                    Err(denied())
+                };
+            };
+            let source = format!("{:x}", Sha256::digest(peer.certificate.as_bytes()));
+            if p["op"] != "list" && p["source"] != source {
+                return Err(denied());
+            }
+            #[cfg(target_os = "android")]
+            if !player
+                && p["op"] == "read"
+                && p["mobile"] != true
+                && MOBILE_VAULT
+                    .get()
+                    .and_then(|f| f(json!({"wifi":true})))
+                    .as_deref()
+                    != Some("wifi")
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Connect to Wi-Fi to download books.",
+                ));
+            }
+            let mut response = self.send(ctx, "bookshelf", p.clone()).await?;
+            if p["op"] == "list" {
+                response["source"] = json!(source);
+                response["name"] = json!(
+                    ctx.settings().get()["server_name"]
+                        .as_str()
+                        .unwrap_or("Server")
+                );
+            }
+            return Ok(response);
+        }
         if m == "desktop_host" && caller == "addons" && self.desktop {
             return self.desktop_host(ctx, p).await;
         }
@@ -806,6 +865,7 @@ impl Server {
                             | "admin_status"
                             | "ui_session"
                             | "stream"
+                            | "bookshelf"
                             | "genius_request"
                             | "key_status"
                             | "shared_keys"
@@ -1249,6 +1309,7 @@ impl Engine for Server {
                 "desktop_host",
                 "upload_song",
                 "upload_result",
+                "bookshelf",
                 "uploads",
                 "delete_upload",
                 "web_status",
@@ -1299,6 +1360,16 @@ impl Engine for Server {
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
+                if m == "bookshelf" {
+                    s.allowed = vec![OriginKind::Engine, OriginKind::Addon];
+                    s.permission = Some("library.read".into());
+                    s.addon_doc = Some(AddonDoc {
+                        params: json!({"type":"object","required":["op"]}),
+                        reply: json!({}),
+                        params_example: json!({"op":"list"}),
+                        reply_example: json!(null),
+                    });
+                }
                 if m == "upload_song" {
                     s.allowed.push(OriginKind::Engine);
                 }

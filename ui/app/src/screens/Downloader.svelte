@@ -7,6 +7,7 @@
   import { Chip, Dialog, Icon } from '@amp/kit'
   import GUIDE_MD from '../lib/downloader-sources-guide.md?raw'
   import { hostCommand, inApp } from '@amp/api'
+  import { installed } from '../lib/modules.svelte'
   import type { Job } from '@amp/api/downloader'
   import { call, EngineError } from '../lib/engine'
   import { tileColor } from '../lib/library'
@@ -54,11 +55,10 @@
     }
     destination = key
   }
-  type RoutedJob = Job & { transfer_id?:string, destination?:string|null, folder?:string|null }
-  let jobs: RoutedJob[] = $state([])
+  let jobs: Job[] = $state([])
   let delivery = $state<Record<string,string>>({})
   const pending = new Set<string>()
-  async function deliver(j:RoutedJob, retry=false) {
+  async function deliver(j:Job, retry=false) {
     const id=j.transfer_id
     if (!id || !inApp() || !j.destination || j.phase !== 'Finished' || !j.files || pending.has(id) || (!retry && delivery[id])) return
     pending.add(id)
@@ -141,7 +141,7 @@
   }
   const kb = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`
 
-  async function poll() { try { jobs = await call<RoutedJob[]>('downloader', 'queue'); for (const job of jobs) void deliver(job) } catch { /* keep last */ } }
+  async function poll() { try { jobs = await call<Job[]>('downloader', 'queue'); for (const job of jobs) void deliver(job) } catch { /* keep last */ } }
   async function loadWanted() {
     try { wanted = await call<Wanted[]>('library', 'wanted'); wantedNote = '' }
     catch (e) { wanted = []; wantedNote = notYet(e) ? 'Picking a version you don\'t have yet arrives with the next Library update.' : (e as Error).message }
@@ -379,7 +379,7 @@
           <div class="kv"><span>Format</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
           {#if inApp()}
             <div class="kv"><span>Save to</span><span class="fmts">
-              {#each Object.keys(destinations) as key}
+              {#each Object.keys(destinations).filter(k => k !== 'lab' || installed.engines.has('lab')) as key}
                 <Chip selected={destination === key} onclick={() => chooseDestination(key as Destination)}>{destinations[key as Destination]}</Chip>
               {/each}
             </span></div>
@@ -562,7 +562,7 @@
   .bar span { display: block; height: 100%; background: var(--amp-accent); }
   .kv { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
   .kv > span:first-child { color: var(--amp-text-muted); }
-  .fmts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+  .fmts { display: flex; flex-wrap: wrap; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
   .qhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .queue, .recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
   .queue li { display: flex; align-items: center; gap: 8px; }

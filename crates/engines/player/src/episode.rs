@@ -44,9 +44,13 @@ impl Stream {
             return Err(bad());
         }
         let seconds = request.seconds;
-        Self::decode(request, None, vec![(path, seconds)], rate, None).await
+        Self::decode(request, None, vec![(path, seconds)], rate, None, None).await
     }
-    pub async fn open_book(book: Arc<book::Book>, seconds: f64) -> Result<Self, ApiError> {
+    pub async fn open_book(
+        ctx: &Ctx,
+        book: Arc<book::Book>,
+        seconds: f64,
+    ) -> Result<Self, ApiError> {
         if !(0.0..book.duration).contains(&seconds) {
             return Err(bad());
         }
@@ -57,7 +61,7 @@ impl Stream {
         };
         let files = book.files(seconds);
         let rate = book.voice.rate;
-        Self::decode(request, Some(book), files, rate, None).await
+        Self::decode(request, Some(book), files, rate, None, Some(ctx.clone())).await
     }
     pub async fn open_server(ctx: &Ctx, id: String, seconds: f64) -> Result<Self, ApiError> {
         if !(0.0..usize::MAX as f64 / RATE as f64).contains(&seconds) {
@@ -72,10 +76,10 @@ impl Stream {
             .ask("library", "download_path", json!({"id":request.episode}))
             .await
         {
-            return Self::decode(request, None, vec![(path.into(), seconds)], 1., None).await;
+            return Self::decode(request, None, vec![(path.into(), seconds)], 1., None, None).await;
         }
         let input = paired::Reader::open(ctx, &request.episode).await?;
-        Self::decode(request, None, Vec::new(), 1., Some(input)).await
+        Self::decode(request, None, Vec::new(), 1., Some(input), None).await
     }
     async fn decode(
         request: PlayEpisode,
@@ -83,6 +87,7 @@ impl Stream {
         files: Vec<(std::path::PathBuf, f64)>,
         rate: f64,
         remote: Option<paired::Reader>,
+        ctx: Option<Ctx>,
     ) -> Result<Self, ApiError> {
         // Eight 4096-frame stereo blocks bound decoded read-ahead regardless of episode length.
         let (tx, mut rx) = channel(8);
@@ -99,6 +104,7 @@ impl Stream {
                     })
                 })
             });
+        let runtime = tokio::runtime::Handle::current();
         let mut consumed = 0;
         let total = book.as_ref().map_or(0., |b| b.duration);
 
@@ -127,6 +133,19 @@ impl Stream {
                     return;
                 }
                 for (path, seconds) in files {
+                    if let Some(stream) = path.to_str().and_then(|s| s.strip_prefix("bookstream:"))
+                    {
+                        let Some(ctx) = ctx.as_ref() else { break };
+                        let Ok(reader) = runtime.block_on(paired::Reader::book(ctx, stream)) else {
+                            break;
+                        };
+                        if decode::source_blocks(Box::new(reader), None, seconds, &mut output)
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
                     if !path.is_file() || decode::blocks(&path, seconds, &mut output).is_err() {
                         break;
                     }
