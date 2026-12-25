@@ -17,3 +17,9 @@ For each paragraph return one or more chunks. Start each chunk with a little-end
 Immediately follow each header with exactly `frames * 2` bytes of raw signed little-endian 16-bit mono PCM at 24000 Hz. Flush after every chunk. Each chunk must contain at least one word and between 1 and 480000 frames. Word positions are relative to the start of this chunk and in nondecreasing order. Words must reproduce the paragraph's whitespace-separated tokens, including punctuation. Set `last` on the final chunk for a paragraph. Wait for the next paragraph or EOF. At EOF exit successfully. Reserve stdout for the protocol. Never log text.
 
 Lab inserts 400 ms between paragraphs or 1200 ms between chapters, calculates absolute word and chapter times in seconds from sample counts, and reports progress in normalized characters. A render cannot exceed 24 hours. The output fields `text` and `chapters` are intended for the Bookshelf import sidecar after encoding. Local synthesis, encoder packaging, job persistence and publication are separate steps.
+
+## Windows encoding
+
+Call `amp_lab::m4b::encode(dir, &render, title, author)` on a blocking worker thread. Use a private working directory on the target volume and an ordinary Windows path. Windows MediaTranscoder requires the Windows media components and refuses hidden inputs. The result is a temporary AAC MP4 file with title, optional artist and Nero chapter markers. It uses the .m4a suffix for the system encoder. Publish it without overwriting anything as `<stem>/<stem>.m4b` alongside the matching JSON sidecar. Do not publish either file on failure.
+
+The encoder accepts 1–255 contiguous chapters with UTF-8 titles of 1–255 bytes. Chapter end times are in absolute seconds and must match the render's frame count. These limits are checked before encoding. The encoder does not create a cover, register the book or manage cancellation.

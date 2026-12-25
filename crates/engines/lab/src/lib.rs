@@ -19,6 +19,8 @@ use std::{
 #[cfg(not(target_os = "android"))]
 pub mod audiobook;
 mod editor;
+#[cfg(windows)]
+pub mod m4b;
 mod names;
 #[cfg(not(target_os = "android"))]
 pub mod narration;

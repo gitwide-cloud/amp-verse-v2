@@ -422,6 +422,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "ts-rs",
+ "windows",
 ]
 
 [[package]]
