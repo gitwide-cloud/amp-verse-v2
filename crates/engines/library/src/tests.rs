@@ -987,3 +987,47 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
     assert_eq!(e.run(export(), &c).await.unwrap()["total"], 2);
     assert!(books.join("b1.wav").is_file());
 }
+
+#[tokio::test]
+async fn staged_download_registers_and_is_pending_across_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let inbox = root.join("inbox");
+    fs::create_dir(&inbox).unwrap();
+    fs::write(inbox.join("tone.wav"), tone(440.)).unwrap();
+    fs::write(inbox.join("junk.wav"), b"invalid").unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), root);
+    let mut engine = LibraryEngine::default();
+    engine.start(c.clone()).await.unwrap();
+    for name in ["../tone.wav", "junk.wav", "bad.exe"] {
+        assert!(
+            engine
+                .receive_download(&c, json!({"path":name}))
+                .await
+                .is_err()
+        );
+    }
+    let receipt = call(
+        &mut engine,
+        &c,
+        "receive_download",
+        json!({"path":"tone.wav"}),
+    )
+    .await;
+    assert_eq!(receipt["pending"], true);
+    let id = receipt["id"].as_str().unwrap();
+    let pending = c.settings().get()["download_inbox"][id].clone();
+    assert_eq!(pending["file"], "tone.wav");
+    assert_eq!(pending["sha256"].as_str().unwrap().len(), 64);
+    engine.stop().await;
+    let mut restarted = LibraryEngine::default();
+    restarted.start(c.clone()).await.unwrap();
+    finish_scan(&mut restarted, &c).await;
+    assert_eq!(c.settings().get()["download_inbox"][id], pending);
+    assert_eq!(
+        call(&mut restarted, &c, "song", json!({"id":id})).await["id"],
+        id
+    );
+    restarted.stop().await;
+}

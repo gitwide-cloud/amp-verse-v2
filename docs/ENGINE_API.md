@@ -715,3 +715,9 @@ Only LocalUi may call these methods (five-second request deadline).
 On the server, local launcher_status reports require_lan_code (default false). Local set_launcher accepts the same boolean. Turning it on requires a private invitation for new app clients and a browser code for new web sessions. Existing devices keep their grants. With it off, any device on the same private subnet can pair and download the library. Routed pairing still requires verification.
 
 Android Pair server accepts IP:port, an ampverse:// short address, or an invitation. The app asks for confirmation and passes the link to server.connect. A plain IP uses first-use trust on the local subnet. A short name or local device ID uses LAN discovery. Short addresses cannot replace a saved server identity. Full invitation links keep their pin and single-use code.
+
+### Staged downloads
+
+The local host writes a new audio file under the Library engine’s inbox and calls `library.receive_download {path}` with its filename only (LocalUi, 120 seconds). The reply is `{id,pending:true}`. A durable queue submits desktop downloads to Genius. Android waits for a paired server and Wi-Fi, then calls `server.upload_song` with the local ID, content SHA-256 and paired server fingerprint. This engine-only form checks the inbox path and hash. The existing local UI form still accepts a song ID.
+
+Internal `server.upload_result {source,song_id,id}` (Library only, 130 seconds) returns the server fingerprint, song ID and analysis fields. Internal `library.inbox_update` (Library only, 120 seconds) records the receipt, checks completed analysis and rechecks the local file before applying it. Only manual or high-confidence online tags with artist and title enable organizing. Pending entries retry every 30 seconds.

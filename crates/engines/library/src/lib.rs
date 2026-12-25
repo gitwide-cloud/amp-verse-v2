@@ -20,6 +20,7 @@ mod offline;
 mod paired;
 mod scans;
 pub use scans::set_scan_logger;
+mod inbox;
 mod search;
 mod uploads;
 mod visibility;
@@ -278,6 +279,7 @@ fn camelot(p: &data::Preparation) -> Option<String> {
 #[derive(Default)]
 pub struct LibraryEngine {
     offline: offline::Offline,
+    inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
     generation: u64,
     pending: Option<tokio::sync::mpsc::Receiver<paired::Paired>>,
@@ -361,6 +363,14 @@ impl LibraryEngine {
             "download" | "downloads" | "remove_download" | "download_path" | "download_finished"
         ) {
             return self.offline(&req, ctx);
+        }
+        if req.method == "receive_download" && matches!(req.origin, Origin::LocalUi) {
+            return self.receive_download(ctx, req.params).await;
+        }
+        if req.method == "inbox_update"
+            && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library")
+        {
+            return self.inbox_update(ctx, req.params).await;
         }
         if matches!(req.method.as_str(), "register_upload" | "forget_upload") {
             if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
@@ -969,6 +979,8 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "receive_download",
+                "inbox_update",
                 "connect_share",
                 "home",
                 "set_home",
@@ -1059,6 +1071,13 @@ impl Engine for LibraryEngine {
                 ) {
                     spec.allowed = vec![OriginKind::Engine];
                 }
+                if name == "inbox_update" {
+                    spec.allowed = vec![OriginKind::Engine];
+                    spec.timeout_ms = 120000;
+                }
+                if name == "receive_download" {
+                    spec.timeout_ms = 120000;
+                }
                 if name == "find_music" {
                     spec.timeout_ms = 60_000;
                 }
@@ -1108,6 +1127,7 @@ impl Engine for LibraryEngine {
             }
             self.enqueue(self.folders.keys().cloned().collect(), &ctx);
         }
+        self.start_inbox(&ctx);
         Ok(())
     }
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
@@ -1117,6 +1137,7 @@ impl Engine for LibraryEngine {
         }
     }
     async fn stop(&mut self) {
+        self.inbox.abort_all();
         self.offline.stop();
         if let Some(task) = self.comparison.take() {
             task.abort()
