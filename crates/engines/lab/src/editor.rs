@@ -15,6 +15,9 @@ pub struct Clip {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct Project {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
     pub project: String,
     pub clips: Vec<Clip>,
 }
@@ -130,6 +133,11 @@ fn validate(dir: &Path, clips: &[Clip]) -> Result<u32, ApiError> {
         end = end.max(to);
     }
     Ok(end)
+}
+pub(super) fn rename_project(dir: &Path, id: String, name: String) -> Result<(), ApiError> {
+    let mut p = open(dir, id)?;
+    p.name = Some(name);
+    store(dir, p).map(|_| ())
 }
 fn store(dir: &Path, p: Project) -> Result<Value, ApiError> {
     validate(dir, &p.clips)?;
@@ -385,6 +393,18 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
     let recording = id();
     tmp.persist_noclobber(dir.join(format!("{recording}.wav")))
         .map_err(|_| failed())?;
+    let title = edit
+        .name
+        .unwrap_or_else(|| format!("Project {}", &edit.project[..8]));
+    names::write(
+        dir,
+        &recording,
+        names::Label {
+            name: format!("{} mix", title.chars().take(156).collect::<String>()),
+            source: RecordingSource::Render,
+        },
+        false,
+    )?;
     Ok(json!(Recording { recording }))
 }
 pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
@@ -413,6 +433,7 @@ pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
                 dir,
                 Project {
                     project: id(),
+                    name: None,
                     clips,
                 },
             )
@@ -421,12 +442,13 @@ pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
             dir,
             Project {
                 project: id(),
+                name: None,
                 clips: vec![],
             },
         ),
         "project_save" => {
-            let edit: Project = parse(p)?;
-            open(dir, edit.project.clone())?;
+            let mut edit: Project = parse(p)?;
+            edit.name = open(dir, edit.project.clone())?.name;
             store(dir, edit)
         }
         "project_split" => {

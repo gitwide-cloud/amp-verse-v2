@@ -74,3 +74,11 @@ to a fresh document. Mismatched ranges (including an outdated Lab), broken trans
 and failed writes reject the command and trigger deletion of the incomplete document.
 The screen should display this failure without retrying as a whole-recording export.
 Screen wiring remains with Claude.
+
+### Names for Claude (#74)
+
+Use `recordings_info` instead of browser-only labels on supported Lab versions.
+After the user confirms a name, call `rename` with a recording or project ID and the name.
+Read the project name from `project_get`. Keep the browser fallback on earlier versions.
+See the engine API for recovery behavior. Microphone labels use UTC time, imported songs
+use title and artist when available, and new renders use the current project name plus “mix”.
