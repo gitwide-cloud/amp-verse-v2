@@ -80,6 +80,15 @@ Search matches all query words without case sensitivity across v1 columns. See [
 
 ## Player
 
+### Playback memory
+
+- `player.memory {}` (LocalUi, 5 s) returns `{music,bookshelf,podcasts}`. Each entry is null or its latest saved `PlaybackMemory` with owner, item ID, seconds, IDs in play order, zero-based queue index, playlist ID, smart flag, shuffle and repeat. Reading this does not change playback.
+- `player.restore {owner,id?}` (LocalUi, 60 s) opens a saved session **paused** and returns the player state. Use `music`, `bookshelf`, or `podcasts`. Omit ID for the latest item, or pass a book ID without the `book:` prefix or an episode ID. Missing snapshots return `not_found`. A missing or unavailable recording leaves current playback alone. Call `player.play {}` explicitly to resume.
+- Player checkpoints the outgoing source on a playback switch, pause, stop and orderly shutdown. Music retains the playlist, queue, shuffle permutation, repeat mode, track and position. Each book and downloaded episode keeps its own position and speed. The private player profile stores playback metadata including source paths for reopening spoken media. No PCM or stems are stored. `player.memory_error {message}` reports a failed save.
+- Startup and navigation never trigger a restore. Temporary previews and opened external files have no saved slot. DJ decks own their separate transports and are unaffected.
+
+### Player methods
+
 All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
 
 | Method | Parameters | Effect or result |
@@ -715,6 +724,55 @@ Only LocalUi may call these methods (five-second request deadline).
 On the server, local launcher_status reports require_lan_code (default false). Local set_launcher accepts the same boolean. Turning it on requires a private invitation for new app clients and a browser code for new web sessions. Existing devices keep their grants. With it off, any device on the same private subnet can pair and download the library. Routed pairing still requires verification.
 
 Android Pair server accepts IP:port, an ampverse:// short address, or an invitation. The app asks for confirmation and passes the link to server.connect. A plain IP uses first-use trust on the local subnet. A short name or local device ID uses LAN discovery. Short addresses cannot replace a saved server identity. Full invitation links keep their pin and single-use code.
+
+
+
+### Staged downloads
+
+The local host writes a new audio file under the Library engine’s inbox and calls `library.receive_download {path}` with its filename only (LocalUi, 120 seconds). The reply is `{id,pending:true}`. A durable queue submits desktop downloads to Genius. Android waits for a paired server and Wi-Fi, then calls `server.upload_song` with the local ID, content SHA-256 and paired server fingerprint. This engine-only form checks the inbox path and hash. The existing local UI form still accepts a song ID.
+
+Internal `server.upload_result {source,song_id,id}` (Library only, 130 seconds) returns the server fingerprint, song ID and analysis fields. Internal `library.inbox_update` (Library only, 120 seconds) records the receipt, checks completed analysis and rechecks the local file before applying it. Only manual or high-confidence online tags with artist and title enable organizing. Pending entries retry every 30 seconds.
+
+### Personal paired Bookshelf (#209)
+
+Bookshelf uses the signed server pairing with media access. This gives personal devices access to the server's unlocked books including those marked private for social sharing. Device revocations and explicit media denials apply. Guests, partners, circles and Companion have no route here. Local file paths, transcripts, private notes and bookmark quotes stay on the source device. Last position and bookmark times are separated by paired device in the profile's database.
+
+- `bookshelf.server_list {}` returns null without a pairing, otherwise `{name,books}` with offline status, got and size. On the server the internal `share` route returns at most 12 items per page. Local permission library.read is required for the client add-on.
+- `bookshelf.play {id,from_server:true}` streams chapters through Player using signed range reads of at most 256 KiB. Local playback still works from a completed copy.
+- `bookshelf.download {id}` and `download_series {series}` return `{queued}` after a shelf refresh. One transfer at a time writes under Bookshelf app storage. Retry after interruption resumes an unchanged track at its stored byte count. `bookshelf.download` announces ID, state, got and size.
+- `bookshelf.set_download_on_mobile_data {on}` opts into mobile data on Android. Wi-Fi is the default. The mobile data preference applies to downloads only.
+
+### Visibility and nested playlists (#57, #129)
+
+The local Library methods `default_visibility {}` and `visibility_summary {}` return the current default and counts by effective song visibility. `set_default_visibility {visibility}` uses the same policy as `set_visibility_default`. The default is unlisted. Use `set_visibility` with one selector (`ids`, a registered `folder`, or `playlist` containing any regular, smart or crate ID) and a visibility value. Null removes that override. Song overrides precede the registered folder, then the default. Lists use their own override or the default.
+
+Only Playlists can call `library.playlist_access {public_only,lists,songs}`. It returns allowed IDs, preserving order. Unknown song IDs are omitted. Server list/get/play use home access. Remote and Discord guest calls use public-only access. Both the container and its members must pass. Shared details omit folder paths, smart filters and hidden counts. Internal server-only `library.partner_catalog` and `library.circle_catalog` take offset and limit (1–100). Partner rows for unlisted songs have only ID, title, artist and request status.
+
+`playlists.create_crate {name,folder?}` returns a summary with kind crate. Use `add` for direct songs or `crate_add_playlist {id,playlist_id,position?}` for a live regular or smart source. Nested crates are rejected. Existing rename, delete, remove and move operate on entries. Get and play expand and deduplicate in entry order. `crate_settings {id,play_limit?,auto_reset?}` stores limits (1–99) and reset preference. `crate_reset {id}` clears counts. Automatic player completion and reset integration remains pending.
+Local UI can call `playlists.replace_song {id,position,song_id}` (120 s) to replace a single zero-based song slot in a regular playlist or crate and receive `{id}`. The write preserves duplicates and emits `playlists.changed`. Smart rules and nested playlist entries cannot be replaced this way.
+Only Server can resolve `library.partner_song {id}`. It returns the local song record for public tracks only. The server must never forward local paths or the raw record to the peer.
+
+## Partner servers and playlist transfers
+
+The following server calls require LocalUi on a hosting server. Their deadline is 130 seconds. Pairing uses separate pinned TLS identities and single-use invitations. A partner cannot administer or control the host, or write a playlist or file directly to it. Each side must enable network access. A server accepts up to four partners.
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `server.partner_invite` | `{}` | `{role,address,certificate,code,fingerprint,text,qr_svg}`. Pass the text or QR privately. |
+| `server.partner_connect` | `{text}` or `{address,certificate,code,name?}` | `{role:"partner",id}` |
+| `server.partners` | `{}` | Partner rows including id, name, sharing, receive_playlists, sync, online and last_seen. Treat an absent receive_playlists as false. |
+| `server.partner_set` | `{id,name?,sharing?:"on" or "paused",receive_playlists?:boolean,tailscale?,sync?}` | null. Receiving confirmed playlists requires individual opt-in on each destination. |
+| `server.partner_unpair` | `{id}` | null. Revokes the key and removes this pairing even if the other server is offline. |
+| `server.partner_playlists` | `{id}` | Empty list when offline or when the peer does not publish a list. Confirmed offers use a separate private queue. |
+| `server.copy_estimate` | `{partner,scope:{all:true}}` | `{songs,bytes,free_bytes,fits}` for public files deduplicated by SHA-256. |
+| `server.playlist_targets` | `{}` | `[{id,name}]` of reachable, eligible, opted-in partners. |
+| `server.send_playlist` | `{partner,playlist,confirm?}` | Preview returns `{playlist,name,matched,missing,skipped,bytes,confirm}`. Repeat the call with that confirm string for this destination. Success also includes `{id,state:"queued"}`. |
+
+The source rechecks the pairing, permissions, list and file hashes before confirming. The recipient polls every 20 seconds for offers while receiving is enabled. It verifies each chunk and complete file, probes audio, and registers missing songs under the server's received-music directory using the existing upload and analysis pipeline. A local playlist crate retains the ordered song IDs and duplicates across folders. Confirmation queues a copy. Listen for `server.partners` with `{id,state:"copied",playlist}` or `{id,state:"retrying",name}` on the receiving server. Pairing and configuration changes also invalidate this topic.
+
+The current limit is 500 visible slots per list and 256 MiB per file. Only public audio is eligible for transfer and matching. Private items are hidden before preview. Counts for matched and missing refer to unique files. Skipped counts visible but ineligible entries. The server upload pool has a 10 GiB limit alongside each partner's configured disk cap. A changed source requires a fresh preview.
+
+`library.playlist_visibility {playlist}` is a LocalUi read returning `{visibility}` with the playlist override or library default. `library.circle_catalog` accepts an optional sizes array of at most 500 file sizes for public matching. `playlists.receive_partner {id,name,song_ids,partner,playlist}` accepts only the local Server engine and returns `{id}`. It remembers receipts even after local deletion.
 
 ### Explicit away access renewal
 `server.renew_access {}` (LocalUi on a paired client, 130000 ms) uses signed

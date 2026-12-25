@@ -4,7 +4,7 @@
   "name": "Bookshelf",
   "title": "BOOKSHELF",
   "icon_letter": "B",
-  "version": "2.0.0-alpha.35",
+  "version": "2.0.0-alpha.42",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -16,8 +16,14 @@
     "windows-x64": "bin/windows-x64/bookshelf.exe",
     "linux-x64": "bin/linux-x64/bookshelf"
   },
-  "uses": {"player":"*"},
+  "uses": {"player":"*","server":"*"},
   "exports": [
+    {"name":"server_list","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"download","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"download_series","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"share","params":{"type":"object"},"reply":{},"callers":["server"]},
+    {"name":"read_track","params":{"type":"object"},"reply":{},"callers":["player"]},
+    {"name":"set_download_on_mobile_data","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"issues","params":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}},"reply":{"type":"object","required":["total","items"]},"callers":[]},
     {"name":"find_chapters","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"export","params":{"type":"object"},"reply":{},"callers":[]},
@@ -117,7 +123,7 @@
       "callers": []
     }
   ],
-  "permissions":[{"name":"player.control","why":"Play the book and resume at the last position."}],
+  "permissions":[{"name":"library.read","why":"Browse and listen to books on your paired server."},{"name":"player.control","why":"Play the book and resume at the last position."}],
   "min_app": "2.0.0-alpha.27",
   "files": {},
   "size_bytes": 0

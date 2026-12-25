@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import ResumePlayback from '../components/ResumePlayback.svelte'
   // Music: the player on top, a compact library underneath. The small switch changes the view;
   // the full library tools live in the Library module.
   import { onMount } from 'svelte'
@@ -98,6 +99,7 @@
 
 <main class="music">
   <NowPlaying />
+  <ResumePlayback owner="music" />
 
   <section class="browser" aria-label="Your music">
     <div class="bar">

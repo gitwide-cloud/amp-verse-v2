@@ -4,7 +4,9 @@ tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort 
 sdk=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
 export PATH="$tools:$JAVA_HOME/bin:$PATH"
 out=$PWD/target/android-services
-mkdir -p "$out/classes"
+mkdir -p "$out/classes" "$out/test"
+javac --release 17 -d "$out/test" hosts/android/service/cloud/gitwide/ampverse/addon/SourceArchive.java tools/SourceArchiveTest.java
+java -ea -cp "$out/test" cloud.gitwide.ampverse.addon.SourceArchiveTest
 bash tools/android-aidl.sh "$out/java"
 javac --release 17 -classpath "$sdk" -d "$out/classes" $(find "$out/java" hosts/android/service -name '*.java')
 d8 --min-api 26 --lib "$sdk" --output "$out" $(find "$out/classes" -name '*.class')

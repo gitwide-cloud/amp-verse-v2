@@ -79,6 +79,7 @@ dependencies = [
  "amp-player",
  "amp-playlists",
  "amp-process",
+ "amp-server-engine",
  "axum",
  "png",
  "serde_json",
@@ -122,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "amp-android"
-version = "2.0.0-alpha.41"
+version = "2.0.0-alpha.42"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -211,6 +212,7 @@ dependencies = [
  "amp-skins",
  "amp-stems",
  "amp-ui",
+ "base64 0.22.1",
  "dirs 6.0.0",
  "serde_json",
  "tempfile",
@@ -244,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.41"
+version = "2.0.0-alpha.42"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -321,6 +323,7 @@ dependencies = [
  "amp-engine-sdk",
  "amp-process",
  "async-trait",
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -328,6 +331,8 @@ dependencies = [
  "tokio",
  "ts-rs",
  "url",
+ "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -480,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-bookshelf"
-version = "2.0.0-alpha.35"
+version = "2.0.0-alpha.42"
 dependencies = [
  "amp-bookshelf",
  "amp-standalone",
@@ -506,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-downloader"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.42"
 dependencies = [
  "amp-downloader",
  "amp-standalone",
@@ -514,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-lab"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.42"
 dependencies = [
  "amp-lab",
  "amp-standalone",
@@ -633,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.41"
+version = "2.0.0-alpha.42"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -678,6 +683,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "ed25519-dalek",
+ "fs2",
  "futures-util",
  "hyper",
  "hyper-util",
@@ -2139,6 +2145,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]

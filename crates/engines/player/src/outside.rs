@@ -102,11 +102,14 @@ impl Player {
             let device = self.mixer.lock().unwrap().settings.device_id.clone();
             self.open(&device)?;
         }
+        if name == "play_file" {
+            self.remember(None);
+        }
         {
             let mut m = self.mixer.lock().unwrap();
             // Save audiobook progress before an external file pauses or replaces the book.
-            m.checkpoint(ctx);
             if name == "preview" {
+                m.checkpoint(ctx);
                 let resume =
                     m.status == Status::Playing || m.preview.as_ref().is_some_and(|p| p.resume);
                 if m.status == Status::Playing {

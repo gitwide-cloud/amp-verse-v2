@@ -200,6 +200,13 @@ impl Session {
         }
         let mut standalone = false;
         if a.command == "request" {
+            ok(ctx
+                .ask(
+                    "library",
+                    "song",
+                    json!({"id":a.item.as_ref().ok_or_else(bad)?}),
+                )
+                .await)?;
             let queue = match ctx.ask("dj.ai", "requests", json!({})).await {
                 Outcome::Error(e) if e.code == ErrorCode::NotInstalled => {
                     standalone = true;
@@ -236,7 +243,7 @@ impl Session {
         }
         if standalone {
             let song = a.item.ok_or_else(bad)?;
-            ok(ctx.ask("library", "song", json!({"id":song})).await)?;
+
             let id = format!("{:032x}", rand::random::<u128>());
             self.waiting.push(Waiting {
                 via: if a.discord { "discord" } else { "qr" }.into(),
@@ -364,8 +371,14 @@ impl Remote {
             if p["controller"] != true {
                 self.authenticate(ctx, ip, cmd["password"].as_str().ok_or_else(denied)?)?;
             }
-            let result = ok(ctx.ask(engine, method, &cmd["params"]).await)?;
             if engine == "library" {
+                let result = ok(ctx
+                    .ask(
+                        engine,
+                        method,
+                        json!({"id":cmd["params"]["id"],"controller":true}),
+                    )
+                    .await)?;
                 // Never forward filesystem paths, raw tags or preparation data.
                 let art = ok(ctx
                     .ask(
@@ -383,7 +396,7 @@ impl Remote {
                     json!({"title":result["title"].as_str(),"artist":result["tags"]["artist"].as_str(),"art":art}),
                 );
             }
-            return Ok(result);
+            return ok(ctx.ask(engine, method, &cmd["params"]).await);
         }
         match &r.origin {
             Origin::LocalUi if !matches!(m, "discord_command" | "guest_command") => {}

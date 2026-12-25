@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ResumePlayback from '../components/ResumePlayback.svelte'
   // Bookshelf add-on (issue 143): audiobooks, trainings and speeches. Plays through the Player,
   // remembers where you stopped, and once transcribed you can read along, search and export.
   // Each part lights up as the engine gains it; until then the screen says what's coming.
@@ -340,6 +341,7 @@
       <SearchField bind:value={query} placeholder="Search books, and what's said in them" label="Search Bookshelf" />
       <button class="amp-btn primary" onclick={() => (adding = true)}>+ Add books</button>
     </header>
+    {#if status === 'ready'}<ResumePlayback owner="bookshelf" title={id => books.find(b => b.id === id)?.title} />{/if}
     <div class="chips" role="tablist" aria-label="Show">
       {#each KINDS as k (k.id)}<Chip selected={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</Chip>{/each}
     </div>

@@ -137,6 +137,121 @@ async fn folder_scan_search_edit_and_reopen() {
         call(&mut e, &c, "stats", json!({})).await["total_size"],
         32880
     );
+    assert_eq!(
+        call(&mut e, &c, "default_visibility", json!({})).await,
+        "unlisted"
+    );
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"folder":root,"visibility":"private"}),
+    )
+    .await;
+    let id = e.index.locations[0].id.clone();
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"ids":[id],"visibility":"public"}),
+    )
+    .await;
+    assert_eq!(
+        call(&mut e, &c, "visibility_summary", json!({})).await,
+        json!({"private":19,"public":1,"unlisted":0})
+    );
+    let other = e.index.locations[1].id.clone();
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"ids":[other],"visibility":"unlisted"}),
+    )
+    .await;
+    for (playlist, visibility) in [
+        ("playlist", "public"),
+        ("smart", "private"),
+        ("crate", "public"),
+    ] {
+        call(
+            &mut e,
+            &c,
+            "set_visibility",
+            json!({"playlist":playlist,"visibility":visibility}),
+        )
+        .await;
+    }
+    let project = |public_only: bool| {
+        e.playlist_access(json!({"public_only":public_only,"lists":["playlist","smart","crate","default"],"songs":[id,other,e.index.locations[2].id,"unknown",id]})).unwrap()
+    };
+    assert_eq!(
+        project(true),
+        json!({"lists":["playlist","crate"],"songs":[id,id]})
+    );
+    assert_eq!(
+        project(false),
+        json!({"lists":["playlist","crate","default"],"songs":[id,other,id]})
+    );
+    assert_eq!(
+        visibility::Policy::load(&c).unwrap().playlists["smart"],
+        Visibility::Private
+    );
+    let guest = |method: &str, params| Request {
+        id: 2,
+        engine: "library".parse().unwrap(),
+        method: method.into(),
+        params,
+        origin: Origin::Engine {
+            engine: "remote".parse().unwrap(),
+        },
+    };
+    let search = e
+        .run(guest("songs", json!({"offset":0,"limit":100})), &c)
+        .await
+        .unwrap();
+    assert_eq!(search["total"], 1);
+    assert_eq!(search["songs"][0]["path"], "");
+    assert!(e.run(guest("song", json!({"id":other})), &c).await.is_err());
+    let partner_song = |song: &str| Request {
+        id: 3,
+        engine: "library".parse().unwrap(),
+        method: "partner_song".into(),
+        params: json!({"id":song}),
+        origin: Origin::Engine {
+            engine: "server".parse().unwrap(),
+        },
+    };
+    assert!(e.run(partner_song(&id), &c).await.unwrap()["path"].is_string());
+    assert_eq!(
+        e.run(partner_song(&other), &c).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    let partner = e
+        .audience_page(false, json!({"offset":0,"limit":10}))
+        .unwrap();
+    assert_eq!(partner["total"], 2);
+    assert_eq!(partner["songs"][0]["path"], "");
+    assert_eq!(partner["songs"][1]["access"], "request");
+    assert_eq!(partner["songs"][1].as_object().unwrap().len(), 4);
+    assert_eq!(
+        e.audience_page(true, json!({"offset":0,"limit":10}))
+            .unwrap()["total"],
+        1
+    );
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"folder":root,"visibility":null}),
+    )
+    .await;
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"ids":[id],"visibility":null}),
+    )
+    .await;
     let share = |caller: &str| Request {
         id: 2,
         engine: "library".parse().unwrap(),
@@ -239,7 +354,7 @@ async fn folder_scan_search_edit_and_reopen() {
     );
     assert_eq!(e.index.row(0).visibility, Some(Visibility::Private));
     let saved = visibility::Policy::load(&c).unwrap();
-    assert!(!saved.shared(&hidden[0]));
+    assert!(!saved.shared(&e.index.locations[e.index.lookup(&hidden[0]).unwrap()]));
     call(
         &mut e,
         &c,
@@ -786,7 +901,10 @@ async fn visibility_batch_is_atomic_and_announces_once() {
             )
             .is_err()
     );
-    assert!(!engine.index.privacy.shared(&ids[0]));
+    assert_eq!(
+        engine.index.privacy.songs.get(&ids[0]),
+        Some(&Visibility::Private)
+    );
 }
 
 #[cfg(not(target_os = "android"))]
@@ -986,4 +1104,48 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
     e.apply_roots(&c, vec![]).unwrap();
     assert_eq!(e.run(export(), &c).await.unwrap()["total"], 2);
     assert!(books.join("b1.wav").is_file());
+}
+
+#[tokio::test]
+async fn staged_download_registers_and_is_pending_across_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let inbox = root.join("inbox");
+    fs::create_dir(&inbox).unwrap();
+    fs::write(inbox.join("tone.wav"), tone(440.)).unwrap();
+    fs::write(inbox.join("junk.wav"), b"invalid").unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), root);
+    let mut engine = LibraryEngine::default();
+    engine.start(c.clone()).await.unwrap();
+    for name in ["../tone.wav", "junk.wav", "bad.exe"] {
+        assert!(
+            engine
+                .receive_download(&c, json!({"path":name}))
+                .await
+                .is_err()
+        );
+    }
+    let receipt = call(
+        &mut engine,
+        &c,
+        "receive_download",
+        json!({"path":"tone.wav"}),
+    )
+    .await;
+    assert_eq!(receipt["pending"], true);
+    let id = receipt["id"].as_str().unwrap();
+    let pending = c.settings().get()["download_inbox"][id].clone();
+    assert_eq!(pending["file"], "tone.wav");
+    assert_eq!(pending["sha256"].as_str().unwrap().len(), 64);
+    engine.stop().await;
+    let mut restarted = LibraryEngine::default();
+    restarted.start(c.clone()).await.unwrap();
+    finish_scan(&mut restarted, &c).await;
+    assert_eq!(c.settings().get()["download_inbox"][id], pending);
+    assert_eq!(
+        call(&mut restarted, &c, "song", json!({"id":id})).await["id"],
+        id
+    );
+    restarted.stop().await;
 }

@@ -5,6 +5,7 @@
   import { onMount } from 'svelte'
   import { Dialog, MenuButton, SearchField, type MenuItem } from '@amp/kit'
   import type { Clip, Project, Render, Timeline } from '@amp/api/lab'
+  import { songInfos, type SongInfo } from '../lib/songs'
   import type { SongRow } from '@amp/api/library'
   import Fader from '../components/dj/Fader.svelte'
   import Toggle from '../components/Toggle.svelte'
@@ -74,7 +75,7 @@
     try { recording = { stop: await recordMic(v => (level = Math.max(v, level * 0.85))), since: Date.now() } }
     catch (e) { say(/denied|permission|NotAllowed/i.test(String(e)) ? 'AMP Verse isn\'t allowed to use the microphone. Allow it in your browser or system settings.' : 'Couldn\'t start recording. Is a microphone connected?') }
   }
-  async function importSong(row: SongRow) {
+  async function importSong(row: Pick<SongRow, 'id' | 'title' | 'artist'>) {
     picking = false
     try {
       const r = await call<{ recording: string }>('lab', 'import_song', { song: row.id })
@@ -310,6 +311,27 @@
   }
   const KEYS = ['', 'C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', 'Cm', 'C#m', 'Dm', 'D#m', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'A#m', 'Bm']
 
+  let playlist = $state<{ name:string, ids:string[] } | null>(null)
+  let playlistPage = $state<SongInfo[]>([])
+  let offset = $state(0)
+  let pageBusy = $state(false)
+  async function showPage(start:number) {
+    if (!playlist || pageBusy) return
+    pageBusy = true
+    try {
+      playlistPage = await songInfos(playlist.ids.slice(start,start+40))
+      offset = start
+    } finally { pageBusy = false }
+  }
+  onMount(() => {
+    const id = location.hash.split('/')[2]
+    if (!location.hash.startsWith('#/lab/playlist/') || !id) return
+    void call<{playlist:{name:string},song_ids:string[]}>('playlists','get',{id:decodeURIComponent(id)})
+      .then(list => {
+        playlist = { name:list.playlist.name, ids:list.song_ids }
+        void showPage(0)
+      }).catch(() => say('This playlist could not be opened in Lab.'))
+  })
   // Picking a library song to bring in.
   let query = $state('')
   let songs: SongRow[] = $state([])
@@ -526,6 +548,27 @@
     </div>
   {/if}
 </div>
+
+{#if playlist}
+  <Dialog open={true} title={playlist.name} onclose={() => (playlist = null)} width={560}>
+    <p>{playlist.ids.length} songs · Choose tracks to edit in Lab.</p>
+    <ul class="pick">
+      {#each playlistPage as row, i (offset+i)}
+        <li><div class="txt"><b>{row.title}</b><span>{row.artist}</span></div>
+          <button class="amp-btn small" disabled={row.missing || pageBusy} onclick={async () => {
+            pageBusy = true
+            try { await importSong(row) } finally { pageBusy = false }
+          }}>Add</button>
+        </li>
+      {/each}
+    </ul>
+    {#snippet actions()}
+      <button class="amp-btn" disabled={pageBusy || !offset} onclick={() => showPage(offset-40)}>Previous</button>
+      <button class="amp-btn" disabled={pageBusy || offset+40 >= (playlist?.ids.length ?? 0)} onclick={() => showPage(offset+40)}>Next</button>
+      <button class="amp-btn primary" onclick={() => (playlist = null)}>Done</button>
+    {/snippet}
+  </Dialog>
+{/if}
 
 <Dialog open={picking} title="Add a song from your library" onclose={() => (picking = false)} width={560}>
   <SearchField bind:value={query} placeholder="Search songs or artists" label="Search songs to add" />

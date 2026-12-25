@@ -55,6 +55,24 @@ pub struct Provider {
     pub manifest: Manifest,
 }
 
+impl Manifest {
+    pub(crate) fn valid(&self) -> bool {
+        !(self.hosts.is_empty()
+            || self.run.is_empty()
+            || self
+                .amp_runtime
+                .as_deref()
+                .is_some_and(|runtime| runtime != "python")
+            || self.name.is_empty()
+            || self.name.trim() != self.name
+            || self.name.len() > 80
+            || !self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b' ')
+            || !(1..=3600).contains(&self.timeout_secs.unwrap_or(180)))
+    }
+}
 impl Provider {
     pub fn name(&self) -> &str {
         &self.manifest.name
@@ -146,20 +164,7 @@ impl Registry {
                     return Err(Error::Msg("manifest exceeds 64 KiB".into()));
                 }
                 let manifest: Manifest = serde_json::from_slice(&bytes)?;
-                if manifest.hosts.is_empty()
-                    || manifest.run.is_empty()
-                    || manifest
-                        .amp_runtime
-                        .as_deref()
-                        .is_some_and(|runtime| runtime != "python")
-                    || manifest.name.is_empty()
-                    || manifest.name.len() > 80
-                    || !manifest
-                        .name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    || !(1..=3600).contains(&manifest.timeout_secs.unwrap_or(180))
-                {
+                if !manifest.valid() {
                     return Err(Error::Msg(format!(
                         "invalid manifest in {}",
                         pdir.display()

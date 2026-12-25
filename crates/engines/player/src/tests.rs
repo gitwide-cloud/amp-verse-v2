@@ -95,6 +95,24 @@ async fn downloaded_episode_requires_podcasts_and_streams_to_null() {
         call(&mut player, &ctx, "position", json!({})).await["seconds"],
         0.3
     );
+    player.stop().await;
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    let saved = call(&mut player, &ctx, "memory", json!({})).await;
+    assert_eq!(saved["podcasts"]["id"], episode);
+    assert!(!saved.to_string().contains("downloads"));
+    let restored = call(
+        &mut player,
+        &ctx,
+        "restore",
+        json!({"owner":"podcasts","id":episode}),
+    )
+    .await;
+    assert_eq!(restored["state"], "paused");
+    assert_eq!(
+        call(&mut player, &ctx, "position", json!({})).await["seconds"],
+        0.3
+    );
     call(&mut player, &ctx, "play", json!({})).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
@@ -126,10 +144,8 @@ async fn transport_uses_core_and_null_device() {
         .lock()
         .unwrap()
         .insert("library.skipped".into(), Outcome::Ok(json!([])));
-    let ctx = core.ctx(
-        "player".parse().unwrap(),
-        file.path().parent().unwrap().into(),
-    );
+    let profile = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), profile.path().into());
     core.replies.lock().unwrap().insert(
         "library.song".into(),
         Outcome::Ok(json!({"path":file.path()})),
@@ -359,6 +375,9 @@ async fn book_transport_requires_official_identity_and_saves_progress() {
     call(&mut player, &ctx, "pause", json!({})).await;
     call(&mut player, &ctx, "seek", json!({"seconds":1.25})).await;
     call(&mut player, &ctx, "stop", json!({})).await;
+    let state = call(&mut player, &ctx, "restore", json!({"owner":"bookshelf"})).await;
+    assert_eq!(state["book"]["position"], 1.25);
+    assert_eq!(state["state"], "paused");
     tokio::task::yield_now().await;
     assert!(
         fake.calls
@@ -376,10 +395,8 @@ async fn book_transport_requires_official_identity_and_saves_progress() {
 async fn queue_excludes_skips_but_explicit_single_still_plays() {
     let file = decode::tone();
     let core = Arc::new(FakeCore::default());
-    let ctx = core.ctx(
-        "player".parse().unwrap(),
-        file.path().parent().unwrap().into(),
-    );
+    let profile = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), profile.path().into());
     core.replies.lock().unwrap().insert(
         "library.skipped".into(),
         Outcome::Ok(json!(["a", "b", "c"])),
@@ -627,10 +644,8 @@ async fn podcast_ad_jump_and_undo_preserve_audio() {
 async fn preview_preserves_external_queue_and_resumes_only_when_requested() {
     let file = decode::tone();
     let core = Arc::new(FakeCore::default());
-    let ctx = core.ctx(
-        "player".parse().unwrap(),
-        file.path().parent().unwrap().into(),
-    );
+    let profile = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), profile.path().into());
     let mut p = Player::default();
     p.start(ctx.clone()).await.unwrap();
     call(&mut p, &ctx, "set_output", json!({"device_id":"null"})).await;
@@ -689,4 +704,75 @@ async fn server_song_uses_offline_copy_for_playback_and_seek() {
             .iter()
             .all(|r| r.method == "download_path")
     );
+}
+
+#[tokio::test]
+async fn playback_memory_restores_playlist_paused_across_books_and_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("player".parse().unwrap(), dir.path().join("player"));
+    let file = decode::tone();
+    fake.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":file.path()})),
+    );
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("library.skipped".into(), Outcome::Ok(json!([])));
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    call(&mut player, &ctx, "set_output", json!({"device_id":"null"})).await;
+    let ids = json!(["a", "b", "a", "c"]);
+    let list = Request {
+        id: 2,
+        engine: "player".parse().unwrap(),
+        method: "set_queue".into(),
+        params: json!({"ids":ids,"start":0,"list_id":"mix","shuffle":true,"repeat":"all","smart":false}),
+        origin: Origin::Engine {
+            engine: "playlists".parse().unwrap(),
+        },
+    };
+    assert!(matches!(player.handle(list, &ctx).await, Outcome::Ok(_)));
+    call(&mut player, &ctx, "play", json!({"queue_index":2})).await;
+    call(&mut player, &ctx, "pause", json!({})).await;
+    call(&mut player, &ctx, "seek", json!({"seconds":0.25})).await;
+    let queue = call(&mut player, &ctx, "queue", json!({})).await;
+    let book = Request {
+        id: 3,
+        engine: "player".parse().unwrap(),
+        method: "play".into(),
+        params: json!({"book":{"source":format!("book:{}","b".repeat(64)),"title":"Test","seconds":0.,"duration":1.,"tracks":[{"path":file.path(),"start":0.}],"chapters":[{"title":"One","start":0.}]}}),
+        origin: Origin::Addon {
+            id: "bookshelf".parse().unwrap(),
+        },
+    };
+    assert!(matches!(player.handle(book, &ctx).await, Outcome::Ok(_)));
+    call(&mut player, &ctx, "pause", json!({})).await;
+    let memory = call(&mut player, &ctx, "memory", json!({})).await;
+    assert_eq!(memory["music"]["list_id"], "mix");
+    assert_eq!(memory["music"]["seconds"], 0.25);
+    assert_eq!(memory["music"]["ids"], queue["ids"]);
+    assert_eq!(
+        call(&mut player, &ctx, "state", json!({})).await["state"],
+        "paused"
+    );
+    player.stop().await;
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    assert_eq!(
+        call(&mut player, &ctx, "state", json!({})).await["state"],
+        "stopped"
+    );
+    let state = call(&mut player, &ctx, "restore", json!({"owner":"music"})).await;
+    assert_eq!(state["state"], "paused");
+    assert_eq!(state["queue_index"], 2);
+    assert_eq!(state["shuffle"], true);
+    assert_eq!(state["repeat"], "all");
+    assert_eq!(call(&mut player, &ctx, "queue", json!({})).await, queue);
+    assert_eq!(
+        call(&mut player, &ctx, "position", json!({})).await["seconds"],
+        0.25
+    );
+    player.stop().await;
 }

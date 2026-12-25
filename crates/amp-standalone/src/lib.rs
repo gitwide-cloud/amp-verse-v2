@@ -139,6 +139,7 @@ async fn start(
     let core = Core::new(dir)?;
     let (calls, calls_rx) = mpsc::channel(32);
     for (engine, methods) in [
+        ("server", "bookshelf"),
         ("lab", "filters"),
         ("genius", "result"),
         ("library", "song songs stats artwork"),

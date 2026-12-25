@@ -14,7 +14,7 @@ lofty="0.25"
 base64="0.22"
 image={version="0.25",default-features=false,features=["jpeg","png","webp"]}
 sha2="0.10"
-tokio={version="1",features=["rt","time"]}
+tokio={version="1",features=["rt","time","sync"]}
 
 tempfile="3"
 

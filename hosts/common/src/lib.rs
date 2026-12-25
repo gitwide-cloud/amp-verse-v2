@@ -1,3 +1,4 @@
+pub mod delivery;
 #[cfg(not(target_os = "android"))]
 pub mod setup;
 use amp_api::{Envelope, Origin};

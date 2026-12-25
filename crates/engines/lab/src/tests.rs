@@ -625,6 +625,16 @@ async fn import_library_song() {
         "library.song".into(),
         Outcome::Ok(json!({"path":path,"title":"Tone"})),
     );
+    let before = fake.calls.lock().unwrap().len();
+    let direct = lab
+        .run("import_download", json!({"path":path}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(fake.calls.lock().unwrap().len(), before);
+    assert_eq!(
+        lab.run("timeline", direct, &ctx).await.unwrap()["frames"],
+        4800
+    );
     let rec = lab.run("import_song", input, &ctx).await.unwrap();
     assert_eq!(fake.calls.lock().unwrap()[1].params, json!({"id":"track"}));
     let timeline = lab.run("timeline", rec, &ctx).await.unwrap();
