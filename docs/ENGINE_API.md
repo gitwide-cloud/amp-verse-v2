@@ -616,7 +616,7 @@ Time values are seconds. Skipping starts off globally. Each show inherits the gl
 | podcasts.set_show_settings | {id, skip_ads?: "default" or "on" or "off"} | null | LocalUi | 5 s |
 | podcasts.ad_segments | {episode} | [{start,end,source,confidence}] | LocalUi | 3600 s |
 | podcasts.analysis_done | {episode,analysis} | null | Engine podcasts | 5 s |
-| podcasts.transcript_ready | {episode,cues: [{start,text,topic_shift?}]} | null | Engine bookshelf | 5 s |
+| podcasts.transcript_ready | {episode,sha256,cues: [{start,text,topic_shift?}]}. A topic_shift marker may omit text. Adjacent cues can complete phrases within eight seconds. | null | Bookshelf engine or official Bookshelf with podcasts.transcript | 5 s |
 | podcasts.set_progress | {episode,seconds} | null | LocalUi or Engine player | 5 s |
 | player.set_skip_segments | {episode?,segments: [{start,end,confidence}]} | null | Engine podcasts | 60 s |
 
@@ -935,3 +935,21 @@ Both methods require LocalUi and have a 5 s timeout.
   Renames leave the audio untouched and refuse to replace unknown or damaged metadata.
   Projects return optional `name` in `project_get`. Project saves preserve the last explicit rename.
   Existing renders retain their labels after a project rename.
+
+### Bookshelf speech handoff to Podcasts (#175)
+
+Desktop and server speech jobs offer timed text through Core after saving a transcript. The official Bookshelf package declares Podcasts as an optional target. Its new `podcasts.transcript` grant requires approval. Declining or revoking it leaves local transcription available. An update approval alone never enables sharing. The host retains a grant on update only when the prior package declared it and the user granted it. The standalone process checks the handshake grants and live grant changes before sending text. Core checks the active grant again before routing. Disabling either add-on stops new deliveries.
+
+#### Add-ons screen handoff for Claude
+
+On desktop and server, show a separate, initially off switch in Bookshelf permissions. Android has no speech worker and omits this permission. Explain that enabling it sends timed text for matching downloaded episodes to Podcasts on this computer for sponsor detection. Skip this permission in bulk grants. Neither turning on automatic transcription nor enabling ad skipping gives permission to share.
+
+Only after the user explicitly turns on transcript sharing, call `addons.grant` from the local app with this payload.
+
+```json
+{"id":"bookshelf","permission":"podcasts.transcript","on":true,"confirm_transcript_sharing":true}
+```
+
+A confirmed change returns `null`. Refresh `addons.list` and use the permission’s `granted` field for the switch. Revoke with `{"id":"bookshelf","permission":"podcasts.transcript","on":false}` without confirmation. A legacy bulk grant with `on:true` but no explicit confirmation leaves the current value unchanged and returns `{"granted":false,"confirmation_required":true}` when off. This lets installation finish normally. An older registry grant without a recorded explicit choice is treated as off until the user opts in.
+
+Only audio already indexed by Bookshelf under a managed `engines/podcasts/downloads/<episode>.<ext>` path qualifies. Bookshelf sends the episode ID, SHA-256 and episode-relative text cues, omitting paths, word timing, book metadata and sentences crossing a file boundary. It skips batches above 10,000 cues or 900 KiB. Podcasts checks the caller, current analyzed download, digest and on-disk file before retaining derived ad intervals only. The two add-ons and host must all support this route. Delivery is best effort when a job finishes. No existing transcripts are uploaded or replayed, and this does not start a library scan or a speech job.

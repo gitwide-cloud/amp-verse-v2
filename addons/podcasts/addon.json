@@ -20,6 +20,7 @@
     "player": "*"
   },
   "exports": [
+    {"name":"transcript_ready","params":{"type":"object","required":["episode","sha256","cues"]},"reply":{"type":"null"},"callers":["bookshelf"]},
     {
       "name": "search",
       "params": {

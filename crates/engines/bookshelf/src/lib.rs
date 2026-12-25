@@ -17,6 +17,8 @@ mod analysis_tests;
 mod chapters;
 mod cover;
 mod detect;
+#[cfg(not(target_os = "android"))]
+mod episode;
 mod export;
 mod folders;
 #[cfg(not(target_os = "android"))]

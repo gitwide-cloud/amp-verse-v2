@@ -69,19 +69,47 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
     let id = env::var("AMP_ADDON_ID").map_err(|_| invalid())?;
     let dir = PathBuf::from(env::var_os("AMP_ADDON_DATA").ok_or_else(invalid)?);
     let manifest: Value = serde_json::from_slice(&std::fs::read("addon.json")?)?;
-    let mut input = Reader::new(BufReader::new(tokio::io::stdin()));
-    let mut output = tokio::io::stdout();
+    if manifest["id"] != id {
+        return Err(invalid());
+    }
+    exchange(
+        name,
+        engines,
+        dir,
+        manifest,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+    )
+    .await
+}
+
+fn transcript_granted(params: &Value) -> bool {
+    params["grants"]
+        .as_array()
+        .is_some_and(|grants| grants.iter().any(|g| g == podcast_cues::PERMISSION))
+}
+
+async fn exchange(
+    name: &str,
+    engines: Vec<Factory>,
+    dir: PathBuf,
+    manifest: Value,
+    input: impl tokio::io::AsyncRead + Unpin,
+    mut output: impl tokio::io::AsyncWrite + Unpin,
+) -> io::Result<()> {
+    let id = manifest["id"].as_str().ok_or_else(invalid)?.to_owned();
+    let mut input = Reader::new(BufReader::new(input));
     let Envelope::Request(hello) = input.receive().await? else {
         return Err(invalid());
     };
     if hello.method != "hello"
         || hello.params["api"] != 1
         || hello.engine.as_str() != id
-        || manifest["id"] != id
         || !dir.is_absolute()
     {
         return Err(invalid());
     }
+    let mut can_send_transcript = transcript_granted(&hello.params);
     let (core, mut calls_rx) = start(dir, &manifest, engines).await?;
     let mut events = core.subscribe();
     let mut pending = std::collections::BTreeMap::<u64, oneshot::Sender<Outcome>>::new();
@@ -110,13 +138,28 @@ async fn session(name: &str, engines: Vec<Factory>) -> io::Result<()> {
            r.engine=target.parse().map_err(|_|invalid())?;
            r.method=method.to_owned();
            let router=core.clone();
-           tasks.spawn(async move{router.request(r,Origin::LocalUi).await});
+           // Only the host proxy writes this pipe. It checks the grant and exact
+           // Bookshelf identity before forwarding this private export.
+           let origin = if id=="podcasts" && r.method=="internal.transcript_ready" {
+               r.method=podcast_cues::METHOD.into();
+               Origin::Engine {engine:"bookshelf".parse().map_err(|_|invalid())?}
+           } else {Origin::LocalUi};
+           tasks.spawn(async move{router.request(r,origin).await});
         }
         Envelope::Reply(reply)=>{if let Some(wait)=pending.remove(&reply.id){let _=wait.send(reply.outcome);}}
+        Envelope::Announcement(event) if event.engine.as_str()=="addons" && event.topic=="addons.grants"=>{
+            can_send_transcript=transcript_granted(&event.data);
+        }
         Envelope::Announcement(_)=>{}
         _=>return Err(invalid()),
         },
         Some((mut req,tx))=calls_rx.recv()=>{
+           // Core independently checks the live grant. Also keep denied text out of the pipe.
+           if req.engine.as_str()=="podcasts" && req.method==podcast_cues::METHOD
+              && (id!="bookshelf" || !can_send_transcript) {
+               let _=tx.send(Outcome::error(ErrorCode::Denied,"Podcast transcript sharing is off."));
+               continue;
+           }
            pending.retain(|_,p|!p.is_closed());
            serial+=1;
            req.id=serial;
@@ -140,6 +183,7 @@ async fn start(
     let (calls, calls_rx) = mpsc::channel(32);
     for (engine, methods) in [
         ("server", "bookshelf"),
+        ("podcasts", podcast_cues::METHOD),
         ("lab", "filters"),
         ("genius", "result"),
         ("library", "song songs stats artwork"),
@@ -164,6 +208,9 @@ async fn start(
     }
     Ok((core, calls_rx))
 }
+
+#[cfg(test)]
+mod podcast_tests;
 
 #[cfg(test)]
 mod tests {
