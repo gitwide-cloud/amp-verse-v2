@@ -394,6 +394,8 @@ impl Server {
                         .or_else(|_| Ok(json!([]))),
                     "partner_set" => {
                         let row = &mut cfg["partners"][id];
+                        let previous = row["sync"].clone();
+                        let sharing = row["sharing"].clone();
                         if p.get("name").is_some() {
                             row["name"] = json!(name(&p["name"])?)
                         }
@@ -427,7 +429,15 @@ impl Server {
                             super::partner_screen::validate_sync(sync)?;
                             row["sync"] = sync.clone();
                         }
+                        let changed = row["sync"] != previous;
+                        let paused = sharing != row["sharing"] && row["sharing"] == "paused";
+                        if changed {
+                            super::partner_mirror::changed(row, now() * 1000);
+                        }
                         ctx.settings().set(cfg)?;
+                        if changed || paused {
+                            self.partner_jobs.cancel_mirror(id);
+                        }
                         ctx.announce("server.partners", json!({"id":id}));
                         self.partner_view(ctx, id).await
                     }
@@ -582,6 +592,78 @@ mod tests {
         assert!(packet["tracks"][0].get("path").is_none());
         std::fs::write(source, b"changed").unwrap();
         assert!(partner_send::serve(&ctx, id, query).await.is_err());
+        // Exercise the actual pinned range protocol. Only the receiving Library
+        // is fake here: the source owns this test process's Library profile.
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::copy(tone.path(), folder.path().join("shared.wav")).unwrap();
+        crate::tests::request(&a, "library", "add_folder", json!({"path":folder.path()}))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while crate::tests::request(&a, "library", "scans", json!({}))
+                .await
+                .unwrap()
+                != json!([])
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let page = crate::tests::request(&a, "library", "songs", json!({"offset":0,"limit":1}))
+            .await
+            .unwrap();
+        let track = &page["songs"][0]["id"];
+        crate::tests::request(
+            &a,
+            "library",
+            "set_visibility",
+            json!({"ids":[track],"visibility":"public"}),
+        )
+        .await
+        .unwrap();
+        {
+            let mut replies = fake.replies.lock().unwrap();
+            for (m, v) in [
+                ("library.songs", json!({"songs":[],"total":0})),
+                ("library.partner_summary", json!(["no"])),
+                ("library.add_folder", json!({})),
+                ("library.register_upload", json!({"id":"copy"})),
+                ("genius.analyze", json!({})),
+            ] {
+                replies.insert(m.into(), Outcome::Ok(v));
+            }
+        }
+        let mut cfg = ctx.settings().get();
+        cfg["partners"][id]["sync"]["mode"] = json!("all");
+        cfg["partners"][id]["sync"]["window"] = json!({"start":"00:00","end":"00:00"});
+        ctx.settings().set(cfg).unwrap();
+        let mut jobs = partner_jobs::Jobs::default();
+        partner_mirror::tick(&ctx, &mut jobs, json!({}), now() * 1000).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            loop {
+                let job = jobs.call(&ctx, "jobs", json!({})).unwrap()[0].clone();
+                if matches!(job["state"].as_str(), Some("done" | "failed" | "cancelled")) {
+                    break job;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result["state"], "done", "{result}");
+        assert_eq!(result["kind"], "mirror");
+        assert_eq!(result["songs_done"], 1);
+        let path = std::fs::read_dir(ctx.data_dir().join("received-music"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            std::fs::read(tone.path()).unwrap()
+        );
         let key = load_key(&ctx, remote_id).unwrap();
         let addr = address(&invite["address"]).unwrap();
         let cert = invite["certificate"].as_str().unwrap();

@@ -57,6 +57,23 @@ fn local_clock() -> Result<String> {
         .map_err(|_| failed())
 }
 impl Jobs {
+    pub(super) fn snapshot(&self, id: u32) -> Result<TransferJob> {
+        let (job, _) = self.active.get(&id).ok_or_else(bad)?;
+        let value = job.lock().map_err(|_| failed())?.clone();
+        if !done(&value) {
+            return Err(bad());
+        }
+        Ok(value)
+    }
+    pub(super) fn cancel_mirror(&self, id: &str) {
+        for (shared, _) in self.active.values() {
+            let _ = change(shared, |j| {
+                if j.kind == "mirror" && j.from == id {
+                    j.state = "cancelled".into();
+                }
+            });
+        }
+    }
     pub(super) fn cancel_partner(&self, id: &str) {
         for (shared, _) in self.active.values() {
             let _ = change(shared, |j| {
@@ -74,7 +91,7 @@ impl Jobs {
                     .map(|(j, _)| j.lock().unwrap_or_else(|e| e.into_inner()).clone())
                     .collect::<Vec<_>>()
             )),
-            "copy" => self.start(ctx, p),
+            "copy" => self.start(ctx, p, false),
             _ => {
                 let id: u32 = parse(p["job"].clone())?;
                 let (j, _) = self.active.get(&id).ok_or_else(bad)?;
@@ -95,7 +112,7 @@ impl Jobs {
             }
         }
     }
-    fn start(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
+    pub(super) fn start(&mut self, ctx: &Ctx, p: Value, mirror: bool) -> Result<Value> {
         let (id, _) = partner_plan::selection(&p)?;
         let cfg = ctx.settings().get();
         let row = &cfg["partners"][id];
@@ -128,9 +145,10 @@ impl Jobs {
         };
         self.next = self.next.checked_add(1).ok_or_else(failed)?;
         let job = self.next;
+        let schedule = row["sync"].clone();
         let j = TransferJob {
             job,
-            kind: "copy".into(),
+            kind: if mirror { "mirror" } else { "copy" }.into(),
             from: id.into(),
             to: discovery::name(ctx),
             title: row["name"].as_str().ok_or_else(bad)?.into(),
@@ -167,6 +185,14 @@ impl Jobs {
                 j.rate_bps = 0;
                 j.eta_s = None;
             });
+            let _ = worker
+                .ctx
+                .ask(
+                    "server",
+                    "partner_tick",
+                    json!({"finished":job,"schedule":schedule}),
+                )
+                .await;
             tokio::time::sleep(
                 Duration::from_millis(500).saturating_sub(worker.announced.elapsed()),
             )

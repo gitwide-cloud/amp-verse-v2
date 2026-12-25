@@ -18,6 +18,8 @@ mod partner_copy;
 #[cfg(not(target_os = "android"))]
 mod partner_jobs;
 #[cfg(not(target_os = "android"))]
+mod partner_mirror;
+#[cfg(not(target_os = "android"))]
 mod partner_plan;
 #[cfg(not(target_os = "android"))]
 mod partner_screen;
@@ -125,6 +127,8 @@ pub struct Server {
     partner_poll: Option<partner_send::Poll>,
     #[cfg(not(target_os = "android"))]
     partner_jobs: partner_jobs::Jobs,
+    #[cfg(not(target_os = "android"))]
+    partner_timer: Option<partner_mirror::Timer>,
     listener: Option<Listener>,
     advertisement: Option<discovery::Mdns>,
     cache: discovery::Cache,
@@ -873,6 +877,13 @@ impl Server {
             }
             return Ok(response);
         }
+        #[cfg(not(target_os = "android"))]
+        if m == "partner_tick" {
+            if caller != "server" || !self.host {
+                return Err(denied());
+            }
+            return partner_mirror::tick(ctx, &mut self.partner_jobs, p, now() * 1000);
+        }
         if m == "desktop_host" && caller == "addons" && self.desktop {
             return self.desktop_host(ctx, p).await;
         }
@@ -1406,6 +1417,8 @@ impl Engine for Server {
                 #[cfg(not(target_os = "android"))]
                 "partner_playlists",
                 #[cfg(not(target_os = "android"))]
+                "partner_tick",
+                #[cfg(not(target_os = "android"))]
                 "copy_estimate",
                 #[cfg(not(target_os = "android"))]
                 "copy",
@@ -1503,6 +1516,7 @@ impl Engine for Server {
                 if matches!(
                     m,
                     "incoming"
+                        | "partner_tick"
                         | "desktop_host"
                         | "web_admin"
                         | "catalog_source"
@@ -1537,6 +1551,7 @@ impl Engine for Server {
             #[cfg(not(target_os = "android"))]
             {
                 self.partner_poll = Some(partner_send::poll(ctx.clone()));
+                self.partner_timer = Some(partner_mirror::timer(ctx.clone()));
             }
             if ctx.settings().get()["lan"] == true
                 || dir.join("devices.sqlite3").exists()
@@ -1587,6 +1602,7 @@ impl Engine for Server {
         #[cfg(not(target_os = "android"))]
         {
             self.partner_poll = None;
+            self.partner_timer = None;
             self.partner_jobs = Default::default();
         }
         self.uploads = Default::default();
