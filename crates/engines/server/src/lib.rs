@@ -382,7 +382,16 @@ impl Server {
         let peer = self.peer.as_ref().ok_or_else(denied)?;
         let key = self.key.as_ref().ok_or_else(denied)?;
         let packet = auth::sign(key, &peer.device, m, p, now());
-        transport::send_paired(ctx, peer, packet).await
+        let result = transport::send_paired(ctx, peer, packet).await?;
+        if m == "sync"
+            && let Some(address) = result.get("direct_address")
+        {
+            let mut cfg = ctx.settings().get();
+            if transport::apply_direct(&mut cfg, address) {
+                ctx.settings().set(cfg)?;
+            }
+        }
+        Ok(result)
     }
     async fn current_admin_set(&mut self, ctx: &Ctx) -> Value {
         if self.host {
@@ -464,10 +473,20 @@ impl Server {
             return Ok(response);
         }
         let config = ctx.settings().get();
-        if !local && config["remote"]["mode"].as_str().unwrap_or("off") == "off" {
+        let local = peer.ip().is_loopback()
+            || discovery::trusted_vpn(&config, peer.ip())
+            || discovery::same_lan(peer.ip());
+        if !local
+            && (!matches!(
+                config["remote"]["mode"].as_str(),
+                Some("manual" | "direct" | "tailscale" | "tunnel")
+            ) || !matches!(method, "sync" | "stream"))
+        {
             return Err(denied());
         }
-        let device = self.registry()?.verify(packet, local, now())?;
+        let device =
+            self.registry()?
+                .verify_request(packet, local, now(), auth::away_days(&config))?;
         let grant = config["companion"].get(&device);
         if method == "companion" {
             if !local || grant != Some(&Value::Bool(true)) {
@@ -508,9 +527,6 @@ impl Server {
         }
         let role = self.registry()?.controller(&device)?;
         if role.is_some() {
-            if !local {
-                return Err(denied());
-            }
             match method {
                 "unpair" => return self.manage("revoke", json!({"device":device})),
                 "admin_claim" | "admin_unlock" | "admin" => {
@@ -520,13 +536,17 @@ impl Server {
                     return self.admin_action(ctx, &device, peer.ip(), method, p).await;
                 }
                 "sync" | "stream" if self.registry()?.controller_media(&device)? => {
-                    // A controller never gains the partner's other routes or remote addresses.
+                    // Only share the direct endpoint, never other routes or settings.
                     if method == "stream" {
                         return stream(ctx, p).await;
                     }
                     let mut page = sync_page(ctx, parse(p)?).await?;
                     if let Some(fields) = page.as_object_mut() {
                         fields.remove("remote");
+                        fields.insert(
+                            "direct_address".into(),
+                            json!(transport::direct_address(&config["remote"])),
+                        );
                     }
                     return Ok(page);
                 }
@@ -1005,7 +1025,7 @@ impl Server {
             "sync" if !self.host => {
                 let result = self.send(ctx, m, p).await?;
                 let mut config = ctx.settings().get();
-                if config["remote"] != result["remote"] {
+                if result.get("remote").is_some() && config["remote"] != result["remote"] {
                     config["remote"] = result["remote"].clone();
                     ctx.settings().set(config)?;
                 }
