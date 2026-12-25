@@ -129,7 +129,7 @@ async fn exchange(
     eprintln!("Ready");
     loop {
         tokio::select! {
-        event=events.recv(), if matches!(id.as_str(),"bookshelf"|"downloader")=>{
+        event=events.recv(), if matches!(id.as_str(),"bookshelf"|"downloader"|"lab")=>{
            if let Ok(a)=event && a.engine.as_str()==id{
               send(&mut output,&Envelope::Announcement(a)).await?;
            }

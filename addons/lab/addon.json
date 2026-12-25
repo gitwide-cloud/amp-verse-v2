@@ -21,6 +21,10 @@
     "bookshelf": "*"
   },
   "exports": [
+    {"name":"tts_voices","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"tts_preview","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"make_audiobook","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"cancel","params":{"type":"object"},"reply":{},"callers":[]},
     {
       "name": "record_start",
       "params": {

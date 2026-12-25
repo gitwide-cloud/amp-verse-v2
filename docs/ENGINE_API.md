@@ -964,3 +964,18 @@ These methods run on desktop and server only. The caller must be the Lab engine 
 - `text` is a nonempty array of up to 100,000 ordered, nonoverlapping `{start,end,text,words:[{w,t}]}` segments, each at most 20 seconds long. Each segment requires 1–1,024 ordered words. All times are absolute seconds from the beginning of the book.
 - `chapters` is a nonempty array of up to 4,096 contiguous `{title,start,end}` ranges from zero to the encoded duration. The final boundary allows 100 ms for encoder padding.
 - Registration sets `kind: "tts"`, `visibility: "private"` and `transcript: "aligned"`, indexes chapters and text, and announces `bookshelf.changed` and `bookshelf.folders`. Retrying the same request with identical audio and metadata returns the existing ID without replacing user changes. Conflicting registrations are refused. No source document is copied.
+
+### Lab narration jobs (#145)
+
+All methods below are LocalUi only, unavailable on Android, and require Bookshelf plus the official Lab add-on's bookshelf.create grant. Cancellation remains available if Bookshelf goes offline. The selected document and voice stay local.
+
+| Method | Request | Result | Timeout |
+| --- | --- | --- | --- |
+| lab.tts_voices | {} | [{id,name,language,gender,size_mb,installed}] | 5 s |
+| lab.tts_preview | {voice,speed,path?} | {audio} with an Ogg data URL, up to ten seconds | 360 s |
+| lab.make_audiobook | {path,title,author?,voice,speed,chapters_at_headings,skip_notes} | {job,pages,minutes} with estimated minutes | 360 s |
+| lab.cancel | {job} | null | 5 s |
+
+Use an absolute local PDF, EPUB, DOCX, TXT or Markdown path. Speed is 0.75–1.5. A missing voice returns failed. This version requires Windows media components for encoding. Lab accepts one audiobook job at a time. It announces lab.job {job,state,done,total,book?,message?} with states queued, running, done, failed and cancelled. Units are normalized text characters. Done includes the private Bookshelf book ID. Before final publication, cancellation abandons the output. A native encode already in progress can finish privately and its temporary output is discarded. Once publication starts, cancellation returns busy. No existing book directory is overwritten.
+
+The private job journal contains normalized text so restarting Lab can render again from the beginning without reopening the source. If publication finished before a crash, Lab retries registration of the matching job instead. A normal terminal result clears the journal.

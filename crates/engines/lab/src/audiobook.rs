@@ -217,6 +217,38 @@ pub async fn render(
     Ok(result)
 }
 
+#[cfg(all(windows, test))]
+pub(crate) async fn fixture(
+    dir: &Path,
+    plan: &Plan,
+    progress: impl FnMut(usize, usize),
+) -> Result<Render, ApiError> {
+    let mut bytes = vec![];
+    for paragraph in plan.chapters.iter().flat_map(|ch| &ch.paragraphs) {
+        let words = paragraph
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, w)| json!({"w":w,"frame":i*9600}))
+            .collect::<Vec<_>>();
+        let frames = words.len() * 9600;
+        let header =
+            serde_json::to_vec(&json!({"frames":frames,"last":true,"words":words})).unwrap();
+        bytes.extend((header.len() as u32).to_le_bytes());
+        bytes.extend(header);
+        for i in 0..frames {
+            bytes.extend((((i as f64 * 0.08).sin() * 15000.) as i16).to_le_bytes());
+        }
+    }
+    Job {
+        dir,
+        plan,
+        voice: "fixture",
+        speed: 1.,
+    }
+    .collect(tokio::io::sink(), bytes.as_slice(), progress)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
