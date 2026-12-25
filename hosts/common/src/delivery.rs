@@ -102,7 +102,13 @@ pub async fn deliver(
     tmp.persist_noclobber(&path)
         .map_err(|_| "Could not save. Check for an existing file with the same name.")?;
     if destination == "lab" {
-        let result = call(core, "lab", "import_download", json!({"path":path})).await;
+        let result = call(
+            core,
+            "lab",
+            "import_download",
+            json!({"path":path,"name":name}),
+        )
+        .await;
         std::fs::remove_file(path).map_err(io)?;
         result?;
     } else if destination == "library" {

@@ -11,6 +11,14 @@ mod key_link;
 mod manual_pair;
 mod music_upload;
 mod pair_link;
+#[cfg(not(target_os = "android"))]
+mod partner;
+#[cfg(not(target_os = "android"))]
+mod partner_copy;
+#[cfg(not(target_os = "android"))]
+mod partner_plan;
+#[cfg(not(target_os = "android"))]
+mod partner_send;
 mod web_ca;
 mod web_grants;
 mod web_server;
@@ -107,6 +115,10 @@ pub struct Server {
     host: bool,
     desktop: bool,
     auth: Option<auth::Auth>,
+    #[cfg(not(target_os = "android"))]
+    partners: Option<auth::Auth>,
+    #[cfg(not(target_os = "android"))]
+    partner_poll: Option<partner_send::Poll>,
     listener: Option<Listener>,
     advertisement: Option<discovery::Mdns>,
     cache: discovery::Cache,
@@ -435,6 +447,10 @@ impl Server {
     async fn incoming(&mut self, ctx: &Ctx, peer: SocketAddr, packet: &Value) -> Result<Value> {
         let local = lan(peer.ip());
         let method = packet["method"].as_str().ok_or_else(bad)?;
+        #[cfg(not(target_os = "android"))]
+        if let Some(operation) = method.strip_prefix("partner_") {
+            return self.partner_packet(ctx, peer, operation, packet).await;
+        }
         let p = packet["params"].clone();
         if matches!(method, "pair_lan" | "pair_controller") {
             let cfg = ctx.settings().get();
@@ -1169,6 +1185,10 @@ impl Server {
             }
             "launcher_status" => self.launcher_status(ctx),
             "set_launcher" => self.set_launcher(ctx, p).await,
+            #[cfg(not(target_os = "android"))]
+            "partners" | "partner_invite" | "partner_connect" | "partner_unpair"
+            | "partner_set" | "partner_playlists" | "copy_estimate" | "playlist_targets"
+            | "send_playlist" => self.partner_local(ctx, m, p).await,
             "pair_start" => self.invite(ctx, p["controller"] == true).await,
             "pair_finish" => self.finish(p),
             "set_lan" => {
@@ -1258,9 +1278,12 @@ fn relay(ctx: &Ctx) {
     });
 }
 async fn stream(ctx: &Ctx, p: Value) -> Result<Value> {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let id = p["id"].as_str().ok_or_else(bad)?;
     let song = ok(ctx.ask("library", "song", json!({"id":id})).await)?;
+    stream_song(song, p, 256 * 1024).await
+}
+async fn stream_song(song: Value, p: Value, limit: u64) -> Result<Value> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let mut file = tokio::fs::File::open(song["path"].as_str().ok_or_else(failed)?)
         .await
         .map_err(|_| failed())?;
@@ -1285,7 +1308,7 @@ async fn stream(ctx: &Ctx, p: Value) -> Result<Value> {
     file.seek(std::io::SeekFrom::Start(offset))
         .await
         .map_err(|_| failed())?;
-    let mut data = vec![0; ((len - offset).min(256 * 1024)) as usize];
+    let mut data = vec![0; ((len - offset).min(limit)) as usize];
     file.read_exact(&mut data).await.map_err(|_| failed())?;
     Ok(json!({"data":STANDARD.encode(data),"offset":offset,"length":len}))
 }
@@ -1301,6 +1324,8 @@ impl Engine for Server {
             topics: vec![
                 "server.command".into(),
                 "server.launcher".into(),
+                #[cfg(not(target_os = "android"))]
+                "server.partners".into(),
                 "server.web_status".into(),
                 "server.keys_changed".into(),
                 "server.upload_progress".into(),
@@ -1316,6 +1341,24 @@ impl Engine for Server {
                 "web_pair_code",
                 "launcher_status",
                 "set_launcher",
+                #[cfg(not(target_os = "android"))]
+                "partners",
+                #[cfg(not(target_os = "android"))]
+                "partner_invite",
+                #[cfg(not(target_os = "android"))]
+                "partner_connect",
+                #[cfg(not(target_os = "android"))]
+                "partner_set",
+                #[cfg(not(target_os = "android"))]
+                "partner_unpair",
+                #[cfg(not(target_os = "android"))]
+                "partner_playlists",
+                #[cfg(not(target_os = "android"))]
+                "copy_estimate",
+                #[cfg(not(target_os = "android"))]
+                "playlist_targets",
+                #[cfg(not(target_os = "android"))]
+                "send_playlist",
                 "pair_start",
                 "pair_finish",
                 "connect",
@@ -1417,6 +1460,10 @@ impl Engine for Server {
             .to_owned();
         if self.host {
             self.auth = Some(auth::Auth::open(&dir)?);
+            #[cfg(not(target_os = "android"))]
+            {
+                self.partner_poll = Some(partner_send::poll(ctx.clone()));
+            }
             if ctx.settings().get()["lan"] == true
                 || dir.join("devices.sqlite3").exists()
                     && !self
@@ -1463,6 +1510,10 @@ impl Engine for Server {
         }
     }
     async fn stop(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.partner_poll = None;
+        }
         self.uploads = Default::default();
         self.poller = None;
         self.advertisement = None;

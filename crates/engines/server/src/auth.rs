@@ -312,6 +312,16 @@ impl Auth {
         self.list().map(Value::Array).unwrap_or(Value::Null)
     }
 
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn revoked(&self, id: &str) -> Result<bool> {
+        self.connect()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND revoked=1)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(unavailable)
+    }
     pub fn revoke(&mut self, id: &str) -> Result<()> {
         let updated = self
             .connect()?
@@ -334,6 +344,26 @@ impl Auth {
         lan: bool,
         now: u64,
         away_days: u64,
+    ) -> Result<String> {
+        self.verify_signed(packet, now, Some((lan, away_days)))
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn verify_partner(&mut self, packet: &Value, now: u64) -> Result<String> {
+        if !packet["method"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("partner_"))
+        {
+            return Err(denied());
+        }
+        self.verify_signed(packet, now, None)
+    }
+
+    fn verify_signed(
+        &mut self,
+        packet: &Value,
+        now: u64,
+        client: Option<(bool, u64)>,
     ) -> Result<String> {
         if packet.as_object().is_none_or(|o| o.len() != 6) {
             return Err(denied());
@@ -371,7 +401,9 @@ impl Auth {
             .map_err(unavailable)?
             .ok_or_else(denied)?;
         // Don't resurrect expired nonces or extend away access through clock rollback.
-        if now < last || (!lan && now.saturating_sub(sync) >= away_days * DAY) {
+        if now < last
+            || client.is_some_and(|(lan, days)| !lan && now.saturating_sub(sync) >= days * DAY)
+        {
             return Err(denied());
         }
         public(&raw)?
@@ -391,7 +423,14 @@ impl Auth {
         if inserted != 1 {
             return Err(denied());
         }
-        let renewal = if lan && method == "sync" { now } else { sync };
+        let renewal = if matches!(
+            (client, method),
+            (Some((true, _)), "sync") | (None, "partner_catalog")
+        ) {
+            now
+        } else {
+            sync
+        };
         tx.execute(
             "UPDATE devices SET last_sync=?1,last_seen=?2 WHERE id=?3",
             params![renewal, now, device],
@@ -494,6 +533,27 @@ mod tests {
         );
         assert_eq!(auth.devices()[0]["revoked"], true);
     }
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn partners_keep_their_own_sync_clock_and_revoke_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = Auth::open(dir.path()).unwrap();
+        let key = dummy(1);
+        let id = pair(&mut auth, &key);
+        let now = START + 400 * DAY;
+        let packet = |method: &str| sign(&key, &id, method, json!({}), now);
+        assert!(auth.verify_partner(&packet("sync"), now).is_err());
+        let request = packet("partner_catalog");
+        assert_eq!(auth.verify_partner(&request, now).unwrap(), id);
+        assert!(auth.verify_partner(&request, now).is_err());
+        assert_eq!(auth.devices()[0]["last_sync"], now);
+        auth.revoke(&id).unwrap();
+        assert!(
+            auth.verify_partner(&packet("partner_catalog"), now)
+                .is_err()
+        );
+    }
+
     #[test]
     fn only_lan_sync_restores_expired_remote_access() {
         let dir = tempfile::tempdir().unwrap();
