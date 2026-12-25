@@ -21,6 +21,8 @@ pub(super) fn away_days(cfg: &Value) -> u64 {
         .unwrap_or(DEFAULT_AWAY_DAYS)
 }
 const INVITE_SECONDS: u64 = 300;
+#[cfg(not(target_os = "android"))]
+pub(super) const PARTNER_INVITE_SECONDS: u64 = 900;
 type Result<T> = std::result::Result<T, ApiError>;
 
 pub(crate) fn device_key() -> Result<SigningKey> {
@@ -70,6 +72,7 @@ pub fn sign(key: &SigningKey, device: &str, method: &str, params: Value, now: u6
 }
 
 struct Invite {
+    ttl: u64,
     controller: bool,
     code: String,
     issued: u64,
@@ -152,9 +155,16 @@ impl Auth {
     pub fn pair_start(&mut self, now: u64) -> Result<String> {
         self.issue(now, false)
     }
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn partner_invite(&mut self, now: u64) -> Result<String> {
+        let code = self.issue(now, false)?;
+        self.invite.as_mut().ok_or_else(denied)?.ttl = PARTNER_INVITE_SECONDS;
+        Ok(code)
+    }
     pub(super) fn issue(&mut self, now: u64, controller: bool) -> Result<String> {
         let code = format!("{:08}", OsRng.gen_range(0..100_000_000u32));
         self.invite = Some(Invite {
+            ttl: INVITE_SECONDS,
             code: code.clone(),
             issued: now,
             controller,
@@ -174,7 +184,7 @@ impl Auth {
         name: Option<&str>,
     ) -> Result<String> {
         let mut invite = self.invite.take().ok_or_else(denied)?;
-        if now < invite.issued || now - invite.issued >= INVITE_SECONDS {
+        if now < invite.issued || now - invite.issued >= invite.ttl {
             return Err(denied());
         }
         if invite.controller != name.is_some() || invite.code != code {
@@ -501,6 +511,17 @@ mod tests {
     fn pair(auth: &mut Auth, key: &SigningKey) -> String {
         let invite = auth.pair_start(START).unwrap();
         auth.pair_finish(&invite, &encoded(key), START).unwrap()
+    }
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn partner_invites_only_live_for_fifteen_minutes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = Auth::open(dir.path()).unwrap();
+        let code = auth.partner_invite(START).unwrap();
+        let key = encoded(&dummy(3));
+        assert!(auth.pair_finish(&code, &key, START + 900).is_err());
+        let code = auth.partner_invite(START).unwrap();
+        assert!(auth.pair_finish(&code, &key, START + 899).is_ok());
     }
     #[test]
     fn one_use_invite_expires_and_limits_attempts() {

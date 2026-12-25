@@ -154,3 +154,210 @@ pub struct UploadReceipt {
     pub song_id: String,
     pub analysis_queued: bool,
 }
+
+// Local administration and catalog contracts. A partner cannot provide its
+// own grant or impersonate an inviter by passing any of these structures.
+#[derive(Serialize, Deserialize, TS)]
+pub struct SyncWindow {
+    pub start: String,
+    pub end: String,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct SyncSettings {
+    #[ts(type = "\"off\" | \"playlists\" | \"all\"")]
+    pub mode: String,
+    pub playlists: Vec<String>,
+    pub folders: Vec<String>,
+    pub every_days: u8,
+    pub window: SyncWindow,
+    pub max_mbps: Option<u32>,
+    pub disk_limit_gb: u32,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct PartnerLimits {
+    pub max_mbps: Option<u32>,
+    pub disk_limit_gb: Option<u32>,
+    pub window: Option<SyncWindow>,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct PartnerStats {
+    pub songs_copied: u64,
+    pub bytes_copied: u64,
+    pub last_run: Option<u64>,
+    pub next_run: Option<u64>,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct Partner {
+    pub share: PartnerShare,
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    #[ts(type = "\"direct\" | \"tailscale\"")]
+    pub mode: String,
+    pub online: bool,
+    pub last_seen: u64,
+    pub sync: SyncSettings,
+    #[ts(type = "\"on\" | \"paused\"")]
+    pub sharing: String,
+    #[serde(default)]
+    pub receive_playlists: bool,
+    pub stats: PartnerStats,
+    pub fingerprint: String,
+    pub version: String,
+    pub public_songs: u64,
+    pub public_bytes: u64,
+    pub limits: PartnerLimits,
+    pub revoked: bool,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct PartnerInvite {
+    pub address: String,
+    pub code: String,
+    pub certificate: String,
+    pub fingerprint: String,
+    pub qr_svg: String,
+    pub text: String,
+    pub expires_at: u64,
+}
+#[derive(Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum PartnerConnect {
+    Text {
+        text: String,
+    },
+    Fields {
+        address: String,
+        certificate: String,
+        code: String,
+        #[ts(optional)]
+        name: Option<String>,
+    },
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct PartnerSet {
+    #[ts(optional)]
+    pub share: Option<PartnerShare>,
+    pub id: String,
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[ts(optional, type = "\"on\" | \"paused\"")]
+    pub sharing: Option<String>,
+    #[ts(optional)]
+    pub sync: Option<SyncSettings>,
+    #[ts(optional)]
+    pub receive_playlists: Option<bool>,
+    #[ts(optional=nullable)]
+    pub tailscale: Option<String>,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct PartnerPlaylist {
+    pub id: String,
+    pub name: String,
+    #[ts(type = "\"playlist\" | \"smart\" | \"crate\"")]
+    pub kind: String,
+    pub songs: u64,
+    pub bytes: u64,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct PartnerCatalog {
+    pub id: String,
+    pub offset: u64,
+    pub limit: u16,
+    #[ts(optional)]
+    pub query: Option<String>,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct PartnerPage {
+    #[ts(
+        type = "Array<({id:string, title:string, artist:string|null, access:'request'} | Omit<import('./library').SongRow, 'path'>) & {have:'same'|'other_version'|'no'}>"
+    )]
+    pub songs: Vec<Value>,
+    pub total: u64,
+    pub seq: u64,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct AccessSong {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct AccessRequest {
+    pub request: String,
+    pub partner: String,
+    pub partner_name: String,
+    pub songs: Vec<AccessSong>,
+    pub at: u64,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct AccessAsk {
+    pub id: String,
+    pub songs: Vec<String>,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct AccessAnswer {
+    pub request: String,
+    #[ts(type = "\"once\" | \"always\" | \"no\"")]
+    pub allow: String,
+}
+#[derive(Clone, Serialize, Deserialize, TS)]
+pub struct JobSource {
+    pub partner: String,
+    pub name: String,
+    pub bytes: u64,
+}
+#[derive(Clone, Serialize, Deserialize, TS)]
+pub struct TransferJob {
+    pub job: u32,
+    #[ts(type = "\"copy\" | \"mirror\"")]
+    pub kind: String,
+    pub from: String,
+    pub to: String,
+    pub title: String,
+    #[ts(
+        type = "\"queued\" | \"running\" | \"paused\" | \"waiting_window\" | \"verifying\" | \"done\" | \"failed\" | \"cancelled\""
+    )]
+    pub state: String,
+    pub songs_done: usize,
+    pub songs_total: usize,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub rate_bps: u64,
+    pub eta_s: Option<u64>,
+    pub sources: Vec<JobSource>,
+    pub message: Option<String>,
+    pub started_at: u64,
+    pub updated_at: u64,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct CopyEstimate {
+    pub songs: usize,
+    pub bytes: u64,
+    pub already_have: usize,
+    pub other_version: usize,
+    pub free_bytes: u64,
+    pub fits: bool,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct CopySelection {
+    pub from: String,
+    #[ts(optional)]
+    pub playlists: Option<Vec<String>>,
+    #[ts(optional)]
+    pub songs: Option<Vec<String>>,
+    #[ts(optional)]
+    pub folders: Option<Vec<String>>,
+    #[ts(optional, type = "\"now\" | \"window\"")]
+    pub schedule: Option<String>,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct JobControl {
+    pub job: u32,
+    #[ts(type = "\"pause\" | \"resume\" | \"cancel\"")]
+    pub action: String,
+}
+#[derive(Serialize, Deserialize, TS)]
+pub struct PartnerShare {
+    pub analysis: bool,
+    pub learn_from: bool,
+}
