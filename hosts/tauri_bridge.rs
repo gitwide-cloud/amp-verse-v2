@@ -88,6 +88,25 @@ async fn open_server_ui(
 }
 
 #[tauri::command]
+async fn deliver_download(app: tauri::AppHandle, core: State<'_,Core>, destination:String, folder:Option<String>, transfer_id:String, job:u32,index:u32)->Result<String,String>{
+    #[cfg(target_os="android")]
+    let profile=app.path().app_data_dir().map_err(|_|"Storage unavailable.")?;
+    #[cfg(not(target_os="android"))]
+    let profile=amp_common::profile(amp_common::Host::Desktop).map_err(|_|"Storage unavailable.")?;
+    let root=match destination.as_str(){
+        "library"|"lab"=>profile.join("engines").join(&destination).join("inbox"),
+        #[cfg(not(target_os="android"))]
+        "downloads"=>app.path().download_dir().map_err(|_|"Downloads unavailable.")?,
+        #[cfg(not(target_os="android"))]
+        "folder"=>folder.map(std::path::PathBuf::from).filter(|p|p.is_absolute() && p.is_dir()).ok_or("Choose a folder.")?,
+        _=>return Err("Choose a destination.".into())
+    };
+    #[cfg(target_os="android")]
+    let _=folder;
+    amp_common::delivery::deliver(&core,&root,&destination,&transfer_id,job,index).await
+}
+
+#[tauri::command]
 async fn api_send(
     envelope: Envelope,
     core: State<'_, Core>,
@@ -120,7 +139,7 @@ pub fn run() {
             .manage(taskbar::Frames::default())
             .invoke_handler({
             let main: fn(tauri::ipc::Invoke<tauri::Wry>)->bool=tauri::generate_handler![
-                api_send, open_server_ui, opened::take_opened_file,
+                api_send, deliver_download, open_server_ui, opened::take_opened_file,
                 pick_folder, pick_source,
                 taskbar::set_taskbar_icon
             ];
@@ -133,7 +152,7 @@ pub fn run() {
             }
         });
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, open_server_ui, opened::take_opened_file, opened::take_pair_link, mobile::pick_folder, mobile::pick_source, mobile::request_media_permission]);
+    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, deliver_download, open_server_ui, opened::take_opened_file, opened::take_pair_link, mobile::pick_folder, mobile::pick_source, mobile::pick_download_folder, mobile::save_download, mobile::request_media_permission]);
     builder
         .manage(Topics::default())
         .setup(|app| {

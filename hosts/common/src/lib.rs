@@ -1,5 +1,6 @@
 #[cfg(not(target_os = "android"))]
 pub mod setup;
+pub mod delivery;
 use amp_api::{Envelope, Origin};
 use amp_core::Core;
 #[cfg(feature = "lite")]

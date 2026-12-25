@@ -37,7 +37,50 @@
   let searched = $state('')
   let filter: 'all' | 'missing' | 'check' | 'have' = $state('all')
   let format = $state(read(FORMAT, 'Original'))
-  let jobs: Job[] = $state([])
+  const android = inApp() && /Android/i.test(navigator.userAgent)
+  type Destination = 'downloads' | 'folder' | 'library' | 'lab'
+  const destinations: Record<Destination,string> = {downloads:'Downloads',folder:'Choose folder…',library:'Library',lab:'Lab'}
+  let destination = $state<Destination>('downloads')
+  let folder = $state('')
+  async function chooseDestination(key: Destination) {
+    if (key === 'folder') {
+      try {
+        const picked = android
+          ? await hostCommand<string|null>('pick_download_folder', {})
+          : await hostCommand<string|null>('pick_folder', {title:'Save downloads to', start:folder || null})
+        if (!picked) return
+        folder = picked
+      } catch { say('Could not open the folder picker.'); return }
+    }
+    destination = key
+  }
+  type RoutedJob = Job & { transfer_id?:string, destination?:string|null, folder?:string|null }
+  let jobs: RoutedJob[] = $state([])
+  let delivery = $state<Record<string,string>>({})
+  const pending = new Set<string>()
+  async function deliver(j:RoutedJob, retry=false) {
+    const id=j.transfer_id
+    if (!id || !inApp() || !j.destination || j.phase !== 'Finished' || !j.files || pending.has(id) || (!retry && delivery[id])) return
+    pending.add(id)
+    const key = 'amp.delivered.'+id
+    let index = Number(read(key,'0'))
+    const target = destinations[j.destination as Destination]
+    try {
+      for (; index<j.files; index++) {
+        delivery[id]='Saving '+(index+1)+' of '+j.files+'…'
+        const args={job:j.job,index,transferId:id}
+        if (android && ['downloads','folder'].includes(j.destination)) {
+          await hostCommand('save_download',{...args,folder:j.folder || 'downloads'})
+        } else {
+          await hostCommand('deliver_download',{...args,destination:j.destination,folder:j.folder || null})
+        }
+        keep(key,String(index+1))
+      }
+      delivery[id]=j.destination==='folder' ? 'Saved to selected folder' : 'Sent to '+target
+    } catch(e) {
+      delivery[id]='Retry — '+(typeof e==='string' ? e : 'Could not deliver the download.')
+    } finally { pending.delete(id) }
+  }
   let started: Record<string, number> = $state({})
   let wanted: Wanted[] | null = $state(null)
   let wantedNote = $state('')
@@ -98,7 +141,7 @@
   }
   const kb = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`
 
-  async function poll() { try { jobs = await call<Job[]>('downloader', 'queue') } catch { /* keep last */ } }
+  async function poll() { try { jobs = await call<RoutedJob[]>('downloader', 'queue'); for (const job of jobs) void deliver(job) } catch { /* keep last */ } }
   async function loadWanted() {
     try { wanted = await call<Wanted[]>('library', 'wanted'); wantedNote = '' }
     catch (e) { wanted = []; wantedNote = notYet(e) ? 'Picking a version you don\'t have yet arrives with the next Library update.' : (e as Error).message }
@@ -140,7 +183,7 @@
   }
   async function download(item: string, name: string) {
     try {
-      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item, format: format === 'Original' ? null : format })
+      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format })
       started[item] = job
       poll()
     } catch (e) {
@@ -334,17 +377,30 @@
         <section class="panel" aria-labelledby="dls">
           <h2 id="dls">Downloads</h2>
           <div class="kv"><span>Format</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
-          <div class="kv"><span>Save to</span><span>Downloads</span></div>
+          {#if inApp()}
+            <div class="kv"><span>Save to</span><span class="fmts">
+              {#each Object.keys(destinations) as key}
+                <Chip selected={destination === key} onclick={() => chooseDestination(key as Destination)}>{destinations[key as Destination]}</Chip>
+              {/each}
+            </span></div>
+            {#if destination === 'folder'}<p class="fine">{android ? 'Selected folder' : folder}</p>
+            {:else if destination === 'library'}<p class="fine">{android ? 'Waits in Library until the server can analyze, tag and organize it.' : 'Import into Library for analysis and organization.'}</p>
+            {:else if destination === 'lab'}<p class="fine">Open in Lab for editing. Import into Library later if you choose.</p>{/if}
+          {:else}<div class="kv"><span>Save to</span><span>Server downloads</span></div>{/if}
           <div class="kv"><span>Gets songs with</span><span>{provider || 'No source yet'}</span></div>
         </section>
 
         <section class="panel" aria-labelledby="q">
-          <div class="qhead"><h2 id="q">Queue</h2><span class="meta">{running.length ? `${running.length} running` : 'Saves to Downloads'}</span></div>
+          <div class="qhead"><h2 id="q">Queue</h2><span class="meta">{running.length ? `${running.length} running` : ''}</span></div>
           {#if jobs.length}
             <ul class="queue">
               {#each [...jobs].reverse() as j (j.job)}
                 <li>
                   <div class="txt"><b>{j.title || `Download ${j.job}`}</b><span class="meta {tone(j.phase)}">{PHASES[j.phase] ?? j.phase}{j.total ? ` · ${j.done} of ${j.total}` : ''}{j.failed ? ` · ${j.failed} failed` : ''}</span>
+                    {#if j.transfer_id && delivery[j.transfer_id]}
+                      {#if delivery[j.transfer_id].startsWith('Retry')}<button class="amp-btn small" onclick={() => deliver(j,true)}>{delivery[j.transfer_id]}</button>
+                      {:else}<span class="meta">{delivery[j.transfer_id]}</span>{/if}
+                    {/if}
                     {#if ACTIVE.has(j.phase)}<span class="bar"><span style:width="{j.total ? (j.done / j.total) * 100 : 8}%"></span></span>{/if}</div>
                   {#if ACTIVE.has(j.phase) && j.phase !== 'Canceling'}<button class="amp-btn small" onclick={() => cancel(j.job)}>Cancel</button>{/if}
                 </li>
