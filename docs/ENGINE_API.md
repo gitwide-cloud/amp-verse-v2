@@ -709,3 +709,9 @@ Only LocalUi may call these methods (five-second request deadline).
 - `library.download` announces `{id,state,got,size}` in bytes, with states `downloading`, `done`, or `failed`. Refresh after `library.changed`. Saved rows include the local device in `on`. Use the same ID for Player, including offline seeks.
 - Engine-only calls use Core. Library asks Player for `download_chunk {source,id,offset}` (60 seconds) using the existing pinned stream protocol. Player asks Library for `download_path {id}` (five seconds, private path or null). Only Library itself may send `download_finished {id,track,ok}` (five seconds). Audio is published under the Library profile after size and SHA-256 verification.
 - Manual `playlists.add` accepts scoped server IDs mixed with local IDs. The local track array remains paths only. Optional `_amp_server_songs` stores ordered [zero-based position, scoped ID] pairs. With no music folders, create a manual list without a folder to use app storage. File-path export rejects mixed lists because a paired ID isn't a portable file.
+
+### LAN pairing in Alpha 38
+
+On the server, local launcher_status reports require_lan_code (default false). Local set_launcher accepts the same boolean. Turning it on requires a private invitation for new app clients and a browser code for new web sessions. Existing devices keep their grants. With it off, any device on the same private subnet can pair and download the library. Routed pairing still requires verification.
+
+Android Pair server accepts IP:port, an ampverse:// short address, or an invitation. The app asks for confirmation and passes the link to server.connect. A plain IP uses first-use trust on the local subnet. A short name or local device ID uses LAN discovery. Short addresses cannot replace a saved server identity. Full invitation links keep their pin and single-use code.
