@@ -92,6 +92,14 @@ pub fn plugin() -> TauriPlugin<Wry> {
                 };
                 vault.run_mobile_plugin::<String>(command, args).ok()
             });
+            #[cfg(feature = "full")]
+            {
+                let cast = native.clone();
+                amp_common::register_cast_discovery(move || {
+                    cast.run_mobile_plugin::<String>("castServices", json!({}))
+                        .ok()
+                });
+            }
             app.manage(native);
             Ok(())
         })

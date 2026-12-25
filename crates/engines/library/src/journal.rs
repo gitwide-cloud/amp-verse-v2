@@ -26,7 +26,7 @@ struct Entry {
     prior_tags: Option<Value>,
 }
 
-fn digest(path: &Path) -> Result<String, ApiError> {
+pub(super) fn digest(path: &Path) -> Result<String, ApiError> {
     let mut hash = Sha256::new();
     let mut file = fs::File::open(path).map_err(|_| missing())?;
     io::copy(&mut file, &mut hash).map_err(|_| failed())?;
@@ -43,7 +43,7 @@ fn link(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
-fn checked(root: &Path, relative: &Path, create: bool) -> Result<PathBuf, ApiError> {
+pub(super) fn checked(root: &Path, relative: &Path, create: bool) -> Result<PathBuf, ApiError> {
     if !root.is_absolute()
         || relative.as_os_str().is_empty()
         || relative
@@ -88,36 +88,6 @@ fn checked(root: &Path, relative: &Path, create: bool) -> Result<PathBuf, ApiErr
 fn field<'a>(tags: &'a Value, key: &str) -> Option<&'a str> {
     tags[key].as_str().map(str::trim).filter(|s| !s.is_empty())
 }
-fn destination(source: &Path, tags: &Value) -> Result<PathBuf, ApiError> {
-    let mut info = import_organize::read(source);
-    if let Some(title) = field(tags, "title") {
-        info.title = title.into();
-    }
-    if let Some(version) = field(tags, "version")
-        && !info.title.to_lowercase().contains(&version.to_lowercase())
-    {
-        info.title.push_str(&format!(" ({version})"));
-    }
-    if let Some(artist) = field(tags, "album_artist").or_else(|| field(tags, "artist")) {
-        info.artist = artist.into();
-    }
-    if let Some(album) = field(tags, "album") {
-        info.album = album.into();
-    }
-    if let Some(n) = tags["track"]
-        .as_u64()
-        .and_then(|n| n.try_into().ok())
-        .or_else(|| field(tags, "track")?.split('/').next()?.parse().ok())
-    {
-        info.track = Some(n);
-    }
-    let organized = import_organize::organized_path(&info);
-    Ok(Path::new("Music").join(
-        organized
-            .strip_prefix("AMP Imports")
-            .map_err(|_| failed())?,
-    ))
-}
 fn write_tags(path: &Path, tags: &Value) -> Result<(), ApiError> {
     let file = lofty::read_from_path(path).map_err(|_| failed())?;
     // WAV INFO cannot hold MusicBrainz identifiers. Use WAV's ID3 chunk.
@@ -150,7 +120,7 @@ fn write_tags(path: &Path, tags: &Value) -> Result<(), ApiError> {
     tag.save_to_path(path, WriteOptions::default())
         .map_err(|_| failed())
 }
-fn staged(original: &Path, target: &Path) -> Result<NamedTempFile, ApiError> {
+pub(super) fn staged(original: &Path, target: &Path) -> Result<NamedTempFile, ApiError> {
     let ext = target
         .extension()
         .and_then(|s| s.to_str())
@@ -184,7 +154,7 @@ fn publish(
     }
     Ok(())
 }
-fn latest(dir: &Path) -> Result<u64, ApiError> {
+pub(super) fn latest(dir: &Path) -> Result<u64, ApiError> {
     let meta = fs::symlink_metadata(dir).map_err(|_| missing())?;
     if link(&meta) || !meta.is_dir() {
         return Err(bad());
@@ -209,14 +179,18 @@ pub(super) fn apply(
     relative: &Path,
     tags: &Value,
     write: bool,
-    organize: bool,
+    destination: Option<PathBuf>,
 ) -> Result<PathBuf, ApiError> {
     let source = checked(root, relative, false)?;
-    if !write && !organize {
+    if !write && destination.is_none() {
         return Ok(relative.to_owned());
     }
-    let new = if organize {
-        destination(&source, tags)?
+    let new = if let Some(wanted) = destination {
+        if wanted == relative {
+            wanted
+        } else {
+            import_organize::free_path(root, &wanted)
+        }
     } else {
         relative.to_owned()
     };
@@ -327,7 +301,14 @@ mod tests {
         let original = audio();
         fs::write(root.join(source), &original).unwrap();
         let edits = json!({"title":"Words","artist":"Band","album_artist":"Ensemble","album":"Live album","track":"3","version":"Live","mbid":"01234567-89ab-cdef-0123-456789abcdef"});
-        let renamed = apply(profile, root, source, &edits, true, true).unwrap();
+        let wanted = crate::layout::render(
+            "Music/{album_artist}/{album}/{track:02} {title}{ (version)}",
+            &edits,
+            "wav",
+        )
+        .unwrap()
+        .0;
+        let renamed = apply(profile, root, source, &edits, true, Some(wanted)).unwrap();
         assert_eq!(
             renamed,
             Path::new("Music/Ensemble/Live album/03 Words (Live).wav")
@@ -362,7 +343,7 @@ mod tests {
         assert!(checked(root, Path::new("../relative.wav"), false).is_err());
         assert!(checked(root, &root.join(source), false).is_err());
         let edits = json!({"title":"Song"});
-        apply(profile, root, source, &edits, true, false).unwrap();
+        apply(profile, root, source, &edits, true, None).unwrap();
         fs::write(root.join(source), b"later edit").unwrap();
         assert!(undo(profile).is_err());
         assert_eq!(fs::read(root.join(source)).unwrap(), b"later edit");

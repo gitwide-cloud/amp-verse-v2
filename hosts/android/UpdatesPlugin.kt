@@ -139,6 +139,12 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         if (!lanAllowed()) return invoke.reject("Local network permission required.")
         PairDiscovery(activity) { result -> invoke.resolveObject(result) }.start()
     }
+    @Command
+    fun castServices(invoke: Invoke) {
+        if (!lanAllowed()) return invoke.reject("Local network permission required.")
+        PairDiscovery(activity, cast = true) { result -> invoke.resolveObject(result) }.start()
+    }
+
     private fun pairingShortcut() {
         if (android.os.Build.VERSION.SDK_INT < 25) return
         runCatching {

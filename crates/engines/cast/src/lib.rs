@@ -11,8 +11,11 @@ fn failed() -> ApiError {
 fn parse<T: serde::de::DeserializeOwned>(p: Value) -> Result<T, ApiError> {
     serde_json::from_value(p).map_err(|_| bad())
 }
+mod discovery;
 pub mod dlna;
 mod google;
+#[cfg(target_os = "android")]
+pub use discovery::register_cast_discovery;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -51,6 +54,10 @@ pub struct Delay {
     pub ms: i32,
 }
 #[derive(Deserialize, TS)]
+pub struct Forget {
+    pub output: String,
+}
+#[derive(Deserialize, TS)]
 pub struct Stop {
     pub output: Option<String>,
 }
@@ -62,6 +69,11 @@ pub struct Audio {
 pub struct Cast {
     devices: BTreeMap<String, dlna::Renderer>,
     google: BTreeMap<String, google::Device>,
+    speakers: BTreeMap<String, discovery::Speaker>,
+    pins: BTreeMap<String, google::Device>,
+    refresh: Option<JoinHandle<()>>,
+    watch: Arc<std::sync::atomic::AtomicBool>,
+    tap: Option<Ctx>,
     active: BTreeMap<String, Feed>,
     volumes: BTreeMap<String, f32>,
     delays: BTreeMap<String, i32>,
@@ -71,7 +83,7 @@ struct Feed {
     task: JoinHandle<()>,
     tx: broadcast::Sender<(usize, Arc<[u8]>)>,
     device: Option<dlna::Renderer>,
-    google: Option<tokio::sync::oneshot::Sender<()>>,
+    google: Option<google::Session>,
 }
 impl Drop for Feed {
     fn drop(&mut self) {
@@ -182,7 +194,7 @@ impl Cast {
     fn live(&self, id: &str) -> bool {
         self.active
             .get(id)
-            .is_some_and(|f| f.google.as_ref().is_none_or(|s| !s.is_closed()))
+            .is_some_and(|f| f.google.as_ref().is_none_or(|s| !s.volume.is_closed()))
     }
     fn outputs(&self) -> Value {
         let mut devices = vec![("obs", "OBS"), ("amp", "AMP receiver")];
@@ -191,7 +203,14 @@ impl Cast {
                 .iter()
                 .map(|(id, d)| (id.as_str(), d.name.as_str())),
         );
-        devices.extend(self.google.keys().map(|id| (id.as_str(), id.as_str())));
+        devices.extend(self.google.keys().map(|id| {
+            (
+                id.as_str(),
+                self.speakers
+                    .get(id)
+                    .map_or(id.as_str(), |s| s.name.as_str()),
+            )
+        }));
         json!(
             devices
                 .into_iter()
@@ -208,7 +227,7 @@ impl Cast {
                     }
                     .into(),
                     volume: self.volumes.get(id).copied().unwrap_or(1.0),
-                    note: None,
+                    note: self.speakers.get(id).and_then(discovery::Speaker::note),
                     ms: self.delays.get(id).copied().unwrap_or(0)
                 })
                 .collect::<Vec<_>>()
@@ -221,22 +240,140 @@ impl Cast {
             tokio::task::spawn_blocking(move || dlna::soap(&d, "Stop", ""));
         }
     }
+    fn save_pins(
+        &mut self,
+        pins: BTreeMap<String, google::Device>,
+        ctx: &Ctx,
+    ) -> Result<(), ApiError> {
+        if pins.len() > 256 {
+            return Err(ApiError::new(
+                ErrorCode::Failed,
+                "Forget an unused speaker in Cast first.",
+            ));
+        }
+        let mut settings = ctx.settings().get();
+        settings["google_pins"] = json!(pins);
+        ctx.settings().set(settings)?;
+        self.pins = pins;
+        Ok(())
+    }
+    fn remember(&mut self, id: &str, device: &google::Device, ctx: &Ctx) -> Result<(), ApiError> {
+        if !self.speakers.contains_key(id) {
+            return Ok(());
+        }
+        let mut pins = self.pins.clone();
+        if pins
+            .get(id)
+            .is_some_and(|old| !old.pin.eq_ignore_ascii_case(&device.pin))
+        {
+            return Err(ApiError::new(ErrorCode::Failed, google::CHANGED));
+        }
+        pins.insert(id.into(), device.clone());
+        self.save_pins(pins, ctx)?;
+        self.google.insert(id.into(), device.clone());
+        Ok(())
+    }
+    fn reconcile(&mut self, rows: Vec<discovery::Speaker>, ctx: &Ctx) -> Result<bool, ApiError> {
+        let mut speakers: BTreeMap<_, _> = rows.into_iter().map(|s| (s.id.clone(), s)).collect();
+        for (id, s) in &self.speakers {
+            if self.live(id) {
+                speakers.entry(id.clone()).or_insert_with(|| s.clone());
+            }
+        }
+        let mut pins = self.pins.clone();
+        let mut google = self.google.clone();
+        google.retain(|k, _| !self.speakers.contains_key(k));
+        for (id, s) in &speakers {
+            let mut pin = String::new();
+            if let Some(d) = pins.get_mut(id) {
+                d.ip = s.ip;
+                d.port = s.port;
+                pin = d.pin.clone();
+            } else if s.port == 8009
+                && let Some(manual) = google.get(&format!("google-{}", s.ip))
+            {
+                pin = manual.pin.clone();
+            }
+            google.insert(
+                id.clone(),
+                google::Device {
+                    ip: s.ip,
+                    port: s.port,
+                    pin,
+                },
+            );
+        }
+        if pins != self.pins {
+            self.save_pins(pins, ctx)?
+        }
+        let changed = self.speakers != speakers;
+        self.speakers = speakers;
+        self.google = google;
+        Ok(changed)
+    }
+    async fn update_tap(&mut self, ctx: &Ctx) {
+        let enabled = self.active.keys().any(|id| self.live(id));
+        if enabled != self.tap.is_some() {
+            let _ = ctx
+                .ask("player", "cast_tap", json!({"enabled":enabled}))
+                .await;
+            self.tap = enabled.then(|| ctx.clone());
+        }
+    }
     async fn run(&mut self, m: &str, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
         match m {
-            "outputs" => {
-                if p["discover"] == true {
-                    let found = tokio::task::spawn_blocking(dlna::discover)
-                        .await
-                        .map_err(|_| failed())?
-                        .map_err(|_| failed())?;
-                    self.devices.retain(|id, _| self.active.contains_key(id));
-                    for d in found {
-                        self.devices
-                            .insert(format!("dlna-{:x}", Sha256::digest(&d.control)), d);
-                    }
+            "refresh_google" => {
+                if self.reconcile(parse(p)?, ctx)? {
                     ctx.announce("cast.outputs", self.outputs());
                 }
+                return Ok(Value::Null);
+            }
+            "outputs" => {
+                self.watch.store(
+                    p["watch"].as_bool().unwrap_or(true),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if p["discover"] == true {
+                    let before = self.outputs();
+                    let (rows, dlna) = tokio::join!(
+                        discovery::scan(),
+                        tokio::task::spawn_blocking(dlna::discover)
+                    );
+                    let changed = if let Some(rows) = rows {
+                        self.reconcile(rows, ctx)?
+                    } else {
+                        false
+                    };
+                    if let Ok(Ok(found)) = dlna {
+                        self.devices.retain(|id, _| self.active.contains_key(id));
+                        for d in found {
+                            self.devices
+                                .insert(format!("dlna-{:x}", Sha256::digest(&d.control)), d);
+                        }
+                    }
+                    if changed || before != self.outputs() {
+                        ctx.announce("cast.outputs", self.outputs());
+                    }
+                }
                 return Ok(self.outputs());
+            }
+            "forget" => {
+                let forget = parse::<Forget>(p)?;
+                let id = forget.output.as_str();
+                let mut pins = self.pins.clone();
+                if pins.remove(id).is_none() {
+                    return Err(ApiError::new(
+                        ErrorCode::NotFound,
+                        "No saved speaker with this ID.",
+                    ));
+                }
+                self.save_pins(pins, ctx)?;
+                self.remove(id);
+                if let Some(d) = self.google.get_mut(id) {
+                    d.pin.clear()
+                }
+                self.reconcile(self.speakers.values().cloned().collect(), ctx)?;
+                ctx.announce("cast.outputs", self.outputs());
             }
             "start" => {
                 let ids = parse::<Start>(p)?.outputs;
@@ -259,19 +396,33 @@ impl Cast {
                         pending.spawn(async move { (id, Feed::open(amp, d, receiver).await) });
                     }
                 }
-                let mut failures = Vec::new();
+                let mut failure: Option<ApiError> = None;
                 while let Some(result) = pending.join_next().await {
                     let (id, result) = result.map_err(|_| failed())?;
                     match result {
                         Ok(f) => {
+                            if let Some(session) = &f.google {
+                                if let Err(e) = self.remember(&id, &session.device, ctx) {
+                                    failure = Some(e);
+                                    continue;
+                                }
+                                if let Some(volume) = self.volumes.get(&id) {
+                                    let _ = session.volume.send(Some(*volume));
+                                }
+                            }
                             self.active.insert(id, f);
                         }
-                        Err(_) => failures.push(id),
+                        Err(e) => {
+                            if failure.is_none() || e.message == google::CHANGED {
+                                failure = Some(e)
+                            }
+                        }
                     }
                 }
-                if !failures.is_empty() {
+                if let Some(e) = failure {
+                    self.update_tap(ctx).await;
                     ctx.announce("cast.state", self.outputs());
-                    return Err(failed());
+                    return Err(e);
                 }
             }
             "stop" => {
@@ -299,11 +450,14 @@ impl Cast {
                     ));
                 }
                 let mut next = self.volumes.clone();
-                next.insert(v.output, v.volume);
+                next.insert(v.output.clone(), v.volume);
                 let mut s = ctx.settings().get();
                 s["volumes"] = json!(next);
                 ctx.settings().set(s)?;
                 self.volumes = next;
+                if let Some(session) = self.active.get(&v.output).and_then(|f| f.google.as_ref()) {
+                    session.volume.send(Some(v.volume)).map_err(|_| failed())?;
+                }
             }
             "set_delay" => {
                 let d = parse::<Delay>(p)?;
@@ -329,6 +483,16 @@ impl Cast {
                     .ok_or_else(failed);
             }
             "push_pcm" => {
+                if self
+                    .active
+                    .values()
+                    .any(|f| f.google.as_ref().is_some_and(|s| s.volume.is_closed()))
+                {
+                    self.active
+                        .retain(|_, f| f.google.as_ref().is_none_or(|s| !s.volume.is_closed()));
+                    self.update_tap(ctx).await;
+                    ctx.announce("cast.state", self.outputs());
+                }
                 let samples = parse::<Audio>(p)?.samples;
                 if samples.is_empty() || samples.len() > 96000 || !samples.len().is_multiple_of(2) {
                     return Err(bad());
@@ -348,7 +512,11 @@ impl Cast {
                     .min(0);
                 for (id, feed) in &self.active {
                     let shift = self.delays.get(id).copied().unwrap_or(0) - min;
-                    let gain = self.volumes.get(id).copied().unwrap_or(1.0);
+                    let gain = if feed.google.is_some() {
+                        1.0
+                    } else {
+                        self.volumes.get(id).copied().unwrap_or(1.0)
+                    };
                     let pcm = if gain == 1.0 {
                         bytes.clone()
                     } else {
@@ -364,6 +532,7 @@ impl Cast {
             }
             _ => return Err(bad()),
         }
+        self.update_tap(ctx).await;
         let outputs = self.outputs();
         if matches!(m, "set_volume" | "set_delay") {
             ctx.announce("cast.outputs", &outputs);
@@ -393,7 +562,16 @@ impl Engine for Cast {
                 MethodSpec::local("set_delay"),
                 MethodSpec::local("obs_feed_url"),
                 MethodSpec::local("amp_feed_url"),
-                MethodSpec::local("push_pcm"),
+                MethodSpec::local("forget"),
+                MethodSpec {
+                    allowed: vec![OriginKind::Engine],
+                    timeout_ms: 8000,
+                    ..MethodSpec::local("refresh_google")
+                },
+                MethodSpec {
+                    allowed: vec![OriginKind::LocalUi, OriginKind::Engine],
+                    ..MethodSpec::local("push_pcm")
+                },
             ],
             topics: vec!["cast.state".into(), "cast.outputs".into()],
             module: Some("cast".parse().unwrap()),
@@ -424,15 +602,58 @@ impl Engine for Cast {
                 return Err(bad());
             }
         }
+        if let Some(pins) = _ctx.settings().get().get("google_pins") {
+            self.pins = parse(pins.clone())?;
+            for d in self.pins.values() {
+                if d.port == 0 {
+                    return Err(bad());
+                }
+                google::Device::configured(d.ip, d.pin.clone())?;
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let watch = self.watch.clone();
+            self.refresh = Some(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let mut initial = true;
+                loop {
+                    // Browse off the engine task so Player PCM keeps flowing.
+                    if (initial || watch.load(std::sync::atomic::Ordering::Relaxed))
+                        && let Some(rows) = discovery::scan().await
+                    {
+                        let _ = _ctx.ask("cast", "refresh_google", rows).await;
+                    }
+                    initial = false;
+                    tokio::time::sleep(Duration::from_secs(300)).await;
+                }
+            }));
+        }
         Ok(())
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
+        if let Origin::Engine { engine } = &r.origin
+            && !matches!(
+                (r.method.as_str(), engine.as_str()),
+                ("push_pcm", "player") | ("refresh_google", "cast")
+            )
+        {
+            return Outcome::error(ErrorCode::Denied, "This engine cannot control Cast.");
+        }
         match self.run(&r.method, r.params, ctx).await {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),
         }
     }
     async fn stop(&mut self) {
+        if let Some(refresh) = self.refresh.take() {
+            refresh.abort()
+        }
+        if let Some(ctx) = self.tap.take() {
+            let _ = ctx
+                .ask("player", "cast_tap", json!({"enabled":false}))
+                .await;
+        }
         for id in self.active.keys().cloned().collect::<Vec<_>>() {
             self.remove(&id)
         }

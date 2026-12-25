@@ -1,9 +1,9 @@
-//! Google Cast V2. A locally supplied leaf certificate fingerprint authenticates the receiver.
+//! Google Cast V2. Pin the leaf certificate on the first successful session, or use a manual pin.
 use super::*;
 use std::io::{self, ErrorKind};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::oneshot,
+    sync::watch,
     time::timeout,
 };
 use tokio_rustls::{
@@ -21,17 +21,24 @@ const RECEIVER: &str = "urn:x-cast:com.google.cast.receiver";
 const MEDIA: &str = "urn:x-cast:com.google.cast.media";
 const APP: &str = "CC1AD845";
 const ROOT: &str = "receiver-0";
-#[derive(Debug, Clone)]
+pub(super) const CHANGED: &str =
+    "This speaker's identity changed. Forget it in Cast to pair it again.";
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Device {
     pub ip: Ipv4Addr,
-    pin: String,
+    pub port: u16,
+    pub pin: String,
 }
 impl Device {
     pub fn configured(ip: Ipv4Addr, pin: String) -> Result<Self, ApiError> {
         if !ip.is_private() || pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(bad());
         }
-        Ok(Self { ip, pin })
+        Ok(Self {
+            ip,
+            port: 8009,
+            pin,
+        })
     }
 }
 impl ServerCertVerifier for Device {
@@ -43,7 +50,9 @@ impl ServerCertVerifier for Device {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if !format!("{:x}", Sha256::digest(leaf.as_ref())).eq_ignore_ascii_case(&self.pin) {
+        if !self.pin.is_empty()
+            && !format!("{:x}", Sha256::digest(leaf.as_ref())).eq_ignore_ascii_case(&self.pin)
+        {
             return Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::UnknownIssuer,
             ));
@@ -229,48 +238,82 @@ async fn launch(s: &mut (impl AsyncRead + AsyncWrite + Unpin), url: &str) -> io:
         }
     }
 }
-pub(super) async fn start(device: Device, url: &str) -> Result<oneshot::Sender<()>, ApiError> {
+pub(super) struct Session {
+    pub volume: watch::Sender<Option<f32>>,
+    pub device: Device,
+}
+pub(super) async fn start(mut device: Device, url: &str) -> Result<Session, ApiError> {
     let (stream, session) = timeout(Duration::from_secs(9), async {
         let ip = device.ip;
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider()))
             .with_safe_default_protocol_versions()
             .map_err(|_| failed())?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(device))
+            .with_custom_certificate_verifier(Arc::new(device.clone()))
             .with_no_client_auth();
-        let tcp = tokio::net::TcpStream::connect((ip, 8009))
+        let tcp = tokio::net::TcpStream::connect((ip, device.port))
             .await
             .map_err(|_| failed())?;
         let mut stream = TlsConnector::from(Arc::new(config))
             .connect(ServerName::IpAddress(IpAddr::V4(ip).into()), tcp)
             .await
-            .map_err(|_| failed())?;
+            .map_err(|error| {
+                if matches!(
+                    error
+                        .get_ref()
+                        .and_then(|e| e.downcast_ref::<rustls::Error>()),
+                    Some(rustls::Error::InvalidCertificate(
+                        rustls::CertificateError::UnknownIssuer
+                    ))
+                ) {
+                    ApiError::new(ErrorCode::Failed, CHANGED)
+                } else {
+                    failed()
+                }
+            })?;
+        let leaf = stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|c| c.first())
+            .ok_or_else(failed)?;
+        device.pin = format!("{:x}", Sha256::digest(leaf.as_ref()));
         let session = launch(&mut stream, url).await.map_err(|_| failed())?;
         Ok::<_, ApiError>((stream, session))
     })
     .await
     .map_err(|_| failed())??;
-    let (tx, rx) = oneshot::channel();
+    let (tx, rx) = watch::channel(None);
     tokio::spawn(maintain(stream, session, rx));
-    Ok(tx)
+    Ok(Session { volume: tx, device })
 }
 
 async fn maintain(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     session: String,
-    mut stop: oneshot::Receiver<()>,
+    mut volume: watch::Receiver<Option<f32>>,
 ) {
     let (mut rd, mut wr) = tokio::io::split(stream);
     let mut ping = tokio::time::interval(Duration::from_secs(5));
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
+    let mut request_id = 4u64;
     loop {
         // Retain the same pending read across heartbeat ticks, including partial Cast frames.
         let frame = timeout(Duration::from_secs(20), receive(&mut rd));
         tokio::pin!(frame);
         loop {
             let kind = tokio::select! {
-                _=&mut stop=>{
+                change=volume.changed()=>{
+                    if change.is_ok() {
+                        let value=*volume.borrow_and_update();
+                        if let Some(level)=value {
+                            let msg=json!({"type":"SET_VOLUME","requestId":request_id,"volume":{"level":level}});
+                            request_id+=1;
+                            if !matches!(timeout(Duration::from_secs(2),send(&mut wr,RECEIVER,ROOT,msg)).await,Ok(Ok(()))){return}
+                        }
+                        continue;
+                    }
                     let _=timeout(Duration::from_secs(2),send(&mut wr,RECEIVER,ROOT,json!({"type":"STOP","requestId":3,"sessionId":session}))).await;
                     return;
                 }
@@ -343,8 +386,16 @@ mod tests {
     #[tokio::test]
     async fn dropping_feed_stops_only_its_session() {
         let (sender, mut receiver) = tokio::io::duplex(8192);
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = watch::channel(None);
         let task = tokio::spawn(maintain(sender, "s1".into(), rx));
+        tx.send(Some(0.25)).unwrap();
+        let (ns, v) = timeout(Duration::from_secs(3), receive(&mut receiver))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ns, RECEIVER);
+        assert_eq!(v["type"], "SET_VOLUME");
+        assert_eq!(v["volume"]["level"], 0.25);
         drop(tx);
         let (ns, v) = timeout(Duration::from_secs(3), receive(&mut receiver))
             .await

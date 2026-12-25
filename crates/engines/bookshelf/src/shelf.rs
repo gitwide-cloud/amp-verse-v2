@@ -38,7 +38,7 @@ fn report(dir: &Path, issues: &[V]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn validate(book: &V, id: &str) -> Result<(), &'static str> {
+pub(super) fn validate(book: &V, id: &str) -> Result<(), &'static str> {
     if !book.is_object() {
         return Err("Missing book details");
     }

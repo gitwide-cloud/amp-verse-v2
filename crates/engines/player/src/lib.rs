@@ -1,6 +1,7 @@
 use amp_pcm as decode;
 mod ads;
 mod book;
+mod cast_tap;
 pub mod dsp;
 mod episode;
 mod memory;
@@ -69,6 +70,7 @@ enum Sleep {
     Chapter(usize),
 }
 struct Mixer {
+    tap: Option<cast_tap::Tap>,
     ads: ads::Schedule,
     sleep: Option<Sleep>,
     original: Vec<usize>,
@@ -93,6 +95,7 @@ struct Mixer {
 impl Default for Mixer {
     fn default() -> Self {
         Self {
+            tap: None,
             original: vec![],
             list: None,
             smart: false,
@@ -364,6 +367,9 @@ impl Mixer {
                 gain = next_gain;
                 self.dirty = true;
             }
+        }
+        if let Some(tap) = &self.tap {
+            tap.capture(out);
         }
     }
     fn changed(&mut self, ctx: &Ctx, queue: bool) {
@@ -641,6 +647,7 @@ impl Player {
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         if let Origin::Engine { engine } = &req.origin
             && engine.as_str() != "remote"
+            && !(engine.as_str() == "library" && req.method == "state")
             && Self::remote_only(&req.method)
         {
             return Err(ApiError::new(
@@ -650,6 +657,23 @@ impl Player {
         }
         let p = req.params;
         let name = req.method.as_str();
+        if name == "cast_tap" {
+            if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="cast") {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Only Cast may tap the player output.",
+                ));
+            }
+            let enabled = p["enabled"].as_bool().ok_or_else(bad)?;
+            let mut m = self.mixer.lock().unwrap();
+            if enabled {
+                m.tap
+                    .get_or_insert_with(|| cast_tap::Tap::start(ctx.clone()));
+            } else {
+                m.tap = None;
+            }
+            return Ok(Value::Null);
+        }
         if name == "memory" || name == "restore" {
             if !matches!(req.origin, Origin::LocalUi) {
                 return Err(ApiError::new(
@@ -1239,6 +1263,7 @@ impl Engine for Player {
                 "set_volume",
                 "set_output",
                 "outputs_named",
+                "cast_tap",
                 "refresh_outputs",
                 "outputs",
                 "set_crossfade",
@@ -1250,6 +1275,9 @@ impl Engine for Player {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if name == "cast_tap" {
+                    spec.allowed = vec![OriginKind::Engine];
+                }
                 if matches!(name, "play" | "seek" | "pause" | "next") {
                     spec.allowed.push(OriginKind::Companion)
                 }
@@ -1315,7 +1343,9 @@ impl Engine for Player {
         }
         self.output = None;
         self.remember(None);
-        self.mixer.lock().unwrap().reset()
+        let mut mixer = self.mixer.lock().unwrap();
+        mixer.tap = None;
+        mixer.reset()
     }
 }
 #[cfg(test)]

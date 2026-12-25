@@ -46,10 +46,20 @@ pub struct Audition {
 pub struct ExportWav {
     pub recording: String,
     #[ts(optional)]
+    pub start_frame: Option<u32>,
+    #[ts(optional)]
+    pub frames: Option<u32>,
+    #[ts(optional)]
     pub byte_offset: Option<u32>,
 }
 #[derive(Serialize, TS)]
 pub struct WavChunk {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start_frame: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub frames: Option<u32>,
     pub byte_offset: u32,
     pub total_bytes: u32,
     pub bytes: Vec<u8>,
@@ -447,23 +457,57 @@ pub(super) fn edit(dir: &Path, m: &str, p: Value) -> Result<Value, ApiError> {
         "export_wav" => {
             let query: ExportWav = parse(p)?;
             let wav = reader(dir, &query.recording)?;
+            let duration = wav.duration();
             let payload = u64::from(wav.len()) * 2;
             let mut file = wav.into_inner();
             let len = file.get_ref().metadata().map_err(|_| failed())?.len();
             // Lab writes PCM last. Reject truncated recordings and unexpected trailing data.
-            if file.stream_position().map_err(|_| failed())? + payload != len {
+            let data_start = file.stream_position().map_err(|_| failed())?;
+            if data_start + payload != len {
                 return Err(bad());
             }
-            let total_bytes = u32::try_from(len).map_err(|_| bad())?;
+            let (skip, body) = match (query.start_frame, query.frames) {
+                (None, None) => (0, payload),
+                (Some(start), Some(frames))
+                    if frames > 0 && start < duration && frames <= duration - start =>
+                {
+                    (u64::from(start) * 4, u64::from(frames) * 4)
+                }
+                _ => return Err(bad()),
+            };
+            let total_bytes = u32::try_from(data_start + body).map_err(|_| bad())?;
             let byte_offset = query.byte_offset.unwrap_or_default();
             if byte_offset >= total_bytes {
                 return Err(bad());
             }
-            file.seek(SeekFrom::Start(u64::from(byte_offset)))
-                .map_err(|_| failed())?;
-            let mut bytes = vec![0; (total_bytes - byte_offset).min(65536) as usize];
-            file.read_exact(&mut bytes).map_err(|_| failed())?;
+            let len = (total_bytes - byte_offset).min(65536) as usize;
+            let mut bytes = Vec::with_capacity(len);
+            let pos = u64::from(byte_offset);
+            // Lab writes PCM last. Reissue the same header with corrected RIFF and
+            // data lengths, even for a retry that starts inside either length field.
+            if pos < data_start {
+                if !(44..=65536).contains(&data_start) {
+                    return Err(bad());
+                }
+                let mut header = vec![0; data_start as usize];
+                file.rewind().map_err(|_| failed())?;
+                file.read_exact(&mut header).map_err(|_| failed())?;
+                if query.frames.is_some() {
+                    header[4..8].copy_from_slice(&(total_bytes - 8).to_le_bytes());
+                    header[data_start as usize - 4..].copy_from_slice(&(body as u32).to_le_bytes());
+                }
+                bytes.extend_from_slice(&header[pos as usize..]);
+            }
+            let used = bytes.len();
+            if used < len {
+                file.seek(SeekFrom::Start(pos.max(data_start) + skip))
+                    .map_err(|_| failed())?;
+                bytes.resize(len, 0);
+                file.read_exact(&mut bytes[used..]).map_err(|_| failed())?;
+            }
             Ok(json!(WavChunk {
+                start_frame: query.start_frame,
+                frames: query.frames,
                 byte_offset,
                 total_bytes,
                 bytes

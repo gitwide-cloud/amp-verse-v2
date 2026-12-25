@@ -21,6 +21,7 @@ mod export;
 mod folders;
 #[cfg(not(target_os = "android"))]
 mod jobs;
+mod organize;
 mod paired;
 #[path = "../../quicktime.rs"]
 mod quicktime;
@@ -29,7 +30,7 @@ mod search;
 mod shelf;
 mod silence;
 mod transcript;
-const METHODS: &str = "server_list download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "organize_sources server_list download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     paired: paired::Client,
@@ -122,7 +123,10 @@ impl Engine for Bookshelf {
                     if matches!(name, "server_list" | "download" | "download_series") {
                         spec.timeout_ms = 120000;
                     }
-                    if matches!(name, "folders" | "share" | "read_track") {
+                    if matches!(
+                        name,
+                        "folders" | "share" | "read_track" | "organize_sources"
+                    ) {
                         spec.allowed.push(OriginKind::Engine);
                     }
                     spec
@@ -266,6 +270,9 @@ impl Bookshelf {
     }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
         let db = self.db.as_ref().ok_or_else(|| fail(()))?;
+        if m == "organize_sources" {
+            return organize::page(db, &p);
+        }
         if m == "share" {
             return paired::share(db, &p);
         }

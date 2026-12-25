@@ -505,7 +505,17 @@ impl LibraryEngine {
                 Event::Batch(done, tracks) => {
                     p.files_done = done;
                     if self.folders.contains_key(&active.folder) {
-                        for (track, loc, complete) in tracks {
+                        for (mut track, loc, complete) in tracks {
+                            if !self.overrides.originals.is_empty()
+                                && self
+                                    .overrides
+                                    .originals
+                                    .get(&loc.root.join(&loc.relative))
+                                    .is_some_and(|copy| copy.is_file())
+                            {
+                                continue;
+                            }
+                            self.overrides.overlay(&loc.id, &mut track);
                             if self.book_roots.covers(&loc) {
                                 self.books.insert(loc.id.clone(), (track, loc));
                                 continue;
@@ -519,6 +529,9 @@ impl LibraryEngine {
                                 self.index.library.tracks[i] = track;
                                 self.index.locations[i] = loc;
                             } else {
+                                // A newly indexed row cannot belong to a local in-flight job. The queue is not persisted.
+                                let mut track = track;
+                                analysis::reconcile_loaded(&mut track.preparation);
                                 if complete
                                     && let Some(ids) = &mut active.auto
                                     && matches!(

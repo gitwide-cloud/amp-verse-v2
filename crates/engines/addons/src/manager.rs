@@ -19,6 +19,7 @@ pub struct Manager {
     profile: PathBuf,
     edition: Edition,
     desktop_server: Option<&'static str>,
+    checks: crate::catalog::Checks,
     live: BTreeMap<EngineId, watch::Sender<BTreeSet<String>>>,
     failed: BTreeSet<EngineId>,
     background: tokio::task::JoinSet<()>,
@@ -58,6 +59,7 @@ impl Manager {
             profile,
             edition,
             desktop_server: None,
+            checks: Default::default(),
             live: Default::default(),
             failed: Default::default(),
             background: Default::default(),
@@ -181,10 +183,10 @@ impl Manager {
     }
     async fn handle_local(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         if req.method == "catalog" {
-            let catalog = crate::catalog::load(&self.profile)
-                .await
-                .for_host(self.desktop_server);
-            catalog.notify(&self.profile, ctx);
+            let catalog = self
+                .checks
+                .check(&self.profile, ctx, self.desktop_server)
+                .await;
             return Ok(json!(catalog));
         }
         let desktop = self
@@ -264,7 +266,10 @@ impl Manager {
             {
                 return Err(bad());
             }
-            let catalog = crate::catalog::load(&self.profile).await;
+            let catalog = self
+                .checks
+                .check(&self.profile, ctx, self.desktop_server)
+                .await;
             let (p, dir) = catalog
                 .stage(id.as_str(), &self.profile, ctx)
                 .await
@@ -282,7 +287,10 @@ impl Manager {
                 && !records.contains_key(&id)
                 && self.core.engine_status(&id).is_none()
             {
-                let catalog = crate::catalog::load(&self.profile).await;
+                let catalog = self
+                    .checks
+                    .check(&self.profile, ctx, self.desktop_server)
+                    .await;
                 let package = catalog.inspect(id.as_str()).await.map_err(failed)?;
                 return Ok(self.info(&package, records.get(&id)));
             }
@@ -322,7 +330,10 @@ impl Manager {
             "update" if item.source == "official" => {
                 let request: UpdateRequest =
                     serde_json::from_value(req.params).map_err(|_| bad())?;
-                let catalog = crate::catalog::load(&self.profile).await;
+                let catalog = self
+                    .checks
+                    .check(&self.profile, ctx, self.desktop_server)
+                    .await;
                 let (next, dir) = catalog
                     .stage(id.as_str(), &self.profile, ctx)
                     .await
@@ -480,6 +491,7 @@ impl Engine for Manager {
                 "addons.unavailable".into(),
                 "addons.progress".into(),
                 "addons.update_ready".into(),
+                "addons.catalog_status".into(),
             ],
             topic_permissions: Default::default(),
             depends_on: vec![],
@@ -490,6 +502,7 @@ impl Engine for Manager {
             self.profile.clone(),
             ctx.clone(),
             self.desktop_server,
+            self.checks.clone(),
         ));
         // A damaged registry must not prevent the rest of the host from starting.
         // The list method reports the read error and imports never overwrite it.
@@ -507,18 +520,22 @@ impl Engine for Manager {
         if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="server") {
             return Outcome::error(ErrorCode::Denied, "Access was denied.");
         }
-        if req.method == "app_check" && matches!(req.origin, Origin::LocalUi) {
-            let (reply, catalog) = tokio::join!(
+        if req.method == "app_check"
+            && matches!(req.origin, Origin::LocalUi | Origin::Engine { .. })
+        {
+            let (reply, _) = tokio::join!(
                 app_updates::route(&req, ctx),
-                crate::catalog::load(&self.profile)
+                self.checks.check(&self.profile, ctx, self.desktop_server)
             );
-            catalog
-                .for_host(self.desktop_server)
-                .notify(&self.profile, ctx);
             if let Some(reply) = reply {
                 return reply;
             }
-        } else if let Some(reply) = app_updates::route(&req, ctx).await {
+        } else if let Some(mut reply) = app_updates::route(&req, ctx).await {
+            if req.method == "app_status"
+                && let Outcome::Ok(Value::Object(ref mut status)) = reply
+            {
+                status.insert("catalog_status".into(), self.checks.status());
+            }
             return reply;
         }
         match self.handle_local(req, ctx).await {
@@ -529,5 +546,47 @@ impl Engine for Manager {
     async fn stop(&mut self) {
         self.background.shutdown().await;
         self.live.clear();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn local_and_admin_status_always_read_the_app_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("addons".parse().unwrap(), dir.path().to_owned());
+        let mut manager = Manager::new(
+            Core::new(dir.path().to_owned()).unwrap(),
+            dir.path().to_owned(),
+            Edition::Server,
+        );
+        let mut req = Request {
+            id: 1,
+            engine: "addons".parse().unwrap(),
+            method: "app_status".into(),
+            params: json!({}),
+            origin: Origin::LocalUi,
+        };
+        for available in [json!({"tag":"v2.0.0-alpha.2"}), Value::Null] {
+            fake.replies.lock().unwrap().insert(
+                "updater.status".into(),
+                Outcome::Ok(json!({"available":available})),
+            );
+            let Outcome::Ok(status) = manager.handle(req.clone(), &ctx).await else {
+                panic!("missing update status")
+            };
+            assert_eq!(status, json!({"available":available,"catalog_status":null}));
+            req.origin = Origin::Engine {
+                engine: "server".parse().unwrap(),
+            };
+        }
+        req.origin = Origin::Engine {
+            engine: "player".parse().unwrap(),
+        };
+        assert!(
+            matches!(manager.handle(req,&ctx).await,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+        assert_eq!(fake.calls.lock().unwrap().len(), 2);
     }
 }

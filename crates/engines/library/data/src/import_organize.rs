@@ -334,7 +334,7 @@ pub fn decide(incoming: &Info, existing: &[(PathBuf, Info)]) -> Decision {
     }
 }
 
-fn safe(value: &str, fallback: &str) -> String {
+pub fn safe(value: &str, fallback: &str) -> String {
     let cleaned: String = value
         .chars()
         .map(|c| {
