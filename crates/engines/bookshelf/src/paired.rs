@@ -12,10 +12,23 @@ pub(super) fn install(db: &Connection) -> R<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS shelf_peers(peer TEXT NOT NULL,id TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(peer,id));UPDATE shelf_peers SET state=json_set(state,'$.offline','failed') WHERE json_extract(state,'$.offline')='downloading';
         UPDATE shelf_peers SET state=json_set(state,'$.offline','none','$.got',0)
             WHERE json_extract(state,'$.offline')='done' AND NOT EXISTS (SELECT 1 FROM books WHERE books.id=shelf_peers.id);
+        CREATE TEMP VIEW IF NOT EXISTS shelf_completed AS
+            SELECT id, MAX(json_extract(state,'$.got')) AS bytes FROM shelf_peers
+            WHERE json_extract(state,'$.offline')='done' AND json_type(state,'$.got')='integer'
+            GROUP BY id;
         CREATE TRIGGER IF NOT EXISTS shelf_offline_removed AFTER DELETE ON books BEGIN
             UPDATE shelf_peers SET state=json_set(state,'$.offline','none','$.got',0)
                 WHERE id=OLD.id AND json_extract(state,'$.offline')='done';
         END;").map_err(fail)
+}
+// Include only the local completion status. Never return peer IDs, file paths
+// or pending sync data in the book metadata.
+pub(super) fn local_status(book: &mut V, bytes: Option<i64>) {
+    if let Some(n) = bytes.filter(|&n| n > 0) {
+        book["offline"] = json!("done");
+        book["size"] = json!(n);
+        book["got"] = json!(n);
+    }
 }
 fn id(p: &V) -> R<&str> {
     p["id"]
@@ -845,6 +858,41 @@ mod tests {
                 .iter()
                 .all(|b| b["offline"] == "done" && b["got"] == wav.len())
         );
+        fake.offline
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        shelf.stop().await;
+        let mut shelf = Bookshelf::default();
+        shelf.start(c.clone()).await.unwrap();
+        assert!(shelf.paired.list(&c).await.is_err());
+        let list = shelf.call("list", json!({}), &c).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 3);
+        for row in list.as_array().unwrap() {
+            let p = json!({"id":row["id"]});
+            let detail = shelf.call("get", p.clone(), &c).unwrap();
+            for b in [row, &detail["book"]] {
+                assert_eq!(b["offline"], "done");
+                assert_eq!(b["got"], wav.len());
+                assert_eq!(b["size"], wav.len());
+                assert!(!b.to_string().contains(&server));
+            }
+            let params = shelf.play_params(p, &c, now()).unwrap();
+            assert_eq!(
+                fs::read(params["book"]["tracks"][0]["path"].as_str().unwrap()).unwrap(),
+                wav
+            );
+            // Android's separate Player process reads local audio by opaque ID.
+            let read = shelf
+                .call(
+                    "read_track",
+                    json!({"id":row["id"],"track":0,"offset":CHUNK*2}),
+                    &c,
+                )
+                .unwrap();
+            assert_eq!(
+                STANDARD.decode(read["data"].as_str().unwrap()).unwrap(),
+                &wav[(CHUNK * 2) as usize..]
+            );
+        }
         assert_eq!(fake.offsets.lock().unwrap().len(), 10);
         shelf.stop().await;
     }

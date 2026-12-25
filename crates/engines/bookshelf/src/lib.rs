@@ -419,7 +419,18 @@ impl Bookshelf {
                 .ok_or_else(bad)
         };
         match m {
-            "get" => return Ok(data),
+            "get" => {
+                let bytes = db
+                    .query_row(
+                        "SELECT bytes FROM shelf_completed WHERE id=?",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(fail)?;
+                paired::local_status(book, bytes);
+                return Ok(data);
+            }
             "transcript" => {
                 return transcript::page(
                     db,
