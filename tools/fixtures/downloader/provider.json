@@ -1,0 +1,11 @@
+{
+  "name": "Offline tones",
+  "hosts": [
+    "audio.invalid"
+  ],
+  "run": [
+    "python",
+    "provider.py"
+  ],
+  "amp_runtime": "python"
+}

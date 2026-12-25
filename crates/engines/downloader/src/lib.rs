@@ -11,6 +11,8 @@ fn failed() -> ApiError {
 fn parse<T: serde::de::DeserializeOwned>(p: Value) -> Result<T, ApiError> {
     serde_json::from_value(p).map_err(|_| bad())
 }
+mod preview;
+pub use preview::{Resolve, ResolvedList, ResolvedTrack};
 mod source;
 pub use source::{RemoveSource, SourcePath, SourceReview};
 pub mod engine;
@@ -216,6 +218,9 @@ impl Downloader {
             })
         };
         match m {
+            "resolve" => {
+                preview::resolve(selected, p["url"].as_str().ok_or_else(bad)?, valid).await
+            }
             "search" => {
                 let q = parse::<Search>(p.clone())?.query;
                 if q.trim().is_empty() || q.len() > 512 {
@@ -359,6 +364,10 @@ impl Engine for Downloader {
                 MethodSpec {
                     timeout_ms: 30000,
                     ..MethodSpec::local("search")
+                },
+                MethodSpec {
+                    timeout_ms: 60000,
+                    ..MethodSpec::local("resolve")
                 },
                 MethodSpec::local("download"),
                 MethodSpec::local("queue"),

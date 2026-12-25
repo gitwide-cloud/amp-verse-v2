@@ -84,6 +84,14 @@
       "callers": []
     },
     {
+      "name": "resolve",
+      "params": { "type": "object", "required": ["provider","url"], "properties": {
+        "provider": { "type": "string" }, "url": { "type": "string", "maxLength": 4096 }
+      } },
+      "reply": { "type": "object" },
+      "callers": []
+    },
+    {
       "name": "download",
       "params": {
         "type": "object",
