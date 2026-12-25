@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CastButton from './components/CastButton.svelte'
   // The app shell: side menu, the current screen on the stage, and the player bar.
   // On phones the menu collapses behind the logo and drops down from the top.
   import Music from './screens/Music.svelte'
@@ -99,7 +100,9 @@
         <svg class="chevron" class:open={menuOpen} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
       <span class="here">{here.name}</span>
+      <CastButton />
     </header>
+    <div class="corner"><CastButton /></div>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
 
     <nav id="main-nav" data-part="nav" aria-label="AMP Verse" class:open={menuOpen}>
@@ -172,8 +175,11 @@
   .shell > :global(.stage) { flex: 1 1 0; }
   .no-bar nav { min-height: 100vh; }
   .topbar, .scrim { display: none; }
+  /* Cast, top right on desktop (the phone has it in the top bar). */
+  .corner { position: fixed; top: 10px; right: 14px; z-index: 32; }
 
   @media (max-width: 720px) {
+    .corner { display: none; }
     .shell { flex-direction: column; flex-wrap: nowrap; --amp-topbar-h: 54px; }
     .brand { display: none; }
     .topbar {
