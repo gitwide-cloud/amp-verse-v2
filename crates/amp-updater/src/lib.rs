@@ -1,4 +1,16 @@
 mod release;
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Edition {
+    Lite,
+    Full,
+    Server,
+}
+impl From<bool> for Edition {
+    fn from(lite: bool) -> Self {
+        if lite { Self::Lite } else { Self::Full }
+    }
+}
 use amp_engine_sdk::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,9 +65,9 @@ async fn get(url: &str, seconds: u64) -> Result<reqwest::Response, ApiError> {
     }
     Ok(response)
 }
-async fn check(installed: &str, lite: bool, alpha: bool) -> Result<Option<Update>, ApiError> {
+async fn check(installed: &str, edition: Edition, alpha: bool) -> Result<Option<Update>, ApiError> {
     let releases = releases().await?;
-    release::select(&releases, installed, lite, alpha)
+    release::select(&releases, installed, edition, alpha)
         .map_err(|_| fail("Unknown installed version."))
 }
 async fn releases() -> Result<Vec<release::Release>, ApiError> {
@@ -245,7 +257,7 @@ async fn download(ctx: &Ctx, update: Update) -> Result<Installer, ApiError> {
 
 pub struct Updater {
     installed: &'static str,
-    lite: bool,
+    edition: Edition,
     available: Option<Update>,
     handoff: Box<dyn Fn(Installer) -> Result<(), ApiError> + Send + Sync>,
 }
@@ -257,9 +269,18 @@ impl Updater {
     ) -> Self {
         Self {
             installed,
-            lite,
+            edition: lite.into(),
             available: None,
             handoff: Box::new(handoff),
+        }
+    }
+    pub fn server(
+        installed: &'static str,
+        handoff: impl Fn(Installer) -> Result<(), ApiError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            edition: Edition::Server,
+            ..Self::new(installed, false, handoff)
         }
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
@@ -272,7 +293,7 @@ impl Updater {
         let channel = settings["channel"].as_str().unwrap_or(default);
         match req.method.as_str() {
             "status" => Ok(
-                json!({"installed":self.installed,"channel":channel,"available":self.available,"edition":if self.lite{"lite"}else{"full"}}),
+                json!({"installed":self.installed,"channel":channel,"available":self.available,"edition":self.edition}),
             ),
             "set_channel" => {
                 if !matches!(req.params["channel"].as_str(), Some("alpha" | "stable"))
@@ -287,7 +308,7 @@ impl Updater {
             }
             "check" => {
                 self.available = None;
-                self.available = check(self.installed, self.lite, channel == "alpha").await?;
+                self.available = check(self.installed, self.edition, channel == "alpha").await?;
                 if let Some(update) = &self.available {
                     ctx.announce("updater.available", update);
                 }
@@ -300,6 +321,11 @@ impl Updater {
                     .filter(|u| Some(u.tag.as_str()) == req.params["tag"].as_str())
                     .ok_or_else(bad)?
                     .clone();
+                if matches!(self.edition, Edition::Server) && !cfg!(windows) {
+                    return Err(fail(
+                        "Install the Linux server archive manually from GitHub Releases.",
+                    ));
+                }
                 let installer = download(ctx, update).await?;
                 (self.handoff)(installer)?;
                 self.available = None;
@@ -461,6 +487,10 @@ mod tests {
         other.origin = Origin::Engine {
             engine: "addons".parse().unwrap(),
         };
+        let mut server = Updater::server("2.0.0-alpha.39", |_| panic!("unexpected installer"));
+        assert!(
+            matches!(server.handle(other.clone(), &ctx).await, Outcome::Ok(status) if status["edition"]=="server" && status["channel"]=="alpha")
+        );
         assert!(matches!(updater.handle(other, &ctx).await, Outcome::Ok(_)));
         updater
             .run(req("set_channel", json!({"channel":"stable"})), &ctx)
@@ -490,7 +520,10 @@ mod tests {
         let core = std::sync::Arc::new(FakeCore::default());
         let ctx = core.ctx("updater".parse().unwrap(), dir.path().into());
         for lite in [false, true] {
-            let update = check("2.0.0-alpha.1", lite, true).await.unwrap().unwrap();
+            let update = check("2.0.0-alpha.1", lite.into(), true)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(update.name.contains("-Lite-"), lite);
             let installer = download(&ctx, update).await.unwrap();
             installer.verify().unwrap();

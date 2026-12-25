@@ -639,6 +639,7 @@ dependencies = [
  "amp-common",
  "amp-core",
  "amp-process",
+ "amp-updater",
  "axum",
  "image",
  "mime_guess",
