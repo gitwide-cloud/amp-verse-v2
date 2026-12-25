@@ -21,6 +21,7 @@ tempfile="3"
 
 [target.'cfg(windows)'.dependencies]
 sha2="0.10"
+winreg="0.56"
 windows={version="0.62.2",features=["Media_MediaProperties","Media_Transcoding","Storage_Streams","Win32_System_WinRT","Win32_System_SystemInformation"]}
 
 [target.'cfg(not(target_os = "android"))'.dependencies]

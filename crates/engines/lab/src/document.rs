@@ -8,6 +8,7 @@ use std::{
     io::{Cursor, Read},
     path::Path,
 };
+mod ocr_tool;
 mod pdf;
 #[cfg(test)]
 mod tests;
