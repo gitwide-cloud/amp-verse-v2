@@ -225,12 +225,9 @@ impl LibraryEngine {
                             folders.entry(root).or_insert_with(|| path.to_string());
                         }
                     }
-                    "mode" if matches!(v.as_str(), Some("leave" | "sort" | "rename" | "copy")) => {
-                        ()
-                    }
+                    "mode" if matches!(v.as_str(), Some("leave" | "sort" | "rename" | "copy")) => {}
                     "tags" if matches!(v.as_str(), Some("library" | "write" | "ask")) => (),
                     "artwork" if matches!(v.as_str(), Some("keep" | "add_missing" | "replace")) => {
-                        ()
                     }
                     "on" | "fix_case" | "strip_junk" | "fill_missing" if v.is_boolean() => (),
                     "pattern" => layout::check(v.as_str().ok_or_else(bad)?)?,
