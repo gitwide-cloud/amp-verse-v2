@@ -123,8 +123,12 @@ pub fn run() {
             #[cfg(target_os = "android")]
             let core = tauri::async_runtime::block_on(auto::shared(app.path().app_data_dir()?))?;
             #[cfg(not(target_os = "android"))]
-            let core =
-                tauri::async_runtime::block_on(amp_common::start(amp_common::Host::Desktop))?;
+            let core = {
+                let server = desktop_host::register(app.handle());
+                let core=tauri::async_runtime::block_on(amp_common::start_desktop(env!("CARGO_PKG_VERSION")))?;
+                server.attach(&core);
+                core
+            };
             #[cfg(target_os = "android")]
             tauri::async_runtime::block_on(mobile::register(app.handle(), &core))?;
             #[cfg(all(windows, target_arch = "x86_64"))]

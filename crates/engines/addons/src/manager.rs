@@ -18,7 +18,7 @@ pub struct Manager {
     core: Core,
     profile: PathBuf,
     edition: Edition,
-    desktop_server: bool,
+    desktop_server: Option<&'static str>,
     live: BTreeMap<EngineId, watch::Sender<BTreeSet<String>>>,
     failed: BTreeSet<EngineId>,
     background: tokio::task::JoinSet<()>,
@@ -57,16 +57,14 @@ impl Manager {
             core,
             profile,
             edition,
-            desktop_server: false,
+            desktop_server: None,
             live: Default::default(),
             failed: Default::default(),
             background: Default::default(),
         }
     }
-    /// Opt in only from the actual desktop host. An embedded test Core or
-    /// a server using desktop features must never launch a Windows installer.
-    pub fn desktop_server(mut self, enabled: bool) -> Self {
-        self.desktop_server = enabled && cfg!(all(windows, target_arch = "x86_64"));
+    pub fn desktop_server(mut self, version: Option<&'static str>) -> Self {
+        self.desktop_server = version;
         self
     }
     fn needs(core: &Core, p: &Package) -> Vec<EngineId> {
@@ -189,18 +187,18 @@ impl Manager {
             catalog.notify(&self.profile, ctx);
             return Ok(json!(catalog));
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        let desktop = self.desktop_server && matches!(req.origin, Origin::LocalUi);
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if desktop && (req.method == "open_server" || req.params["id"] == "server") {
-            return crate::catalog::server::handle(&self.profile, &req, ctx)
-                .await
-                .map_err(failed);
+        let desktop = self
+            .desktop_server
+            .filter(|_| matches!(req.origin, Origin::LocalUi));
+        if let Some(version) = desktop
+            && (req.method == "open_server" || req.params["id"] == "server")
+        {
+            return crate::catalog::server::handle(version, &req, ctx).await;
         }
         let records = registry::load(&self.profile).map_err(failed)?;
         if req.method == "list" {
             let updates = crate::catalog::ready(&self.profile, &records);
-            let items = records
+            let mut items = records
                 .iter()
                 .map(|(id, r)| {
                     let mut info = self.info(&approved(r, id)?, Some(r));
@@ -213,12 +211,11 @@ impl Manager {
                     Ok(info)
                 })
                 .collect::<Result<Vec<_>, ApiError>>()?;
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            let items = if desktop {
-                crate::catalog::server::with_installed(items, &self.profile)
-            } else {
-                items
-            };
+            if let Some(version) = desktop
+                && let Some(card) = crate::catalog::server::installed(version, ctx).await?
+            {
+                items.push(card);
+            }
             return Ok(Value::Array(items));
         }
         let file = match req.method.as_str() {
@@ -452,7 +449,6 @@ impl Engine for Manager {
                 "log",
                 "output",
                 "update",
-                #[cfg(all(windows, target_arch = "x86_64"))]
                 "open_server",
             ]
             .into_iter()

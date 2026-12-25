@@ -14,7 +14,6 @@ use std::{
 };
 use ts_rs::TS;
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) mod server;
 const URL: &str = "https://github.com/gitwide-cloud/amp-verse-v2/releases/download";
 const INDEX: &str = "addon-index/index.json";
@@ -289,24 +288,15 @@ pub(crate) fn ready(
 }
 
 impl Catalog {
-    pub(crate) fn for_host(mut self, desktop: bool) -> Self {
-        if !(desktop && cfg!(all(windows, target_arch = "x86_64"))) {
-            self.addons.retain(|item| item.id != "server");
+    pub(crate) fn for_host(mut self, desktop: Option<&str>) -> Self {
+        self.addons.retain(|item| item.id != "server");
+        if let Some(version) = desktop {
+            self.addons.push(server::entry(version));
         }
         self
     }
 
     pub(crate) fn notify(&self, profile: &Path, ctx: &Ctx) {
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if let Some(entry) = self.addons.iter().find(|e| e.id == "server")
-            && server::update_ready(entry)
-        {
-            ctx.announce(
-                "addons.update_ready",
-                serde_json::json!({"id":"server","version":entry.version}),
-            );
-            ctx.announce("addons.changed", serde_json::json!({"id":"server"}));
-        }
         if let (Ok(records), Ok(platform)) =
             (crate::registry::load(profile), crate::process::platform())
         {
@@ -469,7 +459,7 @@ fn remaining(age: Option<Duration>) -> Duration {
     DAY.saturating_sub(age.unwrap_or(DAY))
 }
 
-pub(crate) async fn daily(profile: std::path::PathBuf, ctx: Ctx, desktop: bool) {
+pub(crate) async fn daily(profile: std::path::PathBuf, ctx: Ctx, desktop: Option<&'static str>) {
     let Ok(key) = PublicKey::decode(KEY) else {
         return;
     };
@@ -661,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn server_is_a_separate_windows_desktop_installer() {
+    fn desktop_replaces_legacy_installer_with_embedded_server() {
         let installer = json!({"id":"server","name":"Server","version":"2.0.0","min_app":"2.0.0","permissions":["net.lan","files","library.read"],"provides":["server"],"size":123,"platforms":{"windows-x64":{"url":format!("{URL}/v2.0.0/AMP-Verse-Server-v2.0.0-x64-setup.exe"),"sha256":"b".repeat(64)}}});
         let sample = json!({"schema":1,"generated":"2026","addons":[],"windows_server":installer});
         let catalog = || Catalog {
@@ -669,11 +659,11 @@ mod tests {
             cached: false,
             warning: None,
         };
-        assert!(catalog().for_host(false).addons.is_empty());
-        assert_eq!(
-            catalog().for_host(true).addons.len(),
-            usize::from(cfg!(all(windows, target_arch = "x86_64")))
-        );
+        assert!(catalog().for_host(None).addons.is_empty());
+        let cards = catalog().for_host(Some("2.0.0-alpha.40")).addons;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].version, "2.0.0-alpha.40");
+        assert!(cards[0].platforms.is_empty());
         for field in [
             "/id",
             "/version",

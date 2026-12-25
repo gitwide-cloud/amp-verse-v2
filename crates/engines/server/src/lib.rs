@@ -5,6 +5,7 @@ mod auth;
 mod backup;
 mod commands;
 mod companion;
+mod desktop;
 mod discovery;
 mod key_link;
 mod manual_pair;
@@ -104,6 +105,7 @@ pub struct Server {
     commands: commands::Commands,
     poller: Option<companion::Poll>,
     host: bool,
+    desktop: bool,
     auth: Option<auth::Auth>,
     listener: Option<Listener>,
     advertisement: Option<discovery::Mdns>,
@@ -770,6 +772,9 @@ impl Server {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
+        if m == "desktop_host" && caller == "addons" && self.desktop {
+            return self.desktop_host(ctx, p).await;
+        }
         if m == "web_admin" && caller == "server" && self.host {
             let device = p["device"].as_str().ok_or_else(denied)?.to_owned();
             let ip: IpAddr = parse(p["ip"].clone())?;
@@ -1204,6 +1209,7 @@ impl Engine for Server {
                 "server.upload_progress".into(),
             ],
             methods: [
+                "desktop_host",
                 "upload_song",
                 "uploads",
                 "delete_upload",
@@ -1265,6 +1271,7 @@ impl Engine for Server {
                 if matches!(
                     m,
                     "incoming"
+                        | "desktop_host"
                         | "web_admin"
                         | "catalog_source"
                         | "key_status"
@@ -1321,6 +1328,13 @@ impl Engine for Server {
                 self.key = Some(key);
             }
             self.peer = Some(peer);
+        }
+        // A port conflict must not prevent desktop playback or access to settings.
+        if self.desktop
+            && ctx.settings().get()["desktop_host"]["enabled"] == true
+            && self.begin_sharing(&ctx).await.is_err()
+        {
+            self.end_sharing();
         }
         if self.host || self.peer.is_some() {
             self.attach_catalog(&ctx);

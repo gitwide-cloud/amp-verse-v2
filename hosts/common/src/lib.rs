@@ -23,7 +23,7 @@ impl Host {
     }
 }
 
-#[cfg(feature = "server")]
+#[cfg(any(feature = "server", feature = "desktop-host"))]
 pub use amp_server_engine::launcher;
 
 #[cfg(any(feature = "server", feature = "mobile"))]
@@ -68,6 +68,19 @@ fn server_and_desktop_use_separate_sibling_profiles() {
 }
 
 pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
+    start_inner(host, profile, None).await
+}
+#[cfg(all(feature = "desktop-host", not(target_os = "android")))]
+pub async fn start_desktop(version: &'static str) -> io::Result<Core> {
+    start_inner(Host::Desktop, profile(Host::Desktop)?, Some(version)).await
+}
+async fn start_inner(
+    host: Host,
+    profile: PathBuf,
+    desktop_version: Option<&'static str>,
+) -> io::Result<Core> {
+    #[cfg(target_os = "android")]
+    let _ = desktop_version;
     #[cfg(any(not(feature = "server"), target_os = "android"))]
     let _ = host;
     #[cfg(feature = "server")]
@@ -185,20 +198,22 @@ pub async fn start_at(host: Host, profile: PathBuf) -> io::Result<Core> {
             .await
             .map_err(|_| io::Error::other("Automatic DJ failed to start"))?;
     }
-    #[cfg(any(feature = "server", feature = "mobile"))]
-    core.install(move || amp_server_engine::Server::new(matches!(host, Host::Server)))
-        .await
-        .map_err(|_| io::Error::other("Server engine failed to start"))?;
+    #[cfg(any(feature = "server", feature = "mobile", feature = "desktop-host"))]
+    core.install(move || {
+        if desktop_version.is_some() && matches!(host, Host::Desktop) {
+            amp_server_engine::Server::desktop()
+        } else {
+            amp_server_engine::Server::new(matches!(host, Host::Server))
+        }
+    })
+    .await
+    .map_err(|_| io::Error::other("Server engine failed to start"))?;
     #[cfg(not(target_os = "android"))]
     {
         let router = core.clone();
         core.install(move || {
             amp_addons::manager::Manager::new(router.clone(), profile.clone(), edition.clone())
-                .desktop_server(
-                    matches!(host, Host::Desktop)
-                        && !cfg!(test)
-                        && std::env::var_os("AMP_TEST_PROFILE").is_none(),
-                )
+                .desktop_server(desktop_version)
         })
         .await
         .map_err(|_| io::Error::other("Add-on manager failed to start"))?;

@@ -68,6 +68,9 @@ impl Server {
         let server_name = discovery::name(ctx);
         let mut addresses =
             vec![json!({"label":"On this PC","url":format!("http://127.0.0.1:{port}/")})];
+        if self.desktop {
+            addresses.clear();
+        }
         // Only advertise the authenticated pairing transport. The admin UI is loopback-only.
         if enabled
             && let Some(listener) = &self.listener
@@ -132,6 +135,9 @@ impl Server {
             cfg["name"] = json!(name);
         }
         let renamed = cfg["name"] != before["name"] && cfg["lan"] == true;
+        if self.desktop && change.port.is_some() {
+            return Err(bad());
+        }
         if let Some(next) = change.port {
             if next < 1024 {
                 return Err(bad());
