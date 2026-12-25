@@ -29,8 +29,8 @@
   <div class="now">
     <span class="art-slot" data-part="art">{#if player.now?.art}<img src={player.now.art} alt="" data-amp-bind="art" />{:else}<span class="tile" aria-hidden="true">♪</span>{/if}</span>
     <div class="text">
-      <div class="title" data-testid="now-title" data-amp-bind="title">{player.now?.title ?? 'Nothing playing'}</div>
-      <div class="artist">{player.now ? player.now.artist : 'Pick a song or playlist to start'}</div>
+      <div class="title" data-testid="now-title" data-amp-bind="title">{#if player.now}{player.now.title}{:else}<span class="welcome" role="img" aria-label="Welcome to the AMP Universe">Welcome to the AMP<svg class="bolt" viewBox="0 0 60 100" aria-hidden="true"><path d="M44 0 L10 56 H30 L16 100 L52 40 H32 Z" /></svg> Universe</span>{/if}</div>
+      <div class="artist" class:hint={!player.now}>{player.now ? player.now.artist : 'Pick a song or playlist to start'}</div>
     </div>
   </div>
 
@@ -68,6 +68,10 @@
 
 <style>
   .transport .mode { color: var(--amp-text-dim); }
+  /* The welcome line may wrap rather than cut off on a phone; the hint under it steps aside. */
+  .title:has(.welcome) { white-space: normal; }
+  @media (max-width: 720px) { .artist.hint { display: none; } }
+  .bolt { width: .62em; height: 1.04em; margin: 0 .05em -.12em .04em; fill: var(--amp-gold); }
   .transport .mode.on { color: var(--amp-accent); }
   .skipped {
     position: fixed; left: 50%; bottom: calc(96px + var(--amp-safe-bottom, 0px)); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px;
