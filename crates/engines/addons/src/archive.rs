@@ -398,7 +398,30 @@ mod tests {
         assert!(crate::pack::pack_catalog(dir.path(), &artifact, "cast").is_err());
         assert!(crate::pack::pack_catalog(dir.path(), &artifact, "core").is_err());
         assert!(!artifact.exists());
+        #[cfg(unix)]
+        for name in ["amp-narrator", "kokoro.onnx"] {
+            std::fs::write(dir.path().join("bin/linux-x64").join(name), b"fixture").unwrap();
+        }
         crate::pack::pack_catalog(dir.path(), &artifact, "lab").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let (_, unpacked) =
+                stage_file(File::open(&artifact).unwrap(), profile.path(), Some("lab")).unwrap();
+            let mode = |name: &str| {
+                unpacked
+                    .path()
+                    .join("bin/linux-x64")
+                    .join(name)
+                    .metadata()
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777
+            };
+            assert_eq!(mode("amp-narrator"), 0o700);
+            assert_eq!(mode("kokoro.onnx") & 0o111, 0);
+        }
         assert_eq!(check_catalog(&artifact, "lab").unwrap().id, id);
         assert!(check_catalog(&artifact, "cast").is_err());
         assert!(inspect(&artifact).is_err());
