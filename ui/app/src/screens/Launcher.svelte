@@ -24,10 +24,16 @@
   // Phones scan the network addresses; the "this PC" one only works on this PC, so it gets no code.
   const scannable = (url: string) => !/^https?:\/\/(127\.0\.0\.1|localhost)\b/.test(url)
   function qrSrc(url: string) { const q = qrcode(0, 'M'); q.addData(url); q.make(); return q.createDataURL(6, 2) }
-  // The server lists the same pairing address twice: by number and by name. Say which is which.
+  // Short links use LAN discovery. Never strip credentials from one-time invitations.
+  function shortAddress(url: string) {
+    return url.startsWith('ampverse://') ? url.replace(/\?fp=[a-f0-9]{64}$/i, '') : url
+  }
   function label(a: { label: string, url: string }) {
-    if (!scannable(a.url)) return a.label
-    return /\.local(:\d+)?\/?$/.test(a.url) ? 'On your network · by name (keeps working if the number changes)' : 'On your network · by number'
+    if (!a.url.startsWith('ampverse://')) return a.label
+    const host = new URL(a.url).hostname
+    if (host.endsWith('.local')) return 'Local device ID · use if two servers have the same name'
+    if (host.includes('.') || host.startsWith('[')) return 'IP address · pick this computer by number on Wi-Fi'
+    return 'Server name · try this first on home Wi-Fi'
   }
   // The tray window has host commands; a plain browser doesn't.
   let host = $state(false)
@@ -93,7 +99,8 @@
     <section aria-labelledby="addr">
       <h2 id="addr" class="amp-label">Open it at</h2>
       <ul class="addrs">
-        {#each s.addresses as a (a.url)}
+        {#each s.addresses as address (address.url)}
+          {@const a = { ...address, url: shortAddress(address.url) }}
           <li>
             {#if scannable(a.url)}
               <button class="qr" onclick={() => (qrFor = a)} aria-label="Show QR code for {a.url}"><img src={qrSrc(a.url)} alt="" width="56" height="56" /></button>
