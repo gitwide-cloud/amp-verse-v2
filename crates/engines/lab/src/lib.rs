@@ -18,6 +18,8 @@ use std::{
 };
 mod editor;
 mod names;
+#[cfg(not(target_os = "android"))]
+pub mod narration;
 pub use names::{RecordingInfo, RecordingSource, Rename};
 mod filters;
 pub use amp_lab_dsp::deck_filters;
