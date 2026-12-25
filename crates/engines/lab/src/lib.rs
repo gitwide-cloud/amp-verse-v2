@@ -117,8 +117,15 @@ impl Capture {
         if !wav_has_audio(tmp.path()).map_err(|_| failed())? {
             return Err(bad());
         }
-        tmp.persist_noclobber(dir.join(format!("{id}.wav")))
-            .map_err(|_| failed())?;
+        let path = dir.join(format!("{id}.wav"));
+        tmp.as_file().sync_all().map_err(|_| failed())?;
+        tmp.persist_noclobber(&path).map_err(|_| failed())?;
+        if !wav_has_audio(&path).unwrap_or(false) {
+            return Err(ApiError::new(
+                ErrorCode::Failed,
+                "The recording did not save. Check free space and try again.",
+            ));
+        }
         Ok(json!(Recording { recording: id }))
     }
 }

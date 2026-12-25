@@ -70,7 +70,7 @@ impl Engine for Proxy {
     async fn stop(&mut self) {
         EVENTS.lock().unwrap().remove(&self.manifest.id);
     }
-    async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+    async fn handle(&mut self, mut r: Request, ctx: &Ctx) -> Outcome {
         // Android can inspect source archives, but this APK has no provider runtime.
         // Also protect callers using older Downloader service APKs.
         if self.owner.as_str() == "downloader" && r.method == "add_source" {
@@ -89,6 +89,22 @@ impl Engine for Proxy {
         {
             return Outcome::error(ErrorCode::Denied, "Access to Bookshelf was denied.");
         }
+        // Keep the private file alive until callFile has consumed its descriptor.
+        let _staged = if self.owner.as_str() == "lab" && r.method == "import_song" {
+            let Some(core) = HOST.get() else {
+                return Outcome::error(ErrorCode::NotInstalled, "Library is unavailable.");
+            };
+            let file = match amp_common::lab_import::stage(core, &ctx.data_dir(), &r).await {
+                Ok(file) => file,
+                Err(e) => return Outcome::Error(e),
+            };
+            r.method = "import_download".into();
+            r.params =
+                json!({"path":file.path(), "name":file.path().file_name().and_then(|n|n.to_str())});
+            Some(file)
+        } else {
+            None
+        };
         let id = r.id;
         let Ok(data) = serde_json::to_string(&Envelope::Request(r)) else {
             return Outcome::error(ErrorCode::BadParams, "Invalid Android request.");

@@ -42,6 +42,11 @@ impl Offline {
         }
         cache
     }
+    pub(super) fn saved_path(&self, ctx: &Ctx, id: &str) -> Option<PathBuf> {
+        let file = path(ctx, id);
+        let track = self.saved.get(id)?;
+        valid(&file, track.size).then_some(file)
+    }
     pub fn stop(&mut self) {
         if let Some((_, task)) = self.job.take() {
             task.abort()
@@ -65,13 +70,7 @@ impl LibraryEngine {
         let file = path(ctx, id);
         match req.method.as_str() {
             "download_path" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="player") => {
-                Ok(
-                    if cache.saved.get(id).is_some_and(|t| valid(&file, t.size)) {
-                        json!(file)
-                    } else {
-                        Value::Null
-                    },
-                )
+                Ok(json!(cache.saved_path(ctx, id)))
             }
             "download_finished" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library") =>
             {
@@ -307,6 +306,27 @@ mod tests {
             engine: "player".parse().unwrap(),
         };
         assert_eq!(e.run(req.clone(), &ctx).await.unwrap(), json!(audio));
+        req.origin = Origin::LocalUi;
+        let page = json!({"revision":"fixture","total":1,"songs":[{"id":"../fixture","size":raw.len(),"title":"Test"}]});
+        fs::write(
+            ctx.data_dir().join(format!("catalog-{source}.json")),
+            page.to_string(),
+        )
+        .unwrap();
+        e.paired = paired::Paired::load(ctx.data_dir(), source, "Office".into()).unwrap();
+        req.method = "song".into();
+        assert_eq!(e.run(req.clone(), &ctx).await.unwrap()["path"], "");
+        req.origin = Origin::Addon {
+            id: "lab".parse().unwrap(),
+        };
+        assert_eq!(
+            e.run(req.clone(), &ctx).await.unwrap()["path"],
+            json!(audio)
+        );
+        req.origin = Origin::Addon {
+            id: "other".parse().unwrap(),
+        };
+        assert!(e.run(req.clone(), &ctx).await.is_err());
         req.origin = Origin::LocalUi;
         req.method = "remove_download".into();
         assert_eq!(e.run(req, &ctx).await.unwrap()["removed"], true);

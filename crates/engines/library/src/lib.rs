@@ -911,9 +911,13 @@ impl LibraryEngine {
                 let controller = p["controller"] == true
                     && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="remote");
                 let SongParams { id } = parse(p)?;
-                if matches!(req.origin, Origin::LocalUi)
-                    && let Some(row) = self.paired.song(&id)
+                let lab = matches!(&req.origin, Origin::Addon {id} | Origin::Engine {engine:id} if id.as_str()=="lab");
+                if (matches!(req.origin, Origin::LocalUi) || lab)
+                    && let Some(mut row) = self.paired.song(&id)
                 {
+                    if lab && let Some(path) = self.offline.saved_path(ctx, &id) {
+                        row["path"] = json!(path);
+                    }
                     return Ok(row);
                 }
                 let i = self.index.lookup(&id)?;
