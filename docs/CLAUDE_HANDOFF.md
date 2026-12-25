@@ -70,3 +70,11 @@ Link matching local tracks immediately. Keep unresolved titles in place and offe
 ## Verification still needed
 
 Test real VPN and off-network streaming, server self-update, desktop hosting, simultaneous partner copies, revocation during transfer, mixed-visibility nested lists, and missing-track resolution. On the Pixel 7, LAN pairing and catalog visibility were observed with 19,963 server songs and two local test tracks. This does not verify playback, audio output or a four-server sync.
+
+## Phone Analysis queue
+
+In `Analysis.svelte`, keep the full length returned by `genius.queue {}` before taking the first 30 rows for title lookup. Display that length as “Working or queued”. The independent `library.stats.waiting` count includes unfinished tracks that can already be queued. Do not combine those counts. An empty phone queue is local and no longer falls back to server-wide jobs.
+
+Only the active row can have `stage: "uploading"` and `bytes_sent`, `bytes_total`. Display the percentage for that row. Pending phone jobs and submitted jobs waiting on the server use `queued`. Active server analysis reports `running`. Keep the title cache on progress changes instead of refetching 30 song details, setup status and learning data for each byte update. The `genius.progress` event includes id, stage, state, done (settled items), total, and for active steps current_title. On terminal `failed`, surface message and code next to that song and retain the error until dismissed or retried. Terminal rows leave the queue. `done` is per song. Refresh counts when the batch changes.
+
+Uploads here are temporary analysis inputs with a 128 MiB limit. The server deletes inputs after processing. Never present these events as durable music backups.

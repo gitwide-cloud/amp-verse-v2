@@ -113,7 +113,7 @@ async fn phone_cache_and_outbox_survive_restart() {
     )
     .await
     .unwrap();
-    assert_eq!(g.jobs[0].stage, "running");
+    assert_eq!(g.jobs[0].stage, "queued");
     assert_eq!(f.calls.lock().unwrap().last().unwrap().method, "has_songs");
     f.replies.lock().unwrap().clear();
     for (method, params) in [
@@ -550,8 +550,10 @@ async fn catalog_phone_analysis_preserves_local_id_and_never_transfers_audio() {
     g.dispatch(req("need", json!({"ids":[track],"within_s":5})), &c)
         .await
         .unwrap();
-    assert_eq!(g.jobs[0].stage, "running");
-    let result = transfer::phone(&c, &g.jobs[0], 0, 1).await.unwrap();
+    assert_eq!(g.jobs[0].stage, "queued");
+    let result = transfer::phone(&c, &g.jobs[0], 0, 1, false, &Default::default())
+        .await
+        .unwrap();
     g.task = Some(tokio::spawn(async {}));
     assert_eq!(
         g.complete(&c, json!({"serial":0,"stage":"received","data":result}))
@@ -611,8 +613,9 @@ async fn catalog_mixed_batch_only_checks_phone_files_and_rejects_malformed_sourc
     )
     .await
     .unwrap();
-    assert_eq!(g.jobs[0].stage, "running");
-    assert_eq!(g.jobs[1].stage, "uploading");
+    assert_eq!(g.jobs[0].stage, "queued");
+    assert_eq!(g.jobs[1].stage, "queued");
+    assert!(g.phone_uploads.contains("local"));
     let calls = f.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].params["ids"], json!(["local"]));
@@ -675,4 +678,174 @@ async fn cue_learning_summary_comes_from_library() {
         .unwrap();
     assert_eq!(summary["cues"], counts);
     engine.stop().await;
+}
+
+struct PhoneStub {
+    name: &'static str,
+    file: PathBuf,
+    release: Arc<tokio::sync::Notify>,
+    pending: bool,
+}
+#[async_trait::async_trait]
+impl Engine for PhoneStub {
+    fn manifest(&self) -> Manifest {
+        let mut m = Stub(self.name).manifest();
+        for name in ["has_songs", "genius_request"] {
+            m.methods.push(MethodSpec {
+                allowed: vec![OriginKind::Engine],
+                ..MethodSpec::local(name)
+            });
+        }
+        m
+    }
+    async fn start(&mut self, _: Ctx) -> Result<()> {
+        Ok(())
+    }
+    async fn stop(&mut self) {}
+    async fn handle(&mut self, r: Request, _: &Ctx) -> Outcome {
+        let p = r.params;
+        Outcome::Ok(match r.method.as_str() {
+            "song" => json!({"path":self.file,"title":p["id"]}),
+            "apply_analysis" => json!({"state":p["state"]}),
+            "has_songs" => json!([false, false, true]),
+            "genius_request" => match p["method"].as_str().unwrap() {
+                "upload" if p["params"]["offset"].is_null() => json!({"offset":0}),
+                "upload" => {
+                    self.release.notified().await;
+                    json!({"offset":3})
+                }
+                "analyze" if p["params"]["ids"][0] == "bad" => {
+                    return Outcome::error(ErrorCode::Failed, "Fixture refused this input.");
+                }
+                "analyze" => {
+                    self.pending = true;
+                    json!({"queued":1})
+                }
+                "result" if self.pending => {
+                    self.pending = false;
+                    json!({"pending":true,"stage":"running"})
+                }
+                "result" => json!({"bpm":{"value":128,"source":"deep","confidence":1.0}}),
+                _ => panic!("unexpected server operation"),
+            },
+            _ => panic!("unexpected phone operation"),
+        })
+    }
+}
+#[tokio::test]
+async fn phone_queue_tracks_only_active_upload_and_advances_after_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = amp_core::Core::new(dir.path().into()).unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    for name in ["server", "library"] {
+        let file = dir.path().join("synthetic");
+        fs::write(&file, b"abc").unwrap();
+        let release = release.clone();
+        core.install(move || PhoneStub {
+            name,
+            file: file.clone(),
+            release: release.clone(),
+            pending: false,
+        })
+        .await
+        .unwrap();
+    }
+    core.install(|| Genius::new(Role::Phone)).await.unwrap();
+    let mut events = core.subscribe();
+    let list = async || {
+        let reply = core.request(req("queue", json!({})), Origin::LocalUi).await;
+        let Outcome::Ok(v) = reply.outcome else {
+            panic!("queue failed")
+        };
+        v
+    };
+    let submitted = core
+        .request(
+            req(
+                "analyze",
+                json!({"ids":["bad","good","known"],"priority":"normal"}),
+            ),
+            Origin::LocalUi,
+        )
+        .await;
+    assert_eq!(submitted.outcome, Outcome::Ok(json!({"queued":3})));
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let mut failed = false;
+        let mut running = vec![];
+        let mut uploads = vec![];
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.topic != "genius.progress" {
+                continue;
+            }
+            let e = event.data;
+            if e["stage"] == "uploading" && e["bytes_sent"] == 0 {
+                let jobs = list().await;
+                assert_eq!(jobs[0]["stage"], "uploading");
+                assert_eq!(jobs[0]["id"], e["id"]);
+                assert_eq!(jobs[0]["bytes_total"], 3);
+                assert!(
+                    jobs.as_array().unwrap()[1..]
+                        .iter()
+                        .all(|j| j["stage"] == "queued")
+                );
+                uploads.push(e["id"].clone());
+                release.notify_one();
+            }
+            if e["stage"] == "failed" {
+                assert_eq!(e["id"], "bad");
+                assert_eq!(e["code"], "failed");
+                assert_eq!(e["message"], "Fixture refused this input.");
+                failed = true;
+            }
+            if e["stage"] == "running" {
+                let jobs = list().await;
+                assert_eq!(jobs[0]["stage"], "running");
+                assert!(jobs[0].get("bytes_sent").is_none());
+                running.push(e["id"].clone());
+            }
+            if e["stage"] == "done" && e["done"] == 3 {
+                break;
+            }
+        }
+        assert!(failed);
+        assert_eq!(uploads, json!(["bad", "good"]).as_array().unwrap().clone());
+        assert_eq!(
+            running,
+            json!(["good", "known"]).as_array().unwrap().clone()
+        );
+        assert_eq!(list().await, json!([]));
+    })
+    .await
+    .unwrap();
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_song_replaces_only_that_phones_unfinished_input() {
+    use sha2::{Digest, Sha256};
+    let (_dir, _f, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    let upload =
+        |name: &str| json!({"audio":{"size":3,"sha256":format!("{:x}",Sha256::digest(name))}});
+    let mut first = upload("abc");
+    let second = upload("xyz");
+    for sender in ["phone", "other"] {
+        g.input(&c, sender, "upload", &first).unwrap();
+    }
+    first["offset"] = json!(0);
+    first["data"] = json!("YWJj");
+    g.input(&c, "phone", "upload", &first).unwrap();
+    g.input(&c, "phone", "upload", &second).unwrap();
+    assert_eq!(g.inputs.len(), 2);
+    assert!(g.input(&c, "phone", "upload", &first).is_err());
+    g.input(&c, "other", "upload", &first).unwrap();
+    first["priority"] = json!("normal");
+    g.input(&c, "other", "analyze", &first).unwrap();
+    assert_eq!(
+        g.input(&c, "other", "upload", &second).unwrap_err().code,
+        ErrorCode::Busy
+    );
+    g.stop().await;
 }

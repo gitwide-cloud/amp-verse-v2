@@ -47,6 +47,8 @@ pub struct Genius {
     serial: u64,
     inputs: BTreeMap<String, transfer::Input>,
     phone_done: usize,
+    phone_uploads: std::collections::HashSet<String>,
+    phone_progress: transfer::Progress,
     key_watch: Option<sharing::Watch>,
     live: bool,
     paired: bool,
@@ -162,6 +164,7 @@ impl Engine for Genius {
             t.abort()
         }
         self.jobs.clear();
+        self.phone_uploads.clear();
         self.inputs.clear();
         self.key_watch = None;
         self.db = None
@@ -193,6 +196,8 @@ impl Genius {
             serial: 0,
             inputs: BTreeMap::new(),
             phone_done: 0,
+            phone_uploads: Default::default(),
+            phone_progress: Default::default(),
             key_watch: None,
             live: false,
             paired: false,
@@ -294,6 +299,7 @@ impl Genius {
                     if !b && self.role == Role::Phone {
                         self.interrupt(ctx).await;
                         self.jobs.clear();
+                        self.phone_uploads.clear();
                     }
                     let mut s = ctx.settings().get();
                     s["paired"] = json!(b);
@@ -334,14 +340,22 @@ impl Genius {
             _ => {}
         }
         if self.role == Role::Phone || self.paired {
-            if self.role == Role::Phone && m == "queue" && !self.jobs.is_empty() {
-                return Ok(json!(self.jobs));
+            if self.role == Role::Phone && m == "queue" {
+                // An empty local queue must not turn into the server's unrelated jobs.
+                let mut rows = json!(self.jobs);
+                if self.task.is_some() && !self.jobs.is_empty() {
+                    self.phone_progress.overlay(&mut rows[0]);
+                }
+                return Ok(rows);
             }
             if m == "cancel" && self.jobs.iter().any(|j| p["id"] == j.id) {
                 if p["id"] == self.jobs[0].id {
                     self.interrupt(ctx).await
                 }
                 self.jobs.retain(|j| p["id"] != j.id);
+                if let Some(id) = p["id"].as_str() {
+                    self.phone_uploads.remove(id);
+                }
                 return Ok(json!(true));
             }
             if matches!(m, "analyze" | "need") {
@@ -386,12 +400,10 @@ impl Genius {
                     let reply = self.enqueue(ids, priority)?;
                     for j in &mut self.jobs {
                         if j.stage == "quick" {
-                            j.stage = if missing.contains(&j.id) {
-                                "uploading"
-                            } else {
-                                "running"
+                            if missing.contains(&j.id) {
+                                self.phone_uploads.insert(j.id.clone());
                             }
-                            .into();
+                            j.stage = "queued".into();
                         }
                     }
                     return Ok(reply);
@@ -426,7 +438,7 @@ impl Genius {
                 Ok(json!(true))
             }
             "result" if p["wait"] == true && self.jobs.iter().any(|j| j.id == p["id"]) => {
-                Ok(json!({"pending":true}))
+                Ok(self.pending(p["id"].as_str().ok_or_else(bad)?))
             }
             "result" => self.db()?.read(&parse::<wire::SongId>(p)?.id),
             "learning.status" => {
