@@ -392,7 +392,10 @@ impl LibraryEngine {
                 {
                     continue;
                 }
-                if !self.index.privacy.shared(&loc.id)
+                if !self
+                    .index
+                    .privacy
+                    .keeps_audience(loc, dest.as_deref().unwrap_or(&loc.folder))
                     || data::song_registry::registered_id(&track.preparation).is_some()
                     || !data::media_kind::is_music(&track.path, &track.preparation)
                 {

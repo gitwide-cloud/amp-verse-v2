@@ -317,7 +317,7 @@ impl LibraryEngine {
         }
         let i = self.index.lookup(&e.id)?;
         let loc = &self.index.locations[i];
-        if !self.index.privacy.shared(&e.id)
+        if !self.index.privacy.keeps_audience(loc, &e.destination)
             || loc.root != e.root
             || loc.relative != e.from
             || loc.root != loc.folder

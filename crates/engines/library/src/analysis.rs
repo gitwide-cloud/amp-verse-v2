@@ -273,7 +273,7 @@ impl LibraryEngine {
                         == Some(&loc.root)
                 });
                 if (local || rule["mode"] == "rename")
-                    && self.index.privacy.shared(&request.id)
+                    && self.index.privacy.shared(loc)
                     && !self.scans.running()
                 {
                     let mut tags = organize::tags(track);

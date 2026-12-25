@@ -1195,6 +1195,34 @@ async fn sort_run_verified_copy_keeps_identity_and_undo_restores_batch() {
         json!({"music":{"root":dest,"pattern":"Sorted/{title}","mode":"sort","on":true}}),
     )
     .await;
+    e.index
+        .privacy
+        .folders
+        .insert(dest.clone(), Visibility::Public);
+    let changed = call(
+        &mut e,
+        &c,
+        "organize_plan",
+        json!({"kind":"music","scope":"all"}),
+    )
+    .await;
+    assert_eq!(changed["moves"], 0);
+    assert_eq!(changed["skipped"], 2);
+    e.index.privacy.folders.remove(&dest);
+    e.index
+        .privacy
+        .folders
+        .insert(root.clone(), Visibility::Private);
+    let private = call(
+        &mut e,
+        &c,
+        "organize_plan",
+        json!({"kind":"music","scope":"all"}),
+    )
+    .await;
+    assert_eq!(private["moves"], 0);
+    assert_eq!(private["skipped"], 2);
+    e.index.privacy.folders.remove(&root);
     let preview = call(
         &mut e,
         &c,
