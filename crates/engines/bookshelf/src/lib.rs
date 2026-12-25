@@ -122,6 +122,11 @@ impl Engine for Bookshelf {
                         .split_whitespace()
                         .filter(|_| !cfg!(target_os = "android")),
                 )
+                .chain(
+                    "cleanup_preview cleanup_status cleanup_remove"
+                        .split_whitespace()
+                        .filter(|_| cfg!(any(test, target_os = "android"))),
+                )
                 .map(|name| {
                     if made_books::method(name) {
                         return made_books::spec(name);
@@ -199,6 +204,22 @@ impl Engine for Bookshelf {
                 Ok(Ok(v)) => Outcome::Ok(v),
                 Ok(Err(e)) => Outcome::Error(e),
                 Err(_) => Outcome::Error(fail(())),
+            };
+        }
+        #[cfg(any(test, target_os = "android"))]
+        if matches!(
+            r.method.as_str(),
+            "cleanup_preview" | "cleanup_status" | "cleanup_remove"
+        ) {
+            if !matches!(r.origin, Origin::LocalUi) {
+                return Outcome::error(
+                    ErrorCode::Denied,
+                    "Only this device can remove its own offline copies.",
+                );
+            }
+            return match self.paired.cleanup(c, &r.method, &r.params) {
+                Ok(v) => Outcome::Ok(v),
+                Err(e) => Outcome::Error(e),
             };
         }
         if matches!(
