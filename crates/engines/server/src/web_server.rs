@@ -292,18 +292,25 @@ impl Site {
                 while self.session(&cookie,ip).is_some(){tokio::time::sleep(Duration::from_millis(350)).await}
             }=>{}
         }
-        self.retire(&cookie);
+        // The native adapter owns this session across reloads and transient
+        // socket loss. Window close sends DELETE. Device revocation, role
+        // changes and the original session expiry remain authoritative.
     }
     async fn messages(&self, mut ws: WebSocket, cookie: &str, ip: IpAddr) {
         use tokio::sync::broadcast::error::RecvError;
-        let Some(mut events) = launcher::web_events() else {
-            return;
-        };
+        // The host may be starting its event forwarder. Requests still work
+        // without a live subscription, including on a freshly opened view.
+        let mut events = launcher::web_events();
         let mut topics = std::collections::HashSet::<String>::new();
 
         loop {
             let frame = tokio::select! {
-                event=events.recv()=>{
+                event=async {
+                    match events.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }=>{
                     match event{
                         Ok(event) if event_allowed(&event.topic,&topics) && (!cookie.starts_with("browser:") || event.topic=="library.changed")=>{
                             if self.session(cookie,ip).is_none(){break}
@@ -499,7 +506,10 @@ fn member_allowed(engine: &str, method: &str) -> bool {
                     | "set_fader"
                     | "set_crossfader"
             )
-            | ("dj.ai", "requests" | "plan")
+            | (
+                "dj.ai",
+                "requests" | "plan" | "skip" | "play_next" | "mix_now" | "remove_request"
+            )
     )
 }
 fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
@@ -510,6 +520,7 @@ fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
         (engine, method),
         ("core", "settings.get" | "settings.set")
             | ("library", "folders" | "rescan" | "home")
+            | ("addons", "list" | "app_check" | "app_status")
             | ("server", "devices" | "backups" | "backup_now")
     )
 }
@@ -709,4 +720,123 @@ async fn web_exchange_strips_ticket_and_denies_admin_and_replays() {
         StatusCode::NO_CONTENT
     );
     assert!(site.session(raw, ip).is_none());
+}
+
+#[tokio::test]
+async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message as Frame, client::IntoClientRequest};
+    let profile = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let ip = address.ip();
+    let site = Site {
+        hostname: "test.local:18793".into(),
+        browsers: Default::default(),
+        ctx: fake.ctx("server".parse().unwrap(), profile.path().into()),
+        address,
+        grants: Default::default(),
+    };
+    let cookie = {
+        let mut grants = site.grants.lock().unwrap();
+        let now = Instant::now();
+        let (ticket, proof) = grants.issue("phone".into(), ip, false, now).unwrap();
+        grants.exchange(&ticket, &proof, ip, now).unwrap()
+    };
+    let server = site.clone();
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let server = server.clone();
+        async move { server.handle(req, ip).await }
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let connect = || {
+        let cookie = cookie.clone();
+        async move {
+            let mut req = format!("ws://{address}/api").into_client_request().unwrap();
+            req.headers_mut().insert(
+                header::ORIGIN,
+                format!("https://{address}").parse().unwrap(),
+            );
+            req.headers_mut().insert(
+                header::COOKIE,
+                format!("__Host-amp_view={cookie}").parse().unwrap(),
+            );
+            let socket = tokio::net::TcpStream::connect(address).await.unwrap();
+            tokio_tungstenite::client_async(req, socket).await
+        }
+    };
+    timeout(Duration::from_secs(8),async{
+        for _ in 0..2 {
+            let (mut ws,_)=connect().await.unwrap();
+            ws.send(Frame::text(json!({"kind":"request","id":5,"engine":"server","method":"remote_status","params":{}}).to_string())).await.unwrap();
+            let reply:Value=serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(reply["ok"]["admin"],false);
+            ws.close(None).await.unwrap();
+            let _=ws.next().await;
+        }
+        site.grants.lock().unwrap().revoke("phone");
+        assert!(matches!(connect().await,Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status()==StatusCode::FORBIDDEN));
+    }).await.unwrap();
+    task.abort();
+
+    let mut session = Session {
+        device: "phone".into(),
+        admin: false,
+        browser: false,
+    };
+    let req = |engine: &str, method: &str| Request {
+        id: 2,
+        engine: engine.parse().unwrap(),
+        method: method.into(),
+        params: json!({}),
+        origin: Origin::LocalUi,
+    };
+    let denied = |r: Outcome| {
+        matches!(
+            r,
+            Outcome::Error(ApiError {
+                code: ErrorCode::Denied,
+                ..
+            })
+        )
+    };
+    assert!(denied(
+        site.dispatch(&session, req("addons", "app_check"), ip)
+            .await
+    ));
+    assert!(fake.calls.lock().unwrap().is_empty());
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("remote.apply_control".into(), Outcome::Ok(Value::Null));
+    assert!(matches!(
+        site.dispatch(&session, req("dj.ai", "play_next"), ip).await,
+        Outcome::Ok(_)
+    ));
+    let control = fake.calls.lock().unwrap().pop().unwrap();
+    assert_eq!(control.params["controller"], true);
+    assert_eq!(control.params["command"]["method"], "play_next");
+    session.admin = true;
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("server.web_admin".into(), Outcome::Ok(Value::Null));
+    assert!(matches!(
+        site.dispatch(&session, req("addons", "app_check"), ip)
+            .await,
+        Outcome::Ok(_)
+    ));
+    let check = fake.calls.lock().unwrap().pop().unwrap();
+    assert_eq!(check.params["device"], "phone");
+    assert_eq!(check.params["method"], "app_check");
+    assert!(denied(
+        site.dispatch(&session, req("addons", "app_install"), ip)
+            .await
+    ));
+    session.browser = true;
+    assert!(denied(
+        site.dispatch(&session, req("dj.ai", "play_next"), ip).await
+    ));
+    assert!(fake.calls.lock().unwrap().is_empty());
 }
