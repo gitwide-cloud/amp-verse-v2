@@ -32,6 +32,9 @@ mod quicktime;
 mod scan;
 mod search;
 mod shelf;
+mod storage;
+#[cfg(target_os = "android")]
+pub use storage::set_book_tree;
 mod silence;
 mod transcript;
 const METHODS: &str = "organize_transfer organize_sources server_list download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
@@ -362,10 +365,15 @@ impl Bookshelf {
             if m == "remove_folder" {
                 return folders::remove(db, c, &path);
             }
-            let path = path.canonicalize().map_err(|_| bad())?;
-            if !path.is_dir() {
-                return Err(bad());
-            }
+            let path = storage::root(&path).map_err(|_| {
+                #[cfg(target_os = "android")]
+                return ApiError::new(
+                    ErrorCode::Denied,
+                    "Choose the books folder again with Browse to allow access.",
+                );
+                #[cfg(not(target_os = "android"))]
+                bad()
+            })?;
             folders::add(db, c, &path)?;
             let ctx = c.clone();
             let job = SystemTime::now()

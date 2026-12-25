@@ -70,7 +70,15 @@ fn record(db: &Connection, id: &str) -> R<(V, Vec<V>)> {
 
 fn description(t: &V) -> R<V> {
     let path = Path::new(t["path"].as_str().ok_or_else(bad)?);
+    #[cfg(not(target_os = "android"))]
     let meta = path.symlink_metadata().map_err(fail)?;
+    #[cfg(target_os = "android")]
+    let meta = storage::open(path)
+        .and_then(|f| f.metadata())
+        .map_err(fail)?;
+    describe(t, path, meta)
+}
+fn describe(t: &V, path: &Path, meta: std::fs::Metadata) -> R<V> {
     let ext = amp_pcm::audio_name(path)
         .extension()
         .and_then(|s| s.to_str())
@@ -97,6 +105,12 @@ pub(super) fn read_track(db: &Connection, p: &V) -> R<V> {
     let track = tracks
         .get(p["track"].as_u64().ok_or_else(bad)? as usize)
         .ok_or_else(bad)?;
+    let path = Path::new(track["path"].as_str().ok_or_else(bad)?);
+    #[cfg(target_os = "android")]
+    let mut file = storage::open(path).map_err(fail)?;
+    #[cfg(target_os = "android")]
+    let info = describe(track, path, file.metadata().map_err(fail)?)?;
+    #[cfg(not(target_os = "android"))]
     let info = description(track)?;
     let len = info["length"].as_u64().ok_or_else(bad)?;
     let offset = p["offset"].as_u64().filter(|n| *n < len).ok_or_else(bad)?;
@@ -106,7 +120,8 @@ pub(super) fn read_track(db: &Connection, p: &V) -> R<V> {
         return Err(bad());
     }
     let mut data = vec![0; (len - offset).min(CHUNK) as usize];
-    let mut file = fs::File::open(track["path"].as_str().ok_or_else(bad)?).map_err(fail)?;
+    #[cfg(not(target_os = "android"))]
+    let mut file = storage::open(path).map_err(fail)?;
     file.seek(SeekFrom::Start(offset)).map_err(fail)?;
     file.read_exact(&mut data).map_err(fail)?;
     Ok(json!({"offset":offset,"length":len,"data":STANDARD.encode(data)}))

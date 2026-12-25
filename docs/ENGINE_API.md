@@ -693,6 +693,12 @@ Library caches the roots in `book_roots.json` and filters the music index before
 
 Earlier Bookshelf versions kept track paths without the selected parent folder. Migration uses the immediate parent of each known track. For older locked AAX records without a track path, add their folder again.
 
+### Android Bookshelf folders
+
+The Android host routes the existing `pick_folder` command with title `Add books` to the installed, signature-matched Bookshelf APK. Keep that command title stable. Android's system folder chooser runs under the add-on's identity. Selecting a local phone or SD card folder persists a read-only tree grant there, independent of the main app's music access. Both host and Bookshelf require this update.
+
+Call `bookshelf.add_folder {path}` with the returned path. Android accepts a selected folder or a directory beneath it. For a moved or revoked folder choose Browse again. The scanner reads through the system document provider, including complete .mp3.download files. Playback opens one descriptor at a time for the requested range. No copy is made and no URI or descriptor is sent to Player. Removing the root releases its grant unless another selected subfolder relies on it. Existing tracks with legacy media access can still play. Third-party cloud document providers are outside this local picker.
+
 ### Bookshelf scan and reading tools (#204)
 
 New books take series and volume from tags, sibling folders and numbered titles. Bookshelf keeps existing records and user edits during a rescan. `bookshelf.scan` adds `folders_done` and `folders_total`. The total increases as subfolders are discovered.
@@ -700,7 +706,7 @@ New books take series and volume from tags, sibling folders and numbered titles.
 The following Local UI calls use the default five-second reply deadline.
 
 - `bookshelf.list` skips unreadable records and still returns the ordinary array. An actual database failure remains an error. Skipped records stay in place. A local report, `Bookshelf-skipped.txt`, lives in the Bookshelf engine data folder when records are skipped.
-- `bookshelf.issues {offset?,limit?}` (LocalUi, 5 seconds) returns `{total,items:[{id,title,file,reason}]}`. Offset starts at zero, limit defaults to 50 and accepts 1 through 100. Title and file name can be null. Display the record ID if neither is recoverable. The file field omits directory names.
+- `bookshelf.issues {offset?,limit?}` (LocalUi, 5 seconds) returns `{total,items:[{id,title,file,reason}]}`. Offset starts at zero, limit defaults to 50 and accepts 1 through 100. Title and file name can be null. Display the record ID if neither is recoverable. The file field omits directory names. Unreadable audio files (including .mp3.download) and inaccessible folders persist in the issue list and skipped-record report across restarts. The next scan replaces the findings for its selected folder, and removing the folder clears its findings. A rescan can append newly readable tracks to the end of an unchanged, untranscribed book with generated file chapters. Edited chapters, existing listening progress and bookmarks stay intact.
 - `bookshelf.settings {}` returns `{auto_transcribe: boolean}`. Desktop and server can call `bookshelf.set_auto_transcribe {on: boolean}` to update the Bookshelf setting `auto_transcribe`, which defaults to false. This queues newly scanned unlocked books only. The existing local speech worker and a model are required to complete those jobs.
 - `bookshelf.find_chapters {id}` returns `{state: "running"}`. On completion `bookshelf.changed` includes `{id, chapters: "done" | "failed"}`. A single file is decoded in blocks to find pauses of at least two seconds. Multiple files produce one chapter per file. A concurrent chapter edit takes precedence over background results.
 - `bookshelf.export {id, format, include?}` returns `{path}` on the machine running Bookshelf. TXT, Markdown and DOCX accept `format` values `txt`, `md`, and `docx`. Optional `include` booleans `transcript`, `notes`, `chapters` default to true. `srt` exports transcript subtitles only. Output goes under Downloads/AMP Verse/Bookshelf. PDF, summary generation and sending to Google Drive are outside this change.

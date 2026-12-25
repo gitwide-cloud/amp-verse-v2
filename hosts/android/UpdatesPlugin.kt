@@ -586,6 +586,14 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun pickFolder(invoke: Invoke) {
+        if (invoke.getArgs().optString("title") == "Add books") {
+            val addon = discover()["bookshelf"] ?: return invoke.reject("Install Bookshelf first.")
+            val picker = Intent().setComponent(ComponentName(addon.packageName, "cloud.gitwide.ampverse.addon.BookFolderActivity"))
+            if (activity.packageManager.resolveActivity(picker, 0) == null)
+                return invoke.reject("Update the Bookshelf add-on to choose a folder.")
+            startActivityForResult(invoke, picker, "pickedBooks")
+            return
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         val start = invoke.getArgs().optString("start", "")
         if (android.os.Build.VERSION.SDK_INT >= 26 && start.startsWith("/storage/emulated/0/")) {
@@ -594,6 +602,15 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                 DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", id))
         }
         startActivityForResult(invoke, intent, "pickedFolder")
+    }
+
+    @ActivityCallback
+    fun pickedBooks(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode == Activity.RESULT_CANCELED) return invoke.resolveObject("")
+        val path = result.data?.getStringExtra("book_folder")
+        if (result.resultCode != Activity.RESULT_OK || path == null || !path.startsWith("/storage/"))
+            return invoke.reject("Choose a folder on the phone or SD card.")
+        invoke.resolveObject(path)
     }
 
     @ActivityCallback
@@ -781,19 +798,6 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                 val data = args.getString("data").toByteArray()
                 require(data.size <= limit)
                 val id = args.getString("id")
-                if (id == "bookshelf") {
-                    val req = org.json.JSONObject(args.getString("data"))
-                    val permission = if (android.os.Build.VERSION.SDK_INT >= 33)
-                        "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
-                    if (req.optString("method") == "add_folder" &&
-                        activity.packageManager.checkPermission(permission, activity.packageName + ".addon.bookshelf") != PackageManager.PERMISSION_GRANTED) {
-                        val error = org.json.JSONObject().put("code","denied")
-                            .put("message","Open Android Settings → Apps → AMP Verse Bookshelf → Permissions and allow Music and audio or Storage, then add the folder again.")
-                        val reply = org.json.JSONObject().put("kind","reply").put("id",req.getLong("id")).put("error",error)
-                        invoke.resolveObject(reply.toString())
-                        return@execute
-                    }
-                }
                 val target=id
                 val service=requireNotNull(services[target])
                 val message=org.json.JSONObject(args.getString("data"))
