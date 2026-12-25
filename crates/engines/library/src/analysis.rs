@@ -13,6 +13,8 @@ struct Apply {
     write_tags: bool,
     #[serde(default)]
     organize: bool,
+    #[serde(skip)]
+    destination: Option<PathBuf>,
 }
 
 pub(super) fn state(p: &Preparation) -> Analysis {
@@ -219,7 +221,7 @@ fn apply(
         .as_object()
         .is_some_and(|tags| !tags.is_empty());
     let write = request.write_tags && has_tags;
-    let organize = request.organize && has_tags;
+    let organize = request.destination.is_some();
     if (write || organize) && data::song_registry::registered_id(&p).is_some() {
         return Err(bad());
     }
@@ -230,7 +232,14 @@ fn apply(
         return Err(failed());
     }
     let new = if write || organize {
-        journal::apply(profile, root, relative, &request.tags, write, organize)?
+        journal::apply(
+            profile,
+            root,
+            relative,
+            &request.tags,
+            write,
+            request.destination,
+        )?
     } else {
         relative.to_owned()
     };
@@ -274,10 +283,78 @@ impl LibraryEngine {
     ) -> Result<Value, ApiError> {
         let profile = ctx.data_dir();
         let (i, new) = if method == "apply_analysis" {
-            let request: Apply = parse(params)?;
+            let raw: Apply = parse(params.clone())?;
+            let i = self.index.lookup(&raw.id)?;
+            let track = &self.index.library.tracks[i];
+            merge(&mut track.preparation.clone(), &raw)?;
+            let identification = raw.tags.is_object()
+                && raw
+                    .fields
+                    .as_object()
+                    .is_none_or(|f| f.keys().all(|k| k == "tags"));
+            let mut params = params;
+            self.prepare_tags(ctx, &mut params)?;
+            let mut request: Apply = parse(params)?;
+            if request.organize && raw.tags.is_object() {
+                let loc = &self.index.locations[i];
+                let track = &self.index.library.tracks[i];
+                let settings = ctx.settings().get();
+                let rule = &layout::rules(&settings)[organize::kind(track)];
+                let root = rule["root"].as_str().or_else(|| settings["home"].as_str());
+                let local = root.is_none_or(|s| {
+                    Path::new(&network::mapped(s.into()))
+                        .canonicalize()
+                        .ok()
+                        .as_ref()
+                        == Some(&loc.root)
+                });
+                if (local || rule["mode"] == "rename")
+                    && self.index.privacy.shared(loc)
+                    && !self.scans.running()
+                {
+                    let mut tags = organize::tags(track);
+                    let edits = tag_policy::changes(track, rule, &raw.tags);
+                    for (k, v) in edits.as_object().ok_or_else(bad)? {
+                        if self.overrides.editable(&request.id, k) {
+                            tags[k] = v.clone()
+                        }
+                    }
+                    let ext = loc
+                        .relative
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .ok_or_else(bad)?;
+                    let (wanted, _) =
+                        layout::render(rule["pattern"].as_str().ok_or_else(bad)?, &tags, ext)?;
+                    let path = if rule["mode"] == "rename" {
+                        loc.relative
+                            .with_file_name(wanted.file_name().ok_or_else(bad)?)
+                    } else {
+                        wanted
+                    };
+                    if path != loc.relative {
+                        request.destination = Some(path)
+                    }
+                }
+            }
+            if identification && request.tags.is_null() && request.destination.is_none() {
+                self.refresh_tags(ctx, &request.id)?;
+                let loc = &self.index.locations[i];
+                return Ok(
+                    json!({"id":request.id,"path":loc.root.join(&loc.relative),"state":request.state}),
+                );
+            }
             let i = self.index.lookup(&request.id)?;
             let loc = &self.index.locations[i];
             let (root, rel) = (loc.root.clone(), loc.relative.clone());
+            if (request.destination.is_some() || (request.write_tags && request.tags.is_object()))
+                && !moves::inactive(ctx, &request.id, &root.join(&rel)).await?
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "Wait for playback to stop before writing files.",
+                ));
+            }
             let new = tokio::task::spawn_blocking(move || apply(&profile, &root, &rel, request))
                 .await
                 .map_err(|_| failed())??;
@@ -320,6 +397,7 @@ impl LibraryEngine {
                     .to_string_lossy()
                     .into_owned()
             });
+        self.overrides.overlay(&loc.id, track);
         self.index.docs[i] = search::document(track);
         self.shared_order = None;
         ctx.announce(

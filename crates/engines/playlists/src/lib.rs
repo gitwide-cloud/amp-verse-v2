@@ -155,6 +155,17 @@ fn track_id(root: &Path, t: &data::Track) -> Result<String> {
     let (owner, rel) = data::music_sources::owner(root, &t.path).map_err(|_| missing())?;
     Ok(data::song_registry::registered_id(&t.preparation)
         .map(str::to_owned)
+        .or_else(|| {
+            t.preparation
+                .extensions
+                .get("genius_song_id")?
+                .as_str()
+                .filter(|s| {
+                    s.strip_prefix("song_")
+                        .is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+                })
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| data::song_registry::legacy_id(&owner.join(rel).to_string_lossy())))
 }
 fn prefix(root: &Path, smart: bool) -> String {

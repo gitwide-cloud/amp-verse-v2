@@ -446,6 +446,7 @@ dependencies = [
  "keyring",
  "libc",
  "lofty",
+ "rusqlite",
  "schemars",
  "serde",
  "serde_json",

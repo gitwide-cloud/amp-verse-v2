@@ -195,7 +195,7 @@
         "type": "object"
       },
       "reply": {},
-      "callers": []
+      "callers": ["library"]
     },
     {
       "name": "set_eq",

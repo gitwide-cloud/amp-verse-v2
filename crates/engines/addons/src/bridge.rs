@@ -48,7 +48,10 @@ impl Engine for Proxy {
                 if !export.callers.is_empty() {
                     spec.allowed.push(OriginKind::Engine);
                     if p.id.as_str() == "bookshelf"
-                        && matches!(export.name.as_str(), "share" | "read_track")
+                        && matches!(
+                            export.name.as_str(),
+                            "share" | "read_track" | "organize_sources"
+                        )
                     {
                         spec.allowed = vec![OriginKind::Engine];
                     }
