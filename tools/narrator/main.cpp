@@ -1,5 +1,5 @@
 // Offline, single-purpose Lab sibling. Protocol: u32 LE + JSON in, u32 LE +
-// JSON + mono s16 LE out. All model assets are fixed at package time.
+// JSON + mono s16 LE out. Optional voice data is a fixed-size stdin prefix.
 #define ORT_API_MANUAL_INIT
 #include <onnxruntime_cxx_api.h>
 #include <json.hpp>
@@ -61,9 +61,16 @@ struct Speech {
     }
     Ort::Session session{env, ORT_TSTR("kokoro.onnx"), options()};
     Ort::MemoryInfo cpu = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    std::ifstream voice{"af_heart.bin", std::ios::binary};
+    using Style = std::array<float,256>;
+    std::vector<Style> styles{510};
+    const bool michael;
     json lexicon;
-    Speech() {
+    explicit Speech(bool optional) : michael(optional) {
+        stage = voice_read;
+        std::ifstream packaged;
+        if (!michael) packaged.open("af_heart.bin", std::ios::binary);
+        std::istream& input = michael ? std::cin : packaged;
+        check(static_cast<bool>(input.read(reinterpret_cast<char*>(styles.data()), styles.size()*sizeof(Style))));
         stage = dictionary_load;
         lexicon = json::parse(std::ifstream("lexicon.json"));
     }
@@ -105,10 +112,7 @@ struct Speech {
         // Token zero is used on both sides of every utterance.
         const size_t phonemes = tokens.size()-1;
         check(phonemes && phonemes <= 180 && !words.empty());
-        std::array<float,256> style{};
-        stage = voice_read;
-        voice.seekg(static_cast<std::streamoff>(phonemes*sizeof(style)));
-        check(static_cast<bool>(voice.read(reinterpret_cast<char*>(style.data()), sizeof(style))));
+        auto style = styles.at(phonemes);
         tokens.push_back(0);
         int64_t input_shape[]{1,static_cast<int64_t>(tokens.size())};
         int64_t style_shape[]{1,256};
@@ -159,7 +163,7 @@ struct Speech {
     void paragraph(const json& request) {
         stage = request_validate;
         float speed = request.at("speed").get<float>();
-        check(speed>=0.75f && speed<=1.5f && request.at("rate")==24000 && request.at("voice")=="af_heart");
+        check(speed>=0.75f && speed<=1.5f && request.at("rate")==24000 && request.at("voice")==(michael ? "am_michael" : "af_heart"));
         std::istringstream text(request.at("text").get<std::string>());
         std::string raw;
         Tokens tokens{0};
@@ -181,11 +185,12 @@ struct Speech {
 };
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
         runtime();
         stage = session_create;
-        Speech speech;
+        check(argc == 1 || (argc == 2 && std::string(argv[1]) == "--michael-stdin"));
+        Speech speech(argc == 2);
         while (std::cin.peek()!=EOF) {
             stage = request_read;
             uint32_t size=0;

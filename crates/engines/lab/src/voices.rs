@@ -2,7 +2,67 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+use sha2::{Digest, Sha256};
+use std::io::Write;
+
 const VOICE: &str = "af_heart";
+pub(crate) const OPTIONAL: &str = "am_michael";
+const STYLE_BYTES: usize = 510 * 256 * 4;
+const PIN: &str = "1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1";
+
+fn validate(bytes: &[u8], hash: &str) -> Result<(), ApiError> {
+    if bytes.len() != STYLE_BYTES || format!("{:x}", Sha256::digest(bytes)) != hash {
+        return Err(ApiError::new(
+            ErrorCode::BadParams,
+            "Choose the original Kokoro am_michael.bin voice file.",
+        ));
+    }
+    Ok(())
+}
+
+fn load(dir: &Path, hash: &str) -> Result<Vec<u8>, ApiError> {
+    let path = dir.join("am_michael.bin");
+    let m = path.symlink_metadata().map_err(|_| failed())?;
+    if !m.is_file() || m.len() != STYLE_BYTES as u64 {
+        return Err(bad());
+    }
+    let mut bytes = Vec::with_capacity(STYLE_BYTES);
+    fs::File::open(path)
+        .and_then(|f| f.take(STYLE_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|_| failed())?;
+    validate(&bytes, hash)?;
+    Ok(bytes)
+}
+pub(crate) fn optional_data(dir: &Path) -> Result<Vec<u8>, ApiError> {
+    load(dir, PIN)
+}
+
+fn save(dir: &Path, p: InstallVoice, hash: &str) -> Result<(), ApiError> {
+    if p.voice != OPTIONAL || p.data.len() != STYLE_BYTES.div_ceil(3) * 4 {
+        return Err(bad());
+    }
+    let bytes = STANDARD.decode(p.data).map_err(|_| bad())?;
+    validate(&bytes, hash)?;
+    let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| failed())?;
+    stage
+        .write_all(&bytes)
+        .and_then(|_| stage.as_file().sync_all())
+        .map_err(|_| failed())?;
+    stage
+        .persist(dir.join("am_michael.bin"))
+        .map_err(|_| failed())?;
+    Ok(())
+}
+pub(crate) fn install(dir: &Path, p: InstallVoice) -> Result<Value, ApiError> {
+    if !installed(dir, VOICE) {
+        return Err(ApiError::new(
+            ErrorCode::NotInstalled,
+            "Reinstall Lab to restore the packaged voice runtime.",
+        ));
+    }
+    save(dir, p, PIN)?;
+    Ok(list(dir))
+}
 fn ready(dir: &Path) -> bool {
     [
         format!("amp-narrator{}", std::env::consts::EXE_SUFFIX),
@@ -17,16 +77,21 @@ fn ready(dir: &Path) -> bool {
     ]
     .iter()
     .all(|name| {
-        dir.join(name)
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        dir.join(name).symlink_metadata().is_ok_and(|m| {
+            m.is_file() && m.len() > 0 && (name != "af_heart.bin" || m.len() == STYLE_BYTES as u64)
+        })
     })
 }
-pub fn installed(id: &str) -> bool {
-    id == VOICE && std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(ready))
+pub fn installed(dir: &Path, id: &str) -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(ready))
+        && (id == VOICE || (id == OPTIONAL && optional_data(dir).is_ok()))
 }
-pub fn list() -> Value {
-    json!([{"id":VOICE,"name":"Heart","language":"en-US","gender":"female","size_mb":1,"installed":installed(VOICE)}])
+pub fn list(dir: &Path) -> Value {
+    let runtime = installed(dir, VOICE);
+    json!([
+        {"id":VOICE,"name":"Heart","language":"en-US","gender":"female","size_mb":1,"installed":runtime,"local_import":false},
+        {"id":OPTIONAL,"name":"Michael","language":"en-US","gender":"male","size_mb":1,"installed":runtime && optional_data(dir).is_ok(),"local_import":runtime,"size_bytes":STYLE_BYTES}
+    ])
 }
 
 // One packet per Ogg page. Include a terminal zero lace for exact multiples of 255.
@@ -109,8 +174,48 @@ mod tests {
     fn voice_missing_or_unknown_is_not_installed() {
         let temp = tempfile::tempdir().unwrap();
         assert!(!ready(temp.path()));
-        assert!(!installed("../af_heart"));
-        assert_eq!(list()[0]["id"], VOICE);
+        assert!(!installed(temp.path(), "../af_heart"));
+        let rows = list(temp.path());
+        assert_eq!(rows[0]["id"], VOICE);
+        assert_eq!(rows[1]["installed"], false);
+        assert_eq!(rows[1]["size_bytes"], STYLE_BYTES);
+    }
+
+    #[test]
+    fn voice_import_is_private_to_the_host() {
+        let package: Value =
+            serde_json::from_str(include_str!("../../../../addons/lab/addon.json")).unwrap();
+        let install = package["exports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "install_voice")
+            .unwrap();
+        assert_eq!(install["callers"], json!([]));
+    }
+
+    #[test]
+    fn imports_only_pinned_styles_and_rechecks_before_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = vec![1u8; STYLE_BYTES];
+        let hash = format!("{:x}", Sha256::digest(&data));
+        let payload = || InstallVoice {
+            voice: OPTIONAL.into(),
+            data: STANDARD.encode(&data),
+        };
+        assert!(
+            parse::<InstallVoice>(json!({"voice":OPTIONAL,"path":"test.bin","data":""})).is_err()
+        );
+        assert!(save(dir.path(), payload(), PIN).is_err());
+        let mut bad = payload();
+        bad.voice = "../test".into();
+        assert!(save(dir.path(), bad, &hash).is_err());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        save(dir.path(), payload(), &hash).unwrap();
+        assert!(save(dir.path(), payload(), PIN).is_err());
+        assert_eq!(load(dir.path(), &hash).unwrap(), data);
+        fs::write(dir.path().join("am_michael.bin"), vec![2; STYLE_BYTES]).unwrap();
+        assert!(load(dir.path(), &hash).is_err());
     }
     #[test]
     fn preview_decodes_and_crops_to_ten_seconds() {

@@ -971,10 +971,13 @@ All methods below are LocalUi only, unavailable on Android, and require Bookshel
 
 | Method | Request | Result | Timeout |
 | --- | --- | --- | --- |
-| lab.tts_voices | {} | [{id,name,language,gender,size_mb,installed}] | 5 s |
+| lab.tts_voices | {} | [{id,name,language,gender,size_mb,installed,local_import,size_bytes?}] | 5 s |
+| lab.install_voice | {voice,data} | Updated tts_voices array | 5 s |
 | lab.tts_preview | {voice,speed,path?} | {audio} with an Ogg data URL, up to ten seconds | 360 s |
 | lab.make_audiobook | {path,title,author?,voice,speed,chapters_at_headings,skip_notes} | {job,pages,minutes} with estimated minutes | 360 s |
 | lab.cancel | {job} | null | 5 s |
+
+Voice selection is local and opt-in. These methods require LocalUi and Bookshelf authorization. Heart ships with Lab. Michael (am_michael) is optional. When local_import is true and installed is false, offer **Choose local voice file** and show size_bytes first. Use a browser or WebView file input accepting .bin, and send only the selection as standard base64 in data, with voice set to am_michael. Cancel sends nothing. Lab rejects paths, URLs, extra fields, unknown voices, and any file other than the pinned 522240-byte [Kokoro Michael voice](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/blob/1939ad2a8e416c0acfeecc08a694d14ef25f2231/voices/am_michael.bin). No automatic download occurs. Lab stores verified voice data in its private profile and checks it again on each use. If Heart is unavailable, repair the Lab package. Preview and Make require an installed voice.
 
 Use an absolute local PDF, EPUB, DOCX, TXT or Markdown path. Speed is 0.75–1.5. A missing voice returns failed. This version requires Windows media components for encoding. Lab accepts one audiobook job at a time. It announces lab.job {job,state,done,total,book?,message?} with states queued, running, done, failed and cancelled. Units are normalized text characters. Done includes the private Bookshelf book ID. Before final publication, cancellation abandons the output. A native encode already in progress can finish privately and its temporary output is discarded. Once publication starts, cancellation returns busy. No existing book directory is overwritten.
 

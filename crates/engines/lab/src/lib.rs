@@ -53,6 +53,12 @@ pub struct MakeAudiobook {
 }
 #[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct InstallVoice {
+    pub voice: String,
+    pub data: String,
+}
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct TtsPreview {
     #[ts(optional=nullable)]
     pub path: Option<String>,
@@ -467,6 +473,8 @@ impl Engine for Lab {
                 #[cfg(not(target_os = "android"))]
                 MethodSpec::local("tts_voices"),
                 #[cfg(not(target_os = "android"))]
+                MethodSpec::local("install_voice"),
+                #[cfg(not(target_os = "android"))]
                 MethodSpec {
                     timeout_ms: 360000,
                     ..MethodSpec::local("tts_preview")
@@ -532,7 +540,7 @@ impl Engine for Lab {
         #[cfg(not(target_os = "android"))]
         if matches!(
             r.method.as_str(),
-            "make_audiobook" | "tts_preview" | "tts_voices" | "cancel"
+            "make_audiobook" | "tts_preview" | "tts_voices" | "install_voice" | "cancel"
         ) {
             return match self.books.request(ctx, &r.method, r.params).await {
                 Ok(data) => Outcome::Ok(data),

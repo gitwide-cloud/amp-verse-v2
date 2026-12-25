@@ -17,7 +17,7 @@ async fn folder(c: &Ctx) -> Result<PathBuf> {
     }
     Ok(root)
 }
-fn validate_voice(voice: &str, speed: f64) -> Result<()> {
+fn validate_voice(dir: &Path, voice: &str, speed: f64) -> Result<()> {
     if !(0.75..=1.5).contains(&speed) {
         return Err(bad());
     }
@@ -25,7 +25,7 @@ fn validate_voice(voice: &str, speed: f64) -> Result<()> {
     if voice == "lab_fixture" {
         return Ok(());
     }
-    if !voices::installed(voice) {
+    if !voices::installed(dir, voice) {
         return Err(ApiError::new(
             ErrorCode::Failed,
             "Install the selected local voice first.",
@@ -48,7 +48,7 @@ async fn render(
     audiobook::render(dir, plan, voice, speed, progress).await
 }
 async fn preview(c: &Ctx, p: TtsPreview) -> Result<Value> {
-    validate_voice(&p.voice, p.speed)?;
+    validate_voice(&c.data_dir(), &p.voice, p.speed)?;
     let plan=tokio::task::spawn_blocking(move||{
         let text=if let Some(path)=p.path{
             document::extract(Path::new(&path),true)?.text
@@ -80,7 +80,8 @@ impl Jobs {
         }
         let _root = folder(c).await?;
         match m {
-            "tts_voices" if p == json!({}) => Ok(voices::list()),
+            "tts_voices" if p == json!({}) => Ok(voices::list(&c.data_dir())),
+            "install_voice" => voices::install(&c.data_dir(), parse(p)?),
             "tts_preview" => preview(c, parse(p)?).await,
             #[cfg(windows)]
             "make_audiobook" => self.create(c, _root, parse(p)?).await,
@@ -258,7 +259,7 @@ mod desktop {
                 self.launch(c.clone(), job, true);
                 return Ok(answer);
             }
-            validate_voice(&p.voice, p.speed)?;
+            validate_voice(&c.data_dir(), &p.voice, p.speed)?;
             if p.author
                 .as_ref()
                 .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
@@ -445,7 +446,7 @@ mod desktop {
                         .map_err(|_| busy())?;
                 }
             } else {
-                validate_voice(&self.voice, self.speed)?;
+                validate_voice(&c.data_dir(), &self.voice, self.speed)?;
                 let dir = c.data_dir();
                 let mut last = Instant::now();
                 let progress = |done, total| {
@@ -544,7 +545,12 @@ mod tests {
         let fake = Arc::new(FakeCore::default());
         let ctx = fake.ctx("lab".parse().unwrap(), temp.path().to_owned());
         let mut jobs = Jobs::default();
-        for m in ["tts_voices", "tts_preview", "make_audiobook"] {
+        for m in [
+            "tts_voices",
+            "tts_preview",
+            "make_audiobook",
+            "install_voice",
+        ] {
             let error = jobs.request(&ctx, m, json!({})).await.unwrap_err();
             assert_eq!(error.code, ErrorCode::NotInstalled);
         }
@@ -561,7 +567,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a staged local voice and amp-narrator"]
     async fn packaged_voice_job() {
-        assert!(voices::installed("af_heart"));
+        assert!(voices::installed(Path::new("."), "af_heart"));
         let temp = tempfile::Builder::new()
             .prefix("lab-voice-")
             .tempdir()

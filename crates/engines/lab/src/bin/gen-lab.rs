@@ -6,6 +6,7 @@ fn main() {
     for t in [
         MakeAudiobook::decl(&c),
         TtsPreview::decl(&c),
+        InstallVoice::decl(&c),
         AudiobookQueued::decl(&c),
         ImportSong::decl(&c),
         Samples::decl(&c),

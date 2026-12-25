@@ -24,8 +24,8 @@ def require(condition, problem):
         raise ValueError(problem)
 
 
-def request(text, speed):
-    body = json.dumps(dict(voice="af_heart", speed=speed, rate=24000, text=text)).encode()
+def request(text, speed, voice="af_heart"):
+    body = json.dumps(dict(voice=voice, speed=speed, rate=24000, text=text)).encode()
     return struct.pack("<I", len(body)) + body
 
 
@@ -61,6 +61,19 @@ def exercise(worker):
         offset = end
         chunks += 1
     require(index == len(paragraphs) and not words and chunks >= 3, "Incomplete response")
+
+    # The packaged worker receives the optional style bytes after Rust checks
+    # the file. Use synthetic style data, never download another voice in CI.
+    result = subprocess.run([str(worker), "--michael-stdin"], cwd=worker.parent, env={},
+                            input=bytes(522240) + request(sentence, 1.0, "am_michael"),
+                            capture_output=True, timeout=60, check=True)
+    length, = struct.unpack_from("<I", result.stdout)
+    header = json.loads(result.stdout[4:4+length])
+    require(header["last"] and [w["w"] for w in header["words"]] == sentence.split(),
+            "Optional voice changed the text")
+    audio = result.stdout[4+length:]
+    require(header["frames"] > 0 and len(audio) == header["frames"] * 2 and any(audio),
+            "Optional voice produced no audio")
 
 
 def check(path):

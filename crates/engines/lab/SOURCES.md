@@ -34,3 +34,7 @@ The add-on workflow verifies the official archive before it runs the synthetic f
 The standalone process has no inherited search path. On Windows, Lab checks the machine-wide Program Files and Program Files (x86) directories for a Tesseract-OCR installation, skipping reparse points. On Linux and macOS it checks the system and local bin directories under /usr and /usr/local. macOS also checks /opt/homebrew/bin. The tool must resolve within its installation prefix and be executable. Configuring a shell alias or installing a binary alongside a book or add-on does not enable OCR.
 
 Each job uses a separate temporary directory in the add-on data folder. The OCR child receives only the job’s temporary paths, one OpenMP thread limit and, on Windows, the operating system directory. The temporary files are removed when the job returns, including normal error exits. No shell or inherited PATH is used.
+
+### Optional local voice
+
+[Michael, American English](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/blob/1939ad2a8e416c0acfeecc08a694d14ef25f2231/voices/am_michael.bin) comes from the same Apache-2.0 Kokoro-82M v1 distribution as Heart. Only user-selected data is imported. The package does not include this voice. SHA-256 is 1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1, length 522240 bytes. The bundled worker receives verified style data over standard input and accepts no custom executable, model, or voice paths.

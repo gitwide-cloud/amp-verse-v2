@@ -185,6 +185,12 @@ pub async fn render(
         .map_err(|_| failed())?
         .with_file_name(format!("amp-narrator{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = tokio::process::Command::from(amp_process::command(&program));
+    let styles = if voice == voices::OPTIONAL {
+        cmd.arg("--michael-stdin");
+        Some(voices::optional_data(dir)?)
+    } else {
+        None
+    };
     let mut child = cmd
         .kill_on_drop(true)
         .env_clear()
@@ -199,7 +205,13 @@ pub async fn render(
                 "The local narration worker is unavailable.",
             )
         })?;
-    let input = child.stdin.take().ok_or_else(failed)?;
+    let mut input = child.stdin.take().ok_or_else(failed)?;
+    if let Some(bytes) = styles {
+        tokio::time::timeout(std::time::Duration::from_secs(30), input.write_all(&bytes))
+            .await
+            .map_err(|_| failed())?
+            .map_err(|_| failed())?;
+    }
     let output = child.stdout.take().ok_or_else(failed)?;
     let result = Job {
         dir,
