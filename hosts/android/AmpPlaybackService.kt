@@ -52,7 +52,14 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             }
         }
 
-        @JvmStatic fun carTransport(command:Int, ms:Long) { transport(command,ms,false) }
+        @JvmStatic fun carTransport(command:Int, ms:Long) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                Handler(Looper.getMainLooper()).post { carTransport(command,ms) }
+                return
+            }
+            instance?.cancelResume()
+            transport(command,ms,false)
+        }
         @JvmStatic fun carEvent(context:Context, topic:String, data:JSONObject) = event(context,topic,data)
         @JvmStatic private external fun transport(command: Int, ms: Long, remote: Boolean)
         private var server: Session? = null
@@ -121,7 +128,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     private class Controls(private val remote:Boolean): Session.Callback() {
         private fun send(command:Int, ms:Long=0) {
-            if (!remote) instance?.resumeAfterLoss = false
+            if (!remote) instance?.cancelResume()
             transport(command,ms,remote)
         }
         override fun onPlay() = send(1)
@@ -171,13 +178,22 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private var status = "stopped"
     private var mix = runningMix
     private var focused = false
-    private var resumeAfterLoss = false
+    private val interruption = FocusInterruption()
     private var focusRequest:AudioFocusRequest? = null
     private val expire = Runnable { if (status != "playing") stopSelf() }
+    private fun cancelResume() {
+        if (!interruption.pending()) return
+        interruption.cancel()
+        abandon()
+        if (status != "playing") {
+            handler.removeCallbacks(expire)
+            handler.postDelayed(expire,600000L)
+        }
+    }
     private val noisy = object:BroadcastReceiver(){
         override fun onReceive(c:Context,i:Intent){
             if (i.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                resumeAfterLoss = false
+                cancelResume()
                 if(status == "playing") transport(2,0,false)
             }
         }
@@ -201,11 +217,11 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
+        if(intent?.action != null) cancelResume()
         when(intent?.action){
             "previous" -> transport(if(book) 7 else 3,0,false)
             "next" -> transport(if(book) 8 else 4,0,false)
             "toggle" -> {
-                resumeAfterLoss=false
                 transport(if(status=="playing") 2 else 1,0,false)
             }
             "stop" -> transport(0,0,false)
@@ -219,6 +235,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             "player.state" -> {
                 val id = data.optString("song")
                 if(song!=id){
+                    cancelResume()
                     song=id; title="AMP Verse"; artist=""; album=""; art=null; position=0; duration=0
                 }
                 val chapter=data.optJSONObject("book")
@@ -231,9 +248,11 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     duration=(millis(chapter,"end")-chapterStart).coerceAtLeast(0L)
                     position=(millis(chapter,"position")-chapterStart).coerceIn(0L,duration)
                 }
+                val previous=status
                 status=data.optString("state")
                 handler.removeCallbacks(expire)
                 if(status=="playing"){
+                    if (interruption.pending() && previous == "paused") cancelResume()
                     if(!focus()) {
                         transport(2,0,false)
                         return
@@ -242,8 +261,13 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     wifi?.let { if(!it.isHeld) it.acquire() }
                 } else {
                     releaseLocks()
-                    if(!resumeAfterLoss) abandon()
-                    handler.postDelayed(expire,600000L)
+                    if(status!="paused") interruption.cancel()
+                    if(status=="paused" && interruption.paused()) {
+                        transport(1,0,false)
+                    } else if(!interruption.pending()) {
+                        abandon()
+                    }
+                    if(!interruption.pending()) handler.postDelayed(expire,600000L)
                 }
             }
             "player.position" -> {
@@ -272,7 +296,6 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         metadata()
         session.setPlaybackState(state(status,position,mix,book,rate))
         if(status=="stopped" && topic=="player.state") {
-            resumeAfterLoss=false
             stopSelf()
         } else startForeground(ID,notification())
     }
@@ -329,16 +352,15 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
     override fun onAudioFocusChange(change:Int){
         when(change){
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if(status=="playing"){
-                resumeAfterLoss=true
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if(interruption.lose(status=="playing")){
                 transport(2,0,false)
             }
-            AudioManager.AUDIOFOCUS_GAIN -> if(resumeAfterLoss){
-                resumeAfterLoss=false
+            AudioManager.AUDIOFOCUS_GAIN -> if(interruption.gain()){
+                handler.postDelayed(expire,600000L)
                 transport(1,0,false)
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
-                resumeAfterLoss=false
+                cancelResume()
                 abandon()
                 if(status=="playing") transport(2,0,false)
             }
@@ -351,6 +373,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     override fun onDestroy(){
         handler.removeCallbacks(expire)
         instance=null
+        interruption.cancel()
         releaseLocks()
         abandon()
         unregisterReceiver(noisy)
