@@ -13,6 +13,7 @@ mod analysis;
 mod books;
 mod browse;
 mod catalog;
+mod cleanup;
 mod cue_review;
 mod dj_preview;
 mod journal;
@@ -410,6 +411,13 @@ impl LibraryEngine {
             "download" | "downloads" | "remove_download" | "download_path" | "download_finished"
         ) {
             return self.offline(&req, ctx);
+        }
+        if matches!(
+            req.method.as_str(),
+            "cleanup_candidates" | "cleanup_preview" | "cleanup_remove"
+        ) && matches!(&req.origin, Origin::LocalUi)
+        {
+            return self.cleanup(req, ctx).await;
         }
         if req.method == "receive_download" && matches!(req.origin, Origin::LocalUi) {
             return self.receive_download(ctx, req.params).await;
@@ -1194,6 +1202,9 @@ impl Engine for LibraryEngine {
                 "organize_preview",
                 "organize_plan",
                 "receive_download",
+                "cleanup_candidates",
+                "cleanup_preview",
+                "cleanup_remove",
                 "inbox_update",
                 "connect_share",
                 "home",
@@ -1320,7 +1331,10 @@ impl Engine for LibraryEngine {
                 ) {
                     spec.timeout_ms = 300000;
                 }
-                if name == "receive_download" {
+                if matches!(
+                    name,
+                    "receive_download" | "cleanup_preview" | "cleanup_remove"
+                ) {
                     spec.timeout_ms = 120000;
                 }
                 if name.starts_with("dj_") {
