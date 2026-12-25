@@ -39,14 +39,27 @@ async fn provider_selection_and_cancel() {
                 .is_err()
         )
     }
+    for params in [
+        json!({"provider":"fixture","item":url,"destination":"folder"}),
+        json!({"provider":"fixture","item":url,"destination":"lab","folder":"unwanted"}),
+    ] {
+        assert!(dl.run("download", params, &ctx).await.is_err());
+    }
     let job = dl
-        .run("download", json!({"provider":"fixture","item":url}), &ctx)
+        .run(
+            "download",
+            json!({"provider":"fixture","item":url,"destination":"folder","folder":"selected"}),
+            &ctx,
+        )
         .await
         .unwrap();
     assert_eq!(
         dl.run("queue", json!({}), &ctx).await.unwrap()[0]["job"],
         job["job"]
     );
+    let row = dl.run("queue", json!({}), &ctx).await.unwrap();
+    assert_eq!(row[0]["destination"], "folder");
+    assert_eq!(row[0]["folder"], "selected");
     dl.run("cancel", job.clone(), &ctx).await.unwrap();
     let events = fake.events.lock().unwrap();
     assert_eq!(events.len(), 2);
@@ -104,6 +117,36 @@ async fn fake_fetch_and_search() {
     })
     .await
     .unwrap();
+    let job = dl.jobs().remove(0);
+    let request = |offset: u64| json!({"job":job.job,"index":0,"offset":offset});
+    let chunk = dl.run("read_completed", request(8), &ctx).await.unwrap();
+    assert_eq!(chunk["transfer_id"], job.transfer_id);
+    assert_eq!(chunk["name"], "audio_Fixture_01.wav");
+    assert_eq!(chunk["length"], 19);
+    assert_eq!(chunk["data"], "YXVkaW8gYnl0ZXM=");
+    assert_eq!(
+        dl.run("read_completed", request(19), &ctx).await.unwrap()["data"],
+        ""
+    );
+    assert!(dl.run("read_completed", request(20), &ctx).await.is_err());
+    assert!(
+        dl.run(
+            "read_completed",
+            json!({"job":job.job,"index":1,"offset":0}),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        dl.run(
+            "read_completed",
+            json!({"job":job.job,"index":0,"offset":0,"path":"outside"}),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(
         std::fs::read(ctx.data_dir().join("downloads/audio_Fixture_01.wav")).unwrap(),
         b"fixture audio bytes"

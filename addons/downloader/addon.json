@@ -75,9 +75,25 @@
     {
       "name": "download",
       "params": {
-        "type": "object"
+        "type": "object",
+        "required": ["provider", "item"],
+        "properties": {
+          "provider": { "type": "string" },
+          "item": { "type": "string" },
+          "format": { "type": ["string", "null"] },
+          "destination": { "enum": ["downloads", "folder", "library", "lab"] },
+          "folder": { "type": "string", "maxLength": 4096 }
+        }
       },
       "reply": {},
+      "callers": []
+    },
+    {
+      "name": "read_completed",
+      "params": { "type": "object", "required": ["job","index","offset"], "properties": {
+        "job": { "type": "integer" }, "index": { "type": "integer" }, "offset": { "type": "integer" }
+      } },
+      "reply": { "type": "object" },
       "callers": []
     },
     {

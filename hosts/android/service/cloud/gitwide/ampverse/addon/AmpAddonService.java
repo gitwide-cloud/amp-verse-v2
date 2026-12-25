@@ -67,6 +67,10 @@ public final class AmpAddonService extends Service {
             && ("inspect_source".equals(method) || "add_source".equals(method));
     }
 
+    private boolean labImport(JSONObject request) {
+        return "lab".equals(request.optString("engine")) && "import_download".equals(request.optString("method"));
+    }
+
     private byte[] checkedDispatch(byte[] data) {
         if (data == null || data.length > LIMIT) throw new IllegalArgumentException("too_large");
         byte[] result = dispatch(data);
@@ -93,6 +97,16 @@ public final class AmpAddonService extends Service {
                             });
                         }
                     }
+                    if (labImport(request) && getPackageName().endsWith(".lab")) {
+                        if (file.getStatSize() > SourceArchive.AUDIO_LIMIT) throw new IllegalArgumentException();
+                        JSONObject params = request.getJSONObject("params");
+                        try (var input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(file)) {
+                            return SourceArchive.withAudio(getCacheDir(), params.getString("name"), input, path -> {
+                                params.put("path", path);
+                                return checkedDispatch(request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            });
+                        }
+                    }
                     if (!"dj".equals(request.getString("engine")) || !"load_file".equals(request.getString("method")))
                         throw new IllegalArgumentException();
                     request.getJSONObject("params").put("path", "/proc/self/fd/" + file.getFd());
@@ -102,10 +116,10 @@ public final class AmpAddonService extends Service {
             public byte[] call(byte[] data) {
                 checkCaller();
                 if (data == null || data.length > LIMIT) throw new IllegalArgumentException("too_large");
-                if (getPackageName().endsWith(".downloader")) {
+                if (getPackageName().endsWith(".downloader") || getPackageName().endsWith(".lab")) {
                     try {
                         JSONObject request = new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
-                        if (sourceRequest(request)) throw new SecurityException("Select the source in AMP Verse.");
+                        if (sourceRequest(request) || labImport(request)) throw new SecurityException("Select the file in AMP Verse.");
                     } catch (org.json.JSONException invalid) { throw new IllegalArgumentException("Invalid request"); }
                 }
                 return checkedDispatch(data);

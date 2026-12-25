@@ -26,6 +26,8 @@ pub struct Completion {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
+    pub destination: Option<crate::Destination>,
+    pub folder: Option<String>,
     #[serde(default)]
     pub bindings: Vec<Binding>,
     pub title: String,
@@ -47,6 +49,8 @@ pub struct Failure {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default = "transfer_id")]
+    pub transfer_id: String,
     #[serde(default)]
     pub completions: Vec<Completion>,
     pub id: u64,
@@ -59,6 +63,9 @@ pub struct Record {
     pub files: Vec<PathBuf>,
     #[serde(default)]
     pub failures: Vec<Failure>,
+}
+fn transfer_id() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 struct Control {
     cancelled: AtomicBool,
@@ -128,6 +135,9 @@ impl Queue {
                     }
                 }
                 crate::Job {
+                    transfer_id: r.transfer_id.clone(),
+                    destination: r.spec.destination,
+                    folder: r.spec.folder.clone(),
                     job: r.id as u32,
                     title,
                     phase: r.phase.clone(),
@@ -149,6 +159,15 @@ impl Queue {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         serde_json::to_value(inner.items.iter().map(|i| &i.record).collect::<Vec<_>>())
             .unwrap_or_default()
+    }
+    pub(super) fn completed_file(&self, job: u32, index: usize) -> Option<(PathBuf, String)> {
+        let inner = self.inner.lock().ok()?;
+        let r = &inner
+            .items
+            .iter()
+            .find(|item| item.record.id == u64::from(job))?
+            .record;
+        Some((r.files.get(index)?.clone(), r.transfer_id.clone()))
     }
     pub fn completed(&self) -> Vec<PathBuf> {
         self.inner
@@ -242,6 +261,7 @@ impl Queue {
         };
         inner.items.push(Item {
             record: Record {
+                transfer_id: transfer_id(),
                 completions: Vec::new(),
                 id,
                 spec,
