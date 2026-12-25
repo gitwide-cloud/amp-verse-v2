@@ -30,7 +30,7 @@ impl Client {
                 .as_ref()
                 .ok_or_else(missing)?
                 .lock()
-                .map_err(fail)?;
+                .map_err(|_| fail(()))?;
             if p["job"] != job.job {
                 return Err(missing());
             }
@@ -39,7 +39,10 @@ impl Client {
         let key = id(p)?.to_owned();
         let next = if method == "cleanup_preview" {
             if let Some(job) = &self.cleanup.current
-                && matches!(job.lock().map_err(fail)?.state, "checking" | "removing")
+                && matches!(
+                    job.lock().map_err(|_| fail(()))?.state,
+                    "checking" | "removing"
+                )
             {
                 return Err(ApiError::new(ErrorCode::Busy, "A book is being checked."));
             }
@@ -65,7 +68,7 @@ impl Client {
         } else {
             let next = self.cleanup.current.clone().ok_or_else(missing)?;
             {
-                let mut job = next.lock().map_err(fail)?;
+                let mut job = next.lock().map_err(|_| fail(()))?;
                 if method != "cleanup_remove"
                     || p["confirm"] != true
                     || job.key != key
@@ -80,7 +83,7 @@ impl Client {
             }
             next
         };
-        let reply = next.lock().map_err(fail)?.status();
+        let reply = next.lock().map_err(|_| fail(()))?.status();
         self.cleanup.current = Some(next.clone());
         let c = c.clone();
         let gate = self.queue.clone();
@@ -210,7 +213,7 @@ async fn verify(c: &Ctx, key: &str, job: &Arc<Mutex<Job>>) -> R<Option<String>> 
                 .checked_add(n as u64)
                 .filter(|n| *n <= total)
                 .ok_or_else(bad)?;
-            job.lock().map_err(fail)?.checked = got;
+            job.lock().map_err(|_| fail(()))?.checked = got;
         }
         let hash: [u8; 32] = sum.finalize().into();
         digest.update(hash);
@@ -220,7 +223,7 @@ async fn verify(c: &Ctx, key: &str, job: &Arc<Mutex<Job>>) -> R<Option<String>> 
         return Err(bad());
     }
     let signature = format!("{:x}", digest.finalize());
-    let approved = job.lock().map_err(fail)?.approved.clone();
+    let approved = job.lock().map_err(|_| fail(()))?.approved.clone();
     if approved.is_none() {
         return Ok(Some(signature));
     }
