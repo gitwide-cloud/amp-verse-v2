@@ -126,7 +126,12 @@ pub(super) fn run(index: &Index, c: &Ctx, req: &Request) -> Result<Value, ApiErr
         .and_then(Path::file_name)
         .and_then(|s| s.to_str())
         .ok_or_else(bad)?;
-    if paths(c, addon, token)? != p["stems"] {
+    let expected = paths(c, addon, token)?;
+    if p["stems"].as_object().map(|m| m.len()) != Some(PARTS.len())
+        || PARTS.iter().any(|name| {
+            expected[name].as_str().map(Path::new) != p["stems"][name].as_str().map(Path::new)
+        })
+    {
         return Err(bad());
     }
     let dest = record(c, id);
@@ -197,7 +202,13 @@ mod tests {
             req.params["stems"][part] = json!(f);
         }
         run(&e.index, &ctx, &req).unwrap();
-        assert_eq!(saved(&ctx, l).unwrap(), req.params["stems"]);
+        let saved_paths = saved(&ctx, l).unwrap();
+        for name in PARTS {
+            assert_eq!(
+                Path::new(saved_paths[name].as_str().unwrap()),
+                Path::new(req.params["stems"][name].as_str().unwrap())
+            );
+        }
         req.params["stems"]["bass"] = json!(original);
         assert!(run(&e.index, &ctx, &req).is_err());
         fs::write(&original, [tone(550.), vec![0; 4]].concat()).unwrap();
