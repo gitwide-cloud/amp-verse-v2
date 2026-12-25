@@ -126,6 +126,7 @@
     checking = false
   }
   async function addSource() {
+    if (android) return
     try {
       await call('downloader', 'add_source', { path: srcPath.trim() })
       const name = review?.name ?? ''
@@ -446,27 +447,44 @@
       onkeydown={e => e.key === 'Enter' && !checking && srcPath.trim() && checkSource()} />
   {/if}
   {#if sourceError}<p role="alert">{sourceError}</p>{/if}
-  <p class="fine">A source is a program. It runs with your permissions on this computer. Add sources only from people you trust, or read the code first.</p>
+  {#if android}
+    <p class="fine">You can inspect a source on Android. This version cannot run Python scripts or desktop programs.</p>
+  {:else}
+    <p class="fine">A source is a program. It runs with your permissions on this computer. Add sources only from people you trust, or read the code first.</p>
+  {/if}
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (adding = 'menu')}>Back</button>
     <button class="amp-btn primary" disabled={!srcPath.trim() || picking || checking} onclick={checkSource}>{checking ? 'Checking…' : 'Check source'}</button>
   {/snippet}
 </Dialog>
 
-<Dialog open={!!review} title={review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
+<Dialog open={!!review} title={android ? review?.name ?? 'Source details' : review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
   {#if review}
     {@const r = review}
     {#if r.description}<p>{r.description}</p>{/if}
     <dl class="facts">
       <dt>Sites</dt><dd>{r.hosts.includes('*') ? 'Any link' : r.hosts.join(', ')}</dd>
-      <dt>Runs as</dt><dd>{r.runtime === 'python' ? 'A Python script, with AMP Verse\'s own Python' : 'A program on this computer'}</dd>
+      <dt>Runs as</dt>
+      {#if android}
+        <dd>{r.runtime === 'python' ? 'Python script' : 'Desktop program'}</dd>
+      {:else}
+        <dd>{r.runtime === 'python' ? "A Python script, with AMP Verse's own Python" : 'A program on this computer'}</dd>
+      {/if}
       <dt>Size</dt><dd>{r.files} {r.files === 1 ? 'file' : 'files'} · {kb(r.size)}</dd>
     </dl>
-    <p class="fine">It can do anything you can on this computer. Only add it if you trust where it came from.</p>
+    {#if android}
+      <p role="status">This source passed inspection. {r.runtime === 'python' ? 'It needs a Python runtime, which this Android app does not include.' : 'It needs a compatible desktop runtime. Android cannot run this program.'} Import it in Downloader on a compatible computer.</p>
+    {:else}
+      <p class="fine">It can do anything you can on this computer. Only add it if you trust where it came from.</p>
+    {/if}
   {/if}
   {#snippet actions()}
-    <button class="amp-btn" onclick={() => (review = null)}>Cancel</button>
-    <button class="amp-btn primary" onclick={addSource}>Add source</button>
+    {#if android}
+      <button class="amp-btn" onclick={() => { review = null; adding = null; srcPath = '' }}>Close</button>
+    {:else}
+      <button class="amp-btn" onclick={() => (review = null)}>Cancel</button>
+      <button class="amp-btn primary" onclick={addSource}>Add source</button>
+    {/if}
   {/snippet}
 </Dialog>
 
