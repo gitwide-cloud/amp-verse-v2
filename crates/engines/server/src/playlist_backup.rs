@@ -1,0 +1,563 @@
+//! Signed, media-authorized playlist snapshots. No audio bytes or client paths.
+use super::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+const CAP: usize = 16 * 1024 * 1024;
+const CHUNK: usize = 256 * 1024;
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+fn id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 512
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":-._".contains(&b))
+}
+fn label(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    id: String,
+    name: String,
+    kind: String,
+    visibility: String,
+    options: Options,
+    song_ids: Vec<String>,
+    public_song_ids: Vec<String>,
+    filters: Vec<Rule>,
+    #[serde(rename = "crate")]
+    group: Option<Group>,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Options {
+    shuffle: bool,
+    repeat: String,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, tag = "type")]
+enum Rule {
+    Number {
+        field: String,
+        min: f64,
+        max: f64,
+    },
+    Text {
+        field: String,
+        terms: String,
+        exact: bool,
+    },
+    Flag {
+        field: String,
+        value: bool,
+    },
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    entries: Vec<Entry>,
+    played: std::collections::BTreeMap<String, u32>,
+    play_limit: u32,
+    auto_reset: String,
+    last_reset: Option<i64>,
+    remaining: usize,
+    total: usize,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, tag = "type")]
+enum Entry {
+    Song { id: String },
+    Playlist { id: String },
+}
+impl Document {
+    fn valid(&self) -> bool {
+        if !id(&self.id)
+            || !label(&self.name)
+            || !matches!(self.kind.as_str(), "crate" | "smart" | "playlist")
+            || !matches!(self.visibility.as_str(), "private" | "unlisted" | "public")
+            || !matches!(self.options.repeat.as_str(), "off" | "all" | "one")
+            || (self.kind == "crate") != self.group.is_some()
+            || (self.kind != "smart" && !self.filters.is_empty())
+            || self.song_ids.len() > 100_000
+            || !self.song_ids.iter().all(|s| id(s))
+            || self.filters.len() > 256
+            || self.filters.iter().any(|f| match f {
+                Rule::Text { field, terms, .. } => {
+                    !id(field) || terms.len() > 4096 || terms.chars().any(char::is_control)
+                }
+                Rule::Flag { field, .. } | Rule::Number { field, .. } => !id(field),
+            })
+            || self.group.as_ref().is_some_and(|g| {
+                g.entries.len() > 100_000
+                    || !g.played.keys().all(|s| id(s))
+                    || !matches!(g.auto_reset.as_str(), "Off" | "WhenFinished" | "NextDay")
+                    || g.entries.iter().any(|e| match e {
+                        Entry::Song { id: s } | Entry::Playlist { id: s } => !id(s),
+                    })
+            })
+        {
+            return false;
+        }
+        if self.visibility != "public" {
+            return self.public_song_ids.is_empty();
+        }
+        let members = self.song_ids.iter().collect::<HashSet<_>>();
+        self.public_song_ids.len() <= 100_000
+            && self.public_song_ids.iter().all(|s| members.contains(s))
+    }
+}
+fn documents(raw: &[u8]) -> Result<Vec<Document>> {
+    if raw.len() > CAP {
+        return Err(bad());
+    }
+    let docs: Vec<Document> = serde_json::from_slice(raw).map_err(|_| bad())?;
+    let mut ids = HashSet::new();
+    if docs.len() > 4096 || docs.iter().any(|d| !d.valid() || !ids.insert(&d.id)) {
+        return Err(bad());
+    }
+    Ok(docs)
+}
+fn store(ctx: &Ctx, device: &str, create: bool) -> Result<Option<Connection>> {
+    if !hex(device) {
+        return Err(bad());
+    }
+    let root = ctx.data_dir().join("device-playlists");
+    if create {
+        fs::create_dir_all(&root).map_err(|_| failed())?;
+    }
+    if !root.exists() && !create {
+        return Ok(None);
+    }
+    if !root
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_dir())
+    {
+        return Err(failed());
+    }
+    let file = root.join(format!("{device}.sqlite3"));
+    match file.symlink_metadata() {
+        Ok(m) if !m.file_type().is_file() => return Err(failed()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+        }
+        Err(_) => return Err(failed()),
+        _ => {}
+    }
+    let db = Connection::open(file).map_err(|_| failed())?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS versions(hash TEXT PRIMARY KEY, body BLOB NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS current(singleton INTEGER PRIMARY KEY CHECK(singleton=1),hash TEXT NOT NULL,updated INTEGER NOT NULL);").map_err(|_|failed())?;
+    Ok(Some(db))
+}
+fn save(ctx: &Ctx, device: &str, raw: &[u8]) -> Result<Value> {
+    let count = documents(raw)?.len();
+    let key = digest(raw);
+    let mut db = store(ctx, device, true)?.ok_or_else(failed)?;
+    let tx = db.transaction().map_err(|_| failed())?;
+    let changed = tx
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM current WHERE hash=?1)",
+            [&key],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|_| failed())?;
+    if changed {
+        let size: u64 = tx
+            .query_row(
+                "SELECT COALESCE(sum(length(body)),0) FROM versions WHERE hash!=?1",
+                [&key],
+                |r| r.get(0),
+            )
+            .map_err(|_| failed())?;
+        if size + raw.len() as u64 > 256 * 1024 * 1024 {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "This device's playlist backup storage is full.",
+            ));
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO versions VALUES(?1,?2,?3)",
+            params![key, raw, now()],
+        )
+        .map_err(|_| failed())?;
+        tx.execute("INSERT INTO current VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET hash=excluded.hash,updated=excluded.updated",params![key,now()]).map_err(|_|failed())?;
+    }
+    tx.commit().map_err(|_| failed())?;
+    Ok(json!({"playlists":count,"bytes":raw.len(),"changed":changed}))
+}
+#[derive(Default)]
+pub(super) struct Transfers(HashMap<String, (String, Vec<u8>, std::time::Instant)>);
+impl Transfers {
+    pub(super) fn accept(&mut self, ctx: &Ctx, owner: &str, p: &Value) -> Result<Value> {
+        let key = p["hash"].as_str().filter(|s| hex(s)).ok_or_else(bad)?;
+        let size = p["size"]
+            .as_u64()
+            .filter(|s| (2..=CAP as u64).contains(s))
+            .ok_or_else(bad)? as usize;
+        let offset = p["offset"]
+            .as_u64()
+            .filter(|n| *n < size as u64)
+            .ok_or_else(bad)? as usize;
+        let data = STANDARD
+            .decode(
+                p["data"]
+                    .as_str()
+                    .filter(|s| s.len() <= CHUNK.div_ceil(3) * 4)
+                    .ok_or_else(bad)?,
+            )
+            .map_err(|_| bad())?;
+        if data.len() != CHUNK.min(size - offset) {
+            return Err(bad());
+        }
+        self.0.retain(|_, (_, _, at)| at.elapsed().as_secs() < 120);
+        if offset == 0 {
+            if self.0.len() >= 4 && !self.0.contains_key(owner) {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "Please retry playlist backup.",
+                ));
+            }
+            self.0.insert(
+                owner.into(),
+                (key.to_owned(), vec![], std::time::Instant::now()),
+            );
+        }
+        let (expected, raw, at) = self.0.get_mut(owner).ok_or_else(bad)?;
+        if expected != key || raw.len() != offset {
+            return Err(bad());
+        }
+        raw.extend_from_slice(&data);
+        *at = std::time::Instant::now();
+        if raw.len() < size {
+            return Ok(json!({"offset":raw.len()}));
+        }
+        let (_, raw, _) = self.0.remove(owner).ok_or_else(bad)?;
+        if digest(&raw) != key {
+            return Err(bad());
+        }
+        save(ctx, owner, &raw)
+    }
+}
+
+fn current(ctx: &Ctx, owner: &str) -> Result<Vec<Document>> {
+    let Some(db) = store(ctx, owner, false)? else {
+        return Ok(vec![]);
+    };
+    let body: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT body FROM versions JOIN current USING(hash)",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| failed())?;
+    match body {
+        Some(raw) => documents(&raw),
+        None => Ok(vec![]),
+    }
+}
+fn mapped(ctx: &Ctx, owner: &str, source: &str, ids: &[String]) -> Result<Vec<Option<String>>> {
+    let path = ctx.data_dir().join("uploads.sqlite3");
+    let mut linked = HashMap::new();
+    if path.exists() {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| failed())?;
+        if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_links')",[],|r|r.get::<_,bool>(0)).map_err(|_|failed())?{
+            let mut stmt=db.prepare("SELECT local_id,song FROM backup_links WHERE device=?1").map_err(|_|failed())?;
+            let mut rows=stmt.query([owner]).map_err(|_|failed())?;
+            let keys=ids.iter().collect::<HashSet<_>>();
+            while let Some(row)=rows.next().map_err(|_|failed())?{
+                let key:String=row.get(0).map_err(|_|failed())?;
+                if keys.contains(&key){linked.insert(key,row.get::<_,String>(1).map_err(|_|failed())?);}
+            }
+        }
+    }
+    let prefix = format!("server:{source}:");
+    Ok(ids
+        .iter()
+        .map(|local| {
+            local
+                .strip_prefix(&prefix)
+                .filter(|_| !source.is_empty())
+                .map(str::to_owned)
+                .or_else(|| linked.get(local).cloned())
+        })
+        .collect())
+}
+impl Server {
+    pub(super) async fn send_playlists(&self, ctx: &Ctx) -> Result<Value> {
+        let docs = ok(ctx.ask("playlists", "backup_snapshot", json!({})).await)?;
+        let raw = serde_json::to_vec(&docs).map_err(|_| failed())?;
+        documents(&raw)?;
+        let hash = digest(&raw);
+        for (i, part) in raw.chunks(CHUNK).enumerate() {
+            let offset = i * CHUNK;
+            let ack=self.send(ctx,"playlist_backup",json!({"offset":offset,"size":raw.len(),"hash":hash,"data":STANDARD.encode(part)})).await?;
+            if offset + part.len() == raw.len() {
+                if ack["bytes"] != raw.len() || !ack["changed"].is_boolean() {
+                    return Err(failed());
+                }
+                return Ok(ack);
+            }
+            if ack["offset"] != offset + part.len() {
+                return Err(failed());
+            }
+        }
+        Err(bad())
+    }
+    pub(super) fn device_playlists(
+        &mut self,
+        ctx: &Ctx,
+        viewer: Option<&str>,
+        p: &Value,
+    ) -> Result<Value> {
+        let target = p
+            .get("device")
+            .map(|v| v.as_str().ok_or_else(bad))
+            .transpose()?
+            .or(viewer)
+            .ok_or_else(bad)?;
+        let wanted = p
+            .get("id")
+            .map(|v| v.as_str().ok_or_else(bad))
+            .transpose()?;
+        let offset = p["offset"].as_u64().unwrap_or(0).min(1_000_000) as usize;
+        let limit = p["limit"].as_u64().unwrap_or(100).clamp(1, 200) as usize;
+        let all = target == "public";
+        let owners = if all {
+            if wanted.is_some() {
+                return Err(bad());
+            }
+            self.registry()?
+                .devices()
+                .as_array()
+                .ok_or_else(failed)?
+                .iter()
+                .filter(|v| v["media_access"] == true && v["revoked"] == false)
+                .filter_map(|v| v["id"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        } else {
+            if !hex(target) || viewer.is_some() && !self.registry()?.controller_media(target)? {
+                return Err(denied());
+            }
+            vec![target.to_string()]
+        };
+        let mut items = vec![];
+        let mut total = 0;
+        for owner in owners {
+            let private = !all && viewer.is_none_or(|v| v == owner);
+            for d in current(ctx, &owner)? {
+                if !private && d.visibility != "public" {
+                    continue;
+                }
+                let mut row = json!({"device":owner,"id":d.id,"kind":d.kind,"name":d.name,"visibility":d.visibility});
+                if let Some(wanted) = wanted {
+                    if d.id != wanted {
+                        continue;
+                    }
+                    let source = self
+                        .listener
+                        .as_ref()
+                        .map(|l| digest(l.certificate.as_bytes()))
+                        .unwrap_or_default();
+                    let local = if private {
+                        &d.song_ids
+                    } else {
+                        &d.public_song_ids
+                    };
+                    let songs = mapped(ctx, &owner, &source, local)?;
+                    if private {
+                        row["filters"] = json!(d.filters);
+                        row["options"] = json!(d.options);
+                        row["crate"] = json!(d.group);
+                        row["local_ids"] =
+                            json!(local.iter().skip(offset).take(limit).collect::<Vec<_>>());
+                        row["total"] = json!(songs.len());
+                        row["song_ids"] = json!(
+                            songs
+                                .into_iter()
+                                .skip(offset)
+                                .take(limit)
+                                .collect::<Vec<_>>()
+                        );
+                    } else {
+                        let songs = songs.into_iter().flatten().collect::<Vec<_>>();
+                        row["total"] = json!(songs.len());
+                        row["song_ids"] = json!(
+                            songs
+                                .into_iter()
+                                .skip(offset)
+                                .take(limit)
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    if serde_json::to_vec(&row).map_err(|_| failed())?.len() > 850000 {
+                        return Err(ApiError::new(
+                            ErrorCode::BadParams,
+                            "The playlist details exceed the device message limit.",
+                        ));
+                    }
+                    return Ok(row);
+                }
+                if total >= offset && items.len() < limit {
+                    items.push(row);
+                }
+                total += 1;
+            }
+        }
+        if wanted.is_some() {
+            return Err(ApiError::new(ErrorCode::NotFound, "Playlist unavailable."));
+        }
+        Ok(json!({"items":items,"total":total}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    fn doc(n: &str, visibility: &str) -> Value {
+        json!({"id":n,"name":n,"kind":"playlist","visibility":visibility,"song_ids":["a","b","a"],"public_song_ids":if visibility=="public"{json!(["a","a"])}else{json!([])},"options":{"shuffle":false,"repeat":"off"},"filters":[],"crate":null})
+    }
+    fn packet(raw: &[u8]) -> Value {
+        json!({"hash":digest(raw),"size":raw.len(),"offset":0,"data":STANDARD.encode(raw)})
+    }
+    #[tokio::test]
+    async fn playlist_backup_is_per_device_signed_private_and_never_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(FakeCore::default()).ctx("server".parse().unwrap(), dir.path().into());
+        let mut host = Server::new(true);
+        host.auth = Some(auth::Auth::open(dir.path()).unwrap());
+        let first = auth::device_key().unwrap();
+        let second = auth::device_key().unwrap();
+        let mut enroll = |k: &SigningKey| {
+            host.registry()
+                .unwrap()
+                .register(
+                    &STANDARD.encode(k.verifying_key().to_bytes()),
+                    Some("Test"),
+                    now(),
+                )
+                .unwrap()
+        };
+        let a = enroll(&first);
+        let b = enroll(&second);
+        let addr = "127.0.0.1:18791".parse().unwrap();
+        let send = |data: &[u8]| auth::sign(&first, &a, "playlist_backup", packet(data), now());
+        let browse = |p: Value| auth::sign(&second, &b, "device_playlists", p, now());
+        let data = serde_json::to_vec(&vec![
+            doc("p", "public"),
+            doc("u", "unlisted"),
+            doc("secret", "private"),
+        ])
+        .unwrap();
+        assert_eq!(
+            host.incoming(&ctx, addr, &send(&data)).await.unwrap()["changed"],
+            true
+        );
+        assert_eq!(
+            host.incoming(&ctx, addr, &send(&data)).await.unwrap()["changed"],
+            false
+        );
+        let raw2 = serde_json::to_vec(&vec![doc("own", "private")]).unwrap();
+        save(&ctx, &b, &raw2).unwrap();
+        assert_eq!(current(&ctx, &b).unwrap().len(), 1);
+        assert_eq!(current(&ctx, &a).unwrap().len(), 3);
+        let conn = Connection::open(ctx.data_dir().join("uploads.sqlite3")).unwrap();
+        conn.execute_batch("CREATE TABLE backup_links(device TEXT,local_id TEXT,song TEXT,PRIMARY KEY(device,local_id))").unwrap();
+        for (device, song) in [(&a, "S1"), (&b, "S2")] {
+            conn.execute(
+                "INSERT INTO backup_links VALUES(?1,'a',?2)",
+                params![device, song],
+            )
+            .unwrap();
+        }
+        let own = host
+            .device_playlists(&ctx, Some(&a), &json!({"id":"secret"}))
+            .unwrap();
+        assert_eq!(own["local_ids"], json!(["a", "b", "a"]));
+        assert_eq!(own["song_ids"], json!(["S1", null, "S1"]));
+        let shared = host
+            .incoming(&ctx, addr, &browse(json!({"device":"public"})))
+            .await
+            .unwrap();
+        assert_eq!(shared["total"], 1);
+        for key in ["secret", "u"] {
+            assert!(
+                host.incoming(&ctx, addr, &browse(json!({"device":a,"id":key})))
+                    .await
+                    .is_err()
+            );
+        }
+        let public = host
+            .incoming(&ctx, addr, &browse(json!({"device":a,"id":"p"})))
+            .await
+            .unwrap();
+        assert_eq!(public["song_ids"], json!(["S1", "S1"]));
+        assert!(public.get("local_ids").is_none() && public.get("filters").is_none());
+        let mut invalid = doc("other", "public");
+        invalid["path"] = json!("unsafe");
+        assert!(
+            host.incoming(&ctx, addr, &send(&serde_json::to_vec(&[invalid]).unwrap()))
+                .await
+                .is_err()
+        );
+        assert_eq!(current(&ctx, &a).unwrap().len(), 3);
+        assert!(
+            host.incoming(&ctx, "203.0.113.1:12".parse().unwrap(), &send(&data))
+                .await
+                .is_err()
+        );
+        host.registry()
+            .unwrap()
+            .set_controller_media(&b, false)
+            .unwrap();
+        assert!(
+            host.incoming(&ctx, addr, &browse(json!({"device":"public"})))
+                .await
+                .is_err()
+        );
+        assert!(host.incoming(&ctx, addr, &send(b"[]")).await.is_ok());
+        let conn = store(&ctx, &a, false).unwrap().unwrap();
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM versions", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            2
+        );
+        host.registry().unwrap().revoke(&a).unwrap();
+        assert!(host.incoming(&ctx, addr, &send(&data)).await.is_err());
+    }
+    #[test]
+    fn playlist_backup_chunks_are_checked_before_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(FakeCore::default()).ctx("server".parse().unwrap(), dir.path().into());
+        let owner = "a".repeat(64);
+        let mut transfers = Transfers::default();
+        let mut record = doc("smart", "private");
+        record["kind"] = json!("smart");
+        record["filters"] = json!([{"type":"Flag","field":"Analyzed","value":true}]);
+        record["song_ids"] = json!(vec!["abcdef"; 40000]);
+        let data = serde_json::to_vec(&[record]).unwrap();
+        let part = |offset: usize| json!({"hash":digest(&data),"offset":offset,"size":data.len(),"data":STANDARD.encode(&data[offset..(offset+CHUNK).min(data.len())])});
+        transfers.accept(&ctx, &owner, &part(0)).unwrap();
+        assert!(current(&ctx, &owner).unwrap().is_empty());
+        assert!(
+            transfers
+                .accept(&ctx, &"b".repeat(64), &part(CHUNK))
+                .is_err()
+        );
+        transfers.accept(&ctx, &owner, &part(CHUNK)).unwrap();
+        assert_eq!(current(&ctx, &owner).unwrap()[0].song_ids.len(), 40000);
+    }
+}

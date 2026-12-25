@@ -1,3 +1,4 @@
+mod backup;
 mod circle;
 mod crates;
 mod dj_import;
@@ -720,6 +721,14 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
             .await
             .map_err(|_| failed())?;
     }
+    if req.method == "backup_snapshot"
+        && !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server")
+    {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "Only Server can request a playlist backup.",
+        ));
+    }
     if req.method == "receive_partner" {
         if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
             return Err(bad());
@@ -754,6 +763,9 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     let roots = tokio::task::spawn_blocking(move || engine.folders(&context, roots))
         .await
         .map_err(|_| failed())??;
+    if req.method == "backup_snapshot" {
+        return backup::snapshot(ctx, roots).await;
+    }
     let audience = match &req.origin {
         Origin::Addon { id }
             if req.method == "list" || matches!(id.as_str(), "remote" | "discord") =>
@@ -842,6 +854,8 @@ impl Engine for Playlists {
                 "create_smart",
                 "create_crate",
                 "preview_source","import_source","source_arrived","source_wanted",
+
+                "backup_snapshot",
                 "receive_partner",
 "dj_plan_list","dj_apply_list",
                 "crate_add_playlist",
@@ -856,7 +870,7 @@ impl Engine for Playlists {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
-                if matches!(name,"receive_partner"|"dj_plan_list"|"dj_apply_list"){ spec.allowed=vec![OriginKind::Engine]; }
+
                 if name == "list" {
                     spec.allowed.push(OriginKind::Addon);
                     spec.permission=Some("playlists.read".into());
@@ -878,6 +892,8 @@ impl Engine for Playlists {
                         reply_example:json!({}),
                     });
                 }
+
+                if matches!(name,"receive_partner"|"dj_plan_list"|"dj_apply_list"|"backup_snapshot"){ spec.allowed=vec![OriginKind::Engine]; }
                 if name == "get" {
                     spec.allowed.push(OriginKind::Addon);
                     spec.permission=Some("playlists.read".into());

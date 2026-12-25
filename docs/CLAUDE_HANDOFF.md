@@ -100,3 +100,9 @@ In `Analysis.svelte`, keep the full length returned by `genius.queue {}` before 
 Only the active row can have `stage: "uploading"` and `bytes_sent`, `bytes_total`. Display the percentage for that row. Pending phone jobs and submitted jobs waiting on the server use `queued`. Active server analysis reports `running`. Keep the title cache on progress changes instead of refetching 30 song details, setup status and learning data for each byte update. The `genius.progress` event includes id, stage, state, done (settled items), total, and for active steps current_title. On terminal `failed`, surface message and code next to that song and retain the error until dismissed or retried. Terminal rows leave the queue. `done` is per song. Refresh counts when the batch changes.
 
 Uploads here are temporary analysis inputs with a 128 MiB limit. The server deletes inputs after processing. Never present these events as durable music backups.
+
+### Paired playlist backup and browsing
+
+Library schedules backup in the background. A paired client can call `server.device_playlists {}` for its own list, including private and unlisted items. Pass `{"device":"public"}` for public playlists from devices that still have media access. For details use `{"device":"<owner ID>","id":"<playlist ID>"}` with the owner returned on the list row. The server's local UI must specify the device. Paginate both calls with offset (default 0) and limit (default 100, maximum 200).
+
+List results have items and total. Each item has device, id, kind, name and visibility. Details add song_ids in playback order and total. Owner details include matching local_ids, filters, options and crate state. A null song ID means the server has no matching music yet. Other devices get only public mapped membership, without private metadata. Do not treat these snapshots as permission to edit the source or delete music. Restore actions and a version chooser are separate work.

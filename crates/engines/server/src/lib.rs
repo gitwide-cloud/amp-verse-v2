@@ -30,6 +30,8 @@ mod partner_screen;
 #[cfg(not(target_os = "android"))]
 mod partner_send;
 mod stream_variant;
+
+mod playlist_backup;
 mod web_ca;
 mod web_grants;
 mod web_server;
@@ -119,6 +121,8 @@ impl Drop for Listener {
 #[derive(Default)]
 pub struct Server {
     media: transport::media::Media,
+
+    playlist_transfers: playlist_backup::Transfers,
     uploads: music_upload::Uploads,
     launcher_previous: Value,
     boot: Option<std::time::Instant>,
@@ -580,6 +584,20 @@ impl Server {
             return self.desktop_exchange(ctx, &device, method, p).await;
         }
         let role = self.registry()?.controller(&device)?;
+        if matches!(method, "playlist_backup" | "device_playlists") {
+            if !local
+                || !self.host
+                || role.is_none()
+                || !self.registry()?.controller_media(&device)?
+            {
+                return Err(denied());
+            }
+            return if method == "playlist_backup" {
+                self.playlist_transfers.accept(ctx, &device, &p)
+            } else {
+                self.device_playlists(ctx, Some(&device), &p)
+            };
+        }
         if method == "bookshelf" {
             if !self.host
                 || (role.is_some() && !self.registry()?.controller_media(&device)?)
@@ -925,6 +943,8 @@ impl Server {
                             | "ui_session"
                             | "stream"
                             | "bookshelf"
+                            | "playlist_backup"
+                            | "device_playlists"
                             | "genius_request"
                             | "key_status"
                             | "shared_keys"
@@ -1005,7 +1025,11 @@ impl Server {
             && caller == "library"
             && matches!(
                 m,
-                "catalog_source" | "fetch_catalog" | "upload_song" | "upload_result"
+                "catalog_source"
+                    | "fetch_catalog"
+                    | "upload_song"
+                    | "upload_result"
+                    | "backup_playlists"
             )
         {
             use sha2::{Digest, Sha256};
@@ -1017,7 +1041,7 @@ impl Server {
             if p["source"] != source {
                 return Err(denied());
             }
-            if m == "upload_song" {
+            if matches!(m, "upload_song" | "backup_playlists") {
                 #[cfg(target_os = "android")]
                 if MOBILE_VAULT
                     .get()
@@ -1026,6 +1050,9 @@ impl Server {
                     != Some("wifi")
                 {
                     return Err(denied());
+                }
+                if m == "backup_playlists" {
+                    return self.send_playlists(ctx).await;
                 }
                 return self
                     .upload_checked(
@@ -1210,6 +1237,8 @@ impl Server {
                 Ok(Value::Null)
             }
             "upload_song" if !self.host => self.upload_song(ctx, parse(p)?).await,
+            "device_playlists" if self.host => self.device_playlists(ctx, None, &p),
+            "device_playlists" => self.send(ctx, m, p).await,
             "uploads" if self.host => music_upload::list(ctx, parse(p)?),
             "delete_upload" if self.host => music_upload::delete(ctx, parse(p)?).await,
             "upload_song" | "uploads" | "delete_upload" => Err(denied()),
@@ -1433,6 +1462,8 @@ impl Engine for Server {
             methods: [
                 "desktop_host",
                 "upload_song",
+                "backup_playlists",
+                "device_playlists",
                 "upload_result",
                 "bookshelf",
                 "uploads",
@@ -1542,10 +1573,10 @@ impl Engine for Server {
                 if m == "upload_song" {
                     s.allowed.push(OriginKind::Engine);
                 }
-                if m == "upload_result" {
+                if matches!(m, "upload_result" | "backup_playlists") {
                     s.allowed = vec![OriginKind::Engine];
                 }
-                s.timeout_ms = if m == "upload_song" {
+                s.timeout_ms = if matches!(m, "upload_song" | "backup_playlists") {
                     600000
                 } else if m == "discover" && !cfg!(target_os = "android") {
                     4000
