@@ -125,3 +125,23 @@ fn pdf_headings_repeated_edges_and_small_notes() {
         assert!(full.text.contains(s))
     }
 }
+
+#[test]
+fn oversized_text_references_and_expanded_xml_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("huge.txt");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(MAX_TEXT as u64 + 1)
+        .unwrap();
+    assert!(extract(&path, true).is_err());
+    let data = archive(&[(
+        "word/document.xml",
+        "<document><p><t>test</t></p></document>",
+    )]);
+    let mut zip = Package::open(data).unwrap();
+    zip.left = 10;
+    assert!(zip.read("word/document.xml").is_err());
+    assert!(resolve("dir/a", &"x".repeat(4096)).is_err());
+    assert!(parse(&format!("{}test{}", "<p>".repeat(70), "</p>".repeat(70))).is_err());
+}

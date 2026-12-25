@@ -23,6 +23,7 @@ windows={version="0.62.2",features=["Media_MediaProperties","Media_Transcoding",
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 zip={version="9.10",default-features=false,features=["deflate"]}
+image={version="0.25",default-features=false,features=["jpeg","png"]}
 roxmltree="0.21"
 base64="0.22"
 opus="0.3.1"

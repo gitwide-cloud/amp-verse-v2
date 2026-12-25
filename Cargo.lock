@@ -444,6 +444,7 @@ dependencies = [
  "audiopus_sys",
  "base64 0.22.1",
  "hound",
+ "image",
  "lopdf",
  "opus",
  "rand 0.8.8",
