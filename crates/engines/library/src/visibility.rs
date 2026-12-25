@@ -1,4 +1,51 @@
 use super::*;
+#[path = "../../../audio_id.rs"]
+mod audio_id;
+fn have(index: &Index, remote: &[Value]) -> Result<Value, ApiError> {
+    if remote.len() > 1000 {
+        return Err(bad());
+    }
+    let mut result = vec!["no"; remote.len()];
+
+    let mut ids = vec![];
+    for (i, item) in remote.iter().enumerate() {
+        if let Ok(id) = parse::<audio_id::AudioId>(item["audio_id"].clone()) {
+            ids.push((i, id, item["audio_hash"].as_u64()));
+        }
+    }
+    for (i, track) in index.library.tracks.iter().enumerate() {
+        if index.privacy.level(&index.locations[i]) == Visibility::Private {
+            continue;
+        }
+        let ext = &track.preparation.extensions;
+        let hash = ext.get("audio_hash").and_then(Value::as_u64);
+        if ids.is_empty() {
+            continue;
+        }
+        if let Some(local) = ext
+            .get("audio_id")
+            .and_then(|v| parse::<audio_id::AudioId>(v.clone()).ok())
+        {
+            for (slot, id, other) in &ids {
+                if hash
+                    .zip(*other)
+                    .is_some_and(|(a, b)| (a ^ b).count_ones() > 16)
+                {
+                    continue;
+                }
+                if result[*slot] == "same" || local.duration_ms.abs_diff(id.duration_ms) > 125000 {
+                    continue;
+                }
+                match audio_id::match_audio(&local, id) {
+                    audio_id::Match::Version => result[*slot] = "same",
+                    audio_id::Match::Recording => result[*slot] = "other_version",
+                    audio_id::Match::None => {}
+                }
+            }
+        }
+    }
+    Ok(json!(result))
+}
 use std::fs;
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Policy {
@@ -41,6 +88,49 @@ impl Policy {
 impl LibraryEngine {
     // Server chooses the audience from authenticated peer state. Remote requests
     // never supply home privileges or request a local filesystem path.
+    pub(super) fn partner_summary(&self, p: Value) -> Result<Value, ApiError> {
+        if let Some(rows) = p["compare"].as_array() {
+            return have(&self.index, rows);
+        }
+        if let Some(id) = p["id"].as_str() {
+            let i = self.index.lookup(id)?;
+            let loc = &self.index.locations[i];
+            let level = self.index.privacy.level(loc);
+            if level == Visibility::Private {
+                return Err(missing());
+            }
+            let row = self.index.row(i);
+            return Ok(
+                json!({"id":id,"visibility":level,"title":row.title,"artist":row.artist.unwrap_or_default(),"size":loc.size}),
+            );
+        }
+        if let Some(values) = p["ids"].as_array() {
+            if values.len() > 20000 {
+                return Err(bad());
+            }
+            let mut bytes = 0u64;
+            let mut ids = vec![];
+            for id in values.iter().filter_map(Value::as_str) {
+                if let Ok(i) = self.index.lookup(id) {
+                    let loc = &self.index.locations[i];
+                    if self.index.privacy.level(loc) == Visibility::Public {
+                        bytes = bytes.saturating_add(loc.size);
+                        ids.push(id);
+                    }
+                }
+            }
+            return Ok(json!({"songs":ids.len(),"bytes":bytes,"ids":ids}));
+        }
+        let mut bytes = 0u64;
+        let mut songs = 0;
+        for loc in &self.index.locations {
+            if self.index.privacy.level(loc) == Visibility::Public {
+                songs += 1;
+                bytes = bytes.saturating_add(loc.size);
+            }
+        }
+        Ok(json!({"public_songs":songs,"public_bytes":bytes}))
+    }
     pub(super) fn audience_page(&self, circle: bool, params: Value) -> Result<Value, ApiError> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -48,12 +138,19 @@ impl LibraryEngine {
             offset: usize,
             limit: usize,
             sizes: Option<std::collections::HashSet<u64>>,
+            query: Option<String>,
         }
         let Page {
             offset,
             limit,
             sizes,
+            query,
         } = parse(params)?;
+        let matcher = query
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(amp_search::Matcher::new);
+        let mut seq = 0u64;
         if sizes.as_ref().is_some_and(|v| !circle || v.len() > 500) {
             return Err(bad());
         }
@@ -70,6 +167,31 @@ impl LibraryEngine {
             if level == Visibility::Private || (circle && level != Visibility::Public) {
                 continue;
             }
+            if let Some(m) = &matcher {
+                let row = self.index.row(i);
+                let doc = amp_search::Doc::new(
+                    &row.title,
+                    row.artist.as_deref().unwrap_or_default(),
+                    "",
+                    "",
+                    "",
+                    None,
+                    None,
+                );
+                if m.score(&doc).is_none() {
+                    continue;
+                }
+            }
+            use std::hash::{Hash, Hasher};
+            let mut state = std::collections::hash_map::DefaultHasher::new();
+            (
+                seq,
+                &loc.id,
+                (level == Visibility::Public).then_some((loc.size, loc.modified)),
+                level == Visibility::Public,
+            )
+                .hash(&mut state);
+            seq = state.finish();
             if total >= offset && songs.len() < limit {
                 let mut row = self.index.row(i);
                 if level == Visibility::Unlisted {
@@ -77,12 +199,24 @@ impl LibraryEngine {
                 } else {
                     row.path.clear();
                     row.visibility = Some(level);
-                    songs.push(json!(row));
+                    let mut value = json!(row);
+                    let extra = &self.index.library.tracks[i].preparation.extensions;
+                    if let Some(hash) = extra.get("audio_hash").and_then(Value::as_u64) {
+                        value["audio_hash"] = json!(hash);
+                    }
+                    if let Some(identity) = extra
+                        .get("audio_id")
+                        .and_then(|v| parse::<audio_id::AudioId>(v.clone()).ok())
+                        .filter(|a| a.fp.len() <= 20000)
+                    {
+                        value["audio_id"] = json!(identity);
+                    }
+                    songs.push(value);
                 }
             }
             total += 1;
         }
-        Ok(json!({"songs":songs,"total":total}))
+        Ok(json!({"songs":songs,"total":total,"seq":seq>>11}))
     }
     // Shared containers never confer access to the songs or lists they contain.
     pub(super) fn playlist_access(&self, p: Value) -> Result<Value, ApiError> {
