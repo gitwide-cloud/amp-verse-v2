@@ -58,8 +58,7 @@ impl Book {
             }
         }
         for track in &b.tracks {
-            let ext = track
-                .path
+            let ext = amp_pcm::audio_name(&track.path)
                 .extension()
                 .unwrap_or_default()
                 .to_string_lossy()

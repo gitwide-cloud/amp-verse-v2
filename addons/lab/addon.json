@@ -45,6 +45,12 @@
       "callers": []
     },
     {
+      "name": "import_download",
+      "params": { "type": "object" },
+      "reply": {},
+      "callers": []
+    },
+    {
       "name": "import_song",
       "params": {
         "type": "object"
