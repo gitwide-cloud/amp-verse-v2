@@ -70,3 +70,13 @@ Link matching local tracks immediately. Keep unresolved titles in place and offe
 ## Verification still needed
 
 Test real VPN and off-network streaming, server self-update, desktop hosting, simultaneous partner copies, revocation during transfer, mixed-visibility nested lists, and missing-track resolution. On the Pixel 7, LAN pairing and catalog visibility were observed with 19,963 server songs and two local test tracks. This does not verify playback, audio output or a four-server sync.
+
+
+## Family testing and optional actions
+
+The providing add-on owns its feature. Add-on Manager should validate each contribution and report availability to Core. The UI should use Core to discover actions, refresh after install, grant changes, failure or removal, and hide unavailable destinations. Core must recheck authorization at invocation. Show one parent card for DJ and one for Lab. Keep DJ AI and Lab filters internal. Generic contribution registration is still pending.
+
+- Bookshelf needs folder selection, skipped-file details and per-device play status. Test with two separate device profiles. Verify offline series playback after a restart. Never mark another listener finished. Treat a readable .mp3.download as audio without renaming it. Show any proposed disk repairs separately for approval.
+- Downloader needs a provider picker, source review and a playlist preview with track counts. Verify a single song and an ordered playlist through a real provider before calling them ready. The Library path should retain import status. Lab receives its own editing copy without a Library import.
+- Remote needs separate indicators for server playback, Discord control and Discord voice. A paired server or a running guest session does not prove the Discord gateway is connected. Show the permissions of the current session and enforce them server-side.
+- Preserve normal Play. Show Send to DJ, Lab or Partner only when usable. For Lab, selecting a playlist opens it without rendering. Only explicit Prepare stems starts four-channel work after a storage estimate. Keep cancellation and progress visible. Never prepare stems during a library scan.

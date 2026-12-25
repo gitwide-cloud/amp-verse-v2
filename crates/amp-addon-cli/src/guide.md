@@ -15,6 +15,12 @@ Android: your add-on runs on the user's server; its screens show on Android thro
 
 Server relay support is pending in this preview. Native ZIP programs run on desktop and server only.
 
+### Optional integrations
+
+An add-on owns the actions it contributes to other modules. Declare the methods it exports, allowed callers, required engines and permissions. Calls always go through Core. A host must check the caller and its current grants on each call, including after an action was displayed.
+
+The planned extension interface lets Add-on Manager register available actions with Core for supported menus. Generic menu contributions are pending. Do not invent manifest fields or rely on a custom button appearing in another module. Use only published methods and topics. Keep optional integrations separate from mandatory dependencies so the base feature works without a companion add-on.
+
 ## 5. Manifest reference
 
 Package a ZIP with addon.json at its root, README.md, a 256×256 icon.png, bin/<platform>/ executables and LICENSES/ notices. Optional assets/ and web/ folders hold static files. Use relative slash-separated paths. Avoid symlinks, device names and duplicate names even across letter case.
