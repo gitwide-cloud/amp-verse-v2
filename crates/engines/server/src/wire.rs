@@ -29,6 +29,7 @@ pub struct Connect {
 }
 #[derive(Serialize, TS)]
 pub struct Invite {
+    pub link: Option<String>,
     pub code: String,
     pub certificate: String,
     pub fingerprint: String,

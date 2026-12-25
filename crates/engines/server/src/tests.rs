@@ -1225,3 +1225,138 @@ async fn desktop_key_sharing_requires_owner_grant_and_unlocked_offers() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn vpn_manual_link_rejects_wrong_pin_before_disclosing_code_and_pairs_once() {
+    let d = tempfile::tempdir().unwrap();
+    let core = Core::new(d.path().into()).unwrap();
+    core.install(|| Server::new(true)).await.unwrap();
+    let invite = call(&core, "pair_start", json!({"controller":true}))
+        .await
+        .unwrap();
+    let link = invite["link"].as_str().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), d.path().join("client"));
+    let mut client = Server::new(false);
+    let mut bad_pin =
+        json!({"address":invite["address"],"fingerprint":"0".repeat(64),"code":invite["code"]});
+    for _ in 0..6 {
+        assert_eq!(
+            client
+                .connect(&ctx, bad_pin.clone(), false)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
+    assert!(client.peer.is_none());
+    bad_pin["fingerprint"] = invite["fingerprint"].clone();
+    let answer = client
+        .connect(&ctx, json!({"link":link}), false)
+        .await
+        .unwrap();
+    assert_eq!(ctx.settings().get()["controller"], true);
+    assert_eq!(
+        client.peer.as_ref().unwrap().certificate,
+        invite["certificate"]
+    );
+    let rows = call(&core, "devices", json!({})).await.unwrap();
+    assert_eq!(rows[0]["id"], answer["device"]);
+    assert_eq!(rows[0]["role"], "control");
+    assert!(
+        Server::new(false)
+            .connect(&ctx, bad_pin, false)
+            .await
+            .is_err()
+    );
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn vpn_private_controller_can_sync_stream_and_control_without_admin() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), d.path().to_owned());
+    let mut host = Server::new(true);
+    host.auth = Some(auth::Auth::open(d.path()).unwrap());
+    let key = auth::device_key().unwrap();
+    let public = STANDARD.encode(key.verifying_key().to_bytes());
+    let addr = "10.201.49.77:39001".parse().unwrap();
+    let pair = |code: String| json!({"method":"pair_controller","params":{"device_key":public,"name":"Fixture","code":code}});
+    let partner = host.registry().unwrap().pair_start(now()).unwrap();
+    assert!(host.incoming(&ctx, addr, &pair(partner)).await.is_err());
+    let invite = host.registry().unwrap().issue(now(), true).unwrap();
+    let packet = pair(invite);
+    assert!(
+        host.incoming(&ctx, "192.0.2.1:39001".parse().unwrap(), &packet)
+            .await
+            .is_err()
+    );
+    let paired = host.incoming(&ctx, addr, &packet).await.unwrap();
+    let id = paired["device"].as_str().unwrap();
+    let signed = |method: &str, p: Value| auth::sign(&key, id, method, p, now());
+    let tone = amp_pcm::tone();
+    fake.replies.lock().unwrap().extend([
+        ("library.song".into(),Outcome::Ok(json!({"path":tone.path()}))),
+        ("library.share_catalog".into(),Outcome::Ok(json!({"revision":"one","total":1,"songs":[{"id":"song","title":"Tone","size":16044}]}))),
+        ("remote.apply_control".into(),Outcome::Ok(Value::Null)),
+    ]);
+    let result = host
+        .incoming(
+            &ctx,
+            addr,
+            &signed("sync", json!({"since":0,"catalog_offset":0})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["catalog"]["total"], 1);
+    assert!(result.get("remote").is_none());
+    host.incoming(
+        &ctx,
+        addr,
+        &signed("stream", json!({"id":"song","offset":0})),
+    )
+    .await
+    .unwrap();
+    host.incoming(
+        &ctx,
+        addr,
+        &signed(
+            "control",
+            json!({"engine":"player","method":"pause","params":{}}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fake.calls.lock().unwrap().last().unwrap().params["controller"],
+        true
+    );
+    assert!(
+        host.incoming(&ctx, addr, &signed("admin", json!({})))
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn vpn_link_requires_private_socket_full_pin_and_eight_digits() {
+    let valid = format!(
+        "ampverse://192.168.7.22:18791?fp={}&code=00112233",
+        "b".repeat(64)
+    );
+    let (addr, _, code) =
+        manual_pair::parse_manual(&json!({"link":valid,"address":"10.1.2.3:18791"})).unwrap();
+    assert_eq!(addr.ip().to_string(), "10.1.2.3");
+    assert_eq!(code, "00112233");
+    for link in [
+        valid.replace("192.168.7.22", "192.0.2.1"),
+        valid.replace("00112233", "1234"),
+        valid.replace("?fp=", "?fp=x"),
+        valid.replace(":18791", ":0"),
+        format!("{valid}&code=11111111"),
+    ] {
+        assert!(manual_pair::parse_manual(&json!({"link":link})).is_err());
+    }
+}
