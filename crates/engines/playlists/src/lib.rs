@@ -716,7 +716,9 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
         .await
         .map_err(|_| failed())??;
     let audience = match &req.origin {
-        Origin::Engine { engine } if engine.as_str() == "server" => Some(false),
+        Origin::Engine { engine } if engine.as_str() == "server" => {
+            Some(req.params["partner_public"] == true)
+        }
         Origin::Engine { engine } if matches!(engine.as_str(), "remote" | "discord") => Some(true),
         _ => None,
     };

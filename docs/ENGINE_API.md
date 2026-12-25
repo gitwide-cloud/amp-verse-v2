@@ -742,6 +742,24 @@ Bookshelf uses the signed server pairing with media access. This gives personal 
 - `bookshelf.download {id}` and `download_series {series}` return `{queued}` after a shelf refresh. One transfer at a time writes under Bookshelf app storage. Retry after interruption resumes an unchanged track at its stored byte count. `bookshelf.download` announces ID, state, got and size.
 - `bookshelf.set_download_on_mobile_data {on}` opts into mobile data on Android. Wi-Fi is the default. The mobile data preference applies to downloads only.
 
+### Library file organization (#255)
+
+These Library methods require LocalUi. Each kind (`music`, `videos`, `mixes`, `books`) starts in `leave` mode with `library` tags. Identification corrections live in the profile SQLite database under the stable song id. A rescan overlays them on the file metadata. Explicit manual edits take precedence. Existing analysis data still uses preparation files.
+
+| Method | Input | Reply | Deadline |
+| --- | --- | --- | --- |
+| `organize_rules` | {} | Four kind records plus presets | 5 s |
+| `set_organize_rules` | Partial records keyed by kind | Updated rules and presets | 300 s |
+| `organize_preview` | kind, optional pattern, mode, root, tags, fill_missing, fix_case, strip_junk, limit (default 20, max 100) | examples with from, to, from_path, to_path, tag_changes, plus conflict, unknown_tags and skipped counts | 300 s |
+| `organize_plan` | kind, scope (all, folder or ids), corresponding folder or ids | job, moves, unchanged, conflicts, bytes, skipped | 300 s |
+| `organize_run` | job returned by plan | job, followed by library.organize announcements | 5 s |
+| `tag_proposals` | offset, limit (default 50, max 1000) | Array of id, title, field, from, to, source and confidence | 5 s |
+| `tag_apply` | ids or all=true and accept boolean | reviewed count of fields | 5 s |
+
+Rules include `mode` (leave, rename, sort, copy), `tags` (library, write, ask), `root` (folder or null), `pattern`, `on`, `fill_missing`, `fix_case`, `strip_junk` and `artwork` (keep, add_missing, replace). The on switch governs automatic sorting. A manual plan uses the saved mode. Rename stays in the current directory. Copy retains the source. Sort publishes the verified destination before removing the source. The profile journal records completed items for batch undo through Genius. The private Library self-call `organize_step` takes job and index with a 600 s deadline. `library.organize` carries job, done, total, state, current and cumulative skipped and failed counts after each step.
+
+Current limits include preview-only Bookshelf groups, no artwork replacement, and manual runs for cross-root or copy organization. Active, unknown-playback and unsupported items must stay in place. An interrupted batch can retry completed-item boundaries using its latest journal job. Partial files cannot resume mid-byte.
+
 ### Visibility and nested playlists (#57, #129)
 
 The local Library methods `default_visibility {}` and `visibility_summary {}` return the current default and counts by effective song visibility. `set_default_visibility {visibility}` uses the same policy as `set_visibility_default`. The default is unlisted. Use `set_visibility` with one selector (`ids`, a registered `folder`, or `playlist` containing any regular, smart or crate ID) and a visibility value. Null removes that override. Song overrides precede the registered folder, then the default. Lists use their own override or the default.
@@ -780,20 +798,18 @@ The current limit is 500 visible slots per list and 256 MiB per file. Only publi
 Success returns `{"renewed":true}`. The server requires a current media grant and
 an unrevoked device. Set `away_days` to 1–365 (default 7) or 0 to disable expiry.
 
-### Library file organization (#255)
+## Partner screen follow-up (#252)
 
-These Library methods require LocalUi. Each kind (`music`, `videos`, `mixes`, `books`) starts in `leave` mode with `library` tags. Identification corrections live in the profile SQLite database under the stable song id. A rescan overlays them on the file metadata. Explicit manual edits take precedence. Existing analysis data still uses preparation files.
+These methods require LocalUi on a hosting server and use a 130-second deadline. Partner network calls authenticate with an existing pinned partner identity. Personal-device invitations remain separate. `server.device_invite` returns `not_implemented` until there is a reachable, crawler-safe rendezvous.
 
-| Method | Input | Reply | Deadline |
-| --- | --- | --- | --- |
-| `organize_rules` | {} | Four kind records plus presets | 5 s |
-| `set_organize_rules` | Partial records keyed by kind | Updated rules and presets | 300 s |
-| `organize_preview` | kind, optional pattern, mode, root, tags, fill_missing, fix_case, strip_junk, limit (default 20, max 100) | examples with from, to, from_path, to_path, tag_changes, plus conflict, unknown_tags and skipped counts | 300 s |
-| `organize_plan` | kind, scope (all, folder or ids), corresponding folder or ids | job, moves, unchanged, conflicts, bytes, skipped | 300 s |
-| `organize_run` | job returned by plan | job, followed by library.organize announcements | 5 s |
-| `tag_proposals` | offset, limit (default 50, max 1000) | Array of id, title, field, from, to, source and confidence | 5 s |
-| `tag_apply` | ids or all=true and accept boolean | reviewed count of fields | 5 s |
+- `server.partner_invite` includes `expires_at` in Unix milliseconds and the single-use partner invitation expires after 15 minutes. Personal pairing codes keep their previous lifetime.
+- `server.partner_connect` and `server.partner_set` return the updated Partner. `server.partners` and these methods include the short fingerprint, availability, partner engine version, public counts, peer limits and revocation status. Offline peers can have unknown limits. `server.partner_unpair` returns an empty object, drops pending requests and grants, and cancels that partner's jobs. A status refresh announces `server.partner_status {id,online,last_seen}`.
+- `server.partner_set {id,share?:{analysis,learn_from}}` stores preferences. Both default to false. Learning exchange stays disabled until Genius can emit anonymized examples, restrict song cues to matching permitted recordings, and accept inbound cues as suggestions with explicit review and undo (#256). It must never send paths or audio as learning data.
+- `server.partner_playlists {id}` returns public summaries with id, name, kind, songs and bytes. Public playlists include only public members. `server.partner_catalog {id,offset,limit,query?}` returns songs, total and seq, paging up to 1,000 rows. The receiver matches recording fingerprints locally; titles alone never mark something present. Unlisted entries show only ID, title, artist and request status before the local match field is added.
+- `server.access_ask {id,songs}` returns a request ID. The other server emits `server.access_request {request}` and the compatibility event `server.access`. `server.access_requests {}` lists pending requests. `server.access_answer {request,allow}` accepts once, always or no, then returns an empty object. A one-time grant allows one sequential read per song. The owner checks visibility on each range and refuses private music even if it was approved before.
+- `server.copy_estimate` and `server.copy` accept either `{partner,scope:{all:true}}`, `{partner,scope:{playlists:[...]}}` or `{from,playlists?,songs?}`. Omitting filters on the new shape means all. An explicitly empty selection fails. Folder scopes require shared folder IDs and currently return `not_implemented`. The estimate reports songs, bytes, already_have, other_version, free_bytes and fits. Copy accepts schedule now or window and returns a numeric job ID.
+- `server.jobs {}` returns in-memory jobs. `server.job_control {job,action}` accepts pause, resume or cancel and returns the updated job. The current screen can also use `copy_pause`, `copy_resume` and `copy_cancel` with `{job}`. The worker publishes `server.job` with a TransferJob and `server.copy` with legacy progress at most twice per second per job. Transfers obey the configured local-time window if requested and cap the download speed. The current worker uses one authenticated source, verifies each piece and the full file, and registers it through the server audio upload pipeline. Cross-phone orchestration and multi-source transfers remain pending.
 
-Rules include `mode` (leave, rename, sort, copy), `tags` (library, write, ask), `root` (folder or null), `pattern`, `on`, `fill_missing`, `fix_case`, `strip_junk` and `artwork` (keep, add_missing, replace). The on switch governs automatic sorting. A manual plan uses the saved mode. Rename stays in the current directory. Copy retains the source. Sort publishes the verified destination before removing the source. The profile journal records completed items for batch undo through Genius. The private Library self-call `organize_step` takes job and index with a 600 s deadline. `library.organize` carries job, done, total, state, current and cumulative skipped and failed counts after each step.
+### Opt-in partner mirrors
 
-Current limits include preview-only Bookshelf groups, no artwork replacement, and manual runs for cross-root or copy organization. Active, unknown-playback and unsupported items must stay in place. An interrupted batch can retry completed-item boundaries using its latest journal job. Partial files cannot resume mid-byte.
+`server.partner_set {id,sync}` enables an additive mirror only for explicit `mode:"all"` or `mode:"playlists"` with a nonempty list of playlist IDs. Unselected folders or playlists never turn into a whole-library job. A host checks due schedules every 30 seconds. Mirror jobs use the same copy controls, storage cap, local-time window and verified download pipeline as manual jobs. The next due time persists across restarts. Completion schedules the next run after `every_days`; failure retries after 15 minutes. A cancelled run waits for its next interval. Disabling sync or changing its scope cancels the pending mirror. Unpairing and pausing stop partner transfers without deleting songs. The scheduler never propagates deletions. `server.partner_tick` is reserved for the server engine and cannot be invoked by a UI or partner.

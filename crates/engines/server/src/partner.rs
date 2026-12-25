@@ -157,6 +157,12 @@ fn remove(ctx: &Ctx, id: &str) -> Result<Value> {
         .as_object_mut()
         .and_then(|rows| rows.remove(id))
         .ok_or_else(denied)?;
+    if let Some(grants) = cfg["partner_grants"].as_object_mut() {
+        grants.remove(id);
+    }
+    if let Some(requests) = cfg["partner_access"].as_object_mut() {
+        requests.retain(|_, v| v["partner"] != id);
+    }
     ctx.settings().set(cfg)?;
     if let Some(local) = row["local_id"].as_str() {
         forget_key(ctx, local)
@@ -176,6 +182,7 @@ impl Server {
         self.partners.as_mut().ok_or_else(failed)
     }
     fn drop_partner(&mut self, ctx: &Ctx, id: &str) -> Result<Value> {
+        self.partner_jobs.cancel_partner(id);
         self.partners_db(ctx)?.revoke(id)?;
         remove(ctx, id)
     }
@@ -245,6 +252,15 @@ impl Server {
         shared(&cfg["partners"][&id])?;
         super::partner_copy::serve(ctx, &id, method, p.clone()).await
     }
+    async fn partner_view(&mut self, ctx: &Ctx, id: &str) -> Result<Value> {
+        let devices = self.partners_db(ctx)?.devices();
+        let seen = devices
+            .as_array()
+            .and_then(|d| d.iter().find(|r| r["id"] == id && r["revoked"] == false))
+            .and_then(|r| r["last_seen"].as_u64())
+            .ok_or_else(denied)?;
+        super::partner_screen::view(ctx, id, seen).await
+    }
     pub(super) async fn partner_local(
         &mut self,
         ctx: &Ctx,
@@ -262,9 +278,15 @@ impl Server {
             ));
         }
         match m {
+            "access_requests" | "access_answer" | "access_ask" | "partner_catalog" => {
+                super::partner_screen::local(ctx, m, p).await
+            }
             "playlist_targets" => super::partner_send::targets(ctx).await,
             "send_playlist" => super::partner_send::send(ctx, p).await,
             "copy_estimate" => super::partner_plan::estimate(ctx, p).await,
+            "copy" | "jobs" | "job_control" | "copy_pause" | "copy_resume" | "copy_cancel" => {
+                self.partner_jobs.call(ctx, m, p)
+            }
             "partners" => {
                 let devices = self.partners_db(ctx)?.devices();
                 let mut rows = Vec::new();
@@ -273,16 +295,9 @@ impl Server {
                         continue;
                     }
                     let Some(id) = d["id"].as_str() else { continue };
-                    let Some(mut row) = cfg["partners"][id].as_object().cloned() else {
-                        continue;
-                    };
-                    row.remove("certificate");
-                    row.remove("local_id");
-                    row.remove("outbox");
-                    let seen = d["last_seen"].as_u64().unwrap_or_default();
-                    row.insert("last_seen".into(), json!(seen * 1000));
-                    row.insert("online".into(), json!(now().saturating_sub(seen) < 120));
-                    rows.push(row);
+                    if cfg["partners"][id].is_object() {
+                        rows.push(self.partner_view(ctx, id).await?);
+                    }
                 }
                 Ok(json!(rows))
             }
@@ -292,7 +307,8 @@ impl Server {
                 let address = listener.address;
                 let certificate = listener.certificate.clone();
                 let fingerprint = transport::fingerprint(&certificate)?;
-                let code = format!("P-{}", self.partners_db(ctx)?.pair_start(now())?);
+                let issued = now();
+                let code = format!("P-{}", self.partners_db(ctx)?.partner_invite(issued)?);
                 let payload = json!({"address":address,"certificate":certificate,"code":code});
                 let text = format!("AMP-PARTNER.{}", STANDARD.encode(payload.to_string()));
                 let qr = qrcode::QrCode::new(&text)
@@ -300,7 +316,7 @@ impl Server {
                     .render::<qrcode::render::svg::Color>()
                     .build();
                 Ok(
-                    json!({"role":"partner","address":address,"certificate":certificate,"code":code,"fingerprint":fingerprint,"qr_svg":qr,"text":text}),
+                    json!({"role":"partner","address":address,"certificate":certificate,"code":code,"fingerprint":fingerprint,"qr_svg":qr,"text":text,"expires_at":(issued+auth::PARTNER_INVITE_SECONDS)*1000}),
                 )
             }
             "partner_connect" => {
@@ -348,7 +364,7 @@ impl Server {
                         now(),
                     )?;
                     persist(ctx, &id, &p, &key)?;
-                    Ok(json!({"id":id,"role":"partner"}))
+                    self.partner_view(ctx, &id).await
                 }
                 .await;
                 if result.is_err() {
@@ -369,15 +385,17 @@ impl Server {
                         )
                         .await;
                         if ctx.settings().get()["partners"][id].is_null() {
-                            return Ok(Value::Null);
+                            return Ok(json!({}));
                         }
-                        self.drop_partner(ctx, id)
+                        self.drop_partner(ctx, id).map(|_| json!({}))
                     }
                     "partner_playlists" => request(ctx, id, "playlist_list", json!({}))
                         .await
                         .or_else(|_| Ok(json!([]))),
                     "partner_set" => {
                         let row = &mut cfg["partners"][id];
+                        let previous = row["sync"].clone();
+                        let sharing = row["sharing"].clone();
                         if p.get("name").is_some() {
                             row["name"] = json!(name(&p["name"])?)
                         }
@@ -397,19 +415,31 @@ impl Server {
                         if let Some(v) = p.get("receive_playlists") {
                             row["receive_playlists"] = json!(v.as_bool().ok_or_else(bad)?);
                         }
-                        if let Some(sync) = p.get("sync") {
-                            if !matches!(sync["mode"].as_str(), Some("all" | "off" | "playlists"))
-                                || !sync["every_days"]
-                                    .as_u64()
-                                    .is_some_and(|d| (1..=60).contains(&d))
-                            {
+                        if let Some(share) = p.get("share") {
+                            if !share.is_object() {
                                 return Err(bad());
                             }
+                            for k in ["analysis", "learn_from"] {
+                                if let Some(value) = share.get(k) {
+                                    row["share"][k] = json!(value.as_bool().ok_or_else(bad)?);
+                                }
+                            }
+                        }
+                        if let Some(sync) = p.get("sync") {
+                            super::partner_screen::validate_sync(sync)?;
                             row["sync"] = sync.clone();
                         }
+                        let changed = row["sync"] != previous;
+                        let paused = sharing != row["sharing"] && row["sharing"] == "paused";
+                        if changed {
+                            super::partner_mirror::changed(row, now() * 1000);
+                        }
                         ctx.settings().set(cfg)?;
+                        if changed || paused {
+                            self.partner_jobs.cancel_mirror(id);
+                        }
                         ctx.announce("server.partners", json!({"id":id}));
-                        Ok(Value::Null)
+                        self.partner_view(ctx, id).await
                     }
                     _ => Err(denied()),
                 }
@@ -472,6 +502,11 @@ mod tests {
         let b = host(two.path()).await;
         let invite = call(&a, "partner_invite", json!({})).await.unwrap();
         assert_eq!(invite["role"], "partner");
+        assert!(invite["expires_at"].as_u64().unwrap() > now() * 1000);
+        assert_eq!(
+            call(&a, "device_invite", json!({})).await.unwrap_err().code,
+            ErrorCode::NotImplemented
+        );
         let ordinary = call(&a, "pair_start", json!({})).await.unwrap();
         let mut wrong = invite.clone();
         let third = tempfile::tempdir().unwrap();
@@ -484,6 +519,9 @@ mod tests {
         let result = call(&b, "partner_connect", json!({"text":invite["text"]}))
             .await
             .unwrap();
+        assert_eq!(result["revoked"], false);
+        assert_eq!(result["fingerprint"].as_str().unwrap().len(), 12);
+        assert!(result.get("certificate").is_none());
         let id = result["id"].as_str().unwrap();
         let left = call(&a, "partners", json!({})).await.unwrap();
         let right = call(&b, "partners", json!({})).await.unwrap();
@@ -554,6 +592,78 @@ mod tests {
         assert!(packet["tracks"][0].get("path").is_none());
         std::fs::write(source, b"changed").unwrap();
         assert!(partner_send::serve(&ctx, id, query).await.is_err());
+        // Exercise the actual pinned range protocol. Only the receiving Library
+        // is fake here: the source owns this test process's Library profile.
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::copy(tone.path(), folder.path().join("shared.wav")).unwrap();
+        crate::tests::request(&a, "library", "add_folder", json!({"path":folder.path()}))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while crate::tests::request(&a, "library", "scans", json!({}))
+                .await
+                .unwrap()
+                != json!([])
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let page = crate::tests::request(&a, "library", "songs", json!({"offset":0,"limit":1}))
+            .await
+            .unwrap();
+        let track = &page["songs"][0]["id"];
+        crate::tests::request(
+            &a,
+            "library",
+            "set_visibility",
+            json!({"ids":[track],"visibility":"public"}),
+        )
+        .await
+        .unwrap();
+        {
+            let mut replies = fake.replies.lock().unwrap();
+            for (m, v) in [
+                ("library.songs", json!({"songs":[],"total":0})),
+                ("library.partner_summary", json!(["no"])),
+                ("library.add_folder", json!({})),
+                ("library.register_upload", json!({"id":"copy"})),
+                ("genius.analyze", json!({})),
+            ] {
+                replies.insert(m.into(), Outcome::Ok(v));
+            }
+        }
+        let mut cfg = ctx.settings().get();
+        cfg["partners"][id]["sync"]["mode"] = json!("all");
+        cfg["partners"][id]["sync"]["window"] = json!({"start":"00:00","end":"00:00"});
+        ctx.settings().set(cfg).unwrap();
+        let mut jobs = partner_jobs::Jobs::default();
+        partner_mirror::tick(&ctx, &mut jobs, json!({}), now() * 1000).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            loop {
+                let job = jobs.call(&ctx, "jobs", json!({})).unwrap()[0].clone();
+                if matches!(job["state"].as_str(), Some("done" | "failed" | "cancelled")) {
+                    break job;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result["state"], "done", "{result}");
+        assert_eq!(result["kind"], "mirror");
+        assert_eq!(result["songs_done"], 1);
+        let path = std::fs::read_dir(ctx.data_dir().join("received-music"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            std::fs::read(tone.path()).unwrap()
+        );
         let key = load_key(&ctx, remote_id).unwrap();
         let addr = address(&invite["address"]).unwrap();
         let cert = invite["certificate"].as_str().unwrap();
