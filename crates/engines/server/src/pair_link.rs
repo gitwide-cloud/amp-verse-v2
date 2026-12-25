@@ -77,6 +77,24 @@ pub fn parse_pair_link(uri: &str) -> Option<Value> {
         .then(|| json!({"host":host,"port":port,"fp":fp.map(str::to_ascii_lowercase)}))
 }
 
+/// Both cold and warm Android launches use this payload after native confirmation.
+/// Keep the original link for server.connect, which independently verifies the target.
+pub fn pair_intent(raw: &str) -> Option<Value> {
+    let params = if raw.starts_with('{') {
+        serde_json::from_str::<Value>(raw).ok()?
+    } else {
+        json!({"link":raw})
+    };
+    let link = params["link"].as_str()?;
+    if let Some(mut parsed) = parse_pair_link(link) {
+        parsed["link"] = json!(link);
+        return Some(parsed);
+    }
+    // Only private invitations support the optional VPN address override.
+    let (address, _, _) = super::manual_pair::parse_manual(&params).ok()?;
+    Some(json!({"link":link,"address":address}))
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Link {
@@ -103,6 +121,27 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn android_pair_intent_payloads() {
+        let link = format!("ampverse://Pedros-PC?fp={}", "AB".repeat(32));
+        let expected = json!({"link":link,"host":"pedros-pc","port":null,"fp":"ab".repeat(32)});
+        assert_eq!(pair_intent(&link), Some(expected.clone()));
+        let wrapped = json!({"link":link, "address":"192.168.0.3:1234","code":"ignored"});
+        assert_eq!(pair_intent(&wrapped.to_string()), Some(expected));
+        let private = json!({
+            "link":format!("ampverse://192.168.0.3:18791?fp={}&code=12345678","ab".repeat(32)),
+            "address":"192.168.0.4:18791"
+        });
+        assert_eq!(pair_intent(&private.to_string()), Some(private));
+        for invalid in [
+            "https://example.test",
+            "ampverse://server?fp=x",
+            "ampverse://[::1]:0",
+        ] {
+            assert_eq!(pair_intent(&json!({"link":invalid}).to_string()), None);
+        }
+    }
+
     #[test]
     fn server_slugs() {
         assert_eq!(slug("Pedro's PC"), "pedros-pc");

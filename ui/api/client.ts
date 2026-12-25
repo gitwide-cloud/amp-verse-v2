@@ -35,7 +35,9 @@ function receive(message: Envelope) {
 
 // Android forwards a private link only after the native pairing dialog is confirmed.
 async function manualPair(data: unknown) {
-  if (!data || typeof data !== 'object' || !('link' in data) || typeof data.link !== 'string') return
+  if (!data || typeof data !== 'object') return
+  if ('error' in data && typeof data.error === 'string') { window.alert(data.error); return }
+  if (!('link' in data) || typeof data.link !== 'string') return
   try {
     const result = await request('server', 'connect', data)
     if ('error' in result) { window.alert(result.error.message); return }
