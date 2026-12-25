@@ -94,6 +94,63 @@ async fn folder_scan_search_edit_and_reopen() {
         call(&mut e, &c, "stats", json!({})).await["total_size"],
         32880
     );
+    assert_eq!(
+        call(&mut e, &c, "default_visibility", json!({})).await,
+        "unlisted"
+    );
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"folder":root,"visibility":"private"}),
+    )
+    .await;
+    let id = e.index.locations[0].id.clone();
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"ids":[id],"visibility":"public"}),
+    )
+    .await;
+    assert_eq!(
+        call(&mut e, &c, "visibility_summary", json!({})).await,
+        json!({"private":19,"public":1,"unlisted":0})
+    );
+    let other = e.index.locations[1].id.clone();
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"ids":[other],"visibility":"unlisted"}),
+    )
+    .await;
+    let partner = e
+        .audience_page(false, json!({"offset":0,"limit":10}))
+        .unwrap();
+    assert_eq!(partner["total"], 2);
+    assert_eq!(partner["songs"][0]["path"], "");
+    assert_eq!(partner["songs"][1]["access"], "request");
+    assert_eq!(partner["songs"][1].as_object().unwrap().len(), 4);
+    assert_eq!(
+        e.audience_page(true, json!({"offset":0,"limit":10}))
+            .unwrap()["total"],
+        1
+    );
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"folder":root,"visibility":null}),
+    )
+    .await;
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"ids":[id],"visibility":null}),
+    )
+    .await;
     let share = |caller: &str| Request {
         id: 2,
         engine: "library".parse().unwrap(),
@@ -196,7 +253,7 @@ async fn folder_scan_search_edit_and_reopen() {
     );
     assert_eq!(e.index.row(0).visibility, Some(Visibility::Private));
     let saved = visibility::Policy::load(&c).unwrap();
-    assert!(!saved.shared(&hidden[0]));
+    assert!(!saved.shared(&e.index.locations[e.index.lookup(&hidden[0]).unwrap()]));
     call(
         &mut e,
         &c,
@@ -737,7 +794,12 @@ async fn visibility_batch_is_atomic_and_announces_once() {
             )
             .is_err()
     );
-    assert!(!engine.index.privacy.shared(&ids[0]));
+    assert!(
+        !engine
+            .index
+            .privacy
+            .shared(&engine.index.locations[engine.index.lookup(&ids[0]).unwrap()])
+    );
 }
 
 #[cfg(not(target_os = "android"))]

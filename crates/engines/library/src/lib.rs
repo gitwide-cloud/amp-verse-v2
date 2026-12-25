@@ -303,7 +303,7 @@ impl LibraryEngine {
         let (mut songs, mut total_size, mut analysed, mut waiting) = (0, 0, 0, 0);
         for (loc, track) in self.index.locations.iter().zip(&self.index.library.tracks) {
             if shared {
-                if !self.index.privacy.shared(&loc.id) {
+                if !self.index.privacy.shared(loc) {
                     continue;
                 }
                 folders.insert(&loc.folder);
@@ -388,7 +388,11 @@ impl LibraryEngine {
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 512)
                     .ok_or_else(bad)?;
-                present.push(self.index.lookup(id).is_ok() && self.index.privacy.shared(id));
+                present.push(
+                    self.index
+                        .lookup(id)
+                        .is_ok_and(|i| self.index.privacy.shared(&self.index.locations[i])),
+                );
             }
             return Ok(json!(present));
         }
@@ -598,9 +602,21 @@ impl LibraryEngine {
                 }
                 Ok(self.enqueue(roots, ctx))
             }
+            "default_visibility" => Ok(json!(self.index.privacy.default)),
+            "visibility_summary" => Ok(self.visibility_summary()),
+            "set_default_visibility" => self.change_visibility(ctx, "set_visibility_default", p),
             "visibility_default" => Ok(json!({"visibility":self.index.privacy.default})),
             "set_visibility" | "set_visibility_default" => {
                 self.change_visibility(ctx, &req.method, p)
+            }
+            "partner_catalog" | "circle_catalog" => {
+                if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Server can request shared tracks.",
+                    ));
+                }
+                self.audience_page(req.method == "circle_catalog", p)
             }
             "share_catalog" => {
                 if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
@@ -624,7 +640,7 @@ impl LibraryEngine {
                         order
                             .into_iter()
                             .map(|(i, _)| i)
-                            .filter(|&i| self.index.privacy.shared(&self.index.locations[i].id))
+                            .filter(|&i| self.index.privacy.shared(&self.index.locations[i]))
                             .collect(),
                     )
                 });
@@ -760,7 +776,7 @@ impl LibraryEngine {
                 let shared =
                     matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
                 if shared {
-                    rows.retain(|(i, _)| self.index.privacy.shared(&self.index.locations[*i].id));
+                    rows.retain(|(i, _)| self.index.privacy.shared(&self.index.locations[*i]));
                 }
                 if let Some(skip) = skip {
                     rows.retain(|(i, _)| {
@@ -798,7 +814,7 @@ impl LibraryEngine {
                 let l = &self.index.locations[i];
                 // Server uses song for both paired-device existence checks and streaming.
                 if matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server")
-                    && !self.index.privacy.shared(&id)
+                    && !self.index.privacy.shared(l)
                 {
                     return Err(missing());
                 }
@@ -812,12 +828,12 @@ impl LibraryEngine {
             }
             "artwork" => {
                 let Artwork { id, size } = parse(p)?;
+                let i = self.index.lookup(&id)?;
                 if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server")
-                    && !self.index.privacy.shared(&id)
+                    && !self.index.privacy.shared(&self.index.locations[i])
                 {
                     return Err(missing());
                 }
-                let i = self.index.lookup(&id)?;
                 if !(1..=1024).contains(&size) {
                     return Err(bad());
                 }
@@ -975,8 +991,13 @@ impl Engine for LibraryEngine {
                 "set_skip",
                 "songs",
                 "auto_page",
+                "partner_catalog",
+                "circle_catalog",
                 "share_catalog",
                 "song",
+                "default_visibility",
+                "set_default_visibility",
+                "visibility_summary",
                 "visibility_default",
                 "set_visibility",
                 "set_visibility_default",
@@ -1039,6 +1060,8 @@ impl Engine for LibraryEngine {
                         | "register_upload"
                         | "forget_upload"
                         | "skipped"
+                        | "partner_catalog"
+                        | "circle_catalog"
                         | "share_catalog"
                         | "scan_apply"
                         | "match"

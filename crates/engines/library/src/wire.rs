@@ -3,7 +3,12 @@ use serde_json::Value;
 use ts_rs::TS;
 #[derive(Deserialize, TS)]
 pub struct SetVisibility {
-    pub ids: Vec<String>,
+    #[ts(optional)]
+    pub ids: Option<Vec<String>>,
+    #[ts(optional)]
+    pub folder: Option<String>,
+    #[ts(optional)]
+    pub playlist: Option<String>,
     pub visibility: Option<Visibility>,
 }
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
