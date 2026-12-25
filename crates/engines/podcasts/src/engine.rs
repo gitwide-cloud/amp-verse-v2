@@ -637,6 +637,7 @@ impl Engine for Podcasts {
     async fn stop(&mut self) {}
 }
 
+#[cfg(test)]
 #[tokio::test]
 async fn podcast_handoff_rejects_wrong_sender_changed_file_and_stale_cues() {
     let temp = tempfile::tempdir().unwrap();
