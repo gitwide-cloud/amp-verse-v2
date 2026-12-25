@@ -689,6 +689,12 @@ Library caches the roots in `book_roots.json` and filters the music index before
 
 Earlier Bookshelf versions kept track paths without the selected parent folder. Migration uses the immediate parent of each known track. For older locked AAX records without a track path, add their folder again.
 
+### Android Bookshelf folders
+
+The Android host routes the existing `pick_folder` command with title `Add books` to the installed, signature-matched Bookshelf APK. Keep that command title stable. Android's system folder chooser runs under the add-on's identity. Selecting a local phone or SD card folder persists a read-only tree grant there, independent of the main app's music access. Both host and Bookshelf require this update.
+
+Call `bookshelf.add_folder {path}` with the returned path. Android accepts a selected folder or a directory beneath it. For a moved or revoked folder choose Browse again. The scanner reads through the system document provider, including complete .mp3.download files. Playback opens one descriptor at a time for the requested range. No copy is made and no URI or descriptor is sent to Player. Removing the root releases its grant unless another selected subfolder relies on it. Existing tracks with legacy media access can still play. Third-party cloud document providers are outside this local picker.
+
 ### Bookshelf scan and reading tools (#204)
 
 New books take series and volume from tags, sibling folders and numbered titles. Bookshelf keeps existing records and user edits during a rescan. `bookshelf.scan` adds `folders_done` and `folders_total`. The total increases as subfolders are discovered.

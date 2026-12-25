@@ -4,9 +4,13 @@ use std::path::Path;
 
 type Marks = Vec<(f64, String)>;
 pub(super) fn embedded(path: &Path, seconds: f64) -> Marks {
-    let Ok(mut f) = std::fs::File::open(path) else {
+    let Ok(f) = std::fs::File::open(path) else {
         return vec![];
     };
+    embedded_file(path, seconds, f)
+}
+
+pub(super) fn embedded_file(path: &Path, seconds: f64, mut f: std::fs::File) -> Marks {
     let ext = path
         .extension()
         .unwrap_or_default()

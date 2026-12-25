@@ -38,6 +38,31 @@ struct Session {
 }
 static SHELF: std::sync::Mutex<Option<shelf_pages::Pages>> = std::sync::Mutex::new(None);
 static SESSION: OnceLock<Session> = OnceLock::new();
+static BOOK_SERVICE: OnceLock<(Arc<jni::JavaVM>, jni::objects::GlobalRef)> = OnceLock::new();
+
+/// Private local service callback. No file paths or descriptors cross Binder.
+pub fn book_tree(path: &str, operation: &str) -> Option<String> {
+    let (vm, service) = BOOK_SERVICE.get()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let path = env.new_string(path).ok()?;
+    let op = env.new_string(operation).ok()?;
+    let result = env
+        .call_method(
+            service.as_obj(),
+            "bookTree",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(&path), JValue::Object(&op)],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    if result.is_null() {
+        return None;
+    }
+    let s = JString::from(result);
+    let data: String = env.get_string(&s).ok()?.into();
+    Some(data)
+}
 const LIMIT: usize = 512 * 1024;
 pub fn boot(
     mut env: JNIEnv,
@@ -80,6 +105,10 @@ pub fn boot(
         }
         reference
     });
+    if manifest["id"] == "bookshelf" {
+        let target = env.new_global_ref(&service).ok()?;
+        let _ = BOOK_SERVICE.set((vm.clone(), target));
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

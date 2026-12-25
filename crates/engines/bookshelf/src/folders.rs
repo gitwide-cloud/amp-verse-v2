@@ -116,6 +116,10 @@ pub(super) fn remove(db: &Connection, c: &Ctx, path: &Path) -> Result<V, ApiErro
     tx.execute("DELETE FROM book_folders WHERE path=?", [root])
         .map_err(fail)?;
     tx.commit().map_err(fail)?;
+    #[cfg(target_os = "android")]
+    if !list(db)?.iter().any(|p| Path::new(p).starts_with(root)) {
+        storage::release(Path::new(root));
+    }
     announce(db, c)?;
     c.announce("bookshelf.changed", json!({"removed":removed}));
     Ok(json!({"removed":removed}))

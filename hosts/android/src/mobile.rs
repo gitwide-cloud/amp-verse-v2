@@ -94,7 +94,7 @@ pub async fn pick_folder(
     if path.is_empty() {
         return Ok(None);
     }
-    if request_media_permission(app).await != "granted" {
+    if title != "Add books" && request_media_permission(app).await != "granted" {
         return Err("AMP Verse isn't allowed to read music on this phone.");
     }
     Ok(Some(path))

@@ -30,16 +30,13 @@ fn natural(name: &Path) -> String {
     out
 }
 fn read(path: PathBuf) -> Option<Track> {
-    let file = if amp_pcm::audio_name(&path) != path {
-        lofty::probe::Probe::open(&path)
-            .ok()?
-            .guess_file_type()
-            .ok()?
-            .read()
-            .ok()?
-    } else {
-        lofty::read_from_path(&path).ok()?
-    };
+    let input = storage::open(&path).ok()?;
+    let bytes = input.metadata().ok().map(|m| m.len());
+    let file = lofty::probe::Probe::new(std::io::BufReader::new(input))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
     let seconds = file.properties().duration().as_secs_f64();
     if seconds <= 0. {
         return None;
@@ -79,19 +76,18 @@ fn read(path: PathBuf) -> Option<Track> {
             .or_else(|| field(ItemKey::AlbumArtist)),
         number: tag.and_then(|t| t.track()),
         seconds,
-        bytes: path.metadata().ok().map(|m| m.len()),
+        bytes,
         path,
     })
 }
 type Batch = (Vec<PathBuf>, Vec<(V, V)>, bool, Vec<String>);
 fn has_audio(folder: &Path) -> bool {
-    std::fs::read_dir(folder)
+    storage::entries(folder)
         .into_iter()
         .flatten()
-        .flatten()
-        .any(|entry| {
-            entry.file_type().is_ok_and(|ty| ty.is_file())
-                && amp_pcm::audio_name(&entry.path())
+        .any(|(path, is_dir)| {
+            !is_dir
+                && amp_pcm::audio_name(&path)
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| {
@@ -111,20 +107,22 @@ fn collect(
     let mut tracks = vec![];
     let mut records = vec![];
     let mut skipped = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let path = entry.path();
-        if ty.is_dir() {
+    let entries = storage::entries(dir)?;
+    let names = entries
+        .iter()
+        .filter_map(|(path, _)| path.file_name().map(|name| name.to_owned()))
+        .collect::<std::collections::HashSet<_>>();
+    for (path, is_dir) in entries {
+        if is_dir {
             children.push(path);
             continue;
         }
-        if !ty.is_file() || organized.contains(&path) {
+        if organized.contains(&path) {
             continue;
         }
         let logical = amp_pcm::audio_name(&path);
         let wrapped = logical != path;
-        if wrapped && path.with_file_name(logical).exists() {
+        if wrapped && names.contains(logical.as_os_str()) {
             continue;
         }
         let ext = logical
@@ -226,7 +224,14 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
         }
     }
     if let [track] = tracks {
-        let marks = super::chapters::embedded(&track.path, duration);
+        let logical = amp_pcm::audio_name(&track.path);
+        let marks = if cfg!(target_os = "android") || logical != track.path {
+            storage::open(&track.path)
+                .map(|f| super::chapters::embedded_file(logical, duration, f))
+                .unwrap_or_default()
+        } else {
+            super::chapters::embedded(&track.path, duration)
+        };
         if !marks.is_empty() {
             chapters = marks
                 .iter()
