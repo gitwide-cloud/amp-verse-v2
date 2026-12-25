@@ -969,7 +969,7 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
 }
 
 #[test]
-fn library_addon_access_is_read_only() {
+fn library_addon_access_is_read_only_except_lab_references() {
     let mut exposed = Vec::new();
     for spec in LibraryEngine::default().manifest().methods {
         if spec.allowed.contains(&OriginKind::Addon) {
@@ -980,7 +980,36 @@ fn library_addon_access_is_read_only() {
         }
     }
     exposed.sort();
-    assert_eq!(exposed, ["artwork", "song", "songs", "stats"]);
+    assert_eq!(
+        exposed,
+        [
+            "artwork",
+            "register_stems",
+            "song",
+            "songs",
+            "stats",
+            "stem_source"
+        ]
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(FakeCore::default()).ctx("library".parse().unwrap(), tmp.path().into());
+    for method in ["register_stems", "stem_source"] {
+        let req = Request {
+            id: 1,
+            engine: "library".parse().unwrap(),
+            method: method.into(),
+            params: json!({}),
+            origin: Origin::Addon {
+                id: "community.other.test".parse().unwrap(),
+            },
+        };
+        assert_eq!(
+            lab_parts::run(&LibraryEngine::default().index, &ctx, &req)
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
 }
 
 #[tokio::test]

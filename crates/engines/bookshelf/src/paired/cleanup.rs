@@ -119,15 +119,15 @@ fn has_transcript(db: &Connection, key: &str) -> R<bool> {
     .map_err(fail)
 }
 fn owner(db: &Connection, key: &str) -> R<(String, u64)> {
-    let row:(String,u64,i64)=db.query_row("SELECT peer,json_extract(state,'$.got'),count(*) FROM shelf_peers WHERE id=? AND json_extract(state,'$.offline')='done'",[key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(fail)?;
+    let row:(String,i64,i64)=db.query_row("SELECT peer,json_extract(state,'$.got'),count(*) FROM shelf_peers WHERE id=? AND json_extract(state,'$.offline')='done'",[key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(fail)?;
     if row.2 != 1
-        || row.1 == 0
+        || row.1 <= 0
         || row.0.len() != 64
         || !row.0.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err(bad());
     }
-    Ok((row.0, row.1))
+    Ok((row.0, u64::try_from(row.1).map_err(fail)?))
 }
 fn managed(c: &Ctx, key: &str, path: &Path, size: u64) -> R<()> {
     let data = c.data_dir();
