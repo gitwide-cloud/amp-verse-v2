@@ -8,12 +8,12 @@ use std::time::Duration;
 const MAX: usize = 500;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
-struct Track {
-    song: String,
-    title: String,
-    ext: String,
-    size: u64,
-    hash: String,
+pub(super) struct Track {
+    pub(super) song: String,
+    pub(super) title: String,
+    pub(super) ext: String,
+    pub(super) size: u64,
+    pub(super) hash: String,
 }
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Offer {
@@ -273,15 +273,24 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, p: Value) -> Result<Value> {
         }
         return Ok(json!(offer));
     }
-    Ok(json!([]))
+    partner_screen::playlists(ctx).await
 }
 
-async fn fetch(ctx: &Ctx, id: &str, t: &Track) -> Result<String> {
+pub(super) async fn fetch(
+    ctx: &Ctx,
+    id: &str,
+    t: &Track,
+    mut worker: Option<&mut partner_jobs::Worker>,
+) -> Result<String> {
     let mut uploads = music_upload::Uploads::default();
     let mut offset = 0u64;
     let mut transfer = Value::Null;
     loop {
-        let row = receiving(ctx, id)?;
+        let row = if let Some(w) = worker.as_deref_mut() {
+            w.ready().await?
+        } else {
+            receiving(ctx, id)?
+        };
         let chunk = partner::request(
             ctx,
             id,
@@ -300,7 +309,15 @@ async fn fetch(ctx: &Ctx, id: &str, t: &Track) -> Result<String> {
         }
         let end = offset + data.len() as u64;
         let hash = (end == t.size).then_some(&t.hash);
-        receiving(ctx, id)?;
+        if let Some(w) = worker.as_deref_mut() {
+            if let Some(speed) = row["sync"]["max_mbps"].as_u64().filter(|v| *v > 0) {
+                tokio::time::sleep(Duration::from_micros((data.len() as u64) * 8 / speed)).await;
+            }
+            w.ready().await?;
+            w.progress(id, row["name"].as_str().ok_or_else(bad)?, data.len() as u64)?;
+        } else {
+            receiving(ctx, id)?;
+        }
         let response=uploads.receive(ctx,&format!("partner:{id}"),row["name"].as_str().ok_or_else(bad)?,json!({"offset":offset,"total":t.size,"ext":t.ext,"title":t.title,"data":chunk["data"],"transfer":transfer,"sha256":hash})).await?;
         if end == t.size {
             return parse(response["song_id"].clone());
@@ -340,7 +357,7 @@ async fn pull(ctx: &Ctx, id: &str, job: &str) -> Result<()> {
     let mut songs = vec![];
     for track in &offer.tracks {
         if let std::collections::btree_map::Entry::Vacant(entry) = known.entry(track.hash.clone()) {
-            entry.insert(fetch(ctx, id, track).await?);
+            entry.insert(fetch(ctx, id, track, None).await?);
         }
         songs.push(known[&track.hash].clone());
     }
