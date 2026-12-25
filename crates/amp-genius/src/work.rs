@@ -191,12 +191,12 @@ impl Genius {
             ))
         });
         self.task = Some(tokio::spawn(async move {
-            let data = match input {
-                Ok((weights, fields)) => run(&ctx, role, &id, &stage, path, weights, fields)
-                    .await
-                    .ok(),
-                Err(_) => None,
+            let result = match input {
+                Ok((weights, fields)) => run(&ctx, role, &id, &stage, path, weights, fields).await,
+                Err(e) => Err(e),
             };
+            let code = result.as_ref().err().map(|e| e.code);
+            let data = result.ok();
             let stage = if stage == "quick" {
                 "identified"
             } else {
@@ -206,7 +206,7 @@ impl Genius {
                 .ask(
                     "genius",
                     "complete",
-                    json!({"serial":serial,"stage":stage,"data":data}),
+                    json!({"serial":serial,"stage":stage,"data":data,"code":code}),
                 )
                 .await;
         }));
@@ -263,23 +263,42 @@ impl Genius {
             return Ok(json!(success));
         }
         let result = if p["data"].is_null() {
-            Err(failed())
+            let code = parse::<ErrorCode>(p["code"].clone()).unwrap_or(ErrorCode::Failed);
+            Err(ApiError::new(
+                code,
+                "Genius could not finish this analysis.",
+            ))
         } else {
             self.merge(ctx, &id, stage, p["data"].clone()).await
         };
         if result.is_err() || stage == "deep" {
             self.inputs.remove(&id);
         }
-        if result.is_err() {
-            let _ = ctx
-                .ask(
-                    "library",
-                    "apply_analysis",
-                    json!({"id":id,"state":"failed"}),
-                )
-                .await;
-            ctx.announce("genius.progress", json!({"id":id,"stage":"failed"}));
-            result?;
+        if let Err(err) = result {
+            let transient = matches!(
+                err.code,
+                ErrorCode::Timeout
+                    | ErrorCode::Busy
+                    | ErrorCode::RateLimited
+                    | ErrorCode::NotInstalled
+            );
+            let state = if transient { "waiting" } else { "failed" };
+            let mut effective = json!(state);
+            if !transfer::uploaded(&id)
+                && let Outcome::Ok(report) = ctx
+                    .ask("library", "apply_analysis", json!({"id":id,"state":state}))
+                    .await
+                && report["state"].is_string()
+            {
+                effective = report["state"].clone();
+            }
+            let step = if p["data"].is_null() {
+                job.stage.as_str()
+            } else {
+                stage
+            };
+            ctx.announce("genius.progress",json!({"id":id,"stage":"failed","operation":step,"code":err.code,"state":effective,"retryable":transient}));
+            return Err(err);
         } else if stage == "identified" {
             job.stage = "deep".into();
             self.jobs.push(job);

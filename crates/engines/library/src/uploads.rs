@@ -52,7 +52,8 @@ impl LibraryEngine {
             }
             return Ok(Value::Null);
         }
-        if !self.folders.contains_key(&folder)
+        if self.book_roots.contains(&path)
+            || !self.folders.contains_key(&folder)
             || path.canonicalize().map_err(|_| missing())? != path
         {
             return Err(bad());

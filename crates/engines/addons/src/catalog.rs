@@ -296,11 +296,20 @@ impl Catalog {
         self
     }
 
-    pub(crate) fn notify(&self, profile: &Path, ctx: &Ctx) {
+    fn notify(&self, profile: &Path, ctx: &Ctx, previous: BTreeMap<String, PendingUpdate>) {
+        // list() uses only the last persisted, verified catalog. A failed refresh
+        // must neither reannounce stale entries nor announce unsaved versions.
+        if self.warning.is_some() || self.cached {
+            return;
+        }
         if let (Ok(records), Ok(platform)) =
             (crate::registry::load(profile), crate::process::platform())
         {
-            for (id, update) in updates(&self.addons, &records, platform) {
+            let current = updates(&self.addons, &records, platform);
+            for id in previous.keys().filter(|id| !current.contains_key(*id)) {
+                ctx.announce("addons.changed", serde_json::json!({"id":id}));
+            }
+            for (id, update) in current {
                 ctx.announce(
                     "addons.update_ready",
                     serde_json::json!({"id":id,"version":update.version}),
@@ -459,7 +468,35 @@ fn remaining(age: Option<Duration>) -> Duration {
     DAY.saturating_sub(age.unwrap_or(DAY))
 }
 
-pub(crate) async fn daily(profile: std::path::PathBuf, ctx: Ctx, desktop: Option<&'static str>) {
+#[derive(Clone, Default)]
+pub(crate) struct Checks(std::sync::Arc<std::sync::Mutex<serde_json::Value>>);
+
+impl Checks {
+    pub(crate) fn status(&self) -> serde_json::Value {
+        self.0.lock().unwrap().clone()
+    }
+    fn record(&self, catalog: &Catalog, ctx: &Ctx) {
+        let status = serde_json::json!({"cached":catalog.cached, "warning":catalog.warning});
+        *self.0.lock().unwrap() = status.clone();
+        ctx.announce("addons.catalog_status", status);
+    }
+    pub(crate) async fn check(&self, profile: &Path, ctx: &Ctx, desktop: Option<&str>) -> Catalog {
+        let previous = crate::registry::load(profile)
+            .map(|records| ready(profile, &records))
+            .unwrap_or_default();
+        let catalog = load(profile).await.for_host(desktop);
+        self.record(&catalog, ctx);
+        catalog.notify(profile, ctx, previous);
+        catalog
+    }
+}
+
+pub(crate) async fn daily(
+    profile: std::path::PathBuf,
+    ctx: Ctx,
+    desktop: Option<&'static str>,
+    checks: Checks,
+) {
     let Ok(key) = PublicKey::decode(KEY) else {
         return;
     };
@@ -473,9 +510,7 @@ pub(crate) async fn daily(profile: std::path::PathBuf, ctx: Ctx, desktop: Option
         let wait = remaining(age);
         if wait.is_zero() {
             // A failed refresh must not turn into a retry loop.
-            if let Ok(catalog) = refresh(&key, &path).await {
-                catalog.for_host(desktop).notify(&profile, &ctx);
-            }
+            checks.check(&profile, &ctx, desktop).await;
             tokio::time::sleep(DAY).await;
         } else {
             tokio::time::sleep(wait).await;
@@ -546,10 +581,30 @@ mod tests {
             cached: false,
             warning: None,
         };
-        catalog.notify(dir.path(), &ctx);
+        catalog.notify(dir.path(), &ctx, BTreeMap::new());
         let events = core.events.lock().unwrap();
         assert_eq!(events[1].topic, "addons.changed");
         assert_eq!(events[1].data["id"], "lab");
+        drop(events);
+        let mut withdrawn = Catalog {
+            addons: vec![],
+            cached: true,
+            warning: Some(OFFLINE.into()),
+        };
+        let checks = Checks::default();
+        checks.record(&withdrawn, &ctx);
+        assert_eq!(checks.status(), json!({"cached":true,"warning":OFFLINE}));
+        withdrawn.notify(dir.path(), &ctx, updates(&entries, &records, "linux-x64"));
+        assert_eq!(core.events.lock().unwrap().len(), 3);
+        withdrawn.cached = false;
+        withdrawn.warning = None;
+        checks.record(&withdrawn, &ctx);
+        assert_eq!(checks.status(), json!({"cached":false,"warning":null}));
+        withdrawn.notify(dir.path(), &ctx, pending);
+        let events = core.events.lock().unwrap();
+        assert_eq!(events[3].topic, "addons.catalog_status");
+        assert_eq!(events[4].topic, "addons.changed");
+        assert_eq!(events[4].data["id"], "lab");
         records.get_mut(&id).unwrap().source = "community".into();
         assert!(updates(&entries, &records, "linux-x64").is_empty());
         let old = records.get_mut(&id).unwrap();

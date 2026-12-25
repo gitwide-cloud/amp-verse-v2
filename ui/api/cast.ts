@@ -3,5 +3,6 @@ export type Output = { id: string, name: string, active: boolean, kind: string, 
 export type Start = { outputs: Array<string>, };
 export type Volume = { output: string, volume: number, };
 export type Delay = { output: string, ms: number, };
+export type Forget = { output: string, };
 export type Stop = { output: string | null, };
 export type Audio = { samples: Array<number>, };

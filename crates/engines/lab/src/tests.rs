@@ -683,3 +683,62 @@ async fn phone_recording_with_extra_tracks_survives_reopen() {
             .any(|p| p.as_u64().unwrap() > 1000)
     );
 }
+
+#[tokio::test]
+async fn wav_clip_export_is_sample_exact_and_resumable() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut lab = Lab::default();
+    let rec = lab.run("record_start", json!({}), &ctx).await.unwrap();
+    let samples: Vec<i16> = (0i16..18000).flat_map(|s| [s, -s]).collect();
+    lab.run("push_pcm", json!({"samples":samples}), &ctx)
+        .await
+        .unwrap();
+    lab.run("record_stop", json!({}), &ctx).await.unwrap();
+    let read = |start: Value, count: Value, offset: u32| json!({"recording":rec["recording"],"start_frame":start,"frames":count,"byte_offset":offset});
+    let mut bytes = vec![];
+    for offset in [0, 65536] {
+        let chunk = lab
+            .run("export_wav", read(json!(42), json!(17000), offset), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(chunk["start_frame"], 42);
+        assert_eq!(chunk["frames"], 17000);
+        assert_eq!(chunk["total_bytes"], 68044);
+        bytes.extend(serde_json::from_value::<Vec<u8>>(chunk["bytes"].clone()).unwrap());
+    }
+    for offset in [5, 41, 45, 68043] {
+        let chunk = lab
+            .run("export_wav", read(json!(42), json!(17000), offset), &ctx)
+            .await
+            .unwrap();
+        let resumed: Vec<u8> = serde_json::from_value(chunk["bytes"].clone()).unwrap();
+        assert_eq!(
+            resumed,
+            bytes[offset as usize..]
+                .iter()
+                .copied()
+                .take(65536)
+                .collect::<Vec<_>>()
+        );
+    }
+    let decoded = hound::WavReader::new(bytes.as_slice())
+        .unwrap()
+        .into_samples::<i16>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(decoded, &samples[84..34084]);
+    for (start, count) in [
+        (json!(1), Value::Null),
+        (Value::Null, json!(1)),
+        (json!(0), json!(0)),
+        (json!(1), json!(18000)),
+        (json!(1), json!(u32::MAX)),
+    ] {
+        assert!(
+            lab.run("export_wav", read(start, count, 0), &ctx)
+                .await
+                .is_err()
+        );
+    }
+}

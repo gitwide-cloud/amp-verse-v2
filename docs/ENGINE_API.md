@@ -87,9 +87,13 @@ Search matches all query words without case sensitivity across v1 columns. See [
 - Player checkpoints the outgoing source on a playback switch, pause, stop and orderly shutdown. Music retains the playlist, queue, shuffle permutation, repeat mode, track and position. Each book and downloaded episode keeps its own position and speed. The private player profile stores playback metadata including source paths for reopening spoken media. No PCM or stems are stored. `player.memory_error {message}` reports a failed save.
 - Startup and navigation never trigger a restore. Temporary previews and opened external files have no saved slot. DJ decks own their separate transports and are unaffected.
 
+### Cast output
+
+Only the Cast engine can call `player.cast_tap {enabled:boolean}` (5 s, returns null). Enable it while routing audio and disable it after stopping the last output. Repeated enabling is safe. While playing, Player sends the rendered mix through Core to `cast.push_pcm {samples:number[]}` as signed 16-bit stereo at 48 kHz, left sample first. Temporary previews stay local. The tap buffers at most 200 ms in memory, drops old samples on overload and stops on engine shutdown.
+
 ### Player methods
 
-All methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
+The following methods allow LocalUi. Engine may also call play, set_queue and enqueue. Remote alone among engines may call next. A Remote play with a song inserts it after the current entry and starts it, retaining the rest of the queue. Calls time out after 5,000 ms except play, next and previous, which allow 60,000 ms for opening and decoding. Indices start at zero. Commands return null and getters return the [generated types](../ui/api/player.ts).
 
 | Method | Parameters | Effect or result |
 | --- | --- | --- |
@@ -355,14 +359,15 @@ The following methods take LocalUi requests with 5,000 ms timeouts unless noted.
 
 | Method | Input | Result |
 | --- | --- | --- |
-| outputs | {discover?} | List with id, name, active and ms. Set discover to true for LAN DLNA discovery. 12 s. |
+| outputs | {discover?, watch?} | Output list with id, name, kind, note, active, volume and ms. Set discover to true for LAN Google Cast and DLNA discovery. Starts five-minute Google refreshes. Send watch=false on closing the last picker to pause them. 12 s. |
+| forget | {output} | Stop one discovered Google output, clear its stored identity and return outputs. Manual pins stay configured. |
 | start | {outputs} list of IDs | Output list. 10 s. A failed output does not stop successful ones. |
 | stop | {output?} | Output list. Omit the ID to stop all. |
 | set_delay | {output,ms} | Saved offset from −5000 to +5000 ms and updated list. Negative offsets delay the other feeds. |
 | obs_feed_url, amp_feed_url | {} | Current WAV stream URL. OBS stays on loopback. AMP uses a private LAN interface when available and accepts only private peers there. Treat the random URL as private. |
 | push_pcm | {samples} | null. Feed interleaved signed 16-bit stereo at 48 kHz in blocks up to one second. |
 
-The streams need a PCM producer. The local AMP feed is a pull endpoint. It does not enroll another server. See [Google Cast configuration and transport limitations](CAST_PROGRESS.md).
+Player sends interleaved stereo PCM via Core to cast.push_pcm while outputs are active. LocalUi can also supply PCM. Cast calls player.cast_tap {enabled} through Core to toggle delivery. The local AMP feed is a pull endpoint. It does not enroll another server. See [Google Cast configuration and transport limitations](CAST_PROGRESS.md).
 
 ### Discord
 
@@ -399,7 +404,7 @@ Switches are request (default true), see_playlists, switch_playlist, play_next, 
 
 ### Lab
 
-See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md). `lab.import_song {song}` resolves a Library ID through Core and returns `{recording}` for a 48 kHz stereo 16-bit WAV. LocalUi only, 120 s. Songs over 60 minutes are refused. On Android, Lab needs its Library read grant. The app resolves the selected ID through Core and sends a read-only file descriptor to Lab. A paired song uses its verified offline copy, or starts a Library download that stays available offline until explicitly removed. Import waits up to 90 seconds for that copy. If it takes longer, retry after the download finishes. The temporary handoff is removed after import. The Lab APK keeps its own finalized WAV in private files and verifies it before replying. Use `lab.project_read {project,offset,fx?}` for one second of preview PCM. LocalUi only, 5 s. Lab asks `lab.filters.preview` through Core (Lab only, 5 s). Feed the recorder through push_pcm. Recording does not open a microphone automatically.
+See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md). `lab.import_song {song}` resolves a Library ID through Core and returns `{recording}` for a 48 kHz stereo 16-bit WAV. LocalUi only, 120 s. Songs over 60 minutes are refused. For a raw clip WAV use `exportWav({ recording: clip.recording, start_frame: clip.offset, frames: clip.frames })` from @amp/api. Each request uses the same frame range and advances byte_offset from the start of the exported WAV. Project timeline start, effects and fades are excluded. On Android, Lab needs its Library read grant. The app resolves the selected ID through Core and sends a read-only file descriptor to Lab. A paired song uses its verified offline copy, or starts a Library download that stays available offline until explicitly removed. Import waits up to 90 seconds for that copy. If it takes longer, retry after the download finishes. The temporary handoff is removed after import. The Lab APK keeps its own finalized WAV in private files and verifies it before replying. Use `lab.project_read {project,offset,fx?}` for one second of preview PCM. LocalUi only, 5 s. Lab asks `lab.filters.preview` through Core (Lab only, 5 s). Feed the recorder through push_pcm. Recording does not open a microphone automatically.
 
 ### Downloader
 
@@ -478,7 +483,7 @@ Desktop and server hosts register `addons` for LocalUi only. The manager is avai
 
 Package details include id, name, version, publisher, description, official, enabled, state, permissions, size_bytes, runs_on, uses, needs, provides and trust. Each permission includes name, why, label, granted and new. Show the trust notice and permission explanations before approval. Imported packages start without any newly requested grants.
 
-The manager announces `addons.changed` with the affected id and `addons.unavailable` with id and reason on startup failure. During installation and updates, `addons.progress` sends `{id, stage, pct}` for download, verify and unpack. Percentages run from 0 to 100 within each stage. A download without a known length reports only its start and end. Desktop and server local `addons.app_check` refresh the signed catalog alongside the app feed. Manual and daily catalog checks announce `addons.update_ready {id, version}` for newer official releases on this platform, followed by `addons.changed {id}` so the Updates list reloads. The list reports `update_ready` from the verified local cache unless the process is unavailable. Running processes receive `addons.grants` with their current list of grants. Refresh list on `core.engines` to see a proxy go unavailable after a protocol failure.
+The manager announces `addons.changed` with the affected id and `addons.unavailable` with id and reason on startup failure. During installation and updates, `addons.progress` sends `{id, stage, pct}` for download, verify and unpack. Percentages run from 0 to 100 within each stage. A download without a known length reports only its start and end. Desktop and server `addons.app_check` refresh the signed catalog alongside the app feed, including checks forwarded by an authorized server administrator. The app check reply remains the app update or null. A failed app feed request returns an error independently. `addons.catalog_status {cached, warning}` reports the catalog result, including failed verification or an offline fallback. `addons.app_status.catalog_status` on these hosts returns that latest result or null before a check. A failed catalog refresh preserves verified cached entries without announcing them as new. Withdrawing the last pending update still triggers `addons.changed {id}` to clear the previous card. Successful manual and daily catalog checks announce `addons.update_ready {id, version}` for newer official releases on this platform, followed by `addons.changed {id}` so the Updates list reloads. The list reports `update_ready` from the verified local cache unless the process is unavailable. Running processes receive `addons.grants` with their current list of grants. Refresh list on `core.engines` to see a proxy go unavailable after a protocol failure.
 
 #### Add-on call history
 
@@ -513,7 +518,7 @@ Windows desktop and Android Full and Lite use the following LocalUi-only methods
 
 | Method | Params | Result | Timeout |
 | --- | --- | --- | --- |
-| addons.app_status | {} | installed, edition, channel, available | 6 s |
+| addons.app_status | {} | installed, edition, channel, available, catalog_status (desktop and server) | 6 s |
 | addons.app_set_channel | {channel} | null | 6 s |
 | addons.app_check | {} | Update or null | 26 s |
 | addons.app_install | {tag} | null after handoff for local confirmation | 331 s |
@@ -699,7 +704,7 @@ The server starts its dedicated LAN TLS listener at 18793 on demand, only when L
 
 Native windows reach a per-view loopback adapter with a one-time launch URL. Local app commands are disabled there. The adapter forwards no credentials from the browser and sends no pairing credentials back to it. Settings and management calls are denied by default. The web socket forwards subscribed player, library, playlists, decks and DJ plan/request updates only. Server management and native host events never enter the view. An admin session can use the allowlisted settings, folder and backup operations with the existing admin checks. Add-on installs, arbitrary file input, shell control and local server lifecycle calls are unavailable. The standalone PWA pairing, setup pages and media endpoints remain separate #132 work.
 
-The paired server view requires an active unlock on the current server process to issue or dispatch admin calls. A restart always clears that authority. Settings access in the view is limited to UI and Player. Library totals and pages cover shared songs only. Library change announcements carry no IDs and trigger a fresh filtered read. A view close drops its loopback listener, terminates its WebSocket and sends a pinned session deletion. The server retires the cookie on WebSocket disconnect as well. If the connection fails before a socket opens and deletion cannot be delivered, the server cookie still has its 12-hour hard limit.
+The paired server view requires an active unlock on the current server process to issue or dispatch admin calls. A restart always clears that authority. Settings access in the view is limited to UI and Player. Library totals and pages cover shared songs only. Library change announcements carry no IDs and trigger a fresh filtered read. A view close drops its loopback listener, terminates its WebSocket and sends a pinned session deletion. A page reload or a dropped WebSocket can reconnect within the same native view. Reconnection never extends the original 12-hour expiry. If deletion cannot be delivered, the same hard limit applies. Paired playback sessions can also manage the DJ request queue through the same Remote controller checks. An actively unlocked administrator can list installed add-ons and check app updates. Installation stays local.
 
 ### Windows tray server in Add-ons (#213)
 
@@ -737,10 +742,28 @@ Internal `server.upload_result {source,song_id,id}` (Library only, 130 seconds) 
 
 Bookshelf uses the signed server pairing with media access. This gives personal devices access to the server's unlocked books including those marked private for social sharing. Device revocations and explicit media denials apply. Guests, partners, circles and Companion have no route here. Local file paths, transcripts, private notes and bookmark quotes stay on the source device. Last position and bookmark times are separated by paired device in the profile's database.
 
-- `bookshelf.server_list {}` returns null without a pairing, otherwise `{name,books}` with offline status, got and size. On the server the internal `share` route returns at most 12 items per page. Local permission library.read is required for the client add-on.
+- `bookshelf.server_list {}` returns null without a pairing, otherwise `{name,books}` with offline status, got and size. On the server the internal `share` route returns at most 12 items per page. Local permission library.read is required for the client add-on. Android transfers large list and server_list replies internally in bounded Binder messages (up to 32 MiB combined) and returns the same single result to the screen. Reopen Bookshelf after installing the updated service APK and host. Offline copies stay private to Bookshelf and never register as selected folders. Removing an offline book from the shelf resets its download status and retains the cached media for reuse. Server browsing uses the size captured at scan time when available. Track details and downloads verify current metadata.
 - `bookshelf.play {id,from_server:true}` streams chapters through Player using signed range reads of at most 256 KiB. Local playback still works from a completed copy.
 - `bookshelf.download {id}` and `download_series {series}` return `{queued}` after a shelf refresh. One transfer at a time writes under Bookshelf app storage. Retry after interruption resumes an unchanged track at its stored byte count. `bookshelf.download` announces ID, state, got and size.
 - `bookshelf.set_download_on_mobile_data {on}` opts into mobile data on Android. Wi-Fi is the default. The mobile data preference applies to downloads only.
+
+### Library file organization (#255)
+
+These Library methods require LocalUi. Each kind (`music`, `videos`, `mixes`, `books`) starts in `leave` mode with `library` tags. Identification corrections live in the profile SQLite database under the stable song id. A rescan overlays them on the file metadata. Explicit manual edits take precedence. Existing analysis data still uses preparation files.
+
+| Method | Input | Reply | Deadline |
+| --- | --- | --- | --- |
+| `organize_rules` | {} | Four kind records plus presets | 5 s |
+| `set_organize_rules` | Partial records keyed by kind | Updated rules and presets | 300 s |
+| `organize_preview` | kind, optional pattern, mode, root, tags, fill_missing, fix_case, strip_junk, limit (default 20, max 100) | examples with from, to, from_path, to_path, tag_changes, plus conflict, unknown_tags and skipped counts | 300 s |
+| `organize_plan` | kind, scope (all, folder or ids), corresponding folder or ids | job, moves, unchanged, conflicts, bytes, skipped | 300 s |
+| `organize_run` | job returned by plan | job, followed by library.organize announcements | 5 s |
+| `tag_proposals` | offset, limit (default 50, max 1000) | Array of id, title, field, from, to, source and confidence | 5 s |
+| `tag_apply` | ids or all=true and accept boolean | reviewed count of fields | 5 s |
+
+Rules include `mode` (leave, rename, sort, copy), `tags` (library, write, ask), `root` (folder or null), `pattern`, `on`, `fill_missing`, `fix_case`, `strip_junk` and `artwork` (keep, add_missing, replace). The on switch governs automatic sorting. A manual plan uses the saved mode. Rename stays in the current directory. Copy retains the source. Sort publishes the verified destination before removing the source. The profile journal records completed items for batch undo through Genius. The private Library self-call `organize_step` takes job and index with a 600 s deadline. `library.organize` carries job, done, total, state, current and cumulative skipped and failed counts after each step.
+
+Current limits include preview-only Bookshelf groups, no artwork replacement, and manual runs for cross-root or copy organization. Active, unknown-playback and unsupported items must stay in place. An interrupted batch can retry completed-item boundaries using its latest journal job. Partial files cannot resume mid-byte.
 
 ### Visibility and nested playlists (#57, #129)
 

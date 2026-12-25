@@ -71,6 +71,17 @@ impl Policy {
             .copied()
             .unwrap_or(self.default)
     }
+    /// Moving an item must not silently change its inherited audience.
+    pub fn keeps_audience(&self, loc: &Location, destination: &Path) -> bool {
+        let current = self.level(loc);
+        let next = self
+            .songs
+            .get(&loc.id)
+            .or_else(|| self.folders.get(destination))
+            .copied()
+            .unwrap_or(self.default);
+        current != Visibility::Private && current == next
+    }
     pub fn shared(&self, loc: &Location) -> bool {
         self.level(loc) != Visibility::Private
     }

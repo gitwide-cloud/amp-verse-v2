@@ -134,3 +134,123 @@ fn only_amp_accepts_other_private_peers() {
     assert!(!accept_peer(false, local, local, peer));
     assert!(!accept_peer(false, host, host, peer));
 }
+
+#[tokio::test]
+async fn speaker_groups_keep_their_pin_when_the_address_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = context(tmp.path());
+    let mut cast = Cast::default();
+    let group = |ip: &str, port: u16| {
+        discovery::Speaker::parse(json!({
+            "id":"AbC-1","fn":"Downstairs","md":"Google Cast Group","ca":"2052","ip":ip,"port":port
+        }))
+        .unwrap()
+    };
+    let id = "google-abc-1";
+    let speaker = discovery::Speaker::parse(json!({
+        "id":"1234","fn":"Hall","md":"Google Home","ca":"4","ip":"192.168.1.6","port":8009
+    }))
+    .unwrap();
+    let rows = vec![group("192.168.1.6", 32201), speaker];
+    assert!(cast.reconcile(rows.clone(), &ctx).unwrap());
+    assert!(!cast.reconcile(rows, &ctx).unwrap());
+    let outputs = cast.outputs();
+    assert_eq!(outputs[2]["note"], "Google Home");
+    assert_eq!(outputs[3]["id"], id);
+    assert_eq!(outputs[3]["name"], "Downstairs");
+    assert_eq!(outputs[3]["kind"], "chromecast");
+    assert_eq!(outputs[3]["note"], "Speaker group");
+    assert!(cast.google[id].pin.is_empty());
+    assert_eq!(cast.google[id].port, 32201);
+    assert!(ctx.settings().get()["google_pins"].is_null());
+    let mut observed = cast.google[id].clone();
+    observed.pin = "ab".repeat(32);
+    cast.remember(id, &observed, &ctx).unwrap();
+    let mut restored = Cast::default();
+    restored.start(ctx.clone()).await.unwrap();
+    restored
+        .reconcile(vec![group("192.168.1.9", 32400)], &ctx)
+        .unwrap();
+    assert_eq!(restored.google[id].pin, observed.pin);
+    assert_eq!(ctx.settings().get()["google_pins"][id]["ip"], "192.168.1.9");
+    assert_eq!(ctx.settings().get()["google_pins"][id]["port"], 32400);
+    observed.pin = "cd".repeat(32);
+    assert_eq!(
+        restored.remember(id, &observed, &ctx).unwrap_err().message,
+        google::CHANGED
+    );
+    assert_eq!(
+        ctx.settings().get()["google_pins"][id]["pin"],
+        "ab".repeat(32)
+    );
+    restored
+        .run("forget", json!({"output":id}), &ctx)
+        .await
+        .unwrap();
+    assert!(restored.google[id].pin.is_empty());
+    assert!(ctx.settings().get()["google_pins"][id].is_null());
+}
+
+#[tokio::test]
+async fn invalid_advertisements_are_ignored_and_manual_pin_survives_scans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = context(tmp.path());
+    let mut cast = Cast::default();
+    let pin = "ab".repeat(32);
+    ctx.settings()
+        .set(json!({"google":{"192.168.1.2":pin}}))
+        .unwrap();
+    cast.start(ctx.clone()).await.unwrap();
+    let row = json!({"id":"1234","fn":"Bedroom","ip":"192.168.1.2","port":8009});
+    for (k, v) in [
+        ("ip", json!("203.0.113.9")),
+        ("port", json!(0)),
+        ("fn", json!("")),
+        ("id", json!("192.168.1.2")),
+        ("ca", json!("x")),
+    ] {
+        let mut invalid = row.clone();
+        invalid[k] = v;
+        assert!(discovery::Speaker::parse(invalid).is_none());
+    }
+    cast.reconcile(vec![discovery::Speaker::parse(row).unwrap()], &ctx)
+        .unwrap();
+    assert_eq!(cast.google["google-1234"].pin, pin);
+    cast.reconcile(vec![], &ctx).unwrap();
+    assert_eq!(cast.google["google-192.168.1.2"].pin, pin);
+}
+
+#[tokio::test]
+async fn periodic_updates_and_player_tap_are_edge_triggered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("cast".parse().unwrap(), tmp.path().into());
+    let mut cast = Cast::default();
+    let rows = json!([discovery::Speaker::parse(
+        json!({"fn":"Kitchen","id":"a","md":"Nest","ip":"10.0.0.9","port":8009})
+    )
+    .unwrap()]);
+    for _ in 0..2 {
+        cast.run("refresh_google", rows.clone(), &ctx)
+            .await
+            .unwrap();
+    }
+    assert_eq!(core.events.lock().unwrap().len(), 1);
+    cast.run("refresh_google", json!([]), &ctx).await.unwrap();
+    assert_eq!(core.events.lock().unwrap().len(), 2);
+    for _ in 0..2 {
+        cast.run("start", json!({"outputs":["obs"]}), &ctx)
+            .await
+            .unwrap();
+    }
+    cast.run("stop", json!({}), &ctx).await.unwrap();
+    let calls = core.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|r| r.engine.as_str() == "player" && r.method == "cast_tap")
+    );
+    assert_eq!(calls[0].params["enabled"], true);
+    assert_eq!(calls[1].params["enabled"], false);
+}

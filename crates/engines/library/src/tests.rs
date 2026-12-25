@@ -649,6 +649,13 @@ async fn genius_publication_preserves_manual_fields_and_survives_a_move() {
     assert!(saved.manual_override);
     assert_eq!(engine.stats()["analysed"], 1);
     assert_eq!(engine.stats()["waiting"], 0);
+    call(
+        &mut engine,
+        &ctx,
+        "set_organize_rules",
+        json!({"music":{"mode":"sort","tags":"write","on":true}}),
+    )
+    .await;
     let moved=engine.run(request("apply_analysis",json!({"id":id,"state":"yours","fields":{"bpm":{"value":88.0,"confidence":0.5,"source":"deep"}},"tags":{"title":"Recorded","artist":"Example","album":"Demo","track":1},"organize":true,"write_tags":true})),&ctx).await.unwrap();
     assert_eq!(moved["id"], id);
     assert!(!audio.exists());
@@ -909,6 +916,90 @@ async fn visibility_batch_is_atomic_and_announces_once() {
 
 #[cfg(not(target_os = "android"))]
 #[tokio::test]
+async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("songs");
+    fs::create_dir(&root).unwrap();
+    for (name, hz) in [("prior.wav", 240.), ("new.wav", 340.)] {
+        fs::write(root.join(name), tone(hz)).unwrap()
+    }
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let id = |name: &str| {
+        e.index
+            .locations
+            .iter()
+            .find(|l| l.relative == Path::new(name))
+            .unwrap()
+            .id
+            .clone()
+    };
+    let prior = id("prior.wav");
+    let new = id("new.wav");
+    let apply = |id: &str, state: &str, fields: Value| Request {
+        id: 1,
+        engine: "library".parse().unwrap(),
+        method: "apply_analysis".into(),
+        origin: Origin::Engine {
+            engine: "genius".parse().unwrap(),
+        },
+        params: json!({"id":id,"state":state,"fields":fields}),
+    };
+    e.run(
+        apply(
+            &prior,
+            "done",
+            json!({"bpm":{"value":124.,"source":"deep"}}),
+        ),
+        &c,
+    )
+    .await
+    .unwrap();
+    for state in ["running", "running", "failed"] {
+        e.run(apply(&prior, state, json!({})), &c).await.unwrap();
+    }
+    let i = e.index.lookup(&prior).unwrap();
+    assert!(matches!(e.index.row(i).analysis, Analysis::Done));
+    assert_eq!(e.index.row(i).bpm, Some(124.));
+    e.run(apply(&new, "failed", json!({})), &c).await.unwrap();
+    assert!(matches!(
+        e.index.row(e.index.lookup(&new).unwrap()).analysis,
+        Analysis::Failed
+    ));
+    for id in [&prior, &new] {
+        e.run(apply(id, "running", json!({})), &c).await.unwrap();
+    }
+    call(&mut e, &c, "rescan", json!({"folder":root})).await;
+    finish_scan(&mut e, &c).await;
+    assert!(matches!(
+        e.index.row(e.index.lookup(&new).unwrap()).analysis,
+        Analysis::Running
+    ));
+    e.stop().await;
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    finish_scan(&mut e, &c).await;
+    assert!(matches!(
+        e.index.row(e.index.lookup(&new).unwrap()).analysis,
+        Analysis::Waiting
+    ));
+    assert!(matches!(
+        e.index.row(e.index.lookup(&prior).unwrap()).analysis,
+        Analysis::Done
+    ));
+    assert_eq!(e.stats()["waiting"], 1);
+    assert_eq!(e.stats()["analysed"], 1);
+    assert_eq!(fs::read(root.join("prior.wav")).unwrap(), tone(240.));
+    assert_eq!(fs::read(root.join("new.wav")).unwrap(), tone(340.));
+    e.stop().await;
+}
+
+#[tokio::test]
 async fn only_explicit_auto_setting_queues_new_songs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -1118,6 +1209,16 @@ async fn staged_download_registers_and_is_pending_across_restart() {
     let c = fake.ctx("library".parse().unwrap(), root);
     let mut engine = LibraryEngine::default();
     engine.start(c.clone()).await.unwrap();
+    engine.apply_roots(&c, vec![inbox.clone()]).unwrap();
+    assert!(
+        engine
+            .receive_download(&c, json!({"path":"tone.wav"}))
+            .await
+            .is_err()
+    );
+    assert!(engine.index.locations.is_empty());
+    assert!(!engine.folders.contains_key(&inbox));
+    engine.apply_roots(&c, vec![]).unwrap();
     for name in ["../tone.wav", "junk.wav", "bad.exe"] {
         assert!(
             engine
@@ -1148,4 +1249,242 @@ async fn staged_download_registers_and_is_pending_across_restart() {
         id
     );
     restarted.stop().await;
+}
+
+#[tokio::test]
+async fn sort_run_verified_copy_keeps_identity_and_undo_restores_batch() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let root = base.join("HDD");
+    let dest = base.join("NAS");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&dest).unwrap();
+    for (i, name) in ["First", "Second"].into_iter().enumerate() {
+        fs::write(
+            root.join(format!("{name}.wav")),
+            tone(220. + 100. * i as f64),
+        )
+        .unwrap();
+    }
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let mut ids = vec![];
+    for name in ["First", "Second"] {
+        let file = root.join(format!("{name}.wav"));
+        let key = data::song_registry::legacy_id(&file.to_string_lossy());
+        let mut prep = data::preparation::load(&file).unwrap();
+        prep.bpm = Some(123.);
+        prep.cue_in = 0.01;
+        data::preparation::save(&root, Path::new(&format!("{name}.wav")), &prep).unwrap();
+        ids.push(key);
+    }
+    call(
+        &mut e,
+        &c,
+        "set_organize_rules",
+        json!({"music":{"root":dest,"pattern":"Sorted/{title}","mode":"sort","on":true}}),
+    )
+    .await;
+    e.index
+        .privacy
+        .folders
+        .insert(dest.clone(), Visibility::Public);
+    let changed = call(
+        &mut e,
+        &c,
+        "organize_plan",
+        json!({"kind":"music","scope":"all"}),
+    )
+    .await;
+    assert_eq!(changed["moves"], 0);
+    assert_eq!(changed["skipped"], 2);
+    e.index.privacy.folders.remove(&dest);
+    e.index
+        .privacy
+        .folders
+        .insert(root.clone(), Visibility::Private);
+    let private = call(
+        &mut e,
+        &c,
+        "organize_plan",
+        json!({"kind":"music","scope":"all"}),
+    )
+    .await;
+    assert_eq!(private["moves"], 0);
+    assert_eq!(private["skipped"], 2);
+    e.index.privacy.folders.remove(&root);
+    let preview = call(
+        &mut e,
+        &c,
+        "organize_preview",
+        json!({"kind":"music","pattern":"Sorted/{title}"}),
+    )
+    .await;
+    assert_eq!(preview["examples"].as_array().unwrap().len(), 2);
+    let plan = call(
+        &mut e,
+        &c,
+        "organize_plan",
+        json!({"kind":"music","scope":"all"}),
+    )
+    .await;
+    assert_eq!(plan["moves"], 2);
+    assert!(root.join("First.wav").is_file());
+    let job = &plan["job"];
+    fake.replies.lock().unwrap().insert(
+        "player.state".into(),
+        Outcome::error(ErrorCode::Timeout, "unavailable"),
+    );
+    call(&mut e, &c, "organize_run", json!({"job":job})).await;
+    e.sort_task.take().unwrap().await.unwrap();
+    assert_eq!(
+        e.sort_step(&c, &json!({"job":job,"index":0}))
+            .await
+            .unwrap()["skipped"],
+        true
+    );
+    fake.replies.lock().unwrap().extend([
+        ("player.state".into(), Outcome::Ok(json!({"song":null}))),
+        (
+            "dj.state".into(),
+            Outcome::Ok(json!({"a":{"song":null},"b":{"song":null}})),
+        ),
+    ]);
+    for index in 0..2 {
+        let v = e
+            .sort_step(&c, &json!({"job":job,"index":index}))
+            .await
+            .unwrap();
+        assert_eq!(v["moved"], true);
+    }
+    assert!(!root.join("First.wav").exists());
+    let file = dest.join("Sorted/First.wav");
+    assert_eq!(fs::read(&file).unwrap(), tone(220.));
+    let prep = data::preparation::load(&file).unwrap();
+    assert_eq!(prep.bpm, Some(123.));
+    assert_eq!(prep.cue_in, 0.01);
+    let links = e
+        .index
+        .lookup_members(
+            "ids_for_paths",
+            json!({"folder":root,"paths":["First.wav","Second.wav"]}),
+        )
+        .unwrap();
+    assert_eq!(links["ids"], json!(ids));
+    assert_eq!(e.undo_sorted(&c).await.unwrap().unwrap()["undone"], 2);
+    assert_eq!(fs::read(root.join("First.wav")).unwrap(), tone(220.));
+    assert_eq!(fs::read(root.join("Second.wav")).unwrap(), tone(320.));
+    assert!(!file.exists());
+    e.stop().await;
+}
+
+#[tokio::test]
+async fn tag_rules_default_identification_is_library_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("songs");
+    fs::create_dir(&root).unwrap();
+    let original = root.join("untouched.wav");
+    let bytes = tone(220.);
+    fs::write(&original, &bytes).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let id = e.index.locations[0].id.clone();
+    let identify = |title: &str| Request {
+        id: 1,
+        engine: "library".parse().unwrap(),
+        method: "apply_analysis".into(),
+        origin: Origin::Engine {
+            engine: "genius".parse().unwrap(),
+        },
+        params: json!({"id":id,"state":"yours","tags":{"title":title,"artist":"Band"},"write_tags":true,"organize":true}),
+    };
+    for kind in layout::KINDS {
+        let rule = call(&mut e, &c, "organize_rules", json!({})).await;
+        assert_eq!(rule[kind]["mode"], "leave");
+        assert_eq!(rule[kind]["tags"], "library");
+    }
+    e.run(identify("Corrected"), &c).await.unwrap();
+    let page = call(&mut e, &c, "songs", json!({"offset":0,"limit":10})).await;
+    assert_eq!(page["songs"][0]["title"], "Corrected");
+    e.stop().await;
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    finish_scan(&mut e, &c).await;
+    call(&mut e, &c, "rescan", json!({"folder":root})).await;
+    finish_scan(&mut e, &c).await;
+    assert_eq!(e.index.library.tracks[0].title, "Corrected");
+    call(
+        &mut e,
+        &c,
+        "set_organize_rules",
+        json!({"music":{"tags":"ask"}}),
+    )
+    .await;
+    e.run(identify("Rejected"), &c).await.unwrap();
+    let proposals = call(&mut e, &c, "tag_proposals", json!({})).await;
+    assert_eq!(proposals[0]["to"], "Rejected");
+    call(&mut e, &c, "tag_apply", json!({"all":true,"accept":false})).await;
+    assert_eq!(e.index.library.tracks[0].title, "Corrected");
+    e.run(identify("Accepted"), &c).await.unwrap();
+    call(&mut e, &c, "tag_apply", json!({"ids":[id],"accept":true})).await;
+    assert_eq!(e.index.library.tracks[0].title, "Accepted");
+    call(
+        &mut e,
+        &c,
+        "set_organize_rules",
+        json!({"music":{"tags":"library","fill_missing":true}}),
+    )
+    .await;
+    e.run(identify("Blocked"), &c).await.unwrap();
+    assert_eq!(e.index.library.tracks[0].title, "Accepted");
+    assert_eq!(
+        e.index.locations[0]
+            .root
+            .join(&e.index.locations[0].relative),
+        original
+    );
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    for mode in ["rename", "copy"] {
+        call(
+            &mut e,
+            &c,
+            "set_organize_rules",
+            json!({"music":{"mode":mode,"pattern":"Sorted/{title}"}}),
+        )
+        .await;
+        let plan = call(
+            &mut e,
+            &c,
+            "organize_plan",
+            json!({"kind":"music","scope":"all"}),
+        )
+        .await;
+        assert_eq!(plan["moves"], 1);
+        let job = &plan["job"];
+        call(&mut e, &c, "organize_run", json!({"job":job})).await;
+        e.sort_task.take().unwrap().await.unwrap();
+        let result = e
+            .sort_step(&c, &json!({"job":job,"index":0}))
+            .await
+            .unwrap();
+        assert_eq!(result["moved"], true);
+        let expected = if mode == "rename" {
+            root.join("Accepted.wav")
+        } else {
+            root.join("Sorted/Accepted.wav")
+        };
+        assert_eq!(fs::read(&expected).unwrap(), bytes);
+        assert_eq!(original.exists(), mode == "copy");
+        assert_eq!(e.undo_sorted(&c).await.unwrap().unwrap()["undone"], 1);
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+    }
 }
