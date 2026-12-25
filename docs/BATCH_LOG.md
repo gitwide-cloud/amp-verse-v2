@@ -484,3 +484,7 @@ Windows setup collects music folders, library home, startup and network choices.
 ### Library scan recovery (#137)
 
 A missing root reports its cause. An inaccessible child or broken preparation record no longer stops listing other tracks. Unreadable areas retain existing rows. The final event counts skipped folders and reports up to three paths. Detailed operating-system diagnostics go to the server log. Analysis still requires opt-in. All 28 Library tests passed locally with temporary fixtures. The CI-only ACL test performs its permission change on Windows and Linux runners. No live NAS credentials or production music were used.
+
+### Alpha 40 and 41 handoff
+
+Read [Claude handoff](CLAUDE_HANDOFF.md) for the server updater, launcher, playlist chooser, paired song details and the distinction between personal devices, Partners and Circles. It separates shipped changes from work in progress and proposed UI behavior.
