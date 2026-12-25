@@ -102,7 +102,6 @@
       <span class="here">{here.name}</span>
       <CastButton />
     </header>
-    <div class="corner"><CastButton /></div>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
 
     <nav id="main-nav" data-part="nav" aria-label="AMP Verse" class:open={menuOpen}>
@@ -115,6 +114,9 @@
       {@render link(catalog.settings)}
     </nav>
 
+    <div class="main">
+    <!-- Desktop: a slim strip so the Cast icon sits top right without covering a screen's own buttons. -->
+    {#if installed.has('cast')}<div class="corner"><CastButton /></div>{/if}
     <Stage scene={route === 'addon' ? `addon:${addon}` : route}>
       {#if route === 'music'}
         <Music />
@@ -142,6 +144,7 @@
         <Placeholder title={here.name} message={here.waiting} />
       {/if}
     </Stage>
+    </div>
   </div>
   {#if route !== 'music'}<PlayerBar />{/if}
 <ScanChip />
@@ -176,7 +179,9 @@
   .no-bar nav { min-height: 100vh; }
   .topbar, .scrim { display: none; }
   /* Cast, top right on desktop (the phone has it in the top bar). */
-  .corner { position: fixed; top: 10px; right: 14px; z-index: 32; }
+  .main { flex: 1 1 600px; min-width: 0; display: flex; flex-direction: column; }
+  .main > :global(.stage) { flex: 1 1 auto; }
+  .corner { display: flex; justify-content: flex-end; padding: 6px 14px 0; height: 38px; box-sizing: content-box; }
 
   @media (max-width: 720px) {
     .corner { display: none; }
