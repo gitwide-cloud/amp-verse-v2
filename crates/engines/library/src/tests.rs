@@ -212,6 +212,20 @@ async fn folder_scan_search_edit_and_reopen() {
     assert_eq!(search["total"], 1);
     assert_eq!(search["songs"][0]["path"], "");
     assert!(e.run(guest("song", json!({"id":other})), &c).await.is_err());
+    let partner_song = |song: &str| Request {
+        id: 3,
+        engine: "library".parse().unwrap(),
+        method: "partner_song".into(),
+        params: json!({"id":song}),
+        origin: Origin::Engine {
+            engine: "server".parse().unwrap(),
+        },
+    };
+    assert!(e.run(partner_song(&id), &c).await.unwrap()["path"].is_string());
+    assert_eq!(
+        e.run(partner_song(&other), &c).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
     let partner = e
         .audience_page(false, json!({"offset":0,"limit":10}))
         .unwrap();

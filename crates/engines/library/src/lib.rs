@@ -830,7 +830,16 @@ impl LibraryEngine {
                         .collect()
                 }))
             }
-            "song" => {
+            "song" | "partner_song" => {
+                let partner = req.method == "partner_song";
+                if partner
+                    && !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server")
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Server can request a partner song.",
+                    ));
+                }
                 let controller = p["controller"] == true
                     && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="remote");
                 let SongParams { id } = parse(p)?;
@@ -841,6 +850,9 @@ impl LibraryEngine {
                 }
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
+                if partner && self.index.privacy.level(l) != Visibility::Public {
+                    return Err(missing());
+                }
                 if matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"))
                 {
                     if !self.index.privacy.shared(l)
@@ -1030,6 +1042,7 @@ impl Engine for LibraryEngine {
                 "set_skip",
                 "songs",
                 "auto_page",
+                "partner_song",
                 "partner_catalog",
                 "circle_catalog",
                 "share_catalog",
@@ -1101,6 +1114,7 @@ impl Engine for LibraryEngine {
                         | "forget_upload"
                         | "skipped"
                         | "playlist_access"
+                        | "partner_song"
                         | "partner_catalog"
                         | "circle_catalog"
                         | "share_catalog"
