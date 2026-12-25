@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+tempfile = "3"
 rand="0.8"
 amp-engine-sdk = { path="../../amp-engine-sdk" }
 async-trait = "0.1"
@@ -19,5 +20,4 @@ amp-pcm={path="../../amp-pcm"}
 
 [dev-dependencies]
 amp-pcm={path="../../amp-pcm",features=["fixture"]}
-tempfile = "3"
 tokio = { version="1", features=["macros","rt-multi-thread"] }
