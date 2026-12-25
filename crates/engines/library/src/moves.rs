@@ -7,6 +7,11 @@ use std::{fs, path::Path};
 type R<T> = Result<T, ApiError>;
 
 #[derive(Serialize, Deserialize)]
+struct Pending {
+    row: Receipt,
+    previous_target_metadata: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
 struct Receipt {
     hash: String,
     original_metadata: Option<String>,
@@ -69,9 +74,14 @@ fn verify(path: &Path, id: &str, hash: &str) -> R<()> {
     }
     Ok(())
 }
-fn revision(path: &Path) -> Option<String> {
+fn revision_digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    data::preparation::revision(path).map(|b| format!("{:x}", Sha256::digest(b)))
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn revision(path: &Path) -> Option<String> {
+    data::preparation::revision(path)
+        .as_deref()
+        .map(revision_digest)
 }
 fn store(path: &Path, item: &impl Serialize) -> R<()> {
     let mut file =
@@ -243,6 +253,73 @@ fn stage(e: &Move, record: PathBuf, undo: bool) -> R<Copy> {
         after,
     })
 }
+fn remember(record: &Path, row: &Receipt, staged_id: &str, previous: Option<&[u8]>) -> R<()> {
+    let mut row = row.clone();
+    row.published_id = staged_id.to_owned();
+    store(
+        &record.with_extension("pending"),
+        &Pending {
+            row,
+            previous_target_metadata: previous.map(revision_digest),
+        },
+    )
+}
+
+// A pending entry proves ownership of the staged file, never of a path alone.
+// Only the job's fixed paths are used. Neither is obtained from the pending file.
+fn recover_publication(e: &Move, record: &Path) -> R<bool> {
+    let pending = record.with_extension("pending");
+    let Pending {
+        mut row,
+        previous_target_metadata,
+    } = serde_json::from_reader(fs::File::open(&pending).map_err(|_| failed())?)
+        .map_err(|_| failed())?;
+    data::storage::register(&e.root);
+    data::storage::register(&e.destination);
+    let source = journal::checked(&e.root, &e.from, false)?;
+    verify(&source, &row.original_id, &row.hash)?;
+    let (mut intended, before) =
+        data::preparation::load_with_revision(&source).map_err(|_| failed())?;
+    if before.as_deref().map(revision_digest) != row.original_metadata
+        || data::song_registry::registered_id(&intended).is_some()
+    {
+        return Err(failed());
+    }
+    if !e
+        .destination
+        .join(&e.to)
+        .try_exists()
+        .map_err(|_| failed())?
+    {
+        // No output. Re-stage from the verified original and leave unknown temporary files alone.
+        fs::remove_file(pending).map_err(|_| failed())?;
+        return Ok(false);
+    }
+    let target = journal::checked(&e.destination, &e.to, false)?;
+    verify(&target, &row.published_id, &row.hash)?;
+    intended.extensions.remove("_amp_sync");
+    intended
+        .extensions
+        .insert("genius_song_id".into(), json!(e.id));
+    let (_, current) = data::preparation::load_with_revision(&target).map_err(|_| failed())?;
+    if current.as_deref().map(revision_digest) == previous_target_metadata {
+        data::preparation::save_if_unchanged(&e.destination, &e.to, &intended, current.as_deref())
+            .map_err(|_| failed())?;
+    }
+    let (mut actual, published) =
+        data::preparation::load_with_revision(&target).map_err(|_| failed())?;
+    actual.extensions.remove("_amp_sync");
+    if serde_json::to_value(actual).map_err(|_| failed())?
+        != serde_json::to_value(intended).map_err(|_| failed())?
+    {
+        return Err(failed());
+    }
+    row.published_metadata = published.as_deref().map(revision_digest);
+    store(record, &row)?;
+    fs::remove_file(pending).map_err(|_| failed())?;
+    Ok(true)
+}
+
 fn publish(e: &Move, copy: Copy, undo: bool) -> R<data::Preparation> {
     let Copy {
         stage,
@@ -283,13 +360,25 @@ fn publish(e: &Move, copy: Copy, undo: bool) -> R<data::Preparation> {
     // index while the create handle remains open across a rename.
     let stage = stage.into_temp_path();
     let staged_id = identity(&stage)?;
-    stage.persist_noclobber(&target).map_err(|_| failed())?;
+    let pending = record.with_extension("pending");
+    if !undo {
+        remember(&record, &receipt, &staged_id, after.as_deref())?
+    }
+    if stage.persist_noclobber(&target).is_err() {
+        if !undo {
+            let _ = fs::remove_file(&pending);
+        }
+        return Err(failed());
+    }
     verify(&target, &staged_id, &receipt.hash)?;
     if data::preparation::save_if_unchanged(&e.destination, &e.to, &preparation, after.as_deref())
         .is_err()
     {
         if verify(&target, &staged_id, &receipt.hash).is_ok() {
-            fs::remove_file(&target).map_err(|_| failed())?
+            fs::remove_file(&target).map_err(|_| failed())?;
+            if !undo {
+                let _ = fs::remove_file(&pending);
+            }
         }
         return Err(failed());
     }
@@ -302,9 +391,11 @@ fn publish(e: &Move, copy: Copy, undo: bool) -> R<data::Preparation> {
                 && revision(&target) == receipt.published_metadata
             {
                 fs::remove_file(&target).map_err(|_| failed())?;
+                let _ = fs::remove_file(&pending);
             }
             return Err(error);
         }
+        fs::remove_file(pending).map_err(|_| failed())?;
     }
     verify(&source, &source_id, &receipt.hash)?;
     if identity(&target)? != staged_id || data::preparation::revision(&source) != before {
@@ -458,8 +549,11 @@ impl LibraryEngine {
         }
         let i = self.index.lookup(&e.id)?;
         let loc = &self.index.locations[i];
-        let retry = !undo && record.try_exists().map_err(|_| failed())?;
-        let indexed_target = retry && loc.root == e.destination && loc.relative == e.to;
+        let pending = record.with_extension("pending");
+        let interrupted = !undo && pending.try_exists().map_err(|_| failed())?;
+        let mut retry = !undo && record.try_exists().map_err(|_| failed())?;
+        let indexed_target =
+            (retry || interrupted) && loc.root == e.destination && loc.relative == e.to;
         if !self.index.privacy.keeps_audience(loc, &e.destination)
             || (!indexed_target && (loc.root != e.root || loc.relative != e.from))
             || !self.folders.contains_key(&e.root)
@@ -469,6 +563,21 @@ impl LibraryEngine {
             || self.scans.running()
         {
             return Ok(json!({"skipped":true,"reason":"Unavailable, private or scanning."}));
+        }
+        if interrupted && !retry {
+            if !inactive(c, &e.id, &e.destination.join(&e.to)).await? {
+                return Ok(json!({"skipped":true,"reason":"Playback is active or unknown."}));
+            }
+            let entry = e.clone();
+            let path = record.clone();
+            retry = tokio::task::spawn_blocking(move || recover_publication(&entry, &path))
+                .await
+                .map_err(|_| failed())??;
+            if !retry && indexed_target {
+                return Err(missing());
+            }
+        } else if interrupted {
+            fs::remove_file(&pending).map_err(|_| failed())?;
         }
         let entry = e.clone();
         let prep = if retry {
@@ -528,6 +637,21 @@ impl LibraryEngine {
             return Ok(None);
         };
         let dir = c.data_dir().join("file-journal").join(&plan.job);
+        if plan.kind != "books" {
+            for entry in fs::read_dir(&dir).map_err(|_| failed())? {
+                if entry
+                    .map_err(|_| failed())?
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "pending")
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Busy,
+                        "Retry this interrupted sort job before undoing it.",
+                    ));
+                }
+            }
+        }
         let mut done = 0;
         for (n, e) in plan.moves.iter().enumerate().rev() {
             let record = dir.join(format!("{n}.receipt"));
@@ -586,6 +710,101 @@ mod tests {
             modified: None,
         };
         (entry, base.join("0.receipt"))
+    }
+    fn interrupted(e: &Move, record: &Path, save_metadata: bool) {
+        let copy = stage(e, record.to_owned(), false).unwrap();
+        let temp = copy.stage.into_temp_path();
+        remember(
+            record,
+            &copy.receipt,
+            &identity(&temp).unwrap(),
+            copy.after.as_deref(),
+        )
+        .unwrap();
+        temp.persist_noclobber(&copy.target).unwrap();
+        if save_metadata {
+            data::preparation::save_if_unchanged(
+                &e.destination,
+                &e.to,
+                &copy.preparation,
+                copy.after.as_deref(),
+            )
+            .unwrap();
+        }
+    }
+    #[test]
+    fn retry_pre_receipt_at_either_publication_boundary() {
+        for saved in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut entry, record) = fixture(temp.path());
+            entry.copy = false;
+            let source = entry.root.join(&entry.from);
+            let target = entry.destination.join(&entry.to);
+            data::storage::register(&entry.root);
+            let prep = data::Preparation {
+                cue_in: 0.025,
+                ..Default::default()
+            };
+            data::preparation::save(&entry.root, &entry.from, &prep).unwrap();
+            interrupted(&entry, &record, saved);
+            let published = identity(&target).unwrap();
+            assert!(!record.exists());
+            assert!(recover_publication(&entry, &record).unwrap());
+            assert!(
+                source.exists() && record.exists() && !record.with_extension("pending").exists()
+            );
+            let result = resume(&entry, &record).unwrap();
+            assert_eq!(result.cue_in, 0.025);
+            assert_eq!(published, identity(&target).unwrap());
+            assert!(!source.exists());
+            let undo = reverse(&entry);
+            let copy = stage(&undo, record.clone(), true).unwrap();
+            assert_eq!(publish(&undo, copy, true).unwrap().cue_in, 0.025);
+            assert!(source.exists() && !target.exists());
+        }
+    }
+    #[test]
+    fn retry_before_publish_restages_only_with_original_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let (entry, record) = fixture(temp.path());
+        let copy = stage(&entry, record.clone(), false).unwrap();
+        let temp_path = copy.stage.into_temp_path();
+        remember(&record, &copy.receipt, &identity(&temp_path).unwrap(), None).unwrap();
+        assert!(!recover_publication(&entry, &record).unwrap());
+        assert!(temp_path.exists());
+        assert!(!record.with_extension("pending").exists());
+        let copy = stage(&entry, record.clone(), false).unwrap();
+        publish(&entry, copy, false).unwrap();
+        assert!(entry.root.join(&entry.from).exists());
+    }
+    #[test]
+    fn pending_never_adopts_replacements_or_edited_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let (entry, record) = fixture(temp.path());
+        interrupted(&entry, &record, true);
+        let source = entry.root.join(&entry.from);
+        let target = entry.destination.join(&entry.to);
+        let held = temp.path().join("held.wav");
+        for path in [&source, &target] {
+            fs::rename(path, &held).unwrap();
+            fs::copy(&held, path).unwrap();
+            assert!(recover_publication(&entry, &record).is_err());
+            assert!(!record.exists() && source.exists() && target.exists());
+            fs::remove_file(path).unwrap();
+            fs::rename(&held, path).unwrap();
+        }
+        let (mut changed, current) = data::preparation::load_with_revision(&target).unwrap();
+        changed.cue_in = 0.04;
+        data::preparation::save_if_unchanged(
+            &entry.destination,
+            &entry.to,
+            &changed,
+            current.as_deref(),
+        )
+        .unwrap();
+        assert!(recover_publication(&entry, &record).is_err());
+        assert_eq!(data::preparation::load(&target).unwrap().cue_in, 0.04);
+        assert!(!record.exists() && source.exists() && target.exists());
     }
     #[test]
     fn interruption_after_receipt_retires_only_the_verified_original() {
