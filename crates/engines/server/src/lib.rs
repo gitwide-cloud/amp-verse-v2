@@ -382,7 +382,16 @@ impl Server {
         let peer = self.peer.as_ref().ok_or_else(denied)?;
         let key = self.key.as_ref().ok_or_else(denied)?;
         let packet = auth::sign(key, &peer.device, m, p, now());
-        transport::send_paired(ctx, peer, packet).await
+        let result = transport::send_paired(ctx, peer, packet).await?;
+        if m == "sync"
+            && let Some(address) = result.get("direct_address")
+        {
+            let mut cfg = ctx.settings().get();
+            if transport::apply_direct(&mut cfg, address) {
+                ctx.settings().set(cfg)?;
+            }
+        }
+        Ok(result)
     }
     async fn current_admin_set(&mut self, ctx: &Ctx) -> Value {
         if self.host {
@@ -527,13 +536,17 @@ impl Server {
                     return self.admin_action(ctx, &device, peer.ip(), method, p).await;
                 }
                 "sync" | "stream" if self.registry()?.controller_media(&device)? => {
-                    // A controller never gains the partner's other routes or remote addresses.
+                    // Only share the direct endpoint, never other routes or settings.
                     if method == "stream" {
                         return stream(ctx, p).await;
                     }
                     let mut page = sync_page(ctx, parse(p)?).await?;
                     if let Some(fields) = page.as_object_mut() {
                         fields.remove("remote");
+                        fields.insert(
+                            "direct_address".into(),
+                            json!(transport::direct_address(&config["remote"])),
+                        );
                     }
                     return Ok(page);
                 }

@@ -791,12 +791,13 @@ async fn lan_pairing_shares_media_by_default_and_respects_local_overrides() {
         .unwrap();
     assert!(host.incoming(&ctx, remote, &old_sync()).await.is_err());
     assert!(host.incoming(&ctx, vpn, &old_sync()).await.is_err());
-    ctx.settings().set(json!({"away_days":1,"trusted_vpn":format!("{}/32",vpn.ip()),"remote":{"mode":"direct"}})).unwrap();
+    ctx.settings().set(json!({"away_days":1,"trusted_vpn":format!("{}/32",vpn.ip()),"remote":{"mode":"direct","address":"203.0.113.4:18791"}})).unwrap();
     host.incoming(&ctx, vpn, &old_sync()).await.unwrap();
     host.incoming(&ctx, remote, &old_sync()).await.unwrap();
     let page = host.incoming(&ctx, remote, &sync()).await.unwrap();
     assert_eq!(page["catalog"]["songs"][0]["title"], "Tone");
     assert!(page.get("remote").is_none());
+    assert_eq!(page["direct_address"], "203.0.113.4:18791");
     let chunk = host.incoming(&ctx, remote, &stream()).await.unwrap();
     assert_eq!(chunk["data"], reply["data"]);
     for method in [
@@ -821,6 +822,13 @@ async fn lan_pairing_shares_media_by_default_and_respects_local_overrides() {
         .unwrap();
     assert!(host.incoming(&ctx, remote, &sync()).await.is_err());
     assert!(host.incoming(&ctx, remote, &stream()).await.is_err());
+    assert_eq!(
+        host.incoming(&ctx, addr, &sync())
+            .await
+            .unwrap()
+            .get("direct_address"),
+        Some(&Value::Null)
+    );
     ctx.settings()
         .set(json!({"remote":{"mode":"direct"}}))
         .unwrap();
