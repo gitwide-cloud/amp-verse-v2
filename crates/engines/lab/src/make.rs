@@ -97,6 +97,7 @@ impl Jobs {
 #[cfg(windows)]
 mod desktop {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -116,6 +117,61 @@ mod desktop {
         speed: f64,
         plan: narration::Plan,
         root: PathBuf,
+        #[serde(default)]
+        published: Option<[String; 2]>,
+        #[serde(default)]
+        pages: usize,
+    }
+
+    // A compact, private receipt survives a rejected or unacknowledged
+    // Bookshelf handoff. Never infer ownership from the title alone.
+    fn receipt(c: &Ctx, title: &str) -> PathBuf {
+        c.data_dir().join(format!(
+            "book-registration-{:x}.json",
+            Sha256::digest(title.as_bytes())
+        ))
+    }
+
+    fn pending(c: &Ctx, root: &Path, title: &str) -> Result<Job> {
+        let file = fs::File::open(receipt(c, title)).map_err(|_| {
+            ApiError::new(
+                ErrorCode::BadParams,
+                "This title already exists. Choose another title.",
+            )
+        })?;
+        let job: Job = serde_json::from_reader(file.take(16384)).map_err(|_| bad())?;
+        check(&job.id)?;
+        if job.root != root
+            || job.title != title
+            || job.published.is_none()
+            || !job.plan.chapters.is_empty()
+        {
+            return Err(bad());
+        }
+        Ok(job)
+    }
+
+    fn fingerprints(book: &Path) -> Result<[String; 2]> {
+        fn hash(path: &Path, limit: u64) -> Result<String> {
+            let m = path.symlink_metadata().map_err(|_| failed())?;
+            if !m.is_file()
+                || m.len() == 0
+                || m.len() > limit
+                || path.canonicalize().map_err(|_| failed())? != path
+            {
+                return Err(bad());
+            }
+            let mut digest = Sha256::new();
+            let mut file = fs::File::open(path).map_err(|_| failed())?.take(limit + 1);
+            if std::io::copy(&mut file, &mut digest).map_err(|_| failed())? != m.len() {
+                return Err(bad());
+            }
+            Ok(format!("{:x}", digest.finalize()))
+        }
+        Ok([
+            hash(book, 4 * 1024 * 1024 * 1024)?,
+            hash(&book.with_extension("json"), 32 * 1024 * 1024)?,
+        ])
     }
     fn check_title(title: &str) -> Result<()> {
         let head = title
@@ -192,18 +248,22 @@ mod desktop {
                 return Err(busy());
             }
             check_title(&p.title)?;
+            if root.join(&p.title).try_exists().map_err(|_| failed())? {
+                let job = pending(c, &root, &p.title)?;
+                let answer = json!(AudiobookQueued {
+                    job: job.id.clone(),
+                    pages: job.pages,
+                    minutes: job.plan.estimated_seconds / 60.
+                });
+                self.launch(c.clone(), job, true);
+                return Ok(answer);
+            }
             validate_voice(&p.voice, p.speed)?;
             if p.author
                 .as_ref()
                 .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
             {
                 return Err(bad());
-            }
-            if root.join(&p.title).try_exists().map_err(|_| failed())? {
-                return Err(ApiError::new(
-                    ErrorCode::BadParams,
-                    "This title already exists. Choose another title.",
-                ));
             }
             let (plan, pages) = tokio::task::spawn_blocking(move || {
                 let d = document::extract(Path::new(&p.path), p.skip_notes)?;
@@ -228,6 +288,8 @@ mod desktop {
                 speed: p.speed,
                 plan,
                 root,
+                published: None,
+                pages,
             };
             let answer = json!(AudiobookQueued {
                 job: job.id.clone(),
@@ -248,14 +310,32 @@ mod desktop {
         fn launch(&mut self, c: Ctx, job: Job, resume: bool) {
             let id = job.id.clone();
             let total = job.plan.characters;
-            let phase = Arc::new(AtomicU8::new(RUNNING));
+            let phase = Arc::new(AtomicU8::new(if job.published.is_some() {
+                PUBLISHING
+            } else {
+                RUNNING
+            }));
             let state = phase.clone();
             let task = tokio::spawn(async move {
                 let outcome = job.run(&c, &state, resume).await;
                 if state.swap(PUBLISHING, Ordering::SeqCst) == CANCELLED {
                     return;
                 }
-                let _ = fs::remove_file(journal(&c));
+                if job.published.is_none() {
+                    let _ = fs::remove_file(journal(&c));
+                }
+                let record = receipt(&c, &job.title);
+                let outcome = match outcome {
+                    Ok(id) => {
+                        let _ = fs::remove_file(record);
+                        Ok(id)
+                    }
+                    Err(_) if record.is_file() && job.published.is_none() => Err(ApiError::new(
+                        ErrorCode::Failed,
+                        "The audiobook was saved but not registered. Retry the same title to register the existing files.",
+                    )),
+                    Err(e) => Err(e),
+                };
                 match outcome {
                     Ok(book) => event(&c, &job.id, "done", total, total, json!({"book":book})),
                     Err(e) => event(
@@ -319,7 +399,7 @@ mod desktop {
             }
             let dest = self.root.join(&self.title);
             let book = dest.join(format!("{}.m4b", self.title));
-            if resume && dest.try_exists().map_err(|_| failed())? {
+            if resume && (self.published.is_some() || dest.try_exists().map_err(|_| failed())?) {
                 let sidecar = book.with_extension("json");
                 if dest.canonicalize().map_err(|_| failed())? != dest
                     || sidecar.canonicalize().map_err(|_| failed())? != sidecar
@@ -335,9 +415,35 @@ mod desktop {
                 if metadata["job"] != self.id {
                     return Err(bad());
                 }
-                phase
-                    .compare_exchange(RUNNING, PUBLISHING, Ordering::SeqCst, Ordering::SeqCst)
-                    .map_err(|_| busy())?;
+                // Crash recovery may enter through the original full journal
+                // even though the compact registration receipt already exists.
+                let mut expected = self.published.clone();
+                if expected.is_none()
+                    && receipt(c, &self.title).try_exists().map_err(|_| failed())?
+                {
+                    let note = pending(c, &self.root, &self.title)?;
+                    if note.id != self.id {
+                        return Err(bad());
+                    }
+                    expected = note.published;
+                }
+                if let Some(expected) = &expected {
+                    let path = book.clone();
+                    let actual = tokio::task::spawn_blocking(move || fingerprints(&path))
+                        .await
+                        .map_err(|_| failed())??;
+                    if &actual != expected {
+                        return Err(ApiError::new(
+                            ErrorCode::Denied,
+                            "The saved audiobook files have changed.",
+                        ));
+                    }
+                }
+                if self.published.is_none() {
+                    phase
+                        .compare_exchange(RUNNING, PUBLISHING, Ordering::SeqCst, Ordering::SeqCst)
+                        .map_err(|_| busy())?;
+                }
             } else {
                 validate_voice(&self.voice, self.speed)?;
                 let dir = c.data_dir();
@@ -380,7 +486,10 @@ mod desktop {
                         .map_err(|_| failed())?;
                     std::io::copy(&mut source, &mut copy).map_err(|_| failed())?;
                     copy.sync_all().map_err(|_| failed())?;
-                    Ok::<_, ApiError>(stage)
+                    drop(copy);
+                    drop(file);
+                    let hashes = fingerprints(&stage.path().join(format!("{title}.m4b")))?;
+                    Ok::<_, ApiError>((stage, hashes))
                 })
                 .await
                 .map_err(|_| failed())??;
@@ -390,8 +499,33 @@ mod desktop {
                 phase
                     .compare_exchange(RUNNING, PUBLISHING, Ordering::SeqCst, Ordering::SeqCst)
                     .map_err(|_| busy())?;
+                let (output, hashes) = output;
+                let compact = Job {
+                    id: self.id.clone(),
+                    title: self.title.clone(),
+                    author: self.author.clone(),
+                    voice: self.voice.clone(),
+                    speed: self.speed,
+                    root: self.root.clone(),
+                    plan: narration::Plan {
+                        chapters: Vec::new(),
+                        characters: self.plan.characters,
+                        estimated_seconds: self.plan.estimated_seconds,
+                    },
+                    published: Some(hashes),
+                    pages: self.pages,
+                };
+                let mut note =
+                    tempfile::NamedTempFile::new_in(c.data_dir()).map_err(|_| failed())?;
+                serde_json::to_writer(&mut note, &compact).map_err(|_| failed())?;
+                note.as_file().sync_all().map_err(|_| failed())?;
+                let record = receipt(c, &self.title);
+                note.persist(&record).map_err(|_| failed())?;
                 // Windows directory rename refuses an existing destination.
-                fs::rename(output.path(), &dest).map_err(|_| failed())?;
+                if fs::rename(output.path(), &dest).is_err() {
+                    let _ = fs::remove_file(record);
+                    return Err(failed());
+                }
                 let _ = output.keep();
             }
             let reply = shelf(c, "add_made", json!({"path":book,"sidecar":true})).await?;
