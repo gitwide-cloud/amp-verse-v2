@@ -55,7 +55,29 @@
     catch (e) { found = []; discoverMissing = e instanceof EngineError && ['not_implemented', 'not_found', 'denied'].includes(e.code) }
     looking = false
   }
-  // Being on the same Wi-Fi is the permission: tap Pair and it's done.
+  let manual = $state(false)
+  let address = $state('')
+  let problem = $state('')
+  async function connect(event: SubmitEvent) {
+    event.preventDefault()
+    const value = address.trim()
+    if (!value || pairingWith) return
+    const link = value.startsWith('ampverse://') ? value : 'ampverse://' + value
+    problem = ''
+    pairingWith = 'manual'
+    try {
+      await call('server', 'connect', { link })
+      address = ''
+      manual = false
+      await load()
+      say('Paired with ' + (status?.name || 'your server') + '.')
+    } catch (e) {
+      problem = e instanceof EngineError && e.code !== 'bad_params'
+        ? e.message : 'Enter an IP address and port, such as 192.168.1.20:18791, or paste a pairing link.'
+    } finally {
+      pairingWith = null
+    }
+  }
   async function pair(s: Found) {
     pairingWith = s.address
     try { await call('server', 'pair_lan', { address: s.address, fingerprint: s.fingerprint }); await load(); say(`Paired with ${s.name}.`) }
@@ -151,8 +173,19 @@
     </div>
 
     {#if !paired}
-      <div class="lhead"><span class="amp-label">On your Wi-Fi</span><button class="amp-btn small" disabled={looking} onclick={discover}>{looking ? 'Looking…' : 'Look again'}</button></div>
-      {#if found.length}
+      <div class="lhead"><span class="amp-label">On your Wi-Fi</span><button class="amp-btn small" disabled={looking || !!pairingWith} onclick={() => { manual = false; address = ''; void discover() }}>{looking ? 'Looking…' : 'Look again'}</button></div>
+      <button class="amp-btn small" aria-expanded={manual} disabled={!!pairingWith}
+        onclick={() => { manual = !manual; address = ''; problem = '' }}>{manual ? 'Cancel' : 'Manual search'}</button>
+      {#if manual}
+        <form class="manual" onsubmit={connect}>
+          <label for="manual-server">Server IP and port or pairing link</label>
+          <input id="manual-server" type="text" bind:value={address} placeholder="192.168.1.20:18791"
+            autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="350" disabled={!!pairingWith} />
+          <p class="hint">On Wi-Fi, use the address under Manual pairing. For VPN, paste your private pairing link.</p>
+          {#if problem}<p role="alert" class="hint">{problem}</p>{/if}
+          <button class="amp-btn primary" type="submit" disabled={!!pairingWith || !address.trim()}>{pairingWith === 'manual' ? 'Connecting…' : 'Connect'}</button>
+        </form>
+      {:else if found.length}
         <ul class="rows">
           {#each found as s (s.address)}
             <li><span class="ico small"><Icon name="server" size={16} /></span><div class="txt"><b>{s.name}</b><span class="meta">AMP Verse {s.version}</span></div>
@@ -236,7 +269,8 @@
   .hint { margin: 0; font-size: 13px; color: var(--amp-text-soft); }
   .dim { margin: 0; font-size: 13px; color: var(--amp-text-dim); }
   .fine { margin: 0; font-size: 12px; color: var(--amp-text-dim); }
-  input[type=password] { box-sizing: border-box; width: 100%; font: 13px var(--amp-font); padding: 9px 11px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); resize: vertical; }
+  .manual { display: grid; gap: 10px; min-width: 0; }
+  #manual-server, input[type=password] { box-sizing: border-box; width: 100%; font: 13px var(--amp-font); padding: 9px 11px; border-radius: var(--amp-radius-sm); border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); resize: vertical; }
   .row { display: flex; gap: 8px; margin: 0; }
   .row.col { flex-direction: column; }
   .row input { flex: 1; }
