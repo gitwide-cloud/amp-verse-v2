@@ -616,7 +616,7 @@ Time values are seconds. Skipping starts off globally. Each show inherits the gl
 | podcasts.set_show_settings | {id, skip_ads?: "default" or "on" or "off"} | null | LocalUi | 5 s |
 | podcasts.ad_segments | {episode} | [{start,end,source,confidence}] | LocalUi | 3600 s |
 | podcasts.analysis_done | {episode,analysis} | null | Engine podcasts | 5 s |
-| podcasts.transcript_ready | {episode,cues: [{start,text,topic_shift?}]} | null | Engine bookshelf | 5 s |
+| podcasts.transcript_ready | {episode,cues: [{start,text,topic_shift?}]}. A topic_shift marker may omit text. Adjacent cues can complete phrases within eight seconds. | null | Engine bookshelf | 5 s |
 | podcasts.set_progress | {episode,seconds} | null | LocalUi or Engine player | 5 s |
 | player.set_skip_segments | {episode?,segments: [{start,end,confidence}]} | null | Engine podcasts | 60 s |
 
