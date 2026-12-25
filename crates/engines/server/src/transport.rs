@@ -466,7 +466,7 @@ pub(super) async fn send_paired(
     send_routed(peer.address, &peer.certificate, alternate, packet).await
 }
 
-async fn send_routed(
+pub(super) async fn send_routed(
     addr: SocketAddr,
     certificate: &str,
     alternate: Option<SocketAddr>,

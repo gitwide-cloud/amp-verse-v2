@@ -134,6 +134,9 @@ fn merge(p: &mut Preparation, request: &Apply) -> Result<(), ApiError> {
                         return Err(bad());
                     }
                 }
+                "audio_id" | "audio_hash" => {
+                    p.extensions.insert(name.clone(), value.clone());
+                }
                 "energy" => {
                     let normalized = ((value.as_f64().ok_or_else(bad)? - 1.) / 9.).clamp(0., 1.);
                     p.extensions.insert("energy".into(), json!(normalized));

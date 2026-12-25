@@ -44,6 +44,16 @@ fn folder(ctx: &Ctx) -> Result<PathBuf> {
     }
     Ok(dir)
 }
+#[cfg(not(target_os = "android"))]
+pub(super) fn partner_bytes(ctx: &Ctx, id: &str) -> Result<u64> {
+    db(ctx)?
+        .query_row(
+            "SELECT COALESCE(SUM(size),0) FROM uploads WHERE device=?",
+            [format!("partner:{id}")],
+            |r| r.get(0),
+        )
+        .map_err(|_| failed())
+}
 fn db(ctx: &Ctx) -> Result<Database> {
     let conn = Database::open(ctx.data_dir().join("uploads.sqlite3")).map_err(|_| failed())?;
     conn.execute_batch(

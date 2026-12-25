@@ -77,6 +77,10 @@ async fn switches_and_approval() {
         .lock()
         .unwrap()
         .insert("dj.ai.requests".into(), Outcome::Ok(json!([])));
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.song".into(), Outcome::Ok(json!({"id":"song"})));
     let pending = remote.run(discord("request"), &ctx).await.unwrap();
     core.replies
         .lock()
@@ -86,7 +90,7 @@ async fn switches_and_approval() {
         .run(req("approve", json!({"id":pending["pending"]})), &ctx)
         .await
         .unwrap();
-    assert_eq!(core.calls.lock().unwrap().len(), 3);
+    assert_eq!(core.calls.lock().unwrap().len(), 5);
     core.replies.lock().unwrap().insert(
         "dj.ai.requests".into(),
         Outcome::Ok(json!([{"from":"a"},{"from":"a"},{"from":"a"}])),
