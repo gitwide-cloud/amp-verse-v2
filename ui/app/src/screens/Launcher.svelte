@@ -11,13 +11,14 @@
 
   interface Status {
     state: 'running' | 'starting' | 'error', message: string | null, version: string, uptime_s: number, songs: number, devices: number,
-    addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, port: number, start_with_os: boolean,
+    addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, trusted_vpn?: string, port: number, start_with_os: boolean,
     update: { available: boolean, version: string | null }
   }
   let scanning = $state(false)
   let s: Status | null = $state(null)
   let problem = $state('')
   let note = $state('')
+  let vpn = $state<string | undefined>(undefined)
   let port = $state('')
   let copied = $state('')
   // The address whose QR code is shown full size, or null.
@@ -60,7 +61,7 @@
     return () => { clearInterval(t); stop() }
   })
 
-  async function set(patch: Partial<{ start_with_os: boolean, lan_enabled: boolean, require_lan_code: boolean, port: number }>) {
+  async function set(patch: Partial<{ start_with_os: boolean, lan_enabled: boolean, require_lan_code: boolean, trusted_vpn: string, port: number }>) {
     note = ''
     try { await call('server', 'set_launcher', patch); await load() } catch (e) { note = (e as Error).message }
   }
@@ -137,8 +138,22 @@
       <div class="row"><span><b>Network access</b><small>Phones, remotes and the web player on your Wi-Fi.</small></span>
         <Toggle on={s.lan_enabled} label="Network access" onchange={v => set({ lan_enabled: v })} /></div>
       {#if s.require_lan_code !== undefined}
-        <div class="row"><span><b>Require a code on LAN</b><small>Off lets anyone on this subnet pair and download music. VPN pairing still needs a code.</small></span>
+        <div class="row"><span><b>Require a code on LAN</b><small>When off, anyone on this subnet or the trusted VPN range can pair in the app and download music.</small></span>
           <Toggle on={s.require_lan_code} label="Require a code on LAN" onchange={v => set({ require_lan_code: v })} /></div>
+      {/if}
+      {#if typeof s.trusted_vpn === 'string'}
+        <label for="vpn"><b>Trusted VPN range</b><small>Enter your VPN client subnet for app pairing. Clear it to require a private link again.</small></label>
+        <div class="row">
+          <input id="vpn" class="amp-field" placeholder="192.168.5.0/24" value={vpn ?? s.trusted_vpn}
+            oninput={e => vpn = e.currentTarget.value} />
+          <button class="amp-btn" disabled={vpn === undefined || vpn.trim() === s.trusted_vpn}
+            onclick={async () => {
+              const range = vpn?.trim()
+              if (range === undefined) return
+              await set({ trusted_vpn: range })
+              if (s?.trusted_vpn === range) vpn = undefined
+            }}>Save</button>
+        </div>
       {/if}
       <div class="row"><label for="port"><b>Port</b><small>Change only if another app uses {s.port}.</small></label>
         <input id="port" class="amp-field port" inputmode="numeric" bind:value={port} onblur={savePort} onkeydown={e => e.key === 'Enter' && savePort()} /></div>

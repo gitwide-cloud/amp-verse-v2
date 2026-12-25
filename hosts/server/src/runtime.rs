@@ -283,11 +283,9 @@ async fn session(state: &Arc<Shared>, rx: &mut UnboundedReceiver<Command>) -> io
                 _=>{}
             },
             _=status.tick()=>{
-                if count {
-                    if let Some(stats)=call(&core,"library","stats",json!({})).await {
-                        count=false;
-                        state.info.lock().unwrap()["songs"]=stats["songs"].clone();
-                    }
+                if count && let Some(stats)=call(&core,"library","stats",json!({})).await {
+                    count=false;
+                    state.info.lock().unwrap()["songs"]=stats["songs"].clone();
                 }
                 let report=call(&core,"server","launcher_status",json!({})).await.unwrap_or_else(||json!({"state":"running","port":PORT.load(Ordering::Acquire),"devices":0}));
                 *state.status.lock().unwrap()=report;
