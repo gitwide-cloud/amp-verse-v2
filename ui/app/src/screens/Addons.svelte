@@ -377,8 +377,8 @@
           {@const s = app.status}
           <div class="uhead">
             <div class="titles">
-              <h2>{s.available ? `AMP Verse ${s.available.tag} is out` : 'AMP Verse is up to date'}</h2>
-              <span class="meta">This app: {s.installed} · {s.edition === 'lite' ? 'Lite' : 'Full'}{app.checked ? ` · checked ${new Date(app.checked).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}</span>
+              <h2>{s.available ? `AMP Verse ${s.edition === 'server' ? 'Server ' : ''}${s.available.tag} is out` : `AMP Verse ${s.edition === 'server' ? 'Server ' : ''}is up to date`}</h2>
+              <span class="meta">{s.edition === 'server' ? 'This server' : 'This app'}: {s.installed} · {s.edition === 'lite' ? 'Lite' : s.edition === 'server' ? 'Server' : 'Full'}{app.checked ? ` · checked ${new Date(app.checked).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}</span>
             </div>
             <button class="amp-btn" disabled={app.checking} onclick={checkApp}>{app.checking ? 'Checking…' : 'Check again'}</button>
           </div>
@@ -389,7 +389,9 @@
               <button class="amp-btn primary" disabled={app.installing} onclick={() => installApp(u.tag)}>{app.installing ? 'Downloading…' : 'Download and install'}</button>
             </div>
             {#if u.notes}<p class="notes">{u.notes}</p>{/if}
-            <p class="fine">AMP Verse asks before it closes to install. Playback stops for the restart.</p>
+            <p class="fine">{s.edition === 'server'
+              ? 'The server asks on its own screen before it installs (Windows; Linux updates are manual). Paired devices reconnect after the restart.'
+              : 'AMP Verse asks before it closes to install. Playback stops for the restart.'}</p>
           {/if}
           <div class="chan" role="radiogroup" aria-label="Update channel">
             <span class="meta">Get</span>
