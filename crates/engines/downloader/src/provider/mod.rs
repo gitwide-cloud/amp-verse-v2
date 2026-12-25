@@ -57,7 +57,7 @@ pub struct Provider {
 
 impl Manifest {
     pub(crate) fn valid(&self) -> bool {
-        if self.hosts.is_empty()
+        !(self.hosts.is_empty()
             || self.run.is_empty()
             || self
                 .amp_runtime
@@ -70,11 +70,7 @@ impl Manifest {
                 .name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b' ')
-            || !(1..=3600).contains(&self.timeout_secs.unwrap_or(180))
-        {
-            return false;
-        }
-        true
+            || !(1..=3600).contains(&self.timeout_secs.unwrap_or(180)))
     }
 }
 impl Provider {
