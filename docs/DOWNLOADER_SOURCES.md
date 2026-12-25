@@ -6,6 +6,12 @@ Only build or install sources for music you have the right to download: your own
 
 This guide is everything a person, or an AI like Claude or Gemini, needs to write one. You can paste this whole file into an AI chat and ask: "Write an AMP Verse Downloader source for <site>, following this guide."
 
+## Where a source can run
+
+On Windows or Linux, select **Add source → Import a source** and choose a folder or ZIP. A successful inspection verifies package structure. It does not prove that a provider works or that its runtime is installed. Python providers need Python 3 bundled with the add-on or configured by the host. Installing Python in your usual shell may have no effect on the isolated add-on process.
+
+Android can browse and inspect a source ZIP or folder using the system picker. This build does not run imported desktop programs or Python sources on Android. Storage permission cannot supply a missing runtime.
+
 ## What a source is on disk
 
 One folder:
@@ -37,8 +43,8 @@ my-source/
 | `description` | One line shown in Add source. |
 | `hosts` | Which links this source handles. Exact hosts (`music.example.com`), wildcards (`*.example.com`), or `*` for any. Downloader only sends `http`/`https` links. |
 | `path_prefixes` | Optional. If set, the link's path must start with one of these (e.g. `"/track/"`). |
-| `run` | The program to start, relative to the folder. With `amp_runtime: "python"`, the second item is your `.py` file and AMP Verse runs it with its own bundled Python (no install needed). Without it, the first item is an executable inside the folder (`run.exe` on Windows; `.exe` is added if missing). |
-| `amp_runtime` | `"python"` to use the bundled Python 3. Leave it out for a compiled program. |
+| `run` | The program to start, relative to the folder. With `amp_runtime: "python"`, the second item is your `.py` file and the desktop add-on needs a compatible Python runtime to run it. Without it, the first item is an executable inside the folder (`run.exe` on Windows; `.exe` is added if missing). |
+| `amp_runtime` | `"python"` to request Python 3. Leave it out for a compiled program. |
 | `timeout_secs` | Longest one request may take. Default 180. |
 
 ## How Downloader talks to your source
@@ -185,3 +191,9 @@ Downloader › **Add source** › **Import a source…**, then pick the folder (
 ## Safety for people installing sources
 
 A source is a program. It runs with **your** permissions on this computer and can do anything you can. AMP Verse limits what it's given (a clean environment, its own folder, one output file), but it doesn't sandbox it. Install sources only from people you trust, or read the code first.
+
+## Reviewing an import
+
+Call `downloader.inspect_source {path}` with an absolute folder or ZIP path. The response contains name, description, hosts, runtime (python or program), files and size in bytes. After approval call `downloader.add_source {path}` with the same path to install exactly the bytes reviewed. Both methods are local only, allow 30 seconds and return the same review. Neither starts the program. A new inspection replaces the previous review. Duplicate providers are refused.
+
+Include provider.json at the root or in a single enclosing folder. Use at most 64 MiB compressed and expanded, 1024 entries, a 64 KiB manifest and 16 levels of printable ASCII relative paths up to 240 bytes. Exclude device names, links, special files, tildes and Windows reserved characters. Use up to 80 ASCII letters, digits, spaces, hyphens or underscores for the provider name. A successful import validates the package structure. Running it still requires a compatible platform and runtime.

@@ -29,7 +29,16 @@ fn natural(name: &Path) -> String {
     out
 }
 fn read(path: PathBuf) -> Option<Track> {
-    let file = lofty::read_from_path(&path).ok()?;
+    let file = if amp_pcm::audio_name(&path) != path {
+        lofty::probe::Probe::open(&path)
+            .ok()?
+            .guess_file_type()
+            .ok()?
+            .read()
+            .ok()?
+    } else {
+        lofty::read_from_path(&path).ok()?
+    };
     let seconds = file.properties().duration().as_secs_f64();
     if seconds <= 0. {
         return None;
@@ -56,7 +65,8 @@ fn read(path: PathBuf) -> Option<Track> {
             .and_then(|t| t.title())
             .map(|t| t.into_owned())
             .unwrap_or_else(|| {
-                path.file_stem()
+                amp_pcm::audio_name(&path)
+                    .file_stem()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned()
@@ -71,7 +81,7 @@ fn read(path: PathBuf) -> Option<Track> {
         path,
     })
 }
-type Batch = (Vec<PathBuf>, Vec<(V, V)>, bool);
+type Batch = (Vec<PathBuf>, Vec<(V, V)>, bool, Vec<String>);
 fn has_audio(folder: &Path) -> bool {
     std::fs::read_dir(folder)
         .into_iter()
@@ -79,8 +89,7 @@ fn has_audio(folder: &Path) -> bool {
         .flatten()
         .any(|entry| {
             entry.file_type().is_ok_and(|ty| ty.is_file())
-                && entry
-                    .path()
+                && amp_pcm::audio_name(&entry.path())
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| {
@@ -95,6 +104,7 @@ fn collect(dir: &Path, parent: Option<String>) -> std::io::Result<Batch> {
     let mut children = vec![];
     let mut tracks = vec![];
     let mut records = vec![];
+    let mut skipped = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let ty = entry.file_type()?;
@@ -106,7 +116,12 @@ fn collect(dir: &Path, parent: Option<String>) -> std::io::Result<Batch> {
         if !ty.is_file() {
             continue;
         }
-        let ext = path
+        let logical = amp_pcm::audio_name(&path);
+        let wrapped = logical != path;
+        if wrapped && path.with_file_name(logical).exists() {
+            continue;
+        }
+        let ext = logical
             .extension()
             .unwrap_or_default()
             .to_string_lossy()
@@ -114,12 +129,19 @@ fn collect(dir: &Path, parent: Option<String>) -> std::io::Result<Batch> {
         match ext.as_str() {
             "aax" | "aaxc" => records.push(record(&path, &[], true)),
             "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a" | "m4b" => {
-                if let Some(track) = read(path) {
+                if let Some(track) = read(path.clone()) {
                     if matches!(ext.as_str(), "m4a" | "m4b") {
                         records.push(record(&track.path, std::slice::from_ref(&track), false));
                     } else {
                         tracks.push(track)
                     }
+                } else if wrapped {
+                    skipped.push(
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
                 }
             }
             _ => {}
@@ -153,7 +175,7 @@ fn collect(dir: &Path, parent: Option<String>) -> std::io::Result<Batch> {
     }
     let siblings =
         children.len() >= 2 && children.iter().filter(|p| has_audio(p)).take(2).count() == 2;
-    Ok((children, records, siblings))
+    Ok((children, records, siblings, skipped))
 }
 fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
     let id = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
@@ -162,7 +184,7 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
         (if first.is_some_and(|t| t.path != path) {
             path.file_name()
         } else {
-            path.file_stem()
+            amp_pcm::audio_name(path).file_stem()
         })
         .unwrap_or_default()
         .to_string_lossy()
@@ -274,7 +296,7 @@ pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
     let mut failed = false;
     while let Some((dir, parent)) = dirs.pop() {
         let label = dir.file_name().and_then(|s| s.to_str()).map(str::to_owned);
-        let Ok(Ok((children, books, siblings))) =
+        let Ok(Ok((children, books, siblings, skipped))) =
             tokio::task::spawn_blocking(move || collect(&dir, parent)).await
         else {
             failed = true;
@@ -282,6 +304,9 @@ pub(super) async fn run(path: PathBuf, c: Ctx, job: String) {
             event("running", found, done, total);
             continue;
         };
+        for name in skipped {
+            c.announce("bookshelf.scan",json!({"job":job,"state":"running","books_found":found,"folders_done":done,"folders_total":total,"skipped":name,"reason":"Unreadable or incomplete audio"}));
+        }
         total += children.len();
         let group = label.filter(|_| siblings);
         dirs.extend(children.into_iter().map(|p| (p, group.clone())));

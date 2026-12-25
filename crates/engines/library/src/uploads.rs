@@ -8,11 +8,14 @@ impl LibraryEngine {
         method: &str,
         p: &Value,
     ) -> Result<Value, ApiError> {
-        let root = ctx
-            .data_dir()
-            .parent()
-            .ok_or_else(bad)?
-            .join("server/received-music");
+        let root = if method == "receive_download" {
+            ctx.data_dir().join("inbox")
+        } else {
+            ctx.data_dir()
+                .parent()
+                .ok_or_else(bad)?
+                .join("server/received-music")
+        };
         let folder = root.canonicalize().map_err(|_| missing())?;
         let name = p["file"]
             .as_str()

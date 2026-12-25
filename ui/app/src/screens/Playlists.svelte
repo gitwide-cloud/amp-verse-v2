@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { dj } from '../lib/dj.svelte'
   import { Dialog, HoldButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { songInfos, type SongInfo } from '../lib/songs'
@@ -22,7 +23,7 @@
   let rows: SongInfo[] = $state([])
   let status: 'loading' | 'slow' | 'ready' | 'missing' | 'error' = $state('loading')
   let problem = $state('')
-  let dialog: 'choose' | 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | null = $state(null)
+  let dialog: 'partner' | 'visibility' | 'choose' | 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | null = $state(null)
   let smartOpen = $state(false)
   let smartEdit: { id: string, value: Smart } | null = $state(null)
   let nameField = $state('')
@@ -182,8 +183,72 @@
     if (!selected) return
     await act(async () => { await call('playlists', 'delete', { id: selected.id }); dialog = null; selectedId = null; await loadLists() })
   }
+  type Target = { id:string, name:string }
+  type Preview = { name:string, matched:number, missing:number, skipped:number, bytes:number, confirm:string }
+  let targets = $state<Target[]>([])
+  let target = $state<Target|null>(null)
+  let preview = $state<Preview|null>(null)
+  let visibility = $state('')
+  let available = $state(new Set<string>())
+  let menuVersion = 0
+  async function refreshActions(id:string|null) {
+    const version = ++menuVersion
+    targets = []; visibility = ''; available = new Set()
+    if (!id) return
+    try {
+      const engines = await call<{id:string,state:string,methods:{name:string}[]}[]>('core','manifest')
+      if (menuVersion !== version) return
+      const methods = new Set(engines.filter(e => e.state === 'running').flatMap(e => e.methods.map(m => e.id + '.' + m.name)))
+      available = methods
+      if (methods.has('library.playlist_visibility') && methods.has('library.set_visibility')) {
+        const v = await call<{visibility:string}>('library','playlist_visibility',{playlist:id})
+        if (version === menuVersion) visibility = v.visibility
+      }
+      if (methods.has('server.playlist_targets') && methods.has('server.send_playlist')) {
+        const peers = await call<Target[]>('server','playlist_targets',{playlist:id})
+        if (version === menuVersion) targets = peers
+      }
+    } catch { /* Unavailable actions stay hidden. */ }
+  }
+  $effect(() => { void refreshActions(selectedId) })
+  onMount(() => listen(['core.engines','server.partners'], () => { void refreshActions(selectedId) }))
+  function setVisibility(level:string) {
+    const playlist = selectedId
+    dialog = null
+    return act(async () => {
+      await call('library','set_visibility',{playlist,visibility:level})
+      await refreshActions(playlist)
+    })
+  }
+  function sendToPartner(peer:Target, confirm?:string) {
+    const playlist = selectedId
+    return act(async () => {
+      try {
+        const result = await call<Preview & {state?:string}>('server','send_playlist',{partner:peer.id,playlist,confirm})
+        if (dialog !== 'partner' || selectedId !== playlist) return
+        if (confirm) {
+          dialog = null
+          note = result.state === 'queued' ? 'Queued for '+peer.name : 'Sent to '+peer.name
+        } else { target = peer; preview = result }
+      } catch (e) { dialog = null; throw e }
+    })
+  }
   const listMenu = (): MenuItem[] => [
     { label: 'Play', onselect: () => play() },
+    ...(available.has('dj.load') && available.has('dj.ai.start') && details?.song_ids.length ? [{
+      label: 'Send to DJ', onselect: () => act(async () => {
+        if (!selected) return
+        const playlist = selected.id
+        await call('dj.ai', 'start', { playlist_id: playlist, energy_style: dj.prefs.style })
+        dj.setPrefs({ playlist })
+        location.hash = '/dj'
+      })
+    }] : []),
+    ...(available.has('lab.import_song') && details?.song_ids.length ? [{
+      label: 'Send to Lab', onselect: () => { if (selected) location.hash = '/lab/playlist/' + encodeURIComponent(selected.id) }
+    }] : []),
+    ...(targets.length ? [{ label: 'Send to Partner…', onselect: () => { target = null; preview = null; dialog = 'partner' } }] : []),
+    ...(visibility ? [{ label: 'Visibility…', onselect: () => { dialog = 'visibility' } }] : []),
     ...(kind === 'crate' ? [
       { label: 'Add a playlist…', divider: true, onselect: () => (dialog = 'addlist') },
       { label: 'Reset plays', onselect: resetPlays },
@@ -304,6 +369,25 @@
     {/if}
   </section>
 </main>
+
+<Dialog open={dialog === 'visibility'} title="Visibility" onclose={() => (dialog = null)}>
+  <p>{selected?.name} · Sharing a list keeps each song’s own permissions.</p>
+  {#each ['private','unlisted','public'] as level}
+    <button class="amp-btn" aria-pressed={visibility === level} onclick={() => setVisibility(level)}>{level === visibility ? '✓ ' : ''}{level === 'private' ? 'Private' : level === 'unlisted' ? 'Unlisted' : 'Public'}</button>
+  {/each}
+</Dialog>
+
+<Dialog open={dialog === 'partner'} title="Send to Partner" onclose={() => (dialog = null)}>
+  {#if preview && target}
+    <p>{selected?.name} → {target.name}</p>
+    <p>{preview.matched} already there · {preview.missing} to copy ({(preview.bytes / 1048576).toFixed(1)} MB) · {preview.skipped} skipped</p>
+    <button class="amp-btn primary" disabled={busy || !preview.confirm} onclick={() => sendToPartner(target!,preview!.confirm)}>Send</button>
+  {:else}
+    {#each targets as peer (peer.id)}
+      <button class="amp-btn" disabled={busy} onclick={() => sendToPartner(peer)}>{peer.name}</button>
+    {/each}
+  {/if}
+</Dialog>
 
 <Dialog open={dialog === 'choose'} title="What would you like to create?" onclose={() => (dialog = null)}>
   <button class="amp-btn" onclick={() => (dialog = 'new')}>Playlist</button>

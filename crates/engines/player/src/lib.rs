@@ -3,6 +3,7 @@ mod ads;
 mod book;
 pub mod dsp;
 mod episode;
+mod memory;
 mod paired;
 mod voice;
 use amp_output as output;
@@ -375,6 +376,7 @@ impl Mixer {
 }
 #[derive(Default)]
 pub struct Player {
+    memory: memory::Memory,
     mixer: Arc<Mutex<Mixer>>,
     output: Option<Arc<Mutex<output::Output>>>,
     active: String,
@@ -581,6 +583,9 @@ impl Player {
             self.open(&device)?
         }
         let replace = p.song.is_some();
+        if clip.is_some() || remote.is_some() {
+            self.remember(Some(PlaybackOwner::Music));
+        }
         {
             let mut m = self.mixer.lock().unwrap();
             if clip.is_some() || remote.is_some() {
@@ -645,6 +650,18 @@ impl Player {
         }
         let p = req.params;
         let name = req.method.as_str();
+        if name == "memory" || name == "restore" {
+            if !matches!(req.origin, Origin::LocalUi) {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Playback memory is local.",
+                ));
+            }
+            if name == "memory" {
+                return Ok(self.memory.summary());
+            }
+            return self.restore(ctx, parse(p)?).await;
+        }
         if name == "download_chunk" {
             if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="library") {
                 return Err(ApiError::new(
@@ -725,7 +742,7 @@ impl Player {
                 } else {
                     book.target(t, name == "next")?
                 };
-                let stream = episode::Stream::open_book(book, target).await?;
+                let stream = episode::Stream::open_book(ctx, book, target).await?;
                 let mut m = self.mixer.lock().unwrap();
                 m.rewind((target * RATE as f64).round() as usize);
                 m.episode = Some(stream);
@@ -837,6 +854,7 @@ impl Player {
             } else {
                 None
             };
+            self.remember(None);
             let mut m = self.mixer.lock().unwrap();
             m.reset();
             m.ids = ids;
@@ -871,7 +889,7 @@ impl Player {
                 } else {
                     let book = book::Book::checked(p["book"].clone(), &req.origin)?;
                     let seconds = book.seconds;
-                    episode::Stream::open_book(book, seconds).await?
+                    episode::Stream::open_book(ctx, book, seconds).await?
                 };
                 if self
                     .output
@@ -881,13 +899,19 @@ impl Player {
                     let device = self.mixer.lock().unwrap().settings.device_id.clone();
                     self.open(&device)?;
                 }
+                self.remember(None);
                 {
                     let mut m = self.mixer.lock().unwrap();
                     m.reset();
+                    m.ids.clear();
+                    m.index = 0;
+                    m.original.clear();
+                    m.list = None;
+                    m.smart = false;
                     m.frame = (stream.request.seconds * RATE as f64).round() as usize;
                     m.episode = Some(stream);
                     m.status = Status::Playing;
-                    m.changed(ctx, false);
+                    m.changed(ctx, true);
                 }
                 self.watch(ctx.clone());
                 return Ok(Value::Null);
@@ -1024,6 +1048,9 @@ impl Player {
             }
             _ => {}
         }
+        if matches!(name, "pause" | "stop") {
+            self.remember(None);
+        }
         let mut m = self.mixer.lock().unwrap();
         let mut queue = false;
         match name {
@@ -1032,15 +1059,11 @@ impl Player {
             "queue" => return Ok(json!(m.queue())),
             "settings" => return Ok(json!(m.settings)),
             "pause" => {
-                m.checkpoint(ctx);
                 if m.status == Status::Playing {
                     m.status = Status::Paused
                 }
             }
-            "stop" => {
-                m.checkpoint(ctx);
-                m.reset()
-            }
+            "stop" => m.reset(),
             "seek" => {
                 let seconds = parse::<Seconds>(p)?.seconds;
                 if m.current.is_none() || !(0.0..=m.position().duration).contains(&seconds) {
@@ -1188,6 +1211,8 @@ impl Engine for Player {
                 "play",
                 "play_episode",
                 "set_skip_segments",
+                "memory",
+                "restore",
                 "advance_stream",
                 "download_chunk",
                 "jump",
@@ -1235,7 +1260,10 @@ impl Engine for Player {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 60000;
                 }
-                if matches!(name, "play" | "next" | "previous" | "play_file" | "preview") {
+                if matches!(
+                    name,
+                    "play" | "next" | "previous" | "play_file" | "preview" | "restore"
+                ) {
                     spec.timeout_ms = 60000
                 }
                 if Self::remote_only(name)
@@ -1251,6 +1279,7 @@ impl Engine for Player {
             })
             .collect(),
             topics: vec![
+                "player.memory_error".into(),
                 "player.output_changed".into(),
                 "player.preview".into(),
                 "player.state".into(),
@@ -1271,6 +1300,7 @@ impl Engine for Player {
             return Err(bad());
         }
         self.mixer.lock().unwrap().settings = settings;
+        self.memory = memory::Memory::load(ctx);
         Ok(())
     }
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
@@ -1284,6 +1314,7 @@ impl Engine for Player {
             t.abort()
         }
         self.output = None;
+        self.remember(None);
         self.mixer.lock().unwrap().reset()
     }
 }

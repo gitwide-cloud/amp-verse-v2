@@ -181,6 +181,12 @@ impl Lab {
                 Ok(Value::Null)
             }
             "record_stop" => self.capture.take().ok_or_else(bad)?.finish(&dir),
+            "import_download" => {
+                let path = std::path::PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
+                tokio::task::spawn_blocking(move || import_song(&dir, &path))
+                    .await
+                    .map_err(|_| failed())?
+            }
             "import_song" => {
                 let ImportSong { song } = parse(p)?;
                 if song.trim().is_empty() {
@@ -374,6 +380,10 @@ impl Engine for Lab {
                 MethodSpec {
                     timeout_ms: 120000,
                     ..MethodSpec::local("import_song")
+                },
+                MethodSpec {
+                    timeout_ms: 120000,
+                    ..MethodSpec::local("import_download")
                 },
                 MethodSpec::local("recordings"),
                 MethodSpec::local("projects"),

@@ -19,7 +19,7 @@ pub struct SkipSegments {
     pub episode: Option<String>,
     pub segments: Vec<SkipSegment>,
 }
-#[derive(Clone, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 pub struct PlayEpisode {
     pub episode: String,
     pub path: String,
@@ -149,4 +149,33 @@ impl Default for Settings {
             target_lufs: -14.,
         }
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackOwner {
+    Music,
+    Bookshelf,
+    Podcasts,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Restore {
+    pub owner: PlaybackOwner,
+    #[ts(optional)]
+    pub id: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, TS)]
+pub struct PlaybackMemory {
+    pub owner: PlaybackOwner,
+    pub id: String,
+    pub seconds: f64,
+    pub ids: Vec<String>,
+    pub queue_index: Option<usize>,
+    pub list_id: Option<String>,
+    pub smart: bool,
+    pub shuffle: bool,
+    pub repeat: Repeat,
 }

@@ -11,6 +11,8 @@ fn failed() -> ApiError {
 fn parse<T: serde::de::DeserializeOwned>(p: Value) -> Result<T, ApiError> {
     serde_json::from_value(p).map_err(|_| bad())
 }
+mod source;
+pub use source::{SourcePath, SourceReview};
 pub mod engine;
 pub mod name_match;
 pub mod plugin_queue;
@@ -24,9 +26,40 @@ pub struct Search {
 }
 #[derive(Deserialize, TS)]
 pub struct Download {
+    #[ts(optional)]
+    pub destination: Option<Destination>,
+    #[ts(optional)]
+    pub folder: Option<String>,
     pub provider: String,
     pub item: String,
     pub format: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum Destination {
+    Downloads,
+    Lab,
+    Library,
+    Folder,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadCompleted {
+    pub job: u32,
+    pub index: usize,
+    #[ts(type = "number")]
+    pub offset: u64,
+}
+#[derive(Serialize, TS)]
+pub struct CompletedChunk {
+    pub transfer_id: String,
+    pub name: String,
+    #[ts(type = "number")]
+    pub offset: u64,
+    #[ts(type = "number")]
+    pub length: u64,
+    pub data: String,
 }
 #[derive(Deserialize, TS)]
 pub struct Cancel {
@@ -34,6 +67,13 @@ pub struct Cancel {
 }
 #[derive(Serialize, TS)]
 pub struct Job {
+    pub transfer_id: String,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<Destination>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     pub job: u32,
     pub phase: String,
     pub title: String,
@@ -46,6 +86,7 @@ pub struct Job {
 #[derive(Default)]
 pub struct Downloader {
     providers: Option<PathBuf>,
+    pending: Option<source::Snapshot>,
     queue: plugin_queue::Queue,
 }
 impl Downloader {
@@ -59,6 +100,14 @@ impl Downloader {
         self.queue.jobs()
     }
     async fn run(&mut self, m: &str, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
+        if m == "read_completed" {
+            let request: ReadCompleted = parse(p)?;
+            let (path, transfer_id) = self
+                .queue
+                .completed_file(request.job, request.index)
+                .ok_or_else(bad)?;
+            return read_chunk(ctx, path, transfer_id, request.offset).await;
+        }
         if m == "queue" {
             return Ok(json!(self.jobs()));
         }
@@ -69,6 +118,29 @@ impl Downloader {
             }
             self.queue.cancel(id.into());
             return Ok(Value::Null);
+        }
+        if matches!(m, "inspect_source" | "add_source") {
+            let path = parse::<SourcePath>(p)?.path;
+            if m == "inspect_source" {
+                self.pending = None;
+                let snapshot = tokio::task::spawn_blocking(move || source::inspect(path))
+                    .await
+                    .map_err(|_| failed())?
+                    .map_err(source::error)?;
+                let review = json!(snapshot.review);
+                self.pending = Some(snapshot);
+                return Ok(review);
+            }
+            let snapshot = self
+                .pending
+                .take()
+                .filter(|s| s.path == path)
+                .ok_or_else(|| source::error("Check this source before adding it."))?;
+            let dir = self.providers.clone().ok_or_else(failed)?;
+            return tokio::task::spawn_blocking(move || snapshot.install(&dir))
+                .await
+                .map_err(|_| failed())?
+                .map_err(source::error);
         }
         let Some(dir) = &self.providers else {
             if m == "providers" {
@@ -145,7 +217,16 @@ impl Downloader {
                         "Install the converter first.",
                     ));
                 }
+                if (d.destination == Some(Destination::Folder)) != d.folder.is_some()
+                    || d.folder.as_ref().is_some_and(|f| {
+                        f.trim().is_empty() || f.len() > 4096 || f.chars().any(char::is_control)
+                    })
+                {
+                    return Err(bad());
+                }
                 let spec = plugin_queue::Spec {
+                    destination: d.destination,
+                    folder: d.folder,
                     bindings: vec![],
                     title: d.provider,
                     source: String::new(),
@@ -168,6 +249,53 @@ impl Downloader {
     }
 }
 
+async fn read_chunk(
+    ctx: &Ctx,
+    path: PathBuf,
+    transfer_id: String,
+    offset: u64,
+) -> Result<Value, ApiError> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let root = tokio::fs::canonicalize(ctx.data_dir())
+        .await
+        .map_err(|_| failed())?
+        .join("downloads");
+    let resolved = tokio::fs::canonicalize(&path).await.map_err(|_| failed())?;
+    if resolved.parent() != Some(root.as_path())
+        || !tokio::fs::symlink_metadata(&path)
+            .await
+            .map_err(|_| failed())?
+            .is_file()
+    {
+        return Err(bad());
+    }
+    let name = resolved
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.contains(['/', '\\', ':']) && !s.chars().any(char::is_control))
+        .ok_or_else(bad)?
+        .to_owned();
+    let mut file = tokio::fs::File::open(resolved)
+        .await
+        .map_err(|_| failed())?;
+    let length = file.metadata().await.map_err(|_| failed())?.len();
+    if offset > length || length > 9_007_199_254_740_991 {
+        return Err(bad());
+    }
+    file.seek(std::io::SeekFrom::Start(offset))
+        .await
+        .map_err(|_| failed())?;
+    let mut chunk = vec![0; (length - offset).min(192 * 1024) as usize];
+    file.read_exact(&mut chunk).await.map_err(|_| failed())?;
+    Ok(json!(CompletedChunk {
+        transfer_id,
+        name,
+        offset,
+        length,
+        data: STANDARD.encode(chunk)
+    }))
+}
 #[async_trait::async_trait]
 impl Engine for Downloader {
     fn manifest(&self) -> Manifest {
@@ -178,10 +306,19 @@ impl Engine for Downloader {
                 MethodSpec::local("providers"),
                 MethodSpec {
                     timeout_ms: 30000,
+                    ..MethodSpec::local("inspect_source")
+                },
+                MethodSpec {
+                    timeout_ms: 30000,
+                    ..MethodSpec::local("add_source")
+                },
+                MethodSpec {
+                    timeout_ms: 30000,
                     ..MethodSpec::local("search")
                 },
                 MethodSpec::local("download"),
                 MethodSpec::local("queue"),
+                MethodSpec::local("read_completed"),
                 MethodSpec::local("cancel"),
             ],
             topics: vec!["downloader.queue".into()],
@@ -191,6 +328,8 @@ impl Engine for Downloader {
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        self.providers
+            .get_or_insert_with(|| ctx.data_dir().join("providers"));
         self.queue.ctx = Some(ctx);
         Ok(())
     }
@@ -201,6 +340,7 @@ impl Engine for Downloader {
         }
     }
     async fn stop(&mut self) {
+        self.pending = None;
         self.queue.cancel_all();
     }
 }

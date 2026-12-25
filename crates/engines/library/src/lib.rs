@@ -20,6 +20,7 @@ mod offline;
 mod paired;
 mod scans;
 pub use scans::set_scan_logger;
+mod inbox;
 mod search;
 mod uploads;
 mod visibility;
@@ -278,6 +279,7 @@ fn camelot(p: &data::Preparation) -> Option<String> {
 #[derive(Default)]
 pub struct LibraryEngine {
     offline: offline::Offline,
+    inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
     generation: u64,
     pending: Option<tokio::sync::mpsc::Receiver<paired::Paired>>,
@@ -303,7 +305,7 @@ impl LibraryEngine {
         let (mut songs, mut total_size, mut analysed, mut waiting) = (0, 0, 0, 0);
         for (loc, track) in self.index.locations.iter().zip(&self.index.library.tracks) {
             if shared {
-                if !self.index.privacy.shared(&loc.id) {
+                if !self.index.privacy.shared(loc) {
                     continue;
                 }
                 folders.insert(&loc.folder);
@@ -362,6 +364,14 @@ impl LibraryEngine {
         ) {
             return self.offline(&req, ctx);
         }
+        if req.method == "receive_download" && matches!(req.origin, Origin::LocalUi) {
+            return self.receive_download(ctx, req.params).await;
+        }
+        if req.method == "inbox_update"
+            && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library")
+        {
+            return self.inbox_update(ctx, req.params).await;
+        }
         if matches!(req.method.as_str(), "register_upload" | "forget_upload") {
             if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
                 return Err(ApiError::new(
@@ -388,7 +398,11 @@ impl LibraryEngine {
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 512)
                     .ok_or_else(bad)?;
-                present.push(self.index.lookup(id).is_ok() && self.index.privacy.shared(id));
+                present.push(
+                    self.index
+                        .lookup(id)
+                        .is_ok_and(|i| self.index.privacy.shared(&self.index.locations[i])),
+                );
             }
             return Ok(json!(present));
         }
@@ -598,9 +612,40 @@ impl LibraryEngine {
                 }
                 Ok(self.enqueue(roots, ctx))
             }
+            "default_visibility" => Ok(json!(self.index.privacy.default)),
+            "playlist_visibility" => {
+                let id = p["playlist"]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty() && v.len() <= 256)
+                    .ok_or_else(bad)?;
+                let policy = &self.index.privacy;
+                Ok(
+                    json!({"visibility":policy.playlists.get(id).copied().unwrap_or(policy.default)}),
+                )
+            }
+            "playlist_access" => {
+                if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="playlists") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Playlists may project shared items.",
+                    ));
+                }
+                self.playlist_access(p)
+            }
+            "visibility_summary" => Ok(self.visibility_summary()),
+            "set_default_visibility" => self.change_visibility(ctx, "set_visibility_default", p),
             "visibility_default" => Ok(json!({"visibility":self.index.privacy.default})),
             "set_visibility" | "set_visibility_default" => {
                 self.change_visibility(ctx, &req.method, p)
+            }
+            "partner_catalog" | "circle_catalog" => {
+                if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Server can request shared tracks.",
+                    ));
+                }
+                self.audience_page(req.method == "circle_catalog", p)
             }
             "share_catalog" => {
                 if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
@@ -636,7 +681,7 @@ impl LibraryEngine {
                         order
                             .into_iter()
                             .map(|(i, _)| i)
-                            .filter(|&i| self.index.privacy.shared(&self.index.locations[i].id))
+                            .filter(|&i| self.index.privacy.shared(&self.index.locations[i]))
                             .collect(),
                         len,
                     )
@@ -770,10 +815,15 @@ impl LibraryEngine {
                     &query.unwrap_or_default(),
                     &sort.unwrap_or_default(),
                 );
-                let shared =
-                    matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
-                if shared {
-                    rows.retain(|(i, _)| self.index.privacy.shared(&self.index.locations[*i].id));
+                let guest = matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"));
+                let shared = guest
+                    || matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
+                if guest {
+                    rows.retain(|(i, _)| {
+                        self.index.privacy.level(&self.index.locations[*i]) == Visibility::Public
+                    });
+                } else if shared {
+                    rows.retain(|(i, _)| self.index.privacy.shared(&self.index.locations[*i]));
                 }
                 if let Some(skip) = skip {
                     rows.retain(|(i, _)| {
@@ -800,7 +850,18 @@ impl LibraryEngine {
                         .collect()
                 }))
             }
-            "song" => {
+            "song" | "partner_song" => {
+                let partner = req.method == "partner_song";
+                if partner
+                    && !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server")
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Server can request a partner song.",
+                    ));
+                }
+                let controller = p["controller"] == true
+                    && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="remote");
                 let SongParams { id } = parse(p)?;
                 if matches!(req.origin, Origin::LocalUi)
                     && let Some(row) = self.paired.song(&id)
@@ -809,9 +870,22 @@ impl LibraryEngine {
                 }
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
+                if partner && self.index.privacy.level(l) != Visibility::Public {
+                    return Err(missing());
+                }
+                if matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"))
+                {
+                    if !self.index.privacy.shared(l)
+                        || (!controller && self.index.privacy.level(l) != Visibility::Public)
+                    {
+                        return Err(missing());
+                    }
+                    let row = self.index.row(i);
+                    return Ok(json!({"id":row.id,"title":row.title,"tags":{"artist":row.artist}}));
+                }
                 // Server uses song for both paired-device existence checks and streaming.
                 if matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server")
-                    && !self.index.privacy.shared(&id)
+                    && !self.index.privacy.shared(l)
                 {
                     return Err(missing());
                 }
@@ -825,12 +899,12 @@ impl LibraryEngine {
             }
             "artwork" => {
                 let Artwork { id, size } = parse(p)?;
-                if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server")
-                    && !self.index.privacy.shared(&id)
+                let i = self.index.lookup(&id)?;
+                if matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"server"|"remote"|"discord"))
+                    && !self.index.privacy.shared(&self.index.locations[i])
                 {
                     return Err(missing());
                 }
-                let i = self.index.lookup(&id)?;
                 if !(1..=1024).contains(&size) {
                     return Err(bad());
                 }
@@ -969,6 +1043,8 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "receive_download",
+                "inbox_update",
                 "connect_share",
                 "home",
                 "set_home",
@@ -988,8 +1064,16 @@ impl Engine for LibraryEngine {
                 "set_skip",
                 "songs",
                 "auto_page",
+                "partner_song",
+                "partner_catalog",
+                "circle_catalog",
                 "share_catalog",
                 "song",
+                "default_visibility",
+                "playlist_visibility",
+                "set_default_visibility",
+                "playlist_access",
+                "visibility_summary",
                 "visibility_default",
                 "set_visibility",
                 "set_visibility_default",
@@ -1052,12 +1136,23 @@ impl Engine for LibraryEngine {
                         | "register_upload"
                         | "forget_upload"
                         | "skipped"
+                        | "playlist_access"
+                        | "partner_song"
+                        | "partner_catalog"
+                        | "circle_catalog"
                         | "share_catalog"
                         | "scan_apply"
                         | "match"
                         | "ids_for_paths"
                 ) {
                     spec.allowed = vec![OriginKind::Engine];
+                }
+                if name == "inbox_update" {
+                    spec.allowed = vec![OriginKind::Engine];
+                    spec.timeout_ms = 120000;
+                }
+                if name == "receive_download" {
+                    spec.timeout_ms = 120000;
                 }
                 if name == "find_music" {
                     spec.timeout_ms = 60_000;
@@ -1108,6 +1203,7 @@ impl Engine for LibraryEngine {
             }
             self.enqueue(self.folders.keys().cloned().collect(), &ctx);
         }
+        self.start_inbox(&ctx);
         Ok(())
     }
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
@@ -1117,6 +1213,7 @@ impl Engine for LibraryEngine {
         }
     }
     async fn stop(&mut self) {
+        self.inbox.abort_all();
         self.offline.stop();
         if let Some(task) = self.comparison.take() {
             task.abort()

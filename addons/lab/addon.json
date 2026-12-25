@@ -4,7 +4,7 @@
   "name": "Lab",
   "title": "LAB",
   "icon_letter": "L",
-  "version": "2.0.0-alpha.29",
+  "version": "2.0.0-alpha.42",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -41,6 +41,12 @@
       "params": {
         "type": "object"
       },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "import_download",
+      "params": { "type": "object" },
       "reply": {},
       "callers": []
     },

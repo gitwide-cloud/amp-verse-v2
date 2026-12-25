@@ -15,6 +15,45 @@ pub async fn request_media_permission(app: AppHandle) -> String {
 }
 
 #[tauri::command]
+pub async fn pick_source(app: AppHandle, folder: bool) -> Result<Option<String>, &'static str> {
+    let path = app
+        .state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>("pickSource", json!({"folder":folder}))
+        .await
+        .map_err(|_| "Could not copy the source. Choose a readable source folder or ZIP up to 64 MiB and 1,024 entries.")?;
+    Ok((!path.is_empty()).then_some(path))
+}
+
+#[tauri::command]
+pub async fn pick_download_folder(app: AppHandle) -> Result<Option<String>, &'static str> {
+    let token = app
+        .state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>("pickDownloadFolder", json!({}))
+        .await
+        .map_err(|_| "Choose a folder that allows permanent write access.")?;
+    Ok((!token.is_empty()).then_some(token))
+}
+
+#[tauri::command]
+pub async fn save_download(
+    app: AppHandle,
+    folder: String,
+    transfer_id: String,
+    job: u32,
+    index: u32,
+) -> Result<String, &'static str> {
+    app.state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>(
+            "saveDownload",
+            json!({"folder":folder,"transferId":transfer_id,"job":job,"index":index}),
+        )
+        .await
+        .map_err(
+            |_| "Cannot save this download. Check free space and folder access, then try again.",
+        )
+}
+
+#[tauri::command]
 pub async fn pick_folder(
     app: AppHandle,
     title: String,

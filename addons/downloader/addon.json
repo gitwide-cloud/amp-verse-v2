@@ -4,7 +4,7 @@
   "name": "Downloader",
   "title": "DOWNLOADER",
   "icon_letter": "D",
-  "version": "2.0.0-alpha.29",
+  "version": "2.0.0-alpha.42",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -18,6 +18,44 @@
   },
   "uses": {},
   "exports": [
+    {
+      "name": "inspect_source",
+      "params": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "reply": {
+        "type": "object"
+      },
+      "callers": []
+    },
+    {
+      "name": "add_source",
+      "params": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "reply": {
+        "type": "object"
+      },
+      "callers": []
+    },
     {
       "name": "providers",
       "params": {
@@ -37,9 +75,25 @@
     {
       "name": "download",
       "params": {
-        "type": "object"
+        "type": "object",
+        "required": ["provider", "item"],
+        "properties": {
+          "provider": { "type": "string" },
+          "item": { "type": "string" },
+          "format": { "type": ["string", "null"] },
+          "destination": { "enum": ["downloads", "folder", "library", "lab"] },
+          "folder": { "type": "string", "maxLength": 4096 }
+        }
       },
       "reply": {},
+      "callers": []
+    },
+    {
+      "name": "read_completed",
+      "params": { "type": "object", "required": ["job","index","offset"], "properties": {
+        "job": { "type": "integer" }, "index": { "type": "integer" }, "offset": { "type": "integer" }
+      } },
+      "reply": { "type": "object" },
       "callers": []
     },
     {

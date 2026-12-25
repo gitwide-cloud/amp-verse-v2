@@ -21,6 +21,8 @@ mobile-full = ["mobile", "cast", "remote", "podcasts"]
 
 [dependencies]
 serde_json="1"
+tempfile="3"
+base64="0.22"
 amp-server-engine={path="../../crates/engines/server",optional=true}
 amp-dj={path="../../crates/engines/dj",optional=true}
 amp-dj-ai={path="../../crates/engines/dj-ai",optional=true}
@@ -47,6 +49,3 @@ amp-addons = { path = "../../crates/engines/addons" }
 amp-genius-quick = { path = "../../crates/amp-genius-quick", optional = true }
 amp-discord = {path="../../crates/engines/discord",optional=true}
 amp-genius-deep = { path = "../../crates/amp-genius-deep", optional = true }
-
-[dev-dependencies]
-tempfile="3"
