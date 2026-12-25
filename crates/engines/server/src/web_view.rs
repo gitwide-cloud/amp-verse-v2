@@ -86,6 +86,14 @@ pub(super) fn remember(ip: IpAddr, reply: Value) -> Result<Value> {
 fn mismatch() -> ApiError {
     ApiError::new(ErrorCode::Denied, "This isn't the server you paired with.")
 }
+// Android and desktop both terminate TLS in this adapter before any request.
+fn verify_leaf(leaf: &[u8], pin: &str) -> Result<()> {
+    if transport::fingerprint(&STANDARD.encode(leaf)).map_err(|_| mismatch())? == pin {
+        Ok(())
+    } else {
+        Err(mismatch())
+    }
+}
 struct Target {
     addr: SocketAddr,
     tls: TlsConnector,
@@ -106,9 +114,7 @@ impl Target {
                 .peer_certificates()
                 .and_then(|c| c.first())
                 .ok_or_else(mismatch)?;
-            if transport::fingerprint(&STANDARD.encode(leaf))? != self.fingerprint {
-                return Err(mismatch());
-            }
+            verify_leaf(leaf.as_ref(), &self.fingerprint)?;
             Ok(tls)
         })
         .await
@@ -407,6 +413,22 @@ mod tests {
         TlsAcceptor,
         rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
     };
+    #[test]
+    fn remote_view_android_and_desktop_require_exact_leaf_pin() {
+        // Standard SHA-256 vector, independent of the production digest function.
+        let pin = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        verify_leaf(b"abc", pin).unwrap();
+        for (leaf, candidate) in [
+            (b"abd".as_slice(), pin),
+            (b"abc", &pin[..63]),
+            (b"abc", ""),
+            (b"", pin),
+        ] {
+            let error = verify_leaf(leaf, candidate).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Denied);
+            assert_eq!(error.message, "This isn't the server you paired with.");
+        }
+    }
     #[tokio::test]
     async fn window_close_ends_only_its_own_proxy() {
         let first = web_grants::secret();
