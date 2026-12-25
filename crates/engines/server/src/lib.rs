@@ -7,6 +7,7 @@ mod commands;
 mod companion;
 mod discovery;
 mod key_link;
+mod manual_pair;
 mod music_upload;
 mod pair_link;
 mod web_ca;
@@ -216,18 +217,26 @@ impl Server {
         }
         self.listener.as_ref().ok_or_else(failed)
     }
-    async fn invite(&mut self, ctx: &Ctx) -> Result<Value> {
+    async fn invite(&mut self, ctx: &Ctx, controller: bool) -> Result<Value> {
         let l = self.listen(ctx).await?;
         let address = l.address.to_string();
         let certificate = l.certificate.clone();
         let fingerprint = transport::fingerprint(&certificate)?;
-        let code = self.registry()?.pair_start(now())?;
-        let payload = json!({"address":address,"certificate":certificate,"code":code}).to_string();
+        let code = if controller {
+            self.registry()?.issue(now(), true)?
+        } else {
+            self.registry()?.pair_start(now())?
+        };
+        let link = controller.then(|| format!("ampverse://{address}?fp={fingerprint}&code={code}"));
+        let payload = link.clone().unwrap_or_else(|| {
+            json!({"address":address,"certificate":certificate,"code":code}).to_string()
+        });
         let qr_svg = qrcode::QrCode::new(payload)
             .map_err(|_| failed())?
             .render::<qrcode::render::svg::Color>()
             .build();
         Ok(json!(Invite {
+            link,
             code,
             address,
             certificate,
@@ -246,6 +255,9 @@ impl Server {
         if self.host {
             return Err(denied());
         }
+        let manual = !own
+            && (!p["link"].is_null()
+                || (p.get("fingerprint").is_some() && p.get("certificate").is_none()));
         let Connect {
             address,
             certificate,
@@ -260,6 +272,13 @@ impl Server {
                 certificate: self.cache.pin(address, &p["fingerprint"])?,
                 code: String::new(),
             }
+        } else if manual {
+            let (address, fp, code) = manual_pair::parse_manual(&p)?;
+            Connect {
+                address,
+                certificate: manual_pair::certificate(address, &fp).await?,
+                code,
+            }
         } else {
             parse(p)?
         };
@@ -270,6 +289,8 @@ impl Server {
         let public = STANDARD.encode(key.verifying_key().to_bytes());
         let packet = if own {
             json!({"method":"pair_lan","params":{"name":discovery::name(ctx),"device_key":public}})
+        } else if manual {
+            json!({"method":"pair_controller","params":{"name":discovery::name(ctx),"device_key":public,"code":code}})
         } else {
             json!({"method":"pair_finish","params":{"code":code,"device_key":public}})
         };
@@ -290,7 +311,7 @@ impl Server {
         s["peer"] = json!(peer);
         s["server_name"] = v["name"].clone();
         s["admin_set"] = v["admin_set"].clone();
-        s["controller"] = json!(own);
+        s["controller"] = json!(own || manual);
         // Pairing a different server invalidates the previous server's fallback.
         s["remote"] = Value::Null;
         ctx.settings().set(s)?;
@@ -347,18 +368,24 @@ impl Server {
         let local = lan(peer.ip());
         let method = packet["method"].as_str().ok_or_else(bad)?;
         let p = packet["params"].clone();
-        if method == "pair_lan" {
-            if ctx.settings().get()["lan"] != true || !discovery::same_lan(peer.ip()) {
+        if matches!(method, "pair_lan" | "pair_controller") {
+            if !local
+                || (method == "pair_lan"
+                    && (ctx.settings().get()["lan"] != true || !discovery::same_lan(peer.ip())))
+            {
                 return Err(ApiError::new(
                     ErrorCode::Denied,
                     "Pair on the same Wi-Fi as the server.",
                 ));
             }
-            let device = self.registry()?.register(
-                p["device_key"].as_str().ok_or_else(bad)?,
-                Some(p["name"].as_str().ok_or_else(bad)?),
-                now(),
-            )?;
+            let public = p["device_key"].as_str().ok_or_else(bad)?;
+            let name = Some(p["name"].as_str().ok_or_else(bad)?);
+            let device = if method == "pair_controller" {
+                self.registry()?
+                    .redeem(p["code"].as_str().ok_or_else(bad)?, public, now(), name)?
+            } else {
+                self.registry()?.register(public, name, now())?
+            };
             let has = self.server_key_status(ctx).await;
             return Ok(
                 json!({"device":device,"name":discovery::name(ctx),"admin_set":ctx.data_dir().join("admin.phc").exists(),"has_acoustid_key":has}),
@@ -667,6 +694,7 @@ impl Server {
                             | "control"
                             | "music_chunk"
                             | "command_next"
+                            | "pair_controller"
                             | "pair_finish"
                             | "pair_lan"
                             | "unpair"
@@ -925,7 +953,7 @@ impl Server {
             }
             "launcher_status" => self.launcher_status(ctx),
             "set_launcher" => self.set_launcher(ctx, p).await,
-            "pair_start" => self.invite(ctx).await,
+            "pair_start" => self.invite(ctx, p["controller"] == true).await,
             "pair_finish" => self.finish(p),
             "set_lan" => {
                 let on = p["on"].as_bool().ok_or_else(bad)?;

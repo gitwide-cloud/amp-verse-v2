@@ -63,6 +63,7 @@ pub fn sign(key: &SigningKey, device: &str, method: &str, params: Value, now: u6
 }
 
 struct Invite {
+    controller: bool,
     code: String,
     issued: u64,
     attempts: u8,
@@ -141,28 +142,41 @@ impl Auth {
     }
 
     pub fn pair_start(&mut self, now: u64) -> Result<String> {
+        self.issue(now, false)
+    }
+    pub(super) fn issue(&mut self, now: u64, controller: bool) -> Result<String> {
         let code = format!("{:08}", OsRng.gen_range(0..100_000_000u32));
         self.invite = Some(Invite {
             code: code.clone(),
             issued: now,
+            controller,
             attempts: 5,
         });
         Ok(code)
     }
 
     pub fn pair_finish(&mut self, code: &str, device_key: &str, now: u64) -> Result<String> {
+        self.redeem(code, device_key, now, None)
+    }
+    pub(super) fn redeem(
+        &mut self,
+        code: &str,
+        device_key: &str,
+        now: u64,
+        name: Option<&str>,
+    ) -> Result<String> {
         let mut invite = self.invite.take().ok_or_else(denied)?;
         if now < invite.issued || now - invite.issued >= INVITE_SECONDS {
             return Err(denied());
         }
-        if invite.code != code {
+        if invite.controller != name.is_some() || invite.code != code {
             invite.attempts -= 1;
             if invite.attempts > 0 {
                 self.invite = Some(invite);
             }
             return Err(denied());
         }
-        self.register(device_key, None, now)
+        self.register(device_key, name, now)
     }
     pub(super) fn controller(&self, id: &str) -> Result<Option<String>> {
         self.connect()?
