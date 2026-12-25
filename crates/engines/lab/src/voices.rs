@@ -8,6 +8,7 @@ fn ready(dir: &Path) -> bool {
         format!("amp-narrator{}", std::env::consts::EXE_SUFFIX),
         "kokoro.onnx".into(),
         "af_heart.bin".into(),
+        "lexicon.json".into(),
         format!(
             "{}onnxruntime{}",
             std::env::consts::DLL_PREFIX,

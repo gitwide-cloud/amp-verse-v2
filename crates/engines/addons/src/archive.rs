@@ -210,7 +210,9 @@ fn process<R: Read + Seek>(
         }
         if let Some(out) = output {
             #[cfg(unix)]
-            if package.entry.values().any(|entry| entry == &name) {
+            if package.entry.values().any(|entry| entry == &name)
+                || (package.id.as_str() == "lab" && name == "bin/linux-x64/amp-narrator")
+            {
                 use std::os::unix::fs::PermissionsExt;
                 out.set_permissions(std::fs::Permissions::from_mode(0o700))
                     .map_err(|_| STAGE)?;
