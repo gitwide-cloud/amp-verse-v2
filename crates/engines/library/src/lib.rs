@@ -407,7 +407,13 @@ impl LibraryEngine {
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         if matches!(
             req.method.as_str(),
-            "download" | "downloads" | "remove_download" | "download_path" | "download_finished"
+            "download_playlist"
+                | "download_batch_resolved"
+                | "download"
+                | "downloads"
+                | "remove_download"
+                | "download_path"
+                | "download_finished"
         ) {
             return self.offline(&req, ctx);
         }
@@ -1234,6 +1240,8 @@ impl Engine for LibraryEngine {
                 "set_cues",
                 "artwork",
                 "stats",
+                "download_playlist",
+                "download_batch_resolved",
                 "download",
                 "downloads",
                 "remove_download",
@@ -1283,6 +1291,7 @@ impl Engine for LibraryEngine {
                         | "cue_share"
                         | "cue_receive"
                         | "download_path"
+                        | "download_batch_resolved"
                         | "download_finished"
                         | "attach_catalog"
                         | "publish_copies"
@@ -1344,6 +1353,7 @@ impl Engine for LibraryEngine {
                 "library.changed".into(),
                 "library.catalog".into(),
                 "library.download".into(),
+                "library.playlist_download".into(),
             ],
             module: Some("library".parse().unwrap()),
             topic_permissions: Default::default(),
