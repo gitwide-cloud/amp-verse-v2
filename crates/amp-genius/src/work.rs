@@ -165,17 +165,26 @@ impl Genius {
         let ctx = ctx.clone();
         if role == Role::Phone {
             let job = self.jobs[0].clone();
+            self.phone_progress = Default::default();
+            let progress = self.phone_progress.clone();
+            let upload = self.phone_uploads.contains(&id);
             let done = self.phone_done;
             let total = done + self.jobs.len();
             self.task = Some(tokio::spawn(async move {
-                let reply = transfer::phone(&ctx, &job, done, total).await;
-                let error = reply.as_ref().err().map(|e| e.message.clone());
-                ctx.ask(
-                    "genius",
-                    "complete",
-                    json!({"serial":serial,"stage":"received","data":reply.ok(),"error":error}),
-                )
-                .await;
+                let reply = transfer::phone(&ctx, &job, done, total, upload, &progress).await;
+                let error = reply.as_ref().err();
+                let message = json!({"serial":serial,"stage":"received","data":reply.as_ref().ok(),"error":error.map(|e|&e.message),"code":error.map(|e|e.code)});
+                // Never lose completion to a full inbox. A stale serial is harmless.
+                loop {
+                    match ctx.ask("genius", "complete", &message).await {
+                        Outcome::Error(e)
+                            if matches!(e.code, ErrorCode::Busy | ErrorCode::Timeout) =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(100)).await
+                        }
+                        _ => break,
+                    }
+                }
             }));
             return;
         }
@@ -227,6 +236,7 @@ impl Genius {
         let mut job = self.jobs.remove(0);
         if self.role == Role::Phone {
             self.phone_done += 1;
+            self.phone_uploads.remove(&id);
             let fields = &p["data"];
             let error = if fields.as_object().is_none_or(|v| v.is_empty()) {
                 Some(
@@ -258,8 +268,24 @@ impl Genius {
             let success = error.is_none();
             if success {
                 ctx.announce("genius.done", json!({"id":id,"stage":"deep"}));
+            } else if !id.starts_with("server:") {
+                let _ = ctx
+                    .ask(
+                        "library",
+                        "apply_analysis",
+                        json!({"id":id,"state":"failed"}),
+                    )
+                    .await;
             }
-            ctx.announce("genius.progress",json!({"id":id,"done":self.phone_done,"total":self.phone_done+self.jobs.len(),"state":if !success{"failed"}else if self.jobs.is_empty(){"done"}else{"running"},"message":error}));
+            let state = if success { "done" } else { "failed" };
+            let code = if success {
+                Value::Null
+            } else if p["code"].is_null() {
+                json!("failed")
+            } else {
+                p["code"].clone()
+            };
+            ctx.announce("genius.progress",json!({"id":id,"done":self.phone_done,"total":self.phone_done+self.jobs.len(),"state":state,"stage":state,"message":error,"code":code}));
             return Ok(json!(success));
         }
         let result = if p["data"].is_null() {
