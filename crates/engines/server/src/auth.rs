@@ -312,6 +312,16 @@ impl Auth {
         self.list().map(Value::Array).unwrap_or(Value::Null)
     }
 
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn revoked(&self, id: &str) -> Result<bool> {
+        self.connect()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND revoked=1)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(unavailable)
+    }
     pub fn revoke(&mut self, id: &str) -> Result<()> {
         let updated = self
             .connect()?
@@ -391,7 +401,11 @@ impl Auth {
         if inserted != 1 {
             return Err(denied());
         }
-        let renewal = if lan && method == "sync" { now } else { sync };
+        let renewal = if lan && matches!(method, "sync" | "partner_catalog") {
+            now
+        } else {
+            sync
+        };
         tx.execute(
             "UPDATE devices SET last_sync=?1,last_seen=?2 WHERE id=?3",
             params![renewal, now, device],
