@@ -53,6 +53,80 @@ pub(super) async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
 }
 
 #[tokio::test]
+async fn circle_tracks_exclude_unlisted_private_books_and_unknowns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("music");
+    fs::create_dir(&root).unwrap();
+    for i in 0..12 {
+        fs::write(
+            root.join(format!("generated{i}.wav")),
+            tone(300. + i as f64),
+        )
+        .unwrap();
+    }
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), dir.path().join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let mut ids = vec![];
+    for (i, t) in e.index.library.tracks.iter_mut().enumerate() {
+        let id = e.index.locations[i].id.clone();
+        ids.push(id.clone());
+        e.index.privacy.songs.insert(
+            id,
+            match i {
+                8 | 9 => Visibility::Unlisted,
+                10 => Visibility::Private,
+                _ => Visibility::Public,
+            },
+        );
+        t.title = if i < 8 {
+            format!("Public {i}")
+        } else {
+            "excluded".into()
+        };
+        let p = &mut t.preparation.extensions;
+        p.insert("audio_hash".into(), json!(i + 100));
+        p.insert("audio_id".into(), json!({"duration_ms":270000}));
+        p.insert("embedded_art".into(), json!("excluded"));
+        if i == 11 {
+            p.insert("media_kind".into(), json!("audiobook"));
+        }
+    }
+    assert_eq!(ids.len(), 12);
+    ids.push("unknown".into());
+    let p = json!({"playlist":"a","ids":ids});
+    assert!(e.circle_tracks(p.clone()).is_err());
+    e.index
+        .privacy
+        .playlists
+        .insert("a".into(), Visibility::Public);
+    let metadata = e.circle_tracks(p.clone()).unwrap();
+    assert_eq!(metadata.as_array().unwrap().len(), 8);
+    assert!(!metadata.to_string().contains("excluded"));
+    let matched=e.circle_matches(json!({"songs":[metadata[0],metadata[1],metadata[0],{"title":metadata[0]["title"],"duration_ms":270000,"audio_hash":"ffffffffffffffff"}]})).unwrap();
+    assert_eq!(matched, json!([ids[0], ids[1], ids[0], null]));
+    e.index.library.tracks[1]
+        .preparation
+        .extensions
+        .insert("audio_hash".into(), json!(100));
+    assert_eq!(
+        e.circle_matches(json!({"songs":[metadata[0]]})).unwrap(),
+        json!([null])
+    );
+    for row in metadata.as_array().unwrap() {
+        assert_eq!(row.as_object().unwrap().len(), 4);
+    }
+    e.index
+        .privacy
+        .playlists
+        .insert("a".into(), Visibility::Private);
+    assert!(e.circle_tracks(p).is_err());
+}
+
+#[tokio::test]
 async fn catalog_refreshes_after_startup_scan() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

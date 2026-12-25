@@ -43,3 +43,7 @@ export type CopyEstimate = { songs: number, bytes: number, already_have: number,
 export type CopySelection = { from: string, playlists?: Array<string>, songs?: Array<string>, folders?: Array<string>, schedule?: "now" | "window", };
 export type JobControl = { job: number, action: "pause" | "resume" | "cancel", };
 export type PartnerShare = { analysis: boolean, learn_from: boolean, };
+export type CircleShare = { lists: boolean, tags: boolean, analysis: boolean, notes: boolean, skins: boolean, addons: boolean, };
+export type CircleMember = { id: string, name: string, online: boolean, me: boolean, };
+export type Circle = { id: string, name: string, members: Array<CircleMember>, transport: string, last_sync: number | null, share: CircleShare, };
+export type CircleFeedItem = { item: string, kind: string, title: string, from: string, at: number, entries: number, };

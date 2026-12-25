@@ -1,3 +1,4 @@
+mod circle;
 mod crates;
 mod dj_import;
 mod exchange;
@@ -713,6 +714,25 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
         }
         return crates::receive(ctx, req.params);
     }
+    if req.method == "share_to_circle" {
+        if !matches!(req.origin, Origin::LocalUi) {
+            return Err(bad());
+        }
+        return ask(
+            ctx,
+            "circles",
+            "share_playlist",
+            json!({"id":req.params["circle"],"playlist":req.params["playlist"]}),
+        )
+        .await;
+    }
+    if req.method == "receive_circle"
+        || req.params["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("circle:"))
+    {
+        return circle::dispatch(ctx, req).await;
+    }
     if req.method == "set_options" {
         return set_options(engine, ctx, req).await;
     }
@@ -726,7 +746,11 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
         Origin::Engine { engine } if engine.as_str() == "server" => {
             Some(req.params["partner_public"] == true)
         }
-        Origin::Engine { engine } if matches!(engine.as_str(), "remote" | "discord") => Some(true),
+        Origin::Engine { engine }
+            if matches!(engine.as_str(), "remote" | "discord" | "circles") =>
+        {
+            Some(true)
+        }
         _ => None,
     };
     if req.method == "create_crate"
@@ -738,7 +762,11 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     }
     let listing = req.method == "list";
     let extra = if listing {
-        crates::summaries(ctx, &req.params)?
+        let mut lists = crates::summaries(ctx, &req.params)?;
+        if matches!(req.origin, Origin::LocalUi) {
+            lists.extend(circle::summaries(ctx, &req.params)?);
+        }
+        lists
     } else {
         vec![]
     };
@@ -805,7 +833,7 @@ impl Engine for Playlists {
                 "import",
                 "export",
                 "play",
-                "record_play","set_options",
+                "record_play","set_options","share_to_circle","receive_circle",
             ]
             .into_iter()
             .map(|name| {
@@ -827,6 +855,7 @@ impl Engine for Playlists {
                 if matches!(name, "get" | "list" | "play" | "record_play"|"set_options") {
                     spec.allowed.push(OriginKind::Engine)
                 }
+                if name=="receive_circle"{spec.allowed=vec![OriginKind::Engine];}
                 spec.timeout_ms = 120000;
                 spec
             })
@@ -851,7 +880,7 @@ impl Engine for Playlists {
         req: &Request,
         ctx: &Ctx,
     ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Outcome> + Send>>> {
-        if req.method != "get" {
+        if !matches!(req.method.as_str(), "get" | "share_to_circle") {
             return None;
         }
         let (req, ctx) = (req.clone(), ctx.clone());

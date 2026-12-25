@@ -211,6 +211,15 @@ async fn start_inner(
     })
     .await
     .map_err(|_| io::Error::other("Server engine failed to start"))?;
+    #[cfg(all(
+        not(target_os = "android"),
+        any(feature = "server", feature = "desktop-host")
+    ))]
+    if matches!(host, Host::Server) || desktop_version.is_some() {
+        core.install(|| amp_server_engine::circles::Circles)
+            .await
+            .map_err(|_| io::Error::other("Circles failed to start"))?;
+    }
     #[cfg(not(target_os = "android"))]
     {
         let router = core.clone();

@@ -750,6 +750,24 @@ impl LibraryEngine {
             "set_visibility" | "set_visibility_default" => {
                 self.change_visibility(ctx, &req.method, p)
             }
+            "circle_matches" => {
+                if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Playlists can match circle references.",
+                    ));
+                }
+                self.circle_matches(p)
+            }
+            "circle_tracks" => {
+                if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="circles") {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "Only Circles can request circle metadata.",
+                    ));
+                }
+                self.circle_tracks(p)
+            }
             "partner_summary" | "partner_catalog" | "circle_catalog" => {
                 if !matches!(req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
                     return Err(ApiError::new(
@@ -1188,6 +1206,8 @@ impl Engine for LibraryEngine {
                 "partner_summary",
                 "partner_catalog",
                 "circle_catalog",
+                "circle_tracks",
+                "circle_matches",
                 "share_catalog",
                 "song",
                 "default_visibility",
@@ -1265,6 +1285,8 @@ impl Engine for LibraryEngine {
                         | "partner_summary"
                         | "partner_catalog"
                         | "circle_catalog"
+                        | "circle_tracks"
+                        | "circle_matches"
                         | "share_catalog"
                         | "scan_apply"
                         | "match"
