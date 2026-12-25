@@ -29,6 +29,7 @@ mod partner_recovery;
 mod partner_screen;
 #[cfg(not(target_os = "android"))]
 mod partner_send;
+mod stream_variant;
 mod web_ca;
 mod web_grants;
 mod web_server;
@@ -1341,8 +1342,23 @@ fn relay(ctx: &Ctx) {
 }
 async fn stream(ctx: &Ctx, p: Value) -> Result<Value> {
     let id = p["id"].as_str().ok_or_else(bad)?;
-    let song = ok(ctx.ask("library", "song", json!({"id":id})).await)?;
-    stream_song(song, p, 256 * 1024).await
+    let mut song = ok(ctx.ask("library", "song", json!({"id":id})).await)?;
+    let limit = p["bytes"].as_u64().unwrap_or(262144).clamp(16384, 262144);
+    if p["playback"] != true || p["sha256"] == true {
+        return stream_song(song, p, limit).await;
+    }
+    let offset = p["offset"].as_u64().ok_or_else(bad)?;
+    song["variant"] = if offset != 0 && p["variant"].is_null() {
+        json!("original")
+    } else {
+        p["variant"].clone()
+    };
+    song["low_bandwidth"] = json!(p["low_bandwidth"] == true);
+    let mut selected = stream_variant::select(ctx, song).await?;
+    let variant = selected["variant"].take();
+    let mut reply = stream_song(selected, p, limit).await?;
+    reply["variant"] = variant;
+    Ok(reply)
 }
 async fn stream_song(song: Value, p: Value, limit: u64) -> Result<Value> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
