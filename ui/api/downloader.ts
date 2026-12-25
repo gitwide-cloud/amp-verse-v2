@@ -7,4 +7,5 @@ export type CompletedChunk = { transfer_id: string, name: string, offset: number
 export type Cancel = { job: number, };
 export type Job = { transfer_id: string, destination?: Destination, folder?: string, job: number, phase: string, title: string, detail: string, files: number, done: number, total: number, failed: number, };
 export type SourcePath = { path: string, };
+export type RemoveSource = { name: string, };
 export type SourceReview = { name: string, description: string, hosts: Array<string>, runtime: string, files: number, size: number, };
