@@ -16,6 +16,8 @@ use std::{
     io::{BufWriter, Read, Seek, SeekFrom},
     path::Path,
 };
+#[cfg(not(target_os = "android"))]
+pub mod audiobook;
 mod editor;
 mod names;
 #[cfg(not(target_os = "android"))]
