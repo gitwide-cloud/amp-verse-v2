@@ -16,6 +16,26 @@ const probes = {
   downloader: ['providers', Array.isArray],
 }
 
+// A manual test ZIP has a community identity. It cannot use official-only
+// bridges, and their dependencies are optional only under the official ID.
+// The separately packed and checked catalog manifest stays unchanged.
+export function manualManifest(source) {
+  const manifest = structuredClone(source)
+  const bridge = new Map([
+    ['bookshelf', ['podcasts', 'podcasts.transcript']],
+    ['lab', ['bookshelf', 'bookshelf.create']],
+  ]).get(source.id)
+  if (bridge) {
+    const [engine, permission] = bridge
+    delete manifest.uses[engine]
+    manifest.permissions = manifest.permissions.filter(p => p.name !== permission)
+  }
+  manifest.id = 'community.ampverse.' + source.id
+  manifest.name += ' (standalone test)'
+  manifest.publisher.name = 'AMP Verse test build (manual import)'
+  return manifest
+}
+
 export function testPackage(id, binary, cli, destination) {
   const platform = (process.platform === 'win32' ? 'windows' : process.platform) + '-' + process.arch
   const work = mkdtempSync(join(tmpdir(), 'amp-package-'))
@@ -23,10 +43,7 @@ export function testPackage(id, binary, cli, destination) {
     const folder = join(work, 'stage')
     stage('addons', id, platform, binary, folder)
     const path = join(folder, 'addon.json')
-    const manifest = JSON.parse(readFileSync(path))
-    manifest.id = 'community.ampverse.' + id
-    manifest.name += ' (standalone test)'
-    manifest.publisher.name = 'AMP Verse test build (manual import)'
+    const manifest = manualManifest(JSON.parse(readFileSync(path)))
     writeFileSync(path, JSON.stringify(manifest))
     const zip = resolve(destination, manifest.id + '-v' + manifest.version + '-' + platform + '.ampaddon')
     const run = (...args) => execFileSync(cli, args, { encoding: 'utf8', timeout: 120000,
