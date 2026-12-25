@@ -855,8 +855,14 @@ LocalUi can preview a supported DJ software folder without saving changes to eit
 | Method | Input | Result | Timeout |
 |---|---|---|---|
 | `library.dj_sources` | {} | Array with app, name, path, found, tracks, crates, playlists and cues. Checks each reader's default folder. | 120 s |
-| `library.dj_scan` | app set to virtualdj, mixxx or serato and optional absolute export folder path | job | 5 s |
+| `library.dj_scan` | app set to virtualdj, mixxx, serato, rekordbox or traktor and optional absolute export folder path (also accepts the export file for rekordbox and Traktor) | job | 5 s |
 | `library.dj_import_plan` | job | While scanning returns state scanning. Ready results include state ready, matched, unmatched, other_version, crates, playlists, cues, grids, bpm_key and up to ten example tracks. | 5 s |
+
+The `rekordbox` reader detects `rekordbox.xml` under Music or Documents. Export XML from rekordbox first. The encrypted master.db is unsupported. The reader decodes file URLs, reads title, artist, tonality, BPM, TEMPO offsets, named POSITION_MARK cues and loops in seconds, RGB cue colors and playlists by TrackID or file URL.
+
+The `traktor` reader detects the most recently modified `collection.nml` among Traktor version folders under Documents/Native Instruments. Select a specific file or its parent to override detection. It reads LOCATION and PRIMARYKEY paths, title, artist, TEMPO BPM, MUSICAL_KEY, CUE_V2 markers and playlist entries. START and LEN convert milliseconds to seconds. Grid markers contribute offsets and retain any assigned hot slot. Both readers convert zero-based hot slots to one-based slots, preserve unnumbered cues, and flatten nested playlist names with ` / ` while retaining track order and duplicates. Neither export supplies a reliable audio hash. Unmatched paths stay unmatched. Preview, conflict resolution, lock provenance and undo use the existing DJ import methods.
+
+Both readers accept UTF-8 exports up to 64 MiB, one million XML nodes, 32 levels including the document node, 4096 bytes per attribute, 100,000 unique tracks, 200,000 markers (1024 cues per track) and 4096 playlists. Expanded playlist references have a separate 64 MiB budget counting path bytes plus 128 bytes each. Duplicate track identities or playlist names, DTDs, symlink inputs and malformed XML are rejected.
 
 The VirtualDJ reader accepts UTF-8 database.xml, M3U and M3U8 selections, XML and VDJFolder lists under Playlists, MyLists and Folders. Filters return their explicit members with a note. The scan limits input to 128 MiB total, 4096 files and nested folder entries, depth eight and two million XML nodes per document. DTDs and symbolic links are refused.
 

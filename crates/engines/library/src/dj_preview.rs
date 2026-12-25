@@ -2,8 +2,11 @@
 use super::*;
 use std::collections::BTreeMap;
 use tokio::sync::oneshot;
+mod export_xml;
 mod mixxx;
+mod rekordbox;
 mod serato;
+mod traktor;
 mod virtualdj;
 fn plain(path: &Path) -> R<std::fs::Metadata> {
     let m = std::fs::symlink_metadata(path).map_err(|_| missing())?;
@@ -31,7 +34,13 @@ trait DjSource: Send + Sync {
     }
 }
 pub(super) mod apply;
-const READERS: &[&dyn DjSource] = &[&virtualdj::VirtualDj, &mixxx::Mixxx, &serato::Serato];
+const READERS: &[&dyn DjSource] = &[
+    &virtualdj::VirtualDj,
+    &mixxx::Mixxx,
+    &serato::Serato,
+    &rekordbox::Rekordbox,
+    &traktor::Traktor,
+];
 
 #[derive(Default)]
 struct Export {
