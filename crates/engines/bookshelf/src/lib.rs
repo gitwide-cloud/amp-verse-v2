@@ -189,6 +189,7 @@ impl Engine for Bookshelf {
             } else {
                 self.paired
                     .enqueue(c, &r.params, r.method == "download_series")
+                    .await
             };
             return match out {
                 Ok(v) => Outcome::Ok(v),
