@@ -230,7 +230,7 @@ impl Server {
             return Err(denied());
         }
         let db = self.partners_db(ctx)?;
-        let id = match db.verify_request(packet, trusted, now(), auth::away_days(&cfg)) {
+        let id = match db.verify_partner(packet, now()) {
             Err(e)
                 if e.code == ErrorCode::Denied
                     && db.revoked(packet["device"].as_str().unwrap_or_default())? =>
