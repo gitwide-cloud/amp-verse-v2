@@ -305,6 +305,8 @@ where
     Fut: std::future::Future<Output = Result<Value>>,
 {
     let mut retries = 0;
+    let mut prefix = None;
+    let mut replay = true;
     let mut uploads = music_upload::Uploads::default();
     let mut offset = 0u64;
     let mut transfer = Value::Null;
@@ -314,6 +316,25 @@ where
         } else {
             receiving(ctx, id)?
         };
+        if prefix.is_none()
+            && let Some(job) = worker.as_ref().and_then(|w| w.checkpoint)
+        {
+            prefix = Some(partner_recovery::Prefix::open(ctx, job, t)?);
+        }
+        if replay && let Some(saved) = &prefix {
+            if let Some(bytes) = saved.read(offset)? {
+                offset += bytes.len() as u64;
+                if let Some(w) = worker.as_deref_mut() {
+                    w.progress(
+                        id,
+                        row["name"].as_str().ok_or_else(bad)?,
+                        bytes.len() as u64,
+                    )?;
+                }
+                continue;
+            }
+            replay = false;
+        }
         // Re-enter the permission, pause and schedule checks before every retry.
         // Never retry denied access or invalid data and never append twice.
         let chunk = match read(offset).await {
@@ -361,6 +382,29 @@ where
             }
         } else {
             receiving(ctx, id)?;
+        }
+        if let Some(saved) = prefix.take() {
+            if end < t.size {
+                saved.save(offset, &data)?;
+                prefix = Some(saved);
+                if let Some(w) = worker.as_deref_mut() {
+                    w.progress(id, row["name"].as_str().ok_or_else(bad)?, data.len() as u64)?;
+                }
+                offset = end;
+                continue;
+            }
+            // Reassemble only once, after the source has authorized the last
+            // range. The upload path checks the whole digest before publishing.
+            let mut pos = 0u64;
+            while pos < offset {
+                let bytes = saved.read(pos)?.ok_or_else(bad)?;
+                let response=uploads.receive(ctx,&format!("partner:{id}"),row["name"].as_str().ok_or_else(bad)?,json!({"offset":pos,"total":t.size,"ext":t.ext,"title":t.title,"data":STANDARD.encode(&bytes),"transfer":transfer})).await?;
+                transfer = response["transfer"].clone();
+                pos += bytes.len() as u64;
+                if let Some(w) = worker.as_deref_mut() {
+                    w.ready().await?;
+                }
+            }
         }
         let response=uploads.receive(ctx,&format!("partner:{id}"),row["name"].as_str().ok_or_else(bad)?,json!({"offset":offset,"total":t.size,"ext":t.ext,"title":t.title,"data":chunk["data"],"transfer":transfer,"sha256":hash})).await?;
         if let Some(w) = worker.as_deref_mut() {
@@ -540,6 +584,44 @@ mod tests {
                 .filter(|r| r.method == "register_upload")
                 .count(),
             1
+        );
+    }
+    #[tokio::test]
+    async fn partner_resume_reopened_prefix_skips_network_and_reassembles_verified_audio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), tmp.path().into());
+        ctx.settings().set(json!({"partners":{"peer":{"name":"Test","sharing":"on","local_id":"local","certificate":"server"}}})).unwrap();
+        {
+            let mut replies = fake.replies.lock().unwrap();
+            replies.insert("library.add_folder".into(), Outcome::Ok(json!({})));
+            replies.insert(
+                "library.register_upload".into(),
+                Outcome::Ok(json!({"id":"saved"})),
+            );
+        }
+        let (wav, t) = bytes_fixture();
+        let mut worker = partner_jobs::Worker::staged_test_worker(&ctx);
+        let saved = partner_recovery::Prefix::open(&ctx, worker.checkpoint.unwrap(), &t).unwrap();
+        saved.save(0, &wav[..262144]).unwrap();
+        drop(saved);
+        let mut visits = Vec::new();
+        let result = fetch_ranges(&ctx, "peer", &t, Some(&mut worker), |pos| {
+            visits.push(pos);
+            std::future::ready(Ok(piece(&wav, pos)))
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, "saved");
+        assert_eq!(visits, [262144]);
+        assert_eq!(
+            std::fs::read(
+                tmp.path()
+                    .join("received-music")
+                    .join(format!("{}-Test.wav", t.hash))
+            )
+            .unwrap(),
+            wav
         );
     }
     #[tokio::test]

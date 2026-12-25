@@ -24,6 +24,8 @@ mod partner_mirror;
 #[cfg(not(target_os = "android"))]
 mod partner_plan;
 #[cfg(not(target_os = "android"))]
+mod partner_recovery;
+#[cfg(not(target_os = "android"))]
 mod partner_screen;
 #[cfg(not(target_os = "android"))]
 mod partner_send;
@@ -1554,6 +1556,7 @@ impl Engine for Server {
             self.auth = Some(auth::Auth::open(&dir)?);
             #[cfg(not(target_os = "android"))]
             {
+                self.partner_jobs.recover(&ctx)?;
                 self.partner_poll = Some(partner_send::poll(ctx.clone()));
                 self.partner_timer = Some(partner_mirror::timer(ctx.clone()));
             }

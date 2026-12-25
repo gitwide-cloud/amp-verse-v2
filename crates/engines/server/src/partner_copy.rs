@@ -35,7 +35,9 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result
                 .and_then(|s| s.to_str())
                 .ok_or_else(bad)?
                 .to_ascii_lowercase();
-            Ok(json!({"title":meta["title"],"size":meta["size"],"ext":ext}))
+            Ok(
+                json!({"title":meta["title"],"size":meta["size"],"ext":ext,"public":meta["visibility"]=="public"}),
+            )
         }
         "playlist_get" if p["playlist"].is_string() => {
             let row = ok(ctx

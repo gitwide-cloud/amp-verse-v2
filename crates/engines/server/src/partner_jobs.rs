@@ -11,7 +11,6 @@ type Shared = Arc<Mutex<TransferJob>>;
 #[derive(Default)]
 pub(super) struct Jobs {
     active: BTreeMap<u32, (Shared, JoinHandle<()>)>,
-    next: u32,
 }
 impl Drop for Jobs {
     fn drop(&mut self) {
@@ -65,20 +64,34 @@ impl Jobs {
         }
         Ok(value)
     }
-    pub(super) fn cancel_mirror(&self, id: &str) {
+    pub(super) fn recover(&mut self, ctx: &Ctx) -> Result<()> {
+        for saved in partner_recovery::recover(ctx)? {
+            let job = saved.job;
+            if self
+                .launch(ctx, saved.request, saved.mirror, Some((job, saved.paused)))
+                .is_err()
+            {
+                partner_recovery::discard(ctx, job)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn cancel_mirror(&self, ctx: &Ctx, id: &str) {
         for (shared, _) in self.active.values() {
             let _ = change(shared, |j| {
                 if j.kind == "mirror" && j.from == id {
                     j.state = "cancelled".into();
+                    let _ = partner_recovery::discard(ctx, j.job);
                 }
             });
         }
     }
-    pub(super) fn cancel_partner(&self, id: &str) {
+    pub(super) fn cancel_partner(&self, ctx: &Ctx, id: &str) {
         for (shared, _) in self.active.values() {
             let _ = change(shared, |j| {
                 if j.from == id {
-                    j.state = "cancelled".into()
+                    j.state = "cancelled".into();
+                    let _ = partner_recovery::discard(ctx, j.job);
                 }
             });
         }
@@ -102,6 +115,11 @@ impl Jobs {
                 if !matches!(action, "pause" | "resume" | "cancel") {
                     return Err(bad());
                 }
+                if action == "cancel" {
+                    partner_recovery::discard(ctx, id)?;
+                } else {
+                    partner_recovery::pause(ctx, id, action == "pause")?;
+                }
                 let value = change(j, |j| match action {
                     "pause" => j.state = "paused".into(),
                     "resume" if j.state == "paused" => j.state = "running".into(),
@@ -113,7 +131,16 @@ impl Jobs {
         }
     }
     pub(super) fn start(&mut self, ctx: &Ctx, p: Value, mirror: bool) -> Result<Value> {
-        let (id, _) = partner_plan::selection(&p)?;
+        self.launch(ctx, p, mirror, None)
+    }
+    fn launch(
+        &mut self,
+        ctx: &Ctx,
+        p: Value,
+        mirror: bool,
+        saved: Option<(u32, bool)>,
+    ) -> Result<Value> {
+        let (id, scope) = partner_plan::selection(&p)?;
         let cfg = ctx.settings().get();
         let row = &cfg["partners"][id];
         if row["sharing"] != "on" {
@@ -143,16 +170,22 @@ impl Jobs {
             None | Some("now") => false,
             _ => return Err(bad()),
         };
-        self.next = self.next.checked_add(1).ok_or_else(failed)?;
-        let job = self.next;
+        let title = row["name"].as_str().ok_or_else(bad)?.to_owned();
+        let (job, paused) = match saved {
+            Some(pair) => pair,
+            None => (
+                partner_recovery::create(ctx, id, &scope, window, mirror, row)?,
+                false,
+            ),
+        };
         let schedule = row["sync"].clone();
         let j = TransferJob {
             job,
             kind: if mirror { "mirror" } else { "copy" }.into(),
             from: id.into(),
             to: discovery::name(ctx),
-            title: row["name"].as_str().ok_or_else(bad)?.into(),
-            state: "queued".into(),
+            title,
+            state: if paused { "paused" } else { "queued" }.into(),
             songs_done: 0,
             songs_total: 0,
             bytes_done: 0,
@@ -174,9 +207,11 @@ impl Jobs {
                 ctx,
                 id,
                 window,
+                checkpoint: None,
                 announced: Instant::now() - Duration::from_secs(1),
             };
             let result = worker.run(p).await;
+            let _ = partner_recovery::discard(&worker.ctx, job);
             let _ = change(&worker.shared, |j| {
                 j.state = if result.is_ok() { "done" } else { "failed" }.into();
                 if let Err(e) = result {
@@ -210,9 +245,28 @@ pub(super) struct Worker {
     ctx: Ctx,
     id: String,
     window: bool,
+    pub(super) checkpoint: Option<u32>,
     announced: Instant,
 }
 impl Worker {
+    #[cfg(test)]
+    pub(super) fn staged_test_worker(ctx: &Ctx) -> Self {
+        let mut jobs = Jobs::default();
+        let reply = jobs
+            .start(ctx, json!({"from":"peer","songs":["fixture"]}), false)
+            .unwrap();
+        let job = reply["job"].as_u64().unwrap() as u32;
+        let (shared, task) = jobs.active.remove(&job).unwrap();
+        task.abort();
+        Self {
+            shared,
+            ctx: ctx.clone(),
+            id: "peer".into(),
+            window: false,
+            checkpoint: Some(job),
+            announced: Instant::now(),
+        }
+    }
     fn update(&mut self, op: impl FnOnce(&mut TransferJob)) -> Result<()> {
         let j = change(&self.shared, op)?;
         if self.announced.elapsed() >= Duration::from_millis(500) {
@@ -302,7 +356,13 @@ impl Worker {
                 title: parse(meta["title"].clone())?,
                 ext: parse(meta["ext"].clone())?,
             };
+            let job = self.shared.lock().map_err(|_| failed())?.job;
+            self.checkpoint = (meta["public"] == true).then_some(job);
+            if self.checkpoint.is_none() {
+                partner_recovery::clear(&ctx, job)?;
+            }
             partner_send::fetch(&ctx, &id, &track, Some(self)).await?;
+            partner_recovery::clear(&ctx, job)?;
             self.update(|j| j.songs_done += 1)?;
         }
         Ok(())
@@ -336,7 +396,7 @@ mod tests {
             .unwrap()["state"],
             "running"
         );
-        jobs.cancel_partner("p");
+        jobs.cancel_partner(&ctx, "p");
         assert_eq!(
             jobs.call(&ctx, "jobs", json!({})).unwrap()[0]["state"],
             "cancelled"

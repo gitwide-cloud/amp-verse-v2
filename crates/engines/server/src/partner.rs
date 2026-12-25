@@ -194,7 +194,7 @@ impl Server {
         self.partners.as_mut().ok_or_else(failed)
     }
     async fn drop_partner(&mut self, ctx: &Ctx, id: &str) -> Result<Value> {
-        self.partner_jobs.cancel_partner(id);
+        self.partner_jobs.cancel_partner(ctx, id);
         self.partners_db(ctx)?.revoke(id)?;
         remove(ctx, id).await
     }
@@ -455,7 +455,7 @@ impl Server {
                             stop_learning(ctx, id).await;
                         }
                         if changed || paused {
-                            self.partner_jobs.cancel_mirror(id);
+                            self.partner_jobs.cancel_mirror(ctx, id);
                         }
                         ctx.announce("server.partners", json!({"id":id}));
                         self.partner_view(ctx, id).await
