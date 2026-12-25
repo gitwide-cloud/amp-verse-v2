@@ -6,6 +6,7 @@
   import { onMount } from 'svelte'
   import { Chip, Dialog, Icon } from '@amp/kit'
   import GUIDE_MD from '../lib/downloader-sources-guide.md?raw'
+  import { hostCommand, inApp } from '@amp/api'
   import type { Job } from '@amp/api/downloader'
   import { call, EngineError } from '../lib/engine'
   import { tileColor } from '../lib/library'
@@ -60,11 +61,25 @@
   let adding: 'menu' | 'import' | 'guide' | null = $state(null)
   let srcPath = $state('')
   let checking = $state(false)
+  let picking = $state(false)
+  let sourceError = $state('')
+  async function browseSource(folder: boolean) {
+    if (picking || checking) return
+    sourceError = ''
+    picking = true
+    try {
+      const path = await hostCommand<string | null>('pick_source', { folder })
+      if (path && adding === 'import') srcPath = path
+    } catch (e) {
+      sourceError = typeof e === 'string' ? e : 'Could not open the file picker. Try again.'
+    } finally { picking = false }
+  }
   let review = $state<{ name: string, description: string, hosts: string[], runtime: string, files: number, size: number } | null>(null)
   async function checkSource() {
+    sourceError = ''
     checking = true
     try { review = await call('downloader', 'inspect_source', { path: srcPath.trim() }) }
-    catch (e) { say(e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code) && /method|unknown|implemented/i.test(e.message) ? 'Importing a source from here arrives with the next Downloader update.' : (e as Error).message || 'That isn\'t a source folder or .zip.') }
+    catch (e) { sourceError = (e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code) && /method|unknown|implemented/i.test(e.message) ? 'Importing a source from here arrives with the next Downloader update.' : (e as Error).message || 'That isn\'t a source folder or .zip.') }
     checking = false
   }
   async function addSource() {
@@ -356,7 +371,7 @@
 
 <Dialog open={adding === 'menu'} title="Add a source" onclose={() => (adding = null)} width={520}>
   <div class="choices">
-    <button type="button" class="choice" onclick={() => (adding = 'import')}>
+    <button type="button" class="choice" onclick={() => { srcPath = ''; sourceError = ''; adding = 'import' }}>
       <b>Import a source…</b><span>A source folder or .zip someone gave you. You'll see what it is before it's added.</span></button>
     <button type="button" class="choice" onclick={() => (adding = 'guide')}>
       <b>Build your own</b><span>The guide to write one, by hand or with an AI. Copy it, save it as a .md file, or open it on GitHub.</span></button>
@@ -365,13 +380,20 @@
 </Dialog>
 
 <Dialog open={adding === 'import' && !review} title="Import a source" onclose={() => (adding = null)} width={520}>
-  <p>Type where the source's folder or .zip is on this computer.</p>
-  <input class="amp-field srcpath" bind:value={srcPath} placeholder="For example D:\Downloads\direct-link" aria-label="Path to the source folder or .zip"
-    onkeydown={e => e.key === 'Enter' && srcPath.trim() && checkSource()} />
+  {#if inApp()}
+    <button class="choice" disabled={picking || checking} onclick={() => browseSource(false)}>Browse for ZIP…</button>
+    <button class="choice" disabled={picking || checking} onclick={() => browseSource(true)}>Choose source folder…</button>
+    <p aria-live="polite">{srcPath.split(/[\\/]/).pop() || 'No source selected'}</p>
+  {:else}
+    <p>Enter the path to a source folder or ZIP on the server.</p>
+    <input class="amp-field srcpath" bind:value={srcPath} aria-label="Path to the source folder or .zip"
+      onkeydown={e => e.key === 'Enter' && !checking && srcPath.trim() && checkSource()} />
+  {/if}
+  {#if sourceError}<p role="alert">{sourceError}</p>{/if}
   <p class="fine">A source is a program. It runs with your permissions on this computer. Add sources only from people you trust, or read the code first.</p>
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (adding = 'menu')}>Back</button>
-    <button class="amp-btn primary" disabled={!srcPath.trim() || checking} onclick={checkSource}>{checking ? 'Checking…' : 'Check source'}</button>
+    <button class="amp-btn primary" disabled={!srcPath.trim() || picking || checking} onclick={checkSource}>{checking ? 'Checking…' : 'Check source'}</button>
   {/snippet}
 </Dialog>
 
