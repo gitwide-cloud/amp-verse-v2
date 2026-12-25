@@ -280,8 +280,31 @@ pub(super) async fn fetch(
     ctx: &Ctx,
     id: &str,
     t: &Track,
-    mut worker: Option<&mut partner_jobs::Worker>,
+    worker: Option<&mut partner_jobs::Worker>,
 ) -> Result<String> {
+    fetch_ranges(ctx, id, t, worker, |offset| {
+        partner::request(
+            ctx,
+            id,
+            "fetch_file",
+            json!({"song_id":t.song,"offset":offset}),
+        )
+    })
+    .await
+}
+
+async fn fetch_ranges<F, Fut>(
+    ctx: &Ctx,
+    id: &str,
+    t: &Track,
+    mut worker: Option<&mut partner_jobs::Worker>,
+    mut read: F,
+) -> Result<String>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<Value>>,
+{
+    let mut retries = 0;
     let mut uploads = music_upload::Uploads::default();
     let mut offset = 0u64;
     let mut transfer = Value::Null;
@@ -291,17 +314,36 @@ pub(super) async fn fetch(
         } else {
             receiving(ctx, id)?
         };
-        let chunk = partner::request(
-            ctx,
-            id,
-            "fetch_file",
-            json!({"song_id":t.song,"offset":offset}),
-        )
-        .await?;
+        // Re-enter the permission, pause and schedule checks before every retry.
+        // Never retry denied access or invalid data and never append twice.
+        let chunk = match read(offset).await {
+            Ok(value) => value,
+            Err(e)
+                if retries < 3
+                    && matches!(
+                        e.code,
+                        ErrorCode::Timeout | ErrorCode::Failed | ErrorCode::Busy
+                    ) =>
+            {
+                tokio::time::sleep(Duration::from_millis(250 << retries)).await;
+                retries += 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        retries = 0;
+        if chunk["data"]
+            .as_str()
+            .is_none_or(|s| s.len() > 262144usize.div_ceil(3) * 4)
+        {
+            return Err(bad());
+        }
         let data = STANDARD
             .decode(chunk["data"].as_str().ok_or_else(bad)?)
             .map_err(|_| bad())?;
-        if chunk["offset"] != offset
+        if data.len() as u64 != t.size.saturating_sub(offset).min(262144)
+            || data.is_empty()
+            || chunk["offset"] != offset
             || chunk["length"] != t.size
             || chunk["sha256"] != format!("{:x}", Sha256::digest(&data))
         {
@@ -314,11 +356,16 @@ pub(super) async fn fetch(
                 tokio::time::sleep(Duration::from_micros((data.len() as u64) * 8 / speed)).await;
             }
             w.ready().await?;
-            w.progress(id, row["name"].as_str().ok_or_else(bad)?, data.len() as u64)?;
+            if end == t.size {
+                w.verifying()?;
+            }
         } else {
             receiving(ctx, id)?;
         }
         let response=uploads.receive(ctx,&format!("partner:{id}"),row["name"].as_str().ok_or_else(bad)?,json!({"offset":offset,"total":t.size,"ext":t.ext,"title":t.title,"data":chunk["data"],"transfer":transfer,"sha256":hash})).await?;
+        if let Some(w) = worker.as_deref_mut() {
+            w.progress(id, row["name"].as_str().ok_or_else(bad)?, data.len() as u64)?;
+        }
         if end == t.size {
             return parse(response["song_id"].clone());
         }
@@ -421,6 +468,113 @@ pub(super) fn poll(ctx: Ctx) -> Poll {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn bytes_fixture() -> (Vec<u8>, Track) {
+        let mut wav = std::fs::read(amp_pcm::tone().path()).unwrap();
+        wav.resize(262144 + 100, 0);
+        let track = Track {
+            song: "fixture".into(),
+            title: "Test".into(),
+            hash: format!("{:x}", Sha256::digest(&wav)),
+            ext: "wav".into(),
+            size: wav.len() as u64,
+        };
+        (wav, track)
+    }
+    fn piece(wav: &[u8], offset: u64) -> Value {
+        let data = &wav[offset as usize..wav.len().min(offset as usize + 262144)];
+        json!({"data":STANDARD.encode(data),"length":wav.len(),"sha256":format!("{:x}",Sha256::digest(data)),"offset":offset})
+    }
+    #[tokio::test]
+    async fn partner_resume_retries_only_the_missing_range_and_verifies_before_registration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), tmp.path().into());
+        ctx.settings().set(json!({"partners":{"peer":{"name":"Test","sharing":"on","receive_playlists":true}}})).unwrap();
+        {
+            let mut replies = fake.replies.lock().unwrap();
+            replies.insert("library.add_folder".into(), Outcome::Ok(json!({})));
+            replies.insert(
+                "library.register_upload".into(),
+                Outcome::Ok(json!({"id":"saved"})),
+            );
+            replies.insert("genius.analyze".into(), Outcome::Ok(json!({"queued":1})));
+        }
+        let (wav, t) = bytes_fixture();
+        let mut changed = wav.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(
+            fetch_ranges(&ctx, "peer", &t, None, |offset| std::future::ready(Ok(
+                piece(&changed, offset)
+            )))
+            .await
+            .is_err()
+        );
+        assert!(fake.calls.lock().unwrap().is_empty());
+        let mut visits = Vec::new();
+        let result = fetch_ranges(&ctx, "peer", &t, None, |offset| {
+            visits.push(offset);
+            std::future::ready(if visits.len() == 2 {
+                Err(ApiError::new(ErrorCode::Timeout, "Interrupted."))
+            } else {
+                Ok(piece(&wav, offset))
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, "saved");
+        assert_eq!(visits, [0, 262144, 262144]);
+        assert_eq!(
+            std::fs::read(
+                tmp.path()
+                    .join("received-music")
+                    .join(format!("{}-Test.wav", t.hash))
+            )
+            .unwrap(),
+            wav
+        );
+        assert_eq!(
+            fake.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.method == "register_upload")
+                .count(),
+            1
+        );
+    }
+    #[tokio::test]
+    async fn partner_resume_stops_on_revocation_or_refusal_and_cleans_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), tmp.path().into());
+        let (wav, t) = bytes_fixture();
+        for revoke in [false, true] {
+            ctx.settings().set(json!({"partners":{"peer":{"name":"Test","sharing":"on","receive_playlists":true}}})).unwrap();
+            let mut visits = Vec::new();
+            let result = fetch_ranges(&ctx, "peer", &t, None, |offset| {
+                visits.push(offset);
+                std::future::ready(if offset == 0 {
+                    Ok(piece(&wav, offset))
+                } else if revoke {
+                    ctx.settings().set(json!({"partners":{}})).unwrap();
+                    Err(failed())
+                } else {
+                    Err(denied())
+                })
+            })
+            .await;
+            assert_eq!(result.unwrap_err().code, ErrorCode::Denied);
+            assert_eq!(visits, [0, 262144]);
+            assert!(fake.calls.lock().unwrap().is_empty());
+            assert!(!tmp.path().join("received-music").exists());
+            assert!(
+                !std::fs::read_dir(tmp.path())
+                    .unwrap()
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with(".tmp"))
+            );
+        }
+    }
     #[test]
     fn transfer_deduplicates_files_but_preserves_playlist_slots() {
         let a = Track {

@@ -251,6 +251,13 @@ impl Worker {
             }
         }
     }
+    pub(super) fn verifying(&mut self) -> Result<()> {
+        self.update(|job| {
+            if job.state == "running" {
+                job.state = "verifying".into();
+            }
+        })
+    }
     pub(super) fn progress(&mut self, id: &str, name: &str, bytes: u64) -> Result<()> {
         self.update(|j| {
             j.bytes_done += bytes;
