@@ -16,7 +16,7 @@
   <div class="art" data-part="art">{#if player.now?.art}<img src={player.now.art} alt="" />{:else}<span aria-hidden="true">♪</span>{/if}</div>
   <div class="side">
     <div class="amp-label">{idle ? 'NOTHING PLAYING' : player.now?.kind === 'episode' ? 'PODCAST' : 'NOW PLAYING'}</div>
-    <h1 class="amp-display" data-testid="now-title" data-amp-bind="title">{player.now?.title ?? 'Pick something to play'}</h1>
+    <h1 class="amp-display" data-testid="now-title" data-amp-bind="title">{#if player.now}{player.now.title}{:else}<span class="welcome" role="img" aria-label="Welcome to the AMP Universe">Welcome to the AMP<svg class="bolt" viewBox="0 0 60 100" aria-hidden="true"><path d="M44 0 L10 56 H30 L16 100 L52 40 H32 Z" /></svg> Universe</span>{/if}</h1>
     <div class="artist">{player.now ? player.now.artist : 'Choose a song, playlist or podcast below.'}</div>
 
     <div class="seek" data-part="seek">
@@ -41,6 +41,7 @@
 </section>
 
 <style>
+  .bolt { width: .62em; height: 1.04em; margin: 0 .05em -.12em .04em; fill: var(--amp-gold); }
   .np { display: flex; gap: 24px; align-items: center; padding: 24px; border-radius: var(--amp-radius-xl); background: linear-gradient(135deg, var(--amp-panel), var(--amp-bg)); flex-wrap: wrap; }
   .art { width: 200px; height: 200px; flex: none; border-radius: 18px; overflow: hidden; background: var(--amp-raised); display: grid; place-items: center; font-size: 56px; color: var(--amp-text-dim); box-shadow: var(--amp-shadow-art); }
   .art img { width: 100%; height: 100%; object-fit: cover; }

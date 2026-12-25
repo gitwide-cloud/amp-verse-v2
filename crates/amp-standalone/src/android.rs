@@ -36,6 +36,7 @@ struct Session {
     core: Core,
     id: String,
 }
+static SHELF: std::sync::Mutex<Option<shelf_pages::Pages>> = std::sync::Mutex::new(None);
 static SESSION: OnceLock<Session> = OnceLock::new();
 const LIMIT: usize = 512 * 1024;
 pub fn boot(
@@ -165,8 +166,20 @@ pub fn dispatch(env: JNIEnv, bytes: JByteArray) -> Option<jni::sys::jbyteArray> 
         req.engine = "dj.ai".parse().ok()?;
         req.method = m.into();
     }
+    if s.id == "bookshelf" && req.method == shelf_pages::NEXT {
+        let offset = usize::try_from(req.params["offset"].as_u64()?).ok()?;
+        let data = SHELF.lock().ok()?.as_mut()?.page(req.id, offset)?;
+        return Some(env.byte_array_from_slice(&data).ok()?.into_raw());
+    }
+    let page = shelf_pages::supported(&req) && req.params[shelf_pages::ENABLE] == true;
+    let id = req.id;
     let reply = s.runtime.block_on(s.core.request(req, Origin::LocalUi));
     let data = serde_json::to_vec(&Envelope::Reply(reply)).ok()?;
+    let data = if page {
+        SHELF.lock().ok()?.get_or_insert_default().start(id, data)?
+    } else {
+        data
+    };
     if data.len() > LIMIT {
         return None;
     }

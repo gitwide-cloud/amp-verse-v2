@@ -45,8 +45,20 @@ class ServerViewActivity : Activity() {
             setSupportMultipleWindows(false)
         }
         view.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                request.url.scheme != uri.scheme || request.url.encodedAuthority != uri.encodedAuthority
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val target = request.url
+                if (target.scheme == uri.scheme && target.encodedAuthority == uri.encodedAuthority) return false
+                // Never send scripted redirects, credentials or app-specific schemes to another app.
+                if (request.isForMainFrame && request.hasGesture() &&
+                    target.scheme in setOf("https", "http") && !target.host.isNullOrBlank() &&
+                    target.userInfo == null && target.getQueryParameter("session") == null) {
+                    runCatching {
+                        startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, target)
+                            .addCategory(android.content.Intent.CATEGORY_BROWSABLE))
+                    }
+                }
+                return true
+            }
         }
         column.addView(view,LinearLayout.LayoutParams(-1,0,1f))
         setContentView(column)

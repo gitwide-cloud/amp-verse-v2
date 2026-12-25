@@ -9,7 +9,13 @@ use std::{
 type R<T> = Result<T, ApiError>;
 const CHUNK: u64 = 256 * 1024;
 pub(super) fn install(db: &Connection) -> R<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS shelf_peers(peer TEXT NOT NULL,id TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(peer,id));UPDATE shelf_peers SET state=json_set(state,'$.offline','failed') WHERE json_extract(state,'$.offline')='downloading';").map_err(fail)
+    db.execute_batch("CREATE TABLE IF NOT EXISTS shelf_peers(peer TEXT NOT NULL,id TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(peer,id));UPDATE shelf_peers SET state=json_set(state,'$.offline','failed') WHERE json_extract(state,'$.offline')='downloading';
+        UPDATE shelf_peers SET state=json_set(state,'$.offline','none','$.got',0)
+            WHERE json_extract(state,'$.offline')='done' AND NOT EXISTS (SELECT 1 FROM books WHERE books.id=shelf_peers.id);
+        CREATE TRIGGER IF NOT EXISTS shelf_offline_removed AFTER DELETE ON books BEGIN
+            UPDATE shelf_peers SET state=json_set(state,'$.offline','none','$.got',0)
+                WHERE id=OLD.id AND json_extract(state,'$.offline')='done';
+        END;").map_err(fail)
 }
 fn id(p: &V) -> R<&str> {
     p["id"]
@@ -129,7 +135,7 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             return Err(bad());
         }
         let mut query = db
-            .prepare("SELECT id FROM books ORDER BY id LIMIT 13 OFFSET ?")
+            .prepare("SELECT id FROM books WHERE typeof(id)='text' AND length(id)=64 AND id NOT GLOB '*[^a-fA-F0-9]*' ORDER BY id LIMIT 13 OFFSET ?")
             .map_err(fail)?;
         let rows = query
             .query_map([offset], |r| r.get::<_, String>(0))
@@ -141,6 +147,9 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             let Ok((data, tracks)) = record(db, key) else {
                 continue;
             };
+            if shelf::validate(&data["book"], key).is_err() {
+                continue;
+            }
             let state = read_state(db, peer, key)?;
             let mut book = safe_book(&data["book"], &state);
             book["marks"] = state["marks"].clone();
@@ -148,8 +157,12 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             book["size"] = json!(
                 tracks
                     .iter()
-                    .filter_map(|t| description(t).ok()?["length"].as_u64())
-                    .sum::<u64>()
+                    // Avoid touching every file on the NAS when browsing scanned books.
+                    // Legacy records predate the size hint. Detail and read still check live metadata.
+                    .filter_map(|t| t["bytes"]
+                        .as_u64()
+                        .or_else(|| description(t).ok()?["length"].as_u64()))
+                    .fold(0u64, u64::saturating_add)
             );
             books.push(book);
         }
@@ -580,7 +593,15 @@ mod tests {
         let mut wav=b"RIFF\x24\x00\x08\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\0\x08\0".to_vec();
         wav.resize(524332, 0);
         let path = tmp.path().join("audio.wav");
-        fs::write(&path, &wav).unwrap();
+        // Give the generated source a stable revision even on SMB volumes that
+        // defer publishing the last write timestamp until the handle closes.
+        {
+            let mut file = fs::File::create(&path).unwrap();
+            file.write_all(&wav).unwrap();
+            file.sync_all().unwrap();
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+                .unwrap();
+        }
         let data = json!({"book":{"id":key,"locked":false,"duration":32.768,"title":"Fixture"},"chapters":[{"index":0,"title":"First","start":0,"end":32.768}]});
         host.execute(
             "INSERT INTO books VALUES(?,?,?)",
@@ -589,6 +610,11 @@ mod tests {
                 data.to_string(),
                 json!([{"path":path,"start":0}]).to_string()
             ],
+        )
+        .unwrap();
+        host.execute(
+            "INSERT INTO books VALUES('invalid',?, '[]')",
+            [json!({"book":{"title":"Broken","locked":false}}).to_string()],
         )
         .unwrap();
         let fake = Arc::new(Fixture {
@@ -604,6 +630,7 @@ mod tests {
         let mut shelf = Bookshelf::default();
         shelf.start(c.clone()).await.unwrap();
         let page = shelf.paired.list(&c).await.unwrap();
+        assert_eq!(page["books"].as_array().unwrap().len(), 1);
         assert_eq!(page["books"][0]["offline"], "none");
         let server = "a".repeat(64);
         assert!(download(&c, &server, &key).await.is_err());
@@ -618,6 +645,27 @@ mod tests {
         let audio = params["book"]["tracks"][0]["path"].as_str().unwrap();
         assert_eq!(fs::read(audio).unwrap(), wav);
         assert!(lofty::read_from_path(audio).is_ok());
+        // Simulate an older installation which exposed the cache as a chosen music root.
+        let folder = Path::new(audio).parent().unwrap();
+        folders::add(shelf.db.as_ref().unwrap(), &c, folder).unwrap();
+        shelf.stop().await;
+        shelf.start(c.clone()).await.unwrap();
+        assert_eq!(shelf.call("folders", json!({}), &c).unwrap(), json!([]));
+        assert_eq!(
+            shelf.paired.list(&c).await.unwrap()["books"][0]["offline"],
+            "done"
+        );
+        shelf.call("remove", json!({"id":key}), &c).unwrap();
+        let page = shelf.paired.list(&c).await.unwrap();
+        assert_eq!(page["books"][0]["offline"], "none");
+        assert_eq!(page["books"][0]["got"], 0);
+        assert_eq!(fs::read(audio).unwrap(), wav);
+        download(&c, &server, &key).await.unwrap();
+        assert_eq!(
+            shelf.paired.list(&c).await.unwrap()["books"][0]["offline"],
+            "done"
+        );
+        assert_eq!(fake.offsets.lock().unwrap().len(), 4);
         shelf.stop().await;
     }
 }

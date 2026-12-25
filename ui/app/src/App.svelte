@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CastButton from './components/CastButton.svelte'
   // The app shell: side menu, the current screen on the stage, and the player bar.
   // On phones the menu collapses behind the logo and drops down from the top.
   import Music from './screens/Music.svelte'
@@ -99,6 +100,7 @@
         <svg class="chevron" class:open={menuOpen} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
       <span class="here">{here.name}</span>
+      <CastButton />
     </header>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
 
@@ -112,6 +114,9 @@
       {@render link(catalog.settings)}
     </nav>
 
+    <div class="main">
+    <!-- Desktop: a slim strip so the Cast icon sits top right without covering a screen's own buttons. -->
+    {#if installed.has('cast')}<div class="corner"><CastButton /></div>{/if}
     <Stage scene={route === 'addon' ? `addon:${addon}` : route}>
       {#if route === 'music'}
         <Music />
@@ -139,6 +144,7 @@
         <Placeholder title={here.name} message={here.waiting} />
       {/if}
     </Stage>
+    </div>
   </div>
   {#if route !== 'music'}<PlayerBar />{/if}
 <ScanChip />
@@ -172,8 +178,13 @@
   .shell > :global(.stage) { flex: 1 1 0; }
   .no-bar nav { min-height: 100vh; }
   .topbar, .scrim { display: none; }
+  /* Cast, top right on desktop (the phone has it in the top bar). */
+  .main { flex: 1 1 600px; min-width: 0; display: flex; flex-direction: column; }
+  .main > :global(.stage) { flex: 1 1 auto; }
+  .corner { display: flex; justify-content: flex-end; padding: 6px 14px 0; height: 38px; box-sizing: content-box; }
 
   @media (max-width: 720px) {
+    .corner { display: none; }
     .shell { flex-direction: column; flex-wrap: nowrap; --amp-topbar-h: 54px; }
     .brand { display: none; }
     .topbar {
