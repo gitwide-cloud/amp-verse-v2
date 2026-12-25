@@ -72,7 +72,8 @@ impl Manager {
     fn needs(core: &Core, p: &Package) -> Vec<EngineId> {
         p.uses
             .iter()
-            // Speech jobs work independently. Core checks the optional target at call time.
+            // Lab and Bookshelf work independently. Core checks optional targets at call time.
+            .filter(|(id, _)| !(p.id.as_str() == "lab" && id.as_str() == "bookshelf"))
             .filter(|(id, _)| !(p.id.as_str() == "bookshelf" && id.as_str() == "podcasts"))
             .filter(|(id, range)| {
                 !core.engine_status(id).is_some_and(|(v, state)| {

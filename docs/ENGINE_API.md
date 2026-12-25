@@ -953,3 +953,29 @@ Only after the user explicitly turns on transcript sharing, call `addons.grant` 
 A confirmed change returns `null`. Refresh `addons.list` and use the permission’s `granted` field for the switch. Revoke with `{"id":"bookshelf","permission":"podcasts.transcript","on":false}` without confirmation. A legacy bulk grant with `on:true` but no explicit confirmation leaves the current value unchanged and returns `{"granted":false,"confirmation_required":true}` when off. This lets installation finish normally. An older registry grant without a recorded explicit choice is treated as off until the user opts in.
 
 Only audio already indexed by Bookshelf under a managed `engines/podcasts/downloads/<episode>.<ext>` path qualifies. Bookshelf sends the episode ID, SHA-256 and episode-relative text cues, omitting paths, word timing, book metadata and sentences crossing a file boundary. It skips batches above 10,000 cues or 900 KiB. Podcasts checks the caller, current analyzed download, digest and on-disk file before retaining derived ad intervals only. The two add-ons and host must all support this route. Delivery is best effort when a job finishes. No existing transcripts are uploaded or replayed, and this does not start a library scan or a speech job.
+
+### Registering Lab audiobooks in Bookshelf (#145)
+
+These methods run on desktop and server only. The caller must be the Lab engine or the official Lab add-on with the `bookshelf.create` grant. Bookshelf is optional. If absent, return `not_installed` to Lab before rendering. Neither method starts a speech job or encodes audio.
+
+- `bookshelf.made_folder {}` returns `{path}` in 5 seconds or less under normal operation. This is the canonical, private Bookshelf output directory. Use the exact returned path with native path separators. Never overwrite an existing book.
+- `bookshelf.add_made {path,title?,author?,text,chapters}` returns `{id}`, with a 120-second deadline. After writing and closing the book, pass its absolute path as `<made_folder>/<Title>/<Title>.m4b`. Choose a portable filename of up to 180 UTF-8 bytes. Use a local profile volume that provides reliable file link counts. Network profiles are unsupported because some SMB servers hide hard links. Bookshelf rejects detected links, other locations and unfinished MP4 containers. Audio is limited to 4 GiB.
+- For a large transcript, send `{path,sidecar:true}`. Write the other fields as one UTF-8 JSON object in the same directory named `<Title>.json` (32 MiB maximum). The caller owns this staging file. Keep it until registration succeeds. All IPC frames remain limited to 1 MiB.
+- `text` is a nonempty array of up to 100,000 ordered, nonoverlapping `{start,end,text,words:[{w,t}]}` segments, each at most 20 seconds long. Each segment requires 1–1,024 ordered words. All times are absolute seconds from the beginning of the book.
+- `chapters` is a nonempty array of up to 4,096 contiguous `{title,start,end}` ranges from zero to the encoded duration. The final boundary allows 100 ms for encoder padding.
+- Registration sets `kind: "tts"`, `visibility: "private"` and `transcript: "aligned"`, indexes chapters and text, and announces `bookshelf.changed` and `bookshelf.folders`. Retrying the same request with identical audio and metadata returns the existing ID without replacing user changes. Conflicting registrations are refused. No source document is copied.
+
+### Lab narration jobs (#145)
+
+All methods below are LocalUi only, unavailable on Android, and require Bookshelf plus the official Lab add-on's bookshelf.create grant. Cancellation remains available if Bookshelf goes offline. The selected document and voice stay local.
+
+| Method | Request | Result | Timeout |
+| --- | --- | --- | --- |
+| lab.tts_voices | {} | [{id,name,language,gender,size_mb,installed}] | 5 s |
+| lab.tts_preview | {voice,speed,path?} | {audio} with an Ogg data URL, up to ten seconds | 360 s |
+| lab.make_audiobook | {path,title,author?,voice,speed,chapters_at_headings,skip_notes} | {job,pages,minutes} with estimated minutes | 360 s |
+| lab.cancel | {job} | null | 5 s |
+
+Use an absolute local PDF, EPUB, DOCX, TXT or Markdown path. Speed is 0.75–1.5. A missing voice returns failed. This version requires Windows media components for encoding. Lab accepts one audiobook job at a time. It announces lab.job {job,state,done,total,book?,message?} with states queued, running, done, failed and cancelled. Units are normalized text characters. Done includes the private Bookshelf book ID. Before final publication, cancellation abandons the output. A native encode already in progress can finish privately and its temporary output is discarded. Once publication starts, cancellation returns busy. No existing book directory is overwritten.
+
+The private job journal contains normalized text so restarting Lab can render again from the beginning without reopening the source. If publication finished before a crash, Lab retries registration of the matching job instead. A normal terminal result clears the journal.

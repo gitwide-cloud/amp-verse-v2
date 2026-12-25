@@ -17,9 +17,14 @@
     "linux-x64": "bin/linux-x64/lab"
   },
   "uses": {
-    "library": "*"
+    "library": "*",
+    "bookshelf": "*"
   },
   "exports": [
+    {"name":"tts_voices","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"tts_preview","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"make_audiobook","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"cancel","params":{"type":"object"},"reply":{},"callers":[]},
     {
       "name": "record_start",
       "params": {
@@ -204,6 +209,7 @@
     }
   ],
   "permissions": [
+    {"name":"bookshelf.create","why":"Save audiobooks you make in Lab privately in Bookshelf."},
     {
       "name": "library.read",
       "why": "Look up tracks selected in AMP Verse."

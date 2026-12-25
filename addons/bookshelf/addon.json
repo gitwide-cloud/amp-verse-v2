@@ -18,6 +18,8 @@
   },
   "uses": {"player":"*","server":"*","podcasts":"*"},
   "exports": [
+    {"name":"made_folder","params":{"type":"object"},"reply":{"type":"object","required":["path"]},"callers":["lab"]},
+    {"name":"add_made","params":{"type":"object","required":["path"]},"reply":{"type":"object","required":["id"]},"callers":["lab"]},
     {"name":"organize_transfer","params":{"type":"object"},"reply":{},"callers":["library"]},
     {"name":"organize_sources","params":{"type":"object"},"reply":{},"callers":["library"]},
     {"name":"server_list","params":{"type":"object"},"reply":{},"callers":[]},
