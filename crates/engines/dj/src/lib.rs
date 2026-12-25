@@ -38,6 +38,9 @@ fn parse<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
     serde_json::from_value(v).map_err(|_| bad())
 }
 async fn load(ctx: &Ctx, song: String) -> Result<Audio, ApiError> {
+    load_song(ctx, song, false).await
+}
+async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, ApiError> {
     if song.is_empty() {
         return Err(bad());
     }
@@ -53,6 +56,36 @@ async fn load(ctx: &Ctx, song: String) -> Result<Audio, ApiError> {
     if samples.len() < 2 {
         return Err(failed());
     }
+    let parts = if prepared {
+        let paths = data["lab_stems"].clone();
+        let expected = samples.len();
+        Some(
+            tokio::task::spawn_blocking(move || {
+                let read = |part: &str| {
+                    let path = paths[part].as_str().ok_or_else(|| {
+                        ApiError::new(ErrorCode::NotFound, "Prepare this song in Lab first.")
+                    })?;
+                    let track =
+                        amp_pcm::decode(std::path::Path::new(path)).map_err(|_| failed())?;
+                    if track.len() != expected {
+                        return Err(bad());
+                    }
+                    Ok(Some(Arc::new(track)))
+                };
+                Ok::<_, ApiError>(mixer::Parts {
+                    vocals: read("vocals")?,
+                    drums: read("drums")?,
+                    bass: read("bass")?,
+                    three: true,
+                    gains: [1.; 4],
+                })
+            })
+            .await
+            .map_err(|_| failed())??,
+        )
+    } else {
+        None
+    };
     let prep = &data["preparation"];
     let mut cues = vec![(0, prep["cue_in"].as_f64().unwrap_or(0.))];
     if let Some(rows) = data["cues"].as_array() {
@@ -66,7 +99,7 @@ async fn load(ctx: &Ctx, song: String) -> Result<Audio, ApiError> {
         }
     }
     Ok(Audio {
-        parts: None,
+        parts,
         song,
         samples: Arc::new(samples),
         key: prep["key"].as_str().map(str::to_owned),
@@ -502,31 +535,39 @@ impl Dj {
             }
             "load_stems" => {
                 let spec: LoadStems = parse(p.clone())?;
-                let vocals = match spec.vocals {
-                    Some(id) => Some(load(ctx, id).await?.samples),
-                    None => None,
-                };
-                let mut source = load(ctx, spec.song).await?;
-                let drums = match spec.drums {
-                    Some(id) => Some(load(ctx, id).await?.samples),
-                    None => None,
-                };
-                if vocals
-                    .as_ref()
-                    .is_some_and(|v| v.len() != source.samples.len())
-                    || drums
+                if spec.prepared.unwrap_or(false) {
+                    if spec.vocals.is_some() || spec.drums.is_some() {
+                        return Err(bad());
+                    }
+                    Some(load_song(ctx, spec.song, true).await?)
+                } else {
+                    let vocals = match spec.vocals {
+                        Some(id) => Some(load(ctx, id).await?.samples),
+                        None => None,
+                    };
+                    let mut source = load(ctx, spec.song).await?;
+                    let drums = match spec.drums {
+                        Some(id) => Some(load(ctx, id).await?.samples),
+                        None => None,
+                    };
+                    if vocals
                         .as_ref()
                         .is_some_and(|v| v.len() != source.samples.len())
-                {
-                    return Err(bad());
+                        || drums
+                            .as_ref()
+                            .is_some_and(|v| v.len() != source.samples.len())
+                    {
+                        return Err(bad());
+                    }
+                    source.parts = Some(mixer::Parts {
+                        vocals,
+                        three: drums.is_some(),
+                        drums,
+                        bass: None,
+                        gains: [1.; 4],
+                    });
+                    Some(source)
                 }
-                source.parts = Some(mixer::Parts {
-                    vocals,
-                    three: drums.is_some(),
-                    drums,
-                    gains: [1.; 3],
-                });
-                Some(source)
             }
             "load" => Some(load(ctx, parse::<Load>(p.clone())?.song).await?),
             "sample_load" => Some(load(ctx, parse::<Sample>(p.clone())?.song).await?),
@@ -565,13 +606,19 @@ impl Dj {
             }
             "set_stem_gains" => {
                 let f: StemGains = parse(p)?;
-                let gains = [f.vocals, f.backing, f.drums.unwrap_or(1.)];
+                let gains = [
+                    f.vocals,
+                    f.backing,
+                    f.drums.unwrap_or(1.),
+                    f.bass.unwrap_or(1.),
+                ];
                 let parts = m.decks[f.deck as usize]
                     .audio
                     .as_mut()
                     .and_then(|a| a.parts.as_mut())
                     .ok_or_else(bad)?;
                 if (parts.drums.is_some() && f.drums.is_none())
+                    || parts.bass.is_some() != f.bass.is_some()
                     || !gains.iter().all(|v| (0.0..=1.).contains(v))
                 {
                     return Err(bad());

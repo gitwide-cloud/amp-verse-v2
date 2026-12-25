@@ -18,9 +18,14 @@
   },
   "uses": {
     "library": "*",
+    "playlists": "*",
     "bookshelf": "*"
   },
   "exports": [
+    {"name":"stems_estimate","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"stems_prepare","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"stems_status","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"stems_cancel","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"tts_voices","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"tts_preview","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"make_audiobook","params":{"type":"object"},"reply":{},"callers":[]},
@@ -209,6 +214,7 @@
     }
   ],
   "permissions": [
+    {"name":"playlists.read","why":"Prepare only the playlists you select for stem separation."},
     {"name":"bookshelf.create","why":"Save audiobooks you make in Lab privately in Bookshelf."},
     {
       "name": "library.read",

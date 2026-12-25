@@ -21,6 +21,12 @@ pub mod audiobook;
 #[cfg(not(target_os = "android"))]
 pub mod document;
 mod editor;
+#[cfg(not(target_os = "android"))]
+mod four_stems;
+#[cfg(not(target_os = "android"))]
+mod stem_queue;
+#[cfg(not(target_os = "android"))]
+pub use stem_queue::{StemJob, StemSelection};
 #[cfg(windows)]
 pub mod m4b;
 #[cfg(not(target_os = "android"))]
@@ -121,6 +127,8 @@ pub struct Lab {
     capture: Option<Capture>,
     #[cfg(not(target_os = "android"))]
     books: make::Jobs,
+    #[cfg(not(target_os = "android"))]
+    stems: stem_queue::Queue,
 }
 fn id() -> String {
     format!("{:032x}", rand::random::<u128>())
@@ -478,6 +486,14 @@ impl Engine for Lab {
                 },
                 #[cfg(not(target_os = "android"))]
                 MethodSpec::local("cancel"),
+                #[cfg(not(target_os = "android"))]
+                MethodSpec::local("stems_estimate"),
+                #[cfg(not(target_os = "android"))]
+                MethodSpec::local("stems_prepare"),
+                #[cfg(not(target_os = "android"))]
+                MethodSpec::local("stems_status"),
+                #[cfg(not(target_os = "android"))]
+                MethodSpec::local("stems_cancel"),
                 MethodSpec::local("record_start"),
                 MethodSpec::local("push_pcm"),
                 MethodSpec::local("record_stop"),
@@ -517,6 +533,8 @@ impl Engine for Lab {
             topics: vec![
                 #[cfg(not(target_os = "android"))]
                 "lab.job".into(),
+                #[cfg(not(target_os = "android"))]
+                "lab.stems".into(),
             ],
             module: Some("lab".parse().unwrap()),
             topic_permissions: Default::default(),
@@ -536,6 +554,16 @@ impl Engine for Lab {
         ) {
             return match self.books.request(ctx, &r.method, r.params).await {
                 Ok(data) => Outcome::Ok(data),
+                Err(e) => Outcome::Error(e),
+            };
+        }
+        #[cfg(not(target_os = "android"))]
+        if matches!(
+            r.method.as_str(),
+            "stems_prepare" | "stems_estimate" | "stems_cancel" | "stems_status"
+        ) {
+            return match self.stems.request(ctx, &r.method, r.params) {
+                Ok(v) => Outcome::Ok(v),
                 Err(e) => Outcome::Error(e),
             };
         }
@@ -569,6 +597,7 @@ impl Engine for Lab {
         #[cfg(not(target_os = "android"))]
         {
             self.books = Default::default();
+            self.stems = Default::default();
         }
     }
 }

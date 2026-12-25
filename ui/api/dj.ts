@@ -2,8 +2,8 @@
 export const filters = ["set_eq", "set_filter", "set_auto_tune", "set_robot", "set_lofi", "set_flanger", "set_echo", "set_reverb", "brake"] as const;
 export type FilterMethod = typeof filters[number];
 export type Deck = "a" | "b";
-export type LoadStems = { deck: Deck, song: string, vocals?: string, drums?: string, };
-export type StemGains = { deck: Deck, vocals: number, backing: number, drums?: number, };
+export type LoadStems = { deck: Deck, song: string, vocals?: string, drums?: string, prepared?: boolean, };
+export type StemGains = { deck: Deck, vocals: number, backing: number, drums?: number, bass?: number, };
 export type Load = { deck: Deck, song: string, };
 export type SelectDeck = { deck: Deck, };
 export type Cue = { deck: Deck, index: number, };
