@@ -86,6 +86,9 @@ pub(super) fn install(db: &Connection) -> ResultOf<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS organized_paths(path TEXT PRIMARY KEY,book TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS by_organized_book ON organized_paths(book);
         CREATE TABLE IF NOT EXISTS book_receipts(job TEXT, book TEXT, hashes TEXT NOT NULL, undone INTEGER NOT NULL, pending TEXT, PRIMARY KEY(job,book));
+        CREATE TABLE IF NOT EXISTS book_staging(job TEXT,book TEXT,plan TEXT NOT NULL,path TEXT NOT NULL UNIQUE,stage TEXT NOT NULL,identity TEXT NOT NULL,PRIMARY KEY(job,book,path));
+        CREATE TRIGGER IF NOT EXISTS staging_cleanup AFTER DELETE ON books BEGIN
+        DELETE FROM book_staging WHERE book=OLD.id; END;
         CREATE TRIGGER IF NOT EXISTS organized_cleanup AFTER DELETE ON books BEGIN
         DELETE FROM organized_paths WHERE book=OLD.id;
         DELETE FROM book_receipts WHERE book=OLD.id; END;").map_err(fail)
@@ -95,10 +98,24 @@ pub(super) fn tracked(db: &Connection) -> ResultOf<std::collections::HashSet<Pat
     let mut stmt = db
         .prepare("SELECT path FROM organized_paths")
         .map_err(fail)?;
-    stmt.query_map([], |r| r.get::<_, String>(0).map(PathBuf::from))
+    let mut known = stmt
+        .query_map([], |r| r.get::<_, String>(0).map(PathBuf::from))
         .map_err(fail)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(fail)
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()
+        .map_err(fail)?;
+    // A replacement file must still be discoverable on the next ordinary scan.
+    let mut pending = db
+        .prepare("SELECT path,identity FROM book_staging")
+        .map_err(fail)?;
+    let mut rows = pending.query([]).map_err(fail)?;
+    while let Some(row) = rows.next().map_err(fail)? {
+        let path = PathBuf::from(row.get::<_, String>(0).map_err(fail)?);
+        let key: String = row.get(1).map_err(fail)?;
+        if identity(&path).is_ok_and(|current| current == key) {
+            known.insert(path);
+        }
+    }
+    Ok(known)
 }
 fn digest(path: &Path) -> ResultOf<String> {
     let m = fs::symlink_metadata(path).map_err(fail)?;
@@ -146,7 +163,10 @@ fn destination(root: &Path, relative: &Path, create: bool) -> ResultOf<PathBuf> 
 }
 
 fn checked_copy(from: &Path, to: &Path, hash: &str) -> ResultOf<tempfile::NamedTempFile> {
-    let mut staged = tempfile::NamedTempFile::new_in(to.parent().ok_or_else(bad)?).map_err(fail)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".amp-sort-")
+        .tempfile_in(to.parent().ok_or_else(bad)?)
+        .map_err(fail)?;
     let mut input = fs::File::open(from).map_err(fail)?;
     let size = input.metadata().map_err(fail)?.len();
     if io::copy(&mut input, &mut staged).map_err(fail)? != size {
@@ -157,6 +177,145 @@ fn checked_copy(from: &Path, to: &Path, hash: &str) -> ResultOf<tempfile::NamedT
         return Err(bad());
     }
     Ok(staged)
+}
+
+// A digest alone cannot tell our published copy from a different file containing
+// identical audio. Persist the staged file identity before the no-clobber rename.
+fn identity(path: &Path) -> ResultOf<String> {
+    let file = fs::File::open(path).map_err(fail)?;
+    let meta = file.metadata().map_err(fail)?;
+    if !meta.is_file() || path.canonicalize().map_err(fail)? != path {
+        return Err(bad());
+    }
+    #[cfg(unix)]
+    let key = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(windows)]
+    let key = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns a live handle and info is a writable native structure.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(fail(()));
+        }
+        (
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        )
+    };
+    if key.1 == 0 || key.1 == u64::MAX {
+        return Err(bad());
+    }
+    serde_json::to_string(&(key, meta.created().ok(), meta.modified().ok())).map_err(fail)
+}
+
+type TransferPath = (PathBuf, PathBuf);
+fn publish(
+    db: &Connection,
+    p: &V,
+    new: &Path,
+    paths: &[TransferPath],
+    hashes: &[String],
+) -> ResultOf<()> {
+    let job = p["job"].as_str().ok_or_else(bad)?;
+    let book = p["entry"]["id"].as_str().ok_or_else(bad)?;
+    let plan = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(p, paths, hashes)).map_err(fail)?)
+    );
+    let mut saved = std::collections::HashMap::new();
+    {
+        let mut stmt = db
+            .prepare("SELECT path,stage,identity,plan FROM book_staging WHERE job=? AND book=?")
+            .map_err(fail)?;
+        let mut rows = stmt.query(params![job, book]).map_err(fail)?;
+        while let Some(row) = rows.next().map_err(fail)? {
+            let old: String = row.get(3).map_err(fail)?;
+            if old != plan {
+                return Err(bad());
+            }
+            saved.insert(
+                PathBuf::from(row.get::<_, String>(0).map_err(fail)?),
+                (
+                    PathBuf::from(row.get::<_, String>(1).map_err(fail)?),
+                    row.get::<_, String>(2).map_err(fail)?,
+                ),
+            );
+        }
+    }
+    let group = paths.len() > 1;
+    if saved.is_empty() {
+        if new.symlink_metadata().is_ok() {
+            return Err(bad());
+        }
+    } else {
+        if saved.len() != paths.len() || paths.iter().any(|(_, to)| !saved.contains_key(to)) {
+            return Err(bad());
+        }
+        if group && new.try_exists().map_err(fail)? {
+            if !new.symlink_metadata().map_err(fail)?.is_dir()
+                || new.canonicalize().map_err(fail)? != new
+            {
+                return Err(bad());
+            }
+            for entry in fs::read_dir(new).map_err(fail)? {
+                if !saved.contains_key(&entry.map_err(fail)?.path()) {
+                    return Err(bad());
+                }
+            }
+        }
+    }
+
+    let mut staged = Vec::new();
+    for ((from, to), hash) in paths.iter().zip(hashes) {
+        if let Some((stage, key)) = saved.get(to) {
+            if to.symlink_metadata().is_ok() {
+                if identity(to)? != *key || digest(to)? != *hash {
+                    return Err(bad());
+                }
+                continue;
+            }
+            if stage.symlink_metadata().is_ok() {
+                if stage.parent() != new.parent()
+                    || !stage
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.starts_with(".amp-sort-"))
+                    || identity(stage)? != *key
+                    || digest(stage)? != *hash
+                {
+                    return Err(bad());
+                }
+                // A previous process stopped between journaling and publication.
+                staged.push((
+                    tempfile::TempPath::try_from_path(stage).map_err(fail)?,
+                    to,
+                    key.clone(),
+                ));
+                continue;
+            }
+        }
+        let file = checked_copy(from, new, hash)?.into_temp_path();
+        let key = identity(&file)?;
+        staged.push((file, to, key));
+    }
+    let tx = db.unchecked_transaction().map_err(fail)?;
+    for (file, to, key) in &staged {
+        tx.execute("INSERT INTO book_staging(job,book,plan,path,stage,identity) VALUES(?,?,?,?,?,?) ON CONFLICT(job,book,path) DO UPDATE SET stage=excluded.stage,identity=excluded.identity",params![job,book,plan,to.to_str().ok_or_else(bad)?,file.to_str().ok_or_else(bad)?,key]).map_err(fail)?;
+    }
+    tx.commit().map_err(fail)?;
+    if group && (saved.is_empty() || !new.try_exists().map_err(fail)?) {
+        fs::create_dir(new).map_err(fail)?;
+    }
+    for (file, to, _) in staged {
+        file.persist_noclobber(to).map_err(fail)?;
+    }
+    Ok(())
 }
 
 // The verified destination and its index become durable before any source
@@ -284,19 +443,7 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
             }
         }
     } else {
-        if new.symlink_metadata().is_ok() {
-            return Err(bad());
-        }
-        let mut staged = Vec::new();
-        for ((from, _), hash) in paths.iter().zip(&hashes) {
-            staged.push(checked_copy(from, &new, hash)?);
-        }
-        if group {
-            fs::create_dir(&new).map_err(fail)?;
-        }
-        for (file, (_, to)) in staged.into_iter().zip(&paths) {
-            file.persist_noclobber(to).map_err(fail)?;
-        }
+        publish(db, p, &new, &paths, &hashes)?;
     }
     for ((from, to), hash) in paths.iter().zip(&hashes) {
         if digest(from)? != *hash || digest(to)? != *hash {
@@ -337,6 +484,11 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
         params![job, id, encoded, undo, pending],
     )
     .map_err(fail)?;
+    tx.execute(
+        "DELETE FROM book_staging WHERE job=? AND book=?",
+        params![job, id],
+    )
+    .map_err(fail)?;
     tx.commit().map_err(fail)?;
     retire(db, job, id)?;
     Ok(json!({"moved":true}))
@@ -353,7 +505,10 @@ mod tests {
             let (first, last) = (root.join("old"), root.join("new"));
             fs::create_dir(&first).unwrap();
             fs::create_dir(&last).unwrap();
-            let db = Connection::open_in_memory().unwrap();
+            let store = root.join("bookshelf.db");
+            let db = Connection::open(&store).unwrap();
+            // Keep a single journal file on network-backed temporary roots.
+            db.execute_batch("PRAGMA journal_mode=PERSIST").unwrap();
             db.execute_batch(
                 "CREATE TABLE books(id TEXT PRIMARY KEY,data TEXT,tracks TEXT);
             CREATE TABLE folders(path TEXT PRIMARY KEY,added INTEGER);
@@ -414,8 +569,50 @@ mod tests {
             let mut invalid = step(false);
             invalid["entry"]["to"] = json!("../other.wav");
             assert!(transfer(&db, &invalid).is_err());
+            // Stop after all output files are visible but before updating the index.
+            db.execute_batch("CREATE TEMP TRIGGER interrupt BEFORE UPDATE OF tracks ON books BEGIN SELECT RAISE(ABORT,'stop'); END;").unwrap();
+            assert!(transfer(&db, &step(false)).is_err());
+            assert!(first.join(from).exists());
+            assert!(last.join(to).exists());
+            drop(db);
+            let db = Connection::open(&store).unwrap();
+            db.execute_batch("PRAGMA journal_mode=PERSIST").unwrap();
+            let published = if group {
+                last.join(to).join("0.wav")
+            } else {
+                last.join(to)
+            };
+            let protected = root.join("owned");
+            fs::rename(&published, &protected).unwrap();
+            fs::copy(&protected, &published).unwrap();
+            let unrelated = identity(&published).unwrap();
+            // Identical bytes with a different file identity are still unrelated.
+            assert!(transfer(&db, &step(false)).is_err());
+            assert_eq!(identity(&published).unwrap(), unrelated);
+            assert!(!tracked(&db).unwrap().contains(&published));
+            assert!(first.join(from).exists());
+            fs::remove_file(&published).unwrap();
+            fs::rename(&protected, &published).unwrap();
+            if group {
+                fs::remove_file(last.join(to).join("1.wav")).unwrap();
+            }
+            let original = identity(&published).unwrap();
+            if !group {
+                // Journal exists, but the process stopped before the first rename.
+                let staged: String = db
+                    .query_row("SELECT stage FROM book_staging", [], |r| r.get(0))
+                    .unwrap();
+                fs::rename(&published, staged).unwrap();
+            }
             assert_eq!(transfer(&db, &step(false)).unwrap()["moved"], true);
             assert_eq!(transfer(&db, &step(false)).unwrap()["moved"], true);
+            assert_eq!(identity(&published).unwrap(), original);
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM book_staging", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
             assert_eq!(first.join(from).exists(), copy);
             assert!(last.join(to).exists());
             assert_eq!(source(&db, "fixed").unwrap()["root"], json!(last));
