@@ -14,6 +14,7 @@
     addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, port: number, start_with_os: boolean,
     update: { available: boolean, version: string | null }
   }
+  let scanning = $state(false)
   let s: Status | null = $state(null)
   let problem = $state('')
   let note = $state('')
@@ -42,7 +43,13 @@
   let host = $state(false)
 
   async function load() {
-    try { s = await call<Status>('server', 'launcher_status', {}); port = String(s.port); problem = '' }
+    try {
+      s = await call<Status>('server', 'launcher_status', {})
+      port = String(s.port)
+      problem = ''
+      const jobs = await call<unknown[]>('library', 'scans', {}).catch(() => null)
+      if (jobs) scanning = jobs.length > 0
+    }
     catch (e) { problem = e instanceof EngineError && e.missing ? 'This server is older than the launcher. Update it, or use AMP Verse in the browser.' : (e as Error).message }
   }
   onMount(() => {
@@ -92,7 +99,7 @@
   {:else}
     {#if s.message}<p class="msg {s.state}">{s.message}</p>{/if}
     <div class="facts">
-      <div><b>{s.songs.toLocaleString()}</b><span>songs</span></div>
+      <div><b>{scanning && !s.songs ? '…' : s.songs.toLocaleString()}</b><span>{scanning ? 'songs · scanning' : 'songs'}</span></div>
       <div><b>{s.devices}</b><span>{s.devices === 1 ? 'device connected' : 'devices connected'}</span></div>
       <div><b>{s.version}</b><span>version</span></div>
     </div>
