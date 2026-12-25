@@ -471,7 +471,76 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         var part = read(0)
         val length = part.getLong("length")
         val name = part.getString("name")
-        require(length in 1L..9007199254740991L && name.toByteArray().size in 1..240 &&
+        require(length in 1L..9007199254740991L)
+        writeAudio(folder, name) { out ->
+            var offset = 0L
+            while (offset < length) {
+                require(part.getString("name") == name && part.getLong("length") == length)
+                val encoded = part.getString("data")
+                require(encoded.length in 1..262144)
+                val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                require(bytes.isNotEmpty() && offset + bytes.size <= length)
+                out.write(bytes)
+                offset += bytes.size
+                if (offset < length) part = read(offset)
+            }
+        }
+    }
+
+    @Command
+    fun saveLabWav(invoke: Invoke) {
+        val args = invoke.getArgs()
+        worker.execute {
+            try {
+                invoke.resolveObject(deliverLabWav(args))
+            } catch (_: Exception) {
+                invoke.reject("Could not save Lab WAV.")
+            }
+        }
+    }
+
+    private fun deliverLabWav(args: org.json.JSONObject): String = synchronized(downloadLock) {
+        val service = requireNotNull(services["lab"])
+        val name = args.getString("name")
+        require(name.endsWith(".wav", ignoreCase = true))
+        val params = org.json.JSONObject().put("recording", args.getString("recording"))
+        val clip = !args.isNull("startFrame")
+        if (clip) params.put("start_frame", args.getLong("startFrame")).put("frames", args.getLong("frames"))
+        val request = org.json.JSONObject().put("kind", "request").put("id", 1)
+            .put("engine", "lab").put("method", "export_wav").put("params", params)
+        writeAudio(args.getString("folder"), name) { out ->
+            var offset = 0L
+            var total = 0L
+            do {
+                params.put("byte_offset", offset)
+                val reply = requireNotNull(service.call(request.toString().toByteArray(Charsets.UTF_8)))
+                require(reply.size <= limit)
+                val envelope = org.json.JSONObject(String(reply, Charsets.UTF_8))
+                require(envelope.getString("kind") == "reply" && envelope.getLong("id") == 1L)
+                val part = envelope.getJSONObject("ok")
+                if (offset == 0L) total = part.getLong("total_bytes")
+                require(total in 44L..4294967295L && part.getLong("total_bytes") == total &&
+                    part.getLong("byte_offset") == offset)
+                // An older Lab may silently ignore the clip and return the entire recording.
+                if (clip) {
+                    require(part.getLong("start_frame") == params.getLong("start_frame") &&
+                        part.getLong("frames") == params.getLong("frames") &&
+                        total - 4L * params.getLong("frames") in 44L..65536L)
+                }
+                val bytes = part.getJSONArray("bytes")
+                require(bytes.length().toLong() == minOf(65536L, total - offset))
+                out.write(ByteArray(bytes.length()) { i ->
+                    val value = bytes.getInt(i)
+                    require(value in 0..255)
+                    value.toByte()
+                })
+                offset += bytes.length()
+            } while (offset < total)
+        }
+    }
+
+    private fun writeAudio(folder: String, name: String, write: (java.io.OutputStream) -> Unit): String {
+        require(name.toByteArray().size in 1..240 &&
             !name.startsWith('.') && !name.endsWith(' ') && !name.endsWith('.') &&
             name.none { it.isISOControl() || it in "\\/:*?\"<>|" })
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -494,19 +563,9 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
             requireNotNull(DocumentsContract.createDocument(resolver, parent, mime, name))
         }
-        try {
+        return try {
             requireNotNull(resolver.openOutputStream(destination, "w")).use { out ->
-                var offset = 0L
-                while (offset < length) {
-                    require(part.getString("name") == name && part.getLong("length") == length)
-                    val encoded = part.getString("data")
-                    require(encoded.length in 1..262144)
-                    val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
-                    require(bytes.isNotEmpty() && offset + bytes.size <= length)
-                    out.write(bytes)
-                    offset += bytes.size
-                    if (offset < length) part = read(offset)
-                }
+                write(out)
             }
             val display = resolver.query(destination, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null

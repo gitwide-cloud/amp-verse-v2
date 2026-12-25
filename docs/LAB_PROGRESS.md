@@ -57,3 +57,20 @@ Lab owns the shared 48 kHz processors under crates/engines/lab/dsp. DJ uses thos
 Optional project_render auto_tune takes {strength,key?} after EQ and before Robot. Use 0–1 strength and a Camelot key such as 8A. Omit key for chromatic correction. The pitch detector needs 2048 frames of history and targets a single stable pitched source around 75–1000 Hz. It does not separate vocals. Use an isolated vocal track for vocal correction.
 
 The DJ Filters panel can request dj.filters and use the generated FilterMethod in @amp/api/dj. Both low-pass and high-pass are available through set_filter. The shared controls include EQ, Auto-Tune, Robot, Lo-Fi, Echo and Reverb. Flanger and Brake are also available to DJ.
+
+### Android WAV delivery (#74)
+
+Call Tauri `save_lab_wav` on explicit export with
+`{ recording, name: "My clip.wav", folder: "downloads", startFrame: 48000, frames: 96000 }`.
+Omit both range fields for the whole recording. The two fields count 48 kHz stereo
+frames in the source recording. To export a mix with effects, render the project first
+and use its resulting recording ID. Use a plain WAV basename with no path separators.
+Omitting folder uses system Downloads (Android 10+), or pass the opaque token returned
+by `pick_download_folder`. Cancellation of the folder picker should cancel export.
+The promise resolves with the actual filename, including any duplicate-name suffix.
+
+The native worker requests up to 64 KiB at a time from the bound Lab add-on and writes
+to a fresh document. Mismatched ranges (including an outdated Lab), broken transfers
+and failed writes reject the command and trigger deletion of the incomplete document.
+The screen should display this failure without retrying as a whole-recording export.
+Screen wiring remains with Claude.

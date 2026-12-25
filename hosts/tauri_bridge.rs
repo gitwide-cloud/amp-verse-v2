@@ -152,7 +152,7 @@ pub fn run() {
             }
         });
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, deliver_download, open_server_ui, opened::take_opened_file, opened::take_pair_link, mobile::pick_folder, mobile::pick_source, mobile::pick_download_folder, mobile::save_download, mobile::request_media_permission]);
+    let builder = builder.plugin(mobile::plugin()).invoke_handler(tauri::generate_handler![api_send, deliver_download, open_server_ui, opened::take_opened_file, opened::take_pair_link, mobile::pick_folder, mobile::pick_source, mobile::pick_download_folder, mobile::save_download, mobile::save_lab_wav, mobile::request_media_permission]);
     builder
         .manage(Topics::default())
         .setup(|app| {

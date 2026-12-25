@@ -705,6 +705,21 @@ async fn wav_clip_export_is_sample_exact_and_resumable() {
         assert_eq!(chunk["start_frame"], 42);
         assert_eq!(chunk["frames"], 17000);
         assert_eq!(chunk["total_bytes"], 68044);
+        // Android streams these exact replies through IAmpAddon.call with a 512 KiB cap.
+        let envelope = Envelope::Reply(Reply {
+            id: 1,
+            outcome: Outcome::Ok(chunk.clone()),
+        });
+        let wire = serde_json::to_vec(&envelope).unwrap();
+        assert!(wire.len() <= 512 * 1024);
+        let reply: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(reply["kind"], "reply");
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["ok"]["byte_offset"], offset);
+        assert_eq!(
+            reply["ok"]["bytes"].as_array().unwrap().len(),
+            (68044 - offset as usize).min(65536)
+        );
         bytes.extend(serde_json::from_value::<Vec<u8>>(chunk["bytes"].clone()).unwrap());
     }
     for offset in [5, 41, 45, 68043] {
