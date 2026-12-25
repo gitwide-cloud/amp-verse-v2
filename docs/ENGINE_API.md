@@ -938,6 +938,8 @@ Both methods require LocalUi and have a 5 s timeout.
 
 ### Bookshelf speech handoff to Podcasts (#175)
 
-Desktop and server speech jobs offer timed text through Core after saving a transcript. The official Bookshelf package declares Podcasts as an optional target. Its new `podcasts.transcript` grant requires approval. Declining or revoking it leaves local transcription available.
+Desktop and server speech jobs offer timed text through Core after saving a transcript. The official Bookshelf package declares Podcasts as an optional target. Its new `podcasts.transcript` grant requires approval. Declining or revoking it leaves local transcription available. An update approval alone never enables sharing. The host retains a grant on update only when the prior package declared it and the user granted it. The standalone process checks the handshake grants and live grant changes before sending text. Core checks the active grant again before routing. Disabling either add-on stops new deliveries.
+
+Screen integration should leave this optional grant off during bulk activation. Send `addons.grant` with `on: true` for `podcasts.transcript` only when the user chooses transcript sharing.
 
 Only audio already indexed by Bookshelf under a managed `engines/podcasts/downloads/<episode>.<ext>` path qualifies. Bookshelf sends the episode ID, SHA-256 and episode-relative text cues, omitting paths, word timing, book metadata and sentences crossing a file boundary. It skips batches above 10,000 cues or 900 KiB. Podcasts checks the caller, current analyzed download, digest and on-disk file before retaining derived ad intervals only. The two add-ons and host must all support this route. Delivery is best effort when a job finishes. No existing transcripts are uploaded or replayed, and this does not start a library scan or a speech job.

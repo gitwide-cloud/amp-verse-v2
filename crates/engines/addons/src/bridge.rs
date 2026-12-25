@@ -361,5 +361,15 @@ async fn podcast_handoff_requires_both_identity_and_live_grant() {
     assert!(
         matches!(call(from(&shelf)).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
     );
+    core.grant(&shelf, grant, true).unwrap();
+    core.remove(&target).await.unwrap();
+    assert!(
+        matches!(call(from(&shelf)).await.outcome,Outcome::Error(e) if e.code==ErrorCode::NotInstalled)
+    );
+    core.remove(&shelf).await.unwrap();
+    assert!(
+        matches!(call(from(&shelf)).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+    );
+    assert!(rx.try_recv().is_err());
     core.stop().await;
 }

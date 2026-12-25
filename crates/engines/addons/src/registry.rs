@@ -84,9 +84,7 @@ pub(crate) fn change(
         .ok_or("The installed version changed")?;
     edit(installed);
     let result = installed.clone();
-    save(&root, &registry)?
-        .persist(root.join("registry.json"))
-        .map_err(|_| IO)?;
+    publish_registry(save(&root, &registry)?, &root.join("registry.json")).map_err(|_| IO)?;
     Ok(result)
 }
 
@@ -95,6 +93,29 @@ fn save(root: &Path, registry: &Registry) -> Result<tempfile::NamedTempFile, &'s
     serde_json::to_writer(&mut temp, registry).map_err(|_| IO)?;
     temp.as_file().sync_all().map_err(|_| IO)?;
     Ok(temp)
+}
+
+// Windows file scanners and SMB can briefly hold a handle without delete sharing.
+// Keep the registry lock and retry only the atomic replacement of the same saved file.
+fn publish_registry(
+    mut file: tempfile::NamedTempFile,
+    path: &Path,
+) -> Result<File, tempfile::PersistError> {
+    let mut attempts = 0;
+    loop {
+        match file.persist(path) {
+            Err(error)
+                if cfg!(windows)
+                    && attempts < 4
+                    && matches!(error.error.raw_os_error(), Some(5 | 32 | 33)) =>
+            {
+                file = error.file;
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// The manager checks dependencies before committing the same verified package.
@@ -162,7 +183,7 @@ pub(crate) fn commit(
     );
     let temp = save(&root, &registry)?;
     fs::rename(staged.path(), &target).map_err(|_| IO)?;
-    if temp.persist(path).is_err() {
+    if publish_registry(temp, &path).is_err() {
         fs::rename(target, staged.path())
             .map_err(|_| "Registry unchanged. A staged version needs cleanup.")?;
         return Err(IO);
@@ -214,7 +235,7 @@ pub(crate) fn uninstall(
             fs::create_dir(&home)?;
             fs::rename(retired.join("data"), home.join("data"))?;
         }
-        temp.persist(root.join("registry.json"))?;
+        publish_registry(temp, &root.join("registry.json"))?;
         Ok(())
     };
     if commit().is_err() {
@@ -286,8 +307,17 @@ impl Update {
         item.approved =
             serde_json::from_reader(File::open(staging.path().join("addon.json")).map_err(|_| IO)?)
                 .map_err(|_| IO)?;
-        item.grants
-            .retain(|g| p.permissions.iter().any(|r| &r.name == g));
+        // A stale registry entry must never authorize a newly requested permission.
+        item.grants.retain(|g| {
+            old.approved["permissions"]
+                .as_array()
+                .is_some_and(|requests| {
+                    requests
+                        .iter()
+                        .any(|r| r["name"].as_str() == Some(g.as_str()))
+                })
+                && p.permissions.iter().any(|r| &r.name == g)
+        });
         records.insert(p.id.clone(), item.clone());
         let registry = Some(save(&root, &records)?);
         fs::rename(staging.path(), &candidate).map_err(|_| IO)?;
@@ -302,7 +332,7 @@ impl Update {
     }
     pub fn publish(&mut self) -> Result<(), &'static str> {
         let file = self.registry.take().ok_or(IO)?;
-        if let Err(error) = file.persist(&self.path) {
+        if let Err(error) = publish_registry(file, &self.path) {
             self.registry = Some(error.file);
             return Err(IO);
         }
@@ -316,6 +346,67 @@ impl Drop for Update {
         // The old registry and version stay authoritative until the handshake succeeds.
         if self.registry.is_some() {
             let _ = fs::rename(&self.candidate, self.staging.path());
+        }
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn podcast_transcript_grant_requires_a_separate_choice_after_upgrade() {
+    use amp_engine_sdk::podcast_cues::PERMISSION;
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path();
+    let id: EngineId = "bookshelf".parse().unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../addons/bookshelf/addon.json")).unwrap();
+    let stage = |m: &serde_json::Value| {
+        let temp = tempfile::tempdir_in(profile).unwrap();
+        fs::write(
+            temp.path().join("addon.json"),
+            serde_json::to_vec(m).unwrap(),
+        )
+        .unwrap();
+        temp
+    };
+    let mut prior = manifest.clone();
+    prior["permissions"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] != PERMISSION);
+    prior["version"] = "1.0.0".into();
+    commit(
+        profile,
+        serde_json::from_value(prior.clone()).unwrap(),
+        stage(&prior),
+    )
+    .unwrap();
+    assert!(load(profile).unwrap()[&id].grants.is_empty());
+    change(profile, &id, "1.0.0", |r| {
+        r.grants.insert("player.control".into());
+        // Even an inconsistent legacy registry cannot opt in by approving an update.
+        r.grants.insert(PERMISSION.into());
+    })
+    .unwrap();
+    for (version, expected) in [("2.0.0", false), ("2.0.1", true), ("2.0.2", false)] {
+        manifest["version"] = version.into();
+        let p: Package = serde_json::from_value(manifest.clone()).unwrap();
+        let old = &load(profile).unwrap()[&id];
+        let mut update = Update::prepare(profile, old, &p, stage(&manifest)).unwrap();
+        assert_eq!(update.item.grants.contains(PERMISSION), expected);
+        update.publish().unwrap();
+        drop(update);
+        let installed = &load(profile).unwrap()[&id];
+        assert_eq!(installed.grants.contains(PERMISSION), expected);
+        assert!(installed.grants.contains("player.control"));
+        if version != "2.0.2" {
+            change(profile, &id, version, |r| {
+                if expected {
+                    r.grants.remove(PERMISSION);
+                } else {
+                    r.grants.insert(PERMISSION.into());
+                }
+            })
+            .unwrap();
         }
     }
 }

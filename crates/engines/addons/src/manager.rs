@@ -571,6 +571,13 @@ mod tests {
                 .iter()
                 .any(|id| id.as_str() == "podcasts")
         );
+        let podcasts: Package =
+            serde_json::from_str(include_str!("../../../../addons/podcasts/addon.json")).unwrap();
+        assert!(
+            !Manager::needs(&core, &podcasts)
+                .iter()
+                .any(|id| id.as_str() == "bookshelf")
+        );
         package.id = "community.fixture.shelf".parse().unwrap();
         assert!(
             Manager::needs(&core, &package)
