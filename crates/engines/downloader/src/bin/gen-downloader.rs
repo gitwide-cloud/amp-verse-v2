@@ -12,6 +12,7 @@ fn main() {
         Cancel::decl(&c),
         Job::decl(&c),
         SourcePath::decl(&c),
+        RemoveSource::decl(&c),
         SourceReview::decl(&c),
     ] {
         println!("export {t}")
