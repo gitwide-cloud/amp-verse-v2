@@ -4,7 +4,7 @@ use std::time::Instant;
 
 const CAP: usize = 8 * 1024 * 1024;
 const WINDOW: usize = 5;
-const FRESH: Duration = Duration::from_secs(10);
+const REFRESH: Duration = Duration::from_secs(40);
 const GRACE: Duration = Duration::from_secs(90);
 
 #[derive(Default)]
@@ -61,13 +61,18 @@ impl Rolling {
         wrap: bool,
         playing: bool,
     ) {
-        let keys: Vec<_> = ids
+        let mut keys = Vec::with_capacity(WINDOW);
+        for key in ids
             .iter()
             .skip(index)
             .chain(ids.iter().take(if wrap { index } else { 0 }))
             .take(WINDOW)
             .filter(|id| id.starts_with("server:"))
-            .collect();
+        {
+            if !keys.contains(&key) {
+                keys.push(key)
+            }
+        }
         {
             let mut entries = self.cache.0.lock().unwrap();
             if entries.iter().map(|e| &e.key).eq(keys.iter().copied())
@@ -77,9 +82,6 @@ impl Rolling {
             }
             let mut updated = Vec::new();
             for key in keys {
-                if updated.iter().any(|e: &Prefix| e.key == *key) {
-                    continue;
-                }
                 let part = entries
                     .iter()
                     .position(|e| e.key == *key)
@@ -96,7 +98,9 @@ impl Rolling {
         if playing && !self.cache.0.lock().unwrap().is_empty() {
             let cache = self.cache.clone();
             let route = ctx.clone();
-            self.task = Some(tokio::spawn(async move { cache.warm(route).await }));
+            self.task = Some(tokio::spawn(async move {
+                tokio::join!(cache.refresh(route.clone()), cache.warm(route));
+            }));
         }
     }
 }
@@ -112,14 +116,13 @@ impl Cache {
             .unwrap()
             .retain(|e| !e.key.starts_with(&start));
     }
-    pub(super) fn read(&self, r: &mut Reader, grace: bool) -> bool {
+    pub(super) fn read(&self, r: &mut Reader) -> bool {
         let key = Self::key(r);
         let entries = self.0.lock().unwrap();
         let Some(e) = entries.iter().find(|e| e.key == key) else {
             return false;
         };
-        if e.verified
-            .is_none_or(|t| t.elapsed() > if grace { GRACE } else { FRESH })
+        if e.verified.is_none_or(|t| t.elapsed() > GRACE)
             || r.offset >= e.data.len() as u64
             || r.variant
                 .as_ref()
@@ -167,6 +170,90 @@ impl Cache {
             }
         }
     }
+    // A signed read exactly at EOF checks the same per-song access and
+    // representation as playback and returns no audio on old and new servers.
+    async fn probe(&self, ctx: Ctx, key: String, length: u64, variant: String) -> io::Result<()> {
+        let reader = Reader::new(&ctx, &key, self.clone()).map_err(|_| invalid())?;
+        let response = ctx
+            .ask(
+                "server",
+                "stream_read",
+                json!({"source":reader.source,"id":reader.id,
+           "offset":length,"bytes":16384,"variant":variant,"playback":true}),
+            )
+            .await;
+        match response {
+            Outcome::Ok(v)
+                if v["offset"] == length
+                    && v["length"] == length
+                    && v["data"] == ""
+                    && v["variant"].as_str().unwrap_or("original") == variant =>
+            {
+                if let Some(e) = self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|e| e.key == key && e.length == length && e.token == variant)
+                {
+                    e.verified = Some(Instant::now());
+                    return Ok(());
+                }
+                Err(invalid())
+            }
+            Outcome::Error(e)
+                if matches!(
+                    e.code,
+                    ErrorCode::Busy | ErrorCode::Timeout | ErrorCode::Failed
+                ) =>
+            {
+                Ok(())
+            }
+            _ => {
+                self.deny(&reader.source);
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Server playback denied",
+                ))
+            }
+        }
+    }
+    pub(super) async fn resume(&self, reader: &mut Reader) -> io::Result<bool> {
+        if !self.read(reader) {
+            return Ok(false);
+        }
+        let key = Self::key(reader);
+        let variant = reader.variant.clone().ok_or_else(invalid)?;
+        let length = reader.length;
+        let ctx = reader.ctx.clone();
+        let cache = self.clone();
+        // A delayed denial must purge the window even after the decoder
+        // has crossed a track boundary during a network handoff.
+        let check = tokio::spawn(async move { cache.probe(ctx, key, length, variant).await });
+        if let Ok(result) = tokio::time::timeout(Duration::from_millis(300), check).await {
+            result.map_err(|_| invalid())??;
+        }
+        if !self.read(reader) {
+            return Err(invalid());
+        }
+        Ok(true)
+    }
+    async fn refresh(&self, ctx: Ctx) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let stale: Vec<_> = self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.verified.is_some_and(|t| t.elapsed() >= REFRESH))
+                .map(|e| (e.key.clone(), e.length, e.token.clone()))
+                .collect();
+            for (key, length, token) in stale {
+                let _ = self.probe(ctx.clone(), key, length, token).await;
+            }
+        }
+    }
     async fn warm(&self, ctx: Ctx) {
         loop {
             let keys: Vec<_> = self
@@ -200,12 +287,7 @@ impl Cache {
                         r.length = e.length;
                         r.variant = Some(e.token.clone());
                         if r.offset >= r.length || r.offset >= CAP as u64 {
-                            if e.verified
-                                .is_some_and(|t| t.elapsed() < Duration::from_secs(40))
-                            {
-                                continue;
-                            }
-                            r.offset = 0;
+                            continue;
                         }
                     }
                 }
@@ -240,6 +322,98 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct Delayed {
+        release: tokio::sync::Notify,
+        requests: Mutex<Vec<Value>>,
+    }
+    #[async_trait::async_trait]
+    impl Backend for Delayed {
+        fn announce(&self, _: &EngineId, _: &str, _: Value) {}
+        fn get(&self, _: &EngineId) -> Value {
+            json!({})
+        }
+        fn set(&self, _: &EngineId, _: Value) -> Result<(), ApiError> {
+            Ok(())
+        }
+        async fn ask(&self, _: &EngineId, _: EngineId, _: &str, params: Value) -> Outcome {
+            self.requests.lock().unwrap().push(params);
+            self.release.notified().await;
+            Outcome::Error(ApiError::new(ErrorCode::Denied, "Revoked"))
+        }
+    }
+    #[tokio::test]
+    async fn delayed_authorization_does_not_stall_cached_playback_and_late_denial_purges() {
+        let backend = Arc::new(Delayed {
+            release: Default::default(),
+            requests: Mutex::default(),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(
+            "player".parse().unwrap(),
+            dir.path().into(),
+            backend.clone(),
+        );
+        let mut window = Rolling::default();
+        let key = &queue()[0];
+        let cache = window.focus(key);
+        let mut r = Reader::new(&ctx, key, cache.clone()).unwrap();
+        r.variant = Some("original".into());
+        r.length = 1024;
+        r.chunk = vec![11; 1024];
+        cache.store(&r);
+        cache.0.lock().unwrap()[0].verified = Some(Instant::now() - REFRESH);
+        let mut reader = tokio::time::timeout(
+            Duration::from_secs(3),
+            Reader::open(&ctx, key, cache.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        reader.offset = 300;
+        tokio::time::timeout(Duration::from_secs(1), reader.fetch())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reader.chunk.len(), 724);
+        let requests = backend.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["offset"], 1024);
+        assert_eq!(requests[0]["bytes"], 16384);
+        backend.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !cache.0.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!cache.read(&mut reader));
+    }
+    #[tokio::test]
+    async fn repeated_song_does_not_restart_prefetch_and_legacy_eof_has_no_payload() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let mut window = Rolling::default();
+        let ids = vec![queue()[0].clone(); 4];
+        window.sync(&ctx, &ids, 0, false, true);
+        let first = window.task.as_ref().unwrap().id();
+        window.sync(&ctx, &ids, 0, false, true);
+        assert_eq!(window.task.as_ref().unwrap().id(), first);
+        window.cancel();
+        let mut r = Reader::new(&ctx, &ids[0], window.cache.clone()).unwrap();
+        r.variant = Some("original".into());
+        r.length = 1024;
+        r.chunk = vec![11; 1024];
+        window.cache.store(&r);
+        answer(
+            &core,
+            Outcome::Ok(json!({"length":1024,"offset":1024,"data":""})),
+        );
+        assert!(window.cache.resume(&mut r).await.unwrap());
+        assert_eq!(r.chunk.len(), 1024);
+        assert_eq!(core.calls.lock().unwrap()[0].params["offset"], 1024);
+    }
     fn queue() -> Vec<String> {
         (0..7)
             .map(|i| format!("server:{}:song{i}", "a".repeat(64)))
@@ -302,7 +476,7 @@ mod tests {
         window.sync(&ctx, &ids, 1, false, false);
         assert_eq!(cache.0.lock().unwrap()[0].data.len(), 1024);
         cache.0.lock().unwrap()[0].verified = Some(Instant::now() - GRACE - Duration::from_secs(1));
-        assert!(!cache.read(&mut r, true));
+        assert!(!cache.read(&mut r));
         answer(
             &core,
             Outcome::Error(ApiError::new(ErrorCode::Denied, "Unpaired")),

@@ -39,7 +39,10 @@ fn invalid() -> io::Error {
 
 impl Reader {
     pub async fn open(ctx: &Ctx, song: &str, cache: Cache) -> Result<Self, ApiError> {
-        let mut reader = Self::new(ctx, song, cache)?;
+        let mut reader = Self::new(ctx, song, cache.clone())?;
+        if cache.resume(&mut reader).await.map_err(|_| failed())? {
+            return Ok(reader);
+        }
         reader.fetch().await.map_err(|_| failed())?;
         Ok(reader)
     }
@@ -106,7 +109,7 @@ impl Reader {
     async fn fetch(&mut self) -> io::Result<()> {
         let cache = self.cache.clone();
         let foreground = self.track.is_none() && !self.background;
-        if foreground && self.variant.is_some() && cache.read(self, false) {
+        if foreground && self.variant.is_some() && cache.read(self) {
             return Ok(());
         }
         let (engine, method, params) = if let Some(track) = self.track {
@@ -139,7 +142,7 @@ impl Reader {
                             ErrorCode::Timeout | ErrorCode::Busy | ErrorCode::Failed
                         ) =>
                 {
-                    if foreground && cache.read(self, true) {
+                    if foreground && cache.read(self) {
                         return Ok(());
                     }
                     if foreground
