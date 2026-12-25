@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+rusqlite={version="0.41",features=["bundled"]}
 dirs = "6"
 schemars = "0.8.22"
 lofty = "0.25"

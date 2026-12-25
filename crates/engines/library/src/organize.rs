@@ -7,6 +7,8 @@ type R<T> = Result<T, ApiError>;
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Move {
     pub id: String,
+    #[serde(default)]
+    pub copy: bool,
     pub root: PathBuf,
     pub from: PathBuf,
     pub destination: PathBuf,
@@ -28,6 +30,7 @@ struct Summary {
     unknown: usize,
     skipped: usize,
     reserved: HashSet<String>,
+    examples: Vec<Value>,
 }
 
 fn folder(raw: &str) -> R<PathBuf> {
@@ -96,7 +99,15 @@ fn key(path: &Path) -> String {
 }
 
 impl Summary {
-    fn add(&mut self, mut entry: Move, tags: &Value, pattern: &str, group: bool) -> R<()> {
+    fn add(
+        &mut self,
+        mut entry: Move,
+        tags: &Value,
+        pattern: &str,
+        group: bool,
+        mode: &str,
+        edits: Value,
+    ) -> R<()> {
         let ext = if group {
             ""
         } else {
@@ -106,11 +117,33 @@ impl Summary {
                 .and_then(|s| s.to_str())
                 .ok_or_else(bad)?
         };
-        let (wanted, unknown) = layout::render(pattern, tags, ext)?;
+        let mut adjusted = tags.clone();
+        let mut changes = Vec::new();
+        if let Some(fields) = edits.as_object() {
+            for (k, v) in fields {
+                changes.push(json!({"field":k,"from":tags[k],"to":v}));
+                adjusted[k] = v.clone()
+            }
+        }
+        let (mut wanted, unknown) = layout::render(pattern, &adjusted, ext)?;
+        if mode == "leave" || mode == "rename" {
+            entry.destination = entry.root.clone();
+            wanted = if mode == "leave" {
+                entry.from.clone()
+            } else {
+                entry
+                    .from
+                    .with_file_name(wanted.file_name().ok_or_else(bad)?)
+            };
+        }
         self.unknown += unknown;
         let source = entry.root.join(&entry.from);
         let target = entry.destination.join(&wanted);
+        let example = |to: &Path| json!({"from":entry.from,"to":to,"from_path":source,"to_path":to,"tag_changes":changes});
         if source == target {
+            if self.examples.len() < 100 {
+                self.examples.push(example(&source));
+            }
             self.unchanged += 1;
             return Ok(());
         }
@@ -153,6 +186,10 @@ impl Summary {
         }
         self.reserved
             .insert(key(&entry.destination.join(&entry.to)));
+        if self.examples.len() < 100 {
+            self.examples
+                .push(example(&entry.destination.join(&entry.to)));
+        }
         self.moves.push(entry);
         Ok(())
     }
@@ -188,7 +225,14 @@ impl LibraryEngine {
                             folders.entry(root).or_insert_with(|| path.to_string());
                         }
                     }
-                    "on" if v.is_boolean() => (),
+                    "mode" if matches!(v.as_str(), Some("leave" | "sort" | "rename" | "copy")) => {
+                        ()
+                    }
+                    "tags" if matches!(v.as_str(), Some("library" | "write" | "ask")) => (),
+                    "artwork" if matches!(v.as_str(), Some("keep" | "add_missing" | "replace")) => {
+                        ()
+                    }
+                    "on" | "fix_case" | "strip_junk" | "fill_missing" if v.is_boolean() => (),
                     "pattern" => layout::check(v.as_str().ok_or_else(bad)?)?,
                     _ => return Err(bad()),
                 }
@@ -216,10 +260,35 @@ impl LibraryEngine {
             .as_str()
             .filter(|s| KINDS.contains(s))
             .ok_or_else(bad)?;
-        let rule = &rules[category];
+        let mut effective = rules[category].clone();
         let preview = m == "organize_preview";
+        if preview {
+            for key in ["strip_junk", "fix_case", "fill_missing"] {
+                if let Some(v) = p.get(key) {
+                    effective[key] = json!(v.as_bool().ok_or_else(bad)?);
+                }
+            }
+            if let Some(tags) = p.get("tags")
+                && !matches!(tags.as_str(), Some("library" | "write" | "ask"))
+            {
+                return Err(bad());
+            }
+        }
+        let rule = &effective;
+        let mode = if preview {
+            p.get("mode").unwrap_or(&rule["mode"])
+        } else {
+            &rule["mode"]
+        };
+        let mode = mode
+            .as_str()
+            .filter(|s| matches!(*s, "sort" | "copy" | "rename" | "leave"))
+            .ok_or_else(bad)?;
         let pattern = if preview {
-            p["pattern"].as_str().ok_or_else(bad)?
+            p.get("pattern")
+                .unwrap_or(&rule["pattern"])
+                .as_str()
+                .ok_or_else(bad)?
         } else {
             rule["pattern"].as_str().ok_or_else(bad)?
         };
@@ -252,12 +321,16 @@ impl LibraryEngine {
         if !requested.is_null() && !requested.is_string() {
             return Err(bad());
         }
-        let dest = requested
-            .as_str()
-            .or_else(|| settings["home"].as_str())
-            .or_else(|| settings["folders"][0].as_str())
-            .map(folder)
-            .transpose()?;
+        let dest = if matches!(mode, "leave" | "rename") {
+            None
+        } else {
+            requested
+                .as_str()
+                .or_else(|| settings["home"].as_str())
+                .or_else(|| settings["folders"][0].as_str())
+                .map(folder)
+                .transpose()?
+        };
         let mut summary = Summary::default();
         if category == "books" {
             let mut offset = 0;
@@ -280,6 +353,7 @@ impl LibraryEngine {
                     }
                     let entry = Move {
                         id: id.into(),
+                        copy: mode == "copy",
                         destination: dest.clone().unwrap_or_else(|| root.clone()),
                         root,
                         from: parse(book["from"].clone())?,
@@ -287,7 +361,14 @@ impl LibraryEngine {
                         bytes: book["bytes"].as_u64().ok_or_else(bad)?,
                         modified: None,
                     };
-                    summary.add(entry, &book["tags"], pattern, book["group"] == true)?;
+                    summary.add(
+                        entry,
+                        &book["tags"],
+                        pattern,
+                        book["group"] == true,
+                        mode,
+                        Value::Null,
+                    )?;
                     if summary.moves.len() + summary.unchanged >= limit {
                         break;
                     }
@@ -320,6 +401,7 @@ impl LibraryEngine {
                 }
                 let entry = Move {
                     id: loc.id.clone(),
+                    copy: mode == "copy",
                     root: loc.root.clone(),
                     from: loc.relative.clone(),
                     destination: dest.clone().unwrap_or_else(|| loc.root.clone()),
@@ -327,21 +409,29 @@ impl LibraryEngine {
                     bytes: loc.size,
                     modified: loc.modified,
                 };
-                summary.add(entry, &tags(track), pattern, false)?;
+                summary.add(
+                    entry,
+                    &tags(track),
+                    pattern,
+                    false,
+                    mode,
+                    tag_policy::changes(track, rule, &Value::Null),
+                )?;
                 if summary.moves.len() + summary.unchanged >= limit {
                     break;
                 }
             }
         }
         if preview {
-            let examples = summary
-                .moves
-                .iter()
-                .map(|e| json!({"from":e.from,"to":e.destination.join(&e.to)}))
-                .collect::<Vec<_>>();
+            let examples = summary.examples;
             return Ok(
                 json!({"examples":examples,"conflicts":summary.conflicts,"unknown_tags":summary.unknown,"skipped":summary.skipped}),
             );
+        }
+
+        if category == "books" {
+            summary.skipped += summary.moves.len();
+            summary.moves.clear();
         }
         let job = data::coordination::token();
         let bytes = summary.moves.iter().map(|e| e.bytes).sum::<u64>();

@@ -39,7 +39,7 @@ pub(super) fn rules(settings: &Value) -> Value {
             "mixes" => "{year}/{title}",
             _ => MUSIC,
         };
-        result[kind] = json!({"root":rule["root"],"pattern":rule["pattern"].as_str().unwrap_or(pattern),"on":rule["on"].as_bool().unwrap_or(kind=="music")});
+        result[kind] = json!({"root":rule["root"],"pattern":rule["pattern"].as_str().unwrap_or(pattern),"on":rule["on"].as_bool().unwrap_or(false),"mode":rule["mode"].as_str().unwrap_or("leave"),"tags":rule["tags"].as_str().unwrap_or("library"),"fill_missing":rule["fill_missing"]==true,"strip_junk":rule["strip_junk"]==true,"fix_case":rule["fix_case"]==true,"artwork":rule["artwork"].as_str().unwrap_or("keep")});
     }
     result
 }

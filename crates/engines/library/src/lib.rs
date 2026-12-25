@@ -16,11 +16,13 @@ mod catalog;
 mod journal;
 mod layout;
 mod metadata;
+mod moves;
 mod network;
 mod offline;
 mod organize;
 mod paired;
 mod scans;
+mod tag_policy;
 pub use scans::set_scan_logger;
 mod inbox;
 mod search;
@@ -123,7 +125,9 @@ impl Index {
                 }
                 ids.insert(loc.root.join(&loc.relative), &loc.id);
             }
-            return Ok(json!({"ids":paths.iter().map(|path|ids.get(path)).collect::<Vec<_>>()}));
+            return Ok(
+                json!({"ids":paths.iter().map(|path|ids.get(path).copied().or_else(||{let full=folder.as_ref().map_or_else(||path.clone(),|root|root.join(path));let id=data::song_registry::legacy_id(&full.to_string_lossy());self.ids.get_key_value(&id).map(|(id,_)|id)})).collect::<Vec<_>>()}),
+            );
         }
         let rule: data::show::SmartPlaylist = if p["rule"].is_null() {
             parse(json!({"id":"query","name":"Query","style":"steady","filters":p["filters"]}))?
@@ -280,7 +284,9 @@ fn camelot(p: &data::Preparation) -> Option<String> {
 }
 #[derive(Default)]
 pub struct LibraryEngine {
+    overrides: tag_policy::Tags,
     organize_plan: Option<organize::Plan>,
+    sort_task: Option<tokio::task::JoinHandle<()>>,
     offline: offline::Offline,
     inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
@@ -416,6 +422,14 @@ impl LibraryEngine {
                     "Only Genius can publish analysis.",
                 ));
             }
+            if req.method == "undo_analysis"
+                && let Some(v) = self.undo_sorted(ctx).await?
+            {
+                return Ok(v);
+            }
+            if req.params["write_tags"] == true || req.params["organize"] == true {
+                self.guard_sort()?
+            }
             return self.analysis_request(&req.method, req.params, ctx).await;
         }
         if matches!(
@@ -427,6 +441,30 @@ impl LibraryEngine {
         }
         self.pump(ctx);
         let p = req.params;
+        if matches!(req.method.as_str(), "tag_proposals" | "tag_apply")
+            && matches!(req.origin, Origin::LocalUi)
+        {
+            return self.proposals(ctx, &req.method, p);
+        }
+        if req.method == "organize_step"
+            && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library")
+        {
+            return self.sort_step(ctx, &p).await;
+        }
+        if req.method == "organize_run" && matches!(req.origin, Origin::LocalUi) {
+            return self.run_sort(ctx, &p);
+        }
+        if matches!(
+            req.method.as_str(),
+            "organize_plan"
+                | "set_organize_rules"
+                | "add_folder"
+                | "remove_folder"
+                | "set_home"
+                | "rescan"
+        ) {
+            self.guard_sort()?;
+        }
         if matches!(
             req.method.as_str(),
             "organize_rules" | "set_organize_rules" | "organize_preview" | "organize_plan"
@@ -905,6 +943,7 @@ impl LibraryEngine {
                 result["title"] = json!(row.title);
                 result["path"] = json!(row.path);
                 result["size"] = json!(row.size);
+                self.overrides.detail(&id, &mut result);
                 Ok(result)
             }
             "artwork" => {
@@ -948,7 +987,10 @@ impl LibraryEngine {
                 };
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
-                write(&l.root, &l.relative, value).map_err(|_| bad())?;
+                write(&l.root, &l.relative, value.clone()).map_err(|_| bad())?;
+                if req.method == "set_tags" {
+                    self.overrides.update(ctx, &id, &value, true)?;
+                }
                 let track = &mut self.index.library.tracks[i];
                 let path = l.root.join(&l.relative);
                 track.preparation = data::preparation::load(&path).map_err(|_| failed())?;
@@ -966,6 +1008,7 @@ impl LibraryEngine {
                             .to_string_lossy()
                             .into_owned()
                     });
+                self.overrides.overlay(&id, track);
                 self.index.docs[i] = search::document(track);
                 self.shared_order = None;
                 ctx.announce(
@@ -1053,6 +1096,10 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "organize_run",
+                "organize_step",
+                "tag_proposals",
+                "tag_apply",
                 "organize_rules",
                 "set_organize_rules",
                 "organize_preview",
@@ -1161,6 +1208,10 @@ impl Engine for LibraryEngine {
                 ) {
                     spec.allowed = vec![OriginKind::Engine];
                 }
+                if name == "organize_step" {
+                    spec.allowed = vec![OriginKind::Engine];
+                    spec.timeout_ms = 600000;
+                }
                 if name == "inbox_update" {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 120000;
@@ -1184,6 +1235,7 @@ impl Engine for LibraryEngine {
             })
             .collect(),
             topics: vec![
+                "library.organize".into(),
                 "library.scan".into(),
                 "library.changed".into(),
                 "library.catalog".into(),
@@ -1199,6 +1251,7 @@ impl Engine for LibraryEngine {
         data::coordination::set_profile(ctx.data_dir()).map_err(|_| failed())?;
         self.offline = offline::Offline::load(&ctx);
         self.start_books(&ctx).await?;
+        self.overrides = tag_policy::Tags::load(&ctx)?;
         self.index.privacy = visibility::Policy::load(&ctx)?;
         let settings = ctx.settings().get();
         if let Some(ids) = settings.get("skipped") {
@@ -1233,6 +1286,9 @@ impl Engine for LibraryEngine {
         }
     }
     async fn stop(&mut self) {
+        if let Some(t) = self.sort_task.take() {
+            t.abort()
+        }
         self.inbox.abort_all();
         self.offline.stop();
         if let Some(task) = self.comparison.take() {

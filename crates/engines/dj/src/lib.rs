@@ -324,6 +324,9 @@ impl Dj {
             {
                 false
             }
+            Origin::Engine { engine } if engine.as_str() == "library" && req.method == "state" => {
+                false
+            }
             Origin::LocalUi | Origin::Companion => false,
             Origin::Engine { engine } if engine.as_str() == "dj.ai" => true,
             Origin::Engine { engine }

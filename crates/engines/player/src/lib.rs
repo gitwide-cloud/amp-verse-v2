@@ -641,6 +641,7 @@ impl Player {
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         if let Origin::Engine { engine } = &req.origin
             && engine.as_str() != "remote"
+            && !(engine.as_str() == "library" && req.method == "state")
             && Self::remote_only(&req.method)
         {
             return Err(ApiError::new(
