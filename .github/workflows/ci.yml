@@ -97,6 +97,13 @@ jobs:
         shell: bash
         run: |
           pnpm exec playwright install chromium
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # Isolate browser pairing from the runner's real network.
+            sudo ip link add amp-test type dummy
+            sudo ip address add 192.168.154.1/24 dev amp-test
+            sudo ip link set amp-test up
+            export AMP_PAIR_BIND=192.168.154.1:18791
+          fi
           AMP_TEST_PROFILE="$RUNNER_TEMP/amp-test" ../target/debug/amp-server &
           server=$!
           trap 'kill "$server" || true' EXIT

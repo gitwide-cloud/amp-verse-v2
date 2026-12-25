@@ -1,3 +1,4 @@
+import { browserPlayer } from './web-player'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { ExportWav, WavChunk } from './lab'
@@ -32,9 +33,28 @@ function receive(message: Envelope) {
   }
 }
 
+// Android forwards a private link only after the native pairing dialog is confirmed.
+async function manualPair(data: unknown) {
+  if (!data || typeof data !== 'object' || !('link' in data) || typeof data.link !== 'string') return
+  try {
+    const result = await request('server', 'connect', data)
+    if ('error' in result) { window.alert(result.error.message); return }
+    location.reload()
+  } catch {
+    window.alert('Could not reach this server. Check your Wi-Fi or VPN and try a new link.')
+  }
+}
+
 async function connect(): Promise<Send> {
   if (nativeTransport()) {
-    await listen<Envelope>('api', event => receive(event.payload))
+    await listen<Envelope>('api', event => {
+      const msg = event.payload
+      if (msg.kind === 'announcement' && msg.topic === 'host.pair_link') void manualPair(msg.data)
+      else receive(msg)
+    })
+    if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
+      void invoke('take_pair_link').then(manualPair).catch(() => {})
+    }
     return envelope => invoke<void>('api_send', { envelope })
   }
   return new Promise((resolve, reject) => {
@@ -73,8 +93,18 @@ async function send(message: Envelope) {
   await transmit(message)
 }
 
+let webPlayer: ReturnType<typeof browserPlayer> | undefined
 export function request(engine: string, method: string, params: Request['params']): Promise<Reply> {
   const id = nextId++
+  if (typeof location !== 'undefined' && location.protocol === 'https:' && location.port === '18793' && !nativeTransport()) {
+    if (engine === 'player') {
+      webPlayer ??= browserPlayer(new Audio(), data => receive({ kind: 'announcement', ...data }))
+      return webPlayer(id, method, params)
+    }
+    if (engine === 'library' && method === 'artwork' && params && typeof params === 'object' && 'id' in params && typeof params.id === 'string') {
+      return Promise.resolve({ id, ok: '/media/' + encodeURIComponent(params.id) + '/art' })
+    }
+  }
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject })
     send({ kind: 'request', id, engine, method, params }).catch(error => {

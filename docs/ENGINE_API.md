@@ -310,11 +310,13 @@ dj.ai.plan and dj.ai.requests mirror plan and requests. Request history is local
 
 Full hosts load server. Methods have a 130 s timeout. Public calls are LocalUi only. Only server can call incoming, and only genius can call genius_request, has_song and has_songs. The browser console remains loopback HTTP on port 18790. Device requests use a separate TLS 1.3 JSON Lines channel on 127.0.0.1:18791 unless AMP_PAIR_BIND selects a private interface and port. This protocol is not a public web endpoint. No router settings are changed.
 
+For manual phone or desktop control across a routed private VPN, issue `pair_start` with `{"controller":true}` on the host. Transfer the resulting `ampverse://<ip>:<port>?fp=<sha256>&code=<8 digits>` link privately and pass it directly to `connect`. Use a reachable private address and the pairing port (normally 18791). The address override changes only the socket, never the trusted fingerprint. The first TLS connection obtains the public certificate and aborts without sending application data. The client checks the full fingerprint and connects again using normal pinned TLS 1.3 before transmitting the one-time code. The device receives control and the existing revocable media permissions. Partner invitations cannot authorize controllers. Code-free pairing still requires same-LAN discovery. Do not publish, persist or log the invitation.
+
 | Server method | Input | Result |
 | --- | --- | --- |
-| pair_start | {} | code, address, certificate, fingerprint and qr_svg for a five-minute invitation |
+| pair_start | controller? (default false) | code, address, certificate, fingerprint, qr_svg and link (null for partner pairing). The local host issues one invitation valid for five minutes and five attempts. |
 | pair_finish | code, device_key (Base64 public key) | device ID. LAN-only over the pairing channel. |
-| connect | address, pinned certificate and code from a trusted invitation | device ID. Desktop client. |
+| connect | For a controller, link with optional address override, or address, fingerprint and code. For a partner, address, certificate and code. | Paired device ID. Controller responses also include name, admin_set and has_acoustid_key. |
 | devices | {} | id, paired_at, last_sync, revoked per device |
 | revoke | device | null |
 | sync | since (Unix seconds) | time and remote address settings |

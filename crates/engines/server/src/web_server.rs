@@ -1,4 +1,13 @@
-use super::web_grants::{Grants, Session};
+mod browser;
+mod media;
+use super::web_grants::Grants;
+pub(super) use browser::{browser_devices, revoke_browser};
+struct Session {
+    device: String,
+    admin: bool,
+    browser: bool,
+}
+
 use super::*;
 use axum::{
     extract::{
@@ -22,6 +31,8 @@ struct Site {
     ctx: Ctx,
     address: SocketAddr,
     grants: Tickets,
+    hostname: String,
+    browsers: Arc<Mutex<browser::Browsers>>,
 }
 pub(super) struct Gateway {
     site: Site,
@@ -29,6 +40,7 @@ pub(super) struct Gateway {
     leaf: String,
     root: String,
     started: Instant,
+    setup: tokio::task::JoinHandle<()>,
 }
 impl Drop for Gateway {
     fn drop(&mut self) {
@@ -36,10 +48,23 @@ impl Drop for Gateway {
             *tickets = Grants::default()
         }
         self.task.abort();
+        self.setup.abort();
+        if let Ok(mut b) = self.site.browsers.lock() {
+            *b = Default::default()
+        }
     }
 }
 impl Gateway {
+    pub fn root_cert(&self) -> &str {
+        &self.root
+    }
+    pub fn pair_code(&self) -> Result<Value> {
+        Ok(self.site.browsers.lock().map_err(|_| failed())?.code())
+    }
     pub fn revoke(&self, id: &str) {
+        if let Ok(mut b) = self.site.browsers.lock() {
+            b.revoke(id)
+        }
         if let Ok(mut grants) = self.site.grants.lock() {
             grants.revoke(id)
         }
@@ -60,10 +85,17 @@ impl Gateway {
             .await
             .map_err(|_| ApiError::new(ErrorCode::Busy, "The secure web port is in use."))?;
         let site = Site {
+            hostname: format!(
+                "{}.local:{}",
+                pair_link::slug(&discovery::name(&ctx)),
+                address.port()
+            ),
+            browsers: Arc::new(Mutex::new(browser::Browsers::load(&ctx.data_dir())?)),
             ctx,
             address,
             grants: Default::default(),
         };
+        let setup = super::web_setup::start(address, &identity.root).await?;
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(identity.config));
         let state = site.clone();
         let task = tokio::spawn(async move {
@@ -73,7 +105,7 @@ impl Gateway {
                     Some(_)=jobs.join_next()=>{},
                     incoming=listener.accept(), if jobs.len()<64=>{
                         let Ok((stream,peer))=incoming else {break};
-                        if !discovery::same_lan(peer.ip()){continue}
+                        if !lan(peer.ip()) && !matches!(peer.ip().to_canonical(),IpAddr::V4(a) if a.octets()[0]==100 && (64..=127).contains(&a.octets()[1])){continue}
                         let tls=acceptor.clone();
                         let state=state.clone();
                         jobs.spawn(async move {
@@ -81,8 +113,8 @@ impl Gateway {
                             let service=service_fn(move |req:hyper::Request<Incoming>| {
                                 let state=state.clone();
                                 async move {
-                                    let reply=state.handle(req.into_parts().0,peer.ip()).await;
-                                    Ok::<_,std::convert::Infallible>(protect(reply,state.address))
+                                    let reply=state.handle(req.map(axum::body::Body::new),peer.ip()).await;
+                                    Ok::<_,std::convert::Infallible>(protect(reply,state.address,&state.hostname))
                                 }
                             });
                             let _=timeout(Duration::from_secs(30),hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream),service).with_upgrades()).await;
@@ -96,13 +128,14 @@ impl Gateway {
             task,
             leaf: identity.leaf,
             root: identity.root,
+            setup,
             started: Instant::now(),
         })
     }
 }
-fn protect(mut reply: Response, address: SocketAddr) -> Response {
+fn protect(mut reply: Response, address: SocketAddr, hostname: &str) -> Response {
     let headers = reply.headers_mut();
-    headers.insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'self'; connect-src 'self' wss://{address}; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
+    headers.insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'self'; connect-src 'self' wss://{address} wss://{hostname}; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     headers.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
@@ -113,26 +146,72 @@ fn header<'a>(h: &'a HeaderMap, key: &str) -> Option<&'a str> {
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
 }
-fn same_origin(h: &HeaderMap, address: SocketAddr, websocket: bool) -> bool {
-    let host = address.to_string();
+fn same_origin(h: &HeaderMap, address: SocketAddr, hostname: &str, websocket: bool) -> bool {
+    let Some(host) = header(h, "host") else {
+        return false;
+    };
     let origin = format!("https://{host}");
-    header(h, "host") == Some(host.as_str())
+    (host == address.to_string() || host == hostname)
+        && !h
+            .get_all("sec-fetch-site")
+            .iter()
+            .any(|v| v != "same-origin" && v != "none")
         && ((!websocket && !h.contains_key("origin"))
             || header(h, "origin") == Some(origin.as_str()))
 }
 impl Site {
     fn session(&self, cookie: &str, ip: IpAddr) -> Option<Session> {
-        self.grants.lock().ok()?.get(cookie, ip, Instant::now())
+        if let Some(token) = cookie.strip_prefix("browser:") {
+            return Some(Session {
+                device: self
+                    .browsers
+                    .lock()
+                    .ok()?
+                    .get(token, &self.ctx.data_dir())?,
+                admin: false,
+                browser: true,
+            });
+        }
+        let s = self.grants.lock().ok()?.get(cookie, ip, Instant::now())?;
+        Some(Session {
+            device: s.device,
+            admin: s.admin,
+            browser: false,
+        })
     }
-    async fn handle(&self, mut parts: hyper::http::request::Parts, ip: IpAddr) -> Response {
+    async fn handle(&self, req: axum::extract::Request, ip: IpAddr) -> Response {
+        let (mut parts, body) = req.into_parts();
         let forbidden = || StatusCode::FORBIDDEN.into_response();
 
+        // A link from the plain HTTP certificate page is a cross-site navigation.
+        // Keep strict Origin checks on POST, the websocket, assets and authenticated routes.
+        if parts.method == "GET"
+            && matches!(parts.uri.path(), "/" | "/web/pair")
+            && parts.uri.query().is_none()
+            && header(&parts.headers, "sec-fetch-mode") == Some("navigate")
+            && header(&parts.headers, "sec-fetch-dest") == Some("document")
+        {
+            parts.headers.remove("sec-fetch-site");
+        }
         let h = &parts.headers;
         let retire = parts.method == "DELETE" && parts.uri.path() == "/_amp/session";
-        if (parts.method != "GET" && !retire)
-            || !same_origin(h, self.address, parts.uri.path() == "/api")
+        let pair = parts.uri.path() == "/web/pair";
+        let post = pair && parts.method == "POST";
+        if (parts.method != "GET" && !retire && !post)
+            || !same_origin(
+                h,
+                self.address,
+                &self.hostname,
+                post || parts.uri.path() == "/api",
+            )
         {
             return forbidden();
+        }
+        if post {
+            return browser::pair(self, hyper::Request::from_parts(parts, body), ip).await;
+        }
+        if pair {
+            return browser::form(h, discovery::same_lan(ip));
         }
         let path = parts.uri.path();
         if path == "/"
@@ -151,19 +230,34 @@ impl Site {
             };
             return (StatusCode::SEE_OTHER,[(header::LOCATION,"/".to_string()),(header::SET_COOKIE,format!("__Host-amp_view={cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200"))]).into_response();
         }
-        let Some(cookie) = header(h, "cookie")
-            .and_then(|s| {
-                s.split(';')
-                    .find_map(|entry| entry.trim().strip_prefix("__Host-amp_view="))
-            })
+        let cookies = header(h, "cookie").unwrap_or("");
+        let get = |key: &str| {
+            cookies
+                .split(';')
+                .find_map(|s| s.trim().strip_prefix(key))
+                .filter(|v| v.len() == 43)
+        };
+        let Some(cookie) = get("__Host-amp_view=")
             .map(str::to_owned)
+            .filter(|v| self.session(v, ip).is_some())
+            .or_else(|| {
+                get("amp_device=")
+                    .map(|v| format!("browser:{v}"))
+                    .filter(|v| self.session(v, ip).is_some())
+            })
         else {
+            if path == "/" || path == "/index.html" {
+                return axum::response::Redirect::to("/web/pair").into_response();
+            }
             return forbidden();
         };
-        if self.session(&cookie, ip).is_none() {
-            return forbidden();
+        if path.starts_with("/media/") {
+            return media::serve(&self.ctx, &parts.uri, h).await;
         }
         if retire {
+            if cookie.starts_with("browser:") {
+                return forbidden();
+            }
             self.retire(&cookie);
             return StatusCode::NO_CONTENT.into_response();
         }
@@ -211,7 +305,7 @@ impl Site {
             let frame = tokio::select! {
                 event=events.recv()=>{
                     match event{
-                        Ok(event) if event_allowed(&event.topic,&topics)=>{
+                        Ok(event) if event_allowed(&event.topic,&topics) && (!cookie.starts_with("browser:") || event.topic=="library.changed")=>{
                             if self.session(cookie,ip).is_none(){break}
                             let Ok(data)=serde_json::to_string(&Envelope::Announcement(public_event(event))) else{break};
                             if ws.send(Message::Text(data.into())).await.is_err(){break}
@@ -275,6 +369,16 @@ impl Site {
             return Outcome::Ok(
                 json!({"host":true,"paired":true,"admin":s.admin,"name":discovery::name(&self.ctx),"admin_set":self.ctx.data_dir().join(PASSWORD_FILE).exists()}),
             );
+        }
+        if s.browser
+            && !matches!(
+                (engine, method),
+                ("core", "manifest" | "modules" | "ping")
+                    | ("library", "songs" | "song" | "stats")
+                    | ("playlists", "get" | "list")
+            )
+        {
+            return Outcome::Error(denied());
         }
         if member_allowed(engine, method) {
             // Preserve the existing controller checks and Remote's narrow playback
@@ -428,6 +532,16 @@ impl Server {
         // Only registered LAN controllers have passwordless control rights.
         // A sync partner cannot escalate those rights by opening a web view.
         let admin = self.web_unlocked(&device)?;
+        self.ensure_gateway(ctx).await?;
+        self.web
+            .as_ref()
+            .ok_or_else(failed)?
+            .issue(device, ip, admin)
+    }
+    pub(super) async fn ensure_gateway(&mut self, ctx: &Ctx) -> Result<()> {
+        if !self.web_enabled(ctx) {
+            return Err(denied());
+        }
         let mut address = self.listener.as_ref().ok_or_else(failed)?.address;
         address.set_port(18793);
         if !discovery::same_lan(address.ip()) {
@@ -448,10 +562,7 @@ impl Server {
             self.web = Some(Gateway::start(ctx.clone(), address, identity).await?);
         }
 
-        self.web
-            .as_ref()
-            .ok_or_else(failed)?
-            .issue(device, ip, admin)
+        Ok(())
     }
 }
 #[test]
@@ -459,8 +570,8 @@ fn web_host_and_websocket_origin_must_match_exactly() {
     let addr = "192.168.1.2:18793".parse().unwrap();
     let mut h = HeaderMap::new();
     h.insert(header::HOST, "192.168.1.2:18793".parse().unwrap());
-    assert!(same_origin(&h, addr, false));
-    assert!(!same_origin(&h, addr, true));
+    assert!(same_origin(&h, addr, "test.local:18793", false));
+    assert!(!same_origin(&h, addr, "test.local:18793", true));
     for value in [
         "null",
         "http://192.168.1.2:18793",
@@ -468,15 +579,15 @@ fn web_host_and_websocket_origin_must_match_exactly() {
         "https://evil.example",
     ] {
         h.insert(header::ORIGIN, value.parse().unwrap());
-        assert!(!same_origin(&h, addr, true));
+        assert!(!same_origin(&h, addr, "test.local:18793", true));
     }
     h.insert(header::ORIGIN, "https://192.168.1.2:18793".parse().unwrap());
-    assert!(same_origin(&h, addr, true));
+    assert!(same_origin(&h, addr, "test.local:18793", true));
     h.append(header::ORIGIN, "https://evil.example".parse().unwrap());
-    assert!(!same_origin(&h, addr, true));
+    assert!(!same_origin(&h, addr, "test.local:18793", true));
     h.remove(header::ORIGIN);
     h.insert(header::HOST, "evil.example".parse().unwrap());
-    assert!(!same_origin(&h, addr, false));
+    assert!(!same_origin(&h, addr, "test.local:18793", false));
 }
 #[test]
 fn playback_session_never_gives_administration() {
@@ -528,6 +639,8 @@ async fn web_exchange_strips_ticket_and_denies_admin_and_replays() {
     let ctx = fake.ctx("server".parse().unwrap(), profile.path().to_path_buf());
     let address = "192.168.1.1:18793".parse().unwrap();
     let site = Site {
+        hostname: "test.local:18793".into(),
+        browsers: Default::default(),
         ctx,
         address,
         grants: Default::default(),
@@ -543,10 +656,8 @@ async fn web_exchange_strips_ticket_and_denies_admin_and_replays() {
         hyper::Request::get(format!("/?session={ticket}"))
             .header("host", address.to_string())
             .header("x-amp-proof", proof)
-            .body(())
+            .body(axum::body::Body::empty())
             .unwrap()
-            .into_parts()
-            .0
     };
     assert_eq!(
         site.handle(redeem(""), ip).await.status(),
@@ -588,10 +699,8 @@ async fn web_exchange_strips_ticket_and_denies_admin_and_replays() {
     let close = hyper::Request::delete("/_amp/session")
         .header("host", address.to_string())
         .header("cookie", format!("__Host-amp_view={raw}"))
-        .body(())
-        .unwrap()
-        .into_parts()
-        .0;
+        .body(axum::body::Body::empty())
+        .unwrap();
     assert_eq!(
         site.handle(close, ip).await.status(),
         StatusCode::NO_CONTENT

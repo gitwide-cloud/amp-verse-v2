@@ -46,7 +46,7 @@ pub(super) fn provider() -> Arc<tokio_rustls::rustls::crypto::CryptoProvider> {
     Arc::new(provider)
 }
 
-const NAME: &str = "ampverse.local";
+pub(super) const NAME: &str = "ampverse.local";
 const MAX_LINE: usize = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 const HANDSHAKE: Duration = Duration::from_secs(10);
