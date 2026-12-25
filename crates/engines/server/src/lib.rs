@@ -867,7 +867,13 @@ impl Server {
             page["source"] = json!(source);
             return Ok(page);
         }
-        if !self.host && caller == "library" && matches!(m, "catalog_source" | "fetch_catalog") {
+        if !self.host
+            && caller == "library"
+            && matches!(
+                m,
+                "catalog_source" | "fetch_catalog" | "upload_song" | "upload_result"
+            )
+        {
             use sha2::{Digest, Sha256};
             let peer = self.peer.as_ref().ok_or_else(denied)?;
             let source = format!("{:x}", Sha256::digest(peer.certificate.as_bytes()));
@@ -876,6 +882,37 @@ impl Server {
             }
             if p["source"] != source {
                 return Err(denied());
+            }
+            if m == "upload_song" {
+                #[cfg(target_os = "android")]
+                if MOBILE_VAULT
+                    .get()
+                    .and_then(|f| f(json!({"wifi":true})))
+                    .as_deref()
+                    != Some("wifi")
+                {
+                    return Err(denied());
+                }
+                return self
+                    .upload_checked(
+                        ctx,
+                        UploadSong {
+                            id: p["id"].as_str().ok_or_else(bad)?.to_owned(),
+                        },
+                        Some(p["sha256"].as_str().ok_or_else(bad)?),
+                    )
+                    .await;
+            }
+            if m == "upload_result" {
+                let song_id = p["song_id"].as_str().ok_or_else(bad)?;
+                let fields = self
+                    .send(
+                        ctx,
+                        "genius_request",
+                        json!({"method":"result","params":{"id":song_id}}),
+                    )
+                    .await?;
+                return Ok(json!({"song_id":song_id,"source":source,"fields":fields}));
             }
             if let Some(id) = p["hash_id"].as_str() {
                 return self
@@ -1211,6 +1248,7 @@ impl Engine for Server {
             methods: [
                 "desktop_host",
                 "upload_song",
+                "upload_result",
                 "uploads",
                 "delete_upload",
                 "web_status",
@@ -1261,6 +1299,12 @@ impl Engine for Server {
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
+                if m == "upload_song" {
+                    s.allowed.push(OriginKind::Engine);
+                }
+                if m == "upload_result" {
+                    s.allowed = vec![OriginKind::Engine];
+                }
                 s.timeout_ms = if m == "upload_song" {
                     600000
                 } else if m == "discover" && !cfg!(target_os = "android") {

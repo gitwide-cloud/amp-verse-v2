@@ -368,7 +368,15 @@ pub(super) async fn delete(ctx: &Ctx, p: UploadSong) -> Result<Value> {
 
 impl Server {
     pub(super) async fn upload_song(&self, ctx: &Ctx, p: UploadSong) -> Result<Value> {
-        use tokio::io::AsyncReadExt;
+        self.upload_checked(ctx, p, None).await
+    }
+    pub(super) async fn upload_checked(
+        &self,
+        ctx: &Ctx,
+        p: UploadSong,
+        expected: Option<&str>,
+    ) -> Result<Value> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
         if self.peer.is_none() || self.key.is_none() {
             return Err(denied());
         }
@@ -397,6 +405,31 @@ impl Server {
         if !(1..=MAX).contains(&total) {
             return Err(bad());
         }
+        if let Some(expected) = expected {
+            let folder = ctx
+                .data_dir()
+                .parent()
+                .ok_or_else(bad)?
+                .join("library/inbox");
+            if !digest(expected)
+                || path.parent() != Some(folder.canonicalize().map_err(|_| bad())?.as_path())
+            {
+                return Err(denied());
+            }
+            let mut hash = Sha256::new();
+            let mut buf = vec![0; CHUNK];
+            loop {
+                let n = file.read(&mut buf).await.map_err(|_| failed())?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buf[..n]);
+            }
+            if format!("{:x}", hash.finalize()) != expected {
+                return Err(denied());
+            }
+            file.rewind().await.map_err(|_| failed())?;
+        }
         let mut hash = Sha256::new();
         let mut transfer = Value::Null;
         let mut offset = 0;
@@ -409,6 +442,9 @@ impl Server {
             hash.update(&block[..n]);
             let end = offset + n as u64;
             let digest = (end == total).then(|| format!("{:x}", hash.clone().finalize()));
+            if end == total && expected.is_some() && digest.as_deref() != expected {
+                return Err(denied());
+            }
             let reply = self
                 .send(
                     ctx,
