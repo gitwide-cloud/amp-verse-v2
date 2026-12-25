@@ -89,7 +89,12 @@ impl Policy {
         let dir = ctx.data_dir();
         fs::create_dir_all(&dir).map_err(|_| failed())?;
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| failed())?;
-        serde_json::to_writer(&mut file, self).map_err(|_| failed())?;
+        {
+            use std::io::{BufWriter, Write};
+            let mut out = BufWriter::with_capacity(64 * 1024, file.as_file_mut());
+            serde_json::to_writer(&mut out, self).map_err(|_| failed())?;
+            out.flush().map_err(|_| failed())?;
+        }
         file.as_file().sync_all().map_err(|_| failed())?;
         publish_visibility(file.into_temp_path(), &dir.join("visibility.json"))
     }
