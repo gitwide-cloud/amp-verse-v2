@@ -51,7 +51,11 @@ fn selected(r: &Request) -> Result<&str, ApiError> {
         .ok_or_else(|| ApiError::new(ErrorCode::BadParams, "Choose a Library song."))
 }
 
-pub async fn stage(core: &Core, dir: &Path, r: &Request) -> Result<NamedTempFile, ApiError> {
+pub async fn stage(
+    core: &Core,
+    dir: &Path,
+    r: &Request,
+) -> Result<(NamedTempFile, Value), ApiError> {
     let id = selected(r)?;
     // Library must check Lab's grant before starting an offline download,
     // and again before handing over the verified file.
@@ -93,9 +97,11 @@ pub async fn stage(core: &Core, dir: &Path, r: &Request) -> Result<NamedTempFile
     }
     let source = std::path::PathBuf::from(row["path"].as_str().ok_or_else(failed)?);
     let inbox = dir.join("inbox");
-    tokio::task::spawn_blocking(move || copy(&source, &inbox))
+    let file = tokio::task::spawn_blocking(move || copy(&source, &inbox))
         .await
-        .map_err(|_| failed())?
+        .map_err(|_| failed())??;
+    let meta = json!({"title":row["title"],"tags":{"title":row["tags"]["title"],"artist":row["tags"]["artist"]}});
+    Ok((file, meta))
 }
 
 fn copy(source: &Path, inbox: &Path) -> Result<NamedTempFile, ApiError> {

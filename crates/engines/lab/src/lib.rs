@@ -17,6 +17,8 @@ use std::{
     path::Path,
 };
 mod editor;
+mod names;
+pub use names::{RecordingInfo, RecordingSource, Rename};
 mod filters;
 pub use amp_lab_dsp::deck_filters;
 pub use filters::Filters;
@@ -111,7 +113,7 @@ impl Capture {
             writer,
         })
     }
-    fn finish(self, dir: &Path) -> Result<Value, ApiError> {
+    fn finish(self, dir: &Path, label: names::Label) -> Result<Value, ApiError> {
         let Capture { id, writer, tmp } = self;
         writer.finalize().map_err(|_| failed())?;
         if !wav_has_audio(tmp.path()).map_err(|_| failed())? {
@@ -126,10 +128,11 @@ impl Capture {
                 "The recording did not save. Check free space and try again.",
             ));
         }
+        names::write(dir, &id, label, false)?;
         Ok(json!(Recording { recording: id }))
     }
 }
-fn import_song(dir: &Path, path: &Path) -> Result<Value, ApiError> {
+fn import_song(dir: &Path, path: &Path, label: names::Label) -> Result<Value, ApiError> {
     if !path.is_absolute() || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
         return Err(bad());
     }
@@ -157,7 +160,7 @@ fn import_song(dir: &Path, path: &Path) -> Result<Value, ApiError> {
             failed()
         }
     })?;
-    cap.finish(dir)
+    cap.finish(dir, label)
 }
 impl Lab {
     async fn run(&mut self, m: &str, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
@@ -187,10 +190,15 @@ impl Lab {
                 }
                 Ok(Value::Null)
             }
-            "record_stop" => self.capture.take().ok_or_else(bad)?.finish(&dir),
+            "record_stop" => self
+                .capture
+                .take()
+                .ok_or_else(bad)?
+                .finish(&dir, names::mic()),
+            "rename" => names::rename(&dir, parse(p)?),
             "import_download" => {
                 let path = std::path::PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
-                tokio::task::spawn_blocking(move || import_song(&dir, &path))
+                tokio::task::spawn_blocking(move || import_song(&dir, &path, names::song(&p)))
                     .await
                     .map_err(|_| failed())?
             }
@@ -204,14 +212,14 @@ impl Lab {
                     Outcome::Error(e) => return Err(e),
                 };
                 let path = std::path::PathBuf::from(data["path"].as_str().ok_or_else(failed)?);
-                tokio::task::spawn_blocking(move || import_song(&dir, &path))
+                tokio::task::spawn_blocking(move || import_song(&dir, &path, names::song(&data)))
                     .await
                     .map_err(|_| failed())?
             }
-            "recordings" | "projects" => {
+            "recordings" | "projects" | "recordings_info" => {
                 let suffix = if m == "projects" { ".project" } else { ".wav" };
                 let mut list = vec![];
-                for entry in fs::read_dir(dir).map_err(|_| failed())? {
+                for entry in fs::read_dir(&dir).map_err(|_| failed())? {
                     let e = entry.map_err(|_| failed())?;
                     if e.file_type().map_err(|_| failed())?.is_file()
                         && let Some(name) =
@@ -222,6 +230,17 @@ impl Lab {
                     }
                 }
                 list.sort();
+                if m == "recordings_info" {
+                    return tokio::task::spawn_blocking(move || {
+                        json!(
+                            list.into_iter()
+                                .filter_map(|id| names::info(&dir, id))
+                                .collect::<Vec<_>>()
+                        )
+                    })
+                    .await
+                    .map_err(|_| failed());
+                }
                 Ok(json!(IdList(list)))
             }
             "timeline" => {
@@ -393,6 +412,8 @@ impl Engine for Lab {
                     ..MethodSpec::local("import_download")
                 },
                 MethodSpec::local("recordings"),
+                MethodSpec::local("recordings_info"),
+                MethodSpec::local("rename"),
                 MethodSpec::local("projects"),
                 MethodSpec {
                     timeout_ms: 60000,

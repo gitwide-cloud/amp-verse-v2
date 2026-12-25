@@ -67,6 +67,22 @@
       "callers": []
     },
     {
+      "name": "recordings_info",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "rename",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
       "name": "projects",
       "params": {
         "type": "object"

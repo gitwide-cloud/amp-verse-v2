@@ -904,3 +904,18 @@ Each item contains `suggestion`, `song`, `kind` (add, move or replace), `cue` (p
 - Profile-local cue history records decisions and imported cues. Matching phrase and bar features and energy influence future local intro/outro ranking. Imported examples have twice the weight of ordinary examples. Peer tuning has one quarter of the local weight.
 - `library.cue_learning` is restricted to Genius. `library.cue_share` and `library.cue_receive` are restricted to Server. During partner catalog browsing, the sender must enable `share.analysis` and the receiver must enable `share.learn_from`. Both default off. Signed partner requests are checked against server-side grants. Public songs and explicitly granted Unlisted songs can send up to eight cue positions keyed by the audio ID. Private songs never contribute to the export. No labels, file paths or media are sent with cues.
 - Peer reception requires an exact audio version. Remote timing is only a suggestion. A paused or removed peer, or disabling learn_from, drops the received tuning and pending suggestions from that peer. Anonymized tuning uses only Public examples, with reduced bar, energy and phrase features. The Library guard for Circle export permits Public only. Circle transport is still pending.
+### Lab recording labels (#74)
+
+Both methods require LocalUi and have a 5 s timeout.
+
+- `lab.recordings_info {}` returns `RecordingInfo[]` in recording ID order. Each item has
+  `recording`, `name`, `frames` (48 kHz stereo frames) and `source` (mic, render, song or stems).
+  The older `recordings` and `projects` methods still return IDs. The list skips unreadable WAVs.
+  A recording with missing or unreadable metadata displays as Recording plus its short ID,
+  using mic as the legacy fallback. Stems is reserved for future stem output.
+- `lab.rename {recording, name}` or `lab.rename {project, name}` returns null.
+  Send exactly one ID and a trimmed display label of 1–160 characters without controls.
+  Refresh the list after success. Recording labels live in a sibling JSON file.
+  Renames leave the audio untouched and refuse to replace unknown or damaged metadata.
+  Projects return optional `name` in `project_get`. Project saves preserve the last explicit rename.
+  Existing renders retain their labels after a project rename.

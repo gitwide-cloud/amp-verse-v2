@@ -55,7 +55,7 @@ try {
   assert.deepEqual(await request(3, 'demo', 'echo', { hello: 'v2' }), { hello: 'v2' })
   await request(4, 'dj', 'state')
   assert.equal((await request(5, 'dj.ai', 'plan')).running, false)
-  assert.deepEqual(await request(6, 'circles', 'list'), [])
+  assert.deepEqual(await request(9, 'circles', 'list'), [])
   await access(join(profile, 'logs', 'core.log'))
   await access(join(profile, 'logs', 'server.log'))
   const status = await request(6, 'server', 'launcher_status')
