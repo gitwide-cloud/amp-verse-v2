@@ -1,3 +1,4 @@
+import { manualManifest } from './addon-test.mjs'
 import { signAndUpload } from './addon-sign.mjs'
 import { upload } from './addon-publish.mjs'
 import assert from 'node:assert/strict'
@@ -10,6 +11,28 @@ import test from 'node:test'
 import { stage as stagePackage } from './addon-stage.mjs'
 import { build as buildNative } from './addon-build.mjs'
 import { assemble, discover, serverEntry, serverName } from './addon-index.mjs'
+
+test('manual ZIP drops only the official bridge and retains required dependencies', () => {
+  const shelf = JSON.parse(readFileSync('addons/bookshelf/addon.json'))
+  const manual = manualManifest(shelf)
+  assert.equal(manual.id, 'community.ampverse.bookshelf')
+  assert.deepEqual(manual.uses, { player: '*', server: '*' })
+  assert.deepEqual(manual.permissions, shelf.permissions.filter(p => p.name !== 'podcasts.transcript'))
+  assert.equal(shelf.id, 'bookshelf')
+  assert.equal(shelf.uses.podcasts, '*')
+  assert(shelf.permissions.some(p => p.name === 'podcasts.transcript'))
+
+  const lab = JSON.parse(readFileSync('addons/lab/addon.json'))
+  lab.uses.bookshelf = '*'
+  lab.permissions.push({ name: 'bookshelf.create', why: 'Make books' })
+  const testLab = manualManifest(lab)
+  assert.equal(testLab.uses.library, '*')
+  assert(!('bookshelf' in testLab.uses))
+  assert(!testLab.permissions.some(p => p.name === 'bookshelf.create'))
+  const other = manualManifest({ ...shelf, id: 'other' })
+  assert.deepEqual(other.uses, shelf.uses)
+  assert.deepEqual(other.permissions, shelf.permissions)
+})
 
 test('release stamp and installer come from the same application tag', async t => {
   const tag = 'v2.0.0-alpha.35'
