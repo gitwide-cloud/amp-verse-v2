@@ -4,6 +4,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::io::{self, Read, Seek, SeekFrom};
 use tokio::runtime::Handle;
 
+#[path = "rolling.rs"]
+mod rolling;
+pub(crate) use rolling::{Cache, Rolling};
+
 const CHUNK: usize = 256 * 1024;
 const FIRST: usize = 32 * 1024;
 fn next_window(current: usize, ms: u128) -> usize {
@@ -17,6 +21,8 @@ pub(super) struct Reader {
     ctx: Ctx,
     runtime: Handle,
     track: Option<u64>,
+    cache: Cache,
+    background: bool,
     source: String,
     id: String,
     length: u64,
@@ -32,7 +38,12 @@ fn invalid() -> io::Error {
 }
 
 impl Reader {
-    pub async fn open(ctx: &Ctx, song: &str) -> Result<Self, ApiError> {
+    pub async fn open(ctx: &Ctx, song: &str, cache: Cache) -> Result<Self, ApiError> {
+        let mut reader = Self::new(ctx, song, cache)?;
+        reader.fetch().await.map_err(|_| failed())?;
+        Ok(reader)
+    }
+    fn new(ctx: &Ctx, song: &str, cache: Cache) -> Result<Self, ApiError> {
         let (source, id) = song
             .strip_prefix("server:")
             .and_then(|s| s.split_once(':'))
@@ -44,10 +55,12 @@ impl Reader {
         {
             return Err(bad());
         }
-        let mut reader = Self {
+        Ok(Self {
             ctx: ctx.clone(),
             runtime: Handle::current(),
             track: None,
+            cache,
+            background: false,
             source: source.into(),
             id: id.into(),
             length: 0,
@@ -56,9 +69,7 @@ impl Reader {
             chunk: Vec::new(),
             variant: None,
             window: FIRST,
-        };
-        reader.fetch().await.map_err(|_| failed())?;
-        Ok(reader)
+        })
     }
 
     pub async fn book(ctx: &Ctx, stream: &str) -> Result<Self, ApiError> {
@@ -80,6 +91,8 @@ impl Reader {
             source: source.into(),
             id: id.into(),
             track: Some(track),
+            cache: Cache::default(),
+            background: false,
             length: 0,
             offset: 0,
             chunk_start: 0,
@@ -91,6 +104,11 @@ impl Reader {
         Ok(reader)
     }
     async fn fetch(&mut self) -> io::Result<()> {
+        let cache = self.cache.clone();
+        let foreground = self.track.is_none() && !self.background;
+        if foreground && self.variant.is_some() && cache.read(self, false) {
+            return Ok(());
+        }
         let (engine, method, params) = if let Some(track) = self.track {
             let (e, m) = if self.source == "local" {
                 ("bookshelf", "read_track")
@@ -110,8 +128,36 @@ impl Reader {
             )
         };
         let start = std::time::Instant::now();
-        let Outcome::Ok(reply) = self.ctx.ask(engine, method, params).await else {
-            return Err(io::Error::other("Server audio unavailable"));
+        let mut delays = [150, 400, 1000].into_iter();
+        let reply = loop {
+            match self.ctx.ask(engine, method, params.clone()).await {
+                Outcome::Ok(v) => break v,
+                Outcome::Error(e)
+                    if self.track.is_none()
+                        && matches!(
+                            e.code,
+                            ErrorCode::Timeout | ErrorCode::Busy | ErrorCode::Failed
+                        ) =>
+                {
+                    if foreground && cache.read(self, true) {
+                        return Ok(());
+                    }
+                    if foreground
+                        && start.elapsed() < Duration::from_secs(4)
+                        && let Some(ms) = delays.next()
+                    {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        continue;
+                    }
+                    return Err(io::Error::other("Server audio unavailable"));
+                }
+                Outcome::Error(_) => {
+                    if self.track.is_none() {
+                        cache.deny(&self.source);
+                    }
+                    return Err(io::Error::other("Server audio unavailable"));
+                }
+            }
         };
         let length = reply["length"]
             .as_u64()
@@ -145,6 +191,9 @@ impl Reader {
         self.length = length;
         self.chunk = chunk;
         self.chunk_start = self.offset;
+        if self.track.is_none() {
+            cache.store(self)
+        }
         Ok(())
     }
 }
@@ -213,12 +262,12 @@ mod tests {
             .lock()
             .unwrap()
             .insert("server.stream_read".into(), reply(5));
-        assert!(Reader::open(&ctx, &song).await.is_err());
+        assert!(Reader::open(&ctx, &song, Cache::default()).await.is_err());
         core.replies
             .lock()
             .unwrap()
             .insert("server.stream_read".into(), reply(0));
-        let mut reader = Reader::open(&ctx, &song).await.unwrap();
+        let mut reader = Reader::open(&ctx, &song, Cache::default()).await.unwrap();
         let mut head = [0; 4];
         reader.read_exact(&mut head).unwrap();
         assert_eq!(&head, b"RIFF");

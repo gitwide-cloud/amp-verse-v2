@@ -64,6 +64,14 @@ impl Stream {
         Self::decode(request, Some(book), files, rate, None, Some(ctx.clone())).await
     }
     pub async fn open_server(ctx: &Ctx, id: String, seconds: f64) -> Result<Self, ApiError> {
+        Self::open_cached(ctx, id, seconds, paired::Cache::default()).await
+    }
+    pub async fn open_cached(
+        ctx: &Ctx,
+        id: String,
+        seconds: f64,
+        cache: paired::Cache,
+    ) -> Result<Self, ApiError> {
         if !(0.0..usize::MAX as f64 / RATE as f64).contains(&seconds) {
             return Err(bad());
         }
@@ -78,7 +86,7 @@ impl Stream {
         {
             return Self::decode(request, None, vec![(path.into(), seconds)], 1., None, None).await;
         }
-        let input = paired::Reader::open(ctx, &request.episode).await?;
+        let input = paired::Reader::open(ctx, &request.episode, cache).await?;
         Self::decode(request, None, Vec::new(), 1., Some(input), None).await
     }
     async fn decode(
