@@ -183,8 +183,15 @@ fn checked_copy(from: &Path, to: &Path, hash: &str) -> ResultOf<tempfile::NamedT
 // identical audio. Persist the staged file identity before the no-clobber rename.
 fn identity(path: &Path) -> ResultOf<String> {
     let file = fs::File::open(path).map_err(fail)?;
+    if path.canonicalize().map_err(fail)? != path {
+        return Err(bad());
+    }
+    handle_identity(&file)
+}
+
+fn handle_identity(file: &fs::File) -> ResultOf<String> {
     let meta = file.metadata().map_err(fail)?;
-    if !meta.is_file() || path.canonicalize().map_err(fail)? != path {
+    if !meta.is_file() {
         return Err(bad());
     }
     #[cfg(unix)]
@@ -212,6 +219,33 @@ fn identity(path: &Path) -> ResultOf<String> {
         return Err(bad());
     }
     serde_json::to_string(&(key, meta.created().ok(), meta.modified().ok())).map_err(fail)
+}
+
+// NTFS can give a renamed file the creation time of a recently deleted
+// destination. Hold the verified staging object across rename so restoring
+// that timestamp never touches a replacement at the published path.
+#[cfg(windows)]
+fn staging_handle(path: &Path, key: &str) -> ResultOf<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES};
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .open(path)
+        .map_err(fail)?;
+    if handle_identity(&file)? != key {
+        return Err(bad());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn restore_created(file: &fs::File, created: std::time::SystemTime) -> ResultOf<()> {
+    use std::os::windows::fs::FileTimesExt;
+    if file.metadata().and_then(|m| m.created()).map_err(fail)? != created {
+        file.set_times(fs::FileTimes::new().set_created(created))
+            .map_err(fail)?;
+    }
+    Ok(())
 }
 
 type TransferPath = (PathBuf, PathBuf);
@@ -313,7 +347,16 @@ fn publish(
         fs::create_dir(new).map_err(fail)?;
     }
     for (file, to, key) in staged {
+        #[cfg(windows)]
+        let held = staging_handle(&file, &key)?;
+        #[cfg(windows)]
+        let created = held.metadata().and_then(|m| m.created()).map_err(fail)?;
         file.persist_noclobber(to).map_err(fail)?;
+        #[cfg(windows)]
+        {
+            restore_created(&held, created)?;
+            drop(held);
+        }
         if identity(to)? != key {
             return Err(bad());
         }
@@ -558,6 +601,38 @@ mod tests {
         assert!(!from.exists() && to.exists());
         save(legacy);
         retire(&db, "job", "book").unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tunneled_birth_time_restored_on_original_handle_only() {
+        use std::os::windows::fs::FileTimesExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let staged = root.join("staged");
+        let published = root.join("dest");
+        fs::write(&staged, b"fixture").unwrap();
+        let key = identity(&staged).unwrap();
+        let held = staging_handle(&staged, &key).unwrap();
+        let created = held.metadata().unwrap().created().unwrap();
+        fs::rename(&staged, &published).unwrap();
+        // Simulate NTFS tunneling even on a share that does not enable it.
+        let old = created - std::time::Duration::from_secs(60);
+        held.set_times(fs::FileTimes::new().set_created(old))
+            .unwrap();
+        let changed = held.metadata().unwrap().created().unwrap();
+        // Some SMB servers ignore creation time updates altogether.
+        if changed != created {
+            assert_ne!(identity(&published).unwrap(), key);
+        }
+        fs::rename(&published, &staged).unwrap();
+        fs::copy(&staged, &published).unwrap();
+        let replacement = identity(&published).unwrap();
+        restore_created(&held, created).unwrap();
+        drop(held);
+        assert_eq!(identity(&staged).unwrap(), key);
+        assert_eq!(identity(&published).unwrap(), replacement);
+        assert!(staging_handle(&published, &key).is_err());
     }
 
     #[test]
