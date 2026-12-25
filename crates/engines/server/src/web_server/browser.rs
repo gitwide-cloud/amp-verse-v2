@@ -195,7 +195,7 @@ pub(super) fn form(h: &HeaderMap, direct: bool) -> Response {
     } else {
         r#"<label>Server pairing code <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>"#
     };
-    axum::response::Html(format!(r#"<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pair this device</title><form method="post" action="/web/pair"><label>Device name <input name="name" value="{name} browser" required maxlength="80"></label>{challenge}<button>Pair this device</button></form>"#)).into_response()
+    axum::response::Html(format!(r#"<!doctype html><meta name="referrer" content="same-origin"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pair this device</title><form method="post" action="/web/pair"><label>Device name <input name="name" value="{name} browser" required maxlength="80"></label>{challenge}<button>Pair this device</button></form>"#)).into_response()
 }
 pub(super) async fn pair(site: &Site, req: axum::extract::Request, ip: IpAddr) -> Response {
     use axum::extract::FromRequest;
