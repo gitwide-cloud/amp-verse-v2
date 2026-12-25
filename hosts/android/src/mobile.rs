@@ -57,6 +57,30 @@ pub async fn save_download(
 }
 
 #[tauri::command]
+pub async fn save_lab_wav(
+    app: AppHandle,
+    recording: String,
+    name: String,
+    folder: Option<String>,
+    start_frame: Option<u32>,
+    frames: Option<u32>,
+) -> Result<String, &'static str> {
+    if recording.len() != 32
+        || !recording.bytes().all(|c| c.is_ascii_hexdigit())
+        || !matches!((start_frame, frames), (None, None) | (Some(_), Some(1..)))
+    {
+        return Err("Select a recording or a valid clip.");
+    }
+    app.state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>(
+            "saveLabWav",
+            json!({"folder":folder.as_deref().unwrap_or("downloads"),"recording":recording,"name":name,"startFrame":start_frame,"frames":frames}),
+        )
+        .await
+        .map_err(|_| "Cannot save this WAV. Check Lab is updated, the clip range, free space and folder access.")
+}
+
+#[tauri::command]
 pub async fn pick_folder(
     app: AppHandle,
     title: String,
