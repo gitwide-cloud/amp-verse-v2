@@ -87,6 +87,30 @@ async fn edit_mix_and_split_without_modifying_original() {
         json!([5000, 5000])
     );
 }
+#[cfg(windows)]
+#[tokio::test]
+async fn trial_replacement_survives_a_brief_windows_read_lock() {
+    use std::{io::Write, os::windows::fs::OpenOptionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trial.json");
+    fs::write(&path, b"old").unwrap();
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let mut tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    tmp.write_all(b"new").unwrap();
+    let replace = persist_trial(tmp.into_temp_path(), &path);
+    let unlock = async {
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        drop(reader);
+    };
+    let (saved, ()) = tokio::join!(biased; replace, unlock);
+    saved.unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"new");
+}
+
 #[tokio::test]
 async fn blind() {
     let dir = tempfile::tempdir().unwrap();
