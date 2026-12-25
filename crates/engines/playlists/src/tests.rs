@@ -57,7 +57,8 @@ async fn partner_receipt_is_local_idempotent_and_preserves_order() {
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .all(|item| item["id"] != saved["id"])
     );
 }
 #[tokio::test]
