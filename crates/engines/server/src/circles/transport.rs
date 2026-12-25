@@ -1,5 +1,6 @@
 //! Host-only repository boundary. Never accept a signing key or public-key pin
 //! from a client request. Pin member identities independently of mutable git data.
+pub mod connector;
 pub mod github;
 use super::{
     Ctx, MAX_TRACKS, Result, Song, Value, bad, denied, get, label, open, projection, rows,

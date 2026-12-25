@@ -8,10 +8,16 @@ Each file at `members/<member>/playlists/<item>.json` contains `playlist` and a 
 
 The Git Data adapter checks private repository status and rejects truncated trees. It reconciles only the enrolled member’s playlist files. It submits one tree and commit and updates main without force. A ref conflict triggers up to three fresh attempts. The initial read verifies each file using an independently pinned member key. Keep the last verified local copy if a read fails.
 
+## Opt-in connector
+
+The host may open a single-use `connector::Connector::open_enrolled` for an enrolled circle with an explicitly enabled local record. Pass the trusted circle id and repository as owner/name. The connector looks up only the matching OS vault entry under service `cloud.gitwide.ampverse.v2` and account `circle-<lowercase-owner>/<lowercase-name>`. It never falls back to personal GitHub, device or partner credentials. Drop it immediately after the operation, on opt-out or revocation. Caller-controlled request fields must never determine enrollment or the enabled flag.
+
+The connector accepts only the required Git Data routes at api.github.com over HTTPS. It rejects redirects, public repositories and repository name mismatches. It enforces response limits and keeps a rolling 600-request hourly budget and 403/429 backoff in the local Circles database. Both reads and writes consume the same budget. Tests substitute an in-memory sender, synthetic credentials and a temporary database. No code calls the connector on startup.
+
 ## Required before activation
 
 - Enroll a member with a stable shared circle id and separately pinned roster. Use the OS vault for member keys and single-repository credentials.
-- Implement the host’s Repository connector for a single pinned private repository. Restrict origins and relative paths, enforce HTTPS, bound response sizes and timeouts, reject redirects, redact errors, and back off on rate limits. Enforce the 600 requests per hour budget per circle.
+- Wire verified enrollment, local opt-in and account revocation to the host. Do not expose the connector directly through Core.
 - Serialize sync with changes to local sharing. Add compare-based incremental reads, replay protection, offline cache replacement, member revocation and user-visible sync errors.
 - Keep Discord notifications and read-only attachment receipt separate. Do not send any file metadata until a user has enrolled and explicitly enabled sharing.
 
