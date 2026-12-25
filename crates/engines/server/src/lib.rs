@@ -426,13 +426,17 @@ impl Server {
         let method = packet["method"].as_str().ok_or_else(bad)?;
         let p = packet["params"].clone();
         if matches!(method, "pair_lan" | "pair_controller") {
-            if method == "pair_lan" && !discovery::easy_pair(ctx, peer.ip()) {
+            let cfg = ctx.settings().get();
+            if method == "pair_lan"
+                && (cfg["require_lan_code"] == true
+                    || !(discovery::same_lan(peer.ip()) || discovery::trusted_vpn(&cfg, peer.ip())))
+            {
                 return Err(ApiError::new(
                     ErrorCode::Denied,
                     "Use a new Android pairing link from the server.",
                 ));
             }
-            if !local || (method == "pair_lan" && ctx.settings().get()["lan"] != true) {
+            if !local || (method == "pair_lan" && cfg["lan"] != true) {
                 return Err(ApiError::new(
                     ErrorCode::Denied,
                     "Pair on the same Wi-Fi as the server.",
@@ -510,6 +514,9 @@ impl Server {
             match method {
                 "unpair" => return self.manage("revoke", json!({"device":device})),
                 "admin_claim" | "admin_unlock" | "admin" => {
+                    if !peer.ip().is_loopback() && !discovery::same_lan(peer.ip()) {
+                        return Err(denied());
+                    }
                     return self.admin_action(ctx, &device, peer.ip(), method, p).await;
                 }
                 "sync" | "stream" if self.registry()?.controller_media(&device)? => {
