@@ -4,6 +4,7 @@ version="2.0.0-alpha.14"
 edition="2024"
 publish=false
 [dependencies]
+sha2="0.10"
 amp-process = { path = "../../amp-process" }
 amp-engine-sdk={path="../../amp-engine-sdk"}
 async-trait="0.1"
@@ -17,3 +18,12 @@ url="2"
 thiserror="2"
 zip={version="9.10",default-features=false,features=["deflate"]}
 tempfile="3"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { version="0.13", default-features=false, features=["native-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version="0.13", default-features=false, features=["native-tls-vendored"] }
+
+[dev-dependencies]
+http="1"

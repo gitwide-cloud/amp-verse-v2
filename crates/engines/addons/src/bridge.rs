@@ -42,6 +42,8 @@ fn timeout_ms(id: &str, method: &str) -> u64 {
         made_books::TIMEOUT_MS
     } else if id == "bookshelf" && method == "organize_transfer" {
         540000
+    } else if id == "downloader" && matches!(method, "resolve" | "import_playlist") {
+        60000
     } else if id == "downloader" && matches!(method, "inspect_source" | "add_source") {
         30000
     } else {

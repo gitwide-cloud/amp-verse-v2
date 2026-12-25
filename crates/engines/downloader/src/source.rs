@@ -253,6 +253,26 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
     {
         return Err(MANIFEST);
     }
+    if m.amp_runtime.as_deref() == Some("direct") {
+        if items.len() != 1 || !provider::direct::valid(&items["provider.json"], &m) {
+            return Err(
+                "A direct source must contain only provider.json with exact HTTPS hosts and no program.",
+            );
+        }
+        return Ok(Snapshot {
+            path,
+            review: SourceReview {
+                name: m.name,
+                description: m.description,
+                hosts: m.hosts,
+                runtime: "direct".into(),
+                files: 1,
+                size: files.size as usize,
+            },
+            files: items,
+            entry: String::new(),
+        });
+    }
     let python = m.amp_runtime.is_some();
     let run = m.run.get(usize::from(python)).ok_or(MANIFEST)?;
     let mut entry = run.strip_prefix("./").unwrap_or(run).to_string();

@@ -1,3 +1,4 @@
+pub(crate) mod direct;
 pub mod process;
 
 use std::path::{Path, PathBuf};
@@ -62,7 +63,7 @@ impl Manifest {
             || self
                 .amp_runtime
                 .as_deref()
-                .is_some_and(|runtime| runtime != "python")
+                .is_some_and(|runtime| !matches!(runtime, "python" | "direct"))
             || self.name.is_empty()
             || self.name.trim() != self.name
             || self.name.len() > 80
@@ -74,6 +75,9 @@ impl Manifest {
     }
 }
 impl Provider {
+    pub(crate) fn direct(&self) -> bool {
+        self.manifest.amp_runtime.as_deref() == Some("direct")
+    }
     pub fn name(&self) -> &str {
         &self.manifest.name
     }
@@ -83,6 +87,9 @@ impl Provider {
     }
 
     pub fn accepts(&self, url: &Url) -> bool {
+        if self.direct() {
+            return direct::accepts(&self.manifest, url);
+        }
         let Some(host) = url.host_str() else {
             return false;
         };
@@ -164,7 +171,11 @@ impl Registry {
                     return Err(Error::Msg("manifest exceeds 64 KiB".into()));
                 }
                 let manifest: Manifest = serde_json::from_slice(&bytes)?;
-                if !manifest.valid() {
+                let direct = manifest.amp_runtime.as_deref() == Some("direct");
+                if cfg!(target_os = "android") && !direct {
+                    return Ok(None);
+                }
+                if !manifest.valid() || (direct && !direct::valid(&bytes, &manifest)) {
                     return Err(Error::Msg(format!(
                         "invalid manifest in {}",
                         pdir.display()

@@ -16,7 +16,7 @@
     "windows-x64": "bin/windows-x64/downloader.exe",
     "linux-x64": "bin/linux-x64/downloader"
   },
-  "uses": {},
+  "uses": {"playlists":">=1"},
   "exports": [
     {
       "name": "inspect_source",
@@ -84,6 +84,20 @@
       "callers": []
     },
     {
+      "name": "import_playlist",
+      "params": { "type":"object","required":["provider","url"],"properties":{"provider":{"type":"string"},"url":{"type":"string","maxLength":4096}}},
+      "reply": {"type":"object"},
+      "callers": []
+    },
+    {
+      "name": "resolve",
+      "params": { "type": "object", "required": ["provider","url"], "properties": {
+        "provider": { "type": "string" }, "url": { "type": "string", "maxLength": 4096 }
+      } },
+      "reply": { "type": "object" },
+      "callers": []
+    },
+    {
       "name": "download",
       "params": {
         "type": "object",
@@ -125,6 +139,8 @@
     }
   ],
   "permissions": [
+    { "name":"library.read","why":"Match songs in source playlists." },
+    { "name":"playlists.write","why":"Create the playlists you import." },
     {
       "name": "files.download",
       "why": "Save requested downloads."

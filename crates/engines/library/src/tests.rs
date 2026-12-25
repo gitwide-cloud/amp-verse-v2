@@ -1415,9 +1415,11 @@ async fn staged_download_registers_and_is_pending_across_restart() {
         &mut engine,
         &c,
         "receive_download",
-        json!({"path":"tone.wav"}),
+        json!({"path":"tone.wav","source":data::song_registry::legacy_id("Offline tones https://audio.invalid/1")}),
     )
     .await;
+    let hit=engine.source_matches(&c,&json!({"rows":[{"key":data::song_registry::legacy_id("Offline tones https://audio.invalid/1"),"label":"Fixture - Different name"}]})).unwrap();
+    assert_eq!(hit[0]["id"], receipt["id"]);
     assert_eq!(receipt["pending"], true);
     let id = receipt["id"].as_str().unwrap();
     let pending = c.settings().get()["download_inbox"][id].clone();

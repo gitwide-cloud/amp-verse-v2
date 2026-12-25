@@ -80,3 +80,15 @@ The providing add-on owns its feature. Add-on Manager should validate each contr
 - Downloader needs a provider picker, source review and a playlist preview with track counts. Verify a single song and an ordered playlist through a real provider before calling them ready. The Library path should retain import status. Lab receives its own editing copy without a Library import.
 - Remote needs separate indicators for server playback, Discord control and Discord voice. A paired server or a running guest session does not prove the Discord gateway is connected. Show the permissions of the current session and enforce them server-side.
 - Preserve normal Play. Show Send to DJ, Lab or Partner only when usable. For Lab, selecting a playlist opens it without rendering. Only explicit Prepare stems starts four-channel work after a storage estimate. Keep cancellation and progress visible. Never prepare stems during a library scan.
+
+## Downloader portable direct audio
+
+In `ui/app/src/screens/Downloader.svelte`, derive `direct = review?.runtime === 'direct'` and `inspectOnly = android && !direct`.
+
+* Change the unconditional Android return in `addSource()` to `if (android && review?.runtime !== 'direct') return`. Use the original `pick_source` selection for both `inspect_source {path}` and `add_source {path}`. A second picker selection replaces the staged ZIP. If approval fails, ask the user to select and inspect it again. Refresh `providers {}` after success.
+* Explain in Import that Android can install direct audio instructions and inspect desktop programs. In Review show “Direct audio instructions” for direct on every platform. Show sites, size and “Downloader fetches audio directly on this device. This source contains no program.” Keep program warnings only for executable formats.
+* For direct, use the Add title and Cancel / Add source buttons, including on Android. Only show the close-only unsupported-runtime dialog for `inspectOnly`. Keep existing desktop Python/program confirmation.
+* Prompt for a direct HTTPS audio file on one of the listed sites. Handle the engine's rejection of webpage URLs or text search. Preview gives one song with a filename-based title. Keep existing queue, cancel, delivery and destination controls. Original works without a converter. Only offer conversion formats supported on that device.
+* The host APK and Downloader APK both need this update. Check successful import, replacement after inspection, removal, transfer cancellation, and byte-identical delivery to a temporary Library. Pairing is unnecessary for download. Android Library analysis is still deferred.
+
+The test ZIP layout and URL restrictions are in the portable direct audio section of ENGINE_API.md.
