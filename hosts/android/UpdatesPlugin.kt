@@ -139,10 +139,71 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         if (!lanAllowed()) return invoke.reject("Local network permission required.")
         PairDiscovery(activity) { result -> invoke.resolveObject(result) }.start()
     }
+    private fun pairingShortcut() {
+        if (android.os.Build.VERSION.SDK_INT < 25) return
+        runCatching {
+            val service = activity.getSystemService(android.content.pm.ShortcutManager::class.java)
+            if (service.dynamicShortcuts.any { it.id == "pair-server" }) return
+            val open = Intent(activity, activity.javaClass).setAction(Intent.ACTION_VIEW)
+                .setData(android.net.Uri.parse("ampverse://pair"))
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            service.addDynamicShortcuts(listOf(android.content.pm.ShortcutInfo.Builder(activity,"pair-server")
+                .setShortLabel("Pair server").setIntent(open).build()))
+        }
+    }
+    private fun pairPrompt(uri:String) {
+        activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            val fields = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(40, 16, 40, 0)
+            }
+            val link = android.widget.EditText(activity).apply {
+                hint = "Private pairing link"
+                isSingleLine = true
+                isSaveEnabled = false
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                if (uri != "ampverse://pair") setText(uri)
+            }
+            val address = android.widget.EditText(activity).apply {
+                hint = "Server IP (optional override)"
+                isSingleLine = true
+                setText(android.net.Uri.parse(link.text.toString()).host.orEmpty())
+            }
+            fields.addView(link)
+            fields.addView(address)
+            val prompt = android.app.AlertDialog.Builder(activity)
+                .setTitle("Pair AMP Verse server")
+                .setMessage("Only use a link from your own server. Check the address before pairing.")
+                .setView(fields).setNegativeButton("Cancel", null).setPositiveButton("Pair", null).create()
+            prompt.show()
+            prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = link.text.toString().trim()
+                val parsed = android.net.Uri.parse(value)
+                if (value.length > 350 || !value.startsWith("ampverse://") || parsed.port !in 1..65535 ||
+                    !parsed.isHierarchical || parsed.getQueryParameter("code")?.matches(Regex("[0-9]{8}")) != true ||
+                    parsed.getQueryParameter("fp")?.matches(Regex("[A-Fa-f0-9]{64}")) != true) {
+                    link.error = "Paste the complete one-time pairing link."
+                    return@setOnClickListener
+                }
+                val params = org.json.JSONObject().put("link", value)
+                val ip = address.text.toString().trim()
+                if (ip.isNotEmpty() && ip != parsed.host) {
+                    val target = if (ip.contains(':')) ip else "$ip:${parsed.port}"
+                    params.put("address", target)
+                }
+                pairLink(params.toString())
+                prompt.dismiss()
+            }
+        }
+    }
     private fun deliver(intent:Intent) {
         if(intent.action!=Intent.ACTION_VIEW) return
         if (intent.data?.scheme == "ampverse") {
-            intent.dataString?.takeIf { it.length <= 350 }?.let { pairLink(it) }
+            intent.dataString?.takeIf { it.length <= 350 }?.let {
+                if (it == "ampverse://pair" || it.contains("&code=")) pairPrompt(it) else pairLink(it)
+            }
+            intent.data = null
             return
         }
         worker.execute { runCatching { opened.read(intent)?.let { openedFile(it) } } }
@@ -174,6 +235,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         androidx.core.content.ContextCompat.registerReceiver(
             activity, packageEvents, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
         )
+        pairingShortcut()
         deliver(activity.intent)
         webView.post {
             ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->

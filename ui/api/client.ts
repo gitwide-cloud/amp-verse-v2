@@ -33,9 +33,28 @@ function receive(message: Envelope) {
   }
 }
 
+// Android forwards a private link only after the native pairing dialog is confirmed.
+async function manualPair(data: unknown) {
+  if (!data || typeof data !== 'object' || !('link' in data) || typeof data.link !== 'string') return
+  try {
+    const result = await request('server', 'connect', data)
+    if ('error' in result) { window.alert(result.error.message); return }
+    location.reload()
+  } catch {
+    window.alert('Could not reach this server. Check your Wi-Fi or VPN and try a new link.')
+  }
+}
+
 async function connect(): Promise<Send> {
   if (nativeTransport()) {
-    await listen<Envelope>('api', event => receive(event.payload))
+    await listen<Envelope>('api', event => {
+      const msg = event.payload
+      if (msg.kind === 'announcement' && msg.topic === 'host.pair_link') void manualPair(msg.data)
+      else receive(msg)
+    })
+    if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
+      void invoke('take_pair_link').then(manualPair).catch(() => {})
+    }
     return envelope => invoke<void>('api_send', { envelope })
   }
   return new Promise((resolve, reject) => {
