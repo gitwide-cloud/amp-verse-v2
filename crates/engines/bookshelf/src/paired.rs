@@ -138,7 +138,9 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             let Ok((data, tracks)) = record(db, key) else {
                 continue;
             };
-            let mut book = safe_book(&data["book"], &read_state(db, peer, key)?);
+            let state = read_state(db, peer, key)?;
+            let mut book = safe_book(&data["book"], &state);
+            book["marks"] = state["marks"].clone();
             book["id"] = json!(key);
             book["size"] = json!(
                 tracks
@@ -166,7 +168,11 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             .filter(|v| *v <= now() + 300)
             .ok_or_else(bad)?;
         if updated >= state["updated"].as_u64().unwrap_or_default() {
-            let mut marks = vec![];
+            let mut marks = if p["marks"].is_null() {
+                state["marks"].as_array().cloned().unwrap_or_default()
+            } else {
+                vec![]
+            };
             if let Some(values) = p["marks"].as_array() {
                 for mark in values.iter().take(500) {
                     if let (Some(at), Some(key)) = (mark["at"].as_f64(), mark["id"].as_str())
@@ -359,6 +365,40 @@ impl Client {
                         save(&db, source, &key, &state)?;
                         book["position"] = reply["position"].clone();
                         book["last_played"] = reply["updated"].clone();
+                        book["marks"] = reply["marks"].clone();
+                        book["finished"] = reply["finished"].clone();
+                    }
+                }
+                let marks = book
+                    .as_object_mut()
+                    .ok_or_else(bad)?
+                    .remove("marks")
+                    .unwrap_or(V::Null);
+                if state["offline"] == "done"
+                    && let Ok((mut data, _)) = record(&db, &key)
+                {
+                    let remote_time = book["last_played"].as_u64().unwrap_or_default();
+                    if remote_time > data["book"]["last_played"].as_u64().unwrap_or_default()
+                        && remote_time > state["pending"]["updated"].as_u64().unwrap_or_default()
+                    {
+                        for k in ["position", "last_played", "finished"] {
+                            data["book"][k] = book[k].clone();
+                        }
+                        if let Some(marks) = marks.as_array() {
+                            let old = data["bookmarks"].as_array().cloned().unwrap_or_default();
+                            let mut merged = Vec::new();
+                            for m in marks {
+                                let mut local=old.iter().find(|v|v["id"]==m["id"]).cloned().unwrap_or_else(||json!({"id":m["id"],"note":"","quote":"","created":remote_time}));
+                                local["at"] = m["at"].clone();
+                                merged.push(local);
+                            }
+                            data["bookmarks"] = json!(merged);
+                        }
+                        db.execute(
+                            "UPDATE books SET data=? WHERE id=?",
+                            rusqlite::params![data.to_string(), key],
+                        )
+                        .map_err(fail)?;
                     }
                 }
                 book["offline"] = json!(state["offline"].as_str().unwrap_or("none"));
@@ -443,9 +483,15 @@ c.announce("bookshelf.download",json!({"id":key,"state":"failed","size":size,"go
 impl Client {
     pub(super) fn progress(&mut self, db: &Connection, c: &Ctx, p: &V) -> R<()> {
         let key = id(p)?;
-        if self.source.is_empty() || !self.catalog.iter().any(|b| b["id"] == key) {
+        while self.tasks.try_join_next().is_some() {}
+        let saved:Option<String>=db.query_row("SELECT peer FROM shelf_peers WHERE id=? AND json_extract(state,'$.offline')='done' LIMIT 1",[key],|r|r.get(0)).optional().map_err(fail)?;
+        let source = if let Some(source) = saved {
+            source
+        } else if !self.source.is_empty() && self.catalog.iter().any(|b| b["id"] == key) {
+            self.source.clone()
+        } else {
             return Ok(());
-        }
+        };
         let (position, marks, finished) = if let Ok((data, _)) = record(db, key) {
             let marks = data["bookmarks"]
                 .as_array()
@@ -455,19 +501,19 @@ impl Client {
                 .collect::<Vec<_>>();
             (
                 data["book"]["position"].clone(),
-                marks,
+                json!(marks),
                 data["book"]["finished"] == true,
             )
         } else {
-            (p["position"].clone(), vec![], false)
+            (p["position"].clone(), V::Null, false)
         };
         if position.as_f64().is_none() {
             return Err(bad());
         }
-        let mut state = read_state(db, &self.source, key)?;
-        let change = json!({"op":"progress","source":self.source,"id":key,"position":position,"updated":now(),"marks":marks,"finished":finished});
+        let mut state = read_state(db, &source, key)?;
+        let change = json!({"op":"progress","source":source,"id":key,"position":position,"updated":now(),"marks":marks,"finished":finished});
         state["pending"] = change.clone();
-        save(db, &self.source, key, &state)?;
+        save(db, &source, key, &state)?;
         let c = c.clone();
         self.tasks.spawn(async move {
             let _ = remote(&c, change).await;
