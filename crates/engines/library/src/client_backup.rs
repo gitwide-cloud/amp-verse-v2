@@ -12,7 +12,7 @@ pub(super) struct Worker {
     status: Arc<Mutex<Value>>,
 }
 pub(super) async fn original_preview(
-    engine: &LibraryEngine,
+    engine: &mut LibraryEngine,
     ctx: &Ctx,
     id: &str,
 ) -> Result<Value, ApiError> {
