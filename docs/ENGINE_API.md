@@ -725,3 +725,25 @@ Only Playlists can call `library.playlist_access {public_only,lists,songs}`. It 
 `playlists.create_crate {name,folder?}` returns a summary with kind crate. Use `add` for direct songs or `crate_add_playlist {id,playlist_id,position?}` for a live regular or smart source. Nested crates are rejected. Existing rename, delete, remove and move operate on entries. Get and play expand and deduplicate in entry order. `crate_settings {id,play_limit?,auto_reset?}` stores limits (1–99) and reset preference. `crate_reset {id}` clears counts. Automatic player completion and reset integration remains pending.
 Local UI can call `playlists.replace_song {id,position,song_id}` (120 s) to replace a single zero-based song slot in a regular playlist or crate and receive `{id}`. The write preserves duplicates and emits `playlists.changed`. Smart rules and nested playlist entries cannot be replaced this way.
 Only Server can resolve `library.partner_song {id}`. It returns the local song record for public tracks only. The server must never forward local paths or the raw record to the peer.
+
+## Partner servers and playlist transfers
+
+The following server calls require LocalUi on a hosting server. Their deadline is 130 seconds. Pairing uses separate pinned TLS identities and single-use invitations. A partner cannot administer or control the host, or write a playlist or file directly to it. Each side must enable network access. A server accepts up to four partners.
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `server.partner_invite` | `{}` | `{role,address,certificate,code,fingerprint,text,qr_svg}`. Pass the text or QR privately. |
+| `server.partner_connect` | `{text}` or `{address,certificate,code,name?}` | `{role:"partner",id}` |
+| `server.partners` | `{}` | Partner rows including id, name, sharing, receive_playlists, sync, online and last_seen. Treat an absent receive_playlists as false. |
+| `server.partner_set` | `{id,name?,sharing?:"on" or "paused",receive_playlists?:boolean,tailscale?,sync?}` | null. Receiving confirmed playlists requires individual opt-in on each destination. |
+| `server.partner_unpair` | `{id}` | null. Revokes the key and removes this pairing even if the other server is offline. |
+| `server.partner_playlists` | `{id}` | Empty list when offline or when the peer does not publish a list. Confirmed offers use a separate private queue. |
+| `server.copy_estimate` | `{partner,scope:{all:true}}` | `{songs,bytes,free_bytes,fits}` for public files deduplicated by SHA-256. |
+| `server.playlist_targets` | `{}` | `[{id,name}]` of reachable, eligible, opted-in partners. |
+| `server.send_playlist` | `{partner,playlist,confirm?}` | Preview returns `{playlist,name,matched,missing,skipped,bytes,confirm}`. Repeat the call with that confirm string for this destination. Success also includes `{id,state:"queued"}`. |
+
+The source rechecks the pairing, permissions, list and file hashes before confirming. The recipient polls every 20 seconds for offers while receiving is enabled. It verifies each chunk and complete file, probes audio, and registers missing songs under the server's received-music directory using the existing upload and analysis pipeline. A local playlist crate retains the ordered song IDs and duplicates across folders. Confirmation queues a copy. Listen for `server.partners` with `{id,state:"copied",playlist}` or `{id,state:"retrying",name}` on the receiving server. Pairing and configuration changes also invalidate this topic.
+
+The current limit is 500 visible slots per list and 256 MiB per file. Only public audio is eligible for transfer and matching. Private items are hidden before preview. Counts for matched and missing refer to unique files. Skipped counts visible but ineligible entries. The server upload pool has a 10 GiB limit alongside each partner's configured disk cap. A changed source requires a fresh preview.
+
+`library.playlist_visibility {playlist}` is a LocalUi read returning `{visibility}` with the playlist override or library default. `library.circle_catalog` accepts an optional sizes array of at most 500 file sizes for public matching. `playlists.receive_partner {id,name,song_ids,partner,playlist}` accepts only the local Server engine and returns `{id}`. It remembers receipts even after local deletion.

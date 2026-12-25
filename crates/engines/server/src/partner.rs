@@ -304,6 +304,19 @@ impl Server {
                 )
             }
             "partner_connect" => {
+                if p.get("code").is_none()
+                    && p.get("certificate").is_none()
+                    && p.get("address").is_none()
+                {
+                    let text = p["text"]
+                        .as_str()
+                        .map(str::trim)
+                        .and_then(|s| s.strip_prefix("AMP-PARTNER."))
+                        .filter(|s| s.len() <= 8192)
+                        .ok_or_else(bad)?;
+                    p = serde_json::from_slice(&STANDARD.decode(text).map_err(|_| bad())?)
+                        .map_err(|_| bad())?;
+                }
                 if !p["code"].as_str().is_some_and(|c| c.starts_with("P-")) {
                     return Err(bad());
                 }
@@ -452,7 +465,9 @@ mod tests {
         other.stop().await;
         assert!(call(&b, "partner_connect", wrong).await.is_err());
         assert!(call(&b, "partner_connect", ordinary).await.is_err());
-        let result = call(&b, "partner_connect", invite.clone()).await.unwrap();
+        let result = call(&b, "partner_connect", json!({"text":invite["text"]}))
+            .await
+            .unwrap();
         let id = result["id"].as_str().unwrap();
         let left = call(&a, "partners", json!({})).await.unwrap();
         let right = call(&b, "partners", json!({})).await.unwrap();
