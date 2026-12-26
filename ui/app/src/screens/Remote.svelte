@@ -4,6 +4,7 @@
   import { onMount } from 'svelte'
   import { MenuButton, type MenuItem } from '@amp/kit'
   import ServerControl from '../components/remote/ServerControl.svelte'
+  import Profiles from '../components/remote/Profiles.svelte'
   import type { Link, Switches, Waiting } from '@amp/api/remote'
   import type { Song } from '@amp/api/library'
   import Toggle from '../components/Toggle.svelte'
@@ -139,6 +140,8 @@
     </div>
   </header>
   {#if note}<p class="note" role="status">{note}</p>{/if}
+
+  <Profiles {say} />
 
   <ServerControl {say} />
 
