@@ -64,6 +64,7 @@
   interface ServerBook extends Book { offline: 'none' | 'downloading' | 'done' | 'failed', size?: number, got?: number }
   let server = $state<{ name: string, books: ServerBook[] } | null>(null)
   let serverState: 'none' | 'loading' | 'ready' | 'unpaired' | 'soon' | 'lost' = $state('none')
+  let serverWhy = $state('')
   async function loadServer() {
     serverState = 'loading'
     try {
@@ -72,6 +73,7 @@
       server = r; serverState = 'ready'
     } catch (e) {
       server = null
+      serverWhy = e instanceof Error && e.message ? e.message : ''
       serverState = e instanceof EngineError && ['not_implemented', 'bad_params'].includes(e.code) ? 'soon'
         : e instanceof EngineError && e.code === 'not_found' ? 'unpaired' : 'lost'
     }
@@ -517,7 +519,7 @@
     {:else if serverState === 'soon'}
       <p class="dim">Books on your server show up here with the next Bookshelf update.</p>
     {:else if serverState === 'lost'}
-      <p class="dim">Can't reach your server right now. <button class="link" onclick={loadServer}>Try again</button></p>
+      <p class="dim">Can't reach your server right now.{serverWhy ? ` (${serverWhy})` : ''} <button class="link" onclick={loadServer}>Try again</button></p>
     {/if}
   {:else}
     <!-- One book -->

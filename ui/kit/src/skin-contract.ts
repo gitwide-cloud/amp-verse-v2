@@ -74,6 +74,7 @@ export const PARTS: Entry[] = [
   { name: 'app', about: 'The whole window.' },
   { name: 'nav', about: 'The menu: left column on desktop, drop-down sheet on a phone.' },
   { name: 'nav-link', about: 'One entry in the menu. The current one has aria-current="page".' },
+  { name: 'nav-rail', about: 'The slim strip shown on desktop when the menu is folded, with the Show menu button.' },
   { name: 'topbar', about: 'Phone only: the bar with the logo that opens the menu.' },
   { name: 'logo', about: 'The AMP⚡ logo and the screen title beside it.' },
   { name: 'stage', about: 'Where the current screen is drawn.' },

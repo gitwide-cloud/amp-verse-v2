@@ -676,6 +676,14 @@ impl Backend for Core {
         }
         self.request(request, Origin::Companion).await.outcome
     }
+    async fn local_admin(&self, from: &EngineId, request: Request) -> Outcome {
+        // Only Server, after it has checked the device's unlocked admin session and its
+        // host-only denylist (crates/engines/server/src/web_server.rs, host_only).
+        if from.as_str() != "server" {
+            return Outcome::error(ErrorCode::Denied, "Admin authorization required.");
+        }
+        self.request(request, Origin::LocalUi).await.outcome
+    }
     async fn paired(&self, from: &EngineId, device: String, request: Request) -> Outcome {
         if from.as_str() != "server" || device.is_empty() {
             return Outcome::error(ErrorCode::Denied, "Device authentication required.");

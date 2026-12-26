@@ -40,6 +40,11 @@ pub trait Backend: Send + Sync {
     async fn paired(&self, _from: &EngineId, _device: String, _request: Request) -> Outcome {
         Outcome::error(ErrorCode::Denied, "Paired routing is unavailable.")
     }
+    /// Server only: run a request with the host's own UI rights, for an unlocked server
+    /// admin using the native remote view. Core refuses every other caller.
+    async fn local_admin(&self, _from: &EngineId, _request: Request) -> Outcome {
+        Outcome::error(ErrorCode::Denied, "Admin routing is unavailable.")
+    }
     fn get(&self, id: &EngineId) -> Value;
     fn set(&self, id: &EngineId, value: Value) -> Result<(), ApiError>;
 }
@@ -73,6 +78,9 @@ impl Ctx {
     }
     pub async fn paired(&self, device: String, request: Request) -> Outcome {
         self.backend.paired(&self.id, device, request).await
+    }
+    pub async fn local_admin(&self, request: Request) -> Outcome {
+        self.backend.local_admin(&self.id, request).await
     }
     pub fn settings(&self) -> EngineSettings {
         EngineSettings(self.clone())

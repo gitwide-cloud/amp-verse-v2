@@ -158,6 +158,18 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             requests.retain(|r| r["expires"].as_u64().unwrap_or_default() > now);
         }
     }
+    // #337: changes used to wait in "pending" until the device reconnected. They now apply at
+    // once; finish any that older versions left queued.
+    for row in rows.iter_mut() {
+        if let Value::Object(pending) = row["pending"].take() {
+            for (k, v) in pending {
+                row[k] = v;
+            }
+        }
+        if let Some(o) = row.as_object_mut() {
+            o.remove("pending");
+        }
+    }
     let own = rows.iter().find(|r| owns(r, dev));
     let me = own
         .and_then(|r| r["id"].as_str())
@@ -198,6 +210,9 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         );
     }
     let admin = linked_admin || (c["admin"] == true && (c["local"] == true || own.is_none()));
+    // The server itself, or a device whose admin session the server has unlocked and whose
+    // profile is an admin: both may set roles and parental controls (#337).
+    let steward = server || (c["admin"] == true && linked_admin);
     // Only the server engine can dispatch these operations. Neither is on the wire allowlist.
     if m == "restrict_pair" || m == "unlock_pair" {
         let unlock = m == "unlock_pair";
@@ -280,7 +295,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         );
     }
     if m == "profile_capabilities" {
-        return Ok(json!({"manage_children":server,"create":true}));
+        return Ok(json!({"manage_children":steward,"create":true}));
     }
     if m == "profiles" {
         let mut list = vec![];
@@ -289,7 +304,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             if !admin && reason.is_none() && r["visibility"] == "unlisted" {
                 continue;
             }
-            let mut out = json!({"devices":[],"manage":server,"this_device":r["id"]==me,"me":r["id"]==me,"why":reason,"can_view":reason.is_some()});
+            let mut out = json!({"devices":[],"manage":steward,"this_device":r["id"]==me,"me":r["id"]==me,"why":reason,"can_view":reason.is_some()});
             for k in [
                 "id",
                 "name",
@@ -419,7 +434,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
     if matches!(
         m,
         "profile_set_limits" | "profile_set_child" | "profile_set_parents" | "profile_set_role"
-    ) && !server
+    ) && !steward
     {
         return Err(ApiError::new(
             ErrorCode::Denied,
@@ -503,7 +518,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         bind_device(rows, idx, dev, name, c["local"] == true)?;
         return Ok(json!({"profile":id}));
     }
-    if matches!(m, "profile_set_child" | "profile_set_parents") && server && p["child"] == true {
+    if matches!(m, "profile_set_child" | "profile_set_parents") && steward && p["child"] == true {
         for profile in rows.iter_mut() {
             if let Some(parents) = profile["pending"]["parents"].as_array() {
                 let mut parents = parents.clone();
@@ -517,29 +532,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         }
     }
     let current = &mut rows[idx];
-    let queued = matches!(
-        m,
-        "profile_set_role" | "profile_set_child" | "profile_set_parents"
-    ) || (m == "profile_set_limits" && current["pending"].is_object());
-    let r = if queued {
-        if !current["pending"].is_object() {
-            let mut values = json!({});
-            for k in [
-                "role",
-                "child",
-                "parents",
-                "allow_unrated",
-                "max_rating",
-                "provisional",
-            ] {
-                values[k] = current[k].clone()
-            }
-            current["pending"] = values;
-        }
-        &mut current["pending"]
-    } else {
-        current
-    };
+    let r = current;
     match m {
         "profile_set_visibility" if mine => {
             visibility(&p["visibility"])?;
@@ -758,6 +751,92 @@ mod tests {
         assert_eq!(
             send("second", "identity", false).unwrap()["limits"]["max_rating"],
             "all"
+        );
+    }
+    #[tokio::test]
+    async fn unlocked_admin_device_manages_profiles_and_changes_apply_at_once() {
+        // #337: Dad unlocks admin on his laptop (not the server). He sees manage controls,
+        // sets Kenny's limits and Wife's role, and both take effect without a reconnect.
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), dir.path().into());
+        let mut guard = access::Guard::default();
+        let mut send = |device: &str, m: &str, admin: bool, params: Value| {
+            dispatch(
+                &ctx,
+                &mut guard,
+                &json!({"device":device,"name":device,"method":m,"admin":admin,"local":false,"server":false,"params":params}),
+            )
+        };
+        send("laptop", "restrict_pair", false, json!({})).unwrap();
+        send("laptop", "unlock_pair", true, json!({})).unwrap();
+        send("kid", "restrict_pair", false, json!({})).unwrap();
+        send("wife", "restrict_pair", false, json!({})).unwrap();
+        let rows = send("laptop", "profiles", true, json!({})).unwrap();
+        let rows = rows.as_array().unwrap();
+        assert!(rows.iter().all(|r| r["manage"] == true));
+        let id = |n: &str| {
+            rows.iter().find(|r| r["name"] == n).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let (kid, wife) = (id("kid"), id("wife"));
+        send(
+            "laptop",
+            "profile_set_limits",
+            true,
+            json!({"profile":kid,"max_rating":"teen","allow_unrated":false}),
+        )
+        .unwrap();
+        send(
+            "laptop",
+            "profile_set_role",
+            true,
+            json!({"profile":wife,"role":"admin"}),
+        )
+        .unwrap();
+        let rows = send("laptop", "profiles", true, json!({})).unwrap();
+        let row = |id: &str| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(row(&kid)["max_rating"], "teen");
+        assert_eq!(row(&wife)["role"], "admin");
+        assert!(row(&wife)["pending"].is_null());
+        assert_eq!(
+            send("wife", "admin_authority", false, json!({})).unwrap()["admin"],
+            true
+        );
+        // Without an unlocked admin session the laptop can't change parental controls.
+        assert!(
+            send(
+                "laptop",
+                "profile_set_limits",
+                false,
+                json!({"profile":kid,"max_rating":"adult","allow_unrated":true})
+            )
+            .is_err()
+        );
+        assert!(
+            send(
+                "kid",
+                "profile_set_role",
+                false,
+                json!({"profile":kid,"role":"admin"})
+            )
+            .is_err()
+        );
+        let rows = send("kid", "profiles", false, json!({})).unwrap();
+        assert!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["manage"] == false)
         );
     }
     #[tokio::test]

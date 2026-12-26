@@ -4,7 +4,6 @@
 
   // Column headers explain themselves: hover on desktop, the ? button everywhere.
   const COLS = [
-    { name: 'Visibility', short: 'Vis', about: 'Who can see the song: P Public (partners and circles), U Unlisted (home only), incognito Private (only this device). Dashed means it follows the library default.' },
     { name: 'Skip', short: 'Skip', about: 'On = left out of Play all and Shuffle. It still plays when you pick it.' },
     { name: 'Location', short: 'On', about: 'Which devices have the file: PC, phone, your server.' },
     { name: 'BPM', short: 'BPM', about: 'Beats per minute, from analysis.' },
@@ -19,12 +18,9 @@
 <script lang="ts">
   import AnalysisMark from '../components/AnalysisMark.svelte'
   import SkipSwitch from '../components/SkipSwitch.svelte'
-  import VisibilityDots from '../components/VisibilityDots.svelte'
   import { onMount } from 'svelte'
   import { Chip, EnergyBars, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
-  import Visibility from '../components/partners/Visibility.svelte'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
-  import { LEVELS, type Visibility as Level } from '../lib/partners'
   import { hostCommand, inApp } from '@amp/api'
   import { Dialog, HoldButton, FIRST_ROWS, afterStage } from '@amp/kit'
   import { scans } from '../lib/scans.svelte'
@@ -322,7 +318,6 @@
     if (pressed) { pressed = false; return }
     if (picking) togglePick(s.id); else { selectedId = s.id; sheet = true }
   }
-  let bulkIds: string[] | null = $state(null)
   async function analysePicked() {
     const ids = [...picked]
     try { await call('genius', 'analyze', { ids, priority: 'normal' }); say(`Analysing ${ids.length.toLocaleString()} songs in the background`); stopPicking() }
@@ -340,22 +335,11 @@
   // The "Set up your library" guide above has its own Add a music folder; don't offer a second one.
   const setupShown = (() => { try { return localStorage.getItem('amp.librarySetup.hidden') !== '1' } catch { return true } })()
 
-  // Who can see songs (spec #57). Rows gain `visibility` when the library engine adds it.
-  const levelOf = (s: SongRow) => (s as SongRow & { visibility?: Level | null }).visibility ?? null
-  let defaultLevel: Level = $state('unlisted')
-  // The library's own default, so "Following the library default" names the real one.
-  call<{ visibility: Level }>('library', 'visibility_default', {}).then(d => { if (d?.visibility) defaultLevel = d.visibility }).catch(() => {})
-  let bulk = $state(false)
-  let bulkLevel: Level = $state('public')
-  // null = back to following the library default.
-  async function setLevel(ids: string[], visibility: Level | null) {
-    try {
-      await call('library', 'set_visibility', { ids, visibility })
-      for (const s of songs) if (ids.includes(s.id)) (s as SongRow & { visibility?: Level | null }).visibility = visibility
-      songs = [...songs]
-      const name = visibility ? LEVELS.find(l => l.id === visibility)?.name : `following the default (${LEVELS.find(l => l.id === defaultLevel)?.name})`
-      say(ids.length === 1 ? `Now ${name}` : `${ids.length.toLocaleString()} songs are now ${name}`)
-    } catch (e) { say(e instanceof EngineError && e.missing ? 'Saving who can see songs arrives with the next update.' : (e as Error).message) }
+  // Songs are always listed on the server; who sees lists and what's backed up is set in Remote › Profiles.
+
+  async function retryAnalysis(id: string) {
+    try { await call('genius', 'analyze', { ids: [id], priority: 'normal' }); say('Analysing it again in the background') }
+    catch (e) { say((e as Error).message) }
   }
 
   const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
@@ -365,7 +349,6 @@
     soon('Import playlist', 'the Playlists screen', true),
     soon('Download with the Downloader add-on', 'the Downloader add-on'),
     { label: 'Select songs…', hint: 'Or long-press a song', divider: true, onselect: () => startPicking() },
-    { label: 'Who can see these songs…', hint: 'Public, Unlisted or Private', onselect: () => { bulkIds = null; bulk = true } },
   ]
   const songItems = (s: SongRow): MenuItem[] => ([
     { label: 'Play now', onselect: () => { const ids = skips.playable(shown.map(x => x.id), s.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
@@ -385,7 +368,8 @@
         ? { label: `Sending to server… ${sending[s.id]}%`, divider: true, onselect: () => {} }
         : { label: 'Send to my server', hint: 'Your server keeps and analyses a copy', divider: true, onselect: () => void sendToServer([s.id]) },
     android && canSend && !isServer(s.id) ? { label: 'Check backup & free space…', onselect: () => void previewFiles([s.id], s.title) } : null,
-    soon('Send to DJ⚡Ai', 'the DJ engine'),
+    { label: 'Load on DJ deck A', onselect: () => run(call('dj', 'load', { deck: 'a', song: s.id }), 'Loaded on deck A') },
+    { label: 'Load on DJ deck B', onselect: () => run(call('dj', 'load', { deck: 'b', song: s.id }), 'Loaded on deck B') },
     soon('Re-analyze', 'Genius'),
     soon('Edit cues & energy', 'Genius'),
   ] as (MenuItem | null)[]).filter((x): x is MenuItem => !!x)
@@ -428,7 +412,7 @@
     {/if}
     {#if stats.songs}<PlayAllBar {query} onerror={say} />
       {#if !picking}<div class="bulk"><button class="amp-btn small" onclick={() => startPicking()}>Select songs…</button>
-        <span class="dim">Change who can see, skip, add to a playlist or analyse many songs at once. Tip: right-click or long-press a song.</span></div>{/if}
+        <span class="dim">Skip, add to a playlist or analyse many songs at once. Tip: right-click or long-press a song.</span></div>{/if}
     {/if}
   {/if}
 
@@ -464,8 +448,6 @@
                   <div><div class="title">{s.title}</div><div class="artist">{s.artist}{#if badges.has(s.id)}<span class="xfer"> · Backed up</span>{/if}{#if getting[s.id]}<span class="xfer"> · Saving {pctOf(s.id)}%</span>{:else if kept.has(s.id)}<span class="xfer"> · On this device</span>{:else if s.id in sending}<span class="xfer"> · Sending {sending[s.id]}%</span>{/if}</div></div>
                 </div>
               </td>
-              <td class="vis"><VisibilityDots value={levelOf(s)} inherited={defaultLevel} title={s.title}
-                onchange={v => void setLevel(picked.has(s.id) && picked.size > 1 ? [...picked] : [s.id], v)} /></td>
               <td class="skipcol">
                 <SkipSwitch id={s.id} title={s.title} />
               </td>
@@ -490,7 +472,6 @@
     <div class="pickbar" role="toolbar" aria-label="{picked.size} songs picked">
       <span class="count">{picked.size.toLocaleString()} picked</span>
       <button class="amp-btn small" onclick={() => (picked = new Set(shown.map(s => s.id)))}>All</button>
-      <button class="amp-btn small primary" disabled={!picked.size} onclick={() => { bulkIds = [...picked]; bulk = true }}>Who can see…</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={() => openPicker([...picked])}>Add to playlist…</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={() => { for (const id of picked) if (!skips.has(id)) skips.toggle(id); say(`${picked.size.toLocaleString()} songs are skipped in Play all and Shuffle`) }}>Skip</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={() => { for (const id of picked) if (skips.has(id)) skips.toggle(id); say(`${picked.size.toLocaleString()} songs play in Play all and Shuffle again`) }}>Don't skip</button>
@@ -533,16 +514,6 @@
   </div>
 </Dialog>
 
-<Dialog open={bulk} title="Who can see these songs?" onclose={() => (bulk = false)}>
-  {#if bulkIds}<p class="amp-help">Sets the {bulkIds.length.toLocaleString()} songs you picked.</p>{:else}
-  <p class="amp-help">Sets {shown.length.toLocaleString()} {shown.length === 1 ? 'song' : 'songs'}{query || device !== 'All devices' ? ' shown by your search and filter' : ''}.{total > songs.length ? ' Only the songs loaded on screen change; search to narrow it down first.' : ''}</p>{/if}
-  <Visibility value={bulkLevel} label="Visibility for these songs" onchange={v => (bulkLevel = v)} />
-  {#snippet actions()}
-    <button class="amp-btn" onclick={() => (bulk = false)}>Cancel</button>
-    {@const ids = bulkIds ?? shown.map(s => s.id)}
-    <button class="amp-btn primary" disabled={!ids.length} onclick={() => { bulk = false; setLevel(ids, bulkLevel); if (bulkIds) stopPicking() }}>Make {ids.length.toLocaleString()} {LEVELS.find(l => l.id === bulkLevel)?.name}</button>
-  {/snippet}
-</Dialog>
 
 {#if selected && status === 'ready'}
   {#if sheet}<button class="scrim" aria-label="Close song details" onclick={() => (sheet = false)}></button>{/if}
@@ -556,6 +527,14 @@
       <MenuButton label="Options for {selected.title}" title={selected.title} subtitle={subtitle(selected)}
         swatch={art(selected)} items={() => songItems(selected)} size={44} />
     </div>
+    {#if selected.analysis === 'failed'}
+      {@const why = (selected as SongRow & { analysis_error?: string | null }).analysis_error}
+      <div class="failbox" role="status">
+        <b>Analysis failed</b>
+        <span>{why ?? 'AMP Verse didn\'t record why. The next update says what went wrong.'}</span>
+        <button class="amp-btn small" onclick={() => retryAnalysis(selected!.id)}>Try again</button>
+      </div>
+    {/if}
     <div class="wave-box">
       <span class="note">{selected.analysis === 'waiting' ? 'Waveform and sections appear after analysis.' : 'Waveform loads with the Player engine.'}</span>
     </div>
@@ -564,10 +543,6 @@
         {#each { length: Math.min(8, selected.cues) } as _, i}<span style:background={padColors[i]}>{i + 1}</span>{/each}
       </div>
     {/if}
-    <div>
-      <div class="amp-label where">Who can see it</div>
-      <Visibility value={levelOf(selected)} inherited={defaultLevel} label="Who can see {selected.title}" onchange={v => setLevel([selected.id], v)} />
-    </div>
     <PartnerDiff song={selected.id} onimported={() => load()} {say} />
     <div>
       <div class="amp-label where">Where it is</div>
@@ -668,6 +643,9 @@
   .names { flex: 1; min-width: 0; }
   .names .artist { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .big-title { font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .failbox { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; border-radius: var(--amp-radius-md); background: color-mix(in srgb, var(--amp-danger, #e0473c) 12%, transparent); border: 1px solid color-mix(in srgb, var(--amp-danger, #e0473c) 40%, transparent); font-size: 13px; }
+  .failbox b { color: var(--amp-danger, #e0473c); }
+  .failbox span { color: var(--amp-text-soft); }
   .wave-box { background: var(--amp-field); border-radius: var(--amp-radius-md); padding: 12px; min-height: 120px; display: flex; align-items: center; justify-content: center; }
   .note { color: var(--amp-text-dim); font-size: 13px; text-align: center; }
   .pads { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -727,8 +705,7 @@
     .scrim { display: block; position: fixed; inset: 0; z-index: 59; border: 0; background: var(--amp-scrim); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
     table { min-width: 0; }
     /* Phone: title, skip and the menu. */
-    th:nth-child(2), td:nth-child(2), th:nth-child(n+4):nth-child(-n+9), td:nth-child(n+4):nth-child(-n+9) { display: none; }
-    th:nth-child(10), td:nth-child(10) { display: table-cell; }
+    th:nth-child(n+3):nth-child(-n+7), td:nth-child(n+3):nth-child(-n+7) { display: none; }
     /* Phone: Title, Skip, Analysis (icon only), menu; short header names. */
     .full { display: none; }
     .short { display: inline; }
