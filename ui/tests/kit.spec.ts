@@ -10,13 +10,18 @@ test('☰ menu is anchored to its button', async ({ page }) => {
   await expect(sheet).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Play now' })).toBeFocused()
 
+  // The sheet grows out of the button, so measure once it has settled (slow CI machines finish the animation late).
+  const gap = async () => {
+    const b = (await button.boundingBox())!, s = (await sheet.boundingBox())!
+    return Math.min(Math.abs(s.y - (b.y + b.height)), Math.abs(s.y + s.height - b.y))
+  }
+  // Below the button, or above it when there's no room below (the kit page grows as icons are added).
+  await expect.poll(gap, { timeout: 3000 }).toBeLessThan(24)
   const b = (await button.boundingBox())!
   const s = (await sheet.boundingBox())!
   const center = b.x + b.width / 2
   expect(s.x).toBeLessThan(center)
   expect(s.x + s.width).toBeGreaterThan(center)
-  // Below the button, or above it when there's no room below (the kit page grows as icons are added).
-  expect(Math.min(Math.abs(s.y - (b.y + b.height)), Math.abs(s.y + s.height - b.y))).toBeLessThan(24)
 
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
