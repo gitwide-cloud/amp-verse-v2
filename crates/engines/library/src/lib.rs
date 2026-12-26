@@ -972,16 +972,13 @@ impl LibraryEngine {
                     ..
                 } = self.shared_order.get_or_insert_with(|| {
                     use std::hash::{BuildHasher, RandomState};
-                    let (order, _) = search::indices(&self.index.library, &self.index.docs, "", "");
                     // Opaque generation identifier, never used for authorization.
                     let prefix = if scanning { catalog::SCANNING } else { "" };
                     let generation = format!("{prefix}{}", RandomState::new().hash_one(0_u64));
                     ratings::Order {
                         id: generation,
                         filtered: HashMap::new(),
-                        rows: order
-                            .into_iter()
-                            .map(|(i, _)| i)
+                        rows: (0..len)
                             .filter(|&i| self.index.privacy.shared(&self.index.locations[i]))
                             .collect(),
                         len,

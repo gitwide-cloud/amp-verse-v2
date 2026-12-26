@@ -622,6 +622,50 @@ async fn catalog_mixed_batch_only_checks_phone_files_and_rejects_malformed_sourc
 }
 
 #[tokio::test]
+async fn server_retries_completion_when_inbox_is_full() {
+    let (_dir, fake, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    fake.replies.lock().unwrap().extend([
+        (
+            "library.song".into(),
+            Outcome::error(ErrorCode::Timeout, "Fixture timeout"),
+        ),
+        (
+            "genius.complete".into(),
+            Outcome::error(ErrorCode::Busy, "Full"),
+        ),
+    ]);
+    g.enqueue(vec!["one".into()], Priority::Normal).unwrap();
+    g.schedule(&c);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "complete")
+        {
+            tokio::task::yield_now().await;
+        }
+        fake.replies
+            .lock()
+            .unwrap()
+            .insert("genius.complete".into(), Outcome::Ok(json!(true)));
+        g.task.take().unwrap().await.unwrap();
+    })
+    .await
+    .unwrap();
+    let calls = fake.calls.lock().unwrap();
+    let attempts: Vec<_> = calls.iter().filter(|r| r.method == "complete").collect();
+    assert!(attempts.len() >= 2);
+    assert_eq!(
+        attempts.first().unwrap().params,
+        attempts.last().unwrap().params
+    );
+}
+
+#[tokio::test]
 async fn reconcile_failed_worker_preserves_reason_and_advances_queue() {
     let (_dir, fake, c) = fixture();
     let mut g = Genius::new(Role::Server);
