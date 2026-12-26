@@ -1424,7 +1424,44 @@ impl Server {
                 lock(json!({"multicast":false}));
                 answer
             }
-            "control" | "admin" | "admin_unlock" | "admin_claim" | "unpair" if !self.host => {
+            "unpair" if !self.host => {
+                // Local removal must survive a restart even if the peer is offline.
+                let mut s = ctx.settings().get();
+                for field in ["peer", "remote", "controller", "admin_set", "server_name"] {
+                    s[field] = Value::Null;
+                }
+                ctx.settings().set(s)?;
+                let peer = self.peer.take();
+                let key = self.key.take();
+                self.media = Default::default();
+                self.admin_status = None;
+                self.has_acoustid_key = None;
+                self.poller = None;
+                self.sessions.clear();
+                self.attach_catalog(ctx);
+                let relay_ctx = ctx.clone();
+                tokio::spawn(async move {
+                    relay_ctx
+                        .ask("genius", "relay", json!({"paired":false}))
+                        .await;
+                });
+                let revoked = match (peer, key) {
+                    (Some(peer), Some(key)) if lan(peer.address.ip()) => {
+                        let packet = auth::sign(&key, &peer.device, m, json!({}), now());
+                        matches!(
+                            tokio::time::timeout(
+                                std::time::Duration::from_secs(2),
+                                transport::send(peer.address, &peer.certificate, packet)
+                            )
+                            .await,
+                            Ok(Ok(_))
+                        )
+                    }
+                    _ => false,
+                };
+                Ok(json!({"revoked":revoked}))
+            }
+            "control" | "admin" | "admin_unlock" | "admin_claim" if !self.host => {
                 let peer = self.peer.as_ref().ok_or_else(denied)?;
                 if !lan(peer.address.ip()) {
                     return Err(denied());
@@ -1433,24 +1470,7 @@ impl Server {
                 // Control credentials must never travel to an away-from-home fallback.
                 let packet = auth::sign(key, &peer.device, m, p, now());
                 let answer = transport::send(peer.address, &peer.certificate, packet).await?;
-                if m == "unpair" {
-                    let mut s = ctx.settings().get();
-                    for field in ["peer", "remote", "controller", "admin_set", "server_name"] {
-                        s[field] = Value::Null
-                    }
-                    ctx.settings().set(s)?;
-                    self.key = None;
-                    self.media = Default::default();
-                    self.peer = None;
-                    self.admin_status = None;
-                    self.has_acoustid_key = None;
-                    self.poller = None;
-                    self.sessions.clear();
-                    let ctx = ctx.clone();
-                    tokio::spawn(async move {
-                        ctx.ask("genius", "relay", json!({"paired":false})).await;
-                    });
-                } else if matches!(m, "admin_unlock" | "admin_claim") {
+                if matches!(m, "admin_unlock" | "admin_claim") {
                     self.admin_status = Some((std::time::Instant::now(), Value::Bool(true)));
                     self.sessions.insert(peer.device.clone());
                     relay(ctx);
