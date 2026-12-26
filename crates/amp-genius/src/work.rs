@@ -61,6 +61,26 @@ async fn run(
     } else {
         ask(ctx, "library", "song", json!({"id":id})).await?
     };
+    let shared = song["path"].as_str().is_some_and(|path| {
+        path.starts_with(r"\\?\UNC\") || (path.starts_with(r"\\") && !path.starts_with(r"\\?\"))
+    });
+    if shared {
+        let claim = ctx
+            .ask(
+                "library",
+                "apply_analysis",
+                json!({"id":id,"checkout":true}),
+            )
+            .await;
+        match claim {
+            Outcome::Ok(v) if v["checkout"] == "owned" => (),
+            Outcome::Ok(v) if v["checkout"] == "complete" => {
+                return Ok(json!({"checkout":"complete"}));
+            }
+            Outcome::Ok(v) if v["checkout"] == "busy" => return Ok(json!({"checkout":"busy"})),
+            _ => return Ok(json!({"checkout":"unavailable"})),
+        }
+    }
     let folder = song["path"]
         .as_str()
         .and_then(|s| std::path::Path::new(s).parent());
@@ -99,12 +119,18 @@ async fn run(
             return Err(failed());
         }
         scan["fingerprint"] = json!(fingerprint);
-        if role == Role::Desktop && ctx.settings().get()["paired"] == true || input.is_some() {
-            return Ok(json!({"identify":"offline"}));
+        let mut result =
+            if role == Role::Desktop && ctx.settings().get()["paired"] == true || input.is_some() {
+                json!({"identify":"offline"})
+            } else {
+                identify(ctx, role, id, &scan, false)
+                    .await
+                    .unwrap_or(json!({"identify":"offline"}))
+            };
+        if shared {
+            result["checkout"] = json!("owned");
         }
-        return Ok(identify(ctx, role, id, &scan, false)
-            .await
-            .unwrap_or(json!({"identify":"offline"})));
+        return Ok(result);
     }
     let quick: serde_json::Map<String, Value> = fields
         .as_object()
@@ -171,9 +197,10 @@ impl Genius {
                 .ask(
                     "library",
                     "apply_analysis",
-                    json!({"id":id,"state":"waiting"}),
+                    json!({"id":id,"state":"waiting","interrupt":true}),
                 )
                 .await;
+            Self::checkin(ctx, id).await;
         }
     }
     pub(super) fn schedule(&mut self, ctx: &Ctx) {
@@ -320,6 +347,16 @@ impl Genius {
             ctx.announce("genius.progress",json!({"id":id,"done":self.phone_done,"total":self.phone_done+self.jobs.len(),"state":state,"stage":state,"message":error,"code":code,"analysis_error":(!success).then_some(detail),"analysis_error_code":(!success).then_some(kind)}));
             return Ok(json!(success));
         }
+        if matches!(
+            p["data"]["checkout"].as_str(),
+            Some("busy" | "complete" | "unavailable")
+        ) {
+            ctx.announce(
+                "genius.progress",
+                json!({"id":id,"stage":p["data"]["checkout"]}),
+            );
+            return Ok(json!(true));
+        }
         let result = if p["data"].is_null() {
             let code = parse::<ErrorCode>(p["code"].clone()).unwrap_or(ErrorCode::Failed);
             Err(ApiError::new(
@@ -366,12 +403,24 @@ impl Genius {
             ctx.announce("genius.progress",json!({"id":id,"stage":"failed","operation":step,"code":err.code,"state":effective,"retryable":transient,"message":detail,"analysis_error":detail,"analysis_error_code":kind}));
             return Err(err);
         } else if stage == "identified" {
+            if p["data"]["checkout"] == "owned" {
+                job.stage = "deep".into();
+                self.jobs.insert(0, job);
+                return Ok(json!(true));
+            }
             job.stage = "deep".into();
             self.jobs.push(job);
             self.jobs
                 .sort_by_key(|j| (j.priority as u8, j.stage == "deep"));
+        } else if stage == "deep" {
+            Self::checkin(ctx, &id).await;
         }
         Ok(json!(true))
+    }
+    async fn checkin(ctx: &Ctx, id: &str) {
+        let _ = ctx
+            .ask("library", "apply_analysis", json!({"id":id,"checkin":true}))
+            .await;
     }
     pub(super) async fn merge(
         &mut self,

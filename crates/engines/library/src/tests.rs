@@ -1259,6 +1259,49 @@ async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
 }
 
 #[tokio::test]
+async fn shared_analysis_checkout_skips_busy_then_reuses_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("music");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("song.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut a = LibraryEngine::default();
+    let mut b = LibraryEngine::default();
+    for e in [&mut a, &mut b] {
+        e.start(ctx.clone()).await.unwrap();
+        call(e, &ctx, "add_folder", json!({"path":root})).await;
+        finish_scan(e, &ctx).await;
+    }
+    let id = a.index.locations[0].id.clone();
+    let request = |mut params: Value| {
+        params["id"] = json!(id);
+        Request {
+            id: 1,
+            engine: "library".parse().unwrap(),
+            method: "apply_analysis".into(),
+            origin: Origin::Engine {
+                engine: "genius".parse().unwrap(),
+            },
+            params,
+        }
+    };
+    let claim = || request(json!({"checkout":true}));
+    assert_eq!(a.run(claim(), &ctx).await.unwrap()["checkout"], "owned");
+    assert_eq!(b.run(claim(), &ctx).await.unwrap()["checkout"], "busy");
+    a.run(
+        request(json!({"state":"done","fields":{"bpm":{"value":120.0,"source":"deep"}}})),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    a.run(request(json!({"checkin":true})), &ctx).await.unwrap();
+    assert_eq!(b.run(claim(), &ctx).await.unwrap()["checkout"], "complete");
+    assert_eq!(b.index.library.tracks[0].preparation.bpm, Some(120.0));
+}
+
+#[tokio::test]
 async fn folder_visibility_controls_backup_page() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();
