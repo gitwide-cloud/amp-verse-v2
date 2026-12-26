@@ -17,7 +17,8 @@
     "linux-x64": "bin/linux-x64/podcasts"
   },
   "uses": {
-    "player": "*"
+    "player": "*",
+    "server": "*"
   },
   "exports": [
     {"name":"transcript_ready","params":{"type":"object","required":["episode","sha256","cues"]},"reply":{"type":"null"},"callers":["bookshelf"]},
@@ -119,6 +120,7 @@
     }
   ],
   "permissions": [
+    {"name":"library.read","why":"Sync podcast positions with your profile on the paired server."},
     {
       "name": "net.internet",
       "why": "Connect to the services selected by the user."

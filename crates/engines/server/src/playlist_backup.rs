@@ -315,7 +315,22 @@ impl Server {
         }
         Err(bad())
     }
-    pub(super) fn device_playlists(
+    pub(super) async fn register_snapshot(ctx: &Ctx, device: &str) -> Result<()> {
+        let snapshot = current(ctx, device)?
+            .into_iter()
+            .map(|d| {
+                json!({"id":format!("{device}:{}",d.id),"device":device,"name":d.name,
+                "kind":if d.kind=="crate"{"crate"}else{"playlist"},"visibility":d.visibility,
+                "count":if d.visibility=="public"{d.public_song_ids.len()}else{d.song_ids.len()}})
+            })
+            .collect::<Vec<_>>();
+        match ctx.ask("remote","profile_dispatch",json!({"method":"share_register","device":device,"params":{"device":device,"snapshot":snapshot}})).await{
+            Outcome::Ok(_)=>Ok(()),
+            Outcome::Error(e) if e.code==ErrorCode::NotInstalled=>Ok(()),
+            Outcome::Error(e)=>Err(e),
+        }
+    }
+    pub(super) async fn device_playlists(
         &mut self,
         ctx: &Ctx,
         viewer: Option<&str>,
@@ -355,12 +370,34 @@ impl Server {
         let mut items = vec![];
         let mut total = 0;
         for owner in owners {
-            let private = !all && viewer.is_none_or(|v| v == owner);
+            let policy = if let Some(v) = viewer.filter(|v| *v != owner) {
+                match ctx.ask("remote","profile_dispatch",json!({"method":"playlist_access","device":v,"params":{"owner_device":owner}})).await{
+                    Outcome::Ok(policy)=>policy,
+                    Outcome::Error(e) if e.code==ErrorCode::NotInstalled=>{
+                        profile_identity(ctx,v,&Value::Null).await?;
+                        json!({"mode":"public"})
+                    },
+                    Outcome::Error(e)=>return Err(e)
+                }
+            } else {
+                json!({"mode":"all"})
+            };
+            if !matches!(policy["mode"].as_str(), Some("all" | "public")) {
+                continue;
+            }
+            let private = !all && policy["mode"] == "all";
             for d in current(ctx, &owner)? {
-                if !private && d.visibility != "public" {
+                let key = format!("{owner}:{}", d.id);
+                let visibility = policy["overrides"][&key].as_str().unwrap_or(&d.visibility);
+                let granted = !all
+                    && visibility == "unlisted"
+                    && policy["grants"]
+                        .as_array()
+                        .is_some_and(|g| g.iter().any(|id| id == &key));
+                if !private && !granted && visibility != "public" {
                     continue;
                 }
-                let mut row = json!({"device":owner,"id":d.id,"kind":d.kind,"name":d.name,"visibility":d.visibility});
+                let mut row = json!({"device":owner,"id":d.id,"kind":d.kind,"name":d.name,"visibility":visibility});
                 if let Some(wanted) = wanted {
                     if d.id != wanted {
                         continue;
@@ -370,7 +407,7 @@ impl Server {
                         .as_ref()
                         .map(|l| digest(l.certificate.as_bytes()))
                         .unwrap_or_default();
-                    let local = if private {
+                    let local = if private || granted {
                         &d.song_ids
                     } else {
                         &d.public_song_ids
@@ -484,6 +521,7 @@ mod tests {
         }
         let own = host
             .device_playlists(&ctx, Some(&a), &json!({"id":"secret"}))
+            .await
             .unwrap();
         assert_eq!(own["local_ids"], json!(["a", "b", "a"]));
         assert_eq!(own["song_ids"], json!(["S1", null, "S1"]));

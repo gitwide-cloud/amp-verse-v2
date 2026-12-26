@@ -88,6 +88,12 @@ pub struct Sync {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub rating: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub rating_source: Option<String>,
     #[serde(default)]
     pub skip: bool,
     pub id: String,

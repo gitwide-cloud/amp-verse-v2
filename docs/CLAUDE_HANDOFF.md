@@ -2,6 +2,15 @@
 
 Read this with [ENGINE_API.md](ENGINE_API.md) and the linked issues. The decisions below reflect Pedro's latest instructions. Treat prospective features as design guidance. Check the active build's manifest before showing an action.
 
+## Household profiles in development (#301 and #303)
+
+These controls are being tested before signing. Refresh the profile list after each change. Never ask the phone to assert its device ID, role or admin status.
+
+- In Remote after pairing, call `remote.profiles {}`. Each row has `id, name, color, avatar_letter, visibility, me, can_view, role, child, counts, unlisted_count`. Linked device details, parents and limits can be absent. The row with `me: true` is the linked profile. Viewing another person does not relink the device.
+- Link with `remote.profile_link {profile, password?}`. Clear the password field on completion. Offer Sync after linking so the catalog reflects this person's limits. Do not cache passwords or show a successful link after a denial.
+- Server admin creates a profile with `remote.profile_create {name, child, color?}` returning `{id}`. Creating a child starts at All ages with unrated items off. Server admin methods are `profile_set_child {profile, child}`, `profile_set_parents {profile, parents: string[]}` and `profile_set_limits {profile, max_rating, allow_unrated}`. Use `all`, `teen`, `explicit` or `adult`. Only show these controls on the server admin page.
+- Use `playlists.list {as_profile}` or `remote.share_items {from_profile}`. Unlisted entries expose only id, name, kind and requested. Send `remote.share_request {kind,id,from_profile}` without a message. Owners call `remote.requests {status:"pending"}`, then `share_grant` or `share_decline` with the request ID in `{request}`. Refresh on completion. Private entries must stay hidden.
+
 ## What changed
 
 - Alpha 47, #213. In Addons.svelte, exclude `server` from `builtIn`. The client engine exists even when hosting is absent. Use `addons.list` for installation state. Offer Get when absent, Enable after explicit grants, and Open when running. Open calls `addons.open_server {}` to focus the desktop launcher. See ENGINE_API.md for the permission sequence. Test with a fresh desktop profile and verify that viewing the card leaves LAN sharing off.

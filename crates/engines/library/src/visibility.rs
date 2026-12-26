@@ -51,6 +51,8 @@ use std::fs;
 pub(super) struct Policy {
     pub default: Visibility,
     #[serde(default)]
+    pub ratings: HashMap<String, String>,
+    #[serde(default)]
     pub folders: HashMap<PathBuf, Visibility>,
     #[serde(default)]
     pub playlists: HashMap<String, Visibility>,
@@ -85,7 +87,7 @@ impl Policy {
     pub fn shared(&self, loc: &Location) -> bool {
         self.level(loc) != Visibility::Private
     }
-    fn save(&self, ctx: &Ctx) -> Result<(), ApiError> {
+    pub(super) fn save(&self, ctx: &Ctx) -> Result<(), ApiError> {
         let dir = ctx.data_dir();
         fs::create_dir_all(&dir).map_err(|_| failed())?;
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| failed())?;

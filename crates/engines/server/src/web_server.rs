@@ -252,7 +252,13 @@ impl Site {
             return forbidden();
         };
         if path.starts_with("/media/") {
-            return media::serve(&self.ctx, &parts.uri, h).await;
+            let Some(s) = self.session(&cookie, ip) else {
+                return forbidden();
+            };
+            let Ok(limits) = profile_limits(&self.ctx, &s.device).await else {
+                return forbidden();
+            };
+            return media::serve_for(&self.ctx, &parts.uri, h, limits).await;
         }
         if retire {
             if cookie.starts_with("browser:") {
@@ -313,7 +319,8 @@ impl Site {
                 }=>{
                     match event{
                         Ok(event) if event_allowed(&event.topic,&topics) && (!cookie.starts_with("browser:") || event.topic=="library.changed")=>{
-                            if self.session(cookie,ip).is_none(){break}
+                            let Some(session)=self.session(cookie,ip) else{break};
+                            if !matches!(event.topic.as_str(),"library.changed"|"playlists.changed"|"player.position") && !matches!(profile_limits(&self.ctx,&session.device).await,Ok(v) if v.is_null() || v["admin"]==true){continue}
                             let Ok(data)=serde_json::to_string(&Envelope::Announcement(public_event(event))) else{break};
                             if ws.send(Message::Text(data.into())).await.is_err(){break}
                         }
@@ -388,18 +395,43 @@ impl Site {
             return Outcome::Error(denied());
         }
         if member_allowed(engine, method) {
+            let guard = if engine == "library" {
+                None
+            } else {
+                match profile_media::Guard::check(&self.ctx, &s.device, engine, method, &req.params)
+                    .await
+                {
+                    Ok(g) => Some(g),
+                    Err(e) => return Outcome::Error(e),
+                }
+            };
             // Preserve the existing controller checks and Remote's narrow playback
             // method list. Native files and credentials are never parameters here.
             if matches!(engine, "dj" | "dj.ai") || (engine == "player" && method != "set_queue") {
-                return self.ctx.ask("remote","apply_control",json!({"ip":ip,"controller":true,"command":{"engine":engine,"method":method,"params":req.params}})).await;
+                let result=self.ctx.ask("remote","apply_control",json!({"ip":ip,"controller":true,"command":{"engine":engine,"method":method,"params":req.params}})).await;
+                return profile_media::project(&self.ctx, guard, method, result).await;
             }
-            let mut result = self.ctx.ask(engine, method, req.params).await;
+            let mut params = req.params;
+            if engine == "library" {
+                let limits = match profile_limits(&self.ctx, &s.device).await {
+                    Ok(v) => v,
+                    Err(e) => return Outcome::Error(e),
+                };
+                if params.is_null() {
+                    params = json!({});
+                }
+                let Some(fields) = params.as_object_mut() else {
+                    return Outcome::Error(bad());
+                };
+                fields.insert("_limits".into(), limits);
+            }
+            let mut result = self.ctx.ask(engine, method, params).await;
             if (engine, method) == ("library", "song")
                 && let Outcome::Ok(Value::Object(song)) = &mut result
             {
                 song.insert("path".into(), Value::String(String::new()));
             }
-            return result;
+            return profile_media::project(&self.ctx, guard, method, result).await;
         }
         if s.admin && admin_allowed(engine, method, &req.params) {
             return self.ctx.ask("server","web_admin",json!({"device":s.device,"ip":ip,"engine":engine,"method":method,"params":req.params})).await;
@@ -512,7 +544,27 @@ fn member_allowed(engine: &str, method: &str) -> bool {
             )
     )
 }
+pub(super) fn admin_profile(method: &str) -> bool {
+    matches!(
+        method,
+        "profiles"
+            | "profile_capabilities"
+            | "profile_create"
+            | "profile_link"
+            | "profile_unlink"
+            | "profile_rename"
+            | "profile_set_parents"
+            | "profile_set_child"
+            | "profile_set_limits"
+            | "profile_set_role"
+            | "profile_reset_password"
+            | "profile_remove"
+    )
+}
 fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
+    if engine == "remote" {
+        return admin_profile(method);
+    }
     if engine == "core" && !matches!(params["engine"].as_str(), Some("ui" | "player")) {
         return false;
     }
@@ -855,6 +907,10 @@ async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
     let control = fake.calls.lock().unwrap().pop().unwrap();
     assert_eq!(control.params["controller"], true);
     assert_eq!(control.params["command"]["method"], "play_next");
+    assert_eq!(
+        fake.calls.lock().unwrap().pop().unwrap().method,
+        "profile_dispatch"
+    );
     session.admin = true;
     fake.replies
         .lock()

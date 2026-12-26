@@ -22,6 +22,13 @@ impl Paired {
         name: String,
         selected: Option<&offline::Offline>,
     ) -> Result<Self, ApiError> {
+        if dir
+            .join(format!("catalog-{source}.blocked"))
+            .try_exists()
+            .unwrap_or(true)
+        {
+            return Err(ratings::denied());
+        }
         let file = std::fs::File::open(dir.join(format!("catalog-{source}.json")))
             .map_err(|_| failed())?;
         let mut out = Self {
@@ -85,6 +92,8 @@ impl Paired {
     fn row(&self, i: usize) -> SongRow {
         let t = &self.tracks[i];
         SongRow {
+            rating: t.rating.clone().unwrap_or_else(|| "unrated".into()),
+            rating_source: t.rating_source.clone().unwrap_or_else(|| "default".into()),
             visibility: None,
             skip: t.skip,
             artist: t.artist.clone(),
@@ -122,7 +131,7 @@ impl Paired {
     pub fn song(&self, id: &str) -> Option<Value> {
         let track = self.track(id)?;
         Some(json!({
-            "id": track.id, "title": track.title, "path": "", "size": track.size,
+            "rating":track.rating.as_deref().unwrap_or("unrated"),"rating_source":track.rating_source.as_deref().unwrap_or("default"),"id": track.id, "title": track.title, "path": "", "size": track.size,
             "tags": { "title": track.title, "artist": track.artist },
             "cues": [],
             "preparation": { "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }

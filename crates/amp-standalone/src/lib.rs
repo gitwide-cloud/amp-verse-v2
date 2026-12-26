@@ -266,7 +266,7 @@ async fn start(
     let core = Core::new(dir)?;
     let (calls, calls_rx) = mpsc::channel(32);
     for (engine, methods) in [
-        ("server", "bookshelf"),
+        ("server", "bookshelf podcast_state"),
         ("bookshelf", "made_folder add_made"),
         ("podcasts", podcast_cues::METHOD),
         ("lab", "filters"),
