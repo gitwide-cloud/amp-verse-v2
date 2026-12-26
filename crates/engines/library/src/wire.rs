@@ -37,6 +37,9 @@ pub struct Rescan {
 pub struct Songs {
     #[ts(optional)]
     #[schemars(skip)]
+    pub device: Option<String>,
+    #[ts(optional)]
+    #[schemars(skip)]
     pub skip: Option<bool>,
     #[ts(optional)]
     pub query: Option<String>,

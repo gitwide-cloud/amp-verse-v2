@@ -98,20 +98,18 @@ pub(super) async fn sync_from(
             || page
                 .songs
                 .iter()
-                .any(|row| row.id.is_empty() || !ids.insert(row.id.clone()))
+                .any(|row| row.id.is_empty() || row.id.len() > 256 || !ids.insert(row.id.clone()))
         {
             return Err(failed());
         }
-        // Preview only a validated page from the still-paired server. This never
-        // publishes the temporary file or replaces a complete catalog on disk.
-        if offset == 0
-            && page.next_offset.is_some()
+        // Publish validated rows in memory while keeping the disk snapshot atomic.
+        if page.next_offset.is_some()
             && let Some((generation, name)) = attachment
         {
             ctx.ask(
                 "library",
                 "publish_catalog",
-                json!({"generation":generation,"source":source,"name":name,"preview":page.songs}),
+                json!({"generation":generation,"source":source,"name":name,"offset":offset,"revision":page.revision,"preview":page.songs}),
             )
             .await;
         }

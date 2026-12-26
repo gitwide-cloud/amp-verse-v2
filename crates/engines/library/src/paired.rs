@@ -93,7 +93,7 @@ impl Paired {
         out.append(tracks, None)?;
         Ok(out)
     }
-    fn append(
+    pub(super) fn append(
         &mut self,
         tracks: Vec<CatalogTrack>,
         selected: Option<&offline::Offline>,
@@ -119,6 +119,9 @@ impl Paired {
             self.tracks.push(track);
         }
         Ok(())
+    }
+    pub(super) fn len(&self) -> usize {
+        self.tracks.len()
     }
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
@@ -191,6 +194,7 @@ impl Paired {
     }
     pub fn songs(&self, index: &Index, p: Songs) -> Result<Value, ApiError> {
         let Songs {
+            device,
             offset,
             limit,
             query,
@@ -203,7 +207,13 @@ impl Paired {
         let query = query.unwrap_or_default();
         let sort = sort.unwrap_or_default();
         let n = index.docs.len();
-        if query.is_empty() && sort.is_empty() && skip.is_none() && self.copies.is_empty() {
+        let copies: std::collections::HashSet<_> = self.copies.values().collect();
+        if query.is_empty()
+            && sort.is_empty()
+            && skip.is_none()
+            && self.copies.is_empty()
+            && device.is_none()
+        {
             let total = n + self.tracks.len();
             // Keep the first server row visible beside local music, even across page boundaries.
             let songs = (offset..offset.saturating_add(limit).min(total))
@@ -234,6 +244,18 @@ impl Paired {
             .chain(&self.docs)
             .enumerate()
             .filter_map(|(i, d)| {
+                if let Some(label) = device.as_deref() {
+                    let local = label == index.device_label();
+                    let server = label == self.name;
+                    let visible = if i < n {
+                        local || (server && copies.contains(&index.locations[i].id))
+                    } else {
+                        server || (local && self.saved.contains(&self.tracks[i - n].id))
+                    };
+                    if !visible {
+                        return None;
+                    }
+                }
                 let score = matcher.score(d)?;
                 let skipped = if i < n {
                     index.skipped.contains(&index.locations[i].id)
@@ -291,7 +313,6 @@ impl Paired {
             })
         });
         let total = hits.len();
-        let copies: std::collections::HashSet<_> = self.copies.values().collect();
         let songs = hits
             .into_iter()
             .skip(offset)
@@ -317,7 +338,7 @@ impl Paired {
 
 impl LibraryEngine {
     pub(super) fn replace_catalog(&mut self, ctx: &Ctx, remote: Paired) {
-        self.catalog_preview = false;
+        self.catalog_preview = None;
         if !remote.source.is_empty() {
             self.catalog_denied = false;
         }
@@ -430,7 +451,7 @@ impl LibraryEngine {
         }
         self.generation = self.generation.wrapping_add(1);
         self.cached_pages = Default::default();
-        self.catalog_preview = false;
+        self.catalog_preview = None;
         self.paired = Default::default();
         ctx.announce(
             "library.changed",
