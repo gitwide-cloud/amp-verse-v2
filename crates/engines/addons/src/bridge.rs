@@ -422,6 +422,16 @@ pub(crate) async fn connect_package(
 /// Quick failures in a row before an add-on is left unavailable.
 const RESTARTS: u32 = 5;
 
+// The standalone server only has its local shelf. Asking the add-on for a
+// second one would call back into Server while it may be waiting for share.
+fn local_shelf_reply(core: &Core, id: &str, method: &str, params: &Value) -> Option<Outcome> {
+    (core.is_server_profile()
+        && id == "bookshelf"
+        && method == "server_list"
+        && params["as_profile"].is_null())
+    .then_some(Outcome::Ok(Value::Null))
+}
+
 async fn serve(
     core: &Core,
     id: &EngineId,
@@ -449,6 +459,10 @@ async fn serve(
             }
             call=calls.recv(),if pending.is_none()=>{
                 let Some((mut req,reply))=call else{break};
+                if let Some(result) = local_shelf_reply(core, id.as_str(), &req.method, &req.params) {
+                    let _ = reply.send(result);
+                    continue;
+                }
                 serial+=1;
                 req.id=serial;
                 deadline.as_mut().reset(tokio::time::Instant::now()+Duration::from_millis(timeout_ms(id.as_str(),&req.method)));
@@ -502,6 +516,31 @@ async fn serve(
         }
     }
     Ok(())
+}
+
+#[test]
+fn only_server_hosts_skip_the_redundant_remote_shelf() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Core::with_host(dir.path().into(), Edition::Server, true).unwrap();
+    let client = Core::with_host(dir.path().into(), Edition::Server, false).unwrap();
+    let get = |c: &Core, id, m| local_shelf_reply(c, id, m, &Value::Null);
+    assert!(matches!(
+        get(&server, "bookshelf", "server_list"),
+        Some(Outcome::Ok(Value::Null))
+    ));
+    assert!(get(&client, "bookshelf", "server_list").is_none());
+    assert!(get(&server, "bookshelf", "list").is_none());
+    assert!(get(&server, "bookshelf", "share").is_none());
+    assert!(get(&server, "other", "server_list").is_none());
+    assert!(
+        local_shelf_reply(
+            &server,
+            "bookshelf",
+            "server_list",
+            &serde_json::json!({"as_profile":"other"})
+        )
+        .is_none()
+    );
 }
 
 #[test]

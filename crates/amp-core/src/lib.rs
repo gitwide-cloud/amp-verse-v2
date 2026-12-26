@@ -119,6 +119,10 @@ impl Core {
             output: Mutex::default(),
         })))
     }
+    pub fn is_server_profile(&self) -> bool {
+        self.0.server_profile
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Announcement> {
         self.0.bus.subscribe()
     }
