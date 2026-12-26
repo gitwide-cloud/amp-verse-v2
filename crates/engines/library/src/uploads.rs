@@ -8,7 +8,9 @@ impl LibraryEngine {
         method: &str,
         p: &Value,
     ) -> Result<Value, ApiError> {
-        let root = if method == "receive_download" {
+        let root = if method == "watched_download" {
+            PathBuf::from(p["folder"].as_str().ok_or_else(bad)?)
+        } else if method == "receive_download" {
             ctx.data_dir().join("inbox")
         } else {
             ctx.data_dir()
@@ -16,7 +18,12 @@ impl LibraryEngine {
                 .ok_or_else(bad)?
                 .join("server/received-music")
         };
-        let folder = root.canonicalize().map_err(|_| missing())?;
+        let canonical = root.canonicalize().map_err(|_| missing())?;
+        let folder = if method == "watched_download" {
+            root
+        } else {
+            canonical.clone()
+        };
         let name = p["file"]
             .as_str()
             .filter(|s| !s.contains(['/', '\\', ':']) && !s.starts_with('.'))
@@ -54,7 +61,7 @@ impl LibraryEngine {
         }
         if self.book_roots.contains(&path)
             || !self.folders.contains_key(&folder)
-            || path.canonicalize().map_err(|_| missing())? != path
+            || path.canonicalize().map_err(|_| missing())? != canonical.join(name)
         {
             return Err(bad());
         }

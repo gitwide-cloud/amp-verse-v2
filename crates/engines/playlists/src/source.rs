@@ -236,12 +236,61 @@ pub(super) async fn handle(ctx: &Ctx, req: &Request) -> Result<Value> {
     ctx.announce("playlists.changed", Changed { id: id.clone() });
     Ok(json!({"id":id,"file":file,"songs":rows.len()}))
 }
+// A folder delivery can precede its Library scan. Only bind paths that Library has indexed.
+pub(super) async fn link_indexed(ctx: &Ctx) {
+    let cfg = ctx.settings().get();
+    let mut pending = std::collections::BTreeMap::new();
+    if let Some(lists) = cfg["source_lists"].as_object() {
+        for (id, receipt) in lists {
+            if cfg["crates"][id].is_null() {
+                continue;
+            }
+            for row in receipt["rows"].as_array().into_iter().flatten() {
+                if let (Some(key), Some(path)) = (row["key"].as_str(), row["pending_path"].as_str())
+                {
+                    pending.insert(key, path);
+                }
+            }
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+    let paths: Vec<_> = pending.values().collect();
+    if let Ok(result) = ask(ctx, "library", "ids_for_paths", json!({"paths":paths})).await
+        && let Some(ids) = result["ids"].as_array()
+        && ids.len() == pending.len()
+    {
+        let found: std::collections::HashMap<_, _> = pending
+            .keys()
+            .copied()
+            .zip(ids)
+            .filter(|(_, id)| id.is_string())
+            .map(|(key, id)| (key, json!({"id":id})))
+            .collect();
+        if !found.is_empty() {
+            let _ = apply_arrivals(ctx, &found);
+        }
+    }
+}
+
 pub(super) fn source_arrived(ctx: &Ctx, params: Value) -> Result<Value> {
     let track = params["key"].as_str().ok_or_else(bad)?;
-    let song = params["id"]
+    if !params["id"]
         .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 512)
-        .ok_or_else(bad)?;
+        .is_some_and(|s| !s.is_empty() && s.len() <= 512)
+        && !params["path"]
+            .as_str()
+            .is_some_and(|s| s.len() <= 4096 && Path::new(s).is_absolute())
+    {
+        return Err(bad());
+    }
+    apply_arrivals(
+        ctx,
+        &std::collections::HashMap::from([(track, params.clone())]),
+    )
+}
+fn apply_arrivals(ctx: &Ctx, arrivals: &std::collections::HashMap<&str, Value>) -> Result<Value> {
     let mut cfg = ctx.settings().get();
     let mut updates = Vec::new();
     if let Some(lists) = cfg["source_lists"].as_object() {
@@ -250,10 +299,12 @@ pub(super) fn source_arrived(ctx: &Ctx, params: Value) -> Result<Value> {
                 continue;
             }
             let mut rows = receipt["rows"].as_array().ok_or_else(failed)?.clone();
-            if !rows
-                .iter()
-                .any(|row| row["key"] == track && row["id"].is_null())
-            {
+            if !rows.iter().any(|row| {
+                row["id"].is_null()
+                    && row["key"]
+                        .as_str()
+                        .is_some_and(|key| arrivals.contains_key(key))
+            }) {
                 continue;
             }
             let saved = rows
@@ -271,8 +322,18 @@ pub(super) fn source_arrived(ctx: &Ctx, params: Value) -> Result<Value> {
                 continue;
             }
             for row in &mut rows {
-                if row["key"] == track && row["id"].is_null() {
-                    row["id"] = json!(song);
+                if row["id"].is_null()
+                    && row["key"]
+                        .as_str()
+                        .is_some_and(|key| arrivals.contains_key(key))
+                {
+                    let entry = &arrivals[row["key"].as_str().ok_or_else(bad)?];
+                    if entry["path"].is_string() {
+                        row["pending_path"] = entry["path"].clone();
+                    } else {
+                        row["id"] = entry["id"].clone();
+                        row.as_object_mut().ok_or_else(bad)?.remove("pending_path");
+                    }
                 }
             }
             updates.push((id.clone(), rows));
@@ -286,7 +347,13 @@ pub(super) fn source_arrived(ctx: &Ctx, params: Value) -> Result<Value> {
             .iter()
             .filter_map(|r| r["id"].as_str().map(|id| Entry::Song { id: id.into() }))
             .collect::<Vec<_>>();
-        cfg["crates"][id]["info"]["entries"] = json!(entries);
+        let info = &mut cfg["crates"][id]["info"];
+        let added = entries
+            .len()
+            .saturating_sub(info["entries"].as_array().map_or(0, Vec::len));
+        info["total"] = json!(entries.len());
+        info["remaining"] = json!(info["remaining"].as_u64().unwrap_or_default() + added as u64);
+        info["entries"] = json!(entries);
         cfg["source_lists"][id]["rows"] = json!(rows);
     }
     ctx.settings().set(cfg)?;
@@ -379,6 +446,24 @@ mod tests {
                 .len(),
             3
         );
+        let path = profile.path().join("tone5.mp3");
+        source_arrived(
+            &c,
+            json!({"path":path,"key":legacy_id("Offline tones https://audio.invalid/5")}),
+        )
+        .unwrap();
+        fake.replies.lock().unwrap().insert(
+            "library.ids_for_paths".into(),
+            Outcome::Ok(json!({"ids":[null]})),
+        );
+        link_indexed(&c).await;
+        assert_eq!(wanted(&c).unwrap().as_array().unwrap().len(), 2);
+        fake.replies.lock().unwrap().insert(
+            "library.ids_for_paths".into(),
+            Outcome::Ok(json!({"ids":["5"]})),
+        );
+        link_indexed(&c).await;
+        assert_eq!(wanted(&c).unwrap().as_array().unwrap().len(), 1);
         for n in [5, 2] {
             source_arrived(&c,json!({"id":format!("{n}"),"key":legacy_id(&format!("Offline tones https://audio.invalid/{n}"))})).unwrap();
         }

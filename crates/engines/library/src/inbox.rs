@@ -172,6 +172,17 @@ impl LibraryEngine {
         ) {
             return Err(bad());
         }
+        if let Some(root) = p.get("watched_folder") {
+            let folder = self.folder(root.as_str().ok_or_else(bad)?)?;
+            if self.book_roots.contains(&folder) {
+                return Err(bad());
+            }
+            return self.upload_change(
+                ctx,
+                "watched_download",
+                &json!({"folder":folder,"file":name}),
+            );
+        }
         let profile = ctx.data_dir().canonicalize().map_err(|_| missing())?;
         let folder = profile.join("inbox");
         if self.book_roots.contains(&folder)

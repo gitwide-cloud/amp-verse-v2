@@ -1460,6 +1460,29 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
 }
 
 #[tokio::test]
+async fn watched_download_registers_once_only_in_a_music_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("music");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("tone.wav"), tone(440.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), temp.path().to_owned());
+    let mut engine = LibraryEngine::default();
+    let params = json!({"path":"tone.wav","watched_folder":folder});
+    assert!(engine.receive_download(&c, params.clone()).await.is_err());
+    engine
+        .folders
+        .insert(folder.clone(), folder.to_string_lossy().into_owned());
+    let first = engine.receive_download(&c, params.clone()).await.unwrap();
+    assert_eq!(first, engine.receive_download(&c, params).await.unwrap());
+    assert_eq!(engine.index.locations.len(), 1);
+    assert_eq!(
+        first["id"],
+        data::song_registry::legacy_id(&folder.join("tone.wav").to_string_lossy())
+    );
+}
+
+#[tokio::test]
 async fn staged_download_registers_and_is_pending_across_restart() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

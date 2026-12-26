@@ -725,6 +725,11 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     if matches!(req.method.as_str(), "preview_source" | "import_source") {
         return source::handle(ctx, &req).await;
     }
+    if matches!(req.method.as_str(), "list" | "get" | "play")
+        && matches!(req.origin, Origin::LocalUi)
+    {
+        source::link_indexed(ctx).await;
+    }
     if req.method == "source_arrived" && matches!(req.origin, Origin::LocalUi) {
         return source::source_arrived(ctx, req.params);
     }

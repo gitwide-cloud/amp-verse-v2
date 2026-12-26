@@ -198,7 +198,15 @@ impl Queue {
             .find(|i| i.record.id == u64::from(job))?
             .record
             .spec;
-        if spec.destination != Some(crate::Destination::Library) || spec.urls.len() != 1 {
+        if !matches!(
+            spec.destination,
+            Some(
+                crate::Destination::Library
+                    | crate::Destination::Folder
+                    | crate::Destination::Downloads
+            )
+        ) || spec.urls.len() != 1
+        {
             return None;
         }
         use sha2::{Digest, Sha256};
