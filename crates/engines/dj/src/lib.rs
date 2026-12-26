@@ -50,8 +50,10 @@ async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, Api
         Outcome::Error(e) => return Err(e),
     };
     let path = data["path"].as_str().ok_or_else(failed)?.to_owned();
-    let samples = if path.is_empty() && song.starts_with("server:") {
-        paired::decode(ctx, &song).await?
+    // Android DJ has its own UID. Only the host can open Library files and offline copies.
+    let local = !path.is_empty();
+    let samples = if cfg!(target_os = "android") || (!local && song.starts_with("server:")) {
+        paired::decode(ctx, &song, local).await?
     } else {
         tokio::task::spawn_blocking(move || amp_pcm::decode(std::path::Path::new(&path)))
             .await
