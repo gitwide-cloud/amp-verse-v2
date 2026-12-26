@@ -7,6 +7,7 @@
   import SmartEditor, { type Smart } from '../components/SmartEditor.svelte'
   import { librarySongs, markSeen, newSongIds, scoreSuggestions } from '../lib/suggest'
   import CrateSettings, { type AutoReset } from '../components/CrateSettings.svelte'
+  import PeopleLists from '../components/PeopleLists.svelte'
 
   type Kind = 'playlist' | 'smart' | 'crate'
   interface Summary { id: string, name: string, smart: boolean, folder: string, kind?: Kind }
@@ -296,6 +297,7 @@
       <SearchField bind:value={query} placeholder="Find a playlist" label="Find a playlist" />
       <button class="amp-btn primary" aria-haspopup="dialog" onclick={() => { nameField = ''; dialog = 'choose' }}>+ New</button>
     </div>
+    <PeopleLists />
     {#if status === 'missing'}
       <p class="calm">The Playlists engine isn't in this build.</p>
     {:else if status === 'slow'}
