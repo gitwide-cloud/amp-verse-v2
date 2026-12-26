@@ -20,7 +20,7 @@
               <span class="num">{n}</span>
               <div class="names">
                 <b>{d ? info?.title ?? (s?.song ? 'Loading…' : 'Empty') : 'Empty'}</b>
-                <span>{d && s?.song ? `${s.bpm ? Math.round(s.bpm * s.rate) : '–'} · ${info?.key ?? '–'} · −${time(Math.max(0, s.duration - s.seconds))}` : d ? '—' : 'Comes with the DJ engine update'}</span>
+                <span>{d && s?.song ? `${s.bpm ? Math.round(s.bpm * s.rate) : '–'} · ${info?.key ?? '–'} · −${time(Math.max(0, s.duration - s.seconds))}` : '—'}</span>
               </div>
               {#if d}<span class="slot">IN {d.toUpperCase()}</span>{/if}
             </div>

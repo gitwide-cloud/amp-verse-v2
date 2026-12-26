@@ -105,7 +105,7 @@
       ? await act(() => call('remote', 'device_rename', { device: device.id, name }), `Renamed to ${name}.`)
       : await act(() => call('remote', 'profile_rename', { profile: profile.id, name }), `Profile renamed to ${name}.`)
     if (ok) { dialog = null; renaming = null }
-    else if (device && /unknown|not found|not implemented/i.test(note)) note = 'Renaming devices arrives with the next server update.'
+    else if (device && /not implemented|not installed/i.test(note)) note = 'Renaming devices needs the latest AMP Verse on this device and your server.'
   }
   async function create() {
     const name = nameField.trim(); if (!name) return

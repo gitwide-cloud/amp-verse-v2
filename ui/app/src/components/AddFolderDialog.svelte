@@ -55,7 +55,7 @@
       sharePass = ''; share = null
       await retry?.()
     } catch (e) {
-      shareError = e instanceof EngineError && e.code === 'not_implemented' ? (e as Error).message || 'Mount the share on the server first.' : (e as Error).message
+      shareError = e instanceof EngineError && e.missing ? (e as Error).message || 'Mount the share on the server first.' : (e as Error).message
     } finally { shareBusy = false; sharePass = '' }
   }
 
@@ -81,7 +81,7 @@
       if (needsSignIn(e, () => go(to), to)) return
       const missing = e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'bad_params' || (e.code === 'not_found' && !to))
       const blocked = e instanceof EngineError && (e.code === 'denied' || /permission|denied/i.test(e.message))
-      browseNote = missing ? 'Browsing arrives with the next update. Type the path for now.'
+      browseNote = missing ? 'Browsing needs the latest AMP Verse on this device and your server. Type the path for now.'
         : blocked && android ? 'AMP Verse isn\'t allowed to read that folder yet. On the phone open Settings → Apps → AMP Verse → Permissions → Music and audio, choose Allow, then try again.'
         : blocked ? 'AMP Verse isn\'t allowed to read that folder.'
         : (e as Error).message
@@ -114,7 +114,7 @@
     finding = true; found = null; browseNote = ''
     try { found = (await call<{ folders: Found[] }>('library', 'find_music')).folders }
     catch (e) {
-      browseNote = e instanceof EngineError && e.code === 'not_implemented' ? 'Finding music by itself arrives with the next update. Use Browse for now.' : (e as Error).message
+      browseNote = e instanceof EngineError && e.missing ? 'Finding music by itself needs the latest AMP Verse on this device and your server. Use Browse for now.' : (e as Error).message
     } finally { finding = false }
   }
   async function addFound(f: Found) {
