@@ -224,9 +224,9 @@ pub(super) async fn handle(ctx: &Ctx, req: &Request) -> Result<Value> {
             ));
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "android"))]
     let root = ctx.data_dir().join("Downloads");
-    #[cfg(not(test))]
+    #[cfg(not(any(test, target_os = "android")))]
     let root = dirs::download_dir().ok_or_else(missing)?;
     let file = publish(&root, &title, body, receipt)?;
     set_entries(&mut cfg, &id, &title, &rows);

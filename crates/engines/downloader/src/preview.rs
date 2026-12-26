@@ -114,7 +114,10 @@ fn preview(
         });
     }
     if tracks.is_empty() {
-        return Err(bad());
+        return Err(ApiError::new(
+            ErrorCode::BadParams,
+            "The source returned no available songs.",
+        ));
     }
     let reply = json!(ResolvedList {
         provider: provider.into(),

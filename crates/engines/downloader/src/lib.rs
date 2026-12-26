@@ -41,6 +41,16 @@ impl PreferredStream {
         }
     }
 }
+fn valid_link(registry: &provider::Registry, name: &str, link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.fragment().is_none()
+            && registry.find(&u).is_ok_and(|v| v.name() == name)
+    })
+}
+mod imports;
 mod m3u;
 mod preview;
 pub use preview::{Resolve, ResolvedList, ResolvedTrack};
@@ -127,6 +137,7 @@ pub struct Job {
 }
 #[derive(Default)]
 pub struct Downloader {
+    imports: imports::Imports,
     cleanup: tokio::task::JoinSet<()>,
     providers: Option<PathBuf>,
     pending: Option<source::Snapshot>,
@@ -143,6 +154,9 @@ impl Downloader {
         self.queue.jobs()
     }
     async fn run(&mut self, m: &str, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
+        if m == "imports" {
+            return Ok(self.imports.recent());
+        }
         if m == "read_completed" {
             let request: ReadCompleted = parse(p)?;
             let (path, transfer_id) = self
@@ -282,15 +296,7 @@ impl Downloader {
             .iter()
             .find(|v| v.name() == name)
             .ok_or_else(bad)?;
-        let valid = |link: &str| {
-            url::Url::parse(link).is_ok_and(|u| {
-                u.scheme() == "https"
-                    && u.username().is_empty()
-                    && u.password().is_none()
-                    && u.fragment().is_none()
-                    && registry.find(&u).is_ok_and(|v| v.name() == name)
-            })
-        };
+        let valid = |link: &str| valid_link(&registry, name, link);
         match m {
             "resolve" | "import_playlist" => {
                 let url = p["url"].as_str().ok_or_else(bad)?;
@@ -306,8 +312,18 @@ impl Downloader {
                 if !selected.streams().contains(&stream) {
                     return Err(bad());
                 }
+                if m == "import_playlist" {
+                    let source = selected.clone();
+                    let link = url.to_owned();
+                    let read = async move {
+                        let valid = |link: &str| valid_link(&registry, source.name(), link);
+                        preview::resolve(&source, &link, valid, stream).await
+                    };
+                    return self.imports.begin(ctx, name, url, read, &mut self.cleanup);
+                }
                 let list = preview::resolve(selected, url, valid, stream).await?;
-                m3u::call(ctx, list, url, m == "import_playlist").await
+                self.imports.remember(name, url, &list);
+                m3u::preview(ctx, list, url).await
             }
             "search" => {
                 let q = parse::<Search>(p.clone())?.query;
@@ -479,10 +495,15 @@ impl Engine for Downloader {
                 },
                 MethodSpec::local("download"),
                 MethodSpec::local("queue"),
+                MethodSpec::local("imports"),
                 MethodSpec::local("read_completed"),
                 MethodSpec::local("cancel"),
             ],
-            topics: vec!["downloader.queue".into(), "downloader.providers".into()],
+            topics: vec![
+                "downloader.queue".into(),
+                "downloader.providers".into(),
+                "downloader.import_progress".into(),
+            ],
             module: Some("downloader".parse().unwrap()),
             topic_permissions: Default::default(),
             depends_on: vec![],

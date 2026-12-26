@@ -29,7 +29,11 @@ fn official_topics(id: &str) -> &'static [&'static str] {
     match id {
         "bookshelf" => &BOOK_TOPICS,
         "lab" => &["lab.job", "lab.stems"],
-        "downloader" => &["downloader.providers", "downloader.queue"],
+        "downloader" => &[
+            "downloader.providers",
+            "downloader.queue",
+            "downloader.import_progress",
+        ],
         _ => &[],
     }
 }

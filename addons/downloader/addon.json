@@ -102,6 +102,12 @@
       "callers": []
     },
     {
+      "name": "imports",
+      "params": {"type":"object"},
+      "reply": {"type":"array"},
+      "callers": []
+    },
+    {
       "name": "import_playlist",
       "params": { "type":"object","required":["provider","url"],"properties":{"audio_stream":{"enum":["auto","aac","opus","mp3"]},"provider":{"type":"string"},"url":{"type":"string","maxLength":4096}}},
       "reply": {"type":"object"},

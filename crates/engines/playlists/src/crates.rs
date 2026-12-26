@@ -223,9 +223,14 @@ pub(super) async fn dispatch(
                     .skip(page.offset.unwrap_or(0))
                     .take(page.limit.unwrap_or(usize::MAX))
                     .collect::<Vec<_>>();
-                return Ok(
-                    json!({"playlist":c.summary,"options":options,"filters":[],"crate":c.info,"song_ids":song_ids,"total":total}),
-                );
+                let mut details = json!({"playlist":c.summary,"options":options,"filters":[],"crate":c.info,"song_ids":song_ids,"total":total});
+                if audience.is_none() && id.starts_with("crate:source-") {
+                    let settings = ctx.settings().get();
+                    if let Some(rows) = settings["source_lists"][&id]["rows"].as_array() {
+                        details["wanted"]=json!(rows.iter().enumerate().filter(|(_,r)|r["id"].is_null()).map(|(i,r)|json!({"position":i,"label":r["label"],"seconds":r["seconds"]})).collect::<Vec<_>>());
+                    }
+                }
+                return Ok(details);
             }
             if id.starts_with("crate:source-") {
                 if songs.is_empty() {

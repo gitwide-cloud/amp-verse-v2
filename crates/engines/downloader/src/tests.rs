@@ -681,3 +681,42 @@ async fn upload_limits_and_expiry() {
     dl.run("upload_source", start, &ctx).await.unwrap();
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 }
+#[tokio::test]
+async fn cached_import_is_immediate_and_never_rereads_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("downloader".parse().unwrap(), dir.path().into());
+    core.replies.lock().unwrap().insert(
+        "playlists.import_source".into(),
+        Outcome::Ok(json!({"id":"playlist-77"})),
+    );
+    let mut dl = Downloader::default();
+    let url = "https://audio.invalid/list";
+    let list = json!({"provider":"Fixture","title":"Mix","tracks":(0..77).map(|i| json!({"title":format!("Track {i}"),"item":format!("https://audio.invalid/{i}")})).collect::<Vec<_>>()});
+    dl.imports.remember("Fixture", url, &list);
+    let job = dl
+        .imports
+        .begin(
+            &ctx,
+            "Fixture",
+            url,
+            async { panic!("resolved twice") },
+            &mut dl.cleanup,
+        )
+        .unwrap();
+    assert_eq!(job["name"], "Mix");
+    assert!(core.calls.lock().unwrap().is_empty());
+    dl.cleanup.join_next().await.unwrap().unwrap();
+    let recent = dl.run("imports", json!({}), &ctx).await.unwrap();
+    assert_eq!(recent[0]["playlist"], "playlist-77");
+    assert_eq!(recent[0]["done"], 77);
+    assert_eq!(
+        core.events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.data["step"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["reading", "matching", "saving", "done"]
+    );
+}
