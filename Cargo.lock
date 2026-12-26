@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "amp-android"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "amp-desktop"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-api",
  "amp-common",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-bookshelf"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-bookshelf",
  "amp-standalone",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-cast"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-cast",
  "amp-standalone",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-dj"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-dj",
  "amp-dj-ai",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-downloader"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-downloader",
  "amp-standalone",
@@ -581,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-lab"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-lab",
  "amp-standalone",
@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-podcasts"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-podcasts",
  "amp-process",
@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "amp-package-remote"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-discord",
  "amp-process",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "amp-server"
-version = "2.0.0-alpha.56"
+version = "2.0.0-alpha.57"
 dependencies = [
  "amp-api",
  "amp-common",
