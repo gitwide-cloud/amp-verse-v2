@@ -136,6 +136,9 @@ impl Paired {
             rating_source: t.rating_source.clone().unwrap_or_else(|| "default".into()),
             visibility: None,
             skip: t.skip,
+            album: t.album.clone(),
+            genre: t.genre.clone(),
+            year: t.year.clone(),
             artist: t.artist.clone(),
             bpm: t.bpm,
             key: t.key.clone(),
@@ -144,11 +147,7 @@ impl Paired {
             cues_yours: false,
             analysis_error: None,
             analysis_error_code: None,
-            analysis: if t.bpm.is_some() {
-                Analysis::Done
-            } else {
-                Analysis::Waiting
-            },
+            analysis: t.state(),
             on: if self.saved.contains(&t.id) {
                 vec![
                     if cfg!(target_os = "android") {
@@ -196,6 +195,7 @@ impl Paired {
     }
     pub fn songs(&self, index: &Index, p: Songs) -> Result<Value, ApiError> {
         let Songs {
+            filters,
             device,
             offset,
             limit,
@@ -215,6 +215,7 @@ impl Paired {
             && skip.is_none()
             && self.copies.is_empty()
             && device.is_none()
+            && !filters.active()
         {
             let total = n + self.tracks.len();
             // Keep the first server row visible beside local music, even across page boundaries.
@@ -267,6 +268,15 @@ impl Paired {
                     }
                     self.tracks[i - n].skip
                 };
+                if filters.active()
+                    && !(if i < n {
+                        filters.local(&index.library.tracks[i])
+                    } else {
+                        filters.remote(&self.tracks[i - n])
+                    })
+                {
+                    return None;
+                }
                 skip.is_none_or(|s| s == skipped).then_some((i, score))
             })
             .collect();

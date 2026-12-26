@@ -186,6 +186,8 @@ Client IDs, theme names and state keys are nonblank, at most 128 UTF-8 bytes and
 
 ## Library row fields · alpha.7
 
+The optional `library.songs` filters apply together before paging. `total` counts all matching rows. `device` uses the displayed location. `analysis` accepts `done` (including yours and new_cues), `waiting` (including running), or `failed`. `genre` matches part of one genre separated by semicolon, slash or comma. `tag` matches part of title, artist, album, album artist, year, genre, comment or grouping. Both ignore case. `bpm_min`, `bpm_max`, `energy_min` and `energy_max` include both endpoints and exclude unknown measurements. Energy uses 1–10. `keys` matches any listed Camelot key. Rows expose nullable strings `genre`, `album` and `year`. Older paired catalogs lack these tags until refreshed.
+
 The library.songs page adds did_you_mean, null until a correction is available. Each SongRow adds nullable artist, bpm, Camelot key, energy on a 1–10 scale and art. Art is a PNG data URL generated at scan time, bounded to 48 pixels per side. Identical artwork in a scan shares one thumbnail. Cues is a count on the row, while library.song keeps its cues array. cues_yours indicates manual cues. Match is exact until the shared matcher finds fuzzy hits.
 
 Until Genius is installed, analysis is waiting, stats.analysed is null and stats.waiting equals the song count. The analysis type also accepts running, done, yours, new_cues and failed. Until Server is installed, on contains This PC and stats.devices is 1. Existing origins and timeouts are unchanged.
