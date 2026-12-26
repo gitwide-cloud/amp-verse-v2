@@ -15,8 +15,8 @@
   let items: Item[] = $state([])
   let ticket = 0
   const backups = $derived(location !== 'all' && location !== 'local')
-  const visible = $derived(backups ? items.filter(i =>
-    (location === 'server' || i.device === location) && i.name.toLowerCase().includes(query.trim().toLowerCase())
+  const visible = $derived((backups || (own && open?.id === own.id)) ? items.filter(i =>
+    (location === 'all' || location === 'server' || i.device === location) && i.name.toLowerCase().includes(query.trim().toLowerCase())
   ) : items)
   let msg = $state('')
   const say = (t: string) => { msg = t; setTimeout(() => { if (msg === t) msg = '' }, 6000) }
@@ -33,6 +33,7 @@
       const profiles = Array.isArray(got) ? got : got?.profiles ?? []
       own = profiles.find(p => p.this_device || p.me)
       people = profiles.filter(p => !(p.this_device || p.me))
+      if (own && location !== 'local') void show(own)
       if (own) void call<{ name?: string, paired?: boolean }>('server', 'remote_status')
         .then(s => { if (s?.paired && s.name) serverName = s.name }).catch(() => {})
     } catch { people = [] }
@@ -46,7 +47,7 @@
     location = value
     ticket++
     open = null
-    if (value !== 'local' && value !== 'all' && own) void show(own)
+    if (value !== 'local' && own) void show(own)
   }
   async function show(p: Profile) {
     const current = ++ticket
@@ -94,11 +95,15 @@
     {/each}
   </div>
 {/if}
-{#if (location === 'all' && people.length) || backups}
+{#if (location === 'all' && (people.length || own)) || backups}
   <section class="people" aria-label={backups ? 'Playlist backups' : 'People'}>
     {#if !backups}
     <h2 id="people-h">People</h2>
     <div class="row">
+      {#if own}
+        {@const profile = own}
+        <button class="who" class:on={open?.id === profile.id} aria-expanded={open?.id === profile.id} onclick={() => show(profile)}>My backups</button>
+      {/if}
       {#each people as p (p.id)}
         <button class="who" class:on={open?.id === p.id} aria-expanded={open?.id === p.id} onclick={() => show(p)}>
           <span class="ava" style:background={p.color}>{letter(p)}</span><span class="nm">{p.name}</span>

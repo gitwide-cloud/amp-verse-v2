@@ -38,4 +38,6 @@ test('Playlists shows People, their lists, and requests an unlisted one', async 
   await expect(page.getByText('Laptop list')).toHaveCount(0)
   await locations.getByRole('button', { name: 'All devices' }).click()
   await expect(people).toBeVisible()
+  await expect(people.getByText('Laptop list')).toBeVisible()
+  await expect(people.getByText('Other list')).toBeVisible()
 })

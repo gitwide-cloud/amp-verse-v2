@@ -185,11 +185,14 @@
     let refreshing = false
     let pendingReload = false
     let reset = false
+    let dirty = new Set<string>()
     async function refresh() {
       timer = undefined
       refreshing = true
       const reload = pendingReload
       const replace = reset
+      const changed = dirty
+      dirty = new Set()
       reset = pendingReload = false
       try {
         const s = await source.stats()
@@ -197,14 +200,34 @@
         stats = s; onstats?.(s)
         if (remembered) remembered.stats = s
         if (!reload) return
-        if (replacing || loadingMore) { pendingReload = true; reset ||= replace; return }
-        if (replace || nextOffset <= PAGE) await load()
+        if (replacing || loadingMore) {
+          for (const id of changed) dirty.add(id)
+          pendingReload = true; reset ||= replace; return
+        }
+        // A changed song can enter or leave a filtered result, shifting every offset.
+        if (replace || nextOffset <= PAGE || (changed.size && (query || filtersOn))) await load()
         else {
           const mine = ticket
           const page = await source.songs({ query, offset: 0, limit: 1, ...filterParams() })
-          if (mine === ticket) total = page.total
+          if (mine !== ticket) return
+          total = page.total
+          const ids = songs.filter(s => changed.has(s.id)).map(s => s.id)
+          for (let start = 0; start < ids.length; start += PAGE) {
+            const rows = await call<{ songs: Record<string, unknown>[], missing: string[] }>(
+              'library', 'songs_by_ids', { ids: ids.slice(start, start + PAGE) }
+            )
+            if (mine !== ticket) return
+            if (rows.missing.length) { await load(); return }
+            const patch = new Map(rows.songs.map(toRow).map(row => [row.id, row] as const))
+            songs = songs.map(row => patch.get(row.id) ?? row)
+          }
+          if (!query && !filtersOn && ids.length) remembered = { songs: songs.slice(0, PAGE), total, stats }
         }
-      } catch { /* keep the current rows during reconnect */ }
+      } catch {
+        // Preserve invalidations for the next event without polling a disconnected server.
+        for (const id of changed) dirty.add(id)
+        reset ||= replace
+      }
       finally {
         refreshing = false
         if (pendingReload && !closed) schedule()
@@ -216,8 +239,10 @@
     void refresh()
     const stop = listen(['library.changed'], ev => {
       pendingReload = true
-      const change = ev.data as { catalog_append?: boolean, removed?: string[], added?: string[] }
-      if (!change?.catalog_append && (change?.removed?.length || change?.added?.length)) reset = true
+      const change = ev.data as { catalog_append?: boolean, removed?: string[], added?: string[], changed?: string[] }
+      for (const id of change?.changed ?? []) dirty.add(id)
+      // Empty invalidations also cover profile changes and loss of access.
+      if (!change?.catalog_append && (change?.removed?.length || change?.added?.length || !change?.changed?.length)) reset = true
       if (!change?.catalog_append && !timer && !refreshing) void loadOffline()
       schedule()
     })
