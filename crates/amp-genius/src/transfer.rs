@@ -52,7 +52,21 @@ fn check_size(size: u64) -> Result<()> {
     }
     Ok(())
 }
+#[derive(Default, Clone)]
+pub(super) struct Progress(std::sync::Arc<std::sync::Mutex<Value>>);
+impl Progress {
+    pub(super) fn overlay(&self, row: &mut Value) {
+        let snapshot = self.0.lock().unwrap();
+        if let (Some(row), Some(fields)) = (row.as_object_mut(), snapshot.as_object()) {
+            row.extend(fields.clone());
+        }
+    }
+}
 impl Genius {
+    pub(super) fn pending(&self, id: &str) -> Value {
+        let running = self.task.is_some() && self.jobs.first().is_some_and(|j| j.id == id);
+        json!({"pending":true,"stage":if running{"running"}else{"queued"}})
+    }
     pub(super) fn input(
         &mut self,
         ctx: &Ctx,
@@ -73,7 +87,7 @@ impl Genius {
         );
         if method == "result" {
             if self.jobs.iter().any(|j| j.id == id) {
-                return Ok(json!({"pending":true}));
+                return Ok(self.pending(&id));
             }
             if self.db()?.features(&id)?["complete"] != true {
                 return Err(failed());
@@ -83,6 +97,10 @@ impl Genius {
         if method == "upload" && p.get("offset").is_none() {
             self.inputs
                 .retain(|_, v| v.queued || v.touched.elapsed() < TTL);
+            // The phone serializes transfers. A different song supersedes its
+            // abandoned partial upload, never an input awaiting server analysis.
+            self.inputs
+                .retain(|key, v| key == &id || v.device != device || v.queued);
             if !self.inputs.contains_key(&id) {
                 if self.inputs.len() >= 4 || self.inputs.values().any(|v| v.device == device) {
                     return Err(ApiError::new(
@@ -178,7 +196,7 @@ impl Genius {
     }
 }
 
-async fn upload(ctx: &Ctx, path: PathBuf) -> Result<Value> {
+async fn upload(ctx: &Ctx, path: PathBuf, mut progress: impl FnMut(u64, u64)) -> Result<Value> {
     let (mut file, a) = tokio::task::spawn_blocking(move || -> Result<_> {
         let mut f = fs::File::open(path).map_err(|_| failed())?;
         let meta = f.metadata().map_err(|_| failed())?;
@@ -210,6 +228,10 @@ async fn upload(ctx: &Ctx, path: PathBuf) -> Result<Value> {
                 .ok_or_else(bad)?;
             file.seek(std::io::SeekFrom::Start(offset))
                 .map_err(|_| failed())?;
+            if offset < size {
+                progress(offset, size);
+            }
+            let mut last = Instant::now();
             while offset < size {
                 let n = buf.len().min((size - offset) as usize);
                 file.read_exact(&mut buf[..n]).map_err(|_| failed())?;
@@ -222,6 +244,10 @@ async fn upload(ctx: &Ctx, path: PathBuf) -> Result<Value> {
                 offset += n as u64;
                 if ack["offset"] != offset {
                     return Err(bad());
+                }
+                if offset == size || last.elapsed() >= Duration::from_secs(1) {
+                    progress(offset, size);
+                    last = Instant::now();
                 }
             }
             Ok(())
@@ -243,7 +269,14 @@ async fn upload(ctx: &Ctx, path: PathBuf) -> Result<Value> {
     }
     Err(failed())
 }
-pub(super) async fn phone(ctx: &Ctx, job: &wire::Job, done: usize, total: usize) -> Result<Value> {
+pub(super) async fn phone(
+    ctx: &Ctx,
+    job: &wire::Job,
+    done: usize,
+    total: usize,
+    needs_upload: bool,
+    status: &Progress,
+) -> Result<Value> {
     let id = &job.id;
     let catalog = catalog_id(id)?;
     let song = if let Some((_, song_id)) = catalog {
@@ -251,18 +284,35 @@ pub(super) async fn phone(ctx: &Ctx, job: &wire::Job, done: usize, total: usize)
     } else {
         ask(ctx, "library", "song", json!({"id":id})).await?
     };
-    let progress = |state: &str| {
-        ctx.announce(
-            "genius.progress",
-            json!({"id":id,"current_title":song["title"],"done":done,"total":total,"state":state}),
-        )
+    let progress = |state: &str, bytes: Option<(u64, u64)>| {
+        let mut event = json!({"stage":state,"current_title":song["title"]});
+        if let Some((sent, total)) = bytes {
+            event["bytes_sent"] = json!(sent);
+            event["bytes_total"] = json!(total);
+        }
+        {
+            let mut snapshot = status.0.lock().unwrap();
+            if *snapshot == event {
+                return;
+            }
+            *snapshot = event.clone();
+        }
+        event["id"] = json!(id);
+        event["state"] = json!(state);
+        event["done"] = json!(done);
+        event["total"] = json!(total);
+        ctx.announce("genius.progress", event);
     };
     let mut p = json!({"ids":[id],"priority":job.priority});
-    if catalog.is_none() && job.stage == "uploading" {
-        progress("uploading");
-        p["audio"] = upload(ctx, PathBuf::from(song["path"].as_str().ok_or_else(bad)?)).await?;
+    if catalog.is_none() && needs_upload {
+        p["audio"] = upload(
+            ctx,
+            PathBuf::from(song["path"].as_str().ok_or_else(bad)?),
+            |sent, len| progress("uploading", Some((sent, len))),
+        )
+        .await?;
     }
-    progress("running");
+    progress("queued", None);
     forward(ctx, "analyze", p.clone()).await?;
     // Running is transient. Publish progress without modifying the preparation
     // file twice or leaving it marked running after a phone restart.
@@ -277,6 +327,14 @@ pub(super) async fn phone(ctx: &Ctx, job: &wire::Job, done: usize, total: usize)
         if v["pending"] != true {
             return Ok(v);
         }
+        progress(
+            if v["stage"] == "queued" {
+                "queued"
+            } else {
+                "running"
+            },
+            None,
+        );
     }
     Err(ApiError::new(
         ErrorCode::Timeout,

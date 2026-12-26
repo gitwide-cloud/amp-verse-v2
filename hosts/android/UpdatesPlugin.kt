@@ -386,6 +386,46 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun requestMusicCleanup(invoke: Invoke) {
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            invoke.reject("Android 11 or later is required for system confirmation.")
+            return
+        }
+        val args = invoke.getArgs()
+        val path = args.optString("path", "")
+        val expected = args.optString("sha256", "")
+        Thread {
+            try {
+                val f = File(path)
+                require(f.isFile && f.canonicalPath == path && expected.length == 64)
+                val resolver = activity.contentResolver
+                val media = android.provider.MediaStore.Audio.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL)
+                val uri = resolver.query(media, arrayOf("_id", "volume_name"), "_data = ?", arrayOf(path), null)?.use {
+                    require(it.count == 1 && it.moveToFirst())
+                    android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.getContentUri(it.getString(1)), it.getLong(0))
+                } ?: error("Missing audio")
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                requireNotNull(resolver.openInputStream(uri)).use { stream ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n < 0) break
+                        digest.update(buf, 0, n)
+                    }
+                }
+                require(digest.digest().joinToString("") { "%02x".format(it) } == expected)
+                val approval = android.provider.MediaStore.createDeleteRequest(resolver, listOf(uri))
+                activity.runOnUiThread {
+                    try {
+                        activity.startIntentSenderForResult(approval.intentSender, 5021, null, 0, 0, 0)
+                        invoke.resolveObject("confirmation_requested")
+                    } catch (_: Exception) { invoke.reject("Could not show the Android confirmation.") }
+                }
+            } catch (_: Exception) { invoke.reject("This song could not be verified. The phone copy was kept.") }
+        }.start()
+    }
+
+    @Command
     fun pickSource(invoke: Invoke) {
         val intent = if (invoke.getArgs().optBoolean("folder", false)) {
             Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -586,6 +626,14 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun pickFolder(invoke: Invoke) {
+        if (invoke.getArgs().optString("title") == "Add books") {
+            val addon = discover()["bookshelf"] ?: return invoke.reject("Install Bookshelf first.")
+            val picker = Intent().setComponent(ComponentName(addon.packageName, "cloud.gitwide.ampverse.addon.BookFolderActivity"))
+            if (activity.packageManager.resolveActivity(picker, 0) == null)
+                return invoke.reject("Update the Bookshelf add-on to choose a folder.")
+            startActivityForResult(invoke, picker, "pickedBooks")
+            return
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         val start = invoke.getArgs().optString("start", "")
         if (android.os.Build.VERSION.SDK_INT >= 26 && start.startsWith("/storage/emulated/0/")) {
@@ -594,6 +642,15 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                 DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", id))
         }
         startActivityForResult(invoke, intent, "pickedFolder")
+    }
+
+    @ActivityCallback
+    fun pickedBooks(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode == Activity.RESULT_CANCELED) return invoke.resolveObject("")
+        val path = result.data?.getStringExtra("book_folder")
+        if (result.resultCode != Activity.RESULT_OK || path == null || !path.startsWith("/storage/"))
+            return invoke.reject("Choose a folder on the phone or SD card.")
+        invoke.resolveObject(path)
     }
 
     @ActivityCallback
@@ -781,19 +838,6 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                 val data = args.getString("data").toByteArray()
                 require(data.size <= limit)
                 val id = args.getString("id")
-                if (id == "bookshelf") {
-                    val req = org.json.JSONObject(args.getString("data"))
-                    val permission = if (android.os.Build.VERSION.SDK_INT >= 33)
-                        "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
-                    if (req.optString("method") == "add_folder" &&
-                        activity.packageManager.checkPermission(permission, activity.packageName + ".addon.bookshelf") != PackageManager.PERMISSION_GRANTED) {
-                        val error = org.json.JSONObject().put("code","denied")
-                            .put("message","Open Android Settings → Apps → AMP Verse Bookshelf → Permissions and allow Music and audio or Storage, then add the folder again.")
-                        val reply = org.json.JSONObject().put("kind","reply").put("id",req.getLong("id")).put("error",error)
-                        invoke.resolveObject(reply.toString())
-                        return@execute
-                    }
-                }
                 val target=id
                 val service=requireNotNull(services[target])
                 val message=org.json.JSONObject(args.getString("data"))
@@ -819,8 +863,8 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                             service.callFile(data, it)
                         }
                     } finally {
-                        // Android source inspection never starts a provider or needs a second copy.
-                        if (stagedSource == source) {
+                        // Preserve the private, reviewed selection until approval or the next picker.
+                        if (message.optString("method") == "add_source" && stagedSource == source) {
                             stagedSource = null
                             source.delete()
                             source.parentFile?.delete()

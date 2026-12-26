@@ -26,6 +26,8 @@ pub struct Completion {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
+    #[serde(default)]
+    pub direct: bool,
     pub destination: Option<crate::Destination>,
     pub folder: Option<String>,
     #[serde(default)]
@@ -182,6 +184,24 @@ impl Queue {
             .find(|item| item.record.id == u64::from(job))?
             .record;
         Some((r.files.get(index)?.clone(), r.transfer_id.clone()))
+    }
+    pub(super) fn source(&self, job: u32) -> Option<String> {
+        let inner = self.inner.lock().ok()?;
+        let spec = &inner
+            .items
+            .iter()
+            .find(|i| i.record.id == u64::from(job))?
+            .record
+            .spec;
+        if spec.destination != Some(crate::Destination::Library) || spec.urls.len() != 1 {
+            return None;
+        }
+        use sha2::{Digest, Sha256};
+        let source = format!("{} {}", spec.title, spec.urls.first()?);
+        Some(format!(
+            "song_{:x}",
+            Sha256::digest(source.replace('\\', "/").as_bytes())
+        ))
     }
     pub fn completed(&self) -> Vec<PathBuf> {
         self.inner
@@ -520,6 +540,24 @@ impl Queue {
                 return;
             }
         };
+        // A different source installed while this job waited must never take
+        // over a reviewed direct URL or turn it into a subprocess request.
+        if spec.direct
+            && !spec.urls.iter().all(|raw| {
+                url::Url::parse(raw).is_ok_and(|url| {
+                    registry
+                        .find(&url)
+                        .is_ok_and(|p| p.direct() && p.name() == spec.title)
+                })
+            })
+        {
+            self.update(record.id, |r| {
+                r.failed = r.total;
+                r.done = r.total;
+                r.detail = "The selected direct source changed. Check the source and retry.".into();
+            });
+            return;
+        }
         for (index, url) in spec.urls.iter().enumerate() {
             self.update(record.id, |r| {
                 r.detail = format!("Downloading / converting song {} of {}", index + 1, r.total)

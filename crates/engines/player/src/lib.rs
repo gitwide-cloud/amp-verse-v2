@@ -70,6 +70,7 @@ enum Sleep {
     Chapter(usize),
 }
 struct Mixer {
+    rolling: paired::Rolling,
     tap: Option<cast_tap::Tap>,
     ads: ads::Schedule,
     sleep: Option<Sleep>,
@@ -96,6 +97,7 @@ impl Default for Mixer {
     fn default() -> Self {
         Self {
             tap: None,
+            rolling: Default::default(),
             original: vec![],
             list: None,
             smart: false,
@@ -161,7 +163,7 @@ impl Mixer {
         let id = self.ids.get(self.index)?;
         let next = self.successor()?;
         if let Some(s) = &self.episode {
-            if !id.starts_with("server:") || s.request.episode != *id {
+            if s.interrupted() || !id.starts_with("server:") || s.request.episode != *id {
                 return None;
             }
         } else if !self.ids.get(next)?.starts_with("server:")
@@ -373,6 +375,17 @@ impl Mixer {
         }
     }
     fn changed(&mut self, ctx: &Ctx, queue: bool) {
+        if self.status == Status::Stopped && self.stream_boundary().is_none() {
+            self.rolling = paired::Rolling::default();
+        } else {
+            self.rolling.sync(
+                ctx,
+                &self.ids,
+                self.index,
+                self.settings.repeat == Repeat::All || self.smart,
+                self.status == Status::Playing,
+            );
+        }
         self.dirty = false;
         if queue {
             ctx.announce("player.queue", self.queue())
@@ -572,7 +585,23 @@ impl Player {
             )
         };
         let remote = if !resume && id.starts_with("server:") {
-            Some(episode::Stream::open_server(ctx, id.clone(), 0.).await?)
+            let (cache, position) = {
+                let mut m = self.mixer.lock().unwrap();
+                let resume_interrupted = p.song.is_none()
+                    && p.queue_index.is_none()
+                    && m.episode
+                        .as_ref()
+                        .is_some_and(|s| s.request.episode == id && s.interrupted());
+                (
+                    m.rolling.focus(&id),
+                    if resume_interrupted {
+                        m.position().seconds
+                    } else {
+                        0.
+                    },
+                )
+            };
+            Some(episode::Stream::open_cached(ctx, id.clone(), position, cache).await?)
         } else {
             None
         };
@@ -610,6 +639,9 @@ impl Player {
                     m.index = index
                 }
                 m.current = clip;
+                if let Some(stream) = &remote {
+                    m.frame = stream.position();
+                }
                 m.episode = remote;
             }
             m.status = Status::Playing;
@@ -962,7 +994,8 @@ impl Player {
                         if name == "set_speed" {
                             return Err(bad());
                         }
-                        episode::Stream::open_server(ctx, request.episode, seconds).await?
+                        let cache = self.mixer.lock().unwrap().rolling.focus(&request.episode);
+                        episode::Stream::open_cached(ctx, request.episode, seconds, cache).await?
                     } else {
                         episode::Stream::open_at_rate(ctx, request, rate).await?
                     };
@@ -1081,6 +1114,9 @@ impl Player {
             "state" => return Ok(m.report()),
             "position" => return Ok(json!(m.position())),
             "queue" => return Ok(json!(m.queue())),
+            "settings" if matches!(req.origin, Origin::Addon { .. }) => {
+                return Ok(json!({"volume":m.settings.volume}));
+            }
             "settings" => return Ok(json!(m.settings)),
             "pause" => {
                 if m.status == Status::Playing {
@@ -1185,6 +1221,23 @@ fn expose_to_addons(spec: &mut MethodSpec) {
             "player.control"
         }
         "pause" | "stop" | "next" | "previous" => "player.control",
+        "settings" => {
+            reply = json!({"type":"object","required":["volume"],"properties":{"volume":{"type":"number","minimum":0,"maximum":1}}});
+            reply_example = json!({"volume":0.5});
+            "player.read"
+        }
+        "set_volume" => {
+            params["properties"] = json!({"volume":{"type":"number","minimum":0,"maximum":1}});
+            params["required"] = json!(["volume"]);
+            params_example = json!({"volume":0.5});
+            "player.control"
+        }
+        "enqueue" => {
+            params["properties"] = json!({"ids":{"type":"array","items":{"type":"string","minLength":1}},"position":{"enum":["next","end"]}});
+            params["required"] = json!(["ids", "position"]);
+            params_example = json!({"ids":["example"],"position":"next"});
+            "player.control"
+        }
         "seek" => {
             params["properties"] = json!({"seconds":{"type":"number","minimum":0}});
             params["required"] = json!(["seconds"]);
@@ -1345,6 +1398,7 @@ impl Engine for Player {
         self.remember(None);
         let mut mixer = self.mixer.lock().unwrap();
         mixer.tap = None;
+        mixer.rolling = paired::Rolling::default();
         mixer.reset()
     }
 }

@@ -7,6 +7,35 @@ use tauri::{
 };
 
 #[tauri::command]
+pub async fn request_music_cleanup(
+    app: AppHandle,
+    core: tauri::State<'_, Core>,
+    id: String,
+    sha256: String,
+    confirm: bool,
+) -> Result<String, String> {
+    if !confirm || sha256.len() != 64 {
+        return Err("Confirm removal of this local song first.".into());
+    }
+    let req = Request {
+        id: 0,
+        engine: "library".parse().unwrap(),
+        method: "cleanup_preview".into(),
+        params: json!({"id":id}),
+        origin: Origin::LocalUi,
+    };
+    let Outcome::Ok(preview) = core.request(req, Origin::LocalUi).await.outcome else {
+        return Err("The server copy could not be verified.".into());
+    };
+    if preview["android_confirmation"] != true || preview["sha256"] != sha256 {
+        return Err("The backup changed. Check again.".into());
+    }
+    app.state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<String>("requestMusicCleanup", preview)
+        .await
+        .map_err(|_| "Could not open Android’s removal confirmation.".into())
+}
+#[tauri::command]
 pub async fn request_media_permission(app: AppHandle) -> String {
     app.state::<PluginHandle<Wry>>()
         .run_mobile_plugin_async::<String>("mediaPermission", json!({}))
@@ -94,7 +123,7 @@ pub async fn pick_folder(
     if path.is_empty() {
         return Ok(None);
     }
-    if request_media_permission(app).await != "granted" {
+    if title != "Add books" && request_media_permission(app).await != "granted" {
         return Err("AMP Verse isn't allowed to read music on this phone.");
     }
     Ok(Some(path))

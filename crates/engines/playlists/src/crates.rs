@@ -136,6 +136,7 @@ async fn expand(
     let mut seen = HashSet::new();
     // DJ snapshots, like partner receipts, retain intentional repeats.
     if !c.summary.id.starts_with("crate:dj-")
+        && !c.summary.id.starts_with("crate:source-")
         && !c
             .summary
             .id
@@ -225,6 +226,15 @@ pub(super) async fn dispatch(
                 return Ok(
                     json!({"playlist":c.summary,"options":options,"filters":[],"crate":c.info,"song_ids":song_ids,"total":total}),
                 );
+            }
+            if id.starts_with("crate:source-") {
+                if songs.is_empty() {
+                    return Err(missing());
+                }
+                let shuffle = parse::<Play>(p)?.shuffle.unwrap_or(options.shuffle);
+                ask(ctx,"player","set_queue",json!({"ids":songs,"start":0,"list_id":id,"smart":false,"shuffle":shuffle,"repeat":options.repeat})).await?;
+                ask(ctx, "player", "play", json!({"queue_index":0})).await?;
+                return Ok(json!(Members { song_ids: songs }));
             }
             let mut queue = Vec::new();
             for pass in 0..c.info.play_limit {

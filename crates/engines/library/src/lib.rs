@@ -13,9 +13,12 @@ mod analysis;
 mod books;
 mod browse;
 mod catalog;
+mod cleanup;
+mod client_backup;
 mod cue_review;
 mod dj_preview;
 mod journal;
+mod lab_parts;
 mod layout;
 mod metadata;
 mod moves;
@@ -292,6 +295,7 @@ pub struct LibraryEngine {
     organize_plan: Option<organize::Plan>,
     sort_task: Option<tokio::task::JoinHandle<()>>,
     offline: offline::Offline,
+    backup: client_backup::Worker,
     inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
     generation: u64,
@@ -405,11 +409,38 @@ impl LibraryEngine {
             .ok_or_else(missing)
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        if matches!(req.method.as_str(), "stem_source" | "register_stems") {
+            return lab_parts::run(&self.index, ctx, &req);
+        }
         if matches!(
             req.method.as_str(),
-            "download" | "downloads" | "remove_download" | "download_path" | "download_finished"
+            "download_playlist"
+                | "download_batch_resolved"
+                | "download"
+                | "downloads"
+                | "remove_download"
+                | "download_path"
+                | "download_finished"
         ) {
             return self.offline(&req, ctx);
+        }
+        if req.method == "source_matches"
+            && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists")
+        {
+            return self.source_matches(ctx, &req.params);
+        }
+        if req.method == "wanted" && matches!(req.origin, Origin::LocalUi) {
+            return match ctx.ask("playlists", "source_wanted", json!({})).await {
+                Outcome::Ok(v) => Ok(v),
+                Outcome::Error(e) => Err(e),
+            };
+        }
+        if matches!(
+            req.method.as_str(),
+            "cleanup_candidates" | "cleanup_preview" | "cleanup_remove"
+        ) && matches!(&req.origin, Origin::LocalUi)
+        {
+            return self.cleanup(req, ctx).await;
         }
         if req.method == "receive_download" && matches!(req.origin, Origin::LocalUi) {
             return self.receive_download(ctx, req.params).await;
@@ -418,6 +449,12 @@ impl LibraryEngine {
             && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library")
         {
             return self.inbox_update(ctx, req.params).await;
+        }
+        if matches!(
+            req.method.as_str(),
+            "backup_item" | "backup_match" | "backup_status" | "backup_apply" | "backup_page"
+        ) {
+            return self.backup_method(ctx, req).await;
         }
         if matches!(req.method.as_str(), "register_upload" | "forget_upload") {
             if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
@@ -961,7 +998,7 @@ impl LibraryEngine {
                     &query.unwrap_or_default(),
                     &sort.unwrap_or_default(),
                 );
-                let guest = matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"));
+                let guest = matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if matches!(engine.as_str(),"remote"|"discord"));
                 let shared = guest
                     || matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
                 if guest {
@@ -1007,7 +1044,7 @@ impl LibraryEngine {
                     ));
                 }
                 let controller = p["controller"] == true
-                    && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="remote");
+                    && matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if engine.as_str()=="remote");
                 let SongParams { id } = parse(p)?;
                 let lab = matches!(&req.origin, Origin::Addon {id} | Origin::Engine {engine:id} if id.as_str()=="lab");
                 if (matches!(req.origin, Origin::LocalUi) || lab)
@@ -1023,7 +1060,7 @@ impl LibraryEngine {
                 if partner && self.index.privacy.level(l) != Visibility::Public {
                     return Err(missing());
                 }
-                if matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"remote"|"discord"))
+                if matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if matches!(engine.as_str(),"remote"|"discord"))
                 {
                     if !self.index.privacy.shared(l)
                         || (!controller && self.index.privacy.level(l) != Visibility::Public)
@@ -1046,12 +1083,16 @@ impl LibraryEngine {
                 result["path"] = json!(row.path);
                 result["size"] = json!(row.size);
                 self.overrides.detail(&id, &mut result);
+                if matches!(&req.origin,Origin::Engine{engine:id}|Origin::Addon{id} if id.as_str()=="dj")
+                {
+                    result["lab_stems"] = json!(lab_parts::saved(ctx, l));
+                }
                 Ok(result)
             }
             "artwork" => {
                 let Artwork { id, size } = parse(p)?;
                 let i = self.index.lookup(&id)?;
-                if matches!(&req.origin,Origin::Engine{engine} if matches!(engine.as_str(),"server"|"remote"|"discord"))
+                if matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if matches!(engine.as_str(),"server"|"remote"|"discord"))
                     && !self.index.privacy.shared(&self.index.locations[i])
                 {
                     return Err(missing());
@@ -1171,6 +1212,8 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "stem_source",
+                "register_stems",
                 "cue_suggestions",
                 "cue_suggestions_summary",
                 "cue_suggestion_answer",
@@ -1193,7 +1236,17 @@ impl Engine for LibraryEngine {
                 "set_organize_rules",
                 "organize_preview",
                 "organize_plan",
+                "source_matches",
+                "wanted",
                 "receive_download",
+                "backup_status",
+                "backup_page",
+                "backup_apply",
+                "backup_match",
+                "backup_item",
+                "cleanup_candidates",
+                "cleanup_preview",
+                "cleanup_remove",
                 "inbox_update",
                 "connect_share",
                 "home",
@@ -1234,6 +1287,8 @@ impl Engine for LibraryEngine {
                 "set_cues",
                 "artwork",
                 "stats",
+                "download_playlist",
+                "download_batch_resolved",
                 "download",
                 "downloads",
                 "remove_download",
@@ -1253,6 +1308,16 @@ impl Engine for LibraryEngine {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if matches!(name, "stem_source" | "register_stems") {
+                    spec.allowed = vec![OriginKind::Engine, OriginKind::Addon];
+                    spec.permission = Some("library.read".into());
+                    spec.addon_doc = Some(AddonDoc {
+                        params: json!({"type":"object","required":["id"]}),
+                        reply: json!({"type":"object"}),
+                        params_example: json!({"id":"example"}),
+                        reply_example: json!({}),
+                    });
+                }
                 if let Some(doc) = addon_doc(name) {
                     spec.allowed.push(OriginKind::Addon);
                     spec.permission = Some("library.read".into());
@@ -1283,12 +1348,14 @@ impl Engine for LibraryEngine {
                         | "cue_share"
                         | "cue_receive"
                         | "download_path"
+                        | "download_batch_resolved"
                         | "download_finished"
                         | "attach_catalog"
                         | "publish_copies"
                         | "publish_catalog"
                         | "book_roots"
                         | "has_songs"
+                        | "source_matches"
                         | "register_upload"
                         | "forget_upload"
                         | "skipped"
@@ -1310,7 +1377,14 @@ impl Engine for LibraryEngine {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 600000;
                 }
-                if name == "inbox_update" {
+                if matches!(
+                    name,
+                    "inbox_update"
+                        | "backup_item"
+                        | "backup_match"
+                        | "backup_apply"
+                        | "backup_page"
+                ) {
                     spec.allowed = vec![OriginKind::Engine];
                     spec.timeout_ms = 120000;
                 }
@@ -1320,7 +1394,10 @@ impl Engine for LibraryEngine {
                 ) {
                     spec.timeout_ms = 300000;
                 }
-                if name == "receive_download" {
+                if matches!(
+                    name,
+                    "receive_download" | "cleanup_preview" | "cleanup_remove"
+                ) {
                     spec.timeout_ms = 120000;
                 }
                 if name.starts_with("dj_") {
@@ -1344,6 +1421,8 @@ impl Engine for LibraryEngine {
                 "library.changed".into(),
                 "library.catalog".into(),
                 "library.download".into(),
+                "library.backup".into(),
+                "library.playlist_download".into(),
             ],
             module: Some("library".parse().unwrap()),
             topic_permissions: Default::default(),
@@ -1381,6 +1460,7 @@ impl Engine for LibraryEngine {
             self.enqueue(self.folders.keys().cloned().collect(), &ctx);
         }
         self.start_inbox(&ctx);
+        self.backup.start(ctx);
         Ok(())
     }
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
@@ -1394,6 +1474,7 @@ impl Engine for LibraryEngine {
             t.abort()
         }
         self.inbox.abort_all();
+        self.backup.stop();
         self.offline.stop();
         if let Some(task) = self.comparison.take() {
             task.abort()

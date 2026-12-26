@@ -80,3 +80,39 @@ The providing add-on owns its feature. Add-on Manager should validate each contr
 - Downloader needs a provider picker, source review and a playlist preview with track counts. Verify a single song and an ordered playlist through a real provider before calling them ready. The Library path should retain import status. Lab receives its own editing copy without a Library import.
 - Remote needs separate indicators for server playback, Discord control and Discord voice. A paired server or a running guest session does not prove the Discord gateway is connected. Show the permissions of the current session and enforce them server-side.
 - Preserve normal Play. Show Send to DJ, Lab or Partner only when usable. For Lab, selecting a playlist opens it without rendering. Only explicit Prepare stems starts four-channel work after a storage estimate. Keep cancellation and progress visible. Never prepare stems during a library scan.
+
+## Downloader portable direct audio
+
+In `ui/app/src/screens/Downloader.svelte`, derive `direct = review?.runtime === 'direct'` and `inspectOnly = android && !direct`.
+
+* Change the unconditional Android return in `addSource()` to `if (android && review?.runtime !== 'direct') return`. Use the original `pick_source` selection for both `inspect_source {path}` and `add_source {path}`. A second picker selection replaces the staged ZIP. If approval fails, ask the user to select and inspect it again. Refresh `providers {}` after success.
+* Explain in Import that Android can install direct audio instructions and inspect desktop programs. In Review show “Direct audio instructions” for direct on every platform. Show sites, size and “Downloader fetches audio directly on this device. This source contains no program.” Keep program warnings only for executable formats.
+* For direct, use the Add title and Cancel / Add source buttons, including on Android. Only show the close-only unsupported-runtime dialog for `inspectOnly`. Keep existing desktop Python/program confirmation.
+* Prompt for a direct HTTPS audio file on one of the listed sites. Handle the engine's rejection of webpage URLs or text search. Preview gives one song with a filename-based title. Keep existing queue, cancel, delivery and destination controls. Original works without a converter. Only offer conversion formats supported on that device.
+* The host APK and Downloader APK both need this update. Check successful import, replacement after inspection, removal, transfer cancellation, and byte-identical delivery to a temporary Library. Pairing is unnecessary for download. Android Library analysis is still deferred.
+
+The test ZIP layout and URL restrictions are in the portable direct audio section of ENGINE_API.md.
+
+## Phone Analysis queue
+
+In `Analysis.svelte`, keep the full length returned by `genius.queue {}` before taking the first 30 rows for title lookup. Display that length as “Working or queued”. The independent `library.stats.waiting` count includes unfinished tracks that can already be queued. Do not combine those counts. An empty phone queue is local and no longer falls back to server-wide jobs.
+
+Only the active row can have `stage: "uploading"` and `bytes_sent`, `bytes_total`. Display the percentage for that row. Pending phone jobs and submitted jobs waiting on the server use `queued`. Active server analysis reports `running`. Keep the title cache on progress changes instead of refetching 30 song details, setup status and learning data for each byte update. The `genius.progress` event includes id, stage, state, done (settled items), total, and for active steps current_title. On terminal `failed`, surface message and code next to that song and retain the error until dismissed or retried. Terminal rows leave the queue. `done` is per song. Refresh counts when the batch changes.
+
+Uploads here are temporary analysis inputs with a 128 MiB limit. The server deletes inputs after processing. Never present these events as durable music backups.
+
+### Paired playlist backup and browsing
+
+Library schedules backup in the background. A paired client can call `server.device_playlists {}` for its own list, including private and unlisted items. Pass `{"device":"public"}` for public playlists from devices that still have media access. For details use `{"device":"<owner ID>","id":"<playlist ID>"}` with the owner returned on the list row. The server's local UI must specify the device. Paginate both calls with offset (default 0) and limit (default 100, maximum 200).
+
+List results have items and total. Each item has device, id, kind, name and visibility. Details add song_ids in playback order and total. Owner details include matching local_ids, filters, options and crate state. A null song ID means the server has no matching music yet. Other devices get only public mapped membership, without private metadata. Do not treat these snapshots as permission to edit the source or delete music. Restore actions and a version chooser are separate work.
+
+## Android Library storage (pending host and server release)
+
+Add a Backed up marker only for exact copies verified with library.cleanup_preview. Distinguish waiting, matching recording, analyzed, and verified original. Settings → Storage should preview selection and bytes, then require hold-to-confirm for Free up space. Separate music and books. Use the dedicated Android system confirmation for originals, and a fresh verification for every deletion. Keep playlist records and playback history available when streaming. Show Keep on device for trips using full-quality originals. See the client backup section in ENGINE_API.md. No UI edits were made by Codex.
+
+### Background music streaming in Alpha 50
+
+Playing paired music warms the current track and up to four more queue entries, capped at 8 MiB per track in memory. Longer tracks can be partially cached. This is temporary buffering. Only explicit offline saves should show the offline badge. Compressed playback requests prefer 96 kbps on supported servers. Original quality remains available through playlist downloads.
+
+Keep the current song selected after an interruption. The decoder retries established reads for up to 75 seconds. Play resumes an interrupted song. Authorization is refreshed in the background. An explicit denial clears that source, and an unreachable server cannot extend cached access beyond 90 seconds after the last successful check. Cellular still needs a working route to the server.

@@ -11,6 +11,9 @@ fn failed() -> ApiError {
 fn parse<T: serde::de::DeserializeOwned>(p: Value) -> Result<T, ApiError> {
     serde_json::from_value(p).map_err(|_| bad())
 }
+mod m3u;
+mod preview;
+pub use preview::{Resolve, ResolvedList, ResolvedTrack};
 mod source;
 pub use source::{RemoveSource, SourcePath, SourceReview};
 pub mod engine;
@@ -106,7 +109,13 @@ impl Downloader {
                 .queue
                 .completed_file(request.job, request.index)
                 .ok_or_else(bad)?;
-            return read_chunk(ctx, path, transfer_id, request.offset).await;
+            let mut chunk = read_chunk(ctx, path, transfer_id, request.offset).await?;
+            if request.offset == 0
+                && let Some(source) = self.queue.source(request.job)
+            {
+                chunk["source"] = json!(source);
+            }
+            return Ok(chunk);
         }
         if m == "queue" {
             return Ok(json!(self.jobs()));
@@ -157,16 +166,20 @@ impl Downloader {
                 .map_err(|_| failed())?
                 .map_err(source::error)?;
                 let review = json!(snapshot.review);
-                // Android has no compatible runtime. Drop the inspected bytes immediately.
-                if !cfg!(target_os = "android") {
+                if !cfg!(target_os = "android") || snapshot.review.runtime == "direct" {
                     self.pending = Some(snapshot);
                 }
                 return Ok(review);
             }
-            if cfg!(target_os = "android") {
+            if cfg!(target_os = "android")
+                && !self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|s| s.review.runtime == "direct")
+            {
                 return Err(ApiError::new(
                     ErrorCode::Denied,
-                    "This source needs a compatible runtime. Open it in Downloader on a compatible computer.",
+                    "Android requires a direct audio source without a program.",
                 ));
             }
             let snapshot = self
@@ -216,6 +229,17 @@ impl Downloader {
             })
         };
         match m {
+            "resolve" | "import_playlist" => {
+                let url = p["url"].as_str().ok_or_else(bad)?;
+                if selected.direct() && !valid(url) {
+                    return Err(ApiError::new(
+                        ErrorCode::BadParams,
+                        "Paste a direct HTTPS audio file link from a host listed by this source.",
+                    ));
+                }
+                let list = preview::resolve(selected, url, valid).await?;
+                m3u::call(ctx, list, url, m == "import_playlist").await
+            }
             "search" => {
                 let q = parse::<Search>(p.clone())?.query;
                 if q.trim().is_empty() || q.len() > 512 {
@@ -223,6 +247,12 @@ impl Downloader {
                 }
                 if valid(&q) {
                     return Ok(json!([{"item":q}]));
+                }
+                if selected.direct() {
+                    return Err(ApiError::new(
+                        ErrorCode::BadParams,
+                        "Paste a direct HTTPS audio file link from a host listed by this source.",
+                    ));
                 }
                 let v = provider::process::call(selected, json!({"verb":"search","query":q}))
                     .await
@@ -251,15 +281,14 @@ impl Downloader {
                 if !matches!(format.as_str(), "Original" | "MP3" | "M4A") {
                     return Err(bad());
                 }
+                // Android and the isolated package ship the Rust converter.
+                #[cfg(target_os = "android")]
+                let converter = PathBuf::new();
+                #[cfg(not(target_os = "android"))]
                 let converter = std::env::var_os("AMP_CONVERTER")
                     .map(PathBuf::from)
+                    .filter(|path| path.is_absolute() && path.is_file())
                     .unwrap_or_default();
-                if format != "Original" && (!converter.is_absolute() || !converter.is_file()) {
-                    return Err(ApiError::new(
-                        ErrorCode::NotInstalled,
-                        "Install the converter first.",
-                    ));
-                }
                 if (d.destination == Some(Destination::Folder)) != d.folder.is_some()
                     || d.folder.as_ref().is_some_and(|f| {
                         f.trim().is_empty() || f.len() > 4096 || f.chars().any(char::is_control)
@@ -268,6 +297,7 @@ impl Downloader {
                     return Err(bad());
                 }
                 let spec = plugin_queue::Spec {
+                    direct: selected.direct(),
                     destination: d.destination,
                     folder: d.folder,
                     bindings: vec![],
@@ -359,6 +389,14 @@ impl Engine for Downloader {
                 MethodSpec {
                     timeout_ms: 30000,
                     ..MethodSpec::local("search")
+                },
+                MethodSpec {
+                    timeout_ms: 60000,
+                    ..MethodSpec::local("resolve")
+                },
+                MethodSpec {
+                    timeout_ms: 60000,
+                    ..MethodSpec::local("import_playlist")
                 },
                 MethodSpec::local("download"),
                 MethodSpec::local("queue"),

@@ -15,6 +15,8 @@ pub struct LoadStems {
     pub vocals: Option<String>,
     #[ts(optional)]
     pub drums: Option<String>,
+    #[ts(optional)]
+    pub prepared: Option<bool>,
 }
 #[derive(Deserialize, TS)]
 pub struct StemGains {
@@ -23,6 +25,8 @@ pub struct StemGains {
     pub backing: f32,
     #[ts(optional)]
     pub drums: Option<f32>,
+    #[ts(optional)]
+    pub bass: Option<f32>,
 }
 #[derive(Deserialize, TS)]
 pub struct Load {

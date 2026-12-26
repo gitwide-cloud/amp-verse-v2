@@ -13,6 +13,7 @@ fn generate() -> (String, Value) {
     for m in [
         amp_library::LibraryEngine::default().manifest(),
         amp_player::Player::default().manifest(),
+        amp_playlists::Playlists::default().manifest(),
     ] {
         let id = m.id.as_str();
         writeln!(md, "### {id} {} (Lite, Full, Server)\n", m.version).unwrap();
@@ -21,6 +22,7 @@ fn generate() -> (String, Value) {
             .methods
             .into_iter()
             .filter(|s| s.allowed.contains(&OriginKind::Addon))
+            .filter(|s| !matches!(s.name.as_str(), "stem_source" | "register_stems"))
         {
             let permission = spec.permission.expect("Missing permission");
             let doc = spec.addon_doc.expect("Missing schema");
@@ -93,6 +95,11 @@ pub fn write() -> Result<(), String> {
 fn guide_only_lists_public_methods() {
     let (md, caps) = generate();
     assert!(md.contains("library.stats"));
+    assert_eq!(
+        caps["engines"]["playlists"]["methods"]["list"]["permission"],
+        "playlists.read"
+    );
+    assert!(caps["engines"]["playlists"]["methods"]["play"].is_null());
     assert!(caps["engines"]["player"]["methods"]["set_output"].is_null());
     assert_eq!(
         caps["engines"]["player"]["events"]["player.position"]["permission"],

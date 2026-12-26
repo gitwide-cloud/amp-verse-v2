@@ -54,6 +54,7 @@ pub extern "system" fn Java_cloud_gitwide_ampverse_v2_UpdatesPlugin_route(
 }
 
 struct Proxy {
+    reviewed_direct: Option<String>,
     manifest: Manifest,
     owner: EngineId,
     native: PluginHandle<Wry>,
@@ -71,12 +72,21 @@ impl Engine for Proxy {
         EVENTS.lock().unwrap().remove(&self.manifest.id);
     }
     async fn handle(&mut self, mut r: Request, ctx: &Ctx) -> Outcome {
-        // Android can inspect source archives, but this APK has no provider runtime.
-        // Also protect callers using older Downloader service APKs.
-        if self.owner.as_str() == "downloader" && r.method == "add_source" {
+        // Older service APKs cannot prove support for declarative packages.
+        let inspect = self.owner.as_str() == "downloader" && r.method == "inspect_source";
+        if inspect {
+            self.reviewed_direct = None;
+        }
+        if self.owner.as_str() == "downloader"
+            && r.method == "add_source"
+            && !self
+                .reviewed_direct
+                .take()
+                .is_some_and(|path| r.params["path"] == path)
+        {
             return Outcome::error(
                 ErrorCode::Denied,
-                "This source needs a compatible runtime. Open it in Downloader on a compatible computer.",
+                "Select and inspect a direct audio ZIP. Android cannot run desktop programs.",
             );
         }
         if self.owner.as_str() == "bookshelf"
@@ -133,6 +143,12 @@ impl Engine for Proxy {
                     };
                     if reply.id != r.id {
                         break;
+                    }
+                    if inspect
+                        && let Outcome::Ok(review) = &reply.outcome
+                        && review["runtime"] == "direct"
+                    {
+                        self.reviewed_direct = r.params["path"].as_str().map(str::to_owned);
                     }
                     if !paged {
                         return reply.outcome;
@@ -293,6 +309,7 @@ async fn connect(
             manifest,
             owner: owner.clone(),
             native: native.clone(),
+            reviewed_direct: None,
         });
         let result = if primary {
             core.install_addon(

@@ -246,6 +246,14 @@
   }
   const listMenu = (): MenuItem[] => [
     { label: 'Play', onselect: () => play() },
+    ...(available.has('library.download_playlist') && details?.song_ids.some(id => id.startsWith('server:')) ? [{
+      label: 'Keep playlist on this device', hint: 'Original quality for offline listening',
+      onselect: () => act(async () => {
+        if (!selected) return
+        await call('library', 'download_playlist', { playlist_id: selected.id })
+        note = 'Saving server songs for offline listening.'
+      })
+    }] : []),
     ...(available.has('dj.load') && available.has('dj.ai.start') && details?.song_ids.length ? [{
       label: 'Send to DJ', onselect: () => act(async () => {
         if (!selected) return

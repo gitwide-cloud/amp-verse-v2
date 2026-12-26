@@ -7,6 +7,8 @@ out=$PWD/target/android-services
 mkdir -p "$out/classes" "$out/test"
 javac --release 17 -d "$out/test" hosts/android/service/cloud/gitwide/ampverse/addon/SourceArchive.java tools/SourceArchiveTest.java
 java -ea -cp "$out/test" cloud.gitwide.ampverse.addon.SourceArchiveTest
+javac --release 17 -d "$out/test" hosts/android/service/cloud/gitwide/ampverse/addon/BookTree.java tools/BookTreeTest.java
+java -ea -cp "$out/test" cloud.gitwide.ampverse.addon.BookTreeTest
 bash tools/android-aidl.sh "$out/java"
 javac --release 17 -classpath "$sdk" -d "$out/classes" $(find "$out/java" hosts/android/service -name '*.java')
 d8 --min-api 26 --lib "$sdk" --output "$out" $(find "$out/classes" -name '*.class')
@@ -48,7 +50,9 @@ for id in $ids; do
   name=$(jq -r .name "$stage/res/raw/addon.json")
   if [[ $id == lab ]]; then name=Labs; fi
   permissions='<uses-permission android:name="android.permission.INTERNET"/>'
+  picker=""
   if [[ $id == bookshelf ]]; then
+    picker='<activity android:name="cloud.gitwide.ampverse.addon.BookFolderActivity" android:exported="true" android:permission="cloud.gitwide.ampverse.v2.permission.ADDON" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>'
     permissions='<uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
   <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>'
   fi
@@ -58,6 +62,7 @@ for id in $ids; do
   $permissions
   <queries><package android:name="cloud.gitwide.ampverse.v2"/></queries>
   <application android:allowBackup="false" android:extractNativeLibs="true" android:icon="@mipmap/ic_launcher" android:label="AMP Verse $name">
+    $picker
     <service android:name="cloud.gitwide.ampverse.addon.AmpAddonService" android:exported="true" android:permission="cloud.gitwide.ampverse.v2.permission.ADDON">
       <intent-filter><action android:name="cloud.gitwide.ampverse.ADDON"/></intent-filter>
       <meta-data android:name="amp.addon.id" android:value="$id"/>
@@ -74,6 +79,8 @@ EOF
   unzip -tq "$apk"
   test "$(unzip -Z1 "$apk" | grep -c '/libamp_addon_')" = 2
   if [[ "$id" == bookshelf ]]; then
+    aapt dump xmltree "$apk" AndroidManifest.xml > "$stage/manifest"
+    grep -F "cloud.gitwide.ampverse.addon.BookFolderActivity" "$stage/manifest"
     aapt dump permissions "$apk" > "$stage/permissions"
     grep -F "android.permission.READ_MEDIA_AUDIO" "$stage/permissions"
     grep -F "android.permission.READ_EXTERNAL_STORAGE" "$stage/permissions"

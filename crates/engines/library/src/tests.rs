@@ -330,6 +330,35 @@ async fn folder_scan_search_edit_and_reopen() {
     assert_eq!(search["total"], 1);
     assert_eq!(search["songs"][0]["path"], "");
     assert!(e.run(guest("song", json!({"id":other})), &c).await.is_err());
+    for addon in ["remote", "discord"] {
+        let standalone = |method: &str, params| Request {
+            origin: Origin::Addon {
+                id: addon.parse().unwrap(),
+            },
+            ..guest(method, params)
+        };
+        let page = e
+            .run(standalone("songs", json!({"offset":0,"limit":100})), &c)
+            .await
+            .unwrap();
+        assert_eq!(page, search);
+        assert!(
+            e.run(standalone("song", json!({"id":other})), &c)
+                .await
+                .is_err()
+        );
+        let detail = e
+            .run(
+                standalone("song", json!({"id":other,"controller":true})),
+                &c,
+            )
+            .await;
+        if addon == "remote" {
+            assert!(detail.unwrap().get("path").is_none());
+        } else {
+            assert!(detail.is_err());
+        }
+    }
     let partner_song = |song: &str| Request {
         id: 3,
         engine: "library".parse().unwrap(),
@@ -940,7 +969,7 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
 }
 
 #[test]
-fn library_addon_access_is_read_only() {
+fn library_addon_access_is_read_only_except_lab_references() {
     let mut exposed = Vec::new();
     for spec in LibraryEngine::default().manifest().methods {
         if spec.allowed.contains(&OriginKind::Addon) {
@@ -951,7 +980,36 @@ fn library_addon_access_is_read_only() {
         }
     }
     exposed.sort();
-    assert_eq!(exposed, ["artwork", "song", "songs", "stats"]);
+    assert_eq!(
+        exposed,
+        [
+            "artwork",
+            "register_stems",
+            "song",
+            "songs",
+            "stats",
+            "stem_source"
+        ]
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(FakeCore::default()).ctx("library".parse().unwrap(), tmp.path().into());
+    for method in ["register_stems", "stem_source"] {
+        let req = Request {
+            id: 1,
+            engine: "library".parse().unwrap(),
+            method: method.into(),
+            params: json!({}),
+            origin: Origin::Addon {
+                id: "community.other.test".parse().unwrap(),
+            },
+        };
+        assert_eq!(
+            lab_parts::run(&LibraryEngine::default().index, &ctx, &req)
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
 }
 
 #[tokio::test]
@@ -1386,9 +1444,11 @@ async fn staged_download_registers_and_is_pending_across_restart() {
         &mut engine,
         &c,
         "receive_download",
-        json!({"path":"tone.wav"}),
+        json!({"path":"tone.wav","source":data::song_registry::legacy_id("Offline tones https://audio.invalid/1")}),
     )
     .await;
+    let hit=engine.source_matches(&c,&json!({"rows":[{"key":data::song_registry::legacy_id("Offline tones https://audio.invalid/1"),"label":"Fixture - Different name"}]})).unwrap();
+    assert_eq!(hit[0]["id"], receipt["id"]);
     assert_eq!(receipt["pending"], true);
     let id = receipt["id"].as_str().unwrap();
     let pending = c.settings().get()["download_inbox"][id].clone();

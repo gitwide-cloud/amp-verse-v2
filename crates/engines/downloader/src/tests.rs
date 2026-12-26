@@ -399,3 +399,131 @@ async fn trusted_and_unmanaged_sources_are_never_removed() {
     assert!(trusted.join("manual/test.py").is_file());
     assert!(ctx.data_dir().join("providers/legacy/test.py").is_file());
 }
+
+#[tokio::test]
+async fn portable_source_review_queue_and_local_delivery() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = context(temp.path());
+    let file = temp.path().join("source.zip");
+    let manifest = json!({"name":"Portable","amp_runtime":"direct","hosts":["audio.invalid"],"path_prefixes":["/songs/"]});
+    let zip = |m: &Value, extra: bool| {
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        let opt = zip::write::SimpleFileOptions::default();
+        w.start_file("provider.json", opt).unwrap();
+        w.write_all(m.to_string().as_bytes()).unwrap();
+        if extra {
+            w.start_file("unexpected.txt", opt).unwrap()
+        }
+        w.finish().unwrap();
+    };
+    let source = json!({"path":file});
+    let mut dl = Downloader::default();
+    dl.start(ctx.clone()).await.unwrap();
+    for (key, value) in [
+        ("run", json!(["unused"])),
+        ("hosts", json!(["*"])),
+        ("hosts", json!(["127.0.0.1"])),
+        ("headers", json!({})),
+        ("path_prefixes", json!(["/../"])),
+    ] {
+        let mut invalid = manifest.clone();
+        invalid[key] = value;
+        zip(&invalid, false);
+        assert!(
+            dl.run("inspect_source", source.clone(), &ctx)
+                .await
+                .is_err()
+        );
+    }
+    zip(&manifest, true);
+    assert!(
+        dl.run("inspect_source", source.clone(), &ctx)
+            .await
+            .is_err()
+    );
+    zip(&manifest, false);
+    let inspected = dl
+        .run("inspect_source", source.clone(), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(inspected["runtime"], "direct");
+    let mut changed = manifest.clone();
+    changed["description"] = json!("changed");
+    zip(&changed, false);
+    assert!(dl.run("add_source", source.clone(), &ctx).await.is_err());
+    zip(&manifest, false);
+    assert!(dl.run("add_source", source.clone(), &ctx).await.is_err());
+    dl.run("inspect_source", source.clone(), &ctx)
+        .await
+        .unwrap();
+    dl.run("add_source", source, &ctx).await.unwrap();
+    assert!(!temp.path().join("providers/fixture-pings").exists());
+    assert_eq!(
+        Downloader::default()
+            .run("providers", json!({}), &ctx)
+            .await
+            .unwrap(),
+        json!(["Portable"])
+    );
+    for url in [
+        "https://audio.invalid/bad.wav",
+        "https://other.invalid/songs/a.wav",
+        "http://audio.invalid/songs/a.wav",
+        "https://audio.invalid:444/songs/a.wav",
+        "https://audio.invalid/songs/%2fother.wav",
+        "https://audio.invalid/songs/index.html",
+        "https://user@audio.invalid/songs/a.wav",
+    ] {
+        assert!(
+            dl.run("resolve", json!({"provider":"Portable","url":url}), &ctx)
+                .await
+                .is_err()
+        );
+    }
+    let url = "https://audio.invalid/songs/tone.wav";
+    let list = dl
+        .run("resolve", json!({"provider":"Portable","url":url}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(list["tracks"][0]["item"], url);
+    assert!(dl.jobs().is_empty());
+    let job = dl
+        .run(
+            "download",
+            json!({"provider":"Portable","item":url,"destination":"library"}),
+            &ctx,
+        )
+        .await
+        .unwrap()["job"]
+        .clone();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let j = dl.jobs().remove(0);
+            assert_ne!(j.phase, "Failed");
+            if j.phase == "Finished" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let chunk = dl
+        .run(
+            "read_completed",
+            json!({"job":job,"index":0,"offset":0}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        STANDARD.decode(chunk["data"].as_str().unwrap()).unwrap(),
+        provider::direct::tone()
+    );
+    assert!(chunk["source"].is_string());
+    dl.run("remove_source", json!({"name":"Portable"}), &ctx)
+        .await
+        .unwrap();
+}

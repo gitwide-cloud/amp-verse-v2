@@ -4,7 +4,8 @@
   // remembers where you stopped, and once transcribed you can read along, search and export.
   // Each part lights up as the engine gains it; until then the screen says what's coming.
   import { onMount } from 'svelte'
-  import { Chip, Dialog, Icon, MenuButton, SearchField, type MenuItem } from '@amp/kit'
+  import { isAndroidApp } from '../lib/safe-area'
+  import { Chip, Dialog, HoldButton, Icon, MenuButton, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { clock, player } from '../lib/player.svelte'
   import AddFolderDialog from '../components/AddFolderDialog.svelte'
@@ -12,6 +13,7 @@
   type Kind = 'audiobook' | 'training' | 'speech' | 'tts'
   type Script = 'none' | 'queued' | 'running' | 'done' | 'aligned' | 'failed'
   interface Book {
+    offline?: 'none' | 'downloading' | 'done' | 'failed', size?: number
     id: string, title: string, author: string | null, narrator: string | null, series: string | null, series_index: number | null,
     kind: Kind, cover: string | null, duration: number, position: number, finished: boolean, last_played: number | null,
     chapters: number, transcript: Script, files: number, locked: boolean, speed?: number
@@ -132,6 +134,48 @@
   const at = (b: Book) => live[b.id] ?? b.position
   const chapterAt = (t: number): Chapter | null => [...chapters].reverse().find(c => c.start <= t + 0.5) ?? null
 
+  interface Cleanup {
+    id: string, job: string, state: 'checking' | 'ready' | 'removing' | 'removed' | 'failed',
+    checked: number, size: number
+  }
+  const android = isAndroidApp()
+  let cleanup = $state<Cleanup | null>(null)
+  let checking = $state(false)
+  let cleanupError = $state('')
+  let stopped = false
+  const megabytes = (bytes: number) => (bytes / 1048576).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' MiB'
+  async function checkCopy(id: string, confirmed?: Cleanup) {
+    if (checking || playingThis || book?.id !== id || (confirmed && (confirmed.id !== id || confirmed.state !== 'ready'))) return
+    checking = true
+    cleanupError = ''
+    cleanup = null
+    try {
+      let result = confirmed
+        ? await call<Cleanup>('bookshelf', 'cleanup_remove', { id, job: confirmed.job, confirm: true })
+        : await call<Cleanup>('bookshelf', 'cleanup_preview', { id })
+      while (!stopped && (result.state === 'checking' || result.state === 'removing')) {
+        cleanup = result
+        await new Promise(resolve => setTimeout(resolve, 750))
+        if (stopped) return
+        result = await call<Cleanup>('bookshelf', 'cleanup_status', { job: result.job })
+      }
+      cleanup = result
+      if (result.state === 'failed') {
+        cleanupError = 'The server copy could not be verified. Reconnect to your server and check again.'
+      } else if (result.state === 'removed') {
+        if (openId === id) openId = null
+        note = 'Offline copy removed. Your server book and listening history are kept.'
+        await Promise.all([load(), loadServer()])
+      }
+    } catch (e) {
+      cleanupError = notYet(e) ? 'Update Bookshelf and check your server connection.' : (e as Error).message
+      cleanup = null
+      await load()
+    } finally {
+      checking = false
+    }
+  }
+
   const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'bad_params' || e.code === 'not_found')
   const soon = (what: string) => `${what} comes with the next Bookshelf update.`
 
@@ -140,6 +184,7 @@
     catch (e) { if (e instanceof EngineError && e.missing) status = 'missing'; else { status = 'error'; problem = (e as Error).message } }
   }
   async function openBook(id: string, jump?: number) {
+    if (id !== openId) cleanupError = ''
     openId = id; tab = 'chapters'; summary = null; summaryNote = ''; segments = []
     try {
       const r = await call<{ book: Book, chapters: Chapter[], bookmarks: Bookmark[] }>('bookshelf', 'get', { id })
@@ -155,6 +200,7 @@
         const d = ev.data as { id: string, state: ServerBook['offline'], got?: number, size?: number }
         setOffline(d.id, { offline: d.state, got: d.got, size: d.size ?? server?.books.find(b => b.id === d.id)?.size })
         if (d.state === 'done') reloadSoon()
+        if (d.state === 'none') { if (openId === d.id) openId = null; reloadSoon() }
         return
       }
       const d = ev.data as { id?: string, position?: number, state?: string, books_found?: number }
@@ -171,7 +217,7 @@
       reloadSoon()
       if (openId && (!d.id || d.id === openId)) void openBook(openId)
     })
-    return () => { stop(); if (reloadTimer) clearTimeout(reloadTimer) }
+    return () => { stopped = true; stop(); if (reloadTimer) clearTimeout(reloadTimer) }
   })
 
   // Search: titles here, and inside transcripts and notes once the engine can.
@@ -437,6 +483,7 @@
             {#if b.finished}<span class="done" aria-label="Finished">✓</span>{/if}</span>
           <b class="name">{b.title}</b>
           <span class="by">{b.locked ? 'Locked by Audible' : b.author ?? KIND_NAME[b.kind]}</span>
+          {#if android && b.offline === 'done'}<span class="by">Saved offline</span>{/if}
           {#if b.transcript === 'queued' || b.transcript === 'running' || b.transcript === 'failed'}<span class="tx {b.transcript}">{b.transcript === 'running' ? 'Transcribing…' : b.transcript === 'queued' ? 'Waiting to transcribe' : 'Transcribing failed'}</span>{/if}
           {#if b.position > 30 && !b.finished}<span class="bar"><span style:width="{pct(b)}%"></span></span>{/if}
         </button></li>
@@ -486,6 +533,26 @@
       <MenuButton label="Options for {book.title}" title={book.title} items={bookMenu} />
     </header>
 
+    {#if android && book.offline === 'done'}
+      <section class="offline-copy" aria-label="Offline copy">
+        <strong>Saved offline {book.size ? '· ' + megabytes(book.size) : ''}</strong>
+        {#if checking}
+          <p role="status">{cleanup?.state === 'removing' ? 'Checking again before removal' : 'Checking the server copy'}{cleanup?.size ? ' · ' + Math.floor(100 * cleanup.checked / cleanup.size) + '%' : '…'}</p>
+        {:else if playingThis}
+          <p class="dim">Pause this book before checking its offline copy.</p>
+        {:else if cleanup?.id === book.id && cleanup.state === 'ready'}
+          <p role="status">Server copy verified. Free {megabytes(cleanup.size)} on this device? Your server copy, bookmarks, notes and listening position stay saved. We’ll check the full book again before removal.</p>
+          <div class="controls">
+            <button class="amp-btn" onclick={() => (cleanup = null)}>Keep offline</button>
+            <HoldButton label="Hold to remove offline copy" done="Checking again…" onconfirm={() => { if (book && cleanup) void checkCopy(book.id, cleanup) }} />
+          </div>
+        {:else}
+          <p class="dim">Check the full book against your server before freeing space. Each check transfers the book once. Use Wi-Fi to save mobile data.</p>
+          {#if cleanupError}<p role="alert">{cleanupError}</p>{/if}
+          <button class="amp-btn" onclick={() => { if (book) void checkCopy(book.id) }}>Check server copy</button>
+        {/if}
+      </section>
+    {/if}
     <div class="controls">
       <button class="amp-btn small" onclick={() => jump(-15)} aria-label="Back 15 seconds">−15</button>
       <button class="amp-btn primary big" onclick={() => (playingThis ? player.toggle() : play())}>
@@ -626,6 +693,8 @@
 </Dialog>
 
 <style>
+  .offline-copy { margin-block: 1rem; overflow-wrap: anywhere; }
+  .offline-copy :global(button) { min-height: 48px; max-width: 100%; white-space: normal; }
   .shelf { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px; }
   .top { display: flex; gap: 8px; flex-wrap: wrap; }
   .top :global(label) { flex: 1 1 220px; min-width: 0; }

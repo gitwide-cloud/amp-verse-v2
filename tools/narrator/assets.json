@@ -62,5 +62,13 @@
   "linux.zip": {
     "url": "https://files.pythonhosted.org/packages/0a/50/519828a5292a6ccd8d5cd6d2f72c6b36ea528a2ef68eca69647732539ffa/onnxruntime-1.22.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
     "sha256": "2d39a530aff1ec8d02e365f35e503193991417788641b184f5b1e8c9a6d5ce8d"
+  },
+  "SCNet.txt": {
+    "url": "https://huggingface.co/square-zero-labs/scnet/resolve/af9bf78fdf676109a67211b32a3b54a1069acd40/LICENSE",
+    "sha256": "0bdf1b69335198118ab16cfc50d337b496b8c6d90e83beeaba4643781ab62513"
+  },
+  "scnet.int8.onnx": {
+    "url": "https://huggingface.co/square-zero-labs/scnet/resolve/af9bf78fdf676109a67211b32a3b54a1069acd40/scnet.int8.onnx",
+    "sha256": "98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845"
   }
 }
