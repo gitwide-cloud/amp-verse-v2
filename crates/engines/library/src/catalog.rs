@@ -29,7 +29,14 @@ pub(super) fn digest(songs: &[CatalogTrack]) -> Result<String, ApiError> {
 }
 
 pub(super) async fn sync(ctx: &Ctx) -> Result<(String, Value), ApiError> {
-    let source = source(ctx).await?;
+    sync_from(ctx, source(ctx).await?, None).await
+}
+
+pub(super) async fn sync_from(
+    ctx: &Ctx,
+    source: String,
+    attachment: Option<(u64, &str)>,
+) -> Result<(String, Value), ApiError> {
     let dir = ctx.data_dir();
     std::fs::create_dir_all(&dir).map_err(|_| failed())?;
     let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| failed())?;
@@ -80,6 +87,19 @@ pub(super) async fn sync(ctx: &Ctx) -> Result<(String, Value), ApiError> {
         {
             return Err(failed());
         }
+        // Preview only a validated page from the still-paired server. This never
+        // publishes the temporary file or replaces a complete catalog on disk.
+        if offset == 0
+            && page.next_offset.is_some()
+            && let Some((generation, name)) = attachment
+        {
+            ctx.ask(
+                "library",
+                "publish_catalog",
+                json!({"generation":generation,"source":source,"name":name,"preview":page.songs}),
+            )
+            .await;
+        }
         // Keep each page independently readable. Only publish a complete generation.
         let bytes = serde_json::to_vec(&page).map_err(|_| failed())?;
         file.write_all(&bytes).map_err(|_| failed())?;
@@ -88,6 +108,12 @@ pub(super) async fn sync(ctx: &Ctx) -> Result<(String, Value), ApiError> {
             return Err(failed());
         }
         if page.next_offset.is_none() {
+            if attachment.is_some() && self::source(ctx).await? != source {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "The paired server changed.",
+                ));
+            }
             file.as_file().sync_all().map_err(|_| failed())?;
             drop(old);
             file.persist(path).map_err(|_| failed())?;

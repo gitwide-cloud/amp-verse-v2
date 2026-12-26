@@ -298,6 +298,8 @@ pub struct LibraryEngine {
     backup: client_backup::Worker,
     inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
+    catalog_preview: bool,
+    catalog_denied: bool,
     generation: u64,
     copy_generation: u64,
     pending: Option<tokio::sync::mpsc::Receiver<paired::Paired>>,
@@ -610,9 +612,33 @@ impl LibraryEngine {
             }
             "publish_catalog" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library") =>
             {
-                if p["generation"] == self.generation
-                    && let Some(rx) = self.pending.as_mut()
+                if p["generation"] != self.generation {
+                    return Ok(Value::Null);
+                }
+                if p["failed"] == true {
+                    if p["denied"] == true {
+                        self.catalog_denied = true;
+                    }
+                    if self.catalog_preview || self.catalog_denied {
+                        self.replace_catalog(ctx, Default::default());
+                    }
+                } else if let Some(rows) = p.get("preview") {
+                    if self.paired.is_empty() || self.catalog_preview {
+                        let source = catalog::source(ctx).await?;
+                        if p["source"] == source {
+                            let preview = paired::Paired::preview(
+                                source,
+                                parse(p["name"].clone())?,
+                                parse(rows.clone())?,
+                            )?;
+                            self.replace_catalog(ctx, preview);
+                            self.catalog_preview = true;
+                        }
+                    }
+                } else if let Some(rx) = self.pending.as_mut()
                     && let Ok(remote) = rx.try_recv()
+                    && !(self.catalog_denied && p["offline"] == true)
+                    && catalog::source(ctx).await.is_ok_and(|s| s == remote.source)
                 {
                     self.replace_catalog(ctx, remote);
                 }
@@ -681,25 +707,48 @@ impl LibraryEngine {
             }
             "stats" => Ok(self.stats()),
             "sync_catalog" => {
-                let (source, result) = catalog::sync(ctx).await?;
+                let (source, result) = match catalog::sync(ctx).await {
+                    Err(e) if e.code == ErrorCode::Denied => {
+                        self.attach(ctx, json!({}))?;
+                        self.catalog_denied = true;
+                        return Err(e);
+                    }
+                    result => result?,
+                };
                 self.cached_pages = Default::default();
                 // A completed sync supersedes the attached catalog, including songs
                 // reclassified by the server as books since the last connection.
-                if self.paired.source == source {
-                    let name = self.paired.name.clone();
+                {
+                    let name = if self.paired.source == source {
+                        self.paired.name.clone()
+                    } else {
+                        "Server".into()
+                    };
                     let dir = ctx.data_dir();
                     let remote = tokio::task::spawn_blocking(move || {
                         paired::Paired::load(dir, source, name)
                     })
                     .await
                     .map_err(|_| failed())??;
-                    if let Some(rx) = self.pending.as_mut() {
-                        let _ = rx.try_recv();
+                    if catalog::source(ctx).await? != remote.source {
+                        return Err(ApiError::new(
+                            ErrorCode::Denied,
+                            "The paired server changed.",
+                        ));
                     }
+                    if let Some(job) = self.refresh.take() {
+                        job.abort();
+                    }
+                    self.generation = self.generation.wrapping_add(1);
+                    self.pending = None;
                     self.replace_catalog(ctx, remote);
                 }
                 Ok(result)
             }
+            "cached_catalog" if self.catalog_denied => Err(ApiError::new(
+                ErrorCode::Denied,
+                "Catalog access was denied.",
+            )),
             "cached_catalog" => self.cached_pages.read(ctx, parse(p)?).await,
             "add_folder" => {
                 let AddFolder { path, scan } = parse(p)?;

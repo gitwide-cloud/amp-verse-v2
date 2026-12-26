@@ -916,6 +916,8 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
         call(&mut e, &c, "sync_catalog", json!({})).await["total"],
         1
     );
+    assert_eq!(e.stats()["devices"], 2);
+    assert_eq!(e.stats()["songs"], 1);
     let cached = call(&mut e, &c, "cached_catalog", json!({"offset":0})).await;
     let tracks: Vec<CatalogTrack> = parse(cached["songs"].clone()).unwrap();
     let digest = catalog::digest(&tracks).unwrap();
@@ -933,7 +935,14 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
         "b"
     );
     assert_eq!(
-        fake.calls.lock().unwrap().last().unwrap().params["catalog_digest"],
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|r| r.method == "fetch_catalog")
+            .unwrap()
+            .params["catalog_digest"],
         digest
     );
     reply(2, Some(1));
@@ -1117,6 +1126,16 @@ async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
     };
     let prior = id("prior.wav");
     let new = id("new.wav");
+    let catalog = |revision: Value| Request {
+        id: 2,
+        engine: "library".parse().unwrap(),
+        method: "share_catalog".into(),
+        params: json!({"offset":0,"revision":revision}),
+        origin: Origin::Engine {
+            engine: "server".parse().unwrap(),
+        },
+    };
+    let revision = e.run(catalog(Value::Null), &c).await.unwrap()["revision"].clone();
     let apply = |id: &str, state: &str, fields: Value| Request {
         id: 1,
         engine: "library".parse().unwrap(),
@@ -1139,6 +1158,15 @@ async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
     for state in ["running", "running", "failed"] {
         e.run(apply(&prior, state, json!({})), &c).await.unwrap();
     }
+    let updated = e.run(catalog(revision.clone()), &c).await.unwrap();
+    assert_eq!(updated["revision"], revision);
+    assert!(
+        updated["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == prior && s["bpm"] == 124.)
+    );
     let i = e.index.lookup(&prior).unwrap();
     assert!(matches!(e.index.row(i).analysis, Analysis::Done));
     assert_eq!(e.index.row(i).bpm, Some(124.));
@@ -2027,4 +2055,121 @@ async fn books_preview_plan_and_undo_use_bookshelf_without_touching_music() {
     assert_eq!(steps[0].params["entry"]["from"], "Unsorted");
     assert_eq!(steps[1].params["entry"]["to"], "Unsorted");
     assert_eq!(steps[1].params["undo"], true);
+}
+
+#[tokio::test]
+async fn catalog_fresh_pair_previews_only_the_active_server_and_clears_denial() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), dir.path().into());
+    let source = "a".repeat(64);
+    fake.replies.lock().unwrap().extend([
+        ("server.catalog_source".into(),Outcome::Ok(json!(source))),
+        ("server.fetch_catalog".into(),Outcome::Ok(json!({"revision":"r","total":2,"next_offset":1,"songs":[{"id":"one","title":"Tone","size":1}]}))),
+    ]);
+    let mut e = LibraryEngine::default();
+    let attach = Request {
+        id: 1,
+        engine: "library".parse().unwrap(),
+        method: "attach_catalog".into(),
+        params: json!({"name":"OfficeComp"}),
+        origin: Origin::Engine {
+            engine: "server".parse().unwrap(),
+        },
+    };
+    e.run(attach, &ctx).await.unwrap();
+    // FakeCore repeats page one instead of completing the second page.
+    let preview = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(r) = fake
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|r| r.method == "publish_catalog" && r.params["preview"].is_array())
+                .cloned()
+            {
+                break r;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    e.run(preview.clone(), &ctx).await.unwrap();
+    assert_eq!(e.stats()["devices"], 2);
+    assert_eq!(e.stats()["songs"], 1);
+    let page = call(&mut e, &ctx, "songs", json!({"offset":0,"limit":10})).await;
+    assert_eq!(page["songs"][0]["on"][0], "OfficeComp");
+    assert!(
+        !ctx.data_dir()
+            .join(format!("catalog-{source}.json"))
+            .exists()
+    );
+    let mut denied = preview.clone();
+    denied.params = json!({"generation":e.generation,"source":source,"failed":true,"denied":true});
+    e.run(denied, &ctx).await.unwrap();
+    assert_eq!(e.stats()["songs"], 0);
+    let cached = Request {
+        id: 2,
+        engine: "library".parse().unwrap(),
+        method: "cached_catalog".into(),
+        params: json!({"offset":0}),
+        origin: Origin::LocalUi,
+    };
+    assert_eq!(
+        e.run(cached, &ctx).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    fake.replies.lock().unwrap().insert(
+        "server.catalog_source".into(),
+        Outcome::Ok(json!("b".repeat(64))),
+    );
+    e.run(preview.clone(), &ctx).await.unwrap();
+    assert_eq!(e.stats()["devices"], 1);
+    e.attach(&ctx, json!({})).unwrap();
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("server.catalog_source".into(), Outcome::Ok(json!(source)));
+    e.run(preview, &ctx).await.unwrap();
+    assert_eq!(e.stats()["songs"], 0);
+}
+
+#[tokio::test]
+async fn catalog_empty_phone_fetches_first_pair_without_any_local_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), temp.path().into());
+    fake.replies.lock().unwrap().extend([
+        (
+            "server.catalog_source".into(),
+            Outcome::Ok(json!("a".repeat(64))),
+        ),
+        (
+            "server.fetch_catalog".into(),
+            Outcome::Ok(
+                json!({"revision":"r","total":1,"songs":[{"id":"one","title":"Tone","size":1}]}),
+            ),
+        ),
+    ]);
+    let mut e = LibraryEngine::default();
+    e.attach(&ctx, json!({"name":"OfficeComp"})).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), e.refresh.take().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let publish = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.method == "publish_catalog")
+        .unwrap()
+        .clone();
+    e.run(publish, &ctx).await.unwrap();
+    assert_eq!(e.stats()["devices"], 2);
+    assert_eq!(e.stats()["songs"], 1);
+    assert!(e.index.locations.is_empty());
+    assert!(e.comparison.is_none());
 }
