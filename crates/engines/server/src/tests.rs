@@ -1502,6 +1502,7 @@ async fn short_links_reject_public_and_loopback_addresses() {
 async fn vpn_manual_link_rejects_wrong_pin_before_disclosing_code_and_pairs_once() {
     let d = tempfile::tempdir().unwrap();
     let core = Core::new(d.path().into()).unwrap();
+    core.install(amp_remote::Remote::default).await.unwrap();
     core.install(|| Server::new(true)).await.unwrap();
     let invite = call(&core, "pair_start", json!({"controller":true}))
         .await
@@ -1536,6 +1537,11 @@ async fn vpn_manual_link_rejects_wrong_pin_before_disclosing_code_and_pairs_once
     let rows = call(&core, "devices", json!({})).await.unwrap();
     assert_eq!(rows[0]["id"], answer["device"]);
     assert_eq!(rows[0]["role"], "control");
+    let profiles = request(&core, "remote", "profiles", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(profiles[0]["child"], true);
+    assert_eq!(profiles[0]["devices"][0]["id"], answer["device"]);
     assert!(
         Server::new(false)
             .connect(&ctx, bad_pin, false)
