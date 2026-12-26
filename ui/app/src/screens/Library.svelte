@@ -25,6 +25,7 @@
   import { Dialog, HoldButton, FIRST_ROWS, afterStage } from '@amp/kit'
   import { scans } from '../lib/scans.svelte'
   import { call, listen, EngineError } from '../lib/engine'
+  import { installed } from '../lib/modules.svelte'
   import { player } from '../lib/player.svelte'
   import { skips } from '../lib/skips.svelte'
   import PlayAllBar from '../components/PlayAllBar.svelte'
@@ -342,12 +343,11 @@
     catch (e) { say((e as Error).message) }
   }
 
-  const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
   const addItems: MenuItem[] = [
     { label: 'Add music folder', onselect: () => (addingFolder = true) },
     { label: 'Scan sources now', hint: 'Runs in the background', onselect: () => void scans.rescan() },
-    soon('Import playlist', 'the Playlists screen', true),
-    soon('Download with the Downloader add-on', 'the Downloader add-on'),
+    { label: 'Import playlist', divider: true, onselect: () => { location.hash = '#/library/playlists' } },
+    ...(installed.has('downloader') ? [{ label: 'Download with the Downloader', onselect: () => { location.hash = '#/downloader' } }] : []),
     { label: 'Select songs…', hint: 'Or long-press a song', divider: true, onselect: () => startPicking() },
   ]
   const songItems = (s: SongRow): MenuItem[] => ([
@@ -370,8 +370,7 @@
     android && canSend && !isServer(s.id) ? { label: 'Check backup & free space…', onselect: () => void previewFiles([s.id], s.title) } : null,
     { label: 'Load on DJ deck A', onselect: () => run(call('dj', 'load', { deck: 'a', song: s.id }), 'Loaded on deck A') },
     { label: 'Load on DJ deck B', onselect: () => run(call('dj', 'load', { deck: 'b', song: s.id }), 'Loaded on deck B') },
-    soon('Re-analyze', 'Genius'),
-    soon('Edit cues & energy', 'Genius'),
+    { label: 'Analyse again', onselect: () => run(call('genius', 'analyze', { ids: [s.id], priority: 'normal' }), 'Analysing it again in the background') },
   ] as (MenuItem | null)[]).filter((x): x is MenuItem => !!x)
   const subtitle = (s: SongRow) => [s.artist, s.bpm && `${Math.round(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')
   const art = (s: SongRow) => s.art ? `center/cover url("${s.art}")` : tileColor(s.id)
@@ -531,7 +530,7 @@
       {@const why = (selected as SongRow & { analysis_error?: string | null }).analysis_error}
       <div class="failbox" role="status">
         <b>Analysis failed</b>
-        <span>{why ?? 'AMP Verse didn\'t record why. The next update says what went wrong.'}</span>
+        <span>{why ?? 'AMP Verse didn\'t record why. Update AMP Verse on your server to see why.'}</span>
         <button class="amp-btn small" onclick={() => retryAnalysis(selected!.id)}>Try again</button>
       </div>
     {/if}

@@ -74,7 +74,7 @@
     } catch (e) {
       server = null
       serverWhy = e instanceof Error && e.message ? e.message : ''
-      serverState = e instanceof EngineError && ['not_implemented', 'bad_params'].includes(e.code) ? 'soon'
+      serverState = e instanceof EngineError && e.missing ? 'soon'
         : e instanceof EngineError && e.code === 'not_found' ? 'unpaired' : 'lost'
     }
   }
@@ -178,8 +178,8 @@
     }
   }
 
-  const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'bad_params' || e.code === 'not_found')
-  const soon = (what: string) => `${what} comes with the next Bookshelf update.`
+  const notYet = (e: unknown) => e instanceof EngineError && e.missing
+  const soon = (what: string) => `${what} needs the latest AMP Verse on this device and your server.`
 
   async function load() {
     try { books = await call<Book[]>('bookshelf', 'list', {}); status = 'ready' }
@@ -306,7 +306,7 @@
     if (!book) return
     summaryNote = ''
     try { summary = await call<{ summary: string, points: string[] }>('bookshelf', 'summary', { id: book.id }) }
-    catch (e) { summaryNote = e instanceof EngineError && e.code === 'not_implemented' && e.message ? e.message : notYet(e) ? soon('Summaries') : (e as Error).message }
+    catch (e) { summaryNote = e instanceof EngineError && e.missing && e.message ? e.message : notYet(e) ? soon('Summaries') : (e as Error).message }
   }
   $effect(() => { if (tab === 'summary' && !summary) void loadSummary() })
 
@@ -517,7 +517,7 @@
         </ul>
       </section>
     {:else if serverState === 'soon'}
-      <p class="dim">Books on your server show up here with the next Bookshelf update.</p>
+      <p class="dim">Books on your server show up here once AMP Verse is updated on this device and your server.</p>
     {:else if serverState === 'lost'}
       <p class="dim">Can't reach your server right now.{serverWhy ? ` (${serverWhy})` : ''} <button class="link" onclick={loadServer}>Try again</button></p>
     {/if}

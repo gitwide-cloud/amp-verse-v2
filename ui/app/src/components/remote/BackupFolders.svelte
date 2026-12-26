@@ -17,7 +17,7 @@
   let missing = $state(false)
   let note = $state('')
   let busy = $state('')
-  const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'bad_params' || e.missing)
+  const notYet = (e: unknown) => e instanceof EngineError && e.missing
 
   async function load() {
     try { folders = await call<string[]>('library', 'folders', {}) } catch { folders = [] }
@@ -41,14 +41,14 @@
       note = m === 'private' ? 'This folder stays on this device. It won\'t be backed up.' : 'This folder is backed up to your server.'
     } catch (e) {
       mode = { ...mode, [path]: before }
-      note = notYet(e) ? 'Choosing folders arrives with the next update.' : (e as Error).message
+      note = notYet(e) ? 'Choosing folders needs the latest AMP Verse on this device and your server.' : (e as Error).message
     } finally { busy = '' }
   }
   const modeOf = (p: string): Mode => mode[p] ?? 'backup'
   const saved = $derived((backup?.verified ?? 0) + (backup?.matched ?? 0))
   const line = $derived.by(() => {
     const b = backup
-    if (missing) return 'Backup arrives with the next update.'
+    if (missing) return 'Backup needs the latest AMP Verse on this device and your server.'
     if (!b || !b.state) return 'Backup starts once this device is paired with your server.'
     switch (b.state) {
       case 'checking': return 'Checking what your server already has…'

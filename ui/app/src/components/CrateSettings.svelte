@@ -1,7 +1,7 @@
 <script lang="ts">
   // Crate settings (issue 129): how many times each song may play, and when plays reset.
   import { Dialog } from '@amp/kit'
-  import { call } from '../lib/engine'
+  import { call, EngineError } from '../lib/engine'
 
   export type AutoReset = 'Off' | 'WhenFinished' | 'NextDay'
   let { open, id, limit, reset, onclose }: {
@@ -17,7 +17,7 @@
   async function save() {
     busy = true; problem = ''
     try { await call('playlists', 'crate_settings', { id, play_limit: Math.min(99, Math.max(1, Math.round(playLimit))), auto_reset: autoReset }); onclose() }
-    catch (e) { problem = /unknown|method/i.test((e as Error).message) ? 'Crate settings come with the next Playlists update.' : (e as Error).message }
+    catch (e) { problem = (e instanceof EngineError && e.missing) ? 'Crate settings needs the latest AMP Verse.' : (e as Error).message }
     finally { busy = false }
   }
 </script>

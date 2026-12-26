@@ -52,7 +52,7 @@
   async function discover() {
     looking = true
     try { found = await call<Found[]>('server', 'discover'); discoverMissing = false }
-    catch (e) { found = []; discoverMissing = e instanceof EngineError && ['not_implemented', 'not_found', 'denied'].includes(e.code) }
+    catch (e) { found = []; discoverMissing = e instanceof EngineError && e.missing }
     looking = false
   }
   let manual = $state(false)
@@ -81,7 +81,7 @@
   async function pair(s: Found) {
     pairingWith = s.address
     try { await call('server', 'pair_lan', { address: s.address, fingerprint: s.fingerprint }); await load(); say(`Paired with ${s.name}.`) }
-    catch (e) { say(e instanceof EngineError && e.code === 'not_implemented' ? 'Pairing by tapping arrives with the next update.' : 'Couldn\'t pair. Make sure both are on the same Wi-Fi.') }
+    catch (e) { say(e instanceof EngineError && e.missing ? 'Pairing by tapping needs the latest AMP Verse on this device and your server.' : 'Couldn\'t pair. Make sure both are on the same Wi-Fi.') }
     pairingWith = null
   }
   // The server's own screens, inside this app: everything you'd see sitting at the server (issue 207).
@@ -97,8 +97,8 @@
       if (inApp()) await hostCommand('open_server_ui', { url: s.url, fingerprint: s.fingerprint, name })
       else window.open(s.url, '_blank', 'noopener')
     } catch (e) {
-      say(e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code)
-        ? 'Opening the server\'s screens from here arrives with the next update.'
+      say(e instanceof EngineError && e.missing
+        ? 'Opening the server\'s screens from here needs the latest AMP Verse on this device and your server.'
         : (e as Error).message || 'Couldn\'t open the server.')
     }
     opening = false
@@ -158,14 +158,14 @@
         catch { say('This server already has an admin password, set from another device. Type that password to unlock.') }
         return
       }
-      say(notYet(e) ? 'Managing the server from here arrives with the next update.' : 'Couldn\'t reach the server.')
+      say(notYet(e) ? 'Managing the server from here needs the latest AMP Verse on this device and your server.' : 'Couldn\'t reach the server.')
     }
   }
   async function unlockAdmin() {
     try { await call('server', 'admin_unlock', { password: pw1 }); admin = true; pw1 = ''; adminOpen = false }
-    catch (e) { say(e instanceof EngineError && e.code === 'denied' ? 'That isn\'t the server\'s admin password.' : notYet(e) ? 'Managing the server from here arrives with the next update.' : 'Couldn\'t reach the server.') }
+    catch (e) { say(e instanceof EngineError && e.code === 'denied' ? 'That isn\'t the server\'s admin password.' : notYet(e) ? 'Managing the server from here needs the latest AMP Verse on this device and your server.' : 'Couldn\'t reach the server.') }
   }
-  const notYet = (e: unknown) => e instanceof EngineError && ['not_implemented', 'not_found'].includes(e.code)
+  const notYet = (e: unknown) => e instanceof EngineError && e.missing
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 </script>
 
@@ -210,7 +210,7 @@
           {/each}
         </ul>
       {:else if !looking}
-        <p class="hint">{discoverMissing ? 'Finding servers by itself arrives with the next update.' : 'No AMP Verse server found on this Wi-Fi.'} Make sure this phone and the server are on the same Wi-Fi, and that the server lets other devices use it.</p>
+        <p class="hint">{discoverMissing ? 'Finding servers by itself needs the latest AMP Verse on this device and your server.' : 'No AMP Verse server found on this Wi-Fi.'} Make sure this phone and the server are on the same Wi-Fi, and that the server lets other devices use it.</p>
       {/if}
 
     {:else}

@@ -97,7 +97,6 @@
       {/if}
       <button class="pill outs" onclick={() => { outsOpen = true; call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {}) }} title="Where the mix and your headphones play">
         <span aria-hidden="true">🔊</span> Outputs</button>
-      <button class="pill rec" disabled title="Recording the mix comes with the DJ engine update">● Rec</button>
     </header>
 
     {#if narrow}

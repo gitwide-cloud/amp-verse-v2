@@ -95,7 +95,7 @@
       const infos = await songInfos(d.song_ids.slice(0, PAGE))
       if (mine === ticket) rows = infos
     } catch (e) {
-      if (mine === ticket) note = slow(e) ? 'This playlist is taking too long to open. Big smart playlists on a network drive are slow until the next update.' : (e as Error).message
+      if (mine === ticket) note = slow(e) ? 'This playlist is taking too long to open. Big smart playlists on a network drive can be slow. Update AMP Verse on your server.' : (e as Error).message
     }
   }
 
@@ -120,7 +120,7 @@
       const r = await call<{ added: string[], removed: string[] }>('playlists', 'smart_update', { id: selected.id })
       note = r.added.length || r.removed.length ? `Updated: ${r.added.length} added, ${r.removed.length} removed.` : 'Already up to date.'
       void loadDetails(selected.id)
-    } catch (e) { if (/unknown|method/i.test((e as Error).message)) throw new Error('Update comes with the next Playlists update. Smart playlists stay live until then.'); throw e }
+    } catch (e) { if ((e instanceof EngineError && e.missing)) throw new Error('Update needs the latest AMP Verse on this device and your server. Smart playlists stay live until then.'); throw e }
   })
 
   // Suggestions while building a list, and after new music arrives (issue 131).
@@ -161,7 +161,7 @@
     const name = nameField.trim(); if (!name) return
     await act(async () => {
       try { const r = await call<{ id: string }>('playlists', 'create_crate', { name }); selectedId = r.id; dialog = null; await loadLists() }
-      catch (e) { if (/unknown|method/i.test((e as Error).message)) throw new Error('Crates come with the next Playlists update.'); throw e }
+      catch (e) { if ((e instanceof EngineError && e.missing)) throw new Error('Crates needs the latest AMP Verse.'); throw e }
     })
   }
   const addList = (playlist_id: string) => selected && act(async () => { await call('playlists', 'crate_add_playlist', { id: selected.id, playlist_id }); dialog = null }, 'Added.')

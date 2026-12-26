@@ -13,7 +13,7 @@
   // Smart playlist editor: source → filters → sort → first song (issue 128). Picking each next song
   // by energy is what makes it smart; it follows whichever vibe is playing, so it has none of its own.
   import { Dialog } from '@amp/kit'
-  import { call } from '../lib/engine'
+  import { call, EngineError } from '../lib/engine'
 
   let { open, initial, editId = null, lists, onclose, onsaved }: {
     open: boolean, initial: Smart | null, editId?: string | null,
@@ -92,7 +92,7 @@
     try {
       if (editId) {
         try { await call('playlists', 'update_smart', { id: editId, ...body }); onsaved(editId) }
-        catch (e) { if (/unknown|not found|method/i.test((e as Error).message)) problem = 'Editing a smart playlist comes with the next Playlists update. You can make a new one for now.'; else throw e }
+        catch (e) { if ((e instanceof EngineError && e.missing)) problem = 'Editing a smart playlist needs the latest AMP Verse on this device and your server. You can make a new one for now.'; else throw e }
       } else {
         const r = await call<{ id: string }>('playlists', 'create_smart', body); onsaved(r.id)
       }

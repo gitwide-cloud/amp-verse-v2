@@ -28,7 +28,7 @@
   })
   async function load() {
     try { r = await call<Receiver>('cast', 'receiver'); nameField = r.name; phase = 'ready' }
-    catch (e) { phase = e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code) ? 'missing' : 'ready'; if (phase === 'ready') note = 'Couldn\'t load the receiver.' }
+    catch (e) { phase = e instanceof EngineError && e.missing ? 'missing' : 'ready'; if (phase === 'ready') note = 'Couldn\'t load the receiver.' }
   }
   async function set(patch: Partial<Receiver>) {
     if (!r) return
@@ -53,7 +53,7 @@
   </div>
 
   {#if phase === 'loading'}<p class="meta">Loading…</p>
-  {:else if phase === 'missing'}<p class="meta">Receiving arrives with the next update.</p>
+  {:else if phase === 'missing'}<p class="meta">Receiving needs the latest AMP Verse on this device and your server.</p>
   {:else if r}
     <div class="status" class:live={!!r.receiving} class:on={r.on}>
       <span class="dot" aria-hidden="true"></span>

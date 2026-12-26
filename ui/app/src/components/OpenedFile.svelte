@@ -20,7 +20,7 @@
   let toast = $state('')
   let toastTimer: ReturnType<typeof setTimeout>
   function say(t: string) { toast = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => (toast = ''), 3500) }
-  const soon = (what: string) => `${what} from outside the app comes with the next update.`
+  const soon = (what: string) => `${what} from outside the app needs the latest AMP Verse on this device and your server.`
   const missing = (e: unknown) => /not_implemented|not implemented|unknown method|bad_params/i.test(String((e as Error)?.message ?? e)) || (e as { code?: string })?.code === 'not_implemented'
 
   async function handle(o: Opened) {
