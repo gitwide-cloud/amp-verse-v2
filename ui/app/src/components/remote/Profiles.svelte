@@ -14,7 +14,9 @@
     id: string, name: string, color?: string, avatar?: Avatar, visibility: Visibility, devices: Device[],
     me?: boolean, role?: 'admin' | 'user', child?: boolean, parents?: string[], max_rating?: Rating,
     allow_unrated?: boolean, has_password?: boolean, can_view?: boolean, why?: string | null,
-    manage?: boolean, this_device?: boolean
+    manage?: boolean, this_device?: boolean, can_bypass?: boolean
+    link_status?: 'pending' | 'approved'
+    link_requests?: { request: string, name: string, expires: number }[]
   }
   interface Request { request: string, from_profile: string, from_name?: string, kind: string, name: string }
 
@@ -59,7 +61,22 @@
       if (phase === 'ready') note = 'Couldn\'t load profiles.'
     }
   }
-  onMount(load)
+  onMount(() => {
+    let loading = false
+    async function refresh() {
+      if (loading || busy || document.hidden || dialog) return
+      loading = true
+      try { await load() } finally { loading = false }
+    }
+    void refresh()
+    const timer = setInterval(refresh, 15000)
+    return () => clearInterval(timer)
+  })
+
+  function answerLink(p: Profile, request: string, allow: boolean) {
+    return act(() => call('remote', 'profile_answer_link', { profile: p.id, request, allow }),
+      allow ? 'Approved. Tap Sync on the new device to finish.' : 'Link denied.')
+  }
 
   async function act(fn: () => Promise<unknown>, done?: string) {
     busy = true; note = ''
@@ -81,7 +98,10 @@
     const p = linkTo
     const params = passwordField ? { profile: p.id, password: passwordField } : { profile: p.id }
     passwordField = ''
-    if (await act(() => call('remote', 'profile_link', params), `This device is linked to ${p.name}.`)) dialog = null
+    if (await act(async () => {
+      const result = await call<{ pending?: boolean }>('remote', 'profile_link', params)
+      say?.(result?.pending ? 'Request sent. Approve on a linked device, then tap Sync here.' : `This device is linked to ${p.name}.`)
+    })) dialog = null
   }
   function startPassword(p: Profile) { linkTo = p; passwordField = ''; note = ''; dialog = 'password' }
   async function savePassword(clear = false) {
@@ -128,6 +148,21 @@
       <span class="grow"></span>
       <button class="amp-btn small primary" onclick={() => { nameField = ''; note = ''; dialog = 'new' }}>+ New</button>
     </div>
+    {#each profiles as target (target.id)}
+      {#each target.link_requests ?? [] as request (request.request)}
+        <div class="block">
+          <p><b>{request.name}</b> wants to link to <b>{target.name}</b>.</p>
+          {#if target.role === 'admin'}<p class="amp-help">Approving gives this device server admin access.</p>{/if}
+          <div class="dev">
+            <button class="amp-btn small" disabled={busy} onclick={() => answerLink(target, request.request, false)}>Deny link</button>
+            <button class="amp-btn small primary" disabled={busy} onclick={() => answerLink(target, request.request, true)}>Approve link</button>
+          </div>
+        </div>
+      {/each}
+      {#if target.link_status}
+        <p class="amp-help" role="status">{target.name} · {target.link_status === 'approved' ? 'Approved. Tap Sync on the server card to finish linking.' : 'Waiting for approval on a linked device or from an admin. Requests expire in 10 minutes.'}</p>
+      {/if}
+    {/each}
     {#if !profiles.length}
       <p class="meta">No profiles yet. Make one for each person at home, then link their phones and computers to it.</p>
     {/if}
@@ -159,9 +194,9 @@
               <div class="block">
                 <h3>Linked devices</h3>
                 {#each p.devices as d (d.id)}
-                  <div class="dev"><span>{d.name}</span>{#if p.this_device || p.me || p.manage}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
+                  <div class="dev"><span>{d.name}</span>{#if p.can_bypass || p.manage || ((p.this_device || p.me) && !p.child)}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
                 {:else}<p class="meta">No devices yet.</p>{/each}
-                {#if !(p.this_device || p.me)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link this device to {p.name}</button>{/if}
+                {#if !(p.this_device || p.me || p.link_status)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link this device to {p.name}</button>{/if}
               </div>
 
               {#if p.this_device || p.me}
@@ -201,7 +236,7 @@
                   <label class="line"><span><b>Admin</b><span class="meta">Can manage this server</span></span>
                     <input type="checkbox" role="switch" checked={p.role === 'admin'} disabled={busy} onchange={e => setRole(p, e.currentTarget.checked ? 'admin' : 'user')} /></label>
                   <div class="btns">
-                    {#if !(p.this_device || p.me)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link without password</button>{/if}
+                    {#if !(p.this_device || p.me || p.link_status)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link without password</button>{/if}
                     {#if p.has_password}<button class="amp-btn warn" disabled={busy} onclick={() => resetPassword(p)}>Reset password</button>{/if}
                   </div>
                   <p class="meta">Admin actions are noted in Remote's activity. Passwords are never shown.</p>
@@ -229,17 +264,20 @@
 </Dialog>
 
 <Dialog open={dialog === 'link'} title="Link this device to {linkTo?.name ?? ''}" onclose={() => (dialog = null)}>
-  {#if linkTo?.has_password && !linkTo?.manage}
+  {#if linkTo?.has_password && !linkTo?.manage && !linkTo?.can_bypass}
     <label class="amp-help" for="lk-pw">{linkTo.name}'s profile password</label>
     <input id="lk-pw" class="amp-field" type="password" autocomplete="current-password" bind:value={passwordField} onkeydown={e => e.key === 'Enter' && link()} />
     <p class="amp-help">Forgot it? The server admin can link this device or reset the password.</p>
   {:else}
     <p>This device's progress, lists and notes will be {linkTo?.name}'s.</p>
   {/if}
+  {#if !linkTo?.can_bypass && !linkTo?.manage}
+    <p class="amp-help">Approve on a device already linked to this profile or ask a server admin. Then tap Sync here within 10 minutes.</p>
+  {/if}
   {#if note && dialog}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
-    <button class="amp-btn primary" disabled={busy || (!!linkTo?.has_password && !linkTo?.manage && !passwordField)} onclick={link}>Link</button>
+    <button class="amp-btn primary" disabled={busy || (!!linkTo?.has_password && !linkTo?.manage && !linkTo?.can_bypass && !passwordField)} onclick={link}>{linkTo?.can_bypass || linkTo?.manage ? 'Link' : 'Request link'}</button>
   {/snippet}
 </Dialog>
 

@@ -1069,3 +1069,9 @@ Local UI, 5000 ms to enqueue or query. This is asynchronous and never starts fro
 - An explicit offline save keeps the files and corresponding metadata. Verify completeness before reporting offline availability. Temporary playback data never counts as an offline copy or backup.
 - Genius updates are additive. Preserve manual edits and unknown fields. Queue background work per recording, use expiring writer checkouts and verify the revision at commit. On conflict, reload and merge compatible fields or requeue. Do not hold a writer lock throughout playback.
 - Active readers retain a consistent analysis snapshot through the current playback or edit. Publish a validated replacement atomically for later reads. Authorization changes still apply immediately.
+
+### Household device links
+- Paired LAN or trusted VPN clients use `remote.profile_create {name}` and receive `{id, linked}`. New personal profiles start restricted. Naming a provisional profile retains its ID. Admin-created profiles start unlinked.
+- `remote.profile_link {profile, password?}` returns `{profile, pending:true}` when approval is needed. Admins can bypass it. The optional profile password is checked before creating a request.
+- `remote.profiles {}` includes `can_bypass`, requester-only `link_status` (pending or approved), and `link_requests [{request, name, expires}]` for linked devices and admins. Expiry is Unix milliseconds.
+- `remote.profile_answer_link {profile, request, allow}` consumes a pending decision once. The requesting device completes a signed Sync within ten minutes of requesting. A password change cancels outstanding approvals. Profile methods use LocalUi and a 135-second deadline. The server derives identity from the verified pairing.
