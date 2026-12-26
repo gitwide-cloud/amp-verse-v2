@@ -51,15 +51,20 @@
   const nameOf = (id: string) => profiles.find(p => p.id === id)?.name ?? 'Someone'
   const initial = (p: Profile) => p.avatar?.kind === 'emoji' && p.avatar.emoji ? p.avatar.emoji : (p.name.trim()[0] ?? '?').toUpperCase()
 
+  let loadFailed = $state(false)
   async function load() {
     try {
-      profiles = await call<Profile[]>('remote', 'profiles')
+      const got = await call<Profile[] | { profiles: Profile[] }>('remote', 'profiles')
+      profiles = Array.isArray(got) ? got : got?.profiles ?? []
+      if (loadFailed) note = ''
+      loadFailed = false
       try { requests = await call<Request[]>('remote', 'requests', { status: 'pending' }) } catch { requests = [] }
       phase = 'ready'
     } catch (e) {
       // Older servers have no profiles yet: say nothing and leave Remote as it was.
-      phase = /unknown|not found|no such/i.test(String(e)) ? 'missing' : 'ready'
-      if (phase === 'ready') note = 'Couldn\'t load profiles.'
+      const why = String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, '')
+      phase = /unknown method|no such method|not implemented/i.test(why) ? 'missing' : 'ready'
+      if (phase === 'ready') { loadFailed = true; note = `Couldn't load profiles: ${why || 'no answer from the server'}.` }
     }
   }
   onMount(() => {
@@ -174,7 +179,7 @@
         <p class="amp-help" role="status">{target.name} · {target.link_status === 'approved' ? 'Approved. Tap Sync on the server card to finish linking.' : 'Waiting for approval on a linked device or from an admin. Requests expire in 10 minutes.'}</p>
       {/if}
     {/each}
-    {#if !profiles.length}
+    {#if !profiles.length && !loadFailed}
       <p class="meta">No profiles yet. Make one for each person at home, then link their phones and computers to it.</p>
     {/if}
     <ul class="people">
