@@ -90,7 +90,7 @@
   .acts { display: inline-flex; align-items: center; gap: 4px; flex: none; }
   .heart { display: grid; place-items: center; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--amp-text-soft); cursor: pointer; }
   .heart svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
-  .heart.on { color: #ff4d7d; }
+  .heart.on { color: var(--amp-danger); }
   .heart.on svg { fill: currentColor; }
   .heart:hover { background: var(--amp-raised-low); }
   .pick { list-style: none; margin: 0 0 10px; padding: 0; max-height: 240px; overflow-y: auto; }
