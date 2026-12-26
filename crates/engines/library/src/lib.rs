@@ -326,6 +326,7 @@ pub struct LibraryEngine {
     book_listener: tokio::task::JoinSet<()>,
     book_roots: books::Roots,
     books: HashMap<String, (data::Track, Location)>,
+    analysis_locks: HashMap<String, data::coordination::Lock>,
     scans: scans::Queue,
     cached_pages: catalog::PageIndex,
     shared_order: Option<ratings::Order>,
@@ -546,6 +547,23 @@ impl LibraryEngine {
             }
             if req.params["write_tags"] == true || req.params["organize"] == true {
                 self.guard_sort()?
+            }
+            if req.method == "apply_analysis" {
+                let id = req.params["id"].as_str().ok_or_else(bad)?.to_owned();
+                if req.params["checkout"] == true {
+                    return self.checkout(&id, ctx).await;
+                }
+                if req.params["interrupt"] == true
+                    && !self.analysis_locks.contains_key(&id)
+                    && let Ok(i) = self.index.lookup(&id)
+                    && network::network(&self.index.locations[i].root.to_string_lossy())
+                {
+                    return Ok(Value::Null);
+                }
+                if req.params["checkin"] == true {
+                    self.analysis_locks.remove(&id);
+                    return Ok(json!(true));
+                }
             }
             return self.analysis_request(&req.method, req.params, ctx).await;
         }
@@ -1666,6 +1684,7 @@ impl Engine for LibraryEngine {
             job.abort()
         }
         self.book_listener.abort_all();
+        self.analysis_locks.clear();
         self.scans = Default::default();
     }
 }
