@@ -25,6 +25,8 @@ struct State {
     owner: Option<String>,
     #[serde(default)]
     pending_positions: BTreeMap<String, Value>,
+    #[serde(default)]
+    deferred_positions: BTreeMap<String, BTreeMap<String, Value>>,
     offline: BTreeMap<String, Episode>,
     cache: Cache,
     #[serde(default)]
@@ -292,10 +294,18 @@ impl Podcasts {
             args["expected_owner"] = json!(self.data.owner);
         }
         // A sleeping server must not stall local playback or offline progress.
-        let response = match tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            ctx.ask("server", "podcast_state", &args),
-        )
+        let response = match tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let result = ctx.ask("server", "podcast_state", &args).await;
+            // A reassigned device cannot upload the former owner's pending edits.
+            // Ask for the current profile without sending any edits, within the same deadline.
+            if args.get("changes").is_some()
+                && matches!(&result, Outcome::Error(e) if e.code == ErrorCode::Denied)
+            {
+                args = json!({"as_profile":null});
+                return ctx.ask("server", "podcast_state", &args).await;
+            }
+            result
+        })
         .await
         .map_err(|_| ApiError::new(ErrorCode::Timeout, "The profile server did not respond."))?
         {
@@ -319,6 +329,15 @@ impl Podcasts {
             return Ok(positions);
         }
         let mut state = self.data.clone();
+        if let Some(previous) = self.data.owner.as_deref().filter(|old| *old != owner) {
+            if !state.pending_positions.is_empty() {
+                state.deferred_positions.insert(
+                    previous.to_owned(),
+                    std::mem::take(&mut state.pending_positions),
+                );
+            }
+            state.pending_positions = state.deferred_positions.remove(owner).unwrap_or_default();
+        }
         state.owner = Some(owner.to_string());
         // Preserve existing local progress when a device first links to an empty profile.
         if self.data.owner.is_none() {
@@ -331,7 +350,10 @@ impl Podcasts {
             }
         }
         state.progress = positions;
-        if let Some(sent) = args["changes"].as_object() {
+        if let Some(sent) = args["changes"]
+            .as_object()
+            .filter(|_| args["expected_owner"] == owner)
+        {
             state
                 .pending_positions
                 .retain(|id, _| !sent.contains_key(id));
@@ -844,4 +866,30 @@ async fn profile_positions_do_not_overwrite_the_viewer() {
             .is_err()
     );
     assert_eq!(pod.data.owner.as_deref(), Some("mine"));
+
+    pod.data
+        .pending_positions
+        .insert("episode".into(), json!({"seconds":51,"updated":42}));
+    core.replies.lock().unwrap().insert(
+        "server.podcast_state".into(),
+        Outcome::Error(ApiError::new(ErrorCode::Denied, "Denied")),
+    );
+    assert!(pod.profile_positions(&ctx, &Value::Null).await.is_err());
+    assert_eq!(
+        core.calls.lock().unwrap().last().unwrap().params,
+        json!({"as_profile":null})
+    );
+    assert_eq!(pod.data.pending_positions.len(), 1);
+    reply("child", 30.);
+    assert_eq!(
+        pod.profile_positions(&ctx, &Value::Null).await.unwrap()["episode"],
+        30.
+    );
+    assert!(pod.data.pending_positions.is_empty());
+    reply("mine", 10.);
+    assert_eq!(
+        pod.profile_positions(&ctx, &Value::Null).await.unwrap()["episode"],
+        51.
+    );
+    assert_eq!(pod.data.pending_positions.len(), 1);
 }

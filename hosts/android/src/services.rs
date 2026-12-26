@@ -196,12 +196,7 @@ fn metadata(id: &str) -> Option<Value> {
             .retain(|p| p["name"] != podcast_cues::PERMISSION);
     }
     if id == "dj" {
-        info["uses"]["genius"] = json!("*");
         info["uses"]["lab"] = json!("*");
-        info["permissions"].as_array_mut()?.extend([
-            json!({"name":"playlists.read","why":"Choose tracks for DJ AI."}),
-            json!({"name":"genius.read","why":"Use beat grids and mix points for DJ AI."}),
-        ]);
     }
     Some(info)
 }

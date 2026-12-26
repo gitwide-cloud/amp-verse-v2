@@ -718,6 +718,14 @@ impl Player {
             }
             return self.restore(ctx, parse(p)?).await;
         }
+        if name == "dj_audio" {
+            if !matches!(&req.origin, Origin::Engine { engine: id } | Origin::Addon { id } if id.as_str() == "dj")
+            {
+                return Err(ApiError::new(ErrorCode::Denied, "Only DJ can load a deck."));
+            }
+            let cache = self.mixer.lock().unwrap().rolling.shared();
+            return paired::dj_audio(ctx, cache, p).await;
+        }
         if name == "download_chunk" {
             if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="library") {
                 return Err(ApiError::new(
@@ -1292,6 +1300,7 @@ impl Engine for Player {
                 "restore",
                 "advance_stream",
                 "download_chunk",
+                "dj_audio",
                 "jump",
                 "sleep",
                 "set_voice",
@@ -1328,6 +1337,17 @@ impl Engine for Player {
             .into_iter()
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
+                if name == "dj_audio" {
+                    spec.timeout_ms = 15000;
+                    spec.allowed = vec![OriginKind::Engine, OriginKind::Addon];
+                    spec.permission = Some("library.read".into());
+                    spec.addon_doc = Some(AddonDoc {
+                        params: json!({"type":"object","required":["song","offset"]}),
+                        reply: json!({"type":"object","required":["offset","data","length","variant","scope"]}),
+                        params_example: json!({"song":"server:source:id","offset":0}),
+                        reply_example: json!({"offset":0,"data":"AA==","length":1,"variant":"original","scope":"example"}),
+                    });
+                }
                 if name == "cast_tap" {
                     spec.allowed = vec![OriginKind::Engine];
                 }

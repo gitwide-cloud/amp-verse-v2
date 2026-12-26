@@ -135,6 +135,9 @@ impl Engine for Bookshelf {
                         return made_books::spec(name);
                     }
                     let mut spec = MethodSpec::local(name);
+                    if matches!(name, "list" | "issues" | "share") {
+                        spec.timeout_ms = 20_000;
+                    }
                     if name == "organize_transfer" {
                         spec.timeout_ms = 540000;
                     }

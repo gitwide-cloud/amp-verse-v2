@@ -346,6 +346,9 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                     out[k] = r[k].clone()
                 }
             }
+            for device in out["devices"].as_array_mut().into_iter().flatten() {
+                device["this"] = json!(device["id"] == dev);
+            }
             if r["id"] == me || server {
                 out["activity"] = r["activity"].clone()
             }
@@ -695,6 +698,7 @@ mod tests {
         assert_eq!(rows[0]["role"], "user");
         assert_eq!(rows[0]["child"], true);
         assert_eq!(rows[0]["this_device"], true);
+        assert_eq!(rows[0]["devices"][0]["this"], true);
         for (device, approver, allow) in [
             ("tablet", "phone", true),
             ("third", "tablet", false),

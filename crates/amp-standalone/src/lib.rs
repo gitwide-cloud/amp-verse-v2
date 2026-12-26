@@ -39,6 +39,10 @@ impl Engine for Parent {
                     ) {
                         s.timeout_ms = 120000;
                     }
+                    if self.id.as_str() == "server" && m == "bookshelf" {
+                        // A catalog page may wait for a queued share call on the host.
+                        s.timeout_ms = 30_000;
+                    }
                     if self.id.as_str() == "playlists"
                         && matches!(m.as_str(), "preview_source" | "import_source")
                     {
@@ -303,6 +307,19 @@ mod podcast_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bookshelf_page_has_room_for_server_share() {
+        let (calls, _) = mpsc::channel(1);
+        let parent = Parent {
+            id: "server".parse().unwrap(),
+            methods: vec!["bookshelf".into(), "podcast_state".into()],
+            calls,
+        };
+        let methods = parent.manifest().methods;
+        assert_eq!(methods[0].timeout_ms, 30_000);
+        assert_eq!(methods[1].timeout_ms, 5000);
+    }
+
     #[tokio::test]
     async fn lab_routes_to_private_filters() {
         let tmp = tempfile::tempdir().unwrap();

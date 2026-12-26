@@ -19,6 +19,47 @@ pub(super) async fn request(core: &Core, engine: &str, m: &str, p: Value) -> Res
         .outcome)
 }
 #[tokio::test]
+async fn paired_genius_rechecks_profile_and_rejects_hidden_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = std::sync::Arc::new(FakeCore::default());
+    let ctx = core.ctx("server".parse().unwrap(), dir.path().to_owned());
+    std::fs::create_dir_all(ctx.data_dir()).unwrap();
+    let limits =
+        json!({"max_rating":"all","allow_unrated":false,"admin":false,"unrated_as":"adult"});
+    core.replies.lock().unwrap().extend([
+        (
+            "remote.profile_dispatch".into(),
+            Outcome::Ok(json!({"limits":limits})),
+        ),
+        ("library.has_songs".into(), Outcome::Ok(json!([false]))),
+    ]);
+    for (method, params) in [
+        ("result", json!({"id":"private"})),
+        ("need", json!({"ids":["private"]})),
+        ("analyze", json!({"ids":["private"]})),
+    ] {
+        assert_eq!(
+            check_genius_catalog(&ctx, "phone", method, &params)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+        assert_eq!(
+            core.calls.lock().unwrap().last().unwrap().params["_limits"],
+            limits
+        );
+    }
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.has_songs".into(), Outcome::Ok(json!([true])));
+    check_genius_catalog(&ctx, "phone", "result", &json!({"id":"visible"}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn client_process() {
     let Ok(connect) = std::env::var("AMP_TEST_INVITE") else {
         return;
@@ -93,6 +134,46 @@ async fn client_process() {
             .unwrap(),
         tail
     );
+    if let Some(path) = std::env::var_os("AMP_TEST_CATALOG_SIGNALS") {
+        let signals = std::path::PathBuf::from(path);
+        // Directly observe the client's live index, without requesting a resync.
+        let client = &core;
+        let wait_for = |count: u64, skipped: usize| async move {
+            tokio::time::timeout(std::time::Duration::from_secs(40), async {
+                loop {
+                    let live = request(client, "library", "songs", json!({"offset":0,"limit":150}))
+                        .await
+                        .unwrap();
+                    if live["total"] == count
+                        && live["songs"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|s| s["skip"] == true)
+                            .count()
+                            == skipped
+                    {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        wait_for(101, 3).await;
+        std::fs::write(signals.join("ready"), []).unwrap();
+        wait_for(101, 0).await;
+        std::fs::write(signals.join("patched"), []).unwrap();
+        wait_for(0, 0).await;
+        assert_eq!(
+            request(&core, "library", "cached_catalog", json!({"offset":0}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
     core.stop().await;
 }
 
@@ -185,14 +266,38 @@ async fn two_process_sync_and_revocation() {
     call(&core, "set_remote", ip("192.0.2.100:18791"))
         .await
         .unwrap();
-    let output =
+    let signals = tempfile::tempdir().unwrap();
+    let mut child =
         tokio::process::Command::from(amp_process::command(std::env::current_exe().unwrap()))
             .args(["--exact", "tests::client_process"])
             .env("AMP_TEST_INVITE", invite.to_string())
-            .output()
+            .env("AMP_TEST_CATALOG_SIGNALS", signals.path())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+    for marker in ["ready", "patched"] {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while !signals.path().join(marker).exists() {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "Client exited before {marker}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if marker == "ready" {
+            request(
+                &core,
+                "library",
+                "set_skip",
+                json!({"ids":ids,"skip":false}),
+            )
             .await
             .unwrap();
-    assert!(output.status.success());
+        }
+    }
     let devices = call(&core, "devices", json!({})).await.unwrap();
     assert_eq!(devices.as_array().unwrap().len(), 1);
     let log = call(&core, "connection_log", json!({"limit":2}))
@@ -203,6 +308,7 @@ async fn two_process_sync_and_revocation() {
     call(&core, "revoke", json!({"device":devices[0]["id"]}))
         .await
         .unwrap();
+    assert!(child.wait().await.unwrap().success());
     assert_eq!(
         call(&core, "devices", json!({})).await.unwrap()[0]["revoked"],
         true
@@ -545,6 +651,21 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
             engine: caller.parse().unwrap(),
         },
     };
+    let scope = || request("playlists", "dj_scope", json!({}));
+    assert!(server.run(&ctx, scope()).await.is_err());
+    let mut cfg = ctx.settings().get();
+    cfg["dj_source"] = json!({"peer":dj_identity("first","client"),"owner":"one"});
+    ctx.settings().set(cfg.clone()).unwrap();
+    let owner = server.run(&ctx, scope()).await.unwrap();
+    cfg["dj_source"]["owner"] = json!("two");
+    ctx.settings().set(cfg).unwrap();
+    assert_ne!(server.run(&ctx, scope()).await.unwrap(), owner);
+    assert!(
+        server
+            .run(&ctx, request("remote", "dj_scope", json!({})))
+            .await
+            .is_err()
+    );
     let source = || request("library", "catalog_source", json!({}));
     assert_eq!(
         server
@@ -1722,4 +1843,33 @@ async fn catalog_attach_retries_startup_and_cancels_stale_generation() {
     server.attach_catalog(&ctx);
     tokio::time::sleep(std::time::Duration::from_millis(750)).await;
     assert_eq!(fake.calls.lock().unwrap().len(), count + 1);
+}
+
+#[tokio::test]
+async fn bookshelf_paired_listing_on_host_means_no_remote_shelf() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), dir.path().to_owned());
+    let req = |addon: &str, op: &str| Request {
+        id: 1,
+        engine: "server".parse().unwrap(),
+        method: "bookshelf".into(),
+        origin: Origin::Addon {
+            id: addon.parse().unwrap(),
+        },
+        params: json!({"op":op}),
+    };
+    for mut server in [Server::new(true), Server::new(false)] {
+        assert_eq!(
+            server.run(&ctx, req("bookshelf", "list")).await.unwrap(),
+            Value::Null
+        );
+        for r in [req("bookshelf", "read"), req("other", "list")] {
+            assert_eq!(
+                server.run(&ctx, r).await.unwrap_err().code,
+                ErrorCode::Denied
+            );
+        }
+    }
+    assert!(fake.calls.lock().unwrap().is_empty());
 }

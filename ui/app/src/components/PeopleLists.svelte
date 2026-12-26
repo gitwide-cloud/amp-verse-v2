@@ -3,18 +3,26 @@
   // crates. Public ones can be played or copied. Unlisted ones show only their name with a Request button.
   // Private ones don't appear. Hidden on servers without profiles.
   import { onMount } from 'svelte'
+  import { Chip } from '@amp/kit'
   import { call, EngineError } from '../lib/engine'
 
-  interface Profile { id: string, name: string, color?: string, avatar?: { kind: string, emoji?: string }, this_device?: boolean, me?: boolean, visibility?: string, can_view?: boolean, why?: string | null }
-  interface Item { id: string, name: string, kind: string, count?: number, can_copy?: boolean, requested?: string | boolean | null, visibility?: string }
+  interface Profile { devices?: { id: string, name: string }[], id: string, name: string, color?: string, avatar?: { kind: string, emoji?: string }, this_device?: boolean, me?: boolean, visibility?: string, can_view?: boolean, why?: string | null }
+  interface Item { device?: string, id: string, name: string, kind: string, count?: number, can_copy?: boolean, requested?: string | boolean | null, visibility?: string }
 
-  let { onopened }: { onopened?: () => void } = $props()
+  let { onopened, location = $bindable('all'), query = '' }: { onopened?: () => void, location?: string, query?: string } = $props()
+  let own: Profile | undefined = $state()
+  let serverName = $state('Server backups')
+  let open = $state<Profile | null>(null)
+  let items: Item[] = $state([])
+  let ticket = 0
+  const backups = $derived(location !== 'all' && location !== 'local')
+  const visible = $derived((backups || (own && open?.id === own.id)) ? items.filter(i =>
+    (location === 'all' || location === 'server' || i.device === location) && i.name.toLowerCase().includes(query.trim().toLowerCase())
+  ) : items)
   let msg = $state('')
   const say = (t: string) => { msg = t; setTimeout(() => { if (msg === t) msg = '' }, 6000) }
 
   let people: Profile[] = $state([])
-  let open: Profile | null = $state(null)
-  let items: Item[] = $state([])
   let loading = $state(false)
   let note = $state('')
   let busy: string | null = $state(null)
@@ -22,7 +30,12 @@
   onMount(async () => {
     try {
       const got = await call<Profile[] | { profiles: Profile[] }>('remote', 'profiles')
-      people = (Array.isArray(got) ? got : got?.profiles ?? []).filter(p => !(p.this_device || p.me))
+      const profiles = Array.isArray(got) ? got : got?.profiles ?? []
+      own = profiles.find(p => p.this_device || p.me)
+      people = profiles.filter(p => !(p.this_device || p.me))
+      if (own && location !== 'local') void show(own)
+      if (own) void call<{ name?: string, paired?: boolean }>('server', 'remote_status')
+        .then(s => { if (s?.paired && s.name) serverName = s.name }).catch(() => {})
     } catch { people = [] }
   })
 
@@ -30,11 +43,22 @@
   const unlisted = (i: Item) => i.can_copy === undefined && i.requested !== undefined
   const requested = (i: Item) => i.requested === true || i.requested === 'pending'
 
+  function choose(value: string) {
+    location = value
+    ticket++
+    open = null
+    if (value !== 'local' && own) void show(own)
+  }
   async function show(p: Profile) {
+    const current = ++ticket
     if (open?.id === p.id) { open = null; return }
     open = p; items = []; note = ''; loading = true
-    try { items = await call<Item[]>('playlists', 'list', { as_profile: p.id }) }
-    catch (e) { note = e instanceof EngineError && e.code === 'denied' ? `${p.name} keeps their lists private.` : 'Couldn\'t load their lists.' }
+    try {
+      const result = await call<Item[]>('playlists', 'list', { as_profile: p.id })
+      if (current !== ticket) return
+      items = result
+    }
+    catch (e) { if (current !== ticket) return; note = e instanceof EngineError && e.code === 'denied' ? `${p.name} keeps their lists private.` : 'Couldn\'t load their lists.' }
     loading = false
     onopened?.()
   }
@@ -61,24 +85,40 @@
   }
 </script>
 
-{#if people.length}
-  <section class="people" aria-labelledby="people-h">
+{#if own}
+  <div class="row" role="group" aria-label="Playlist location">
+    <Chip selected={location === 'all'} onclick={() => choose('all')}>All devices</Chip>
+    <Chip selected={location === 'local'} onclick={() => choose('local')}>This device</Chip>
+    <Chip selected={location === 'server'} onclick={() => choose('server')}>{serverName}</Chip>
+    {#each own.devices ?? [] as d (d.id)}
+      <Chip selected={location === d.id} onclick={() => choose(d.id)}>{d.name}</Chip>
+    {/each}
+  </div>
+{/if}
+{#if (location === 'all' && (people.length || own)) || backups}
+  <section class="people" aria-label={backups ? 'Playlist backups' : 'People'}>
+    {#if !backups}
     <h2 id="people-h">People</h2>
     <div class="row">
+      {#if own}
+        {@const profile = own}
+        <button class="who" class:on={open?.id === profile.id} aria-expanded={open?.id === profile.id} onclick={() => show(profile)}>My backups</button>
+      {/if}
       {#each people as p (p.id)}
         <button class="who" class:on={open?.id === p.id} aria-expanded={open?.id === p.id} onclick={() => show(p)}>
           <span class="ava" style:background={p.color}>{letter(p)}</span><span class="nm">{p.name}</span>
         </button>
       {/each}
     </div>
+    {/if}
     {#if open}
       <div class="theirs" aria-live="polite">
         <div class="head">{open.name}'s lists{open.why === 'parent' ? " · you're a parent" : ''}</div>
         {#if loading}<p class="dim">Loading…</p>
         {:else if note}<p class="dim">{note}</p>
-        {:else if !items.length}<p class="dim">Nothing shared yet.</p>{/if}
+        {:else if !visible.length}<p class="dim">{backups ? 'No matching backed-up playlists.' : 'Nothing shared yet.'}</p>{/if}
         <ul>
-          {#each items as i (i.kind + i.id)}
+          {#each visible as i (i.kind + i.id)}
             <li>
               {#if unlisted(i)}
                 <span class="mark u" aria-label="Unlisted">U</span><span class="nm">{i.name}</span>
@@ -101,6 +141,7 @@
 <style>
   .people { display: flex; flex-direction: column; gap: 8px; }
   h2 { margin: 0; font-size: 13px; letter-spacing: .4px; text-transform: uppercase; color: var(--amp-text-dim); }
+  .row[role="group"] { flex-wrap: wrap; }
   .row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 2px; }
   .who { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 56px; padding: 4px; border: 0; border-radius: var(--amp-radius); background: transparent; color: inherit; font: inherit; cursor: pointer; }
   .who.on { background: var(--amp-selected); }

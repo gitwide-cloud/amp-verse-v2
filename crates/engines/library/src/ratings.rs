@@ -4,6 +4,7 @@ use data::content_advisory::{Classification, classification};
 pub(super) struct Order {
     pub id: String,
     pub rows: Vec<usize>,
+    pub changes: catalog::Changes,
     pub filtered: HashMap<Limits, Vec<usize>>,
     pub len: usize,
 }

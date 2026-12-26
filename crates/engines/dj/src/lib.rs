@@ -1,5 +1,6 @@
 pub mod dj_match;
 mod mixer;
+mod paired;
 use amp_output as output;
 mod outside;
 pub mod wire;
@@ -49,10 +50,14 @@ async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, Api
         Outcome::Error(e) => return Err(e),
     };
     let path = data["path"].as_str().ok_or_else(failed)?.to_owned();
-    let samples = tokio::task::spawn_blocking(move || amp_pcm::decode(std::path::Path::new(&path)))
-        .await
-        .map_err(|_| failed())?
-        .map_err(|_| failed())?;
+    let samples = if path.is_empty() && song.starts_with("server:") {
+        paired::decode(ctx, &song).await?
+    } else {
+        tokio::task::spawn_blocking(move || amp_pcm::decode(std::path::Path::new(&path)))
+            .await
+            .map_err(|_| failed())?
+            .map_err(|_| failed())?
+    };
     if samples.len() < 2 {
         return Err(failed());
     }

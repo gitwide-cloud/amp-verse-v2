@@ -43,6 +43,7 @@ pub struct Genius {
     role: Role,
     db: Option<learning::Db>,
     jobs: Vec<wire::Job>,
+    checkout_backoff: BTreeMap<String, (u8, tokio::time::Instant)>,
     task: Option<tokio::task::JoinHandle<()>>,
     serial: u64,
     inputs: BTreeMap<String, transfer::Input>,
@@ -164,6 +165,7 @@ impl Engine for Genius {
             t.abort()
         }
         self.jobs.clear();
+        self.checkout_backoff.clear();
         self.phone_uploads.clear();
         self.inputs.clear();
         self.key_watch = None;
@@ -192,6 +194,7 @@ impl Genius {
             role,
             db: None,
             jobs: vec![],
+            checkout_backoff: Default::default(),
             task: None,
             serial: 0,
             inputs: BTreeMap::new(),
@@ -340,6 +343,17 @@ impl Genius {
             _ => {}
         }
         if self.role == Role::Phone || self.paired {
+            // DJ owns a profile- and source-scoped cache. Do not reuse or populate
+            // ordinary phone analysis rows for ephemeral server lookups.
+            if m == "result"
+                && p["ephemeral"] == true
+                && (caller == "dj.ai"
+                    || matches!(&r.origin, Origin::Addon{id} if id.as_str()=="dj"))
+                && let Some(id) = p["id"].as_str()
+                && catalog_id(id)?.is_some()
+            {
+                return forward(ctx, m, json!({"id":id})).await;
+            }
             if self.role == Role::Phone && m == "queue" {
                 // An empty local queue must not turn into the server's unrelated jobs.
                 let mut rows = json!(self.jobs);
@@ -355,6 +369,7 @@ impl Genius {
                 self.jobs.retain(|j| p["id"] != j.id);
                 if let Some(id) = p["id"].as_str() {
                     self.phone_uploads.remove(id);
+                    self.checkout_backoff.remove(id);
                 }
                 return Ok(json!(true));
             }
@@ -435,6 +450,7 @@ impl Genius {
                     self.interrupt(ctx).await
                 }
                 self.jobs.retain(|j| j.id != id);
+                self.checkout_backoff.remove(&id);
                 Ok(json!(true))
             }
             "result" if p["wait"] == true && self.jobs.iter().any(|j| j.id == p["id"]) => {

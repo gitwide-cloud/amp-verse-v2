@@ -33,6 +33,9 @@ impl Drop for Rolling {
 }
 
 impl Rolling {
+    pub(crate) fn shared(&self) -> Cache {
+        self.cache.clone()
+    }
     fn cancel(&mut self) {
         if let Some(t) = self.task.take() {
             t.abort();

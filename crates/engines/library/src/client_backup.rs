@@ -104,7 +104,7 @@ impl LibraryEngine {
                                     && l.modified.is_some()
                                     && l.size > 0))
                     })
-                    .map(|l| json!({"id":l.id,"stamp":stamp(l)}))
+                    .map(|l| json!({"id":l.id,"stamp":stamp(l),"read_only":!eligible(&self.index,l,&profile)}))
                     .collect::<Vec<_>>();
                 Ok(
                     json!({"rows":rows,"more":offset.saturating_add(128)<self.index.locations.len()}),
@@ -238,6 +238,12 @@ fn publish(ctx: &Ctx, status: &Mutex<Value>, v: Value) {
         ctx.announce("library.backup", v)
     }
 }
+fn server_only_result(row: &Value, fields: &Value) -> bool {
+    row["read_only"] == true
+        && fields
+            .as_object()
+            .is_some_and(|m| m.values().any(|v| v["source"] == "deep"))
+}
 async fn cycle(ctx: &Ctx, status: &Mutex<Value>) -> Result<(), ApiError> {
     let Outcome::Ok(Value::String(source)) = ctx.ask("server", "catalog_source", json!({})).await
     else {
@@ -313,10 +319,14 @@ async fn cycle(ctx: &Ctx, status: &Mutex<Value>) -> Result<(), ApiError> {
             {
                 let mut update = row.clone();
                 update["fields"] = reply["fields"].clone();
-                if matches!(
-                    ctx.ask("library", "backup_apply", update).await,
-                    Outcome::Ok(_)
-                ) {
+                // Explicit NAS selections allow upload but never local metadata writes.
+                if server_only_result(row, &reply["fields"])
+                    || (row["read_only"] != true
+                        && matches!(
+                            ctx.ask("library", "backup_apply", update).await,
+                            Outcome::Ok(_)
+                        ))
+                {
                     save(&db, &source, row, &r, true)?;
                     analyzed += 1
                 }
@@ -361,6 +371,17 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_complete_network_results_skip_local_writes() {
+        let network = json!({"read_only":true});
+        let deep = json!({"grid":{"source":"deep"}});
+        assert!(server_only_result(&network, &deep));
+        assert!(!server_only_result(
+            &network,
+            &json!({"bpm":{"source":"quick"}})
+        ));
+        assert!(!server_only_result(&json!({"read_only":false}), &deep));
+    }
     #[test]
     fn selection_only_applies_to_the_requested_server_and_song() {
         let source = "a".repeat(64);

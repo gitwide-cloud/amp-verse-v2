@@ -56,8 +56,19 @@ pub fn audio_name(path: &Path) -> &Path {
 }
 
 pub fn decode(path: &Path) -> Result<Vec<f32>, String> {
+    let file = File::open(path).map_err(|_| "Cannot open this song.")?;
+    decode_source(
+        Box::new(file),
+        audio_name(path).extension().and_then(|e| e.to_str()),
+    )
+}
+
+pub fn decode_source(
+    source: Box<dyn MediaSource>,
+    extension: Option<&str>,
+) -> Result<Vec<f32>, String> {
     let mut song = Vec::new();
-    blocks(path, 0., |samples, _| {
+    source_blocks(source, extension, 0., |samples, _| {
         if song.len() + samples.len() > MAX_FRAMES as usize * 2 {
             return Err("This song is too long for the player buffer.".into());
         }

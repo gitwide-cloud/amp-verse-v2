@@ -258,10 +258,11 @@ impl Tags {
 impl LibraryEngine {
     pub(super) fn refresh_tags(&mut self, c: &Ctx, id: &str) -> R<()> {
         let i = self.index.lookup(id)?;
+        let previous_rating = self.index.rating(i).0.to_owned();
         let t = &mut self.index.library.tracks[i];
         self.overrides.overlay(id, t);
         self.index.docs[i] = search::document(t);
-        self.shared_order = None;
+        self.record_metadata(i, &previous_rating);
         c.announce(
             "library.changed",
             json!({"added":[],"removed":[],"changed":[id]}),

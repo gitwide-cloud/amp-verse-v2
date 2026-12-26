@@ -608,6 +608,8 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
             }
         }
         "delete" | "rename" if smart => {
+            // Demo can be the first write to Android's private playlist directory.
+            root.prepare()?;
             let mut s = settings(root)?;
             let i = s
                 .playlists
@@ -704,7 +706,48 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
     }
     Ok(json!(saved))
 }
-async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
+async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Value> {
+    let scope = req.method == "get" && req.params.get("dj_scope").is_some() && {
+        let requested = req
+            .params
+            .as_object_mut()
+            .ok_or_else(bad)?
+            .remove("dj_scope");
+        requested == Some(Value::Bool(true))
+            && (matches!(req.origin, Origin::LocalUi)
+                || matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="dj.ai")
+                || matches!(&req.origin, Origin::Addon{id} if id.as_str()=="dj"))
+    };
+    // Recheck the owner of a live DJ session without loading the entire playlist.
+    if scope && req.params["scope_only"] == true {
+        let owner = ask(ctx, "server", "dj_scope", json!({})).await?;
+        return Ok(json!({"dj_scope":owner}));
+    }
+    let count = if req.method == "get"
+        && matches!(req.origin, Origin::LocalUi)
+        && let Some(n) = req
+            .params
+            .as_object_mut()
+            .and_then(|p| p.remove("with_songs"))
+    {
+        Some(n.as_u64().filter(|&n| n <= 2000).ok_or_else(bad)? as usize)
+    } else {
+        None
+    };
+    let mut result = dispatch_inner(engine, req, ctx).await?;
+    if scope && let Ok(owner) = ask(ctx, "server", "dj_scope", json!({})).await {
+        result["dj_scope"] = owner;
+    }
+    if let Some(n) = count {
+        let ids = result["song_ids"].as_array().ok_or_else(failed)?;
+        let ids = &ids[..ids.len().min(n)];
+        result["songs"] =
+            ask(ctx, "library", "songs_by_ids", json!({"ids":ids})).await?["songs"].take();
+    }
+    Ok(result)
+}
+
+async fn dispatch_inner(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     if req.method == "copy" || (req.method == "play" && !req.params["as_profile"].is_null()) {
         return people::use_shared(ctx, &req).await;
     }

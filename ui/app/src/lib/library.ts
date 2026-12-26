@@ -22,7 +22,7 @@ export interface SongRow {
 }
 
 export interface SongPage { songs: SongRow[], total: number, did_you_mean?: string | null }
-export interface LibraryStats { songs: number, devices: number, analysed: number | null, waiting: number }
+export interface LibraryStats { deviceNames?: string[], songs: number, devices: number, analysed: number | null, waiting: number }
 
 /**
  * The Library engine returns fewer fields than the screen can show (issue #7 asks for the rest).
@@ -49,7 +49,7 @@ export function toRow(r: Record<string, unknown>): SongRow {
 }
 export function toStats(s: Record<string, unknown>): LibraryStats {
   const n = (v: unknown) => (typeof v === 'number' ? v : null)
-  return { songs: n(s.songs) ?? 0, devices: n(s.devices) ?? 1, analysed: n(s.analysed), waiting: n(s.waiting) ?? 0 }
+  return { ...(Array.isArray(s.device_names) ? { deviceNames: s.device_names.filter(d => typeof d === 'string' && d) } : {}), songs: n(s.songs) ?? 0, devices: n(s.devices) ?? 1, analysed: n(s.analysed), waiting: n(s.waiting) ?? 0 }
 }
 
 export const analysisLabel: Record<Analysis, string> = {

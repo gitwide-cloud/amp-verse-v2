@@ -6,12 +6,12 @@
   import { allSongIds } from '../lib/songs'
   import { skips } from '../lib/skips.svelte'
 
-  let { query = '', onerror }: { query?: string, onerror?: (m: string) => void } = $props()
+  let { query = '', getIds, onerror }: { query?: string, getIds?: () => Promise<string[]>, onerror?: (m: string) => void } = $props()
   let busy = $state(false)
   async function go(shuffle: boolean) {
     busy = true
     try {
-      const ids = skips.playable(await allSongIds(query.trim()))
+      const ids = skips.playable(await (getIds ? getIds() : allSongIds(query.trim())))
       if (!ids.length) { onerror?.('Nothing to play: every song here is set to skip.'); return }
       await player.playAll(ids, shuffle)
     } catch (e) { onerror?.((e as Error).message) } finally { busy = false }

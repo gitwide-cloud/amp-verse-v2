@@ -34,7 +34,10 @@
 
   function apply(next: Out[]) {
     const now = performance.now()
-    outputs = next.map(o => (held.get(o.id) ?? 0) > now ? { ...o, ms: outputs.find(x => x.id === o.id)?.ms ?? o.ms } : o)
+    outputs = next.map(o => {
+      const output = o.id === 'amp' ? { ...o, name: 'Local network stream' } : o
+      return (held.get(o.id) ?? 0) > now ? { ...output, ms: outputs.find(x => x.id === o.id)?.ms ?? o.ms } : output
+    })
     for (const o of outputs) if (o.active && (o.id === 'obs' || o.id === 'amp') && !urls[o.id]) feed(o.id)
   }
   async function load(discover = false) {
@@ -156,7 +159,7 @@
               <div class="row"><code>{urls[o.id]}</code><button class="amp-btn small" onclick={() => copy(o.id)}>{copied === o.id ? 'Copied' : 'Copy'}</button></div>
             </div>
           {:else}
-            <p class="foot">{o.id === 'obs' && !o.active ? 'Turn it on to get the address for OBS' : foot(o)}</p>
+            <p class="foot">{o.id === 'obs' && !o.active ? 'Turn it on to get the address for OBS' : o.id === 'amp' && !o.active ? 'Turn on to get a link for another device on your network.' : foot(o)}</p>
           {/if}
         </li>
       {/each}

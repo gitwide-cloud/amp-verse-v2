@@ -330,6 +330,68 @@ async fn routed_pipeline_and_redaction() {
 }
 
 #[tokio::test]
+async fn shared_retries_are_delayed_bounded_and_cancelable() {
+    let (_dir, _fake, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    g.enqueue(vec!["one".into()], Priority::Normal).unwrap();
+    for (index, state) in ["busy", "unavailable", "busy", "busy"]
+        .into_iter()
+        .enumerate()
+    {
+        g.task = Some(tokio::spawn(async {}));
+        let before = tokio::time::Instant::now();
+        g.complete(
+            &c,
+            json!({"serial":g.serial,"stage":"identified","data":{"checkout":state}}),
+        )
+        .await
+        .unwrap();
+        if index < 3 {
+            assert_eq!(g.jobs.len(), 1);
+            assert!(
+                g.checkout_backoff["one"].1 >= before + std::time::Duration::from_secs(1 << index)
+            );
+        }
+    }
+    assert!(g.jobs.is_empty());
+    assert!(g.checkout_backoff.is_empty());
+    g.enqueue(vec!["one".into()], Priority::Normal).unwrap();
+    g.task = Some(tokio::spawn(async {}));
+    g.complete(
+        &c,
+        json!({"serial":g.serial,"stage":"identified","data":{"checkout":"busy"}}),
+    )
+    .await
+    .unwrap();
+    g.enqueue(vec!["ready".into()], Priority::Normal).unwrap();
+    g.schedule(&c);
+    assert_eq!(g.jobs[0].id, "ready");
+    g.dispatch(req("cancel", json!({"id":"one"})), &c)
+        .await
+        .unwrap();
+    assert!(g.checkout_backoff.is_empty());
+}
+
+#[tokio::test]
+async fn live_deferral_checks_in_shared_track_before_deep() {
+    let (_dir, fake, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    g.enqueue(vec!["one".into()], Priority::Normal).unwrap();
+    g.live = true;
+    g.task = Some(tokio::spawn(async {}));
+    g.complete(&c,json!({"serial":g.serial,"stage":"identified","data":{"checkout":"owned","identify":"offline"}})).await.unwrap();
+    assert_eq!(g.jobs[0].stage, "deep");
+    assert_eq!(
+        fake.calls.lock().unwrap().last().unwrap().params,
+        json!({"id":"one","checkin":true})
+    );
+    g.schedule(&c);
+    assert!(g.task.is_none());
+}
+
+#[tokio::test]
 async fn priorities_and_live_pause() {
     let (_dir, _f, c) = fixture();
     let mut g = Genius::new(Role::Server);
@@ -533,6 +595,42 @@ async fn sharing_keeps_own_keys_and_never_serializes_credentials_into_settings()
             assert!(!settings.contains(k));
         }
     }
+}
+
+#[tokio::test]
+async fn dj_catalog_lookups_leave_normal_phone_results_untouched() {
+    let (_dir, f, c) = fixture();
+    let mut g = Genius::new(Role::Phone);
+    g.start(c.clone()).await.unwrap();
+    let track = format!("server:{}:42", "a".repeat(64));
+    let old = json!({"bpm":{"value":116.0,"source":"deep","confidence":1.0}});
+    let new = json!({"downbeats":{"value":[0.,1.],"source":"deep","confidence":1.0}});
+    g.receive(&track, &old).unwrap();
+    f.replies
+        .lock()
+        .unwrap()
+        .insert("server.genius_request".into(), Outcome::Ok(new.clone()));
+    for origin in [
+        Origin::Engine {
+            engine: "dj.ai".parse().unwrap(),
+        },
+        Origin::Addon {
+            id: "dj".parse().unwrap(),
+        },
+    ] {
+        let mut r = req("result", json!({"id":track,"ephemeral":true}));
+        r.origin = origin;
+        assert_eq!(g.dispatch(r, &c).await.unwrap(), new);
+    }
+    assert_eq!(
+        g.dispatch(req("result", json!({"id":track})), &c)
+            .await
+            .unwrap(),
+        old
+    );
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].params["params"], json!({"id":"42"}));
 }
 
 #[tokio::test]

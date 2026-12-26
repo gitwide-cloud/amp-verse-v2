@@ -323,6 +323,48 @@ fn apply(
 }
 
 impl LibraryEngine {
+    pub(super) async fn checkout(&mut self, id: &str, ctx: &Ctx) -> Result<Value, ApiError> {
+        let i = self.index.lookup(id)?;
+        let loc = &self.index.locations[i];
+        let audio = loc.root.join(&loc.relative);
+        // Genius dispatches one shared track at a time. Recover after a stopped worker.
+        if self.analysis_locks.contains_key(id) {
+            return Ok(json!({"checkout":"owned"}));
+        }
+        self.analysis_locks.clear();
+        let claim = tokio::task::spawn_blocking(move || {
+            let record = preparation::document(&audio).map_err(|_| failed())?;
+            data::coordination::directory(record.parent().ok_or_else(failed)?)
+                .map_err(|_| failed())?;
+            let Some(lock) =
+                data::coordination::Lock::try_acquire(&record.with_extension("genius"))
+                    .map_err(|_| failed())?
+            else {
+                return Ok::<_, ApiError>(None);
+            };
+            let latest = preparation::load(&audio).map_err(|_| failed())?;
+            Ok(Some((lock, latest)))
+        })
+        .await
+        .map_err(|_| failed())??;
+        let Some((lock, latest)) = claim else {
+            return Ok(json!({"checkout":"busy"}));
+        };
+        let current = &mut self.index.library.tracks[i].preparation;
+        if matches!(state(current), Analysis::Waiting | Analysis::Running)
+            && matches!(
+                state(&latest),
+                Analysis::Done | Analysis::Yours | Analysis::NewCues
+            )
+        {
+            *current = latest;
+            self.refresh_tags(ctx, id)?;
+            return Ok(json!({"checkout":"complete"}));
+        }
+        self.analysis_locks.insert(id.to_owned(), lock);
+        Ok(json!({"checkout":"owned"}))
+    }
+
     pub(super) async fn analysis_request(
         &mut self,
         method: &str,
@@ -430,7 +472,9 @@ impl LibraryEngine {
                 .ok_or_else(missing)?;
             (i, to)
         };
+        let previous_rating = self.index.rating(i).0.to_owned();
         let loc = &mut self.index.locations[i];
+        let moved = loc.relative != new;
         let path = loc.root.join(&new);
         let info = path.metadata().map_err(|_| missing())?;
         let track = &mut self.index.library.tracks[i];
@@ -461,17 +505,22 @@ impl LibraryEngine {
             cue_review::analyzed(ctx, &loc.id, &track.preparation)?;
         }
         self.index.docs[i] = search::document(track);
-        // Analysis updates a row in place. Keep page indices stable during a
-        // transfer; the page digest still changes when the new tags are read.
+        let id = loc.id.clone();
+        let state = state(&track.preparation);
+        if moved {
+            self.shared_order = None;
+        } else {
+            self.record_metadata(i, &previous_rating);
+        }
         ctx.announce(
             "library.changed",
             Changed {
                 added: vec![],
                 removed: vec![],
-                changed: vec![loc.id.clone()],
+                changed: vec![id.clone()],
             },
         );
-        Ok(json!({"id":loc.id,"path":path,"state":state(&track.preparation)}))
+        Ok(json!({"id":id,"path":path,"state":state}))
     }
 }
 

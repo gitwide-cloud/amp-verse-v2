@@ -9,10 +9,10 @@
   import Browser from '../components/dj/Browser.svelte'
   import DeckStrips from '../components/dj/DeckStrips.svelte'
   import SongPicker from '../components/dj/SongPicker.svelte'
-  import { dj, outName as djOutName, sortOutputs, type Style } from '../lib/dj.svelte'
+  import { dj, outName as djOutName, sortOutputs, type SourceKind, type Style } from '../lib/dj.svelte'
   import { call } from '../lib/engine'
 
-  interface Summary { id: string, name: string, smart: boolean }
+  interface Summary { id: string, name: string, smart: boolean, kind?: SourceKind }
   const STYLES: { id: Style, name: string, about: string }[] = [
     { id: 'hype', name: 'Hype', about: 'Quick, punchy mixes on the drop' },
     { id: 'steady', name: 'Steady', about: 'Smooth mixes on the phrase' },
@@ -49,7 +49,9 @@
     dj.restoreOutputs()
     call<Summary[]>('playlists', 'list').then(l => {
       lists = l
-      if (!l.some(x => x.id === dj.prefs.playlist)) dj.setPrefs({ playlist: (l.find(x => /demo/i.test(x.name)) ?? l[0])?.id ?? '' })
+      const source = l.find(x => x.id === dj.prefs.playlist) ?? l.find(x => /demo/i.test(x.name)) ?? l[0]
+      if (source) dj.selectSource(source)
+      else dj.setPrefs({ playlist: '', sourceType: undefined })
     }).catch(() => {})
     return stop
   })
@@ -62,7 +64,12 @@
     await dj.handBack()
   }
   async function setVibe(patch: { style?: Style, playlist?: string }) {
-    dj.setPrefs(patch)
+    if (patch.playlist) {
+      const source = lists.find(x => x.id === patch.playlist)
+      if (!source) return
+      dj.selectSource(source)
+    }
+    if (patch.style) dj.setPrefs({ style: patch.style })
     if (dj.plan?.running && !dj.state?.manual) await dj.startAi(dj.prefs.playlist, dj.prefs.style)
   }
 </script>

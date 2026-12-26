@@ -201,6 +201,7 @@ fn files(
 fn read(
     folder: &Path,
     mut previous: HashMap<PathBuf, (String, Stamp)>,
+    covered: HashMap<PathBuf, Stamp>,
     stop: &AtomicBool,
     send: &impl Fn(Event) -> Result<(), Failure>,
 ) -> Result<Report, Failure> {
@@ -258,6 +259,11 @@ fn read(
 
     inputs.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     inputs.dedup_by(|a, b| a.path == b.path);
+    // Legacy nested roots may already have been indexed by their parent. Never
+    // transfer ownership or treat a parent row as missing from this scan.
+    if !covered.is_empty() {
+        inputs.retain(|i| i.stamp.1.is_none() || covered.get(&i.path) != Some(&i.stamp));
+    }
     let total = inputs.len();
     send(Event::Counted(total))?;
     let mut batch = Vec::new();
@@ -415,6 +421,23 @@ impl LibraryEngine {
             ..Default::default()
         };
         ctx.announce("library.scan", &progress);
+        let key = PathBuf::from(browse::display(&folder));
+        let mut covered = HashMap::new();
+        for parent in self.folders.keys().filter(|p| *p != &folder) {
+            let Ok(prefix) = key.strip_prefix(browse::display(parent)) else {
+                continue;
+            };
+            for loc in self
+                .index
+                .locations
+                .iter()
+                .chain(self.books.values().map(|(_, loc)| loc))
+            {
+                if &loc.folder == parent && loc.relative.starts_with(prefix) {
+                    covered.insert(loc.root.join(&loc.relative), (loc.size, loc.modified));
+                }
+            }
+        }
         let previous = self
             .index
             .locations
@@ -465,7 +488,7 @@ impl LibraryEngine {
                     Ok(())
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    read(&folder, previous, &stop, &send)
+                    read(&folder, previous, covered, &stop, &send)
                 }))
                 .unwrap_or(Err(Failure::Worker));
                 #[cfg(test)]

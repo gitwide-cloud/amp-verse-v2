@@ -5,6 +5,8 @@ use ts_rs::TS;
 pub struct Start {
     pub playlist_id: String,
     pub energy_style: String,
+    #[ts(optional)]
+    pub source_type: Option<String>,
 }
 #[derive(Deserialize, TS)]
 pub struct AddRequest {

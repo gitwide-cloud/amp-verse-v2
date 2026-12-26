@@ -3,12 +3,39 @@
   // Genius: what's waiting, song identification setup, and what it has learned.
   import { onMount } from 'svelte'
   import { call, listen, EngineError } from '../lib/engine'
-  import { songInfo } from '../lib/songs'
+  import type { Page, SongRow } from '@amp/api/library'
 
   interface Job { id: string, priority: string, stage: string }
   interface Setup { online: boolean, key: string, write_tags: boolean, organize: boolean, registration_url: string, first_run: boolean }
   let available = $state(true)
-  let jobs: (Job & { title?: string })[] = $state([])
+  let jobs: Job[] = $state.raw([])
+  const stages = $derived(new Map(jobs.map(job => [job.id, job.stage])))
+  const limit = 50
+  let offset = $state(0)
+  let page: Page | null = $state.raw(null)
+  let problem = $state('')
+  let requestId = 0
+  let analysed = $state(0)
+  async function showPage(start: number) {
+    const id = ++requestId
+    try {
+      const result = await call<Page>('library', 'songs', { offset: start, limit })
+      if (id !== requestId) return
+      page = result
+      offset = start
+      problem = ''
+    } catch (e) {
+      if (id === requestId) problem = (e as Error).message
+    }
+  }
+  function status(song: SongRow) {
+    const stage = stages.get(song.id)
+    if (song.analysis === 'running') return stage ? 'Running · ' + stage : 'Running'
+    if (stage) return stage === 'queued' ? 'Queued' : 'Queued · ' + stage
+    if (song.analysis === 'failed') return song.analysis_error || 'Failed'
+    if (song.analysis === 'waiting') return 'Waiting'
+    return 'Done'
+  }
   let setup: Setup | null = $state(null)
   let learning: { corrections: number, outbox: number } | null = $state(null)
   let waiting = $state(0)
@@ -24,15 +51,26 @@
     }
     await Promise.all([
       part(async () => {
-        const q = await call<Job[]>('genius', 'queue')
-        jobs = await Promise.all(q.slice(0, 30).map(async j => ({ ...j, title: (await songInfo(j.id)).title })))
+        jobs = await call<Job[]>('genius', 'queue')
       }, e => (note = (e as Error).message)),
       part(async () => { setup = await call<Setup>('genius', 'setup_status'); setupProblem = '' }, e => (setupProblem = (e as Error).message)),
       part(async () => { learning = await call('genius', 'learning.status') }),
-      part(async () => { waiting = (await call<{ waiting?: number }>('library', 'stats')).waiting ?? 0 }),
+      part(async () => {
+        const stats = await call<{ waiting?: number, analysed?: number }>('library', 'stats')
+        waiting = stats.waiting ?? 0
+        analysed = stats.analysed ?? 0
+      }),
+      showPage(offset),
     ])
   }
-  onMount(() => { void load(); return listen(['genius.progress', 'genius.done', 'genius.relearned'], () => load()) })
+  onMount(() => {
+    void load()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stop = listen(['genius.progress', 'genius.done', 'genius.relearned', 'library.changed'], () => {
+      timer ??= setTimeout(() => { timer = undefined; void load() }, 3000)
+    })
+    return () => { clearTimeout(timer); stop() }
+  })
 
   async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done; await load() } catch (e) { note = (e as Error).message } finally { busy = false } }
   const analyzeAll = analyseWaiting
@@ -52,15 +90,29 @@
   <section class="panel"><h2>Analysis</h2><p class="amp-help">Song analysis (Genius) isn't in this build. AMP Verse Full and the server have it; on a phone, analysis runs on your server.</p></section>
 {:else}
   <div class="grid">
-    <section class="panel">
-      <h2>Analysis queue</h2>
-      <p class="amp-help">{jobs.length ? `${jobs.length} working or queued` : 'Nothing running.'}{waiting ? ` · ${waiting} songs waiting` : ''}</p>
+    <section class="panel library">
+      <h2>Analysis library</h2>
+      <p class="amp-help">{jobs.length ? `${jobs.length} working or queued` : 'Nothing running.'} · {waiting} waiting · {analysed} done</p>
       {#if note}<p class="amp-help" role="status">{note}</p>{/if}
       <div class="row">
         <button class="amp-btn primary" disabled={busy} onclick={() => act(async () => { const n = await analyzeAll(); note = n ? `Queued ${n} songs.` : 'Everything is already analysed.' })}>Analyse waiting songs</button>
         <button class="amp-btn" disabled={busy} onclick={() => act(() => call('genius', 'undo'), 'Undid the last file change.')}>Undo last file change</button>
       </div>
-      <ul>{#each jobs as j (j.id)}<li><span class="t">{j.title}</span><span class="stage">{j.stage}</span></li>{/each}</ul>
+      {#if problem}<p role="alert">{problem} <button class="amp-btn" onclick={() => showPage(offset)}>Retry</button></p>
+      {:else if !page}<p class="amp-help">Loading songs…</p>
+      {:else if !page.total}<p class="amp-help">No songs yet.</p>
+      {:else}
+        <ul aria-label="Song analysis status">
+          {#each page.songs as song (song.id)}
+            <li><span class="t">{song.title}{song.artist ? ' · ' + song.artist : ''}</span><span class="stage">{status(song)}</span></li>
+          {/each}
+        </ul>
+        <div class="row">
+          <button class="amp-btn small" disabled={!offset} onclick={() => showPage(Math.max(0, offset - limit))}>Previous</button>
+          <span class="amp-help">{offset + 1}–{offset + page.songs.length} of {page.total}</span>
+          <button class="amp-btn small" disabled={offset + limit >= page.total} onclick={() => showPage(offset + limit)}>Next</button>
+        </div>
+      {/if}
     </section>
 
     <section class="panel">
@@ -95,7 +147,9 @@
 {/if}
 
 <style>
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+  .library { grid-column: 1 / -1; min-width: 0; }
+  .stage { max-width: 50%; overflow-wrap: anywhere; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 14px; }
   .panel { background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 18px; display: flex; flex-direction: column; gap: 10px; }
   h2 { margin: 0; font-size: 18px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; }

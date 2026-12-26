@@ -6,6 +6,168 @@ use std::{
 };
 
 pub(super) const SCANNING: &str = "scanning-";
+// The policy/order generation and the metadata cursor have independent lifetimes.
+// During paging the client pins the cursor, then catches up with a bounded delta.
+pub(super) const DELTA: &str = "metadata-delta-v1";
+#[derive(Default)]
+pub(super) struct Changes {
+    serial: u64,
+    rows: std::collections::VecDeque<usize>,
+}
+impl Changes {
+    pub(super) fn record(&mut self, row: usize) {
+        if self.rows.len() == 4096 {
+            self.rows.pop_front();
+        }
+        self.serial += 1;
+        self.rows.push_back(row);
+    }
+
+    pub(super) fn select(
+        &self,
+        revision: &mut String,
+        expected: Option<&str>,
+        delta: bool,
+        rows: &[usize],
+    ) -> Result<Option<Vec<usize>>, ApiError> {
+        let stale = || {
+            ApiError::new(
+                ErrorCode::Busy,
+                "The library changed. Restart catalog sync from the first page.",
+            )
+        };
+        let mut cursor = match expected {
+            Some(v) => v
+                .strip_prefix(revision.as_str())
+                .and_then(|v| v.strip_prefix("-m"))
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&n| n <= self.serial)
+                .ok_or_else(stale)?,
+            None => self.serial,
+        };
+        let mut patch = None;
+        if delta {
+            let count = usize::try_from(self.serial - cursor).map_err(|_| stale())?;
+            let start = self.rows.len().checked_sub(count).ok_or_else(stale)?;
+            let mut ids = Vec::new();
+            for &row in self.rows.range(start..) {
+                // Only rows in this exact authorized view can be returned.
+                if rows.binary_search(&row).is_ok() && !ids.contains(&row) {
+                    if ids.len() == 100 {
+                        break;
+                    }
+                    ids.push(row);
+                }
+                cursor += 1;
+            }
+            patch = Some(ids);
+        }
+        revision.push_str(&format!("-m{cursor}"));
+        Ok(patch)
+    }
+}
+
+#[test]
+fn delta_is_bounded_deduplicated_and_profile_scoped() {
+    let mut changes = Changes::default();
+    let visible: Vec<_> = (1..=101).collect();
+    for i in [0, 1].into_iter().chain(1..=101) {
+        changes.record(i);
+    }
+    let probe = |cursor| changes.select(&mut "view".to_owned(), Some(cursor), true, &visible);
+    let first = probe("view-m0").unwrap().unwrap();
+    assert_eq!(first, visible[..100]);
+    assert_eq!(probe("view-m102").unwrap(), Some(vec![101]));
+    assert_eq!(probe("view-m103").unwrap(), Some(vec![]));
+    assert!(probe("parent-m0").is_err());
+    assert!(probe("view-m104").is_err());
+}
+
+// Busy can also mean an invalidated policy cursor. Only Core's explicit
+// admission errors are safe to retry without invalidating the current view.
+pub(super) fn congestion(err: &ApiError) -> bool {
+    err.code == ErrorCode::Busy
+        && matches!(
+            err.message.as_str(),
+            "Engine is busy." | "Too many reads in progress."
+        )
+}
+
+// Preserve the immutable paged snapshot and offsets. The overlay is keyed by
+// its original revision, including the exact policy and metadata generation.
+pub(super) fn save_patch(path: &Path, base: &str, rows: &Value) -> Result<(), ApiError> {
+    let mut db =
+        rusqlite::Connection::open(path.with_extension("delta.sqlite3")).map_err(|_| failed())?;
+    let tx = db.transaction().map_err(|_| failed())?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS patches(id TEXT PRIMARY KEY,base TEXT NOT NULL,row_json TEXT NOT NULL);").map_err(|_|failed())?;
+    let changed: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM (SELECT base FROM patches LIMIT 1) WHERE base<>?1)",
+            [base],
+            |row| row.get(0),
+        )
+        .map_err(|_| failed())?;
+    if changed {
+        tx.execute("DELETE FROM patches", [])
+            .map_err(|_| failed())?;
+    }
+    {
+        let mut stmt = tx
+            .prepare("INSERT OR REPLACE INTO patches VALUES(?1,?2,?3)")
+            .map_err(|_| failed())?;
+        for row in rows.as_array().ok_or_else(failed)? {
+            let id = row["id"].as_str().ok_or_else(failed)?;
+            stmt.execute(rusqlite::params![id, base, row.to_string()])
+                .map_err(|_| failed())?;
+        }
+    }
+    tx.commit().map_err(|_| failed())
+}
+
+pub(super) fn overlay(path: &Path) -> Option<rusqlite::Connection> {
+    rusqlite::Connection::open_with_flags(
+        path.with_extension("delta.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()
+}
+
+pub(super) fn apply_patch(
+    db: Option<&rusqlite::Connection>,
+    page: &mut CatalogPage,
+) -> Result<(), ApiError> {
+    use rusqlite::OptionalExtension;
+    let Some(db) = db else { return Ok(()) };
+    let tx = db.unchecked_transaction().map_err(|_| failed())?;
+    if !tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM (SELECT base FROM patches LIMIT 1) WHERE base=?1)",
+            [&page.revision],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|_| failed())?
+    {
+        return Ok(());
+    }
+    let mut query = tx
+        .prepare("SELECT row_json FROM patches WHERE id=?1 AND base=?2")
+        .map_err(|_| failed())?;
+    for song in &mut page.songs {
+        let raw: Option<String> = query
+            .query_row([&song.id, &page.revision], |r| r.get(0))
+            .optional()
+            .map_err(|_| failed())?;
+        if let Some(raw) = raw {
+            let replacement: CatalogTrack = serde_json::from_str(&raw).map_err(|_| failed())?;
+            if replacement.id != song.id {
+                return Err(failed());
+            }
+            *song = replacement;
+        }
+    }
+    Ok(())
+}
+
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 // Resolve the local pin through Core even when the paired host is offline.
 pub(super) async fn source(ctx: &Ctx) -> Result<String, ApiError> {
@@ -60,7 +222,13 @@ pub(super) async fn sync_from(
         let mut page: CatalogPage = match ctx.ask("server", "fetch_catalog", request).await {
             Outcome::Ok(v) => serde_json::from_value(v).map_err(|_| failed())?,
             Outcome::Error(e) => {
-                if e.code == ErrorCode::Denied {
+                if e.code == ErrorCode::Denied
+                    || (e.code == ErrorCode::Busy
+                        && !congestion(&e)
+                        && summary
+                            .as_ref()
+                            .is_some_and(|s| s.revision.contains("-profile-")))
+                {
                     let _ = std::fs::write(&blocked, []);
                 }
                 return Err(e);
@@ -197,7 +365,7 @@ impl PageIndex {
             if count == 0 {
                 return Err(bad());
             }
-            let page: CatalogPage = serde_json::from_slice(&bytes).map_err(|_| failed())?;
+            let mut page: CatalogPage = serde_json::from_slice(&bytes).map_err(|_| failed())?;
             if params
                 .revision
                 .as_ref()
@@ -217,6 +385,7 @@ impl PageIndex {
                 self.positions.insert(next, position);
             }
             if offset == params.offset {
+                apply_patch(overlay(path).as_ref(), &mut page)?;
                 return Ok(json!(page));
             }
             if end > params.offset || page.next_offset.is_none() {
@@ -230,6 +399,55 @@ impl PageIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn patches_survive_restart_but_never_cross_profile_generations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog-test.json");
+        let snapshot = |rev: &str| {
+            std::fs::write(&path,json!({"revision":rev,"total":1,"songs":[{"id":"song","size":3,"title":"before"}],"next_offset":null}).to_string()).unwrap();
+        };
+        let page = || {
+            PageIndex::default()
+                .page(
+                    &path,
+                    ShareCatalog {
+                        digest: None,
+                        offset: 0,
+                        revision: None,
+                    },
+                )
+                .unwrap()
+        };
+        let title = || {
+            paired::Paired::load(dir.path().into(), "test".into(), "Demo".into())
+                .unwrap()
+                .song("server:test:song")
+                .unwrap()["title"]
+                .clone()
+        };
+        snapshot("viewer-a-m2");
+        save_patch(
+            &path,
+            "viewer-a-m2",
+            &json!([{"id":"song","size":3,"title":"after"}]),
+        )
+        .unwrap();
+        assert_eq!(page()["songs"][0]["title"], "after");
+        assert_eq!(title(), "after");
+        snapshot("viewer-b-m2");
+        assert_eq!(page()["songs"][0]["title"], "before");
+        assert_eq!(title(), "before");
+        save_patch(
+            &path,
+            "viewer-b-m2",
+            &json!([{"id":"song","size":3,"title":"latest"}]),
+        )
+        .unwrap();
+        assert_eq!(title(), "latest");
+        std::fs::write(dir.path().join("catalog-test.blocked"), []).unwrap();
+        assert!(paired::Paired::load(dir.path().into(), "test".into(), "Demo".into()).is_err());
+    }
+
     #[test]
     fn variable_page_sizes_support_forward_and_backward_seeks() {
         let dir = tempfile::tempdir().unwrap();

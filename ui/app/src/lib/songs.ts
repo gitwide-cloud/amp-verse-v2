@@ -1,5 +1,9 @@
 // Looks up song titles for lists that only carry ids (playlists, the queue). Cached per session.
 import { call } from './engine'
+import type { SongRow } from '@amp/api/library'
+
+export type SongLabel = Pick<SongRow, 'id' | 'title' | 'artist'>
+const missing = (id: string): SongInfo => ({ id, title: 'Missing song', artist: 'Not in the library any more', missing: true })
 
 export interface SongInfo { id: string, title: string, artist: string, missing?: boolean }
 const cache = new Map<string, Promise<SongInfo>>()
@@ -9,19 +13,31 @@ export function songInfo(id: string): Promise<SongInfo> {
   if (!hit) {
     hit = call<{ title: string, tags: { artist?: string | null } }>('library', 'song', { id })
       .then(s => ({ id, title: s.title, artist: s.tags.artist ?? 'Unknown artist' }))
-      .catch(() => ({ id, title: 'Missing song', artist: 'Not in the library any more', missing: true }))
+      .catch(() => {
+        if (cache.get(id) === hit) cache.delete(id)
+        return missing(id)
+      })
     cache.set(id, hit)
   }
   return hit
 }
 
-/** Look up many ids, at most 8 at a time so a big playlist doesn't flood the engine. */
-export async function songInfos(ids: string[]): Promise<SongInfo[]> {
-  const out: SongInfo[] = new Array(ids.length)
-  let next = 0
-  async function worker() { while (next < ids.length) { const i = next++; out[i] = await songInfo(ids[i]) } }
-  await Promise.all(Array.from({ length: Math.min(8, ids.length) }, worker))
-  return out
+/** Match by ID so repeated and missing entries keep their playlist positions. */
+export async function songInfos(ids: string[], included?: SongLabel[]): Promise<SongInfo[]> {
+  const rows = new Map<string, SongLabel>()
+  if (included) {
+    for (const row of included) rows.set(row.id, row)
+  } else {
+    const unique = [...new Set(ids)]
+    for (let i = 0; i < unique.length; i += 2000) {
+      const page = await call<{ songs: SongLabel[] }>('library', 'songs_by_ids', { ids: unique.slice(i, i + 2000) })
+      for (const row of page.songs) rows.set(row.id, row)
+    }
+  }
+  return ids.map(id => {
+    const row = rows.get(id)
+    return row ? { id, title: row.title, artist: row.artist ?? 'Unknown artist' } : missing(id)
+  })
 }
 
 export function forget(id: string) { cache.delete(id) }

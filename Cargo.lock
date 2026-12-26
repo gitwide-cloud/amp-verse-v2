@@ -100,6 +100,7 @@ dependencies = [
  "amp-api",
  "amp-core",
  "amp-engine-sdk",
+ "amp-genius",
  "amp-library",
  "amp-pcm",
  "amp-player",
@@ -322,6 +323,7 @@ dependencies = [
  "amp-output",
  "amp-pcm",
  "async-trait",
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -336,6 +338,7 @@ dependencies = [
  "amp-dj-policy",
  "amp-engine-sdk",
  "async-trait",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -589,6 +592,7 @@ name = "amp-package-podcasts"
 version = "2.0.0-alpha.55"
 dependencies = [
  "amp-podcasts",
+ "amp-process",
  "amp-standalone",
 ]
 

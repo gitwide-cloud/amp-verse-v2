@@ -245,7 +245,7 @@
               <div class="block">
                 <h3>Linked devices</h3>
                 {#each p.devices as d (d.id)}
-                  <div class="dev"><span>{d.name}{#if d.this}<span class="tag here"> THIS ONE</span>{/if}</span>
+                  <div class="dev"><span>{d.name}{#if d.this}<span class="tag current"><span aria-hidden="true">●</span> This device</span>{/if}</span>
                     {#if d.this || p.manage || p.this_device || p.me}<button class="amp-btn small" disabled={busy} aria-label="Rename {d.name}" onclick={() => startRename(p, d)}>Rename</button>{/if}{#if p.can_bypass || p.manage || ((p.this_device || p.me) && !p.child)}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
                 {:else}<p class="meta">No devices yet.</p>{/each}
                 {#if !(p.this_device || p.me || p.link_status)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link this device to {p.name}</button>{/if}
@@ -389,6 +389,7 @@
   .who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding-right: 90px; }
   .name { font-weight: 700; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .tag { font-size: 10.5px; font-weight: 800; color: var(--amp-text-dim); letter-spacing: .3px; }
+  .tag.current { margin-inline-start: 6px; color: var(--amp-ok); }
   .tag.here { color: var(--amp-accent); }
   .tag.gold { color: var(--amp-gold); border: 1px solid var(--amp-gold); border-radius: 999px; padding: 1px 7px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }

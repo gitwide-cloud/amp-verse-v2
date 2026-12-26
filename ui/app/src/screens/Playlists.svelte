@@ -3,7 +3,7 @@
   import { dj } from '../lib/dj.svelte'
   import { Dialog, HoldButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
-  import { songInfos, type SongInfo } from '../lib/songs'
+  import { songInfos, type SongInfo, type SongLabel } from '../lib/songs'
   import SmartEditor, { type Smart } from '../components/SmartEditor.svelte'
   import { librarySongs, markSeen, newSongIds, scoreSuggestions } from '../lib/suggest'
   import CrateSettings, { type AutoReset } from '../components/CrateSettings.svelte'
@@ -15,8 +15,10 @@
   interface Options { shuffle: boolean, repeat: Repeat }
   interface CrateInfo { entries: { type: 'Song' | 'Playlist', id: string, name?: string }[], played: Record<string, number>, play_limit: number, auto_reset: AutoReset, remaining: number, total: number }
   const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
-  interface Details { playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
+  interface Details { songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
 
+  let playlistLocation = $state('all')
+  const showLocal = $derived(playlistLocation === 'all' || playlistLocation === 'local')
   let lists: Summary[] = $state([])
   let query = $state('')
   let selectedId: string | null = $state(null)
@@ -78,24 +80,28 @@
     if (!details || loadingRows) return
     loadingRows = true
     const mine = ticket
-    const next = await songInfos(details.song_ids.slice(rows.length, shown + PAGE))
-    if (mine === ticket) { rows = [...rows, ...next]; shown += PAGE }
-    loadingRows = false
+    try {
+      const next = await songInfos(details.song_ids.slice(rows.length, shown + PAGE))
+      if (mine === ticket) { rows = [...rows, ...next]; shown += PAGE; note = '' }
+    } catch (e) {
+      if (mine === ticket) note = (e as Error).message
+    } finally { if (mine === ticket) loadingRows = false }
   }
   let ticket = 0
   async function loadDetails(id: string | null) {
     const mine = ++ticket
-    details = null; rows = []; shown = PAGE; note = ''
+    details = null; rows = []; shown = PAGE; note = ''; loadingRows = false
     if (!id) return
     try {
-      const d = await call<Details>('playlists', 'get', { id })
+      const d = await call<Details>('playlists', 'get', { id, with_songs: PAGE })
+      if (mine !== ticket) return
+      const infos = await songInfos(d.song_ids.slice(0, PAGE), d.songs)
       if (mine !== ticket) return
       details = d
       loadOpts(d)
-      const infos = await songInfos(d.song_ids.slice(0, PAGE))
-      if (mine === ticket) rows = infos
+      rows = infos
     } catch (e) {
-      if (mine === ticket) note = slow(e) ? 'This playlist is taking too long to open. Big smart playlists on a network drive are slow until the next update.' : (e as Error).message
+      if (mine === ticket) note = slow(e) ? 'The playlist request timed out.' : (e as Error).message
     }
   }
 
@@ -191,9 +197,11 @@
     const name = nameField.trim(); if (!name || !selected) return
     await act(async () => { await call('playlists', 'rename', { id: selected.id, name }); dialog = null; await loadLists() })
   }
+  let deleteAttempt = $state(0)
   async function remove() {
-    if (!selected) return
+    if (!selected || busy) { deleteAttempt++; return }
     await act(async () => { await call('playlists', 'delete', { id: selected.id }); dialog = null; selectedId = null; await loadLists() })
+    deleteAttempt++
   }
   type Target = { id:string, name:string }
   type Preview = { name:string, matched:number, missing:number, skipped:number, bytes:number, confirm:string }
@@ -202,6 +210,38 @@
   let preview = $state<Preview|null>(null)
   let visibility = $state('')
   let available = $state(new Set<string>())
+  type DjPin = { offline: boolean, scope: string }
+  let offlineDj = $state.raw<DjPin | null>(null)
+  let pinRefresh = $state(0)
+  $effect(() => {
+    pinRefresh
+    const list = details?.playlist
+    offlineDj = null
+    if (!list || !available.has('dj.ai.set_offline') || !available.has('dj.ai.offline_status')) return
+    let current = true
+    call<DjPin>('dj.ai', 'offline_status', { playlist_id: list.id, source_type: kindOf(list) })
+      .then(result => { if (current && result.scope) offlineDj = result })
+      .catch(() => { /* No toggle without a confirmed state. */ })
+    return () => { current = false }
+  })
+  async function toggleOfflineDj() {
+    const list = details?.playlist
+    if (!list || offlineDj === null) return
+    const pin = offlineDj
+    const offline = !pin.offline
+    try {
+      await call('dj.ai', 'set_offline', {
+        playlist_id: list.id, source_type: kindOf(list), offline, expected_scope: pin.scope
+      })
+    } catch (e) {
+      if (offlineDj === pin) pinRefresh++
+      throw e
+    }
+    if (details?.playlist === list && offlineDj === pin) {
+      offlineDj = { ...pin, offline }
+      note = offline ? 'Keeping DJ analysis on this device.' : 'DJ analysis will be released after the active session.'
+    }
+  }
   let menuVersion = 0
   async function refreshActions(id:string|null) {
     const version = ++menuVersion
@@ -255,11 +295,16 @@
         note = 'Saving server songs for offline listening.'
       })
     }] : []),
+    ...(offlineDj !== null && (offlineDj.offline || details?.song_ids.length) ? [{
+      label: offlineDj.offline ? 'Stop keeping DJ analysis offline' : 'Keep DJ analysis offline',
+      hint: 'Analysis only. Audio downloads are separate.',
+      onselect: () => act(toggleOfflineDj)
+    }] : []),
     ...(available.has('dj.load') && available.has('dj.ai.start') && details?.song_ids.length ? [{
       label: 'Send to DJ', onselect: () => act(async () => {
         if (!selected) return
         const playlist = selected.id
-        dj.setPrefs({ playlist })
+        dj.selectSource(selected)
         // Open DJ first so a refusal shows there, then start DJ⚡Ai mixing this list.
         location.hash = '/dj'
         await dj.startAi(playlist, dj.prefs.style)
@@ -296,9 +341,10 @@
   <aside class="lists" aria-label="Playlists">
     <div class="tools">
       <SearchField bind:value={query} placeholder="Find a playlist" label="Find a playlist" />
-      <button class="amp-btn primary" aria-haspopup="dialog" onclick={() => { nameField = ''; dialog = 'choose' }}>+ New</button>
+      <button class="amp-btn primary" aria-haspopup="dialog" onclick={() => { if (!showLocal) playlistLocation = 'local'; nameField = ''; dialog = 'choose' }}>+ New</button>
     </div>
-    <PeopleLists />
+    <PeopleLists bind:location={playlistLocation} {query} />
+    {#if showLocal}
     {#if status === 'missing'}
       <p class="calm">The Playlists engine isn't in this build.</p>
     {:else if status === 'slow'}
@@ -315,10 +361,13 @@
         </button></li>
       {/each}
     </ul>
+    {/if}
   </aside>
 
   <section class="detail" data-part="detail" aria-label={selected?.name ?? 'Playlist'}>
-    {#if selected}
+    {#if !showLocal}
+      <p class="calm">Play a backed-up playlist or copy it here to edit it.</p>
+    {:else if selected}
       <header>
         <div class="cover" aria-hidden="true">{selected.name.slice(0, 1).toUpperCase()}</div>
         <div class="head">
@@ -455,7 +504,7 @@
     onkeydown={e => e.key === 'Enter' && demoRename()} />
   {#if note && dialog}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}
-    <HoldButton label="Hold to delete" done="Deleted" onconfirm={remove} />
+    {#key deleteAttempt}<HoldButton label="Hold to delete" done="Deleting…" onconfirm={remove} />{/key}
     <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={demoRename}>Keep with this name</button>
   {/snippet}
 </Dialog>
@@ -464,7 +513,7 @@
   <p>Delete <b>{selected?.name}</b>? The songs stay in your library.</p>
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
-    <HoldButton label="Hold to delete" done="Deleted" onconfirm={remove} />
+    {#key deleteAttempt}<HoldButton label="Hold to delete" done="Deleting…" onconfirm={remove} />{/key}
   {/snippet}
 </Dialog>
 

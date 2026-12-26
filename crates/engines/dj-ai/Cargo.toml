@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+rusqlite = { version = "0.41", features = ["bundled"] }
 amp-dj-policy = { path = "../../amp-dj-policy" }
 amp-engine-sdk = { path = "../../amp-engine-sdk" }
 async-trait = "0.1"

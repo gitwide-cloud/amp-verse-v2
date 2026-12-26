@@ -89,6 +89,33 @@ async fn search_ranks_exact_playlists_before_typos() {
         existing + 3
     );
 }
+#[test]
+fn first_private_write_can_delete_or_rename_demo() {
+    for action in ["delete", "rename"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Folder {
+            music: dir.path().canonicalize().unwrap(),
+            storage: dir.path().join("private"),
+            paired_only: false,
+        };
+        let id = prefix(&root, true) + "demo";
+        assert!(!root.storage.exists());
+        let mut params = json!({"id":id});
+        if action == "rename" {
+            params["name"] = json!("Family");
+        }
+        run(action, params, vec![root.clone()]).unwrap();
+        let saved = settings(&root).unwrap();
+        let demo = saved.playlists.iter().find(|p| p.id == "demo");
+        if action == "delete" {
+            assert!(demo.is_none());
+        } else {
+            assert_eq!(demo.unwrap().name, "Family");
+        }
+        assert!(!root.music.join("ampdj").exists());
+    }
+}
+
 #[tokio::test]
 async fn edit_play_and_learn() {
     let (dir, core, c) = fixture();
@@ -104,6 +131,17 @@ async fn edit_play_and_learn() {
         .collect();
     assert_eq!(ids.len(), 2);
     call(&c, "add", json!({"id":id,"song_ids":ids})).await;
+    core.replies.lock().unwrap().insert(
+        "library.ids_for_paths".into(),
+        Outcome::Ok(json!({"ids":ids})),
+    );
+    core.replies.lock().unwrap().insert(
+        "library.songs_by_ids".into(),
+        Outcome::Ok(json!({"songs":[{"id":ids[0]}],"missing":[]})),
+    );
+    let enriched = call(&c, "get", json!({"id":id,"with_songs":1})).await;
+    assert_eq!(enriched["songs"], json!([{"id":ids[0]}]));
+    assert_eq!(enriched["song_ids"], json!(ids));
     call(&c, "move", json!({"id":id,"from":0,"to":1})).await;
     call(&c, "remove", json!({"id":id,"positions":[1]})).await;
     core.replies.lock().unwrap().insert(
