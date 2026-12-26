@@ -704,7 +704,29 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
     }
     Ok(json!(saved))
 }
-async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
+async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Value> {
+    let count = if req.method == "get"
+        && matches!(req.origin, Origin::LocalUi)
+        && let Some(n) = req
+            .params
+            .as_object_mut()
+            .and_then(|p| p.remove("with_songs"))
+    {
+        Some(n.as_u64().filter(|&n| n <= 2000).ok_or_else(bad)? as usize)
+    } else {
+        None
+    };
+    let mut result = dispatch_inner(engine, req, ctx).await?;
+    if let Some(n) = count {
+        let ids = result["song_ids"].as_array().ok_or_else(failed)?;
+        let ids = &ids[..ids.len().min(n)];
+        result["songs"] =
+            ask(ctx, "library", "songs_by_ids", json!({"ids":ids})).await?["songs"].take();
+    }
+    Ok(result)
+}
+
+async fn dispatch_inner(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     if req.method == "copy" || (req.method == "play" && !req.params["as_profile"].is_null()) {
         return people::use_shared(ctx, &req).await;
     }

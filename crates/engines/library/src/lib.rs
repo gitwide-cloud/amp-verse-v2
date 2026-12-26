@@ -1145,6 +1145,33 @@ impl LibraryEngine {
                 }
                 Ok(json!({"changed":changed.len()}))
             }
+            "songs_by_ids" => {
+                if !matches!(req.origin, Origin::LocalUi)
+                    && !matches!(&req.origin, Origin::Engine { engine } if engine.as_str() == "playlists")
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "This song lookup is private.",
+                    ));
+                }
+                let ids = p["ids"]
+                    .as_array()
+                    .filter(|a| a.len() <= 2000)
+                    .ok_or_else(bad)?;
+                let mut songs = Vec::with_capacity(ids.len());
+                let mut missing = Vec::new();
+                for id in ids {
+                    let id = id.as_str().ok_or_else(bad)?;
+                    if let Some(row) = self.paired.row_by_id(id) {
+                        songs.push(row);
+                    } else if let Some(&i) = self.index.ids.get(id) {
+                        songs.push(self.index.row(i));
+                    } else {
+                        missing.push(id);
+                    }
+                }
+                Ok(json!({"songs":songs,"missing":missing}))
+            }
             "auto_page" => {
                 // Project only this page. Sorting the entire library for every page
                 // turns a cold car connection into an O(n² log n) operation.
@@ -1479,6 +1506,7 @@ impl Engine for LibraryEngine {
                 "skipped",
                 "set_skip",
                 "songs",
+                "songs_by_ids",
                 "auto_page",
                 "partner_song",
                 "partner_summary",
@@ -1541,6 +1569,7 @@ impl Engine for LibraryEngine {
                     name,
                     "song"
                         | "stats"
+                        | "songs_by_ids"
                         | "folders"
                         | "songs"
                         | "artwork"

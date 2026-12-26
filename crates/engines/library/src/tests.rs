@@ -1495,6 +1495,15 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
     };
     let before = e.run(export(), &c).await.unwrap();
     assert_eq!(before["total"], 2);
+    let id = e.index.locations[0].id.clone();
+    let mut ids = vec![id.clone(); 500];
+    ids.push("unknown".into());
+    let start = std::time::Instant::now();
+    let batch = call(&mut e, &c, "songs_by_ids", json!({"ids":ids})).await;
+    assert!(start.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(batch["songs"].as_array().unwrap().len(), 500);
+    assert_eq!(batch["songs"][499]["id"], id);
+    assert_eq!(batch["missing"], json!(["unknown"]));
     let client = Arc::new(FakeCore::default());
     let phone_ctx = client.ctx("library".parse().unwrap(), temp.path().join("phone"));
     let source = "a".repeat(64);
@@ -1507,7 +1516,10 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
     mobile.paired = paired::Paired::load(phone_ctx.data_dir(), source, "Home".into()).unwrap();
     assert_eq!(mobile.stats()["songs"], 2);
     let stats = call(&mut mobile, &phone_ctx, "stats", json!({})).await;
-    assert_eq!(stats["device_names"], json!([mobile.index.device_label(), "Home"]));
+    assert_eq!(
+        stats["device_names"],
+        json!([mobile.index.device_label(), "Home"])
+    );
     bus.send(Announcement {
         engine: "bookshelf".parse().unwrap(),
         topic: "bookshelf.folders".into(),
