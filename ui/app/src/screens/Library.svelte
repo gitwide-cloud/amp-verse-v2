@@ -18,7 +18,7 @@
 <script lang="ts">
   import AnalysisMark from '../components/AnalysisMark.svelte'
   import SkipSwitch from '../components/SkipSwitch.svelte'
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { Chip, EnergyBars, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
   import { hostCommand, inApp } from '@amp/api'
@@ -48,8 +48,7 @@
   interface Props { source?: Source, onstats?: (s: LibraryStats) => void }
   let { source = engine, onstats }: Props = $props()
 
-  // Rows are database entries, not files (files load on demand), so the whole library is fetched in pages in the background.
-  const PAGE = 1000
+  const PAGE = 150
   let query = $state('')
   let device = $state('All devices')
   let songs: SongRow[] = $state((remembered?.songs as SongRow[]) ?? [])
@@ -92,7 +91,8 @@
     // Genre and tags only narrow locally when the server sent them; otherwise the server filters (issue 313).
     && (!f.genre.trim() || s.genre === undefined || has([s.genre], f.genre))
     && (!f.tag.trim() || (s.album === undefined && s.year === undefined) || has([s.title, s.artist, s.album, s.year, s.genre], f.tag))
-  const shown = $derived(songs.filter(s => (device === 'All devices' || s.on.includes(device)) && analysisOk(String(s.analysis)) && moreOk(s)))
+  const matchesFilters = (s: SongRow) => (device === 'All devices' || s.on.includes(device)) && analysisOk(String(s.analysis)) && moreOk(s)
+  const shown = $derived(songs.filter(matchesFilters))
   const moreCount = $derived([f.genre.trim(), f.tag.trim(), f.bpmMin || f.bpmMax, f.energyMin || f.energyMax, f.keys.length].filter(Boolean).length)
   const filtersOn = $derived((device !== 'All devices' ? 1 : 0) + (analysisFilter !== 'any' ? 1 : 0) + moreCount)
   const filterParams = () => ({
@@ -109,31 +109,35 @@
   const selected = $derived(shown.find(s => s.id === selectedId) ?? shown[0])
 
   let ticket = 0
+  let nextOffset = $state(remembered?.songs.length ?? 0)
+  let loadingMore = $state(false)
+  let replacing = false
   async function load() {
     const mine = ++ticket
+    replacing = true
     try {
-      const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: PAGE, ...filterParams() }), source.stats()])
+      const page = await source.songs({ query, offset: 0, limit: PAGE, ...filterParams() })
       if (mine !== ticket) return
-      songs = page.songs; total = page.total; didYouMean = page.did_you_mean ?? null; stats = s; status = 'ready'
-      if (!query && !filtersOn) remembered = { songs: page.songs, total: page.total, stats: s }
-      onstats?.(s)
+      songs = page.songs; nextOffset = songs.length; total = songs.length ? page.total : 0
+      didYouMean = page.did_you_mean ?? null; status = 'ready'
+      if (!query && !filtersOn) remembered = { songs: page.songs, total, stats }
     } catch (e) {
       if (mine !== ticket) return
       if (e instanceof EngineError && e.missing) status = 'missing'
       else { status = 'error'; problem = e instanceof Error ? e.message : String(e) }
-    }
+    } finally { if (mine === ticket) replacing = false }
   }
 
-  // Scrolling near the end loads the next page.
-  let loadingMore = $state(false)
   async function more() {
-    if (loadingMore || status !== 'ready' || songs.length >= total) return
+    if (replacing || loadingMore || status !== 'ready' || nextOffset >= total) return
     const mine = ticket; loadingMore = true
     try {
-      const page = await source.songs({ query, offset: songs.length, limit: PAGE, ...filterParams() })
+      const page = await source.songs({ query, offset: nextOffset, limit: PAGE, ...filterParams() })
       if (mine !== ticket) return
       const have = new Set(songs.map(x => x.id))
-      songs = [...songs, ...page.songs.filter(x => !have.has(x.id))]; total = page.total
+      songs = [...songs, ...page.songs.filter(x => !have.has(x.id))]
+      nextOffset += page.songs.length
+      total = page.songs.length ? page.total : nextOffset
     } catch { /* the next scroll tries again */ }
     finally { loadingMore = false }
   }
@@ -142,32 +146,83 @@
     io.observe(node)
     return { destroy: () => io.disconnect() }
   }
-  // Keep fetching until the whole library (or the whole search result) is here.
-  $effect(() => { if (status === 'ready' && songs.length < total && !loadingMore) void more() })
+  // Bulk actions need every matching ID, but only scrolling should add rows to the DOM.
+  async function matchingIds() {
+    const params = { query, ...filterParams() }
+    const ids = new Set<string>()
+    for (let offset = 0; ; ) {
+      const page = await source.songs({ ...params, offset, limit: 1000 })
+      if (JSON.stringify(params) !== JSON.stringify({ query, ...filterParams() })) throw new Error('The filters changed. Try again.')
+      for (const song of page.songs) if (matchesFilters(song)) ids.add(song.id)
+      offset += page.songs.length
+      if (!page.songs.length || offset >= page.total) return [...ids]
+    }
+  }
+  async function selectAll() {
+    const before = picked
+    try {
+      const ids = await matchingIds()
+      if (picking && picked === before) picked = new Set(ids)
+    } catch (e) { say((e as Error).message) }
+  }
   function setFilter(next: { device?: string, analysis?: AnalysisFilter }) {
     if (next.device !== undefined) device = next.device
     if (next.analysis !== undefined) analysisFilter = next.analysis
+    clearTimeout(refilter)
     void load()
   }
 
-  let typing: ReturnType<typeof setTimeout>
   let first = true
-  // Load straight away when the screen opens; wait for a pause while typing.
-  $effect(() => { query; clearTimeout(typing); if (first) { first = false; void load() } else typing = setTimeout(load, 180) })
-  onMount(() => listen(['library.changed'], async ev => {
-    // A paired server's catalog arriving page by page: update the total and let background paging fetch the rest.
-    if ((ev.data as { catalog_append?: boolean })?.catalog_append && songs.length && !loadingMore) {
-      const mine = ticket
+  $effect(() => {
+    query
+    if (first) { first = false; untrack(() => void load()); return }
+    const typing = setTimeout(load, 180)
+    return () => clearTimeout(typing)
+  })
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let closed = false
+    let refreshing = false
+    let pendingReload = false
+    let reset = false
+    async function refresh() {
+      timer = undefined
+      refreshing = true
+      const reload = pendingReload
+      const replace = reset
+      reset = pendingReload = false
       try {
-        const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: 1, ...filterParams() }), source.stats()])
-        if (mine === ticket) { total = page.total; stats = s; onstats?.(s) }
-      } catch { /* keep what's on screen during a reconnect */ }
-      return
+        const s = await source.stats()
+        if (closed) return
+        stats = s; onstats?.(s)
+        if (remembered) remembered.stats = s
+        if (!reload) return
+        if (replacing || loadingMore) { pendingReload = true; reset ||= replace; return }
+        if (replace || nextOffset <= PAGE) await load()
+        else {
+          const mine = ticket
+          const page = await source.songs({ query, offset: 0, limit: 1, ...filterParams() })
+          if (mine === ticket) total = page.total
+        }
+      } catch { /* keep the current rows during reconnect */ }
+      finally {
+        refreshing = false
+        if (pendingReload && !closed) schedule()
+      }
     }
-    void load()
-    void loadOffline()
-  }))
-
+    function schedule() {
+      if (!timer && !refreshing) timer = setTimeout(refresh, 800)
+    }
+    void refresh()
+    const stop = listen(['library.changed'], ev => {
+      pendingReload = true
+      const change = ev.data as { catalog_append?: boolean, removed?: string[], added?: string[] }
+      if (!change?.catalog_append && (change?.removed?.length || change?.added?.length)) reset = true
+      if (!change?.catalog_append && !timer && !refreshing) void loadOffline()
+      schedule()
+    })
+    return () => { closed = true; ticket++; clearTimeout(timer); clearTimeout(refilter); stop() }
+  })
   // Songs from your server: keep a copy on this device for offline (library.download), one at a time.
   // Songs on this device: send a copy to your server (server.upload_song); the server analyses it.
   const isServer = (id: string) => id.startsWith('server:')
@@ -418,7 +473,7 @@
     {#if android && kept.size}
       <button class="amp-btn" style="min-height:48px" onclick={() => previewFiles([...kept], 'Offline music')}>Free up space…</button>
     {/if}
-    {#if stats.songs}<PlayAllBar {query} onerror={say} />
+    {#if stats.songs}<PlayAllBar {query} getIds={matchingIds} onerror={say} />
       {#if !picking}<div class="bulk"><button class="amp-btn small" onclick={() => startPicking()}>Select songs…</button>
         <span class="dim">Skip, add to a playlist or analyse many songs at once. Tip: right-click or long-press a song.</span></div>{/if}
     {/if}
@@ -432,7 +487,7 @@
     <div class="empty"><b>The Library engine isn't in this build yet.</b><span>Songs show up here once it lands.</span></div>
   {:else if status === 'error'}
     <div class="empty error"><b>Couldn't load the library.</b><span>{problem}</span><button onclick={load}>Try again</button></div>
-  {:else if status === 'ready' && !shown.length}
+  {:else if status === 'ready' && !shown.length && nextOffset >= total}
     <div class="empty"><b>{query ? `Nothing matches “${query}”.` : 'No music yet.'}</b>
       <span>{query ? 'Try a shorter search.' : setupShown ? 'Use Add a music folder above to start.' : 'Point AMP Verse at the folder where your music lives.'}</span>
       {#if !query && !setupShown}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
@@ -473,13 +528,13 @@
           {/each}
         </tbody>
       </table>
-      {#if total > songs.length}<div class="more" use:nearEnd>{loadingMore ? 'Loading more…' : `Showing ${songs.length.toLocaleString()} of ${total.toLocaleString()}`}{#if !loadingMore} · <button class="link" onclick={() => more()}>Load more</button>{/if}</div>{/if}
+      {#if opened && nextOffset < total}{#key nextOffset}<div class="more" use:nearEnd>{loadingMore ? 'Loading more…' : `Showing ${songs.length.toLocaleString()} of ${total.toLocaleString()}`}{#if !loadingMore} · <button class="link" onclick={() => more()}>Load more</button>{/if}</div>{/key}{/if}
     </div>
   {/if}
   {#if picking}
     <div class="pickbar" role="toolbar" aria-label="{picked.size} songs picked">
       <span class="count">{picked.size.toLocaleString()} picked</span>
-      <button class="amp-btn small" onclick={() => (picked = new Set(shown.map(s => s.id)))}>All</button>
+      <button class="amp-btn small" onclick={selectAll}>All</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={() => openPicker([...picked])}>Add to playlist…</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={() => { for (const id of picked) if (!skips.has(id)) skips.toggle(id); say(`${picked.size.toLocaleString()} songs are skipped in Play all and Shuffle`) }}>Skip</button>
       <button class="amp-btn small" disabled={!picked.size} onclick={() => { for (const id of picked) if (skips.has(id)) skips.toggle(id); say(`${picked.size.toLocaleString()} songs play in Play all and Shuffle again`) }}>Don't skip</button>

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
-// The whole library loads in pages in the background, and the funnel button filters it (faked replies).
-test('Library loads every page and filters by device and analysis', async ({ page }) => {
+test('Android loads on scroll and filters by device before a remote row arrives', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 })
   const TOTAL = 2300
   const row = (i: number) => ({ id: `s${i}`, title: `Tone ${i}`, artist: 'Fixture', bpm: 100 + (i % 40), key: `${(i % 12) + 1}A`, energy: (i % 10) + 1, genre: i % 2 ? 'House' : 'Techno', cues: 0, cues_yours: false,
     analysis: i % 2 ? 'done' : 'waiting', on: [i % 3 ? 'This PC' : 'OFFICECOMP'], art: null, match: null, path: '', size: 0 })
@@ -10,10 +10,12 @@ test('Library loads every page and filters by device and analysis', async ({ pag
     const server = ws.connectToServer()
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
+      if (r.kind === 'request' && r.engine === 'library' && r.method === 'stats')
+        return ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: { songs: TOTAL, devices: 2, device_names: ['This phone', 'OFFICECOMP'] } }))
       if (r.kind === 'request' && r.engine === 'library' && r.method === 'songs') {
         asked.push(r.params)
         const { offset, limit } = r.params
-        const songs = Array.from({ length: Math.max(0, Math.min(limit, TOTAL - offset)) }, (_, k) => row(offset + k))
+        const songs = Array.from({ length: Math.max(0, Math.min(limit, TOTAL - offset)) }, (_, k) => !r.params.device && !offset ? { ...row(k), on: ['This phone'] } : row(offset + k))
         return ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: { songs, total: TOTAL } }))
       }
       server.send(m)
@@ -21,10 +23,19 @@ test('Library loads every page and filters by device and analysis', async ({ pag
     server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/library/songs')
-  await expect.poll(() => asked.filter(p => !p.device).map(p => p.offset)).toEqual(expect.arrayContaining([0, 1000, 2000]))
-  await expect(page.getByText(/Showing .* of 2,300/)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Load more' })).toBeAttached()
+  expect(asked.map(p => p.offset)).toEqual([0])
+  await expect(page.getByRole('group', { name: 'Song location' }).getByRole('button', { name: 'OFFICECOMP' })).toBeVisible()
+  await page.getByRole('button', { name: 'Load more' }).scrollIntoViewIfNeeded()
+  await expect.poll(() => asked.at(-1)?.offset).toBe(150)
+  await page.getByRole('group', { name: 'Song location' }).scrollIntoViewIfNeeded()
 
   const locations = page.getByRole('group', { name: 'Song location' })
+  await page.getByRole('button', { name: 'Select songs…' }).click()
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  await expect(page.getByText('2,300 picked')).toBeVisible()
+  await expect(page.locator('tbody tr')).toHaveCount(300)
+  await page.getByRole('toolbar').getByRole('button', { name: 'Done' }).click()
   await locations.getByRole('button', { name: 'OFFICECOMP' }).click()
   await expect.poll(() => asked.at(-1)?.device).toBe('OFFICECOMP')
   await locations.getByRole('button', { name: 'All devices' }).click()
