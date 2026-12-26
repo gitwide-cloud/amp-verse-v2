@@ -18,7 +18,8 @@
   },
   "uses": {
     "library": "*",
-    "playlists": "*"
+    "playlists": "*",
+    "genius": "*"
   },
   "exports": [
     {
@@ -238,6 +239,22 @@
       "callers": []
     },
     {
+      "name": "ai.set_offline",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "ai.offline_status",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
       "name": "ai.resume",
       "params": {
         "type": "object"
@@ -322,6 +339,14 @@
     {
       "name": "library.read",
       "why": "Look up tracks selected in AMP Verse."
+    },
+    {
+      "name": "playlists.read",
+      "why": "Choose tracks for DJ AI."
+    },
+    {
+      "name": "genius.read",
+      "why": "Use beat grids and mix points for DJ AI."
     },
     {
       "name": "audio.output",

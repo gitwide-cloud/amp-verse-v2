@@ -1,5 +1,10 @@
 mod planner;
 mod queue;
+mod source_cache;
+use source_cache::SourceCache;
+use std::sync::{Arc, Mutex};
+type Cache = Arc<Mutex<SourceCache>>;
+type PinTask = (std::sync::Weak<Mutex<SourceCache>>, JoinHandle<()>);
 #[cfg(test)]
 mod tests;
 pub mod wire;
@@ -44,8 +49,33 @@ async fn ask(ctx: &Ctx, engine: &str, method: &str, p: Value) -> Result<Value> {
 async fn dj(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
     ask(ctx, "dj", method, p).await
 }
-async fn track(ctx: &Ctx, song: &str) -> Result<Value> {
+fn source_scope(list: &Value, id: &str, kind: Option<&str>) -> Result<Option<String>> {
+    let actual = list["playlist"]["kind"].as_str().unwrap_or("playlist");
+    if !matches!(actual, "smart" | "crate" | "playlist") || kind.is_some_and(|k| k != actual) {
+        return Err(bad());
+    }
+    Ok(list["dj_scope"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(|s| json!([s, actual, id]).to_string()))
+}
+
+async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
+    // Always recheck access before consulting even an offline cache.
     let row = ask(ctx, "library", "song", json!({"id":song})).await?;
+    let revision = json!([
+        row["size"],
+        row["modified"],
+        row["revision"],
+        row["analysis_revision"],
+        row["preparation"]
+    ])
+    .to_string();
+    if let Some(c) = cache
+        && let Some(hit) = c.lock().map_err(|_| failed())?.get(song, &revision)
+    {
+        return Ok(hit);
+    }
     let mut t = json!({"id":song,"cue_in":row["preparation"]["cue_in"],"cue_out":row["preparation"]["cue_out"],"key":row["preparation"]["key"],"bpm":row["preparation"]["bpm"]});
     if let Ok(fields) = ask(ctx, "genius", "result", json!({"id":song})).await {
         t["confidence"] = fields["bpm"]["confidence"].clone();
@@ -63,18 +93,43 @@ async fn track(ctx: &Ctx, song: &str) -> Result<Value> {
             "duration",
             "grid",
             "beat_offset",
+            "vocal_map",
+            "vocals",
+            "energy_profile",
+            "cues",
         ] {
             if let Some(value) = fields[field].get("value").filter(|v| !v.is_null()) {
                 t[field] = value.clone();
             }
         }
     }
+    if t["downbeats"][0].is_number()
+        && let Some(c) = cache
+    {
+        // A cache write failure cannot interrupt an active deck.
+        let _ = c.lock().map_err(|_| failed())?.put(song, &revision, &t);
+    }
     Ok(t)
+}
+
+fn prefetch(ctx: Ctx, cache: Cache, songs: Vec<String>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        for song in songs {
+            let _ = track(&ctx, &song, Some(&cache)).await;
+            tokio::task::yield_now().await;
+        }
+    })
 }
 
 #[derive(Default)]
 pub struct DjAi {
     queue: Queue,
+    scope: Option<String>,
+    cache: Option<Cache>,
+    ahead: Option<JoinHandle<()>>,
+    pins: std::collections::HashMap<String, PinTask>,
+    active: Option<Value>,
+    incoming_data: Option<Value>,
     style: String,
     suspended: Option<String>,
     current: Option<String>,
@@ -90,9 +145,63 @@ pub struct DjAi {
 impl Drop for DjAi {
     fn drop(&mut self) {
         self.cancel_timer();
+        self.cancel_ahead();
+        self.cancel_pins();
     }
 }
 impl DjAi {
+    fn cancel_ahead(&mut self) {
+        if let Some(task) = self.ahead.take() {
+            task.abort();
+        }
+    }
+    fn cancel_pins(&mut self) {
+        for (_, (_, task)) in self.pins.drain() {
+            task.abort();
+        }
+    }
+    async fn offline(&mut self, ctx: &Ctx, params: &Value, set: bool) -> Result<Value> {
+        let id = params["playlist_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(bad)?;
+        let list = ask(ctx, "playlists", "get", json!({"id":id,"dj_scope":true})).await?;
+        let scope = source_scope(&list, id, params["source_type"].as_str())?.ok_or_else(denied)?;
+        let dir = ctx.data_dir();
+        self.pins.retain(|_, (_, task)| !task.is_finished());
+        if !set {
+            return Ok(json!({"offline":SourceCache::is_offline(&dir,&scope)}));
+        }
+        let pin = params["offline"].as_bool().ok_or_else(bad)?;
+        let cache = self
+            .cache
+            .as_ref()
+            .filter(|_| self.scope.as_deref() == Some(scope.as_str()))
+            .cloned();
+        if let Some((_, task)) = self.pins.remove(&scope) {
+            task.abort();
+            let _ = task.await;
+        }
+        if pin {
+            let songs: Vec<String> = parse(list["song_ids"].clone())?;
+            let cache = match cache {
+                Some(c) => {
+                    c.lock().map_err(|_| failed())?.set_offline(true)?;
+                    c
+                }
+                None => Arc::new(Mutex::new(SourceCache::open(&dir, &scope, true)?)),
+            };
+            self.pins.insert(
+                scope,
+                (Arc::downgrade(&cache), prefetch(ctx.clone(), cache, songs)),
+            );
+        } else if let Some(c) = cache {
+            c.lock().map_err(|_| failed())?.set_offline(false)?;
+        } else {
+            SourceCache::unpin(&dir, &scope)?;
+        }
+        Ok(json!({"offline":pin}))
+    }
     fn deck(&self) -> &'static str {
         if self.on_b { "b" } else { "a" }
     }
@@ -118,12 +227,17 @@ impl DjAi {
     }
     fn halt(&mut self, ctx: &Ctx, manual: bool) {
         self.cancel_timer();
+        self.cancel_ahead();
+        self.incoming_data = None;
         if manual {
             self.suspended = self.current.take();
         } else {
             self.current = None;
             self.suspended = None;
             self.remaining.clear();
+            self.active = None;
+            self.scope = None;
+            self.cache = None;
         }
         self.next.clear();
         self.manual = manual;
@@ -149,21 +263,57 @@ impl DjAi {
         if p.playlist_id.is_empty() || !valid(&p.energy_style) {
             return Err(bad());
         }
-        let list = ask(ctx, "playlists", "get", json!({"id":p.playlist_id})).await?;
+        let list = ask(
+            ctx,
+            "playlists",
+            "get",
+            json!({"id":p.playlist_id,"dj_scope":true}),
+        )
+        .await?;
+        let scope = source_scope(&list, &p.playlist_id, p.source_type.as_deref())?;
         let mut songs: VecDeque<String> = parse(list["song_ids"].clone())?;
-        let first = songs.pop_front().ok_or_else(bad)?;
+        let mut first = songs.pop_front().ok_or_else(bad)?;
         if self.current.is_some() {
             self.end(ctx).await?;
         }
         dj(ctx, "set_auto", json!({"on":true})).await?;
         self.on_b = false;
         self.suspended = None;
-        self.current = Some(first.clone());
+        self.active = None;
+        self.scope = scope;
+        let dir = ctx.data_dir();
+        self.cache = self
+            .scope
+            .as_ref()
+            .and_then(|key| {
+                self.pins
+                    .get(key)
+                    .and_then(|(cache, _)| cache.upgrade())
+                    .or_else(|| {
+                        SourceCache::open(&dir, key, SourceCache::is_offline(&dir, key))
+                            .ok()
+                            .map(|c| Arc::new(Mutex::new(c)))
+                    })
+            })
+            .or_else(|| {
+                SourceCache::open(&dir, "", false)
+                    .ok()
+                    .map(|c| Arc::new(Mutex::new(c)))
+            });
         self.remaining = songs;
         self.manual = false;
         self.style = p.energy_style;
         let result = async {
-            dj(ctx, "load", json!({"deck":"a","song":first})).await?;
+            loop {
+                match dj(ctx, "load", json!({"deck":"a","song":first})).await {
+                    Ok(_) => break,
+                    Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Failed) => {
+                        first = self.remaining.pop_front().ok_or(e)?;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            self.current = Some(first);
             dj(ctx, "play", json!({"deck":"a"})).await?;
             self.schedule(ctx, false).await
         }
@@ -227,8 +377,13 @@ impl DjAi {
         if state["transitioning"] == true {
             return Err(busy());
         }
+        self.cancel_ahead();
         let current = self.current.as_deref().ok_or_else(bad)?;
-        let mut track_now = track(ctx, current).await?;
+        let mut track_now = match self.active.as_ref().filter(|v| v["id"] == current) {
+            Some(snapshot) => snapshot.clone(),
+            None => track(ctx, current, self.cache.as_ref()).await?,
+        };
+        self.active = Some(track_now.clone());
         track_now["position"] = state[self.deck()]["seconds"].clone();
         for k in ["duration", "bpm"] {
             if state[self.deck()][k].as_f64().is_some_and(|n| n > 0.) {
@@ -238,12 +393,17 @@ impl DjAi {
         let mut upcoming = vec![];
         let mut requests = vec![];
         for id in self.remaining.iter().take(3) {
-            if let Ok(t) = track(ctx, id).await {
-                upcoming.push(t);
+            if upcoming.is_empty() {
+                if let Ok(t) = track(ctx, id, self.cache.as_ref()).await {
+                    upcoming.push(t);
+                }
+            } else {
+                // A preview needs only the ID. Hydrate distant tracks after arming the decks.
+                upcoming.push(json!({"id":id}));
             }
         }
         for r in &self.queue.pending {
-            if let Ok(mut t) = track(ctx, &r.song).await {
+            if let Ok(mut t) = track(ctx, &r.song, None).await {
                 t["request"] = json!(r.id);
                 t["play_next"] = json!(Some(&r.id) == self.queue.next.as_ref());
                 requests.push(t);
@@ -272,9 +432,28 @@ impl DjAi {
         } else if state["scheduled"] == true {
             dj(ctx, "cancel_transition", json!({})).await?;
         }
+        self.incoming_data = next
+            .first()
+            .and_then(|n| {
+                upcoming
+                    .iter()
+                    .chain(requests.iter())
+                    .find(|t| t["id"] == n.song)
+            })
+            .cloned();
+        if let Some(cache) = self.cache.as_ref() {
+            let future = upcoming
+                .iter()
+                .skip(1)
+                .filter_map(|t| t["id"].as_str().map(String::from))
+                .collect::<Vec<_>>();
+            if !future.is_empty() {
+                self.ahead = Some(prefetch(ctx.clone(), cache.clone(), future));
+            }
+        }
         let mut missing = Vec::new();
         for t in std::iter::once(&track_now)
-            .chain(upcoming.iter())
+            .chain(upcoming.iter().take(1))
             .chain(requests.iter())
         {
             if let Some(song) = t["id"].as_str()
@@ -329,6 +508,8 @@ impl DjAi {
                 }
             }
             if ready {
+                // Only upgrade a provisional plan before the final ten seconds.
+                self.active = None;
                 return self.schedule(ctx, false).await;
             }
         }
@@ -347,6 +528,7 @@ impl DjAi {
                 self.remaining.remove(i);
             }
             self.current = Some(done.song.clone());
+            self.active = self.incoming_data.take();
             self.on_b = !self.on_b;
             self.next.clear();
             return self.prepare_following(ctx).await;
@@ -435,6 +617,11 @@ impl DjAi {
             return Err(denied());
         }
         match req.method.as_str() {
+            "offline_status" | "set_offline" if matches!(req.origin, Origin::LocalUi) => {
+                self.offline(ctx, &req.params, req.method == "set_offline")
+                    .await
+            }
+            "offline_status" | "set_offline" => Err(denied()),
             "resume" => self.resume(ctx).await,
             "start" => self.begin(ctx, parse(req.params)?).await,
             "stop" => {
@@ -467,6 +654,8 @@ impl Engine for DjAi {
             methods: [
                 "start",
                 "resume",
+                "set_offline",
+                "offline_status",
                 "stop",
                 "skip",
                 "plan",
@@ -482,6 +671,8 @@ impl Engine for DjAi {
             .map(|name| MethodSpec {
                 allowed: if name == "tick" {
                     vec![OriginKind::Engine]
+                } else if matches!(name, "set_offline" | "offline_status") {
+                    vec![OriginKind::LocalUi]
                 } else {
                     vec![OriginKind::LocalUi, OriginKind::Engine]
                 },
@@ -510,5 +701,11 @@ impl Engine for DjAi {
     }
     async fn stop(&mut self) {
         self.cancel_timer();
+        self.cancel_ahead();
+        self.cancel_pins();
+        self.cache = None;
+        self.scope = None;
+        self.active = None;
+        self.incoming_data = None;
     }
 }

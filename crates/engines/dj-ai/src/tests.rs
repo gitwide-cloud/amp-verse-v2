@@ -254,3 +254,100 @@ async fn resume_keeps_the_playlist_and_does_not_restart_audio() {
             .any(|r| matches!(r.method.as_str(), "get" | "play"))
     );
 }
+
+#[tokio::test]
+async fn source_session_starts_before_distant_reads_and_stops_cleanly() {
+    let (_dir, core, ctx) = setup();
+    reply(
+        &core,
+        "playlists.get",
+        json!({"dj_scope":"host/one","playlist":{"kind":"crate"},"song_ids":["a1","b1","b1","b2"]}),
+    );
+    reply(
+        &core,
+        "genius.result",
+        json!({"downbeats":{"value":[0.,2.]},"vocal_map":{"value":[0.3]}}),
+    );
+    let mut ai = DjAi::default();
+    let mut req = start();
+    req.params["source_type"] = json!("crate");
+    ai.run(&ctx, req).await.unwrap();
+    {
+        let calls = core.calls.lock().unwrap();
+        let play = calls.iter().position(|r| r.method == "play").unwrap();
+        let arm = calls.iter().position(|r| r.method == "transition").unwrap();
+        assert!(!calls[..play].iter().any(|r| r.method == "result"));
+        assert!(!calls[..arm].iter().any(|r| r.params["id"] == "b2"));
+    }
+    ai.ahead.take().unwrap().await.unwrap();
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "result" && r.params["id"] == "b2")
+    );
+    assert_eq!(
+        ai.remaining,
+        VecDeque::from(["b1".to_owned(), "b1".to_owned(), "b2".to_owned()])
+    );
+    assert_eq!(ai.active.as_ref().unwrap()["vocal_map"], json!([0.3]));
+    reply(&core, "genius.result", json!({"downbeats":{"value":[1.]}}));
+    ai.run(&ctx, request("skip", json!({}))).await.unwrap();
+    assert_eq!(ai.active.as_ref().unwrap()["downbeats"], json!([0., 2.]));
+    ai.run(&ctx, request("stop", json!({}))).await.unwrap();
+    assert!(ai.active.is_none() && ai.cache.is_none() && ai.ahead.is_none());
+}
+
+#[tokio::test]
+async fn pinning_is_explicit_profile_scoped_and_reversible_mid_mix() {
+    let (_dir, core, ctx) = setup();
+    let list = |scope: &str| {
+        reply(
+            &core,
+            "playlists.get",
+            json!({"dj_scope":scope,"playlist":{"kind":"smart"},"song_ids":["a1","b1"]}),
+        )
+    };
+    let mut ai = DjAi::default();
+    let mut params = json!({"playlist_id":"party","source_type":"smart","offline":true});
+    list("host/one");
+    ai.run(&ctx, start()).await.unwrap();
+    let mut denied = request("set_offline", params.clone());
+    denied.origin = Origin::Engine {
+        engine: "remote".parse().unwrap(),
+    };
+    assert_eq!(
+        ai.run(&ctx, denied).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    ai.run(&ctx, request("set_offline", params.clone()))
+        .await
+        .unwrap();
+    list("host/two");
+    assert_eq!(
+        ai.run(&ctx, request("offline_status", params.clone()))
+            .await
+            .unwrap()["offline"],
+        false
+    );
+    list("host/one");
+    assert_eq!(
+        ai.run(&ctx, request("offline_status", params.clone()))
+            .await
+            .unwrap()["offline"],
+        true
+    );
+    params["offline"] = json!(false);
+    ai.run(&ctx, request("set_offline", params.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        ai.run(&ctx, request("offline_status", params))
+            .await
+            .unwrap()["offline"],
+        false
+    );
+    assert_eq!(ai.active.as_ref().unwrap()["id"], "a1");
+    assert!(ai.pins.is_empty());
+}
