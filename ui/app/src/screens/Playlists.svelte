@@ -3,7 +3,7 @@
   import { dj } from '../lib/dj.svelte'
   import { Dialog, HoldButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
-  import { songInfos, type SongInfo } from '../lib/songs'
+  import { songInfos, type SongInfo, type SongLabel } from '../lib/songs'
   import SmartEditor, { type Smart } from '../components/SmartEditor.svelte'
   import { librarySongs, markSeen, newSongIds, scoreSuggestions } from '../lib/suggest'
   import CrateSettings, { type AutoReset } from '../components/CrateSettings.svelte'
@@ -15,7 +15,7 @@
   interface Options { shuffle: boolean, repeat: Repeat }
   interface CrateInfo { entries: { type: 'Song' | 'Playlist', id: string, name?: string }[], played: Record<string, number>, play_limit: number, auto_reset: AutoReset, remaining: number, total: number }
   const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
-  interface Details { playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
+  interface Details { songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
 
   let playlistLocation = $state('all')
   const showLocal = $derived(playlistLocation === 'all' || playlistLocation === 'local')
@@ -80,24 +80,28 @@
     if (!details || loadingRows) return
     loadingRows = true
     const mine = ticket
-    const next = await songInfos(details.song_ids.slice(rows.length, shown + PAGE))
-    if (mine === ticket) { rows = [...rows, ...next]; shown += PAGE }
-    loadingRows = false
+    try {
+      const next = await songInfos(details.song_ids.slice(rows.length, shown + PAGE))
+      if (mine === ticket) { rows = [...rows, ...next]; shown += PAGE; note = '' }
+    } catch (e) {
+      if (mine === ticket) note = (e as Error).message
+    } finally { if (mine === ticket) loadingRows = false }
   }
   let ticket = 0
   async function loadDetails(id: string | null) {
     const mine = ++ticket
-    details = null; rows = []; shown = PAGE; note = ''
+    details = null; rows = []; shown = PAGE; note = ''; loadingRows = false
     if (!id) return
     try {
-      const d = await call<Details>('playlists', 'get', { id })
+      const d = await call<Details>('playlists', 'get', { id, with_songs: PAGE })
+      if (mine !== ticket) return
+      const infos = await songInfos(d.song_ids.slice(0, PAGE), d.songs)
       if (mine !== ticket) return
       details = d
       loadOpts(d)
-      const infos = await songInfos(d.song_ids.slice(0, PAGE))
-      if (mine === ticket) rows = infos
+      rows = infos
     } catch (e) {
-      if (mine === ticket) note = slow(e) ? 'This playlist is taking too long to open. Big smart playlists on a network drive are slow until the next update.' : (e as Error).message
+      if (mine === ticket) note = slow(e) ? 'The playlist request timed out.' : (e as Error).message
     }
   }
 
