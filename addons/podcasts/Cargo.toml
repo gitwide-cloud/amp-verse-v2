@@ -12,6 +12,9 @@ path = "src/main.rs"
 name = "amp_addon_podcasts"
 crate-type = ["cdylib", "rlib"]
 
+[dev-dependencies]
+amp-process = { path = "../../crates/amp-process" }
+
 [dependencies]
 amp-standalone = { path = "../../crates/amp-standalone" }
 amp-podcasts = { path = "../../crates/engines/podcasts" }

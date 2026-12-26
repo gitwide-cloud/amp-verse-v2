@@ -41,7 +41,7 @@ fn clean_process_restores_only_the_windows_directory() {
         assert!(std::env::var_os("PATH").is_none());
         return;
     }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    let status = amp_process::command(std::env::current_exe().unwrap())
         .env_clear()
         .env("AMP_NETWORK_TEST", "1")
         .args([
