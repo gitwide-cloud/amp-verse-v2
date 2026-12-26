@@ -9,7 +9,8 @@ import { call, listen, EngineError } from './engine'
 
 export type View = 'simple' | 'pro'
 export type Style = 'hype' | 'steady' | 'chill' | 'basic' | 'mashup' | 'festival'
-export interface Prefs { view: View, six: boolean, style: Style, playlist: string }
+export type SourceKind = 'playlist' | 'smart' | 'crate'
+export interface Prefs { view: View, six: boolean, style: Style, playlist: string, sourceType?: SourceKind }
 const PREFS = 'amp.dj.prefs'
 const PADS = 'amp.dj.samplerPads'
 function readPrefs(): Prefs {
@@ -210,6 +211,9 @@ class DjStore {
     return this.act('dj', 'set_echo', { deck, delay_ms, feedback: on ? 0.45 : 0, mix: on ? 0.35 : 0 })
   }
   crossfader(value: number) { this.slide('cross', value, () => call('dj', 'set_crossfader', { value })) }
+  selectSource(list: { id: string, smart: boolean, kind?: SourceKind }) {
+    this.setPrefs({ playlist: list.id, sourceType: list.kind ?? (list.smart ? 'smart' : 'playlist') })
+  }
   setPrefs(patch: Partial<Prefs>) {
     this.prefs = { ...this.prefs, ...patch }
     try { localStorage.setItem(PREFS, JSON.stringify(this.prefs)) } catch { /* private mode */ }
@@ -295,7 +299,7 @@ class DjStore {
 
   // DJ⚡Ai
   async startAi(playlist_id: string, energy_style: string) {
-    if (await this.act('dj.ai', 'start', { playlist_id, energy_style })) this.plan = await call<Plan>('dj.ai', 'plan').catch(() => this.plan)
+    if (await this.act('dj.ai', 'start', { playlist_id, energy_style, source_type: this.prefs.playlist === playlist_id ? this.prefs.sourceType : undefined })) this.plan = await call<Plan>('dj.ai', 'plan').catch(() => this.plan)
   }
   stopAi() { return this.act('dj.ai', 'stop') }
   skip() { return this.act('dj.ai', 'skip', {}, 'Couldn\'t skip: DJ⚡Ai has nothing ready to mix in yet.') }

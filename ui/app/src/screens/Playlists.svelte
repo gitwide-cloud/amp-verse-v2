@@ -210,6 +210,27 @@
   let preview = $state<Preview|null>(null)
   let visibility = $state('')
   let available = $state(new Set<string>())
+  let offlineDj = $state<boolean | null>(null)
+  $effect(() => {
+    const list = details?.playlist
+    offlineDj = null
+    if (!list || !available.has('dj.ai.set_offline') || !available.has('dj.ai.offline_status')) return
+    let current = true
+    call<{offline:boolean}>('dj.ai', 'offline_status', { playlist_id: list.id, source_type: kindOf(list) })
+      .then(result => { if (current) offlineDj = result.offline })
+      .catch(() => { /* No toggle without a confirmed state. */ })
+    return () => { current = false }
+  })
+  async function toggleOfflineDj() {
+    const list = details?.playlist
+    if (!list || offlineDj === null) return
+    const offline = !offlineDj
+    await call('dj.ai', 'set_offline', { playlist_id: list.id, source_type: kindOf(list), offline })
+    if (details?.playlist === list) {
+      offlineDj = offline
+      note = offline ? 'Keeping DJ analysis on this device.' : 'DJ analysis will be released after the active session.'
+    }
+  }
   let menuVersion = 0
   async function refreshActions(id:string|null) {
     const version = ++menuVersion
@@ -263,11 +284,16 @@
         note = 'Saving server songs for offline listening.'
       })
     }] : []),
+    ...(offlineDj !== null && (offlineDj || details?.song_ids.length) ? [{
+      label: offlineDj ? 'Stop keeping DJ analysis offline' : 'Keep DJ analysis offline',
+      hint: 'Analysis only. Audio downloads are separate.',
+      onselect: () => act(toggleOfflineDj)
+    }] : []),
     ...(available.has('dj.load') && available.has('dj.ai.start') && details?.song_ids.length ? [{
       label: 'Send to DJ', onselect: () => act(async () => {
         if (!selected) return
         const playlist = selected.id
-        dj.setPrefs({ playlist })
+        dj.selectSource(selected)
         // Open DJ first so a refusal shows there, then start DJ⚡Ai mixing this list.
         location.hash = '/dj'
         await dj.startAi(playlist, dj.prefs.style)

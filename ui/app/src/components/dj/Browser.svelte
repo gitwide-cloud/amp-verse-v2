@@ -143,7 +143,8 @@
   }
   const aiOn = $derived(dj.prefs.playlist === source)
   async function useForAi() {
-    dj.setPrefs({ playlist: source })
+    if (!chosen) return
+    dj.selectSource(chosen)
     if (dj.plan?.running) await dj.startAi(source, dj.prefs.style)
     else dj.say(`DJ⚡Ai will mix from ${heading}.`)
   }
