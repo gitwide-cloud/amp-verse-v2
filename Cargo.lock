@@ -336,6 +336,7 @@ dependencies = [
  "amp-dj-policy",
  "amp-engine-sdk",
  "async-trait",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

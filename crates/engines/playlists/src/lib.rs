@@ -707,6 +707,17 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
     Ok(json!(saved))
 }
 async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Value> {
+    let scope = req.method == "get" && req.params.get("dj_scope").is_some() && {
+        let requested = req
+            .params
+            .as_object_mut()
+            .ok_or_else(bad)?
+            .remove("dj_scope");
+        requested == Some(Value::Bool(true))
+            && (matches!(req.origin, Origin::LocalUi)
+                || matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="dj.ai")
+                || matches!(&req.origin, Origin::Addon{id} if id.as_str()=="dj"))
+    };
     let count = if req.method == "get"
         && matches!(req.origin, Origin::LocalUi)
         && let Some(n) = req
@@ -719,6 +730,9 @@ async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Valu
         None
     };
     let mut result = dispatch_inner(engine, req, ctx).await?;
+    if scope && let Ok(owner) = ask(ctx, "server", "dj_scope", json!({})).await {
+        result["dj_scope"] = owner;
+    }
     if let Some(n) = count {
         let ids = result["song_ids"].as_array().ok_or_else(failed)?;
         let ids = &ids[..ids.len().min(n)];

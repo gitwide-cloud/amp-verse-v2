@@ -1,0 +1,170 @@
+use super::{ApiError, ErrorCode, Value};
+use rusqlite::{Connection, params};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+fn storage(_: impl std::fmt::Display) -> ApiError {
+    ApiError::new(
+        ErrorCode::Failed,
+        "Could not save offline DJ analysis on this device.",
+    )
+}
+
+fn database(dir: &Path) -> Result<Connection, ApiError> {
+    std::fs::create_dir_all(dir).map_err(storage)?;
+    let db = Connection::open(dir.join("dj-offline.sqlite3")).map_err(storage)?;
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON;
+        CREATE TABLE IF NOT EXISTS pins(scope TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS tracks(
+          scope TEXT REFERENCES pins(scope) ON DELETE CASCADE,
+          song TEXT, revision TEXT, fields TEXT, PRIMARY KEY(scope,song));",
+    )
+    .map_err(storage)?;
+    Ok(db)
+}
+
+pub(super) struct SourceCache {
+    dir: PathBuf,
+    scope: String,
+    pinned: bool,
+    active: HashMap<String, (String, Value)>,
+}
+
+impl SourceCache {
+    pub(super) fn open(dir: &Path, scope: &str, offline: bool) -> Result<Self, ApiError> {
+        let mut cache = Self {
+            dir: dir.to_owned(),
+            scope: scope.to_owned(),
+            pinned: false,
+            active: HashMap::new(),
+        };
+        if offline {
+            cache.set_offline(true)?;
+        }
+        Ok(cache)
+    }
+    pub(super) fn offline(&self) -> bool {
+        self.pinned
+    }
+    pub(super) fn is_offline(dir: &Path, scope: &str) -> bool {
+        dir.join("dj-offline.sqlite3").is_file()
+            && database(dir).is_ok_and(|db| {
+                db.exists("SELECT 1 FROM pins WHERE scope=?1", [scope])
+                    .unwrap_or(false)
+            })
+    }
+    pub(super) fn get(&self, song: &str, revision: &str) -> Option<Value> {
+        if let Some((_, data)) = self.active.get(song).filter(|(rev, _)| rev == revision) {
+            return Some(data.clone());
+        }
+        if !self.offline() {
+            return None;
+        }
+        let raw: String = database(&self.dir)
+            .ok()?
+            .query_row(
+                "SELECT fields FROM tracks WHERE scope=?1 AND song=?2 AND revision=?3",
+                params![self.scope, song, revision],
+                |r| r.get(0),
+            )
+            .ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+    fn save(
+        &self,
+        db: &Connection,
+        song: &str,
+        revision: &str,
+        data: &Value,
+    ) -> Result<(), ApiError> {
+        db.execute(
+            "INSERT OR REPLACE INTO tracks(scope,song,revision,fields) VALUES(?1,?2,?3,?4)",
+            params![self.scope, song, revision, data.to_string()],
+        )
+        .map_err(storage)?;
+        Ok(())
+    }
+    pub(super) fn put(&mut self, song: &str, revision: &str, data: &Value) -> Result<(), ApiError> {
+        if self.offline() {
+            self.save(&database(&self.dir)?, song, revision, data)?;
+        }
+        self.active
+            .insert(song.into(), (revision.into(), data.clone()));
+        Ok(())
+    }
+    pub(super) fn unpin(dir: &Path, scope: &str) -> Result<(), ApiError> {
+        if dir
+            .join("dj-offline.sqlite3")
+            .try_exists()
+            .map_err(storage)?
+        {
+            database(dir)?
+                .execute("DELETE FROM pins WHERE scope=?1", [scope])
+                .map_err(storage)?;
+        }
+        Ok(())
+    }
+    pub(super) fn set_offline(&mut self, offline: bool) -> Result<(), ApiError> {
+        if offline {
+            if self.scope.is_empty() {
+                return Err(super::bad());
+            }
+            let mut db = database(&self.dir)?;
+            let tx = db.transaction().map_err(storage)?;
+            tx.execute("INSERT OR IGNORE INTO pins VALUES(?1)", [&self.scope])
+                .map_err(storage)?;
+            for (song, (rev, data)) in &self.active {
+                self.save(&tx, song, rev, data)?;
+            }
+            tx.commit().map_err(storage)?;
+        } else {
+            Self::unpin(&self.dir, &self.scope)?;
+        }
+        self.pinned = offline;
+        Ok(())
+    }
+}
+
+#[test]
+fn pins_keep_revisions_private_to_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let a = "dad:crate:1";
+    let b = "dad:smart:1";
+    let fields = serde_json::json!({"bpm":120});
+    let mut live = SourceCache::open(root, a, false).unwrap();
+    live.put("song", "one", &fields).unwrap();
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    assert!(
+        SourceCache::open(root, a, false)
+            .unwrap()
+            .get("song", "one")
+            .is_none()
+    );
+    live.set_offline(true).unwrap();
+    assert!(SourceCache::is_offline(root, a));
+    assert_eq!(
+        SourceCache::open(root, a, true).unwrap().get("song", "one"),
+        Some(fields.clone())
+    );
+    assert!(live.get("song", "two").is_none());
+    let mut other = SourceCache::open(root, b, true).unwrap();
+    assert!(other.get("song", "one").is_none());
+    other.put("song", "one", &fields).unwrap();
+    live.set_offline(false).unwrap();
+    assert_eq!(live.get("song", "one"), Some(fields.clone()));
+    assert!(!SourceCache::is_offline(root, a));
+    assert!(
+        SourceCache::open(root, a, true)
+            .unwrap()
+            .get("song", "one")
+            .is_none()
+    );
+    assert_eq!(
+        SourceCache::open(root, b, true).unwrap().get("song", "one"),
+        Some(fields)
+    );
+}

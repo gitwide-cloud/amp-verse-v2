@@ -545,6 +545,21 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
             engine: caller.parse().unwrap(),
         },
     };
+    let scope = || request("playlists", "dj_scope", json!({}));
+    assert!(server.run(&ctx, scope()).await.is_err());
+    let mut cfg = ctx.settings().get();
+    cfg["dj_source"] = json!({"peer":dj_identity("first","client"),"owner":"one"});
+    ctx.settings().set(cfg.clone()).unwrap();
+    let owner = server.run(&ctx, scope()).await.unwrap();
+    cfg["dj_source"]["owner"] = json!("two");
+    ctx.settings().set(cfg).unwrap();
+    assert_ne!(server.run(&ctx, scope()).await.unwrap(), owner);
+    assert!(
+        server
+            .run(&ctx, request("remote", "dj_scope", json!({})))
+            .await
+            .is_err()
+    );
     let source = || request("library", "catalog_source", json!({}));
     assert_eq!(
         server

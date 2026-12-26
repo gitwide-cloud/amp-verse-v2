@@ -439,11 +439,14 @@ impl Server {
         let key = self.key.as_ref().ok_or_else(denied)?;
         let packet = auth::sign(key, &peer.device, m, p, now());
         let result = transport::send_paired(ctx, peer, packet).await?;
-        if m == "sync"
-            && let Some(address) = result.get("direct_address")
-        {
+        if m == "sync" {
             let mut cfg = ctx.settings().get();
-            if transport::apply_direct(&mut cfg, address) {
+            let changed = result
+                .get("direct_address")
+                .is_some_and(|address| transport::apply_direct(&mut cfg, address));
+            let scope = result["dj_owner"].as_str().map(|owner| json!({"peer":dj_identity(&peer.certificate,&peer.device),"owner":owner})).unwrap_or_default();
+            if changed || cfg["dj_source"] != scope {
+                cfg["dj_source"] = scope;
                 ctx.settings().set(cfg)?;
             }
         }
@@ -763,8 +766,7 @@ impl Server {
                     if method == "stream" {
                         return stream_for(ctx, p, profile_limits(ctx, &device).await?).await;
                     }
-                    let mut page =
-                        sync_for(ctx, parse(p)?, profile_limits(ctx, &device).await?).await?;
+                    let mut page = sync_device(ctx, parse(p)?, &device).await?;
                     if let Some(fields) = page.as_object_mut() {
                         fields.remove("remote");
                         fields.insert(
@@ -820,7 +822,7 @@ impl Server {
             return Ok(self.commands.next(&device));
         }
         match method {
-            "sync" => sync_for(ctx, parse(p)?, profile_limits(ctx, &device).await?).await,
+            "sync" => sync_device(ctx, parse(p)?, &device).await,
             "has_songs" => {
                 let ids = p["ids"]
                     .as_array()
@@ -1078,6 +1080,31 @@ impl Server {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
+        if m == "dj_scope" {
+            if caller != "playlists" {
+                return Err(denied());
+            }
+            if let Some(peer) = &self.peer {
+                let cfg = ctx.settings().get();
+                let source = &cfg["dj_source"];
+                let key = dj_identity(&peer.certificate, &peer.device);
+                if source["peer"] != key {
+                    return Err(denied());
+                }
+                return Ok(json!(dj_identity(
+                    &key,
+                    source["owner"].as_str().ok_or_else(denied)?
+                )));
+            }
+            if self.host {
+                let identity = profile_identity(ctx, "host", &Value::Null).await?;
+                return Ok(json!(dj_identity(
+                    "host",
+                    identity["profile"].as_str().unwrap_or("local")
+                )));
+            }
+            return Ok(json!(dj_identity("unpaired", "local")));
+        }
         if m == "podcast_state" {
             if caller != "podcasts"
                 && !matches!(&r.origin,Origin::Addon{id} if id.as_str()=="podcasts")
@@ -1199,6 +1226,9 @@ impl Server {
             );
             let reply = transport::send(peer.address, &peer.certificate, packet).await?;
             if relink && reply["pending"] != true && reply["linked"] != false {
+                let mut cfg = ctx.settings().get();
+                cfg["dj_source"] = Value::Null;
+                ctx.settings().set(cfg)?;
                 self.attach_catalog(ctx);
             }
             return Ok(json!({"reply":reply}));
@@ -1676,6 +1706,19 @@ impl Server {
 async fn sync_page(ctx: &Ctx, params: Sync) -> Result<Value> {
     sync_for(ctx, params, Value::Null).await
 }
+fn dj_identity(source: &str, owner: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(json!([source, owner]).to_string()))
+}
+async fn sync_device(ctx: &Ctx, params: Sync, device: &str) -> Result<Value> {
+    let identity = profile_identity(ctx, device, &Value::Null).await?;
+    let mut page = sync_for(ctx, params, identity["limits"].clone()).await?;
+    page["dj_owner"] = json!(dj_identity(
+        device,
+        identity["profile"].as_str().unwrap_or("unlinked")
+    ));
+    Ok(page)
+}
 async fn sync_for(ctx: &Ctx, params: Sync, limits: Value) -> Result<Value> {
     let mut result =
         json!({"since":params.since,"time":now(),"remote":ctx.settings().get()["remote"]});
@@ -1870,6 +1913,7 @@ impl Engine for Server {
                 "allow_companion",
                 "accept_commands",
                 "profile_call",
+                "dj_scope",
                 "incoming",
                 "catalog_source",
                 "fetch_catalog",
@@ -1881,7 +1925,7 @@ impl Engine for Server {
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
-                if m == "profile_call" {
+                if matches!(m, "profile_call" | "dj_scope") {
                     s.allowed = vec![OriginKind::Engine];
                 }
                 if m == "podcast_state" {
