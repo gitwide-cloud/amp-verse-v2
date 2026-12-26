@@ -225,10 +225,20 @@ fn candidates(
     out.into_iter().take(16).map(|(_, v)| v).collect()
 }
 pub fn analyze(pcm: &[f32], grid: Grid, args: &Value, cancel: &AtomicBool) -> Analysis {
-    let bars = bar_features(pcm, &grid, cancel)?;
+    // The beat grid is usable even when optional section or key-window analysis fails.
+    details(pcm, &grid, args, cancel).or_else(|_| {
+        check(cancel)?;
+        Ok(
+            json!({"bpm":grid.bpm,"beats":grid.beats,"downbeats":grid.downbeats,
+            "drift_bpm":grid.drift,"confidence":grid.confidence}),
+        )
+    })
+}
+fn details(pcm: &[f32], grid: &Grid, args: &Value, cancel: &AtomicBool) -> Analysis {
+    let bars = bar_features(pcm, grid, cancel)?;
     let cuts = boundaries(&bars);
     let duration = pcm.len() as f64 / RATE;
-    let profile = structure(&bars, &cuts, &grid, duration)?;
+    let profile = structure(&bars, &cuts, grid, duration)?;
     check(cancel)?;
     let phrases: Vec<_> = profile.sections.iter().map(|s| s.start).collect();
     let mut prep = Preparation {

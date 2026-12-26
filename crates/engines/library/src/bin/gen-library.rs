@@ -27,6 +27,8 @@ fn main() {
         Match::decl(&cfg),
         Visibility::decl(&cfg),
         SetVisibility::decl(&cfg),
+        FolderVisibility::decl(&cfg),
+        FolderVisibilities::decl(&cfg),
         SongRow::decl(&cfg),
         Page::decl(&cfg),
         Tags::decl(&cfg),

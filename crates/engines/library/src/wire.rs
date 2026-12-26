@@ -19,6 +19,15 @@ pub enum Visibility {
     Unlisted,
     Private,
 }
+#[derive(Serialize, TS)]
+pub struct FolderVisibility {
+    pub path: String,
+    pub visibility: Option<Visibility>,
+}
+#[derive(Serialize, TS)]
+pub struct FolderVisibilities {
+    pub folders: Vec<FolderVisibility>,
+}
 #[derive(Deserialize, TS)]
 pub struct SetSkip {
     pub ids: Vec<String>,
@@ -102,6 +111,10 @@ pub struct SongRow {
     pub cues: usize,
     pub cues_yours: bool,
     pub analysis: Analysis,
+    #[ts(optional = nullable)]
+    pub analysis_error: Option<String>,
+    #[ts(optional = nullable)]
+    pub analysis_error_code: Option<String>,
     pub on: Vec<String>,
     pub art: Option<String>,
     #[serde(rename = "match")]
@@ -152,6 +165,10 @@ pub struct Preparation {
 }
 #[derive(schemars::JsonSchema, Serialize, TS)]
 pub struct Song {
+    #[ts(optional = nullable)]
+    pub analysis_error: Option<String>,
+    #[ts(optional = nullable)]
+    pub analysis_error_code: Option<String>,
     pub rating: String,
     pub rating_source: String,
     pub id: String,

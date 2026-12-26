@@ -25,6 +25,22 @@ fn click_downbeats() {
     }
 }
 #[test]
+fn optional_key_windows_cannot_discard_a_measured_grid() {
+    let token = AtomicBool::new(false);
+    let pcm = clicks(120., 4);
+    let mut grid = grid::track(&pcm, Some(120.), &token).unwrap();
+    // Below the key-window estimator's 40 BPM range.
+    grid.bpm = 35.;
+    let beats = grid.beats.clone();
+    let result = structure::analyze(&pcm, grid, &json!({}), &token).unwrap();
+    assert_eq!(result["bpm"], 35.);
+    assert_eq!(result["beats"], json!(beats));
+    assert!(result.get("sections").is_none());
+    let grid = grid::track(&pcm, Some(120.), &token).unwrap();
+    token.store(true, Ordering::Release);
+    assert!(structure::analyze(&pcm, grid, &json!({}), &token).is_err());
+}
+#[test]
 fn sixty_four_bars() {
     let mut pcm = clicks(120., 64);
     for (i, sample) in pcm.iter_mut().enumerate() {

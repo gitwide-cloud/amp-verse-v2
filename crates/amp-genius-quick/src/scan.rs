@@ -1,4 +1,16 @@
 use crate::{ApiError, failed};
+fn unreadable() -> ApiError {
+    ApiError::new(
+        amp_engine_sdk::ErrorCode::NotFound,
+        "Could not read the audio file. Check the folder and try again.",
+    )
+}
+fn undecodable() -> ApiError {
+    ApiError::new(
+        amp_engine_sdk::ErrorCode::Failed,
+        "Cannot decode this track.",
+    )
+}
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ebur128::{EbuR128, Mode};
 use rusty_chromaprint::{Configuration, FingerprintCompressor, Fingerprinter};
@@ -36,6 +48,12 @@ fn decode(path: &Path, source: Box<dyn MediaSource>) -> Result<(Vec<f32>, usize)
         .format;
     let track = format.default_track().ok_or_else(failed)?;
     let id = track.id;
+    // MP3 without a Xing/Info header uses an estimated length, unreliable on VBR.
+    // The delay field confirms this demuxer saw an encoder tag in that header.
+    let expected = (track.codec_params.codec == symphonia::core::codecs::CODEC_TYPE_MP3
+        && track.codec_params.delay.is_some())
+    .then_some(track.codec_params.n_frames)
+    .flatten();
     let mut decoder = amp_pcm::codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|_| failed())?;
@@ -75,7 +93,7 @@ fn decode(path: &Path, source: Box<dyn MediaSource>) -> Result<(Vec<f32>, usize)
             mono.push(x.clamp(-1., 1.));
         }
     }
-    if mono.is_empty() {
+    if mono.is_empty() || expected.is_some_and(|n| n > mono.len() as u64) {
         return Err(failed());
     }
     Ok((mono, rate as usize))
@@ -127,43 +145,56 @@ fn loudness(samples: &[f32], rate: usize) -> Result<(f64, f64), ApiError> {
 pub fn scan_file(path: &Path, prior: Option<f64>) -> Result<Value, ApiError> {
     use std::io::{BufReader, Cursor, Read};
     // Read typical songs once so hashing and decoding use identical bytes on network drives.
-    let mut file = File::open(path).map_err(|_| failed())?;
-    let meta = file.metadata().map_err(|_| failed())?;
+    let mut file = File::open(path).map_err(|_| unreadable())?;
+    let meta = file.metadata().map_err(|_| unreadable())?;
     if !meta.is_file() {
         return Err(failed());
     }
     let ((samples, rate), content_hash) = if meta.len() <= 64 * 1024 * 1024 {
         let mut bytes = vec![0; meta.len() as usize];
-        file.read_exact(&mut bytes).map_err(|_| failed())?;
+        file.read_exact(&mut bytes).map_err(|_| unreadable())?;
         let hash = format!("{:x}", Sha256::digest(&bytes));
-        (decode(path, Box::new(Cursor::new(bytes)))?, hash)
+        (
+            decode(path, Box::new(Cursor::new(bytes))).map_err(|_| undecodable())?,
+            hash,
+        )
     } else {
         let mut digest = Sha256::new();
         let mut reader = BufReader::with_capacity(1024 * 1024, &mut file);
-        std::io::copy(&mut reader, &mut digest).map_err(|_| failed())?;
-        std::io::Seek::rewind(&mut file).map_err(|_| failed())?;
+        std::io::copy(&mut reader, &mut digest).map_err(|_| unreadable())?;
+        std::io::Seek::rewind(&mut file).map_err(|_| unreadable())?;
         (
-            decode(path, Box::new(file))?,
+            decode(path, Box::new(file)).map_err(|_| undecodable())?,
             format!("{:x}", digest.finalize()),
         )
     };
+    let after = path.metadata().map_err(|_| unreadable())?;
+    if meta.len() != after.len() || meta.modified().ok() != after.modified().ok() {
+        return Err(ApiError::new(
+            amp_engine_sdk::ErrorCode::Failed,
+            "The file changed during analysis. Try again.",
+        ));
+    }
     thread::scope(|s| {
         let meter = s.spawn(|| loudness(&samples, rate));
         let fp = s.spawn(|| fingerprint(&samples, rate));
-        let n = samples.len().min(60 * rate);
-        let start = (samples.len() - n) / 2;
-        let middle = &samples[start..start + n];
+        let leading = samples.iter().take_while(|x| x.abs() < 0.001).count();
+        let trailing = samples.iter().rev().take_while(|x| x.abs() < 0.001).count();
+        let active = samples
+            .get(leading..samples.len() - trailing)
+            .unwrap_or(&samples);
+        let n = active.len().min(60 * rate);
+        let start = (active.len() - n) / 2;
+        let middle = &active[start..start + n];
         let (bpm, bpm_confidence) = tempo(middle, rate, prior);
         let (key, key_confidence) = tonality(middle, rate)?;
         let duration = samples.len() as f64 / rate as f64;
-        let silence_in =
-            samples.iter().take_while(|x| x.abs() < 0.001).count() as f64 / rate as f64;
-        let silence_out =
-            samples.iter().rev().take_while(|x| x.abs() < 0.001).count() as f64 / rate as f64;
+        let silence_in = leading as f64 / rate as f64;
+        let silence_out = trailing as f64 / rate as f64;
         let (lufs, true_peak) = meter.join().map_err(|_| failed())??;
-        let (fingerprint, audio_hash) = fp.join().map_err(|_| failed())??;
+        let (fingerprint, audio_hash) = fp.join().ok().and_then(Result::ok).unwrap_or_default();
         let energy = (1. + (lufs + 36.) * 0.25 + (bpm - 70.).max(0.) / 55.).clamp(1., 10.);
-        let mut out = json!({ "duration":duration,"bpm":bpm,"key":key,"bpm_confidence":bpm_confidence,
+        let mut out = json!({ "duration":duration,"bpm":(bpm>0.).then_some(bpm),"key":(!key.is_empty()).then_some(key),"bpm_confidence":bpm_confidence,
                 "key_confidence":key_confidence,"confidence":(bpm_confidence+key_confidence)/2.,
                 "lufs":lufs,"true_peak":true_peak,"energy":energy,"silence_in":silence_in,"silence_out":silence_out,
                 "fingerprint":fingerprint,"content_hash":content_hash });
@@ -355,6 +386,18 @@ mod tests {
         assert!(correct >= 9, "{correct}/10 keys");
     }
 
+    #[test]
+    fn truncated_and_missing_audio_have_different_reasons() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Broken – (1).mp3");
+        let missing = scan_file(&path, None).unwrap_err();
+        assert_eq!(missing.code, amp_engine_sdk::ErrorCode::NotFound);
+        std::fs::write(&path, [0xff, 0xfb, 0x90, 0x64, 0, 0, 0]).unwrap();
+        assert_eq!(
+            scan_file(&path, None).unwrap_err().message,
+            "Cannot decode this track."
+        );
+    }
     #[test]
     fn wav_scan_measures_silence_level_and_content() {
         let dir = tempfile::tempdir().unwrap();

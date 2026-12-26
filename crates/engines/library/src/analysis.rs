@@ -5,6 +5,8 @@ use data::{Preparation, preparation};
 struct Apply {
     id: String,
     state: Analysis,
+    analysis_error: Option<String>,
+    analysis_error_code: Option<String>,
     #[serde(default)]
     fields: Value,
     #[serde(default)]
@@ -220,6 +222,31 @@ fn merge(p: &mut Preparation, request: &Apply) -> Result<(), ApiError> {
             p.extensions.remove("genius_before_run");
         }
     }
+    if matches!(request.state, Analysis::Failed)
+        || (matches!(request.state, Analysis::Waiting) && request.analysis_error_code.is_some())
+    {
+        let code = request.analysis_error_code.as_deref().unwrap_or("internal");
+        if !matches!(
+            code,
+            "unreadable" | "decode" | "timeout" | "changed" | "internal"
+        ) {
+            return Err(bad());
+        }
+        let message = request
+            .analysis_error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Analysis could not finish. Try again.");
+        p.extensions.insert("analysis_error".into(), json!(message));
+        p.extensions
+            .insert("analysis_error_code".into(), json!(code));
+    } else if matches!(
+        request.state,
+        Analysis::Done | Analysis::Yours | Analysis::NewCues
+    ) {
+        p.extensions.remove("analysis_error");
+        p.extensions.remove("analysis_error_code");
+    }
     p.extensions.insert("genius_state".into(), next);
     p.validate().map_err(|_| bad())
 }
@@ -247,7 +274,10 @@ fn apply(
         && let Some(hash) = &p.source_sha256
         && &preparation::fingerprint(&original).map_err(|_| failed())? != hash
     {
-        return Err(failed());
+        return Err(ApiError::new(
+            ErrorCode::Failed,
+            "The file changed during analysis. Try again.",
+        ));
     }
     let new = if write || organize {
         journal::apply(
@@ -303,8 +333,19 @@ impl LibraryEngine {
         let (i, new) = if method == "apply_analysis" {
             let raw: Apply = parse(params.clone())?;
             let i = self.index.lookup(&raw.id)?;
-            let track = &self.index.library.tracks[i];
-            merge(&mut track.preparation.clone(), &raw)?;
+            let mut checked = self.index.library.tracks[i].preparation.clone();
+            merge(&mut checked, &raw)?;
+            // An offline volume may prevent saving the sidecar. Retain the
+            // diagnostic in the local index even if the write below fails.
+            if raw.analysis_error_code.is_some()
+                && matches!(raw.state, Analysis::Failed | Analysis::Waiting)
+                && raw
+                    .fields
+                    .as_object()
+                    .is_none_or(|fields| fields.is_empty())
+            {
+                self.index.library.tracks[i].preparation = checked;
+            }
             let identification = raw.tags.is_object()
                 && raw
                     .fields

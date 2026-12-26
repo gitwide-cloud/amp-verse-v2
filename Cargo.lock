@@ -397,6 +397,8 @@ version = "2.0.0-alpha.9"
 dependencies = [
  "amp-core",
  "amp-engine-sdk",
+ "amp-genius-deep",
+ "amp-genius-quick",
  "amp-process",
  "async-trait",
  "base64 0.22.1",

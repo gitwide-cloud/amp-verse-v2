@@ -142,6 +142,8 @@ impl Paired {
             energy: t.energy,
             cues: 0,
             cues_yours: false,
+            analysis_error: None,
+            analysis_error_code: None,
             analysis: if t.bpm.is_some() {
                 Analysis::Done
             } else {
@@ -173,7 +175,7 @@ impl Paired {
         Some(json!({
             "rating":track.rating.as_deref().unwrap_or("unrated"),"rating_source":track.rating_source.as_deref().unwrap_or("default"),"id": track.id, "title": track.title, "path": "", "size": track.size,
             "tags": { "title": track.title, "artist": track.artist },
-            "cues": [],
+            "cues": [], "analysis_error": null, "analysis_error_code": null,
             "preparation": { "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }
         }))
     }
