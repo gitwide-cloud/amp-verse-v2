@@ -49,7 +49,18 @@ impl<R: AsyncBufRead + Unpin> Reader<R> {
 pub async fn send(output: &mut (impl AsyncWrite + Unpin), frame: &Envelope) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(frame).map_err(|_| invalid())?;
     if bytes.len() > MAX_MESSAGE {
-        return Err(invalid());
+        // Fail this call without dropping the pipe and every other pending request.
+        let Envelope::Reply(reply) = frame else {
+            return Err(invalid());
+        };
+        bytes = serde_json::to_vec(&Envelope::Reply(amp_api::Reply {
+            id: reply.id,
+            outcome: amp_api::Outcome::error(
+                amp_api::ErrorCode::Failed,
+                "This reply exceeds the add-on message limit. Request a smaller page.",
+            ),
+        }))
+        .map_err(|_| invalid())?;
     }
     bytes.push(b'\n');
     output.write_all(&bytes).await?;
@@ -59,6 +70,35 @@ pub async fn send(output: &mut (impl AsyncWrite + Unpin), frame: &Envelope) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn oversized_reply_keeps_the_next_request_alive() {
+        use amp_api::{Outcome, Reply};
+        let mut bytes = Vec::new();
+        for (id, size) in [(9, MAX_MESSAGE), (10, 1)] {
+            let frame = Envelope::Reply(Reply {
+                id,
+                outcome: Outcome::Ok("a".repeat(size).into()),
+            });
+            send(&mut bytes, &frame).await.unwrap();
+        }
+        assert!(bytes.len() < MAX_MESSAGE);
+        let mut reader = Reader::new(bytes.as_slice());
+        assert!(matches!(
+            reader.receive().await.unwrap(),
+            Envelope::Reply(Reply {
+                id: 9,
+                outcome: Outcome::Error(_)
+            })
+        ));
+        assert_eq!(
+            reader.receive().await.unwrap(),
+            Envelope::Reply(Reply {
+                id: 10,
+                outcome: Outcome::Ok("a".into())
+            })
+        );
+    }
+
     #[tokio::test]
     async fn frames_are_delimited_and_size_limited() {
         let frame = Envelope::Subscribe {
