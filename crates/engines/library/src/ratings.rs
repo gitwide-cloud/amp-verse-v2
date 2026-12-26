@@ -91,7 +91,12 @@ impl LibraryEngine {
         if m == "set_rating" {
             let kind = p["target"]["kind"]
                 .as_str()
-                .filter(|k| matches!(*k, "song" | "album" | "artist" | "folder"))
+                .filter(|k| {
+                    matches!(
+                        *k,
+                        "song" | "album" | "artist" | "folder" | "book" | "series"
+                    )
+                })
                 .ok_or_else(bad)?;
             let id = p["target"]["id"]
                 .as_str()
@@ -265,6 +270,19 @@ mod tests {
             assert_eq!(
                 e.run(catalog(child.clone()), &c).await.unwrap()["total"],
                 count
+            );
+        }
+        for rating in [json!("adult"), Value::Null] {
+            call(
+                &mut e,
+                &c,
+                "set_rating",
+                json!({"target":{"kind":"book","id":"fixture"},"rating":rating}),
+            )
+            .await;
+            assert_eq!(
+                e.run(req("book_ratings", json!({})), &c).await.unwrap()["book:fixture"],
+                rating
             );
         }
         let mut adult = child;

@@ -102,7 +102,12 @@ pub(super) fn playlist_access(
         .iter()
         .find(|p| rows(&p["devices"]).iter().any(|d| d["id"] == device))
     else {
-        return Ok(json!({"mode":"public"}));
+        let mode = if !admin && profiles.iter().any(|r| r["child"] == true) {
+            "hidden"
+        } else {
+            "public"
+        };
+        return Ok(json!({"mode":mode}));
     };
     let mode = if manages(p, me, admin) {
         "all"
@@ -335,6 +340,19 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use amp_engine_sdk::FakeCore;
+    #[test]
+    fn legacy_snapshot_needs_owner_in_child_household() {
+        let params = json!({"owner_device":"old"});
+        assert_eq!(
+            playlist_access("", &[], false, &params).unwrap()["mode"],
+            "public"
+        );
+        let profiles = [json!({"id":"kid","child":true})];
+        assert_eq!(
+            playlist_access("kid", &profiles, false, &params).unwrap()["mode"],
+            "hidden"
+        );
+    }
     #[test]
     fn only_owner_can_approve_and_revocation_is_immediate() {
         let tmp = tempfile::tempdir().unwrap();

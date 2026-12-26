@@ -144,7 +144,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             return Err(forbidden());
         }
         let view = p["as_profile"].as_str().unwrap_or(&me);
-        let limits=own.map(|r|json!({"max_rating":r["max_rating"],"allow_unrated":r["allow_unrated"],"unrated_as":"teen","admin":admin})).unwrap_or_else(||json!({"max_rating":"adult","allow_unrated":true,"unrated_as":"teen","admin":false}));
+        let limits=own.map(|r|json!({"max_rating":r["max_rating"],"allow_unrated":r["allow_unrated"],"unrated_as":"teen","admin":admin})).unwrap_or_else(||json!({"max_rating":"adult","allow_unrated":true,"unrated_as":"teen","admin":false,"no_profiles":rows.is_empty()}));
         let mut hidden = vec![];
         if !view.is_empty() && view != me {
             let viewer = own.map(|r| r["name"].clone()).unwrap_or_default();
@@ -241,7 +241,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         return Err(forbidden());
     }
     if m == "profile_create" {
-        if !admin {
+        if !admin || (!server && p["child"] == true) {
             return Err(forbidden());
         }
         let n = label(p, "name")?.trim();

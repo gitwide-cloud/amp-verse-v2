@@ -34,7 +34,8 @@ impl Guard {
             return Ok(Self(Value::Null));
         }
         let limits = profile_limits(ctx, device).await?;
-        if limits.is_null() || limits["admin"] == true {
+        // Households with no profiles still use Remote control consent and its existing allowlist.
+        if limits.is_null() || limits["admin"] == true || limits["no_profiles"] == true {
             return Ok(Self(Value::Null));
         }
         let guard = Self(limits);

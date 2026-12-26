@@ -104,6 +104,9 @@ fn describe(t: &V, path: &Path, meta: std::fs::Metadata) -> R<V> {
 }
 pub(super) fn read_track(db: &Connection, p: &V) -> R<V> {
     let (_, tracks) = record(db, id(p)?)?;
+    read_chunk(&tracks, p)
+}
+fn read_chunk(tracks: &[V], p: &V) -> R<V> {
     let track = tracks
         .get(p["track"].as_u64().ok_or_else(bad)? as usize)
         .ok_or_else(bad)?;
@@ -147,6 +150,8 @@ fn safe_book(book: &V, state: &V) -> V {
     ] {
         out[key] = book[key].clone();
     }
+    out["rating"] = json!(book["rating"].as_str().unwrap_or("unrated"));
+    out["rating_source"] = json!(book["rating_source"].as_str().unwrap_or("default"));
     out["position"] = json!(state["position"].as_f64().unwrap_or_default());
     out["last_played"] = state["updated"].clone();
     out["finished"] = json!(state["finished"] == true);
@@ -157,13 +162,57 @@ fn safe_book(book: &V, state: &V) -> V {
     );
     out
 }
+fn permits(book: &mut V, tracks: &[V], key: &str, p: &V) -> bool {
+    let limits = &p["_limits"];
+    let overrides = &p["_ratings"];
+    let mut rating = overrides[format!("book:{key}")].as_str().or_else(|| {
+        book["series"]
+            .as_str()
+            .and_then(|s| overrides[format!("series:{s}")].as_str())
+    });
+    if rating.is_none() && overrides.as_object().is_some_and(|r| !r.is_empty()) {
+        rating = tracks
+            .iter()
+            .filter_map(|t| t["path"].as_str())
+            .find_map(|path| {
+                Path::new(path)
+                    .ancestors()
+                    .skip(1)
+                    .find_map(|folder| overrides[format!("folder:{}", folder.display())].as_str())
+            });
+    }
+    if let Some(r) = rating {
+        book["rating"] = json!(r);
+        book["rating_source"] = json!("admin");
+    }
+    if limits.is_null() || limits["admin"] == true {
+        return true;
+    }
+    let rank = |name: &str| {
+        ["all", "teen", "explicit", "adult"]
+            .iter()
+            .position(|v| *v == name)
+    };
+    let Some(max) = limits["max_rating"].as_str().and_then(rank) else {
+        return false;
+    };
+    let value = match book["rating"].as_str().unwrap_or("unrated") {
+        "unrated" if limits["allow_unrated"] == true => {
+            limits["unrated_as"].as_str().and_then(rank)
+        }
+        r => rank(r),
+    };
+    value.is_some_and(|v| v <= max)
+}
 pub(super) fn share(db: &Connection, p: &V) -> R<V> {
+    let op = p["op"].as_str().ok_or_else(bad)?;
+    let op = op.strip_prefix("rated_").unwrap_or(op);
     let device = p["device"].as_str().ok_or_else(bad)?;
     // Server stamps both identities after authorizing the requested view.
     let profile = p["profile"].as_str();
     let view = p["view_profile"].as_str().or(profile);
     if (!p["as_profile"].is_null() && p["as_profile"].as_str() != view)
-        || (p["op"] == "progress"
+        || (op == "progress"
             && (view != profile
                 || (p.get("expected_owner").is_some() && p["expected_owner"].as_str() != profile)))
     {
@@ -174,7 +223,7 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
     }
     let owner = view.map(|id| format!("profile:{id}"));
     let peer = owner.as_deref().unwrap_or(device);
-    if p["op"] == "list" {
+    if op == "list" {
         let offset = i64::try_from(p["offset"].as_u64().unwrap_or_default()).map_err(|_| bad())?;
         if offset > 100000 {
             return Err(bad());
@@ -189,10 +238,12 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             .map_err(fail)?;
         let mut books = vec![];
         for key in rows.iter().take(12) {
-            let Ok((data, tracks)) = record(db, key) else {
+            let Ok((mut data, tracks)) = record(db, key) else {
                 continue;
             };
-            if shelf::validate(&data["book"], key).is_err() {
+            if shelf::validate(&data["book"], key).is_err()
+                || !permits(&mut data["book"], &tracks, key, p)
+            {
                 continue;
             }
             let state = read_state(db, peer, key)?;
@@ -223,13 +274,19 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             json!({"books":books,"view_profile":view,"next":(rows.len()>12).then_some(offset+12)}),
         );
     }
-    if p["op"] == "read" {
-        return read_track(db, p);
-    }
     let key = id(p)?;
-    let (data, tracks) = record(db, key)?;
+    let (mut data, tracks) = record(db, key)?;
+    if !permits(&mut data["book"], &tracks, key, p) {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "Not allowed for this profile",
+        ));
+    }
+    if op == "read" {
+        return read_chunk(&tracks, p);
+    }
     let mut state = read_state(db, peer, key)?;
-    if p["op"] == "progress" {
+    if op == "progress" {
         let position = p["position"]
             .as_f64()
             .filter(|t| *t >= 0. && Some(*t) <= data["book"]["duration"].as_f64())
@@ -269,7 +326,7 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
         }
         return Ok(state);
     }
-    if p["op"] != "detail" {
+    if op != "detail" {
         return Err(bad());
     }
     let tracks = tracks.iter().map(description).collect::<R<Vec<_>>>()?;

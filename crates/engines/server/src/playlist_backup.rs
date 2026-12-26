@@ -348,6 +348,14 @@ impl Server {
             .transpose()?;
         let offset = p["offset"].as_u64().unwrap_or(0).min(1_000_000) as usize;
         let limit = p["limit"].as_u64().unwrap_or(100).clamp(1, 200) as usize;
+        // Resolve the viewer even for their own legacy snapshots. The original
+        // device ID proves ownership, not the current profile's content limit.
+        let limits = match viewer {
+            Some(v) => profile_limits(ctx, v).await?,
+            None => Value::Null,
+        };
+        let restricted =
+            !limits.is_null() && limits["admin"] != true && limits["no_profiles"] != true;
         let all = target == "public";
         let owners = if all {
             if wanted.is_some() {
@@ -413,7 +421,33 @@ impl Server {
                         &d.public_song_ids
                     };
                     let songs = mapped(ctx, &owner, &source, local)?;
-                    if private {
+                    if restricted {
+                        let mut visible = Vec::new();
+                        let total = songs.len();
+                        let mapped: Vec<_> = songs.into_iter().flatten().collect();
+                        for ids in mapped.chunks(2000) {
+                            let mask: Vec<bool> = parse(ok(ctx
+                                .ask("library", "has_songs", json!({"ids":ids,"_limits":limits}))
+                                .await)?)?;
+                            if mask.len() != ids.len() {
+                                return Err(denied());
+                            }
+                            visible.extend(
+                                ids.iter()
+                                    .zip(mask)
+                                    .filter_map(|(id, allow)| allow.then_some(id)),
+                            );
+                        }
+                        row["hidden_for_profile"] = json!(total - visible.len());
+                        row["total"] = json!(visible.len());
+                        row["song_ids"] = json!(
+                            visible
+                                .into_iter()
+                                .skip(offset)
+                                .take(limit)
+                                .collect::<Vec<_>>()
+                        );
+                    } else if private {
                         row["filters"] = json!(d.filters);
                         row["options"] = json!(d.options);
                         row["crate"] = json!(d.group);
@@ -472,7 +506,8 @@ mod tests {
     #[tokio::test]
     async fn playlist_backup_is_per_device_signed_private_and_never_deletes() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = Arc::new(FakeCore::default()).ctx("server".parse().unwrap(), dir.path().into());
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), dir.path().into());
         let mut host = Server::new(true);
         host.auth = Some(auth::Auth::open(dir.path()).unwrap());
         let first = auth::device_key().unwrap();
@@ -525,6 +560,29 @@ mod tests {
             .unwrap();
         assert_eq!(own["local_ids"], json!(["a", "b", "a"]));
         assert_eq!(own["song_ids"], json!(["S1", null, "S1"]));
+        fake.replies.lock().unwrap().insert(
+            "remote.profile_dispatch".into(),
+            Outcome::Ok(json!({"limits":{"admin":false,"max_rating":"all"}})),
+        );
+        assert!(
+            host.device_playlists(&ctx, Some(&a), &json!({"id":"secret"}))
+                .await
+                .is_err()
+        );
+        fake.replies.lock().unwrap().insert(
+            "library.has_songs".into(),
+            Outcome::Ok(json!([false, false])),
+        );
+        let filtered = host
+            .device_playlists(&ctx, Some(&a), &json!({"id":"secret"}))
+            .await
+            .unwrap();
+        assert_eq!(filtered["song_ids"], json!([]));
+        assert_eq!(filtered["hidden_for_profile"], 3);
+        for key in ["filters", "options", "local_ids", "crate"] {
+            assert!(filtered.get(key).is_none())
+        }
+        fake.replies.lock().unwrap().clear();
         let shared = host
             .incoming(&ctx, addr, &browse(json!({"device":"public"})))
             .await

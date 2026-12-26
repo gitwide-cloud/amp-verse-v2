@@ -680,6 +680,20 @@ impl Server {
             let identity = profile_identity(ctx, &device, &p).await?;
             query["profile"] = identity["profile"].clone();
             query["view_profile"] = identity["view_profile"].clone();
+            // A legacy Bookshelf cannot handle rated operations. Never let it serve
+            // an unrestricted chapter to a profile it knows nothing about.
+            query["_limits"] = identity["limits"].clone();
+            query["_ratings"] = Value::Null;
+            if !identity.is_null() && identity["limits"]["no_profiles"] != true {
+                if !identity["limits"].is_object() {
+                    return Err(denied());
+                }
+                query["op"] = json!(format!("rated_{}", p["op"].as_str().ok_or_else(bad)?));
+                query["_ratings"] = ok(ctx.ask("library", "book_ratings", json!({})).await)?;
+                if !query["_ratings"].is_object() {
+                    return Err(denied());
+                }
+            }
             if p["op"] == "progress" && query["view_profile"] != query["profile"] {
                 return Err(denied());
             }
@@ -842,6 +856,17 @@ impl Server {
     ) -> Result<Value> {
         match m {
             "admin_claim" => {
+                // Once household profiles exist, only the local server may bootstrap admin.
+                if ctx
+                    .data_dir()
+                    .parent()
+                    .ok_or_else(failed)?
+                    .join("remote/household.json")
+                    .try_exists()
+                    .map_err(|_| failed())?
+                {
+                    return Err(denied());
+                }
                 if ctx
                     .data_dir()
                     .join("admin.phc")

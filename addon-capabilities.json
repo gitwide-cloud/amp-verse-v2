@@ -195,6 +195,12 @@
                 "preparation": {
                   "$ref": "#/definitions/Preparation"
                 },
+                "rating": {
+                  "type": "string"
+                },
+                "rating_source": {
+                  "type": "string"
+                },
                 "size": {
                   "format": "uint64",
                   "minimum": 0.0,
@@ -212,6 +218,8 @@
                 "id",
                 "path",
                 "preparation",
+                "rating",
+                "rating_source",
                 "size",
                 "tags",
                 "title"
@@ -358,6 +366,12 @@
                     "path": {
                       "type": "string"
                     },
+                    "rating": {
+                      "type": "string"
+                    },
+                    "rating_source": {
+                      "type": "string"
+                    },
                     "size": {
                       "format": "uint64",
                       "minimum": 0.0,
@@ -375,6 +389,8 @@
                     "match",
                     "on",
                     "path",
+                    "rating",
+                    "rating_source",
                     "size",
                     "title"
                   ],

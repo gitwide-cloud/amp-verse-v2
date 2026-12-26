@@ -478,6 +478,21 @@ impl LibraryEngine {
             return self.upload_change(ctx, &req.method, &req.params);
         }
         let limits = ratings::limits(&req)?;
+        if req.method == "book_ratings" {
+            if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+                return Err(ratings::denied());
+            }
+            return Ok(json!(
+                self.index
+                    .privacy
+                    .ratings
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("book:")
+                        || k.starts_with("series:")
+                        || k.starts_with("folder:"))
+                    .collect::<std::collections::HashMap<_, _>>()
+            ));
+        }
         if req.method == "has_songs" {
             if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server") {
                 return Err(ApiError::new(
@@ -757,6 +772,16 @@ impl LibraryEngine {
                     }
                     self.generation = self.generation.wrapping_add(1);
                     self.pending = None;
+                    if result["revision"]
+                        .as_str()
+                        .is_some_and(|rev| rev.contains("-profile-"))
+                    {
+                        self.watch_catalog(
+                            ctx,
+                            remote.name.clone(),
+                            Some((remote.source.clone(), result.clone())),
+                        );
+                    }
                     self.replace_catalog(ctx, remote);
                 }
                 Ok(result)
@@ -1404,6 +1429,7 @@ impl Engine for LibraryEngine {
                 "cached_catalog",
                 "register_upload",
                 "forget_upload",
+                "book_ratings",
                 "has_songs",
                 "apply_analysis",
                 "undo_analysis",
@@ -1457,6 +1483,7 @@ impl Engine for LibraryEngine {
                         | "publish_copies"
                         | "publish_catalog"
                         | "book_roots"
+                        | "book_ratings"
                         | "has_songs"
                         | "source_matches"
                         | "register_upload"
