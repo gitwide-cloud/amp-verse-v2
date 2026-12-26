@@ -14,6 +14,7 @@ test('Analysis opens the library with per-song status and pages on demand', asyn
           id: String(i + offset), title: 'Track ' + (i + offset), analysis: ['waiting', 'running', 'done', 'failed'][i] ?? 'waiting',
         })) })
       }
+      if (r.engine === 'library' && r.method === 'stats') return reply({ waiting: 48, analysed: 1 })
       if (r.engine === 'genius' && r.method === 'queue') return reply([{ id: '0', stage: 'quick' }, { id: '1', stage: 'deep' }])
       if (r.engine === 'genius') return reply({})
       server.send(m)
@@ -24,6 +25,6 @@ test('Analysis opens the library with per-song status and pages on demand', asyn
   const list = page.getByRole('list', { name: 'Song analysis status' })
   for (const state of ['Queued', 'Running', 'Done', 'Failed', 'Waiting']) await expect(list).toContainText(state)
   expect(offsets).not.toContain(50)
-  await page.getByRole('button', { name: 'Next', exact: true }).first().click()
+  await page.locator('section').filter({ has: list }).getByRole('button', { name: 'Next', exact: true }).click()
   await expect(list).toContainText('Track 50')
 })
