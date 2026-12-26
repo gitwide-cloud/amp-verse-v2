@@ -8,6 +8,9 @@ export interface SongRow {
   artist: string
   bpm: number | null
   key: string | null          // Camelot, e.g. "8A"
+  genre?: string | null
+  album?: string | null
+  year?: string | null
   energy: number | null       // 1–10
   cues: number
   cues_yours: boolean         // Pedro set or edited the cues
@@ -34,6 +37,9 @@ export function toRow(r: Record<string, unknown>): SongRow {
     title: str(r.title) ?? (path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || 'Untitled'),
     artist: str(r.artist) ?? 'Unknown artist',
     bpm: num(r.bpm), key: str(r.key), energy: num(r.energy),
+    // Present only when the server sends them (issue 313), so the screen knows whether it can filter by them.
+    ...('genre' in r ? { genre: str(r.genre) } : {}), ...('album' in r ? { album: str(r.album) } : {}),
+    ...('year' in r ? { year: str(r.year) ?? (num(r.year) !== null ? String(r.year) : null) } : {}),
     cues: num(r.cues) ?? 0, cues_yours: r.cues_yours === true,
     analysis: (str(r.analysis) as Analysis | null) ?? 'waiting',
     on: Array.isArray(r.on) ? r.on.map(String) : [],

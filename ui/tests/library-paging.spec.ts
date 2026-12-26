@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test'
 // The whole library loads in pages in the background, and the funnel button filters it (faked replies).
 test('Library loads every page and filters by device and analysis', async ({ page }) => {
   const TOTAL = 2300
-  const row = (i: number) => ({ id: `s${i}`, title: `Tone ${i}`, artist: 'Fixture', bpm: null, key: null, energy: null, cues: 0, cues_yours: false,
+  const row = (i: number) => ({ id: `s${i}`, title: `Tone ${i}`, artist: 'Fixture', bpm: 100 + (i % 40), key: `${(i % 12) + 1}A`, energy: (i % 10) + 1, genre: i % 2 ? 'House' : 'Techno', cues: 0, cues_yours: false,
     analysis: i % 2 ? 'done' : 'waiting', on: [i % 3 ? 'This PC' : 'OFFICECOMP'], art: null, match: null, path: '', size: 0 })
   const asked: any[] = []
   await page.routeWebSocket(/\/api$/, ws => {
@@ -36,4 +36,19 @@ test('Library loads every page and filters by device and analysis', async ({ pag
   await expect(page.getByText('Tone 1', { exact: true })).toHaveCount(0)
   await page.getByRole('group', { name: 'Filters on' }).getByRole('button', { name: /OFFICECOMP/ }).click()
   await expect(page.getByRole('button', { name: 'Filters, 1 on' })).toBeVisible()
+
+  // BPM, energy, key and genre.
+  await page.getByRole('button', { name: 'Filters, 1 on' }).click()
+  await dlg.getByRole('textbox', { name: 'BPM from' }).fill('120')
+  await dlg.getByRole('textbox', { name: 'BPM to' }).fill('125')
+  await dlg.getByRole('button', { name: '8A', exact: true }).click()
+  await dlg.getByRole('textbox', { name: 'Genre' }).fill('house')
+  await dlg.getByRole('button', { name: 'Done' }).click()
+  await expect.poll(() => asked.at(-1)).toMatchObject({ bpm_min: 120, bpm_max: 125, keys: ['8A'], genre: 'house', analysis: 'done' })
+  // Song 103 fits all of them: analysed (odd), House, 123 BPM, key 8A.
+  await expect(page.getByText('Tone 103', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Tone 101', { exact: true })).toHaveCount(0)
+  const rows = page.locator('tbody tr')
+  await expect.poll(() => rows.count()).toBeGreaterThan(0)
+  await expect(page.getByRole('group', { name: 'Filters on' }).getByRole('button', { name: /BPM 120–125/ })).toBeVisible()
 })
