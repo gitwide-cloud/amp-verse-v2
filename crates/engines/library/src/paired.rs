@@ -202,8 +202,32 @@ impl Paired {
         }
         let query = query.unwrap_or_default();
         let sort = sort.unwrap_or_default();
-        let matcher = Matcher::new(&query);
         let n = index.docs.len();
+        if query.is_empty() && sort.is_empty() && skip.is_none() && self.copies.is_empty() {
+            let total = n + self.tracks.len();
+            // Keep the first server row visible beside local music, even across page boundaries.
+            let songs = (offset..offset.saturating_add(limit).min(total))
+                .map(|i| {
+                    if n > 1 && !self.tracks.is_empty() && (1..=n).contains(&i) {
+                        if i == 1 {
+                            self.row(0)
+                        } else {
+                            index.row(i - 1)
+                        }
+                    } else if i < n {
+                        index.row(i)
+                    } else {
+                        self.row(i - n)
+                    }
+                })
+                .collect();
+            return Ok(json!(Page {
+                total,
+                songs,
+                did_you_mean: None
+            }));
+        }
+        let matcher = Matcher::new(&query);
         let mut hits: Vec<_> = index
             .docs
             .iter()

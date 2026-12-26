@@ -1,5 +1,15 @@
 use super::*;
 use std::time::Duration;
+// A full inbox must not strand the queue. Completed or cancelled serials are ignored.
+async fn deliver(ctx: &Ctx, message: Value) {
+    while let Outcome::Error(e) = ctx.ask("genius", "complete", &message).await {
+        if !matches!(e.code, ErrorCode::Busy | ErrorCode::Timeout) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 pub async fn identify(
     ctx: &Ctx,
     role: Role,
@@ -174,17 +184,7 @@ impl Genius {
                 let reply = transfer::phone(&ctx, &job, done, total, upload, &progress).await;
                 let error = reply.as_ref().err();
                 let message = json!({"serial":serial,"stage":"received","data":reply.as_ref().ok(),"error":error.map(|e|&e.message),"code":error.map(|e|e.code)});
-                // Never lose completion to a full inbox. A stale serial is harmless.
-                loop {
-                    match ctx.ask("genius", "complete", &message).await {
-                        Outcome::Error(e)
-                            if matches!(e.code, ErrorCode::Busy | ErrorCode::Timeout) =>
-                        {
-                            tokio::time::sleep(Duration::from_millis(100)).await
-                        }
-                        _ => break,
-                    }
-                }
+                deliver(&ctx, message).await;
             }));
             return;
         }
@@ -211,13 +211,11 @@ impl Genius {
             } else {
                 "deep"
             };
-            let _ = ctx
-                .ask(
-                    "genius",
-                    "complete",
-                    json!({"serial":serial,"stage":stage,"data":data,"code":code}),
-                )
-                .await;
+            deliver(
+                &ctx,
+                json!({"serial":serial,"stage":stage,"data":data,"code":code}),
+            )
+            .await;
         }));
     }
     pub(super) async fn complete(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
