@@ -344,6 +344,18 @@ async fn pinning_is_explicit_profile_scoped_and_reversible_mid_mix() {
     let mut params = json!({"playlist_id":"party","source_type":"smart","offline":true});
     list("host/one");
     ai.run(&ctx, start()).await.unwrap();
+    assert_eq!(
+        ai.run(&ctx, request("set_offline", params.clone()))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    let status = ai
+        .run(&ctx, request("offline_status", params.clone()))
+        .await
+        .unwrap();
+    params["expected_scope"] = status["scope"].clone();
     let mut denied = request("set_offline", params.clone());
     denied.origin = Origin::Engine {
         engine: "remote".parse().unwrap(),
@@ -356,6 +368,13 @@ async fn pinning_is_explicit_profile_scoped_and_reversible_mid_mix() {
         .await
         .unwrap();
     list("host/two");
+    assert_eq!(
+        ai.run(&ctx, request("set_offline", params.clone()))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
     assert_eq!(
         ai.run(&ctx, request("offline_status", params.clone()))
             .await

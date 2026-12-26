@@ -210,24 +210,35 @@
   let preview = $state<Preview|null>(null)
   let visibility = $state('')
   let available = $state(new Set<string>())
-  let offlineDj = $state<boolean | null>(null)
+  type DjPin = { offline: boolean, scope: string }
+  let offlineDj = $state.raw<DjPin | null>(null)
+  let pinRefresh = $state(0)
   $effect(() => {
+    pinRefresh
     const list = details?.playlist
     offlineDj = null
     if (!list || !available.has('dj.ai.set_offline') || !available.has('dj.ai.offline_status')) return
     let current = true
-    call<{offline:boolean}>('dj.ai', 'offline_status', { playlist_id: list.id, source_type: kindOf(list) })
-      .then(result => { if (current) offlineDj = result.offline })
+    call<DjPin>('dj.ai', 'offline_status', { playlist_id: list.id, source_type: kindOf(list) })
+      .then(result => { if (current && result.scope) offlineDj = result })
       .catch(() => { /* No toggle without a confirmed state. */ })
     return () => { current = false }
   })
   async function toggleOfflineDj() {
     const list = details?.playlist
     if (!list || offlineDj === null) return
-    const offline = !offlineDj
-    await call('dj.ai', 'set_offline', { playlist_id: list.id, source_type: kindOf(list), offline })
-    if (details?.playlist === list) {
-      offlineDj = offline
+    const pin = offlineDj
+    const offline = !pin.offline
+    try {
+      await call('dj.ai', 'set_offline', {
+        playlist_id: list.id, source_type: kindOf(list), offline, expected_scope: pin.scope
+      })
+    } catch (e) {
+      if (offlineDj === pin) pinRefresh++
+      throw e
+    }
+    if (details?.playlist === list && offlineDj === pin) {
+      offlineDj = { ...pin, offline }
       note = offline ? 'Keeping DJ analysis on this device.' : 'DJ analysis will be released after the active session.'
     }
   }
@@ -284,8 +295,8 @@
         note = 'Saving server songs for offline listening.'
       })
     }] : []),
-    ...(offlineDj !== null && (offlineDj || details?.song_ids.length) ? [{
-      label: offlineDj ? 'Stop keeping DJ analysis offline' : 'Keep DJ analysis offline',
+    ...(offlineDj !== null && (offlineDj.offline || details?.song_ids.length) ? [{
+      label: offlineDj.offline ? 'Stop keeping DJ analysis offline' : 'Keep DJ analysis offline',
       hint: 'Analysis only. Audio downloads are separate.',
       onselect: () => act(toggleOfflineDj)
     }] : []),

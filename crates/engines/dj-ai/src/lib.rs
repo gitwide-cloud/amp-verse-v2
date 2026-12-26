@@ -201,7 +201,13 @@ impl DjAi {
         let dir = ctx.data_dir();
         self.pins.retain(|_, (_, task)| !task.is_finished());
         if !set {
-            return Ok(json!({"offline":SourceCache::is_offline(&dir,&scope)}));
+            return Ok(json!({"offline":SourceCache::is_offline(&dir,&scope),"scope":scope}));
+        }
+        if params["expected_scope"].as_str() != Some(scope.as_str()) {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "The active profile changed. Check the playlist options again.",
+            ));
         }
         let pin = params["offline"].as_bool().ok_or_else(bad)?;
         let cache = self
