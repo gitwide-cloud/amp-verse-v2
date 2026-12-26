@@ -1,11 +1,23 @@
 pub mod live;
 use std::{fs::File, io::ErrorKind, path::Path};
+use symphonia::core::codecs::CodecRegistry;
 pub use symphonia::core::io::MediaSource;
 use symphonia::core::{
     audio::SampleBuffer, codecs::DecoderOptions, errors::Error, formats::FormatOptions,
     io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
 };
-use symphonia::default::{get_codecs, get_probe};
+use symphonia::default::get_probe;
+
+/// Register additional built-in Symphonia decoders here for playback, conversion and analysis.
+pub fn codecs() -> &'static CodecRegistry {
+    static CODECS: std::sync::LazyLock<CodecRegistry> = std::sync::LazyLock::new(|| {
+        let mut registry = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut registry);
+        registry.register_all::<symphonia_adapter_libopus::OpusDecoder>();
+        registry
+    });
+    &CODECS
+}
 
 const RATE: u64 = 48_000;
 // shortcut: 256 MiB per decoded song, switch to streamed blocks for long recordings.
@@ -34,7 +46,7 @@ pub fn audio_name(path: &Path) -> &Path {
             .is_some_and(|ext| {
                 matches!(
                     ext.to_ascii_lowercase().as_str(),
-                    "mp3" | "wav" | "m4a" | "m4b" | "ogg" | "opus" | "flac"
+                    "mp3" | "wav" | "m4a" | "m4b" | "ogg" | "opus" | "webm" | "flac"
                 )
             })
     {
@@ -101,7 +113,7 @@ pub fn source_blocks(
         .tracks()
         .iter()
         .find_map(|track| {
-            get_codecs()
+            codecs()
                 .make(&track.codec_params, &DecoderOptions::default())
                 .ok()
                 .map(|decoder| (track, decoder))

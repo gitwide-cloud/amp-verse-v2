@@ -124,7 +124,7 @@ impl Engine for Deep {
 fn decode(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
     use symphonia::{
         core::{audio::SampleBuffer, errors::Error, io::MediaSourceStream, probe::Hint},
-        default::{get_codecs, get_probe},
+        default::get_probe,
     };
     let err = "Cannot decode this track.";
     let source = MediaSourceStream::new(
@@ -142,7 +142,7 @@ fn decode(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
         .format;
     let track = reader.default_track().ok_or(err)?;
     let id = track.id;
-    let mut decoder = get_codecs()
+    let mut decoder = amp_pcm::codecs()
         .make(&track.codec_params, &Default::default())
         .map_err(|_| err)?;
     let mut pcm = vec![];
