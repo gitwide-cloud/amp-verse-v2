@@ -924,6 +924,59 @@ async fn lan_pairing_shares_media_by_default_and_respects_local_overrides() {
 }
 
 #[tokio::test]
+async fn forget_clears_local_pairing_even_if_peer_is_offline() {
+    for online in [false, true] {
+        let profile = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx(
+            "server".parse().unwrap(),
+            profile.path().join("engines/server"),
+        );
+        let (handle, certificate, address) =
+            transport::listen(ctx.clone(), "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+        if !online {
+            handle.abort();
+        }
+        fake.replies
+            .lock()
+            .unwrap()
+            .insert("server.incoming".into(), Outcome::Ok(json!({})));
+        let mut client = Server::new(false);
+        client.peer = Some(Peer {
+            address,
+            certificate,
+            device: "fixture".into(),
+        });
+        client.key = Some(auth::device_key().unwrap());
+        client.sessions.insert("fixture".into());
+        ctx.settings().set(json!({"peer":client.peer,"remote":{"mode":"direct"},"controller":true,"admin_set":true,"server_name":"Test","other":42})).unwrap();
+        let reply = client
+            .run(
+                &ctx,
+                Request {
+                    id: 1,
+                    engine: "server".parse().unwrap(),
+                    method: "unpair".into(),
+                    params: json!({}),
+                    origin: Origin::LocalUi,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply["revoked"], online);
+        assert!(client.peer.is_none() && client.key.is_none() && client.sessions.is_empty());
+        let saved = ctx.settings().get();
+        assert_eq!(saved["other"], 42);
+        for field in ["peer", "remote", "controller", "admin_set", "server_name"] {
+            assert!(saved[field].is_null());
+        }
+        handle.abort();
+    }
+}
+
+#[tokio::test]
 async fn paired_status_refreshes_over_pinned_lan_and_caches() {
     let profile = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());
