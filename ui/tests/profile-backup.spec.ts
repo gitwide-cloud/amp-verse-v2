@@ -25,6 +25,7 @@ test('profile chooses which folders are backed up and which stay private', async
   await page.goto('http://127.0.0.1:18790/#/remote')
   const list = page.getByRole('region', { name: 'Profiles' })
   await list.getByRole('button', { name: /Dad/ }).first().click()
+  await expect(list.locator('.dev').getByText(/This device/)).toHaveCount(1)
   await expect(list.getByText('Backup from this device')).toBeVisible()
   await expect(list.getByText('Backing up… 7 saved, 3 to go.')).toBeVisible()
   const main = list.getByRole('radiogroup', { name: 'Backup for /music/main' })
