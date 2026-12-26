@@ -800,7 +800,17 @@ impl LibraryEngine {
             "stats" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
                 Ok(self.visible_stats(true, limits))
             }
-            "stats" => Ok(self.stats()),
+            "stats" => {
+                let mut stats = self.stats();
+                if matches!(req.origin, Origin::LocalUi) {
+                    let mut names = vec![self.index.device_label()];
+                    if !self.paired.source.is_empty() {
+                        names.push(&self.paired.name);
+                    }
+                    stats["device_names"] = json!(names);
+                }
+                Ok(stats)
+            }
             "sync_catalog" => {
                 let (source, result) = match catalog::sync(ctx).await {
                     Err(e) if e.code == ErrorCode::Denied => {

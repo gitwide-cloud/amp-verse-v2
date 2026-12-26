@@ -1506,6 +1506,8 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
     call(&mut mobile, &phone_ctx, "sync_catalog", json!({})).await;
     mobile.paired = paired::Paired::load(phone_ctx.data_dir(), source, "Home".into()).unwrap();
     assert_eq!(mobile.stats()["songs"], 2);
+    let stats = call(&mut mobile, &phone_ctx, "stats", json!({})).await;
+    assert_eq!(stats["device_names"], json!([mobile.index.device_label(), "Home"]));
     bus.send(Announcement {
         engine: "bookshelf".parse().unwrap(),
         topic: "bookshelf.folders".into(),

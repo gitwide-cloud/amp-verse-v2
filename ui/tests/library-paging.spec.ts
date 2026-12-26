@@ -24,6 +24,11 @@ test('Library loads every page and filters by device and analysis', async ({ pag
   await expect.poll(() => asked.filter(p => !p.device).map(p => p.offset)).toEqual(expect.arrayContaining([0, 1000, 2000]))
   await expect(page.getByText(/Showing .* of 2,300/)).toHaveCount(0)
 
+  const locations = page.getByRole('group', { name: 'Song location' })
+  await locations.getByRole('button', { name: 'OFFICECOMP' }).click()
+  await expect.poll(() => asked.at(-1)?.device).toBe('OFFICECOMP')
+  await locations.getByRole('button', { name: 'All devices' }).click()
+  await expect.poll(() => asked.at(-1)?.device).toBeUndefined()
   await page.getByRole('button', { name: 'Filters' }).click()
   const dlg = page.getByRole('dialog', { name: 'Filter songs' })
   await dlg.getByRole('radio', { name: 'OFFICECOMP' }).check()

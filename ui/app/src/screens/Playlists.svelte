@@ -17,6 +17,8 @@
   const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
   interface Details { playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
 
+  let playlistLocation = $state('all')
+  const showLocal = $derived(playlistLocation === 'all' || playlistLocation === 'local')
   let lists: Summary[] = $state([])
   let query = $state('')
   let selectedId: string | null = $state(null)
@@ -296,9 +298,10 @@
   <aside class="lists" aria-label="Playlists">
     <div class="tools">
       <SearchField bind:value={query} placeholder="Find a playlist" label="Find a playlist" />
-      <button class="amp-btn primary" aria-haspopup="dialog" onclick={() => { nameField = ''; dialog = 'choose' }}>+ New</button>
+      <button class="amp-btn primary" aria-haspopup="dialog" onclick={() => { if (!showLocal) playlistLocation = 'local'; nameField = ''; dialog = 'choose' }}>+ New</button>
     </div>
-    <PeopleLists />
+    <PeopleLists bind:location={playlistLocation} {query} />
+    {#if showLocal}
     {#if status === 'missing'}
       <p class="calm">The Playlists engine isn't in this build.</p>
     {:else if status === 'slow'}
@@ -315,10 +318,13 @@
         </button></li>
       {/each}
     </ul>
+    {/if}
   </aside>
 
   <section class="detail" data-part="detail" aria-label={selected?.name ?? 'Playlist'}>
-    {#if selected}
+    {#if !showLocal}
+      <p class="calm">Play a backed-up playlist or copy it here to edit it.</p>
+    {:else if selected}
       <header>
         <div class="cover" aria-hidden="true">{selected.name.slice(0, 1).toUpperCase()}</div>
         <div class="head">

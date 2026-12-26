@@ -72,7 +72,7 @@
   let filterOpen = $state(false)
   let seenDevices = $state(new Set<string>())
   $effect(() => { const add = songs.flatMap(s => s.on).filter(d => !seenDevices.has(d)); if (add.length) seenDevices = new Set([...seenDevices, ...add]) })
-  const devices = $derived(['All devices', ...seenDevices])
+  const devices = $derived([...new Set(['All devices', ...(stats?.deviceNames ?? seenDevices)])])
   const doneStates = new Set(['done', 'yours', 'new_cues'])
   const analysisOk = (a: string) => analysisFilter === 'any' || (analysisFilter === 'done' ? doneStates.has(a) : analysisFilter === 'waiting' ? (a === 'waiting' || a === 'running') : a === 'failed')
   // Tag and analysis filters. Empty means off.
@@ -388,6 +388,14 @@
     <MenuButton label="Add music and import" title="Add music" subtitle="To the library on every device"
       swatch="var(--amp-accent)" items={addItems} />
   </div>
+
+  {#if devices.length > 2 || device !== 'All devices'}
+    <div class="chips" role="group" aria-label="Song location">
+      {#each devices as d (d)}
+        <Chip selected={device === d} onclick={() => setFilter({ device: d })}>{d}</Chip>
+      {/each}
+    </div>
+  {/if}
 
   {#if filtersOn}
     <div class="chips" role="group" aria-label="Filters on">
