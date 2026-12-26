@@ -131,6 +131,12 @@ Only the following calls and events are exposed. List each target in `uses` and 
           "path": {
             "type": "string"
           },
+          "rating": {
+            "type": "string"
+          },
+          "rating_source": {
+            "type": "string"
+          },
           "size": {
             "format": "uint64",
             "minimum": 0.0,
@@ -148,6 +154,8 @@ Only the following calls and events are exposed. List each target in `uses` and 
           "match",
           "on",
           "path",
+          "rating",
+          "rating_source",
           "size",
           "title"
         ],
@@ -359,6 +367,12 @@ Only the following calls and events are exposed. List each target in `uses` and 
       "preparation": {
         "$ref": "#/definitions/Preparation"
       },
+      "rating": {
+        "type": "string"
+      },
+      "rating_source": {
+        "type": "string"
+      },
       "size": {
         "format": "uint64",
         "minimum": 0.0,
@@ -376,6 +390,8 @@ Only the following calls and events are exposed. List each target in `uses` and 
       "id",
       "path",
       "preparation",
+      "rating",
+      "rating_source",
       "size",
       "tags",
       "title"

@@ -208,7 +208,7 @@
       <button class="amp-btn primary" disabled={busy || !listing?.path} onclick={add}>{onpick ? 'Use this folder' : 'Add this folder'}</button>
     {:else}
       <button class="amp-btn" onclick={onclose}>Cancel</button>
-      <button class="amp-btn primary" disabled={busy || !path.trim()} onclick={add}>{busy ? (onpick ? 'Saving…' : 'Adding…') : confirm ?? 'Add folder'}</button>
+      <button class="amp-btn primary" disabled={busy || !path.trim()} onclick={add}>{busy ? 'Saving…' : confirm ?? 'Save'}</button>
     {/if}
   {/snippet}
 </Dialog>

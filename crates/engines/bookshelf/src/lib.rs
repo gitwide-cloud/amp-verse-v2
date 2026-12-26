@@ -195,6 +195,19 @@ impl Engine for Bookshelf {
         self.db = None;
     }
     async fn handle(&mut self, r: Request, c: &Ctx) -> Outcome {
+        if !r.params["as_profile"].is_null() && !matches!(r.method.as_str(), "share" | "play") {
+            if !matches!(r.method.as_str(), "list" | "get" | "server_list") {
+                return Outcome::error(
+                    ErrorCode::Denied,
+                    "Only your own bookshelf can be changed.",
+                );
+            }
+            return match paired::Client::view(c, &r.params).await {
+                Ok(v) if r.method == "server_list" => Outcome::Ok(json!({"books":v})),
+                Ok(v) => Outcome::Ok(v),
+                Err(e) => Outcome::Error(e),
+            };
+        }
         #[cfg(not(target_os = "android"))]
         if made_books::method(&r.method) {
             if !made_books::sender(&r.origin) {
@@ -810,6 +823,26 @@ mod tests {
         let page = paired::share(db, &json!({"op":"list","device":"one"})).unwrap();
         assert_eq!(page["books"].as_array().unwrap().len(), 1);
         assert_eq!(page["books"][0]["size"], 12 * 16044);
+        let mut child = json!({"op":"rated_list","device":"two","profile":"kid","view_profile":"parent","id":id,"track":0,"offset":0,"_limits":{"max_rating":"all","allow_unrated":false,"unrated_as":"teen","admin":false}});
+        assert_eq!(paired::share(db, &child).unwrap()["books"], json!([]));
+        for rating in ["explicit", "adult", "unlisted"] {
+            child["_ratings"][format!("book:{}", id.as_str().unwrap())] = json!(rating);
+            child["op"] = json!("rated_list");
+            assert_eq!(paired::share(db, &child).unwrap()["books"], json!([]));
+            for op in ["rated_read", "rated_detail"] {
+                child["op"] = json!(op);
+                assert_eq!(
+                    paired::share(db, &child).unwrap_err().code,
+                    ErrorCode::Denied
+                );
+            }
+        }
+        child["_ratings"][format!("book:{}", id.as_str().unwrap())] = json!("all");
+        let approved = paired::share(db, &child).unwrap();
+        assert_eq!(approved["book"]["rating_source"], "admin");
+        child["op"] = json!("rated_read");
+        child["offset"] = json!(16040);
+        assert_eq!(paired::share(db, &child).unwrap()["data"], "AAAAAA==");
         let detail = paired::share(db, &json!({"op":"detail","id":id,"device":"one"})).unwrap();
         assert!(detail["tracks"][0].get("path").is_none());
         assert_eq!(detail["bookmarks"], json!([]));
@@ -829,6 +862,34 @@ mod tests {
         let change = json!({"op":"progress","id":id,"device":"one","position":3.0,"updated":5,"marks":[{"id":"a","at":1.0,"note":"private"}]});
         let state = paired::share(db, &change).unwrap();
         assert!(state["marks"][0].get("note").is_none());
+        let mut owned = change.clone();
+        owned["profile"] = json!("kenny");
+        let state = paired::share(db, &owned).unwrap();
+        assert_eq!(state["marks"][0]["note"], "private");
+        let mut reassigned = owned.clone();
+        reassigned["expected_owner"] = json!("previous");
+        assert_eq!(
+            paired::share(db, &reassigned).unwrap_err().code,
+            ErrorCode::Denied
+        );
+        let second = json!({"op":"detail","device":"two","profile":"kenny","id":id});
+        assert_eq!(paired::share(db, &second).unwrap()["book"]["position"], 3.0);
+        let mut viewer = owned.clone();
+        viewer["profile"] = json!("parent");
+        viewer["view_profile"] = json!("kenny");
+        viewer["position"] = json!(4.0);
+        assert_eq!(
+            paired::share(db, &viewer).unwrap_err().code,
+            ErrorCode::Denied
+        );
+        viewer["op"] = json!("list");
+        let listing = paired::share(db, &viewer).unwrap();
+        assert_eq!(listing["books"][0]["position"], 3.0);
+        assert!(listing["books"][0].get("marks").is_none());
+        viewer["op"] = json!("progress");
+        viewer["view_profile"] = json!("parent");
+        assert_eq!(paired::share(db, &viewer).unwrap()["position"], 4.0);
+        assert_eq!(paired::share(db, &second).unwrap()["book"]["position"], 3.0);
         let mut old = change;
         old["updated"] = json!(4);
         old["position"] = json!(1);

@@ -8,6 +8,7 @@ struct Track {
     series: Option<String>,
     movement: Option<f64>,
     synthetic: bool,
+    rating: &'static str,
     cover: Option<String>,
     number: Option<u32>,
     seconds: f64,
@@ -44,7 +45,20 @@ fn read(path: PathBuf) -> Option<Track> {
     let tag = file.primary_tag().or_else(|| file.first_tag());
     use lofty::tag::ItemKey;
     let field = |key| tag.and_then(|t| t.get_string(key)).map(str::to_owned);
+    let rating = if tag
+        .and_then(|t| t.genre())
+        .is_some_and(|g| g.to_ascii_lowercase().contains("erotica"))
+    {
+        "adult"
+    } else {
+        match field(ItemKey::ParentalAdvisory).as_deref() {
+            Some("1" | "4" | "explicit" | "Explicit") => "explicit",
+            Some("2" | "clean" | "Clean") => "all",
+            _ => "unrated",
+        }
+    };
     Some(Track {
+        rating,
         narrator: field(ItemKey::Composer),
         series: field(ItemKey::ContentGroup),
         movement: field(ItemKey::MovementNumber).and_then(|v| v.split('/').next()?.parse().ok()),
@@ -247,7 +261,17 @@ fn record(path: &Path, tracks: &[Track], locked: bool) -> (V, V) {
         .iter()
         .find_map(|t| t.cover.clone())
         .or_else(|| first?.path.parent().and_then(super::cover::folder));
-    let book = json!({"id":id,"title":title,"kind":detect::kind(if locked {path.parent().unwrap_or(path)} else {first.and_then(|t|t.path.parent()).unwrap_or(path)},tracks.iter().any(|t|t.synthetic)),"author":first.and_then(|t|t.author.clone()),"series":first.and_then(|t|t.series.as_ref()),"series_index":first.and_then(|t|t.movement.or_else(||if tracks.len()==1{t.number.map(f64::from)}else{None})),"narrator":first.and_then(|t|t.narrator.as_ref()),"cover":cover,"duration":duration,"position":0,"last_played":null,"finished":false,"speed":1.0,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
+    // A clean chapter cannot clear an explicit or unclassified chapter.
+    let rating = ["adult", "explicit", "unrated", "all"]
+        .into_iter()
+        .find(|r| tracks.iter().any(|t| t.rating == *r))
+        .unwrap_or("unrated");
+    let source = if rating == "unrated" {
+        "default"
+    } else {
+        "tag"
+    };
+    let book = json!({"rating":rating,"rating_source":source,"id":id,"title":title,"kind":detect::kind(if locked {path.parent().unwrap_or(path)} else {first.and_then(|t|t.path.parent()).unwrap_or(path)},tracks.iter().any(|t|t.synthetic)),"author":first.and_then(|t|t.author.clone()),"series":first.and_then(|t|t.series.as_ref()),"series_index":first.and_then(|t|t.movement.or_else(||if tracks.len()==1{t.number.map(f64::from)}else{None})),"narrator":first.and_then(|t|t.narrator.as_ref()),"cover":cover,"duration":duration,"position":0,"last_played":null,"finished":false,"speed":1.0,"locked":locked,"visibility":"private","transcript":"none","files":tracks.len(),"added":now(),"chapters":chapters.len()});
     (
         json!({"book":book,"chapters":chapters,"bookmarks":[]}),
         json!(files),
@@ -329,6 +353,8 @@ fn insert_folder(
                 && let Some(id) = id
             {
                 extend_book(&tx, id, &data, &tracks)?;
+                tx.execute("UPDATE books SET data=json_set(data,'$.book.rating',?,'$.book.rating_source',?) WHERE id=? AND tracks=? AND CASE WHEN json_valid(data) THEN json_extract(data,'$.book.rating') IS NOT ? ELSE 0 END",
+                    rusqlite::params![data["book"]["rating"].as_str(),data["book"]["rating_source"].as_str(),id,tracks.to_string(),data["book"]["rating"].as_str()])?;
             }
             #[cfg(not(target_os = "android"))]
             if added == 1 && auto && data["book"]["locked"] == false {

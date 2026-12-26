@@ -21,6 +21,10 @@ use std::{
 struct State {
     feeds: BTreeMap<String, Feed>,
     progress: BTreeMap<String, f64>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    pending_positions: BTreeMap<String, Value>,
     offline: BTreeMap<String, Episode>,
     cache: Cache,
     #[serde(default)]
@@ -270,8 +274,98 @@ impl Podcasts {
             }
         });
     }
+
+    async fn profile_positions(
+        &mut self,
+        ctx: &Ctx,
+        view: &Value,
+    ) -> Result<BTreeMap<String, f64>, ApiError> {
+        let mut args = json!({"as_profile":view});
+        if view.is_null() && !self.data.pending_positions.is_empty() && self.data.owner.is_some() {
+            args["changes"] = json!(
+                self.data
+                    .pending_positions
+                    .iter()
+                    .take(1024)
+                    .collect::<BTreeMap<_, _>>()
+            );
+            args["expected_owner"] = json!(self.data.owner);
+        }
+        // A sleeping server must not stall local playback or offline progress.
+        let response = match tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            ctx.ask("server", "podcast_state", &args),
+        )
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Timeout, "The profile server did not respond."))?
+        {
+            Outcome::Ok(v) => v,
+            Outcome::Error(e) => return Err(e),
+        };
+        let owner = response["owner"].as_str().ok_or_else(bad)?;
+        let positions = response["progress"]
+            .as_object()
+            .ok_or_else(bad)?
+            .iter()
+            .map(|(id, row)| Ok((id.clone(), row["seconds"].as_f64().ok_or_else(bad)?)))
+            .collect::<Result<BTreeMap<_, _>, ApiError>>()?;
+        if !view.is_null() {
+            if view != owner {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "This profile is unavailable.",
+                ));
+            }
+            return Ok(positions);
+        }
+        let mut state = self.data.clone();
+        state.owner = Some(owner.to_string());
+        // Preserve existing local progress when a device first links to an empty profile.
+        if self.data.owner.is_none() {
+            for (id, seconds) in &self.data.progress {
+                if !positions.contains_key(id) {
+                    state
+                        .pending_positions
+                        .insert(id.clone(), json!({"seconds":seconds,"updated":1}));
+                }
+            }
+        }
+        state.progress = positions;
+        if let Some(sent) = args["changes"].as_object() {
+            state
+                .pending_positions
+                .retain(|id, _| !sent.contains_key(id));
+        }
+        for (id, row) in &state.pending_positions {
+            state
+                .progress
+                .insert(id.clone(), row["seconds"].as_f64().ok_or_else(bad)?);
+        }
+        if state.progress != self.data.progress
+            || state.owner != self.data.owner
+            || state.pending_positions != self.data.pending_positions
+        {
+            self.commit(ctx, state, vec![]).await?;
+        }
+        Ok(self.data.progress.clone())
+    }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         let p = req.params;
+        let view = &p["as_profile"];
+        if !view.is_null() && !matches!(req.method.as_str(), "episodes" | "downloads" | "play") {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "Only your own podcast activity can be changed.",
+            ));
+        }
+        let mut borrowed = None;
+        if matches!(req.method.as_str(), "episodes" | "downloads" | "play") {
+            if !view.is_null() && req.method != "play" {
+                borrowed = Some(self.profile_positions(ctx, view).await?);
+            } else {
+                let _ = self.profile_positions(ctx, &Value::Null).await;
+            }
+        }
         match req.method.as_str() {
             "settings" if p.is_null() || p == json!({}) => {
                 return Ok(json!({"skip_ads":self.data.skip_ads}));
@@ -418,7 +512,13 @@ impl Podcasts {
                 return Ok(json!(
                     ranked(f.episodes.iter(), query, |e| document(f, Some(e)))
                         .into_iter()
-                        .map(|e| self.item(ctx, e))
+                        .map(|e| {
+                            let mut item = self.item(ctx, e);
+                            if let Some(progress) = &borrowed {
+                                item.seconds = progress.get(&e.id).copied().unwrap_or_default();
+                            }
+                            item
+                        })
                         .collect::<Vec<_>>()
                 ));
             }
@@ -439,7 +539,13 @@ impl Podcasts {
                         .get(&e.id)
                         .map_or_else(|| Doc::title(&e.title), |f| document(f, Some(e))))
                     .into_iter()
-                    .map(|e| self.item(ctx, e))
+                    .map(|e| {
+                        let mut item = self.item(ctx, e);
+                        if let Some(progress) = &borrowed {
+                            item.seconds = progress.get(&e.id).copied().unwrap_or_default();
+                        }
+                        item
+                    })
                     .collect::<Vec<_>>()
                 ));
             }
@@ -483,7 +589,20 @@ impl Podcasts {
                 }
                 let mut state = self.data.clone();
                 state.progress.insert(episode.clone(), seconds);
+                if state.owner.is_some() {
+                    let updated = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(|_| failed())?
+                        .as_millis() as u64;
+                    state.pending_positions.insert(
+                        episode.clone(),
+                        json!({"seconds":seconds,"updated":updated}),
+                    );
+                }
                 self.commit(ctx, state, vec![episode]).await?;
+                if self.data.owner.is_some() {
+                    let _ = self.profile_positions(ctx, &Value::Null).await;
+                }
             }
             "delete_download" => {
                 let SelectEpisode { episode } = parse(p)?;
@@ -695,4 +814,34 @@ async fn podcast_handoff_rejects_wrong_sender_changed_file_and_stale_cues() {
     );
     std::fs::write(path, b"changed").unwrap();
     assert!(p.run(req(sender, params), &ctx).await.is_err());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn profile_positions_do_not_overwrite_the_viewer() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = std::sync::Arc::new(FakeCore::default());
+    let ctx = core.ctx("podcasts".parse().unwrap(), dir.path().into());
+    let mut pod = Podcasts::default();
+    pod.start(ctx.clone()).await.unwrap();
+    let reply = |owner: &str, seconds: f64| {
+        core.replies.lock().unwrap().insert(
+            "server.podcast_state".into(),
+            Outcome::Ok(json!({"owner":owner,"progress":{"episode":{"seconds":seconds}}})),
+        );
+    };
+    reply("mine", 10.);
+    pod.profile_positions(&ctx, &Value::Null).await.unwrap();
+    reply("child", 30.);
+    assert_eq!(
+        pod.profile_positions(&ctx, &json!("child")).await.unwrap()["episode"],
+        30.
+    );
+    assert_eq!(pod.data.progress["episode"], 10.);
+    assert!(
+        pod.profile_positions(&ctx, &json!("another"))
+            .await
+            .is_err()
+    );
+    assert_eq!(pod.data.owner.as_deref(), Some("mine"));
 }

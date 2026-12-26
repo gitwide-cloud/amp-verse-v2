@@ -29,11 +29,19 @@ pub(super) fn digest(songs: &[CatalogTrack]) -> Result<String, ApiError> {
 }
 
 pub(super) async fn sync(ctx: &Ctx) -> Result<(String, Value), ApiError> {
-    let source = source(ctx).await?;
+    sync_from(ctx, source(ctx).await?, None).await
+}
+
+pub(super) async fn sync_from(
+    ctx: &Ctx,
+    source: String,
+    attachment: Option<(u64, &str)>,
+) -> Result<(String, Value), ApiError> {
     let dir = ctx.data_dir();
     std::fs::create_dir_all(&dir).map_err(|_| failed())?;
     let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| failed())?;
     let path = dir.join(format!("catalog-{source}.json"));
+    let blocked = dir.join(format!("catalog-{source}.blocked"));
     let mut old = File::open(&path).ok().map(|f| BufReader::new(f).lines());
     let mut summary: Option<CatalogSummary> = None;
     let mut ids = HashSet::new();
@@ -51,8 +59,22 @@ pub(super) async fn sync(ctx: &Ctx) -> Result<(String, Value), ApiError> {
         let request = json!({"catalog_digest":candidate,"source":source,"since":0,"catalog_offset":offset,"catalog_revision":summary.as_ref().map(|s|&s.revision)});
         let mut page: CatalogPage = match ctx.ask("server", "fetch_catalog", request).await {
             Outcome::Ok(v) => serde_json::from_value(v).map_err(|_| failed())?,
-            Outcome::Error(e) => return Err(e),
+            Outcome::Error(e) => {
+                if e.code == ErrorCode::Denied {
+                    let _ = std::fs::write(&blocked, []);
+                }
+                return Err(e);
+            }
         };
+        // A new filtered revision cannot fall back to a former viewer's offline catalog.
+        if offset == 0
+            && page.revision.contains("-profile-")
+            && previous
+                .as_ref()
+                .is_some_and(|old| old.revision != page.revision)
+        {
+            std::fs::write(&blocked, []).map_err(|_| ratings::denied())?;
+        }
         if let Some(reused) = page.reused_digest.take() {
             if Some(reused) != candidate || !page.songs.is_empty() {
                 return Err(failed());
@@ -80,6 +102,19 @@ pub(super) async fn sync(ctx: &Ctx) -> Result<(String, Value), ApiError> {
         {
             return Err(failed());
         }
+        // Preview only a validated page from the still-paired server. This never
+        // publishes the temporary file or replaces a complete catalog on disk.
+        if offset == 0
+            && page.next_offset.is_some()
+            && let Some((generation, name)) = attachment
+        {
+            ctx.ask(
+                "library",
+                "publish_catalog",
+                json!({"generation":generation,"source":source,"name":name,"preview":page.songs}),
+            )
+            .await;
+        }
         // Keep each page independently readable. Only publish a complete generation.
         let bytes = serde_json::to_vec(&page).map_err(|_| failed())?;
         file.write_all(&bytes).map_err(|_| failed())?;
@@ -88,9 +123,20 @@ pub(super) async fn sync(ctx: &Ctx) -> Result<(String, Value), ApiError> {
             return Err(failed());
         }
         if page.next_offset.is_none() {
+            if attachment.is_some() && self::source(ctx).await? != source {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "The paired server changed.",
+                ));
+            }
             file.as_file().sync_all().map_err(|_| failed())?;
             drop(old);
             file.persist(path).map_err(|_| failed())?;
+            if let Err(e) = std::fs::remove_file(&blocked)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(ratings::denied());
+            }
             let result = json!(info);
             ctx.announce("library.catalog", result.clone());
             return Ok((source, result));
@@ -111,6 +157,14 @@ impl PageIndex {
         params: ShareCatalog,
     ) -> Result<Value, ApiError> {
         let source = source(ctx).await?;
+        if ctx
+            .data_dir()
+            .join(format!("catalog-{source}.blocked"))
+            .try_exists()
+            .unwrap_or(true)
+        {
+            return Err(ratings::denied());
+        }
         if self.source != source {
             self.positions.clear();
             self.source = source;

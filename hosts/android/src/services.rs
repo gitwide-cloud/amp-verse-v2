@@ -435,6 +435,7 @@ pub async fn manage(
         return Ok(Value::Null);
     }
     if method == "list" {
+        amp_updater::mark_android_updates(&mut rows);
         return Ok(Value::Array(rows));
     }
     if method == "catalog" || method == "inspect" {

@@ -641,7 +641,20 @@ async fn routed_app_pairing_requires_opt_in_and_respects_revocation() {
         assert!(host.incoming(&ctx, addr, &pair).await.is_err());
     }
     ctx.settings().set(cfg).unwrap();
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("remote.profile_dispatch".into(), Outcome::Ok(Value::Null));
     let response = host.incoming(&ctx, addr, &pair).await.unwrap();
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "profile_dispatch"
+                && r.params["method"] == "restrict_pair"
+                && r.params["device"] == response["device"])
+    );
     let id = response["device"].as_str().unwrap();
     if !discovery::same_lan(addr.ip()) {
         let claim = auth::sign(&key, id, "admin_claim", json!({}), now());
@@ -1003,7 +1016,7 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
         host.incoming(&ctx, addr, &status()).await.unwrap(),
         json!({"admin_set":true,"admin":true})
     );
-    assert!(host.web_unlocked(&id).unwrap());
+    assert!(host.web_unlocked(&ctx, &id).await.unwrap());
     host.stop().await;
     let mut host = Server::new(true);
     host.auth = Some(auth::Auth::open(profile.path()).unwrap());
@@ -1011,15 +1024,33 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
         host.registry().unwrap().controller(&id).unwrap().as_deref(),
         Some("admin")
     );
-    assert!(!host.web_unlocked(&id).unwrap());
+    assert!(!host.web_unlocked(&ctx, &id).await.unwrap());
     assert_eq!(
         host.incoming(&ctx, addr, &status()).await.unwrap()["admin"],
         false
     );
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("remote.profile_dispatch".into(), Outcome::Ok(Value::Null));
+    let wrong = json!({"password":format!("wrong-{}",rand::random::<u128>())});
+    assert!(
+        host.incoming(&ctx, addr, &packet("admin_unlock", wrong))
+            .await
+            .is_err()
+    );
+    assert!(
+        !fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.params["method"] == "unlock_pair")
+    );
     host.incoming(&ctx, addr, &packet("admin_unlock", password))
         .await
         .unwrap();
-    assert!(host.web_unlocked(&id).unwrap());
+    assert!(host.web_unlocked(&ctx, &id).await.unwrap());
     host.incoming(&ctx, addr, &packet("admin", settings))
         .await
         .unwrap();
@@ -1330,6 +1361,8 @@ async fn paired_music_transfer(permanent: bool) {
     let mut running = false;
     tokio::time::timeout(std::time::Duration::from_secs(100), async {
         loop {
+            // Progress can arrive during the row request. Drain it after observing the state.
+            let state = row().await.unwrap()["songs"][0]["analysis"].clone();
             while let Ok(event) = events.try_recv() {
                 if event.topic == "genius.progress" {
                     let state = &event.data["state"];
@@ -1338,7 +1371,6 @@ async fn paired_music_transfer(permanent: bool) {
                     running |= state == "running";
                 }
             }
-            let state = row().await.unwrap()["songs"][0]["analysis"].clone();
             if state == "done" {
                 break;
             }
@@ -1470,6 +1502,7 @@ async fn short_links_reject_public_and_loopback_addresses() {
 async fn vpn_manual_link_rejects_wrong_pin_before_disclosing_code_and_pairs_once() {
     let d = tempfile::tempdir().unwrap();
     let core = Core::new(d.path().into()).unwrap();
+    core.install(amp_remote::Remote::default).await.unwrap();
     core.install(|| Server::new(true)).await.unwrap();
     let invite = call(&core, "pair_start", json!({"controller":true}))
         .await
@@ -1504,6 +1537,11 @@ async fn vpn_manual_link_rejects_wrong_pin_before_disclosing_code_and_pairs_once
     let rows = call(&core, "devices", json!({})).await.unwrap();
     assert_eq!(rows[0]["id"], answer["device"]);
     assert_eq!(rows[0]["role"], "control");
+    let profiles = request(&core, "remote", "profiles", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(profiles[0]["child"], true);
+    assert_eq!(profiles[0]["devices"][0]["id"], answer["device"]);
     assert!(
         Server::new(false)
             .connect(&ctx, bad_pin, false)
@@ -1536,6 +1574,10 @@ async fn vpn_private_controller_can_sync_stream_and_control_without_admin() {
             .await
             .is_err()
     );
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("remote.profile_dispatch".into(), Outcome::Ok(Value::Null));
     let paired = host.incoming(&ctx, addr, &packet).await.unwrap();
     let id = paired["device"].as_str().unwrap();
     let signed = |method: &str, p: Value| auth::sign(&key, id, method, p, now());
@@ -1602,4 +1644,28 @@ fn vpn_link_requires_private_socket_full_pin_and_eight_digits() {
     ] {
         assert!(manual_pair::parse_manual(&json!({"link":link})).is_err());
     }
+}
+
+#[tokio::test]
+async fn catalog_attach_retries_startup_and_cancels_stale_generation() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), temp.path().into());
+    let mut server = Server::new(false);
+    server.attach_catalog(&ctx);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while fake.calls.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    fake.replies.lock().unwrap().insert(
+        "library.attach_catalog".into(),
+        Outcome::error(ErrorCode::Denied, "Denied."),
+    );
+    let count = fake.calls.lock().unwrap().len();
+    server.attach_catalog(&ctx);
+    tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+    assert_eq!(fake.calls.lock().unwrap().len(), count + 1);
 }

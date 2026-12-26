@@ -104,6 +104,9 @@ fn describe(t: &V, path: &Path, meta: std::fs::Metadata) -> R<V> {
 }
 pub(super) fn read_track(db: &Connection, p: &V) -> R<V> {
     let (_, tracks) = record(db, id(p)?)?;
+    read_chunk(&tracks, p)
+}
+fn read_chunk(tracks: &[V], p: &V) -> R<V> {
     let track = tracks
         .get(p["track"].as_u64().ok_or_else(bad)? as usize)
         .ok_or_else(bad)?;
@@ -147,6 +150,8 @@ fn safe_book(book: &V, state: &V) -> V {
     ] {
         out[key] = book[key].clone();
     }
+    out["rating"] = json!(book["rating"].as_str().unwrap_or("unrated"));
+    out["rating_source"] = json!(book["rating_source"].as_str().unwrap_or("default"));
     out["position"] = json!(state["position"].as_f64().unwrap_or_default());
     out["last_played"] = state["updated"].clone();
     out["finished"] = json!(state["finished"] == true);
@@ -157,9 +162,68 @@ fn safe_book(book: &V, state: &V) -> V {
     );
     out
 }
+fn permits(book: &mut V, tracks: &[V], key: &str, p: &V) -> bool {
+    let limits = &p["_limits"];
+    let overrides = &p["_ratings"];
+    let mut rating = overrides[format!("book:{key}")].as_str().or_else(|| {
+        book["series"]
+            .as_str()
+            .and_then(|s| overrides[format!("series:{s}")].as_str())
+    });
+    if rating.is_none() && overrides.as_object().is_some_and(|r| !r.is_empty()) {
+        rating = tracks
+            .iter()
+            .filter_map(|t| t["path"].as_str())
+            .find_map(|path| {
+                Path::new(path)
+                    .ancestors()
+                    .skip(1)
+                    .find_map(|folder| overrides[format!("folder:{}", folder.display())].as_str())
+            });
+    }
+    if let Some(r) = rating {
+        book["rating"] = json!(r);
+        book["rating_source"] = json!("admin");
+    }
+    if limits.is_null() || limits["admin"] == true {
+        return true;
+    }
+    let rank = |name: &str| {
+        ["all", "teen", "explicit", "adult"]
+            .iter()
+            .position(|v| *v == name)
+    };
+    let Some(max) = limits["max_rating"].as_str().and_then(rank) else {
+        return false;
+    };
+    let value = match book["rating"].as_str().unwrap_or("unrated") {
+        "unrated" if limits["allow_unrated"] == true => {
+            limits["unrated_as"].as_str().and_then(rank)
+        }
+        r => rank(r),
+    };
+    value.is_some_and(|v| v <= max)
+}
 pub(super) fn share(db: &Connection, p: &V) -> R<V> {
-    let peer = p["device"].as_str().ok_or_else(bad)?;
-    if p["op"] == "list" {
+    let op = p["op"].as_str().ok_or_else(bad)?;
+    let op = op.strip_prefix("rated_").unwrap_or(op);
+    let device = p["device"].as_str().ok_or_else(bad)?;
+    // Server stamps both identities after authorizing the requested view.
+    let profile = p["profile"].as_str();
+    let view = p["view_profile"].as_str().or(profile);
+    if (!p["as_profile"].is_null() && p["as_profile"].as_str() != view)
+        || (op == "progress"
+            && (view != profile
+                || (p.get("expected_owner").is_some() && p["expected_owner"].as_str() != profile)))
+    {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "Only your own progress can be changed.",
+        ));
+    }
+    let owner = view.map(|id| format!("profile:{id}"));
+    let peer = owner.as_deref().unwrap_or(device);
+    if op == "list" {
         let offset = i64::try_from(p["offset"].as_u64().unwrap_or_default()).map_err(|_| bad())?;
         if offset > 100000 {
             return Err(bad());
@@ -174,15 +238,25 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             .map_err(fail)?;
         let mut books = vec![];
         for key in rows.iter().take(12) {
-            let Ok((data, tracks)) = record(db, key) else {
+            let Ok((mut data, tracks)) = record(db, key) else {
                 continue;
             };
-            if shelf::validate(&data["book"], key).is_err() {
+            if shelf::validate(&data["book"], key).is_err()
+                || !permits(&mut data["book"], &tracks, key, p)
+            {
                 continue;
             }
             let state = read_state(db, peer, key)?;
             let mut book = safe_book(&data["book"], &state);
-            book["marks"] = state["marks"].clone();
+            if view == profile {
+                book["marks"] = state["marks"].clone();
+            }
+            if let Some(owner) = view {
+                book["owner"] = json!(owner);
+                book["name"] = book["title"].clone();
+                book["count"] = json!(tracks.len());
+                book["can_copy"] = json!(true);
+            }
             book["id"] = json!(key);
             book["size"] = json!(
                 tracks
@@ -196,15 +270,23 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             );
             books.push(book);
         }
-        return Ok(json!({"books":books,"next":(rows.len()>12).then_some(offset+12)}));
-    }
-    if p["op"] == "read" {
-        return read_track(db, p);
+        return Ok(
+            json!({"books":books,"view_profile":view,"next":(rows.len()>12).then_some(offset+12)}),
+        );
     }
     let key = id(p)?;
-    let (data, tracks) = record(db, key)?;
+    let (mut data, tracks) = record(db, key)?;
+    if !permits(&mut data["book"], &tracks, key, p) {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "Not allowed for this profile",
+        ));
+    }
+    if op == "read" {
+        return read_chunk(&tracks, p);
+    }
     let mut state = read_state(db, peer, key)?;
-    if p["op"] == "progress" {
+    if op == "progress" {
         let position = p["position"]
             .as_f64()
             .filter(|t| *t >= 0. && Some(*t) <= data["book"]["duration"].as_f64())
@@ -226,7 +308,16 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
                         && at >= 0.
                         && Some(at) <= data["book"]["duration"].as_f64()
                     {
-                        marks.push(json!({"id":key,"at":at}));
+                        let mut item = json!({"id":key,"at":at});
+                        if profile.is_some()
+                            && let Some(note) = mark["note"].as_str()
+                        {
+                            if note.len() > 4096 {
+                                return Err(bad());
+                            }
+                            item["note"] = json!(note);
+                        }
+                        marks.push(item);
                     }
                 }
             }
@@ -235,11 +326,14 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
         }
         return Ok(state);
     }
-    if p["op"] != "detail" {
+    if op != "detail" {
         return Err(bad());
     }
     let tracks = tracks.iter().map(description).collect::<R<Vec<_>>>()?;
     let book = safe_book(&data["book"], &state);
+    if view != profile {
+        state["marks"] = json!([]);
+    }
     let chapters = data["chapters"]
         .as_array()
         .ok_or_else(bad)?
@@ -430,6 +524,44 @@ pub(super) struct Client {
     tasks: tokio::task::JoinSet<()>,
 }
 impl Client {
+    // A borrowed view never flushes offline edits or overwrites the viewer's cache.
+    pub(super) async fn view(c: &Ctx, p: &V) -> R<V> {
+        let target = p["as_profile"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(bad)?;
+        let mut all = vec![];
+        let mut offset = 0;
+        let mut source = V::Null;
+        loop {
+            let page = remote(c, json!({"op":"list","offset":offset,"as_profile":target})).await?;
+            if page["view_profile"] != target || (offset != 0 && source != page["source"]) {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "This profile is unavailable.",
+                ));
+            }
+            source = page["source"].clone();
+            for mut item in page["books"].as_array().ok_or_else(bad)?.iter().cloned() {
+                item.as_object_mut().ok_or_else(bad)?.remove("cover");
+                all.push(item);
+            }
+            let Some(next) = page["next"].as_u64() else {
+                return if p["id"].is_null() {
+                    Ok(V::Array(all))
+                } else {
+                    all.into_iter()
+                        .find(|b| b["id"] == p["id"])
+                        .ok_or_else(missing)
+                };
+            };
+            if next <= offset || next > 100000 {
+                return Err(bad());
+            }
+            offset = next;
+        }
+    }
+
     pub(super) async fn list(&mut self, c: &Ctx) -> R<V> {
         let db = open(c)?;
         let mut offset = 0;
@@ -456,6 +588,20 @@ impl Client {
             for mut book in page["books"].as_array().ok_or_else(bad)?.clone() {
                 let key = id(&book)?.to_owned();
                 let mut state = read_state(&db, source, &key)?;
+                // Never submit another owner's offline changes after a device is reassigned.
+                if state["owner"] != book["owner"]
+                    && (state["offline"] == "done" || state["pending"].is_object())
+                    && state.get("owner").is_some()
+                {
+                    book["offline"] = json!("none");
+                    book.as_object_mut().ok_or_else(bad)?.remove("marks");
+                    all.push(book);
+                    continue;
+                }
+                if state["owner"] != book["owner"] && book["owner"].is_string() {
+                    state["owner"] = book["owner"].clone();
+                    save(&db, source, &key, &state)?;
+                }
                 if let Some(change) = state.get("pending").cloned()
                     && let Ok(reply) = remote(c, change.clone()).await
                 {
@@ -490,6 +636,9 @@ impl Client {
                             for m in marks {
                                 let mut local=old.iter().find(|v|v["id"]==m["id"]).cloned().unwrap_or_else(||json!({"id":m["id"],"note":"","quote":"","created":remote_time}));
                                 local["at"] = m["at"].clone();
+                                if m["note"].is_string() {
+                                    local["note"] = m["note"].clone();
+                                }
                                 merged.push(local);
                             }
                             data["bookmarks"] = json!(merged);
@@ -626,7 +775,7 @@ impl Client {
                 .as_array()
                 .ok_or_else(bad)?
                 .iter()
-                .map(|m| json!({"id":m["id"],"at":m["at"]}))
+                .map(|m| json!({"id":m["id"],"at":m["at"],"note":m["note"]}))
                 .collect::<Vec<_>>();
             (
                 data["book"]["position"].clone(),
@@ -640,7 +789,7 @@ impl Client {
             return Err(bad());
         }
         let mut state = read_state(db, &source, key)?;
-        let change = json!({"op":"progress","source":source,"id":key,"position":position,"updated":now(),"marks":marks,"finished":finished});
+        let change = json!({"op":"progress","expected_owner":state["owner"],"source":source,"id":key,"position":position,"updated":now(),"marks":marks,"finished":finished});
         state["pending"] = change.clone();
         save(db, &source, key, &state)?;
         let c = c.clone();

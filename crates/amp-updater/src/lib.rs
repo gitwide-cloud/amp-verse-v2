@@ -65,8 +65,67 @@ async fn get(url: &str, seconds: u64) -> Result<reqwest::Response, ApiError> {
     }
     Ok(response)
 }
+#[cfg(target_os = "android")]
+static APK_UPDATES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(target_os = "android", test))]
+fn android_versions(releases: &[release::Release], alpha: bool) -> Vec<(String, String)> {
+    let Some(r) = releases
+        .iter()
+        .filter(|r| !r.draft && r.tag_name.starts_with("v2.") && (alpha || !r.prerelease))
+        .filter_map(|r| Some((release::version(&r.tag_name).ok()?, r)))
+        .filter(|(v, r)| r.prerelease == (v.0[3] < 3))
+        .max_by_key(|(v, _)| *v)
+        .map(|(_, r)| r)
+    else {
+        return Vec::new();
+    };
+    let release = std::slice::from_ref(r);
+    apk_catalog(release, &[])["addons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let id = a["id"].as_str()?;
+            let v = a["version"].as_str()?;
+            if v != r.tag_name.strip_prefix('v')? {
+                return None;
+            }
+            addon_asset(release, id).ok()?;
+            Some((id.to_owned(), v.to_owned()))
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "android", test))]
+fn mark_updates(rows: &mut [Value], versions: &[(String, String)]) {
+    for row in rows {
+        let Some((_, new)) = versions.iter().find(|(id, _)| row["id"] == id.as_str()) else {
+            continue;
+        };
+        let Some(old) = row["version"]
+            .as_str()
+            .and_then(|v| release::version(v).ok())
+        else {
+            continue;
+        };
+        if row["official"] == true && release::version(new).is_ok_and(|v| v > old) {
+            row["state"] = json!("update_ready");
+            row["update"] = json!({"version":new,"notes":"","new_permissions":[]});
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn mark_android_updates(rows: &mut [Value]) {
+    mark_updates(rows, &APK_UPDATES.lock().unwrap());
+}
 async fn check(installed: &str, edition: Edition, alpha: bool) -> Result<Option<Update>, ApiError> {
     let releases = releases().await?;
+    #[cfg(target_os = "android")]
+    {
+        *APK_UPDATES.lock().unwrap() = android_versions(&releases, alpha);
+    }
     release::select(&releases, installed, edition, alpha)
         .map_err(|_| fail("Unknown installed version."))
 }
@@ -301,6 +360,8 @@ impl Updater {
                 {
                     return Err(bad());
                 }
+                #[cfg(target_os = "android")]
+                APK_UPDATES.lock().unwrap().clear();
                 settings["channel"] = req.params["channel"].clone();
                 ctx.settings().set(settings)?;
                 self.available = None;
@@ -414,6 +475,26 @@ mod tests {
         assert!(addon_asset(std::slice::from_ref(&r), "lab").is_ok());
         for id in ["lab.filters", "dj.ai", "other", "../lab"] {
             assert!(addon_asset(std::slice::from_ref(&r), id).is_err());
+        }
+        let versions = android_versions(std::slice::from_ref(&r), true);
+        assert_eq!(
+            versions,
+            vec![("lab".to_string(), "2.0.0-alpha.20".to_string())]
+        );
+        assert!(android_versions(std::slice::from_ref(&r), false).is_empty());
+        for (current, ready) in [
+            ("2.0.0-alpha.9", true),
+            ("2.0.0-alpha.20", false),
+            ("2.0.0-alpha.21", false),
+            ("bad", false),
+        ] {
+            let mut rows = [
+                json!({"id":"lab","official":true,"version":current,"state":"stopped","enabled":false}),
+            ];
+            mark_updates(&mut rows, &versions);
+            assert_eq!(rows[0]["state"] == "update_ready", ready);
+            assert_eq!(rows[0]["update"]["version"] == "2.0.0-alpha.20", ready);
+            assert_eq!(rows[0]["enabled"], false);
         }
         let result = apk_catalog(&[r], &[json!({"id":"lab"})]);
         let rows = result["addons"].as_array().unwrap();

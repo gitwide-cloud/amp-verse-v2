@@ -92,6 +92,16 @@ pub fn read_embedded(path: &std::path::Path, preparation: &mut Preparation) {
                         .push(value.to_owned());
                 }
             }
+            for value in comments.get_all("EXPLICIT") {
+                let rating = match value.trim().to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "1" | "explicit" => "1",
+                    "false" | "no" | "0" | "clean" => "2",
+                    _ => continue,
+                };
+                tags.entry("ParentalAdvisory".into())
+                    .or_default()
+                    .push(rating.into());
+            }
             for value in comments.get_all("ITUNESADVISORY") {
                 tags.entry("ITUNESADVISORY".into())
                     .or_default()
@@ -106,6 +116,11 @@ pub fn read_embedded(path: &std::path::Path, preparation: &mut Preparation) {
             let id3: lofty::id3::v2::Id3v2Tag = tag.clone().into();
             for frame in &id3 {
                 if let lofty::id3::v2::Frame::UserText(text) = frame {
+                    if text.description.eq_ignore_ascii_case("ITUNESADVISORY") {
+                        tags.entry("ParentalAdvisory".into())
+                            .or_default()
+                            .push(text.content.to_string());
+                    }
                     for canonical in ["Holiday", "Season", "AMPVerseCategories"] {
                         if text.description.eq_ignore_ascii_case(canonical) {
                             tags.entry(canonical.into())
