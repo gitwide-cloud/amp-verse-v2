@@ -1,0 +1,302 @@
+<script lang="ts">
+  // Remote › Profiles (issue 301, "AMP Verse Remote mockup"). One profile per person: progress, lists and
+  // notes follow the person to every device they link. Parental controls and ratings appear only where the
+  // server says this caller may manage them (the server's own admin view); the server enforces it either way.
+  import { onMount } from 'svelte'
+  import { Dialog, HoldButton } from '@amp/kit'
+  import { call } from '../../lib/engine'
+
+  type Visibility = 'public' | 'unlisted' | 'private'
+  type Rating = 'all' | 'teen' | 'explicit' | 'adult'
+  interface Device { id: string, name: string, kind?: string, last_seen?: number }
+  interface Avatar { kind: 'letter' | 'emoji' | 'image', emoji?: string, url?: string }
+  interface Profile {
+    id: string, name: string, color?: string, avatar?: Avatar, visibility: Visibility, devices: Device[],
+    me?: boolean, role?: 'admin' | 'user', child?: boolean, parents?: string[], max_rating?: Rating,
+    allow_unrated?: boolean, has_password?: boolean, can_view?: boolean, why?: string | null,
+    manage?: boolean, this_device?: boolean
+  }
+  interface Request { request: string, from_profile: string, from_name?: string, kind: string, name: string }
+
+  let { say }: { say?: (text: string) => void } = $props()
+
+  let phase: 'loading' | 'ready' | 'missing' = $state('loading')
+  let profiles: Profile[] = $state([])
+  let requests: Request[] = $state([])
+  let open: string | null = $state(null)
+  let busy = $state(false)
+  let note = $state('')
+  let dialog: 'new' | 'link' | 'password' | null = $state(null)
+  let nameField = $state('')
+  let passwordField = $state('')
+  let linkTo: Profile | null = $state(null)
+
+  const VIS: { id: Visibility, name: string, about: string }[] = [
+    { id: 'public', name: 'Public', about: 'Everyone at home can browse their lists.' },
+    { id: 'unlisted', name: 'Unlisted', about: 'Hidden, but lists they share by link open.' },
+    { id: 'private', name: 'Private', about: 'Only them, their parents and the server admin.' },
+  ]
+  const RATINGS: { id: Rating, name: string, about: string }[] = [
+    { id: 'all', name: 'All ages', about: 'clean only' },
+    { id: 'teen', name: 'Teen', about: 'PG-13' },
+    { id: 'explicit', name: 'Explicit (R)', about: 'strong language' },
+    { id: 'adult', name: 'Adult (18+)', about: 'everything' },
+  ]
+  const ratingName = (r?: Rating) => RATINGS.find(x => x.id === r)?.name ?? 'Adult (18+)'
+  const visName = (v: Visibility) => VIS.find(x => x.id === v)?.name ?? v
+  const mine = $derived(profiles.find(p => p.this_device || p.me) ?? null)
+  const nameOf = (id: string) => profiles.find(p => p.id === id)?.name ?? 'Someone'
+  const initial = (p: Profile) => p.avatar?.kind === 'emoji' && p.avatar.emoji ? p.avatar.emoji : (p.name.trim()[0] ?? '?').toUpperCase()
+
+  async function load() {
+    try {
+      profiles = await call<Profile[]>('remote', 'profiles')
+      try { requests = await call<Request[]>('remote', 'requests', { status: 'pending' }) } catch { requests = [] }
+      phase = 'ready'
+    } catch (e) {
+      // Older servers have no profiles yet: say nothing and leave Remote as it was.
+      phase = /unknown|not found|no such/i.test(String(e)) ? 'missing' : 'ready'
+      if (phase === 'ready') note = 'Couldn\'t load profiles.'
+    }
+  }
+  onMount(load)
+
+  async function act(fn: () => Promise<unknown>, done?: string) {
+    busy = true; note = ''
+    try { await fn(); if (done) say?.(done); await load(); return true }
+    catch (e) { note = String(e).replace(/^Error:\s*/, '') || 'That didn\'t work.'; return false }
+    finally { busy = false }
+  }
+
+  const answer = (r: Request, allow: boolean) =>
+    act(() => call('remote', allow ? 'share_grant' : 'share_decline', { request: r.request }), allow ? `${r.from_name ?? nameOf(r.from_profile)} can see ${r.name} now.` : 'Request declined.')
+
+  async function create() {
+    const name = nameField.trim(); if (!name) return
+    if (await act(() => call('remote', 'profile_create', { name }), `${name} added.`)) dialog = null
+  }
+  function startLink(p: Profile) { linkTo = p; passwordField = ''; note = ''; dialog = 'link' }
+  async function link() {
+    if (!linkTo) return
+    const p = linkTo
+    const params = passwordField ? { profile: p.id, password: passwordField } : { profile: p.id }
+    passwordField = ''
+    if (await act(() => call('remote', 'profile_link', params), `This device is linked to ${p.name}.`)) dialog = null
+  }
+  function startPassword(p: Profile) { linkTo = p; passwordField = ''; note = ''; dialog = 'password' }
+  async function savePassword(clear = false) {
+    if (!linkTo) return
+    const p = linkTo
+    const password = clear ? null : passwordField
+    passwordField = ''
+    if (await act(() => call('remote', 'profile_set_password', { profile: p.id, password }), clear ? 'Password removed.' : 'Password saved.')) dialog = null
+  }
+  const setVisibility = (p: Profile, visibility: Visibility) => act(() => call('remote', 'profile_set_visibility', { profile: p.id, visibility }))
+  const setLimits = (p: Profile, max_rating: Rating, allow_unrated: boolean) => act(() => call('remote', 'profile_set_limits', { profile: p.id, max_rating, allow_unrated }))
+  const setChild = (p: Profile, child: boolean) => act(() => call('remote', 'profile_set_parents', { profile: p.id, parents: p.parents ?? [], child }))
+  const toggleParent = (p: Profile, parent: string) => {
+    const now = new Set(p.parents ?? []); if (now.has(parent)) now.delete(parent); else now.add(parent)
+    return act(() => call('remote', 'profile_set_parents', { profile: p.id, parents: [...now], child: true }))
+  }
+  const setRole = (p: Profile, role: 'admin' | 'user') => act(() => call('remote', 'profile_set_role', { profile: p.id, role }))
+  const unlink = (p: Profile, d: Device) => act(() => call('remote', 'profile_unlink', { device: d.id }), `${d.name} unlinked from ${p.name}.`)
+  const resetPassword = (p: Profile) => act(() => call('remote', 'profile_reset_password', { profile: p.id }), `${p.name}'s password was reset.`)
+  const remove = (p: Profile) => act(() => call('remote', 'profile_remove', { profile: p.id }), `${p.name}'s profile was removed.`)
+  const view = (p: Profile) => { location.hash = `#/library/playlists?profile=${encodeURIComponent(p.id)}` }
+</script>
+
+{#if phase === 'ready'}
+  {#if requests.length}
+    <section class="panel requests" aria-labelledby="share-req">
+      <div class="rhead"><h2 id="share-req">Requests</h2><span class="count" aria-label="{requests.length} waiting">{requests.length}</span></div>
+      <ul>
+        {#each requests as r (r.request)}
+          <li>
+            <span class="ava small" style:background={profiles.find(p => p.id === r.from_profile)?.color}>{(r.from_name ?? nameOf(r.from_profile))[0]}</span>
+            <span class="txt"><b>{r.from_name ?? nameOf(r.from_profile)}</b> requested <b>{r.name}</b></span>
+            <button class="amp-btn small" disabled={busy} onclick={() => answer(r, false)}>Deny</button>
+            <button class="amp-btn small primary" disabled={busy} onclick={() => answer(r, true)}>Allow</button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
+  <section class="panel" aria-labelledby="profiles-h">
+    <div class="rhead">
+      <h2 id="profiles-h">Profiles</h2><span class="meta">one per person</span>
+      <span class="grow"></span>
+      <button class="amp-btn small primary" onclick={() => { nameField = ''; note = ''; dialog = 'new' }}>+ New</button>
+    </div>
+    {#if !profiles.length}
+      <p class="meta">No profiles yet. Make one for each person at home, then link their phones and computers to it.</p>
+    {/if}
+    <ul class="people">
+      {#each profiles as p (p.id)}
+        <li class:open={open === p.id}>
+          <button class="row" aria-expanded={open === p.id} onclick={() => (open = open === p.id ? null : p.id)}>
+            <span class="ava" style:background={p.color}>{initial(p)}</span>
+            <span class="who">
+              <span class="name">{p.name}
+                {#if p.this_device || p.me}<span class="tag here">THIS DEVICE</span>{/if}
+                {#if p.role === 'admin'}<span class="tag">ADMIN</span>{/if}
+                {#if p.child}<span class="tag">CHILD</span>{/if}
+              </span>
+              <span class="meta">{p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}{#if p.child && p.parents?.length} · parents: {p.parents.map(nameOf).join(', ')}{/if}</span>
+              <span class="chips">
+                <span class="chip vis {p.visibility}">{visName(p.visibility)}</span>
+                {#if p.max_rating && p.max_rating !== 'adult'}<span class="chip limit">{ratingName(p.max_rating)} max</span>{/if}
+                {#if p.has_password}<span class="chip">Password</span>{/if}
+              </span>
+            </span>
+          </button>
+          {#if !(p.this_device || p.me) && p.can_view}
+            <button class="amp-btn small view" class:parent={p.why === 'parent' || p.why === 'server_admin'} onclick={() => view(p)}>{p.why === 'parent' ? 'View (parent)' : 'View'}</button>
+          {/if}
+
+          {#if open === p.id}
+            <div class="more">
+              <div class="block">
+                <h3>Linked devices</h3>
+                {#each p.devices as d (d.id)}
+                  <div class="dev"><span>{d.name}</span>{#if p.this_device || p.me || p.manage}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
+                {:else}<p class="meta">No devices yet.</p>{/each}
+                {#if !(p.this_device || p.me)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link this device to {p.name}</button>{/if}
+              </div>
+
+              {#if p.this_device || p.me}
+                <div class="block">
+                  <h3 id="vis-{p.id}">Who can see your lists</h3>
+                  <div class="seg" role="radiogroup" aria-labelledby="vis-{p.id}">
+                    {#each VIS as v (v.id)}
+                      <button role="radio" aria-checked={p.visibility === v.id} class:on={p.visibility === v.id} disabled={busy} onclick={() => setVisibility(p, v.id)}>{v.name}</button>
+                    {/each}
+                  </div>
+                  <p class="meta">{VIS.find(v => v.id === p.visibility)?.about} Songs are always listed. Each playlist, crate and book can have its own setting.</p>
+                  <button class="amp-btn" onclick={() => startPassword(p)}>{p.has_password ? 'Change profile password' : 'Set a profile password'}</button>
+                </div>
+              {/if}
+
+              {#if p.manage}
+                <div class="block admin">
+                  <h3>Parental controls <span class="tag gold">SERVER ONLY</span></h3>
+                  <label class="line"><span><b>Child profile</b><span class="meta">Can have parents and rating limits</span></span>
+                    <input type="checkbox" role="switch" checked={!!p.child} disabled={busy} onchange={e => setChild(p, e.currentTarget.checked)} /></label>
+                  {#if p.child}
+                    <div class="meta">Parents can view {p.name}'s listening even when it's private.</div>
+                    <div class="chips">
+                      {#each profiles.filter(x => x.id !== p.id && !x.child) as x (x.id)}
+                        <label class="pick"><input type="checkbox" checked={p.parents?.includes(x.id)} disabled={busy} onchange={() => toggleParent(p, x.id)} /> {x.name}</label>
+                      {/each}
+                    </div>
+                  {/if}
+                  <h3 id="rt-{p.id}">Allowed ratings</h3>
+                  <div class="ratings" role="radiogroup" aria-labelledby="rt-{p.id}">
+                    {#each RATINGS as r (r.id)}
+                      <label class:on={(p.max_rating ?? 'adult') === r.id}><input type="radio" name="rt-{p.id}" checked={(p.max_rating ?? 'adult') === r.id} disabled={busy} onchange={() => setLimits(p, r.id, !!p.allow_unrated)} /><b>{r.name}</b><span class="meta">{r.about}</span></label>
+                    {/each}
+                  </div>
+                  <label class="line"><span><b>Allow unrated</b><span class="meta">Songs nobody has rated yet</span></span>
+                    <input type="checkbox" role="switch" checked={!!p.allow_unrated} disabled={busy} onchange={e => setLimits(p, p.max_rating ?? 'adult', e.currentTarget.checked)} /></label>
+                  <label class="line"><span><b>Admin</b><span class="meta">Can manage this server</span></span>
+                    <input type="checkbox" role="switch" checked={p.role === 'admin'} disabled={busy} onchange={e => setRole(p, e.currentTarget.checked ? 'admin' : 'user')} /></label>
+                  <div class="btns">
+                    {#if !(p.this_device || p.me)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link without password</button>{/if}
+                    {#if p.has_password}<button class="amp-btn warn" disabled={busy} onclick={() => resetPassword(p)}>Reset password</button>{/if}
+                  </div>
+                  <p class="meta">Admin actions are noted in Remote's activity. Passwords are never shown.</p>
+                  <HoldButton label="Hold to remove {p.name}'s profile" done="Removed" onconfirm={() => remove(p)} />
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+    {#if note && !dialog}<p class="amp-error" role="alert">{note}</p>{/if}
+  </section>
+{/if}
+
+<Dialog open={dialog === 'new'} title="New profile" onclose={() => (dialog = null)}>
+  <label class="amp-help" for="np-name">Name</label>
+  <input id="np-name" class="amp-field" bind:value={nameField} maxlength="40" onkeydown={e => e.key === 'Enter' && create()} />
+  <p class="amp-help">Progress, playlists and notes belong to the person, on every device they link.</p>
+  {#if note && dialog}<p class="amp-error">{note}</p>{/if}
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={create}>Create</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'link'} title="Link this device to {linkTo?.name ?? ''}" onclose={() => (dialog = null)}>
+  {#if linkTo?.has_password && !linkTo?.manage}
+    <label class="amp-help" for="lk-pw">{linkTo.name}'s profile password</label>
+    <input id="lk-pw" class="amp-field" type="password" autocomplete="current-password" bind:value={passwordField} onkeydown={e => e.key === 'Enter' && link()} />
+    <p class="amp-help">Forgot it? The server admin can link this device or reset the password.</p>
+  {:else}
+    <p>This device's progress, lists and notes will be {linkTo?.name}'s.</p>
+  {/if}
+  {#if note && dialog}<p class="amp-error">{note}</p>{/if}
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={busy || (!!linkTo?.has_password && !linkTo?.manage && !passwordField)} onclick={link}>Link</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'password'} title="Profile password" onclose={() => (dialog = null)}>
+  <p class="amp-help">Needed to link a new device to {linkTo?.name}. The server admin can always link or reset it.</p>
+  <label class="amp-help" for="pw-new">New password</label>
+  <input id="pw-new" class="amp-field" type="password" autocomplete="new-password" bind:value={passwordField} />
+  {#if note && dialog}<p class="amp-error">{note}</p>{/if}
+  {#snippet actions()}
+    {#if linkTo?.has_password}<button class="amp-btn" disabled={busy} onclick={() => savePassword(true)}>Remove password</button>{/if}
+    <button class="amp-btn primary" disabled={busy || passwordField.length < 6} onclick={() => savePassword()}>Save</button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .panel { background: var(--amp-panel); border: 1px solid var(--amp-line); border-radius: var(--amp-radius-md); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .requests { border-color: var(--amp-warn); }
+  .rhead { display: flex; align-items: baseline; gap: 8px; }
+  .rhead h2 { margin: 0; font-size: 17px; }
+  .grow { flex: 1; }
+  .meta { color: var(--amp-text-dim); font-size: 12.5px; display: block; }
+  .count { margin-left: auto; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; background: var(--amp-warn); color: var(--amp-on-accent); font-size: 12px; font-weight: 800; display: grid; place-items: center; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .requests li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--amp-line); }
+  .requests .txt { flex: 1; font-size: 14px; }
+  .people > li { position: relative; border-top: 1px solid var(--amp-line); }
+  .people > li:first-child { border-top: 0; }
+  .row { width: 100%; display: flex; gap: 12px; padding: 12px 0; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+  .ava { width: 40px; height: 40px; flex: none; border-radius: 50%; background: var(--amp-accent); color: var(--amp-on-accent); display: grid; place-items: center; font-weight: 800; }
+  .ava.small { width: 30px; height: 30px; font-size: 13px; }
+  .who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding-right: 90px; }
+  .name { font-weight: 700; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .tag { font-size: 10.5px; font-weight: 800; color: var(--amp-text-dim); letter-spacing: .3px; }
+  .tag.here { color: var(--amp-accent); }
+  .tag.gold { color: var(--amp-gold); border: 1px solid var(--amp-gold); border-radius: 999px; padding: 1px 7px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { font-size: 11.5px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: var(--amp-raised); color: var(--amp-text-soft); }
+  .chip.vis.public { color: var(--amp-ok); } .chip.vis.unlisted { color: var(--amp-warn); } .chip.vis.private { color: var(--amp-accent-violet); }
+  .chip.limit { color: var(--amp-warn-soft); }
+  .view { position: absolute; right: 0; top: 16px; }
+  .view.parent { border-color: var(--amp-gold); color: var(--amp-gold); }
+  .more { display: flex; flex-direction: column; gap: 12px; padding: 0 0 14px 52px; }
+  .block { display: flex; flex-direction: column; gap: 8px; }
+  .block.admin { padding: 12px; border-radius: var(--amp-radius); background: var(--amp-field); border: 1px solid var(--amp-border); }
+  h3 { margin: 4px 0 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .dev { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+  .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: var(--amp-radius); background: var(--amp-field); border: 1px solid var(--amp-border); }
+  .seg button { min-height: 40px; border: 0; border-radius: 8px; background: transparent; color: var(--amp-text-muted); font: inherit; font-weight: 600; cursor: pointer; }
+  .seg button.on { background: var(--amp-raised); color: var(--amp-text); }
+  .line { display: flex; align-items: center; gap: 12px; justify-content: space-between; min-height: 44px; }
+  .line input { width: 20px; height: 20px; accent-color: var(--amp-accent); }
+  .ratings { display: flex; flex-direction: column; gap: 6px; }
+  .ratings label { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: var(--amp-radius); border: 1px solid var(--amp-border); }
+  .ratings label.on { border-color: var(--amp-accent); }
+  .ratings .meta { margin-left: auto; }
+  .pick { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 10px; border-radius: 999px; background: var(--amp-raised); font-size: 13px; }
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  .warn { border-color: var(--amp-warn); color: var(--amp-warn-soft); }
+  @media (max-width: 560px) { .more { padding-left: 0; } }
+</style>
