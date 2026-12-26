@@ -2,7 +2,7 @@ use amp_engine_sdk::{Engine, FakeCore, Origin, Outcome, Request};
 use amp_genius_deep::Deep;
 use amp_genius_quick::scan_file;
 use serde_json::json;
-use std::{path::PathBuf, process::Command, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 // AMP_TEST_AUDIO_DIR may be a UNC share. No input files or installed codecs are needed.
 #[tokio::test]
@@ -55,7 +55,7 @@ async fn generated_exports_scan_and_produce_a_grid() {
             let signal = format!(
                 r"aevalsrc=between(t\,5\,17)*exp(-8*mod(t\,0.5))*(sin(2*PI*220*t)+sin(2*PI*261.63*t)+sin(2*PI*329.63*t))/4:s={rate}:d=22"
             );
-            let result = Command::new(&ffmpeg)
+            let result = amp_process::command(&ffmpeg)
                 .args([
                     "-v",
                     "error",
