@@ -201,6 +201,9 @@ pub(super) async fn handle(ctx: &Ctx, req: &Request) -> Result<Value> {
     }
     for (row, m) in rows.iter_mut().zip(matched) {
         row["id"] = m["id"].clone();
+        if m["status"] == "check" && row["id"].is_string() {
+            row["alternate"] = json!(true);
+        }
     }
     let id = format!("crate:source-{key}");
     let mut cfg = ctx.settings().get();
@@ -300,7 +303,7 @@ fn apply_arrivals(ctx: &Ctx, arrivals: &std::collections::HashMap<&str, Value>) 
             }
             let mut rows = receipt["rows"].as_array().ok_or_else(failed)?.clone();
             if !rows.iter().any(|row| {
-                row["id"].is_null()
+                (row["id"].is_null() || row["alternate"] == true)
                     && row["key"]
                         .as_str()
                         .is_some_and(|key| arrivals.contains_key(key))
@@ -322,7 +325,7 @@ fn apply_arrivals(ctx: &Ctx, arrivals: &std::collections::HashMap<&str, Value>) 
                 continue;
             }
             for row in &mut rows {
-                if row["id"].is_null()
+                if (row["id"].is_null() || row["alternate"] == true)
                     && row["key"]
                         .as_str()
                         .is_some_and(|key| arrivals.contains_key(key))
@@ -332,6 +335,7 @@ fn apply_arrivals(ctx: &Ctx, arrivals: &std::collections::HashMap<&str, Value>) 
                         row["pending_path"] = entry["path"].clone();
                     } else {
                         row["id"] = entry["id"].clone();
+                        row.as_object_mut().ok_or_else(bad)?.remove("alternate");
                         row.as_object_mut().ok_or_else(bad)?.remove("pending_path");
                     }
                 }
@@ -420,7 +424,7 @@ mod tests {
         fake.replies.lock().unwrap().insert(
             "library.source_matches".into(),
             Outcome::Ok(json!([
-                {"id":"a"},{"status":"missing"},{"id":"c"},{"id":"d"},{"status":"missing"}
+                {"id":"a"},{"status":"missing"},{"id":"c","status":"check"},{"id":"d"},{"status":"missing"}
             ])),
         );
         let out = profile.path().join("Downloads").join("Playlists");
@@ -464,7 +468,7 @@ mod tests {
         );
         link_indexed(&c).await;
         assert_eq!(wanted(&c).unwrap().as_array().unwrap().len(), 1);
-        for n in [5, 2] {
+        for n in [5, 2, 3] {
             source_arrived(&c,json!({"id":format!("{n}"),"key":legacy_id(&format!("Offline tones https://audio.invalid/{n}"))})).unwrap();
         }
         let cfg = c.settings().get();
@@ -474,7 +478,7 @@ mod tests {
             .iter()
             .map(|e| e["id"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(ids, ["a", "2", "c", "d", "5"]);
+        assert_eq!(ids, ["a", "2", "3", "d", "5"]);
         assert!(wanted(&c).unwrap().as_array().unwrap().is_empty());
         let mut other = req.clone();
         other.origin = Origin::Addon {

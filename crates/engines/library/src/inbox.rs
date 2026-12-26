@@ -283,6 +283,86 @@ impl LibraryEngine {
     }
 }
 
+fn recording(artist: &str, title: &str) -> Option<(String, String)> {
+    let clean = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let artist = clean(artist);
+    let title = title
+        .split_once(" - ")
+        .filter(|(prefix, _)| {
+            prefix.trim().parse::<u16>().is_ok()
+                || clean(prefix.split(',').next().unwrap_or_default()) == artist
+        })
+        .map_or(title, |(_, title)| title);
+    let title = clean(title.split(['(', '[']).next()?);
+    (!artist.is_empty() && !title.is_empty()).then_some((artist, title))
+}
+
+pub(super) async fn server_versions(ctx: &Ctx, rows: &Value, result: &mut Value) {
+    let Some(items) = result.as_array_mut() else {
+        return;
+    };
+    let mut wanted = HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        if item["status"] == "missing"
+            && let Some((artist, title)) =
+                rows[i]["label"].as_str().and_then(|s| s.split_once(" - "))
+            && let Some(key) = recording(artist, title)
+        {
+            wanted.entry(key).or_insert_with(Vec::new).push(i);
+        }
+    }
+    if wanted.is_empty() {
+        return;
+    }
+    let Ok(source) = catalog::source(ctx).await else {
+        return;
+    };
+    let dir = ctx.data_dir();
+    let blocked = dir.join(format!("catalog-{source}.blocked"));
+    if blocked.try_exists().unwrap_or(true) {
+        return;
+    }
+    let Ok(file) = fs::File::open(dir.join(format!("catalog-{source}.json"))) else {
+        return;
+    };
+    let mut found = HashMap::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+        let Some(page) = line
+            .ok()
+            .and_then(|s| serde_json::from_str::<CatalogPage>(&s).ok())
+        else {
+            return;
+        };
+        for song in page.songs {
+            if !song.skip
+                && let Some(key) =
+                    recording(song.artist.as_deref().unwrap_or_default(), &song.title)
+                && wanted.contains_key(&key)
+            {
+                found
+                    .entry(key)
+                    .and_modify(|hit| *hit = None)
+                    .or_insert(Some(song));
+            }
+        }
+    }
+    if blocked.try_exists().unwrap_or(true) {
+        return;
+    }
+    for (key, positions) in wanted {
+        if let Some(Some(song)) = found.get(&key) {
+            for i in positions {
+                items[i] = json!({"status":"check","title":song.title,"id":format!("server:{source}:{}",song.id)});
+            }
+        }
+    }
+}
+
 impl LibraryEngine {
     pub(super) fn source_matches(&self, ctx: &Ctx, p: &Value) -> Result<Value, ApiError> {
         use data::playlist_text_import as text;
@@ -301,14 +381,6 @@ impl LibraryEngine {
             });
         }
         // A tagged alternate version is a suggestion, never an exact identity.
-        let stem = |title: &str| {
-            title
-                .split(['(', '['])
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_lowercase()
-        };
         let mut variants = HashMap::new();
         for (i, t) in self.index.library.tracks.iter().enumerate() {
             let Some(artist) = t
@@ -321,7 +393,9 @@ impl LibraryEngine {
             else {
                 continue;
             };
-            let key = (artist.to_lowercase(), stem(&t.title));
+            let Some(key) = recording(artist, &t.title) else {
+                continue;
+            };
             variants
                 .entry(key)
                 .and_modify(|hit| *hit = None)
@@ -352,10 +426,7 @@ impl LibraryEngine {
                 Some(json!({"id":self.index.locations[i].id,"title":t.title,"status":"have"}))
             });
             let item = item.or_else(|| {
-                let key = (
-                    matched.wanted.artist.trim().to_lowercase(),
-                    stem(&matched.wanted.title),
-                );
+                let key = recording(&matched.wanted.artist, &matched.wanted.title)?;
                 let i = variants.get(&key).copied().flatten()?;
                 let t = &self.index.library.tracks[i];
                 if key.1.is_empty() || matched.wanted.title.eq_ignore_ascii_case(&t.title) {
@@ -372,6 +443,15 @@ impl LibraryEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn versions_require_a_matching_artist_and_title() {
+        assert_eq!(
+            recording("A-B", "A B, Guest - Title (Remix)"),
+            recording("A B", "05 - Title")
+        );
+        assert_ne!(recording("Other", "Title"), recording("A B", "Title"));
+        assert!(recording("", "Title").is_none());
+    }
     #[test]
     fn only_completed_analysis_for_the_receipt_can_organize() {
         let source = "c".repeat(64);
