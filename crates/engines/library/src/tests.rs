@@ -867,6 +867,9 @@ async fn paired_library_merges_audio_and_forgets_on_unpair() {
     );
     engine.run(publish("publish_catalog"), &ctx).await.unwrap();
     engine.comparison.take().unwrap().await.unwrap();
+    let single = call(&mut engine, &ctx, "songs", json!({"offset":2,"limit":1})).await;
+    assert_eq!(single["total"], 3);
+    assert_eq!(single["songs"][0]["title"], "Levels");
     engine.run(publish("publish_copies"), &ctx).await.unwrap();
     assert_eq!(engine.stats()["devices"], 2);
     assert_eq!(engine.stats()["songs"], 2);
