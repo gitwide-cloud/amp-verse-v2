@@ -57,7 +57,7 @@ pub(super) async fn snapshot(ctx: &Ctx, roots: Vec<Folder>) -> Result<Value> {
         };
         let row = json!({"id":item.id,"name":item.name,"kind":item.kind,"visibility":visibility,
             "options":data["options"].take(),"song_ids":data["song_ids"].take(),"public_song_ids":visible,
-            "filters":data["filters"].take(),"crate":data["crate"].take()});
+            "filters":data["filters"].take(),"crate":if item.kind=="crate"{data["crate"].take()}else{Value::Null}});
         size += serde_json::to_vec(&row).map_err(|_| failed())?.len() + 1;
         if size >= 16 * 1024 * 1024 || documents.len() >= 4096 {
             return Err(ApiError::new(

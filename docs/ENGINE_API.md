@@ -1081,3 +1081,9 @@ Local UI, 5000 ms to enqueue or query. This is asynchronous and never starts fro
 - `remote.profile_link {profile, password?}` returns `{profile, pending:true}` when approval is needed. Admins can bypass it. The optional profile password is checked before creating a request.
 - `remote.profiles {}` includes `can_bypass`, requester-only `link_status` (pending or approved), and `link_requests [{request, name, expires}]` for linked devices and admins. Expiry is Unix milliseconds.
 - `remote.profile_answer_link {profile, request, allow}` consumes a pending decision once. The requesting device completes a signed Sync within ten minutes of requesting. A password change cancels outstanding approvals. Profile methods use LocalUi and a 135-second deadline. The server derives identity from the verified pairing.
+
+### Profile playlists
+
+Only LocalUi may call `playlists.copy {id,from_profile}` or `playlists.play {id,as_profile,shuffle?}` (120 s). Use the opaque id from `playlists.list {as_profile}`. The profile identifies the owner, never the viewer. A requested or private item without an active grant cannot be used. The server rechecks sharing and the viewer's content limits when fetching pages. Copy returns a new local summary containing a snapshot of available tracks, synchronized by the normal device backup. Play returns `{song_ids}` and queues tracks without the owner's playlist identifier. An empty playable selection returns not_found.
+
+Client backup registers each list against the device's current linked profile. Host snapshots refresh in the background, using the host's linked profile or the first adult administrator if unlinked. Unlisted names remain requestable. Stale registrations disappear from People after device reassignment.
