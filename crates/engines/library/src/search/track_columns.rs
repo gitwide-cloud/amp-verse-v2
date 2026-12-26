@@ -40,6 +40,9 @@ pub fn cell(t: &amp_library_data::Track, key: &str) -> String {
         }
         "artist" => tag(t, "artist", "TrackArtist"),
         "album" => tag(t, "album", "AlbumTitle"),
+        "album_artist" => tag(t, "album_artist", "AlbumArtist"),
+        "comment" => tag(t, "comment", "Comment"),
+        "grouping" => tag(t, "grouping", "ContentGroup"),
         "year" => tag(t, "year", "RecordingDate"),
         "track" => tag(t, "track_number", "TrackNumber"),
         "genre" => amp_library_data::genres::values(p).join("; "),
