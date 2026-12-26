@@ -103,14 +103,14 @@
     },
     {
       "name": "import_playlist",
-      "params": { "type":"object","required":["provider","url"],"properties":{"audio_stream":{"enum":["auto","aac","opus"]},"provider":{"type":"string"},"url":{"type":"string","maxLength":4096}}},
+      "params": { "type":"object","required":["provider","url"],"properties":{"audio_stream":{"enum":["auto","aac","opus","mp3"]},"provider":{"type":"string"},"url":{"type":"string","maxLength":4096}}},
       "reply": {"type":"object"},
       "callers": []
     },
     {
       "name": "resolve",
       "params": { "type": "object", "required": ["provider","url"], "properties": {
-        "audio_stream": {"enum":["auto","aac","opus"]},
+        "audio_stream": {"enum":["auto","aac","opus","mp3"]},
         "provider": { "type": "string" }, "url": { "type": "string", "maxLength": 4096 }
       } },
       "reply": { "type": "object" },
@@ -124,7 +124,8 @@
         "properties": {
           "provider": { "type": "string" },
           "item": { "type": "string" },
-          "audio_stream": {"enum":["auto","aac","opus"]},
+          "audio_stream": {"enum":["auto","aac","opus","mp3"]},
+          "stream": {"enum":["opus","m4a","mp3"]},
           "format": { "type": ["string", "null"] },
           "destination": { "enum": ["downloads", "folder", "library", "lab"] },
           "folder": { "type": "string", "maxLength": 4096 }

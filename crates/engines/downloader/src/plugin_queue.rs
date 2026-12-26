@@ -53,6 +53,8 @@ pub struct Failure {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default)]
+    pub stream: Option<String>,
     #[serde(default = "transfer_id")]
     pub transfer_id: String,
     #[serde(default)]
@@ -153,6 +155,7 @@ impl Queue {
                     }
                 }
                 crate::Job {
+                    stream: r.stream.clone(),
                     transfer_id: r.transfer_id.clone(),
                     destination: r.spec.destination,
                     folder: r.spec.folder.clone(),
@@ -297,6 +300,7 @@ impl Queue {
         };
         inner.items.push(Item {
             record: Record {
+                stream: None,
                 transfer_id: transfer_id(),
                 completions: Vec::new(),
                 id,
@@ -500,6 +504,7 @@ impl Queue {
         let spec = record.spec;
         let errors = Arc::new(Mutex::new(Vec::new()));
         let opts = Options {
+            input_container: Default::default(),
             audio_stream: spec.audio_stream,
             completed: Some(completed.clone()),
             errors: Some(errors.clone()),
@@ -576,6 +581,7 @@ impl Queue {
                 }
             };
             self.update(record.id, |r| {
+                r.stream = opts.input_container.get().cloned();
                 r.done = index + 1;
                 r.failed += failed;
                 r.files = completed.lock().map(|f| f.clone()).unwrap_or_default();

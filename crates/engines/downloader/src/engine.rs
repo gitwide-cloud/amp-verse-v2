@@ -11,6 +11,7 @@ pub enum Format {
     M4a,
 }
 pub struct Options {
+    pub input_container: std::sync::OnceLock<String>,
     pub audio_stream: crate::AudioStream,
     pub completed: Option<std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>>,
     pub errors: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
@@ -92,6 +93,7 @@ async fn one(raw: &str, opts: &Options, registry: &Registry, out: &Path) -> Resu
         crate::AudioStream::Auto => "",
         crate::AudioStream::Aac => "_aac",
         crate::AudioStream::Opus => "_opus",
+        crate::AudioStream::Mp3 => "_mp3",
     };
     let base = format!("audio_{}_{}{stream_suffix}", sanitize(&resolved.title), id);
     let container: String = resolved
@@ -109,6 +111,7 @@ async fn one(raw: &str, opts: &Options, registry: &Registry, out: &Path) -> Resu
             "invalid audio container in provider response".into(),
         ));
     }
+    let _ = opts.input_container.set(container.clone());
     let extension = match opts.format {
         Format::Keep => container.as_str(),
         Format::Mp3 => "mp3",

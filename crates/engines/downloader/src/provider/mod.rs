@@ -82,7 +82,7 @@ impl Provider {
         let mut options = vec![Auto];
         if !self.direct() {
             options.extend(
-                [Aac, Opus]
+                [Aac, Opus, Mp3]
                     .into_iter()
                     .filter(|s| self.manifest.audio_streams.contains(s)),
             );

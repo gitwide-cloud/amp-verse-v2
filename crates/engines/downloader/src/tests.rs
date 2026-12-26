@@ -192,6 +192,7 @@ async fn fake_fetch_and_search() {
                 .unwrap();
             assert_ne!(j.phase, "Failed");
             if j.phase == "Finished" {
+                assert_eq!(j.stream.as_deref(), Some("wav"));
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -206,6 +207,22 @@ async fn fake_fetch_and_search() {
     );
 }
 
+#[test]
+fn preferred_stream_selects_advertised_codec_or_best() {
+    use AudioStream::*;
+    for (name, expected) in [("opus", Opus), ("m4a", Aac), ("mp3", Mp3)] {
+        let d: Download =
+            parse(json!({"provider":"fixture","item":"test","stream":name,"format":"MP3"}))
+                .unwrap();
+        assert_eq!(d.stream.unwrap().select(&[Auto, Aac, Opus, Mp3]), expected);
+        assert_eq!(
+            parse::<PreferredStream>(json!(name))
+                .unwrap()
+                .select(&[Auto]),
+            Auto
+        );
+    }
+}
 fn source_manifest() -> String {
     json!({"name":"Direct link","description":"Fixture","hosts":["*"],"run":["python","test.py"],"amp_runtime":"python"}).to_string()
 }
@@ -554,6 +571,7 @@ async fn portable_source_review_queue_and_local_delivery() {
             let j = dl.jobs().remove(0);
             assert_ne!(j.phase, "Failed");
             if j.phase == "Finished" {
+                assert_eq!(j.stream.as_deref(), Some("wav"));
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;

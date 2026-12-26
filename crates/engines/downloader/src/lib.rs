@@ -18,6 +18,28 @@ pub enum AudioStream {
     Auto,
     Aac,
     Opus,
+    Mp3,
+}
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum PreferredStream {
+    Opus,
+    M4a,
+    Mp3,
+}
+impl PreferredStream {
+    fn select(self, available: &[AudioStream]) -> AudioStream {
+        let stream = match self {
+            Self::Opus => AudioStream::Opus,
+            Self::M4a => AudioStream::Aac,
+            Self::Mp3 => AudioStream::Mp3,
+        };
+        if available.contains(&stream) {
+            stream
+        } else {
+            AudioStream::Auto
+        }
+    }
 }
 mod m3u;
 mod preview;
@@ -39,6 +61,8 @@ pub struct Search {
 }
 #[derive(Deserialize, TS)]
 pub struct Download {
+    #[ts(optional)]
+    pub stream: Option<PreferredStream>,
     #[ts(optional)]
     pub audio_stream: Option<AudioStream>,
     #[ts(optional)]
@@ -82,6 +106,9 @@ pub struct Cancel {
 }
 #[derive(Serialize, TS)]
 pub struct Job {
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
     pub transfer_id: String,
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -338,8 +365,12 @@ impl Downloader {
                 {
                     return Err(bad());
                 }
-                let audio_stream = d.audio_stream.unwrap_or_default();
-                if !selected.streams().contains(&audio_stream) {
+                let available = selected.streams();
+                let audio_stream = d
+                    .audio_stream
+                    .or_else(|| d.stream.map(|s| s.select(&available)))
+                    .unwrap_or_default();
+                if !available.contains(&audio_stream) {
                     return Err(bad());
                 }
                 let spec = plugin_queue::Spec {
