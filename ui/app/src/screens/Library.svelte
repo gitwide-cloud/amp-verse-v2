@@ -39,7 +39,7 @@
   } from '../lib/library'
 
   interface Source {
-    songs: (q: { query: string, offset: number, limit: number }) => Promise<SongPage>
+    songs: (q: { query: string, offset: number, limit: number, device?: string }) => Promise<SongPage>
     stats: () => Promise<LibraryStats>
   }
   const engine: Source = {
@@ -68,31 +68,82 @@
   onMount(() => afterStage(() => (opened = true)))
   let problem = $state('')
 
-  const devices = $derived(['All devices', ...new Set(songs.flatMap(s => s.on))])
+  let locations = $state<string[]>([])
+  const devices = $derived([...new Set(['All devices', ...locations, ...songs.flatMap(s => s.on), device])])
+  let paging = $state(false)
+  let pageError = $state(false)
+  let loadedQuery = $state('')
+  let loadedDevice = $state('All devices')
+  const pageParams = (offset: number) => ({ query, offset, limit: PAGE, ...(device === 'All devices' ? {} : { device }) })
+  async function more() {
+    if (paging || songs.length >= total || query !== loadedQuery || device !== loadedDevice) return
+    const mine = ticket
+    paging = true
+    try {
+      const page = await source.songs(pageParams(songs.length))
+      if (mine !== ticket) return
+      const ids = new Set(songs.map(s => s.id))
+      const next = page.songs.filter(s => !ids.has(s.id))
+      pageError = !next.length && page.total > songs.length
+      songs = [...songs, ...next]
+      total = page.total
+    } catch {
+      if (mine === ticket) pageError = true
+    } finally {
+      if (mine === ticket) paging = false
+    }
+  }
+  function watchEnd(node: HTMLElement) {
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting) && !pageError) void more()
+    }, { rootMargin: '300px' })
+    observer.observe(node)
+    return { destroy: () => observer.disconnect() }
+  }
   const shown = $derived(device === 'All devices' ? songs : songs.filter(s => s.on.includes(device)))
   const selected = $derived(shown.find(s => s.id === selectedId) ?? shown[0])
 
   let ticket = 0
   async function load() {
     const mine = ++ticket
+    paging = true
+    pageError = false
+    const requested = pageParams(0)
     try {
-      const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: PAGE }), source.stats()])
-      if (mine !== ticket) return
+      const [page, s] = await Promise.all([source.songs(requested), source.stats()])
+      if (mine !== ticket || requested.query !== query || (requested.device ?? 'All devices') !== device) return
+      loadedQuery = query
+      loadedDevice = device
+      if (!query && !requested.device) locations = [...new Set(page.songs.flatMap(s => s.on))]
       songs = page.songs; total = page.total; didYouMean = page.did_you_mean ?? null; stats = s; status = 'ready'
-      if (!query) remembered = { songs: page.songs, total: page.total, stats: s }
+      if (!query && !requested.device) remembered = { songs: page.songs, total: page.total, stats: s }
       onstats?.(s)
     } catch (e) {
       if (mine !== ticket) return
       if (e instanceof EngineError && e.missing) status = 'missing'
       else { status = 'error'; problem = e instanceof Error ? e.message : String(e) }
+    } finally {
+      if (mine === ticket) paging = false
     }
   }
 
   let typing: ReturnType<typeof setTimeout>
   let first = true
   // Load straight away when the screen opens; wait for a pause while typing.
-  $effect(() => { query; clearTimeout(typing); if (first) { first = false; void load() } else typing = setTimeout(load, 180) })
-  onMount(() => listen(['library.changed'], () => { load(); void loadOffline() }))
+  $effect(() => { query; device; clearTimeout(typing); if (first) { first = false; void load() } else typing = setTimeout(load, 180) })
+  onMount(() => listen(['library.changed'], async ev => {
+    // Appending server rows preserves the order of the unfiltered list.
+    if ((ev.data as { catalog_append?: boolean })?.catalog_append && !query && songs.length && !paging) {
+      const mine = ticket
+      try {
+        const [page, s] = await Promise.all([source.songs({ ...pageParams(0), limit: 1 }), source.stats()])
+        if (mine === ticket && !paging) { total = page.total; stats = s; onstats?.(s) }
+      } catch { /* Keep the current page available during a reconnect. */ }
+      return
+    }
+    void load()
+    void loadOffline()
+  }))
 
   // Songs from your server: keep a copy on this device for offline (library.download), one at a time.
   // Songs on this device: send a copy to your server (server.upload_song); the server analyses it.
@@ -397,7 +448,12 @@
           {/each}
         </tbody>
       </table>
-      {#if total > songs.length}<div class="more">Showing {songs.length.toLocaleString()} of {total.toLocaleString()}. Search to narrow it down.</div>{/if}
+      {#if opened && total > songs.length}
+        <div class="more" use:watchEnd>
+          <span role="status">{pageError ? 'Couldn’t load more songs.' : `Showing ${songs.length.toLocaleString()} of ${total.toLocaleString()}`}</span>
+          <button class="amp-btn" disabled={paging} onclick={() => pageError ? load() : more()}>{paging ? 'Loading…' : pageError ? 'Refresh list' : 'Load more'}</button>
+        </div>
+      {/if}
     </div>
   {/if}
   {#if picking}

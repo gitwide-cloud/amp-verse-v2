@@ -867,7 +867,25 @@ async fn paired_library_merges_audio_and_forgets_on_unpair() {
     );
     engine.run(publish("publish_catalog"), &ctx).await.unwrap();
     engine.comparison.take().unwrap().await.unwrap();
+    let remote_page = call(
+        &mut engine,
+        &ctx,
+        "songs",
+        json!({"device":"OFFICECOMP","offset":1,"limit":1}),
+    )
+    .await;
+    assert_eq!(remote_page["total"], 2);
+    assert_eq!(remote_page["songs"][0]["title"], "Levels");
     engine.run(publish("publish_copies"), &ctx).await.unwrap();
+    let local_page = call(
+        &mut engine,
+        &ctx,
+        "songs",
+        json!({"device":"This PC","offset":0,"limit":10}),
+    )
+    .await;
+    assert_eq!(local_page["total"], 1);
+    assert_eq!(local_page["songs"][0]["on"][1], "OFFICECOMP");
     assert_eq!(engine.stats()["devices"], 2);
     assert_eq!(engine.stats()["songs"], 2);
     let page = call(&mut engine, &ctx, "songs", json!({"offset":0,"limit":10})).await;
@@ -2106,6 +2124,14 @@ async fn catalog_fresh_pair_previews_only_the_active_server_and_clears_denial() 
             .join(format!("catalog-{source}.json"))
             .exists()
     );
+    for (offset, revision) in [(1, "stale"), (3, "r")] {
+        let mut late = preview.clone();
+        late.params["offset"] = json!(offset);
+        late.params["revision"] = json!(revision);
+        late.params["preview"][0]["id"] = json!("unexpected");
+        e.run(late, &ctx).await.unwrap();
+        assert_eq!(e.stats()["songs"], 1);
+    }
     let mut denied = preview.clone();
     denied.params = json!({"generation":e.generation,"source":source,"failed":true,"denied":true});
     e.run(denied, &ctx).await.unwrap();
@@ -2192,14 +2218,18 @@ async fn catalog_old_host_busy_keeps_preview_until_a_complete_retry() {
                 "catalog_source" => Outcome::Ok(json!("b".repeat(64))),
                 "fetch_catalog" if p["catalog_offset"] == 0 => {
                     let n = self.0.fetch_add(1, Ordering::SeqCst);
-                    Outcome::Ok(json!({"revision":n.to_string(),"total":2,"next_offset":1,
+                    Outcome::Ok(json!({"revision":n.to_string(),"total":3,"next_offset":1,
                         "songs":[{"id":"one","title":"First","size":4}]}))
                 }
                 "fetch_catalog" if p["catalog_revision"] == "0" => {
                     Outcome::error(ErrorCode::Busy, "Revision changed.")
                 }
-                "fetch_catalog" => Outcome::Ok(json!({"revision":"1","total":2,
-                    "songs":[{"id":"two","title":"Second","size":6}]})),
+                "fetch_catalog" if p["catalog_offset"] == 1 => {
+                    Outcome::Ok(json!({"revision":"1","total":3,"next_offset":2,
+                    "songs":[{"id":"two","title":"Second","size":6}]}))
+                }
+                "fetch_catalog" => Outcome::Ok(json!({"revision":"1","total":3,
+                    "songs":[{"id":"three","title":"Third","size":8}]})),
                 "publish_catalog" => {
                     self.1.send(p).unwrap();
                     Outcome::Ok(Value::Null)
@@ -2214,7 +2244,7 @@ async fn catalog_old_host_busy_keeps_preview_until_a_complete_retry() {
     let ctx = Ctx::new("library".parse().unwrap(), temp.path().into(), peer.clone());
     let mut e = LibraryEngine::default();
     e.attach(&ctx, json!({"name":"OfficeComp"})).unwrap();
-    for total in [1, 1, 2] {
+    for total in [1, 1, 2, 3] {
         let params = tokio::time::timeout(std::time::Duration::from_secs(10), recv.recv())
             .await
             .unwrap()
