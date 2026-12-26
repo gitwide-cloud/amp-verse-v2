@@ -38,25 +38,20 @@ test('Partner list, copy estimate and access requests render from the server eng
   await expect(page.getByRole('dialog', { name: 'Copy from Office?' }).getByText('12 songs · 90 MB')).toBeVisible()
 })
 
-test('A song can be set Public, Unlisted or Private from the Library detail panel', async ({ page }) => {
+test('Songs have no privacy controls: songs are always listed on the server', async ({ page }) => {
   // One fake song so the detail panel shows without touching the real library.
   const row = { id: 'fixture-1', title: 'Fixture Song', artist: 'Tone', bpm: null, key: null, energy: null, cues: 0, cues_yours: false, analysis: 'waiting', on: ['This PC'], art: null, match: null, path: '', size: 0 }
-  let asked: unknown = null
   await page.routeWebSocket(/\/api$/, ws => {
     const server = ws.connectToServer()
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
       if (r.kind === 'request' && r.engine === 'library' && r.method === 'songs') ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: { songs: [row], total: 1 } }))
-      else if (r.kind === 'request' && r.engine === 'library' && r.method === 'set_visibility') { asked = r.params; ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: null })) }
       else server.send(m)
     })
     server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/library/songs')
-  const picker = page.getByRole('radiogroup', { name: 'Who can see Fixture Song' })
-  await expect(picker.getByRole('radio')).toHaveCount(3)
-  await picker.getByRole('radio', { name: /Public/ }).click()
-  await expect(page.locator('[data-part="toast"]')).toHaveText('Now Public')
-  expect(asked).toEqual({ ids: ['fixture-1'], visibility: 'public' })
-  await expect(picker.getByRole('radio', { name: /Public/ })).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByText('Fixture Song').first()).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: /Visibility/ })).toHaveCount(0)
+  await expect(page.getByRole('radiogroup', { name: 'Who can see Fixture Song' })).toHaveCount(0)
 })
