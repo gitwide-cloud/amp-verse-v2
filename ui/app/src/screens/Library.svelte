@@ -21,7 +21,7 @@
   import SkipSwitch from '../components/SkipSwitch.svelte'
   import VisibilityDots from '../components/VisibilityDots.svelte'
   import { onMount } from 'svelte'
-  import { Chip, EnergyBars, Icon, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
+  import { Chip, EnergyBars, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import Visibility from '../components/partners/Visibility.svelte'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
   import { LEVELS, type Visibility as Level } from '../lib/partners'
@@ -39,7 +39,7 @@
   } from '../lib/library'
 
   interface Source {
-    songs: (q: { query: string, offset: number, limit: number }) => Promise<SongPage>
+    songs: (q: { query: string, offset: number, limit: number, on?: string, analysis?: string }) => Promise<SongPage>
     stats: () => Promise<LibraryStats>
   }
   const engine: Source = {
@@ -52,7 +52,8 @@
   interface Props { source?: Source, onstats?: (s: LibraryStats) => void }
   let { source = engine, onstats }: Props = $props()
 
-  const PAGE = 200
+  // Rows are database entries, not files (files load on demand), so the whole library is fetched in pages in the background.
+  const PAGE = 1000
   let query = $state('')
   let device = $state('All devices')
   let songs: SongRow[] = $state((remembered?.songs as SongRow[]) ?? [])
@@ -68,24 +69,61 @@
   onMount(() => afterStage(() => (opened = true)))
   let problem = $state('')
 
-  const devices = $derived(['All devices', ...new Set(songs.flatMap(s => s.on))])
-  const shown = $derived(device === 'All devices' ? songs : songs.filter(s => s.on.includes(device)))
+  // Filters (☰ funnel next to the search). The server filters too when it knows `on` / `analysis`;
+  // older servers ignore them, so the list is filtered here as well.
+  type AnalysisFilter = 'any' | 'waiting' | 'done' | 'failed'
+  let analysisFilter: AnalysisFilter = $state('any')
+  let filterOpen = $state(false)
+  let seenDevices = $state(new Set<string>())
+  $effect(() => { const add = songs.flatMap(s => s.on).filter(d => !seenDevices.has(d)); if (add.length) seenDevices = new Set([...seenDevices, ...add]) })
+  const devices = $derived(['All devices', ...seenDevices])
+  const doneStates = new Set(['done', 'yours', 'new_cues'])
+  const analysisOk = (a: string) => analysisFilter === 'any' || (analysisFilter === 'done' ? doneStates.has(a) : analysisFilter === 'waiting' ? (a === 'waiting' || a === 'running') : a === 'failed')
+  const shown = $derived(songs.filter(s => (device === 'All devices' || s.on.includes(device)) && analysisOk(String(s.analysis))))
+  const filtersOn = $derived((device !== 'All devices' ? 1 : 0) + (analysisFilter !== 'any' ? 1 : 0))
+  const filterParams = () => ({ ...(device !== 'All devices' ? { on: device } : {}), ...(analysisFilter !== 'any' ? { analysis: analysisFilter } : {}) })
   const selected = $derived(shown.find(s => s.id === selectedId) ?? shown[0])
 
   let ticket = 0
   async function load() {
     const mine = ++ticket
     try {
-      const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: PAGE }), source.stats()])
+      const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: PAGE, ...filterParams() }), source.stats()])
       if (mine !== ticket) return
       songs = page.songs; total = page.total; didYouMean = page.did_you_mean ?? null; stats = s; status = 'ready'
-      if (!query) remembered = { songs: page.songs, total: page.total, stats: s }
+      if (!query && !filtersOn) remembered = { songs: page.songs, total: page.total, stats: s }
       onstats?.(s)
     } catch (e) {
       if (mine !== ticket) return
       if (e instanceof EngineError && e.missing) status = 'missing'
       else { status = 'error'; problem = e instanceof Error ? e.message : String(e) }
     }
+  }
+
+  // Scrolling near the end loads the next page.
+  let loadingMore = $state(false)
+  async function more() {
+    if (loadingMore || status !== 'ready' || songs.length >= total) return
+    const mine = ticket; loadingMore = true
+    try {
+      const page = await source.songs({ query, offset: songs.length, limit: PAGE, ...filterParams() })
+      if (mine !== ticket) return
+      const have = new Set(songs.map(x => x.id))
+      songs = [...songs, ...page.songs.filter(x => !have.has(x.id))]; total = page.total
+    } catch { /* the next scroll tries again */ }
+    finally { loadingMore = false }
+  }
+  function nearEnd(node: HTMLElement) {
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) void more() }, { rootMargin: '600px' })
+    io.observe(node)
+    return { destroy: () => io.disconnect() }
+  }
+  // Keep fetching until the whole library (or the whole search result) is here.
+  $effect(() => { if (status === 'ready' && songs.length < total && !loadingMore) void more() })
+  function setFilter(next: { device?: string, analysis?: AnalysisFilter }) {
+    if (next.device !== undefined) device = next.device
+    if (next.analysis !== undefined) analysisFilter = next.analysis
+    void load()
   }
 
   let typing: ReturnType<typeof setTimeout>
@@ -313,21 +351,24 @@
   ] as (MenuItem | null)[]).filter((x): x is MenuItem => !!x)
   const subtitle = (s: SongRow) => [s.artist, s.bpm && `${Math.round(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')
   const art = (s: SongRow) => s.art ? `center/cover url("${s.art}")` : tileColor(s.id)
+  const ANALYSIS_FILTERS: { id: AnalysisFilter, name: string }[] = [
+    { id: 'any', name: 'Any' }, { id: 'done', name: 'Analysed' }, { id: 'waiting', name: 'Waiting' }, { id: 'failed', name: 'Failed' },
+  ]
   const padColors = ['#ef4444', '#f59e0b', '#facc15', '#3ddc84', '#22d3ee', '#3b82f6', '#a78bfa', '#f472b6']
 </script>
 
 <main>
   <div class="bar">
     <SearchField bind:value={query} placeholder="Search songs, artists, playlists" label="Search the library" />
+    <span class="filter-btn"><IconButton icon="filter" label={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'} tone={filtersOn ? 'accent' : 'raised'} onclick={() => (filterOpen = true)} />{#if filtersOn}<span class="fcount" aria-hidden="true">{filtersOn}</span>{/if}</span>
     <MenuButton label="Add music and import" title="Add music" subtitle="To the library on every device"
       swatch="var(--amp-accent)" items={addItems} />
   </div>
 
-  {#if devices.length > 1}
-    <div class="chips" role="group" aria-label="Show music from">
-      {#each devices as d}
-        <Chip selected={device === d} dot={d === 'All devices' ? undefined : 'var(--amp-ok)'} onclick={() => (device = d)}>{d}</Chip>
-      {/each}
+  {#if filtersOn}
+    <div class="chips" role="group" aria-label="Filters on">
+      {#if device !== 'All devices'}<Chip selected dot="var(--amp-ok)" onclick={() => setFilter({ device: 'All devices' })}>{device} ✕</Chip>{/if}
+      {#if analysisFilter !== 'any'}<Chip selected onclick={() => setFilter({ analysis: 'any' })}>{ANALYSIS_FILTERS.find(a => a.id === analysisFilter)?.name} ✕</Chip>{/if}
     </div>
   {/if}
 
@@ -397,7 +438,7 @@
           {/each}
         </tbody>
       </table>
-      {#if total > songs.length}<div class="more">Showing {songs.length.toLocaleString()} of {total.toLocaleString()}. Search to narrow it down.</div>{/if}
+      {#if total > songs.length}<div class="more" use:nearEnd>{loadingMore ? 'Loading more…' : `Showing ${songs.length.toLocaleString()} of ${total.toLocaleString()}`}{#if !loadingMore} · <button class="link" onclick={() => more()}>Load more</button>{/if}</div>{/if}
     </div>
   {/if}
   {#if picking}
@@ -500,9 +541,29 @@
   {#snippet actions()}<button class="amp-btn primary" onclick={() => (colsHelp = false)}>Got it</button>{/snippet}
 </Dialog>
 
+<Dialog open={filterOpen} title="Filter songs" onclose={() => (filterOpen = false)}>
+  <fieldset class="fset"><legend>Show music from</legend>
+    {#each devices as d (d)}<label class="fopt"><input type="radio" name="f-device" checked={device === d} onchange={() => setFilter({ device: d })} /> {d}</label>{/each}
+  </fieldset>
+  <fieldset class="fset"><legend>Analysis</legend>
+    {#each ANALYSIS_FILTERS as a (a.id)}<label class="fopt"><input type="radio" name="f-analysis" checked={analysisFilter === a.id} onchange={() => setFilter({ analysis: a.id })} /> {a.name}</label>{/each}
+  </fieldset>
+  {#snippet actions()}
+    {#if filtersOn}<button class="amp-btn" onclick={() => setFilter({ device: 'All devices', analysis: 'any' })}>Clear filters</button>{/if}
+    <button class="amp-btn primary" onclick={() => (filterOpen = false)}>Done</button>
+  {/snippet}
+</Dialog>
+
 <style>
   main { flex: 999 1 560px; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; }
   .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .filter-btn { position: relative; display: inline-flex; }
+  .fcount { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 999px; background: var(--amp-accent); color: var(--amp-on-accent); font-size: 11px; font-weight: 800; display: grid; place-items: center; pointer-events: none; }
+  .fset { border: 0; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .fset legend { font-weight: 700; margin-bottom: 4px; }
+  .fopt { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+  .fopt input { width: 18px; height: 18px; accent-color: var(--amp-accent); }
+  .link { border: 0; background: none; padding: 0; color: var(--amp-accent); font: inherit; cursor: pointer; text-decoration: underline; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .summary { font-size: 13px; color: var(--amp-text-muted); }
   .accent { color: var(--amp-accent); }
@@ -513,6 +574,8 @@
   td { padding: 9px 0; }
   .menu-col { width: 52px; padding-right: 10px; }
   tr { cursor: default; }
+  /* Thousands of rows: let the browser skip laying out the ones off screen. */
+  tbody tr { content-visibility: auto; contain-intrinsic-size: auto 56px; }
   tbody tr:hover { background: var(--amp-raised-low); }
   tr.selected { background: var(--amp-selected); box-shadow: inset 3px 0 0 var(--amp-accent); }
   .song { display: flex; gap: 12px; align-items: center; }
