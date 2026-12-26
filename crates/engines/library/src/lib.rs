@@ -843,8 +843,18 @@ impl LibraryEngine {
             "sync_catalog" => {
                 let (source, result) = match catalog::sync(ctx).await {
                     Err(e) if e.code == ErrorCode::Denied => {
+                        // Clear the old view immediately, but retain the watcher when
+                        // this device is still paired. A parent may restore its access.
+                        let name = if self.paired.name.is_empty() {
+                            "Server".to_owned()
+                        } else {
+                            self.paired.name.clone()
+                        };
                         self.attach(ctx, json!({}))?;
                         self.catalog_denied = true;
+                        if catalog::source(ctx).await.is_ok() {
+                            self.watch_catalog(ctx, name, None);
+                        }
                         return Err(e);
                     }
                     result => result?,

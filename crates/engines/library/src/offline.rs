@@ -95,7 +95,25 @@ impl LibraryEngine {
             }
             "download_path" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="player") =>
             {
-                if self.catalog_denied || (self.generation > 0 && self.paired.track(id).is_none()) {
+                // On startup the player can resume before Server attaches a catalog.
+                // A durable revocation must apply during that window as well.
+                let blocked = self.generation == 0
+                    && id
+                        .strip_prefix("server:")
+                        .and_then(|s| s.split_once(':'))
+                        .is_some_and(|(source, _)| {
+                            source.len() != 64
+                                || !source.bytes().all(|b| b.is_ascii_hexdigit())
+                                || ctx
+                                    .data_dir()
+                                    .join(format!("catalog-{source}.blocked"))
+                                    .try_exists()
+                                    .unwrap_or(true)
+                        });
+                if blocked
+                    || self.catalog_denied
+                    || (self.generation > 0 && self.paired.track(id).is_none())
+                {
                     return Err(ratings::denied());
                 }
                 Ok(json!(cache.saved_path(ctx, id)))
@@ -556,6 +574,13 @@ mod tests {
             engine: "player".parse().unwrap(),
         };
         assert_eq!(e.run(req.clone(), &ctx).await.unwrap(), json!(audio));
+        let blocked = ctx.data_dir().join(format!("catalog-{source}.blocked"));
+        fs::write(&blocked, []).unwrap();
+        assert_eq!(
+            e.run(req.clone(), &ctx).await.unwrap_err().code,
+            ErrorCode::Denied
+        );
+        fs::remove_file(blocked).unwrap();
         req.origin = Origin::LocalUi;
         let page = json!({"revision":"fixture","total":1,"songs":[{"id":"../fixture","size":raw.len(),"title":"Test"}]});
         fs::write(

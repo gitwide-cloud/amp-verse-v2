@@ -93,6 +93,46 @@ async fn client_process() {
             .unwrap(),
         tail
     );
+    if let Some(path) = std::env::var_os("AMP_TEST_CATALOG_SIGNALS") {
+        let signals = std::path::PathBuf::from(path);
+        // Directly observe the client's live index, without requesting a resync.
+        let client = &core;
+        let wait_for = |count: u64, skipped: usize| async move {
+            tokio::time::timeout(std::time::Duration::from_secs(40), async {
+                loop {
+                    let live = request(client, "library", "songs", json!({"offset":0,"limit":150}))
+                        .await
+                        .unwrap();
+                    if live["total"] == count
+                        && live["songs"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|s| s["skip"] == true)
+                            .count()
+                            == skipped
+                    {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        wait_for(101, 3).await;
+        std::fs::write(signals.join("ready"), []).unwrap();
+        wait_for(101, 0).await;
+        std::fs::write(signals.join("patched"), []).unwrap();
+        wait_for(0, 0).await;
+        assert_eq!(
+            request(&core, "library", "cached_catalog", json!({"offset":0}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
     core.stop().await;
 }
 
@@ -185,14 +225,38 @@ async fn two_process_sync_and_revocation() {
     call(&core, "set_remote", ip("192.0.2.100:18791"))
         .await
         .unwrap();
-    let output =
+    let signals = tempfile::tempdir().unwrap();
+    let mut child =
         tokio::process::Command::from(amp_process::command(std::env::current_exe().unwrap()))
             .args(["--exact", "tests::client_process"])
             .env("AMP_TEST_INVITE", invite.to_string())
-            .output()
+            .env("AMP_TEST_CATALOG_SIGNALS", signals.path())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+    for marker in ["ready", "patched"] {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while !signals.path().join(marker).exists() {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "Client exited before {marker}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if marker == "ready" {
+            request(
+                &core,
+                "library",
+                "set_skip",
+                json!({"ids":ids,"skip":false}),
+            )
             .await
             .unwrap();
-    assert!(output.status.success());
+        }
+    }
     let devices = call(&core, "devices", json!({})).await.unwrap();
     assert_eq!(devices.as_array().unwrap().len(), 1);
     let log = call(&core, "connection_log", json!({"limit":2}))
@@ -203,6 +267,7 @@ async fn two_process_sync_and_revocation() {
     call(&core, "revoke", json!({"device":devices[0]["id"]}))
         .await
         .unwrap();
+    assert!(child.wait().await.unwrap().success());
     assert_eq!(
         call(&core, "devices", json!({})).await.unwrap()[0]["revoked"],
         true

@@ -917,6 +917,47 @@ async fn paired_library_merges_audio_and_forgets_on_unpair() {
 }
 
 #[tokio::test]
+async fn manual_catalog_denial_hides_rows_but_keeps_paired_watcher() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), temp.path().into());
+    fake.replies.lock().unwrap().extend([
+        (
+            "server.catalog_source".into(),
+            Outcome::Ok(json!("b".repeat(64))),
+        ),
+        (
+            "server.fetch_catalog".into(),
+            Outcome::Ok(
+                json!({"revision":"v","total":1,"songs":[{"id":"x","title":"Tone","size":1}]}),
+            ),
+        ),
+    ]);
+    let mut e = LibraryEngine::default();
+    call(&mut e, &ctx, "sync_catalog", json!({})).await;
+    assert_eq!(e.stats()["songs"], 1);
+    fake.replies.lock().unwrap().insert(
+        "server.fetch_catalog".into(),
+        Outcome::error(ErrorCode::Denied, "Revoked"),
+    );
+    let request = Request {
+        id: 1,
+        engine: "library".parse().unwrap(),
+        method: "sync_catalog".into(),
+        params: json!({}),
+        origin: Origin::LocalUi,
+    };
+    assert_eq!(
+        e.run(request, &ctx).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    assert_eq!(e.stats()["songs"], 0);
+    assert!(e.catalog_denied);
+    assert!(e.refresh.is_some());
+    e.stop().await;
+}
+
+#[tokio::test]
 async fn cached_catalog_survives_restart_and_incomplete_sync() {
     let temp = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeCore::default());
