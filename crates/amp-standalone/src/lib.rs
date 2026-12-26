@@ -39,6 +39,9 @@ impl Engine for Parent {
                     ) {
                         s.timeout_ms = 120000;
                     }
+                    if self.id.as_str() == "player" && m == "dj_audio" {
+                        s.timeout_ms = 15_000;
+                    }
                     if self.id.as_str() == "server" && m == "bookshelf" {
                         // A catalog page may wait for a queued share call on the host.
                         s.timeout_ms = 30_000;
@@ -281,7 +284,7 @@ async fn start(
         ),
         (
             "player",
-            "play pause stop next previous seek queue set_queue enqueue state position settings set_volume",
+            "play pause stop next previous seek queue set_queue enqueue state position settings set_volume dj_audio",
         ),
         ("playlists", "list get play preview_source import_source"),
     ] {
