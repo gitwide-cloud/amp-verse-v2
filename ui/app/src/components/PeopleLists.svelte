@@ -12,6 +12,7 @@
   let { onopened, location = $bindable('all'), query = '' }: { onopened?: () => void, location?: string, query?: string } = $props()
   let own: Profile | undefined = $state()
   let serverName = $state('Server backups')
+  let open: Profile | null = $state(null)
   let items: Item[] = $state([])
   let ticket = 0
   const backups = $derived(location !== 'all' && location !== 'local')
@@ -22,7 +23,6 @@
   const say = (t: string) => { msg = t; setTimeout(() => { if (msg === t) msg = '' }, 6000) }
 
   let people: Profile[] = $state([])
-  let open: Profile | null = $state(null)
   let loading = $state(false)
   let note = $state('')
   let busy: string | null = $state(null)
