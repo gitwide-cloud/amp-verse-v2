@@ -137,8 +137,67 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         .unwrap_or_default()
         .to_owned();
     let server = c["server"] == true && c["local"] == true;
-    let admin =
-        c["admin"] == true || own.is_some_and(|r| r["role"] == "admin" && r["child"] != true);
+    if m == "handshake" {
+        if let Some(row) = rows.iter_mut().find(|r| owns(r, dev))
+            && let Value::Object(pending) = row["pending"].take()
+        {
+            for (k, v) in pending {
+                row[k] = v;
+            }
+        }
+        return Ok(Value::Null);
+    }
+    let linked_admin = own.is_some_and(|r| {
+        r["role"] == "admin" && r["child"] != true && r["pending"]["role"] != "user"
+    });
+    if m == "admin_authority" {
+        return Ok(
+            json!({"linked":own.is_some(),"admin":linked_admin,"configured":!rows.is_empty()}),
+        );
+    }
+    let admin = linked_admin || (c["admin"] == true && (c["local"] == true || own.is_none()));
+    // Only the server engine can dispatch these operations. Neither is on the wire allowlist.
+    if m == "restrict_pair" || m == "unlock_pair" {
+        let unlock = m == "unlock_pair";
+        if unlock && c["admin"] != true {
+            return Err(forbidden());
+        }
+        if own.is_some() {
+            if !unlock {
+                return Ok(Value::Null);
+            }
+            let row = rows
+                .iter_mut()
+                .find(|r| owns(r, dev))
+                .ok_or_else(forbidden)?;
+            row["pending"] = Value::Null;
+            row["role"] = json!("admin");
+            row["parents"] = json!([]);
+            row["child"] = json!(false);
+            row["provisional"] = json!(false);
+            row["max_rating"] = json!("adult");
+            row["allow_unrated"] = json!(true);
+            record(row, "admin_unlock", name);
+            return Ok(Value::Null);
+        }
+        if rows.len() >= 256 {
+            return Err(forbidden());
+        }
+        let id = format!("{:032x}", rand::random::<u128>());
+        let mut label = name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(32)
+            .collect::<String>();
+        if label.trim().is_empty() {
+            label = "Device".into()
+        }
+        if rows.iter().any(|r| r["name"] == label) {
+            label = format!("{} {}", label, &id[..6]);
+        }
+        rows.push(json!({"id":id,"name":label,"color":"#00cfff","avatar_letter":label.chars().next(),"avatar":{"kind":"letter"},"visibility":"private","devices":[{"id":dev,"name":label,"kind":"paired","last_seen":now_ms()}],"items":[],"share_requests":[],"role":if unlock{"admin"}else{"user"},"parents":[],"child":!unlock,"provisional":!unlock,"max_rating":if unlock{"adult"}else{"all"},"allow_unrated":unlock,"notify_requests":true,"badges":[]}));
+        return Ok(Value::Null);
+    }
     if m == "identity" {
         if own.is_none() && rows.iter().any(|r| r["child"] == true) {
             return Err(forbidden());
@@ -224,6 +283,9 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                     .try_exists()
                     .map_err(|_| failed())?
             );
+            if server || r["id"] == me {
+                out["pending"] = r["pending"].clone()
+            }
             let counts = shares::counts(ctx, &me, label(r, "id")?, server, rows)?;
             out["counts"] = counts["counts"].clone();
             out["unlisted_count"] = counts["unlisted_count"].clone();
@@ -288,9 +350,9 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
     if m == "profile_set_parents" {
         for parent in p["parents"].as_array().ok_or_else(bad)? {
             if parent == &id
-                || !rows
-                    .iter()
-                    .any(|r| r["id"] == *parent && r["child"] == false)
+                || !rows.iter().any(|r| {
+                    r["id"] == *parent && r["child"] == false && r["pending"]["child"] != true
+                })
             {
                 return Err(bad());
             }
@@ -300,10 +362,18 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         if mine {
             return Ok(json!({"profile":id}));
         }
-        if own.is_some_and(|r| r["child"] == true) {
+        if !admin && (rows[idx]["child"] != true || rows[idx]["pending"]["child"] == false) {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "Unlock admin on the server card to link a full profile.",
+            ));
+        }
+        if own.is_some_and(|r| r["child"] == true && r["provisional"] != true) && !admin {
             return Err(forbidden());
         }
-        if !admin && (!me.is_empty() || rows[idx]["role"] == "admin") {
+        if !admin
+            && ((own.is_some_and(|r| r["provisional"] != true)) || rows[idx]["role"] == "admin")
+        {
             return Err(forbidden());
         }
         if password.try_exists().map_err(|_| failed())? {
@@ -329,13 +399,41 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
     }
     if matches!(m, "profile_set_child" | "profile_set_parents") && server && p["child"] == true {
         for profile in rows.iter_mut() {
+            if let Some(parents) = profile["pending"]["parents"].as_array() {
+                let mut parents = parents.clone();
+                parents.retain(|v| v != &id);
+                profile["pending"]["parents"] = json!(parents);
+            }
             profile["parents"]
                 .as_array_mut()
                 .ok_or_else(failed)?
                 .retain(|v| v != &id);
         }
     }
-    let r = &mut rows[idx];
+    let current = &mut rows[idx];
+    let queued = matches!(
+        m,
+        "profile_set_role" | "profile_set_child" | "profile_set_parents"
+    ) || (m == "profile_set_limits" && current["pending"].is_object());
+    let r = if queued {
+        if !current["pending"].is_object() {
+            let mut values = json!({});
+            for k in [
+                "role",
+                "child",
+                "parents",
+                "allow_unrated",
+                "max_rating",
+                "provisional",
+            ] {
+                values[k] = current[k].clone()
+            }
+            current["pending"] = values;
+        }
+        &mut current["pending"]
+    } else {
+        current
+    };
     match m {
         "profile_set_visibility" if mine => {
             visibility(&p["visibility"])?;
@@ -367,9 +465,12 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                 p["visibility"].clone()
             };
         }
-        "profile_set_role"
-            if matches!(p["role"].as_str(), Some("admin" | "user")) && r["child"] == false =>
-        {
+        "profile_set_role" if matches!(p["role"].as_str(), Some("admin" | "user")) => {
+            r["child"] = json!(false);
+            r["provisional"] = json!(false);
+            r["parents"] = json!([]);
+            r["max_rating"] = json!("adult");
+            r["allow_unrated"] = json!(true);
             r["role"] = p["role"].clone()
         }
         "profile_set_child" | "profile_set_parents" => {
@@ -388,6 +489,11 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             } else if !child {
                 r["parents"] = json!([])
             }
+            if !child && r["child"] == true {
+                r["max_rating"] = json!("adult");
+                r["allow_unrated"] = json!(true);
+            }
+            r["provisional"] = json!(false);
             r["child"] = json!(child);
         }
         "profile_set_limits"
@@ -444,6 +550,95 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn new_controllers_are_restricted_until_admin_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), dir.path().into());
+        let mut guard = access::Guard::default();
+        let mut send = |dev: &str, m: &str, admin: bool| {
+            dispatch(
+                &ctx,
+                &mut guard,
+                &json!({"method":m,"device":dev,"params":{},"admin":admin}),
+            )
+        };
+        for dev in ["first", "second"] {
+            send(dev, "restrict_pair", false).unwrap();
+            let identity = send(dev, "identity", false).unwrap();
+            assert_eq!(identity["limits"]["max_rating"], "all");
+            assert_eq!(identity["limits"]["allow_unrated"], false);
+        }
+        assert!(send("first", "unlock_pair", false).is_err());
+        send("first", "unlock_pair", true).unwrap();
+        let full = send("first", "identity", false).unwrap();
+        assert_eq!(full["limits"]["max_rating"], "adult");
+        assert_eq!(full["limits"]["admin"], true);
+        assert_eq!(
+            send("first", "admin_authority", false).unwrap(),
+            json!({"linked":true,"admin":true,"configured":true})
+        );
+        assert_eq!(
+            send("second", "admin_authority", true).unwrap()["admin"],
+            false
+        );
+        assert_eq!(
+            send("second", "identity", false).unwrap()["limits"]["max_rating"],
+            "all"
+        );
+    }
+    #[tokio::test]
+    async fn authority_follows_the_profile_after_manual_demotion() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), dir.path().into());
+        let mut guard = access::Guard::default();
+        let mut send = |m: &str, admin: bool, local: bool, params: Value| {
+            dispatch(
+                &ctx,
+                &mut guard,
+                &json!({"device":"one","method":m,"admin":admin,"local":local,"server":local,"params":params}),
+            )
+        };
+        assert_eq!(
+            send("admin_authority", true, false, json!({"admin":true})).unwrap(),
+            json!({"linked":false,"configured":false,"admin":false})
+        );
+        send("restrict_pair", false, false, json!({})).unwrap();
+        send("profile_set_child", true, true, json!({"child":true})).unwrap();
+        send("handshake", false, false, json!({})).unwrap();
+        assert!(send("unlock_pair", false, false, json!({"admin":true})).is_err());
+        send("unlock_pair", true, false, json!({})).unwrap();
+        assert_eq!(
+            send("admin_authority", false, false, json!({})).unwrap()["admin"],
+            true
+        );
+        send("profile_set_role", true, true, json!({"role":"user"})).unwrap();
+        assert_eq!(
+            send("admin_authority", true, false, json!({})).unwrap()["admin"],
+            false
+        );
+        send("handshake", false, false, json!({})).unwrap();
+        assert_eq!(
+            send("identity", true, false, json!({})).unwrap()["limits"]["allow_unrated"],
+            true
+        );
+        assert!(
+            send(
+                "profile_set_role",
+                true,
+                false,
+                json!({"role":"admin","server":true})
+            )
+            .is_err()
+        );
+        send("profile_set_child", true, true, json!({"child":true})).unwrap();
+        send("handshake", false, false, json!({})).unwrap();
+        assert_eq!(
+            send("identity", false, false, json!({})).unwrap()["limits"]["max_rating"],
+            "all"
+        );
+    }
+    #[tokio::test]
     async fn device_identity_privacy_and_child_limits_survive_restart() {
         let dir = tempfile::tempdir().unwrap();
         let core = std::sync::Arc::new(FakeCore::default());
@@ -460,11 +655,12 @@ mod tests {
             .await
             .is_err()
         );
+        let unlocked = std::cell::Cell::new(false);
         let mut send = |device: &str, method: &str, params: Value| {
             dispatch(
                 &ctx,
                 &mut g,
-                &json!({"device":device,"name":device,"ip":"127.0.0.1","method":method,"params":params,"local":device=="host","server":device=="host","admin":device=="host"}),
+                &json!({"device":device,"name":device,"ip":"127.0.0.1","method":method,"params":params,"local":device=="host","server":device=="host","admin":device=="host" || (device=="other" && unlocked.get())}),
             )
         };
         let kid = send("host", "profile_create", json!({"name":"Kid","child":true})).unwrap()["id"]
@@ -496,7 +692,11 @@ mod tests {
             send("phone", "identity", json!({})).unwrap()["limits"]["max_rating"],
             "all"
         );
+        assert!(send("other", "profile_link", json!({"profile":adult})).is_err());
+        unlocked.set(true);
         send("other", "profile_link", json!({"profile":adult})).unwrap();
+        unlocked.set(false);
+        send("phone", "handshake", json!({})).unwrap();
         assert!(send("other", "identity", json!({"as_profile":kid})).is_err());
         send(
             "host",
@@ -504,6 +704,7 @@ mod tests {
             json!({"profile":kid,"parents":[adult]}),
         )
         .unwrap();
+        send("phone", "handshake", json!({})).unwrap();
         let view = send("other", "identity", json!({"as_profile":kid})).unwrap();
         assert_eq!(view["profile"], adult);
         assert_eq!(view["view_profile"], kid);
@@ -544,6 +745,7 @@ mod tests {
             json!({"profile":kid,"child":false,"parents":[adult]}),
         )
         .unwrap();
+        send("phone", "handshake", json!({})).unwrap();
         assert!(send("other", "identity", json!({"as_profile":kid})).is_err());
         send(
             "host",
@@ -563,6 +765,7 @@ mod tests {
             json!({"profile":kid,"child":true,"parents":[adult]}),
         )
         .unwrap();
+        send("phone", "handshake", json!({})).unwrap();
         assert_eq!(
             send("phone", "identity", json!({})).unwrap()["limits"]["max_rating"],
             "teen"

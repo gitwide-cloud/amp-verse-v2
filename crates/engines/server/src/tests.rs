@@ -641,7 +641,20 @@ async fn routed_app_pairing_requires_opt_in_and_respects_revocation() {
         assert!(host.incoming(&ctx, addr, &pair).await.is_err());
     }
     ctx.settings().set(cfg).unwrap();
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("remote.profile_dispatch".into(), Outcome::Ok(Value::Null));
     let response = host.incoming(&ctx, addr, &pair).await.unwrap();
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "profile_dispatch"
+                && r.params["method"] == "restrict_pair"
+                && r.params["device"] == response["device"])
+    );
     let id = response["device"].as_str().unwrap();
     if !discovery::same_lan(addr.ip()) {
         let claim = auth::sign(&key, id, "admin_claim", json!({}), now());
@@ -1003,7 +1016,7 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
         host.incoming(&ctx, addr, &status()).await.unwrap(),
         json!({"admin_set":true,"admin":true})
     );
-    assert!(host.web_unlocked(&id).unwrap());
+    assert!(host.web_unlocked(&ctx, &id).await.unwrap());
     host.stop().await;
     let mut host = Server::new(true);
     host.auth = Some(auth::Auth::open(profile.path()).unwrap());
@@ -1011,15 +1024,33 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
         host.registry().unwrap().controller(&id).unwrap().as_deref(),
         Some("admin")
     );
-    assert!(!host.web_unlocked(&id).unwrap());
+    assert!(!host.web_unlocked(&ctx, &id).await.unwrap());
     assert_eq!(
         host.incoming(&ctx, addr, &status()).await.unwrap()["admin"],
         false
     );
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("remote.profile_dispatch".into(), Outcome::Ok(Value::Null));
+    let wrong = json!({"password":format!("wrong-{}",rand::random::<u128>())});
+    assert!(
+        host.incoming(&ctx, addr, &packet("admin_unlock", wrong))
+            .await
+            .is_err()
+    );
+    assert!(
+        !fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.params["method"] == "unlock_pair")
+    );
     host.incoming(&ctx, addr, &packet("admin_unlock", password))
         .await
         .unwrap();
-    assert!(host.web_unlocked(&id).unwrap());
+    assert!(host.web_unlocked(&ctx, &id).await.unwrap());
     host.incoming(&ctx, addr, &packet("admin", settings))
         .await
         .unwrap();
@@ -1537,6 +1568,10 @@ async fn vpn_private_controller_can_sync_stream_and_control_without_admin() {
             .await
             .is_err()
     );
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("remote.profile_dispatch".into(), Outcome::Ok(Value::Null));
     let paired = host.incoming(&ctx, addr, &packet).await.unwrap();
     let id = paired["device"].as_str().unwrap();
     let signed = |method: &str, p: Value| auth::sign(&key, id, method, p, now());

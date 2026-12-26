@@ -476,7 +476,9 @@ impl Server {
                 && reply["admin_set"].is_boolean()
             {
                 value = reply["admin_set"].clone();
-                if reply["admin"] == false {
+                if reply["admin"] == true {
+                    self.sessions.insert(peer.device.clone());
+                } else {
                     self.sessions.remove(&peer.device);
                 }
             }
@@ -518,6 +520,19 @@ impl Server {
             } else {
                 self.registry()?.register(public, name, now())?
             };
+            // The registry has authenticated a new controller. Do not expose its library
+            // until Remote has durably attached a restricted device profile.
+            if let Outcome::Error(e) = ctx
+                .ask(
+                    "remote",
+                    "profile_dispatch",
+                    json!({"method":"restrict_pair","device":device,"name":name,"params":{}}),
+                )
+                .await
+            {
+                self.registry()?.revoke(&device)?;
+                return Err(e);
+            }
             let has = self.server_key_status(ctx).await;
             return Ok(
                 json!({"device":device,"name":discovery::name(ctx),"admin_set":ctx.data_dir().join("admin.phc").exists(),"has_acoustid_key":has}),
@@ -565,7 +580,18 @@ impl Server {
             } else {
                 None
             };
-            return registry.renew(&device, token, now());
+            let result = registry.renew(&device, token, now())?;
+            if result["renewed"] == true && Self::has_household(ctx)? {
+                ok(ctx
+                    .ask(
+                        "remote",
+                        "profile_dispatch",
+                        json!({"method":"handshake","device":device,"params":{}}),
+                    )
+                    .await)?;
+                self.refresh_authority(ctx, &device).await?;
+            }
+            return Ok(result);
         }
         let grant = config["companion"].get(&device);
         if method == "companion" {
@@ -576,6 +602,18 @@ impl Server {
         }
         if grant.is_some() {
             return Err(denied());
+        }
+        if matches!(
+            method,
+            "ui_session"
+                | "admin_status"
+                | "profile_call"
+                | "offer_key"
+                | "shared_keys"
+                | "key_status"
+        ) || (method == "genius_request" && p["method"] == "setup")
+        {
+            self.refresh_authority(ctx, &device).await?;
         }
         if method == "ui_session" {
             return self.issue_view(ctx, device, peer.ip()).await;
@@ -846,6 +884,30 @@ impl Server {
             _ => Err(denied()),
         }
     }
+    fn has_household(ctx: &Ctx) -> Result<bool> {
+        ctx.data_dir()
+            .parent()
+            .ok_or_else(failed)?
+            .join("remote/household.json")
+            .try_exists()
+            .map_err(|_| failed())
+    }
+    async fn refresh_authority(&mut self, ctx: &Ctx, device: &str) -> Result<bool> {
+        if Self::has_household(ctx)? {
+            self.sessions.remove(device);
+            let status = ok(ctx
+                .ask(
+                    "remote",
+                    "profile_dispatch",
+                    json!({"method":"admin_authority","device":device,"params":{}}),
+                )
+                .await)?;
+            if status["linked"] == true && status["admin"] == true {
+                self.sessions.insert(device.into());
+            }
+        }
+        Ok(self.sessions.contains(device))
+    }
     async fn admin_action(
         &mut self,
         ctx: &Ctx,
@@ -883,19 +945,26 @@ impl Server {
             "admin_unlock" => {
                 self.admin
                     .check(&ctx.data_dir(), ip, &parse::<Admin>(p)?.password, now())?;
+                let name = self.registry()?.device_name(device)?;
+                ok(ctx.ask("remote","profile_dispatch",json!({"method":"unlock_pair","device":device,"name":name,"admin":true,"params":{}})).await)?;
                 self.sessions.insert(device.into());
                 return Ok(Value::Null);
             }
-            "admin"
-                if self.registry()?.controller(device)?.as_deref() == Some("admin")
-                    || self.sessions.contains(device) => {}
+            "admin" => {
+                if !self.refresh_authority(ctx, device).await?
+                    && (Self::has_household(ctx)?
+                        || self.registry()?.controller(device)?.as_deref() != Some("admin"))
+                {
+                    return Err(denied());
+                }
+            }
             _ => return Err(denied()),
         }
         let engine = p["engine"].as_str().ok_or_else(bad)?;
         let method = p["method"].as_str().ok_or_else(bad)?;
         let params = p["params"].clone();
         match (engine, method) {
-            ("server", "devices" | "revoke" | "set_role" | "backups" | "backup_now") => {
+            ("server", "devices" | "revoke" | "backups" | "backup_now") => {
                 self.manage(method, params)
             }
             ("core", "settings.get" | "settings.set")
@@ -1055,14 +1124,17 @@ impl Server {
         if m == "web_admin" && caller == "server" && self.host {
             let device = p["device"].as_str().ok_or_else(denied)?.to_owned();
             let ip: IpAddr = parse(p["ip"].clone())?;
-            if !self.web_unlocked(&device)? || !discovery::same_lan(ip) {
+            if !self.web_unlocked(ctx, &device).await? || !discovery::same_lan(ip) {
                 return Err(denied());
+            }
+            if p["engine"] == "server" && p["method"] == "web_authority" {
+                return Ok(json!(true));
             }
             if p["engine"] == "remote"
                 && p["method"].as_str().is_some_and(web_server::admin_profile)
             {
                 let name = self.registry()?.device_name(&device)?;
-                return ok(ctx.ask("remote","profile_dispatch",json!({"method":p["method"],"params":p["params"],"device":device,"ip":ip,"name":name,"local":true,"server":!self.desktop,"admin":true})).await);
+                return ok(ctx.ask("remote","profile_dispatch",json!({"method":p["method"],"params":p["params"],"device":device,"ip":ip,"name":name,"local":ip.is_loopback(),"server":!self.desktop && ip.is_loopback(),"admin":true})).await);
             }
             return self.admin_action(ctx, &device, ip, "admin", p).await;
         }
@@ -1400,6 +1472,7 @@ impl Server {
                 if result["renewed"] != true {
                     return Err(denied());
                 }
+                self.admin_status = None;
                 self.attach_catalog(ctx);
                 Ok(result)
             }

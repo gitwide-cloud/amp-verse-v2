@@ -17,6 +17,7 @@ async fn policy_changed(ctx: &Ctx, source: &str, revision: &str, total: u64) -> 
     }
 }
 
+#[cfg(test)]
 #[tokio::test]
 async fn policy_probe_detects_reassignment_and_revocation() {
     let temp = tempfile::tempdir().unwrap();

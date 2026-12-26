@@ -380,8 +380,17 @@ impl Site {
             return Outcome::Ok(json!({"done":true}));
         }
         if (engine, method) == ("server", "remote_status") {
+            // The ticket only caps privileges. The household role can change while open.
+            let admin = s.admin && !s.browser && matches!(
+                self.ctx.ask(
+                    "server",
+                    "web_admin",
+                    json!({"device":s.device,"ip":ip,"engine":"server","method":"web_authority","params":{}}),
+                ).await,
+                Outcome::Ok(Value::Bool(true))
+            );
             return Outcome::Ok(
-                json!({"host":true,"paired":true,"admin":s.admin,"name":discovery::name(&self.ctx),"admin_set":self.ctx.data_dir().join(PASSWORD_FILE).exists()}),
+                json!({"host":true,"paired":true,"admin":admin,"name":discovery::name(&self.ctx),"admin_set":self.ctx.data_dir().join(PASSWORD_FILE).exists()}),
             );
         }
         if s.browser
@@ -433,7 +442,11 @@ impl Site {
             }
             return profile_media::project(&self.ctx, guard, method, result).await;
         }
-        if s.admin && admin_allowed(engine, method, &req.params) {
+        if s.admin
+            && !s.browser
+            && admin_allowed(engine, method, &req.params)
+            && (method != "profile_set_role" || ip.is_loopback())
+        {
             return self.ctx.ask("server","web_admin",json!({"device":s.device,"ip":ip,"engine":engine,"method":method,"params":req.params})).await;
         }
         Outcome::Error(denied())
@@ -577,10 +590,9 @@ fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
     )
 }
 impl Server {
-    pub(super) fn web_unlocked(&mut self, device: &str) -> Result<bool> {
-        // A persistent controller role is not an active password session.
+    pub(super) async fn web_unlocked(&mut self, ctx: &Ctx, device: &str) -> Result<bool> {
         self.registry()?.controller(device)?.ok_or_else(denied)?;
-        Ok(self.sessions.contains(device))
+        self.refresh_authority(ctx, device).await
     }
     pub(super) async fn issue_view(
         &mut self,
@@ -597,7 +609,7 @@ impl Server {
         }
         // Only registered LAN controllers have passwordless control rights.
         // A sync partner cannot escalate those rights by opening a web view.
-        let admin = self.web_unlocked(&device)?;
+        let admin = self.web_unlocked(ctx, &device).await?;
         self.ensure_gateway(ctx).await?;
         self.web
             .as_ref()
@@ -671,6 +683,9 @@ fn playback_session_never_gives_administration() {
     for (engine, method) in [
         ("server", "incoming"),
         ("server", "set_desktop_keys"),
+        ("server", "admin_claim"),
+        ("server", "set_admin_password"),
+        ("server", "set_role"),
         ("server", "offer_key"),
         ("genius", "setup"),
         ("genius", "key_exchange"),
@@ -912,6 +927,41 @@ async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
         "profile_dispatch"
     );
     session.admin = true;
+    let lan: IpAddr = "192.168.1.21".parse().unwrap();
+    assert!(denied(
+        site.dispatch(&session, req("remote", "profile_set_role"), lan)
+            .await
+    ));
+    assert!(fake.calls.lock().unwrap().is_empty());
+    for current in [true, false] {
+        fake.replies.lock().unwrap().insert(
+            "server.web_admin".into(),
+            if current {
+                Outcome::Ok(json!(true))
+            } else {
+                Outcome::error(ErrorCode::Denied, "Demoted")
+            },
+        );
+        let Outcome::Ok(status) = site
+            .dispatch(&session, req("server", "remote_status"), ip)
+            .await
+        else {
+            panic!("status unavailable")
+        };
+        assert_eq!(status["admin"], current);
+        assert_eq!(
+            fake.calls.lock().unwrap().pop().unwrap().params["method"],
+            "web_authority"
+        );
+    }
+    assert!(denied(
+        site.dispatch(&session, req("addons", "app_check"), ip)
+            .await
+    ));
+    assert_eq!(
+        fake.calls.lock().unwrap().pop().unwrap().params["method"],
+        "app_check"
+    );
     fake.replies
         .lock()
         .unwrap()
