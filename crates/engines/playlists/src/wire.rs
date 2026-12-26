@@ -4,6 +4,8 @@ use ts_rs::TS;
 #[derive(Deserialize, Serialize, TS)]
 pub struct List {
     #[ts(optional)]
+    pub as_profile: Option<String>,
+    #[ts(optional)]
     pub folder: Option<String>,
     #[ts(optional)]
     pub query: Option<String>,

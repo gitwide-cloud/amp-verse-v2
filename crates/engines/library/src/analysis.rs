@@ -420,7 +420,8 @@ impl LibraryEngine {
             cue_review::analyzed(ctx, &loc.id, &track.preparation)?;
         }
         self.index.docs[i] = search::document(track);
-        self.shared_order = None;
+        // Analysis updates a row in place. Keep page indices stable during a
+        // transfer; the page digest still changes when the new tags are read.
         ctx.announce(
             "library.changed",
             Changed {

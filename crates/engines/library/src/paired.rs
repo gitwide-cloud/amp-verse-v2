@@ -2,6 +2,43 @@ use super::*;
 use amp_search::{Doc, Matcher};
 use std::io::{BufRead, BufReader};
 
+// A page at the previous end rechecks policy and revision without transferring songs.
+async fn policy_changed(ctx: &Ctx, source: &str, revision: &str, total: u64) -> bool {
+    match ctx
+        .ask(
+            "server",
+            "fetch_catalog",
+            json!({"source":source,"since":0,"catalog_offset":total,"catalog_revision":revision}),
+        )
+        .await
+    {
+        Outcome::Ok(page) => page["revision"] != revision,
+        Outcome::Error(e) => matches!(e.code, ErrorCode::Denied | ErrorCode::Busy),
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn policy_probe_detects_reassignment_and_revocation() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), temp.path().into());
+    for (reply, changed) in [
+        (Outcome::Ok(json!({"revision":"r"})), false),
+        (Outcome::Ok(json!({"revision":"s"})), true),
+        (Outcome::error(ErrorCode::Busy, "Changed"), true),
+        (Outcome::error(ErrorCode::Denied, "Revoked"), true),
+        (Outcome::error(ErrorCode::Timeout, "Offline"), false),
+    ] {
+        fake.replies
+            .lock()
+            .unwrap()
+            .insert("server.fetch_catalog".into(), reply);
+        assert_eq!(policy_changed(&ctx, "source", "r", 104).await, changed);
+    }
+    assert_eq!(fake.calls.lock().unwrap()[0].params["catalog_offset"], 104);
+}
+
 #[derive(Default)]
 pub(super) struct Paired {
     pub name: String,
@@ -22,6 +59,13 @@ impl Paired {
         name: String,
         selected: Option<&offline::Offline>,
     ) -> Result<Self, ApiError> {
+        if dir
+            .join(format!("catalog-{source}.blocked"))
+            .try_exists()
+            .unwrap_or(true)
+        {
+            return Err(ratings::denied());
+        }
         let file = std::fs::File::open(dir.join(format!("catalog-{source}.json")))
             .map_err(|_| failed())?;
         let mut out = Self {
@@ -32,28 +76,52 @@ impl Paired {
         for line in BufReader::new(file).lines() {
             let page: CatalogPage =
                 serde_json::from_str(&line.map_err(|_| failed())?).map_err(|_| failed())?;
-            for mut track in page.songs {
-                if track.id.len() > 256 || track.id.is_empty() {
-                    return Err(failed());
-                }
-                track.id = format!("server:{}:{}", out.source, track.id);
-                if selected.is_some_and(|s| !s.saved.contains_key(&track.id)) {
-                    continue;
-                }
-                out.docs.push(Doc::new(
-                    &track.title,
-                    track.artist.as_deref().unwrap_or_default(),
-                    "",
-                    "",
-                    "",
-                    track.bpm,
-                    track.key.as_deref(),
-                ));
-                out.ids.insert(track.id.clone(), out.tracks.len());
-                out.tracks.push(track);
-            }
+            out.append(page.songs, selected)?;
         }
         Ok(out)
+    }
+    pub(super) fn preview(
+        source: String,
+        name: String,
+        tracks: Vec<CatalogTrack>,
+    ) -> Result<Self, ApiError> {
+        let mut out = Self {
+            source,
+            name,
+            ..Default::default()
+        };
+        out.append(tracks, None)?;
+        Ok(out)
+    }
+    fn append(
+        &mut self,
+        tracks: Vec<CatalogTrack>,
+        selected: Option<&offline::Offline>,
+    ) -> Result<(), ApiError> {
+        for mut track in tracks {
+            if track.id.len() > 256 || track.id.is_empty() {
+                return Err(failed());
+            }
+            track.id = format!("server:{}:{}", self.source, track.id);
+            if selected.is_some_and(|s| !s.saved.contains_key(&track.id)) {
+                continue;
+            }
+            self.docs.push(Doc::new(
+                &track.title,
+                track.artist.as_deref().unwrap_or_default(),
+                "",
+                "",
+                "",
+                track.bpm,
+                track.key.as_deref(),
+            ));
+            self.ids.insert(track.id.clone(), self.tracks.len());
+            self.tracks.push(track);
+        }
+        Ok(())
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
     }
     pub fn track(&self, id: &str) -> Option<&CatalogTrack> {
         self.ids.get(id).map(|&i| &self.tracks[i])
@@ -61,6 +129,8 @@ impl Paired {
     fn row(&self, i: usize) -> SongRow {
         let t = &self.tracks[i];
         SongRow {
+            rating: t.rating.clone().unwrap_or_else(|| "unrated".into()),
+            rating_source: t.rating_source.clone().unwrap_or_else(|| "default".into()),
             visibility: None,
             skip: t.skip,
             artist: t.artist.clone(),
@@ -98,7 +168,7 @@ impl Paired {
     pub fn song(&self, id: &str) -> Option<Value> {
         let track = self.track(id)?;
         Some(json!({
-            "id": track.id, "title": track.title, "path": "", "size": track.size,
+            "rating":track.rating.as_deref().unwrap_or("unrated"),"rating_source":track.rating_source.as_deref().unwrap_or("default"),"id": track.id, "title": track.title, "path": "", "size": track.size,
             "tags": { "title": track.title, "artist": track.artist },
             "cues": [],
             "preparation": { "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }
@@ -223,6 +293,10 @@ impl Paired {
 
 impl LibraryEngine {
     pub(super) fn replace_catalog(&mut self, ctx: &Ctx, remote: Paired) {
+        self.catalog_preview = false;
+        if !remote.source.is_empty() {
+            self.catalog_denied = false;
+        }
         self.paired = remote;
         self.paired.saved.extend(self.offline.saved.keys().cloned());
         self.compare_copies(ctx);
@@ -331,8 +405,8 @@ impl LibraryEngine {
             job.abort()
         }
         self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
         self.cached_pages = Default::default();
+        self.catalog_preview = false;
         self.paired = Default::default();
         ctx.announce(
             "library.changed",
@@ -345,29 +419,58 @@ impl LibraryEngine {
         let Some(name) = p["name"].as_str().map(str::to_owned) else {
             return Ok(Value::Null);
         };
+        self.watch_catalog(ctx, name, None);
+        Ok(Value::Null)
+    }
+    pub(super) fn watch_catalog(
+        &mut self,
+        ctx: &Ctx,
+        name: String,
+        mut completed: Option<(String, Value)>,
+    ) {
+        let generation = self.generation;
         let ctx = ctx.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         self.pending = Some(rx);
         self.refresh = Some(tokio::spawn(async move {
-            let mut delays = [0, 5, 30, 120].into_iter();
-            while let Some(delay) = delays.next() {
+            let mut delays = [0, 2, 5, 15, 30].into_iter();
+            let mut offline_published = false;
+            loop {
+                let delay = delays.next().unwrap_or(120);
                 tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
                 let Ok(source) = catalog::source(&ctx).await else {
                     continue;
                 };
-                let sync = catalog::sync(&ctx).await;
-                if sync.as_ref().is_ok_and(|(peer, _)| *peer != source) {
-                    continue;
+                let sync = match completed.take() {
+                    Some((id, info)) if id == source => Ok((id, info)),
+                    _ => catalog::sync_from(&ctx, source.clone(), Some((generation, &name))).await,
+                };
+                if let Err(error) = &sync {
+                    // Older servers invalidate every page revision during analysis.
+                    // Keep the authenticated preview only until the next page-one response.
+                    if error.code == ErrorCode::Busy {
+                        continue;
+                    }
+                    let denied = error.code == ErrorCode::Denied;
+                    let failure = json!({"generation":generation,"source":source,"failed":true,"denied":denied});
+                    ctx.ask("library", "publish_catalog", failure).await;
+                    if denied {
+                        // A parent can link this device while Library is open.
+                        continue;
+                    }
                 }
                 let scanning = sync.as_ref().is_ok_and(|(_, info)| {
                     info["revision"]
                         .as_str()
                         .is_some_and(|v| v.starts_with(catalog::SCANNING))
                 });
-                if scanning {
-                    delays = [30, 30, 30, 120].into_iter();
-                }
+                // The host may be paired before the very first scan is scheduled.
+                // Publish an empty generation, but keep checking with backoff.
+                let empty = sync.as_ref().is_ok_and(|(_, info)| info["total"] == 0);
                 let offline = sync.is_err();
+                if offline && offline_published {
+                    continue;
+                }
                 let saved = if offline {
                     Some(offline::Offline::load(&ctx))
                 } else {
@@ -390,16 +493,40 @@ impl LibraryEngine {
                     ctx.ask(
                         "library",
                         "publish_catalog",
-                        json!({"generation":generation}),
+                        json!({"generation":generation,"offline":offline}),
                     )
                     .await;
                 }
-                if !scanning {
-                    break;
+                offline_published = offline;
+                if !scanning && !offline && !empty {
+                    let Ok((remote_source, info)) = &sync else {
+                        continue;
+                    };
+                    let Some(revision) = info["revision"]
+                        .as_str()
+                        .filter(|r| r.contains("-profile-"))
+                    else {
+                        break;
+                    };
+                    let Some(total) = info["total"].as_u64() else {
+                        break;
+                    };
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                        if policy_changed(&ctx, remote_source, revision, total).await {
+                            let _ = std::fs::write(
+                                ctx.data_dir()
+                                    .join(format!("catalog-{remote_source}.blocked")),
+                                [],
+                            );
+                            ctx.ask("library","publish_catalog",json!({"generation":generation,"source":remote_source,"failed":true,"denied":true})).await;
+                            delays = [0, 2, 5, 15, 30].into_iter();
+                            break;
+                        }
+                    }
                 }
             }
         }));
-        Ok(Value::Null)
     }
 }
 

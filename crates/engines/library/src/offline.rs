@@ -93,7 +93,11 @@ impl LibraryEngine {
                 }
                 Ok(Value::Null)
             }
-            "download_path" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="player") => {
+            "download_path" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="player") =>
+            {
+                if self.catalog_denied || (self.generation > 0 && self.paired.track(id).is_none()) {
+                    return Err(ratings::denied());
+                }
                 Ok(json!(cache.saved_path(ctx, id)))
             }
             "download_finished" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library") =>

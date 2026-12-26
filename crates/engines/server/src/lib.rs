@@ -32,6 +32,8 @@ mod partner_send;
 mod stream_variant;
 
 mod playlist_backup;
+mod podcast_state;
+mod profile_media;
 mod web_ca;
 mod web_grants;
 mod web_server;
@@ -120,6 +122,7 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    catalog_generation: std::sync::Arc<()>,
     media: transport::media::Media,
 
     playlist_transfers: playlist_backup::Transfers,
@@ -199,7 +202,10 @@ impl Server {
             ..Self::default()
         }
     }
-    fn attach_catalog(&self, ctx: &Ctx) {
+    fn attach_catalog(&mut self, ctx: &Ctx) {
+        // Invalidate startup retries on a new pairing, disconnect or role change.
+        self.catalog_generation = std::sync::Arc::new(());
+        let generation = std::sync::Arc::downgrade(&self.catalog_generation);
         let params = if self.host {
             json!({"host":discovery::name(ctx)})
         } else if self.peer.is_some() {
@@ -209,7 +215,22 @@ impl Server {
         };
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            ctx.ask("library", "attach_catalog", params).await;
+            for delay in [0, 100, 500, 1500, 5000, 15000] {
+                if delay > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                if generation.upgrade().is_none() {
+                    break;
+                }
+                match ctx.ask("library", "attach_catalog", &params).await {
+                    Outcome::Error(e)
+                        if matches!(e.code, ErrorCode::NotInstalled | ErrorCode::Busy) =>
+                    {
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
         });
     }
     fn registry(&mut self) -> Result<&mut auth::Auth> {
@@ -455,7 +476,9 @@ impl Server {
                 && reply["admin_set"].is_boolean()
             {
                 value = reply["admin_set"].clone();
-                if reply["admin"] == false {
+                if reply["admin"] == true {
+                    self.sessions.insert(peer.device.clone());
+                } else {
                     self.sessions.remove(&peer.device);
                 }
             }
@@ -497,6 +520,19 @@ impl Server {
             } else {
                 self.registry()?.register(public, name, now())?
             };
+            // The registry has authenticated a new controller. Do not expose its library
+            // until Remote has durably attached a restricted device profile.
+            if let Outcome::Error(e) = ctx
+                .ask(
+                    "remote",
+                    "profile_dispatch",
+                    json!({"method":"restrict_pair","device":device,"name":name,"params":{}}),
+                )
+                .await
+            {
+                self.registry()?.revoke(&device)?;
+                return Err(e);
+            }
             let has = self.server_key_status(ctx).await;
             return Ok(
                 json!({"device":device,"name":discovery::name(ctx),"admin_set":ctx.data_dir().join("admin.phc").exists(),"has_acoustid_key":has}),
@@ -519,7 +555,8 @@ impl Server {
             && (!matches!(
                 config["remote"]["mode"].as_str(),
                 Some("manual" | "direct" | "tailscale" | "tunnel")
-            ) || (!renewing && !matches!(method, "sync" | "stream" | "bookshelf")))
+            ) || (!renewing
+                && !matches!(method, "sync" | "stream" | "bookshelf" | "podcast_state")))
         {
             return Err(denied());
         }
@@ -543,7 +580,18 @@ impl Server {
             } else {
                 None
             };
-            return registry.renew(&device, token, now());
+            let result = registry.renew(&device, token, now())?;
+            if result["renewed"] == true && Self::has_household(ctx)? {
+                ok(ctx
+                    .ask(
+                        "remote",
+                        "profile_dispatch",
+                        json!({"method":"handshake","device":device,"params":{}}),
+                    )
+                    .await)?;
+                self.refresh_authority(ctx, &device).await?;
+            }
+            return Ok(result);
         }
         let grant = config["companion"].get(&device);
         if method == "companion" {
@@ -554,6 +602,18 @@ impl Server {
         }
         if grant.is_some() {
             return Err(denied());
+        }
+        if matches!(
+            method,
+            "ui_session"
+                | "admin_status"
+                | "profile_call"
+                | "offer_key"
+                | "shared_keys"
+                | "key_status"
+        ) || (method == "genius_request" && p["method"] == "setup")
+        {
+            self.refresh_authority(ctx, &device).await?;
         }
         if method == "ui_session" {
             return self.issue_view(ctx, device, peer.ip()).await;
@@ -568,6 +628,31 @@ impl Server {
                 String::new()
             };
             return self.uploads.receive(ctx, &device, &name, p).await;
+        }
+        if method == "profile_call" {
+            if !local || self.registry()?.controller(&device)?.is_none() {
+                return Err(denied());
+            }
+            let name = self.registry()?.device_name(&device)?;
+            let method = p["method"].as_str().ok_or_else(bad)?;
+            if !(method == "profiles"
+                || method.starts_with("profile_")
+                || matches!(
+                    method,
+                    "borders"
+                        | "requests"
+                        | "share_items"
+                        | "share_request"
+                        | "share_grant"
+                        | "share_decline"
+                        | "share_grants"
+                        | "share_revoke"
+                ))
+                || method == "profile_dispatch"
+            {
+                return Err(denied());
+            }
+            return ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"params":p["params"],"device":device,"name":name,"ip":peer.ip(),"admin":self.sessions.contains(&device)})).await);
         }
         if method == "admin_status" {
             if !local {
@@ -593,9 +678,13 @@ impl Server {
                 return Err(denied());
             }
             return if method == "playlist_backup" {
-                self.playlist_transfers.accept(ctx, &device, &p)
+                let ack = self.playlist_transfers.accept(ctx, &device, &p)?;
+                if ack["changed"].is_boolean() {
+                    Self::register_snapshot(ctx, &device).await?;
+                }
+                Ok(ack)
             } else {
-                self.device_playlists(ctx, Some(&device), &p)
+                self.device_playlists(ctx, Some(&device), &p).await
             };
         }
         if method == "backup_audio" {
@@ -607,6 +696,12 @@ impl Server {
             }
             let name = self.registry()?.device_name(&device)?;
             return music_upload::blocks::receive(ctx, &device, &name, p).await;
+        }
+        if method == "podcast_state" {
+            if !self.host || (role.is_some() && !self.registry()?.controller_media(&device)?) {
+                return Err(denied());
+            }
+            return podcast_state::handle(ctx, &device, &p).await;
         }
         if method == "bookshelf" {
             if !self.host
@@ -620,7 +715,38 @@ impl Server {
             }
             let mut query = p.clone();
             query["device"] = json!(device);
-            return ok(ctx.ask("bookshelf", "share", query).await);
+            let identity = profile_identity(ctx, &device, &p).await?;
+            query["profile"] = identity["profile"].clone();
+            query["view_profile"] = identity["view_profile"].clone();
+            // A legacy Bookshelf cannot handle rated operations. Never let it serve
+            // an unrestricted chapter to a profile it knows nothing about.
+            query["_limits"] = identity["limits"].clone();
+            query["_ratings"] = Value::Null;
+            if !identity.is_null() && identity["limits"]["no_profiles"] != true {
+                if !identity["limits"].is_object() {
+                    return Err(denied());
+                }
+                query["op"] = json!(format!("rated_{}", p["op"].as_str().ok_or_else(bad)?));
+                query["_ratings"] = ok(ctx.ask("library", "book_ratings", json!({})).await)?;
+                if !query["_ratings"].is_object() {
+                    return Err(denied());
+                }
+            }
+            if p["op"] == "progress" && query["view_profile"] != query["profile"] {
+                return Err(denied());
+            }
+            let hidden = identity["hidden"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if hidden.contains(&p["id"]) {
+                return Err(denied());
+            }
+            let mut result = ok(ctx.ask("bookshelf", "share", query).await)?;
+            if let Some(books) = result["books"].as_array_mut() {
+                books.retain(|b| !hidden.contains(&b["id"]))
+            }
+            return Ok(result);
         }
         if role.is_some() {
             match method {
@@ -634,9 +760,10 @@ impl Server {
                 "sync" | "stream" if self.registry()?.controller_media(&device)? => {
                     // Only share the direct endpoint, never other routes or settings.
                     if method == "stream" {
-                        return stream(ctx, p).await;
+                        return stream_for(ctx, p, profile_limits(ctx, &device).await?).await;
                     }
-                    let mut page = sync_page(ctx, parse(p)?).await?;
+                    let mut page =
+                        sync_for(ctx, parse(p)?, profile_limits(ctx, &device).await?).await?;
                     if let Some(fields) = page.as_object_mut() {
                         fields.remove("remote");
                         fields.insert(
@@ -667,13 +794,23 @@ impl Server {
             if !local {
                 return Err(denied());
             }
-            return ok(ctx
+            let method = p["method"].as_str().ok_or_else(bad)?;
+            let guard = profile_media::Guard::check(
+                ctx,
+                &device,
+                p["engine"].as_str().ok_or_else(bad)?,
+                method,
+                &p["params"],
+            )
+            .await?;
+            let out = ok(ctx
                 .ask(
                     "remote",
                     "apply_control",
                     json!({"ip":peer.ip(),"command":p,"controller":role.is_some()}),
                 )
-                .await);
+                .await)?;
+            return guard.project(ctx, method, out).await;
         }
         if method == "command_next" {
             if !local {
@@ -682,7 +819,7 @@ impl Server {
             return Ok(self.commands.next(&device));
         }
         match method {
-            "sync" => sync_page(ctx, parse(p)?).await,
+            "sync" => sync_for(ctx, parse(p)?, profile_limits(ctx, &device).await?).await,
             "has_songs" => {
                 let ids = p["ids"]
                     .as_array()
@@ -691,14 +828,24 @@ impl Server {
                 if role.is_some() && !self.registry()?.controller_media(&device)? {
                     return Ok(json!(vec![false; ids.len()]));
                 }
-                ok(ctx.ask("library", "has_songs", p).await)
+                let limits = profile_limits(ctx, &device).await?;
+                ok(ctx
+                    .ask("library", "has_songs", json!({"ids":ids,"_limits":limits}))
+                    .await)
             }
-            "has_song" => match ctx.ask("library", "song", json!({"id":p["id"]})).await {
+            "has_song" => match ctx
+                .ask(
+                    "library",
+                    "song",
+                    json!({"id":p["id"],"_limits":profile_limits(ctx,&device).await?}),
+                )
+                .await
+            {
                 Outcome::Ok(_) => Ok(json!(true)),
                 Outcome::Error(e) if e.code == ErrorCode::NotFound => Ok(json!(false)),
                 Outcome::Error(e) => Err(e),
             },
-            "stream" => stream(ctx, p).await,
+            "stream" => stream_for(ctx, p, profile_limits(ctx, &device).await?).await,
             "genius_request" => {
                 let method = p["method"].as_str().ok_or_else(bad)?;
                 if method == "setup" {
@@ -737,6 +884,30 @@ impl Server {
             _ => Err(denied()),
         }
     }
+    fn has_household(ctx: &Ctx) -> Result<bool> {
+        ctx.data_dir()
+            .parent()
+            .ok_or_else(failed)?
+            .join("remote/household.json")
+            .try_exists()
+            .map_err(|_| failed())
+    }
+    async fn refresh_authority(&mut self, ctx: &Ctx, device: &str) -> Result<bool> {
+        if Self::has_household(ctx)? {
+            self.sessions.remove(device);
+            let status = ok(ctx
+                .ask(
+                    "remote",
+                    "profile_dispatch",
+                    json!({"method":"admin_authority","device":device,"params":{}}),
+                )
+                .await)?;
+            if status["linked"] == true && status["admin"] == true {
+                self.sessions.insert(device.into());
+            }
+        }
+        Ok(self.sessions.contains(device))
+    }
     async fn admin_action(
         &mut self,
         ctx: &Ctx,
@@ -747,6 +918,17 @@ impl Server {
     ) -> Result<Value> {
         match m {
             "admin_claim" => {
+                // Once household profiles exist, only the local server may bootstrap admin.
+                if ctx
+                    .data_dir()
+                    .parent()
+                    .ok_or_else(failed)?
+                    .join("remote/household.json")
+                    .try_exists()
+                    .map_err(|_| failed())?
+                {
+                    return Err(denied());
+                }
                 if ctx
                     .data_dir()
                     .join("admin.phc")
@@ -763,19 +945,26 @@ impl Server {
             "admin_unlock" => {
                 self.admin
                     .check(&ctx.data_dir(), ip, &parse::<Admin>(p)?.password, now())?;
+                let name = self.registry()?.device_name(device)?;
+                ok(ctx.ask("remote","profile_dispatch",json!({"method":"unlock_pair","device":device,"name":name,"admin":true,"params":{}})).await)?;
                 self.sessions.insert(device.into());
                 return Ok(Value::Null);
             }
-            "admin"
-                if self.registry()?.controller(device)?.as_deref() == Some("admin")
-                    || self.sessions.contains(device) => {}
+            "admin" => {
+                if !self.refresh_authority(ctx, device).await?
+                    && (Self::has_household(ctx)?
+                        || self.registry()?.controller(device)?.as_deref() != Some("admin"))
+                {
+                    return Err(denied());
+                }
+            }
             _ => return Err(denied()),
         }
         let engine = p["engine"].as_str().ok_or_else(bad)?;
         let method = p["method"].as_str().ok_or_else(bad)?;
         let params = p["params"].clone();
         match (engine, method) {
-            ("server", "devices" | "revoke" | "set_role" | "backups" | "backup_now") => {
+            ("server", "devices" | "revoke" | "backups" | "backup_now") => {
                 self.manage(method, params)
             }
             ("core", "settings.get" | "settings.set")
@@ -866,6 +1055,17 @@ impl Server {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
+        if m == "podcast_state" {
+            if caller != "podcasts"
+                && !matches!(&r.origin,Origin::Addon{id} if id.as_str()=="podcasts")
+            {
+                return Err(denied());
+            }
+            if self.host {
+                return podcast_state::handle(ctx, "host", &p).await;
+            }
+            return self.send(ctx, m, p).await;
+        }
         if m == "bookshelf" {
             use sha2::{Digest, Sha256};
             let player = caller == "player" && p["op"] == "read";
@@ -924,10 +1124,49 @@ impl Server {
         if m == "web_admin" && caller == "server" && self.host {
             let device = p["device"].as_str().ok_or_else(denied)?.to_owned();
             let ip: IpAddr = parse(p["ip"].clone())?;
-            if !self.web_unlocked(&device)? || !discovery::same_lan(ip) {
+            if !self.web_unlocked(ctx, &device).await? || !discovery::same_lan(ip) {
                 return Err(denied());
             }
+            if p["engine"] == "server" && p["method"] == "web_authority" {
+                return Ok(json!(true));
+            }
+            if p["engine"] == "remote"
+                && p["method"].as_str().is_some_and(web_server::admin_profile)
+            {
+                let name = self.registry()?.device_name(&device)?;
+                return ok(ctx.ask("remote","profile_dispatch",json!({"method":p["method"],"params":p["params"],"device":device,"ip":ip,"name":name,"local":ip.is_loopback(),"server":!self.desktop && ip.is_loopback(),"admin":true})).await);
+            }
             return self.admin_action(ctx, &device, ip, "admin", p).await;
+        }
+        if m == "profile_call" {
+            if caller != "remote" {
+                return Err(denied());
+            }
+            if self.host {
+                return Ok(
+                    json!({"local":true,"server":!self.desktop,"name":discovery::name(ctx)}),
+                );
+            }
+            let peer = self.peer.as_ref().ok_or_else(denied)?;
+            if !lan(peer.address.ip()) {
+                return Err(denied());
+            }
+            let relink = matches!(
+                p["method"].as_str(),
+                Some("profile_link" | "profile_unlink")
+            );
+            let packet = auth::sign(
+                self.key.as_ref().ok_or_else(denied)?,
+                &peer.device,
+                m,
+                p,
+                now(),
+            );
+            let reply = transport::send(peer.address, &peer.certificate, packet).await?;
+            if relink {
+                self.attach_catalog(ctx);
+            }
+            return Ok(json!({"reply":reply}));
         }
         if m == "incoming" && caller == "server" && self.host {
             let addr: SocketAddr = parse(p["peer"].clone())?;
@@ -949,6 +1188,7 @@ impl Server {
                             | "admin"
                             | "admin_claim"
                             | "admin_unlock"
+                            | "profile_call"
                             | "admin_status"
                             | "ui_session"
                             | "stream"
@@ -1232,6 +1472,7 @@ impl Server {
                 if result["renewed"] != true {
                     return Err(denied());
                 }
+                self.admin_status = None;
                 self.attach_catalog(ctx);
                 Ok(result)
             }
@@ -1251,7 +1492,7 @@ impl Server {
                 Ok(Value::Null)
             }
             "upload_song" if !self.host => self.upload_song(ctx, parse(p)?).await,
-            "device_playlists" if self.host => self.device_playlists(ctx, None, &p),
+            "device_playlists" if self.host => self.device_playlists(ctx, None, &p).await,
             "device_playlists" => self.send(ctx, m, p).await,
             "uploads" if self.host => music_upload::list(ctx, parse(p)?),
             "delete_upload" if self.host => music_upload::delete(ctx, parse(p)?).await,
@@ -1377,17 +1618,18 @@ impl Server {
     }
 }
 async fn sync_page(ctx: &Ctx, params: Sync) -> Result<Value> {
+    sync_for(ctx, params, Value::Null).await
+}
+async fn sync_for(ctx: &Ctx, params: Sync, limits: Value) -> Result<Value> {
     let mut result =
         json!({"since":params.since,"time":now(),"remote":ctx.settings().get()["remote"]});
     if let Some(offset) = params.catalog_offset {
         // Keep a typed allowlist at the network boundary too.
-        let rows = ok(ctx
-            .ask(
-                "library",
-                "share_catalog",
-                json!({"offset":offset,"revision":params.catalog_revision,"digest":params.catalog_digest}),
-            )
-            .await)?;
+        let mut query = json!({"offset":offset,"revision":params.catalog_revision,"digest":params.catalog_digest});
+        if !limits.is_null() {
+            query["_limits"] = limits;
+        }
+        let rows = ok(ctx.ask("library", "share_catalog", query).await)?;
         let page: CatalogPage = serde_json::from_value(rows).map_err(|_| failed())?;
         result["catalog"] = json!(page);
     }
@@ -1401,8 +1643,13 @@ fn relay(ctx: &Ctx) {
     });
 }
 async fn stream(ctx: &Ctx, p: Value) -> Result<Value> {
+    stream_for(ctx, p, Value::Null).await
+}
+async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Value> {
     let id = p["id"].as_str().ok_or_else(bad)?;
-    let mut song = ok(ctx.ask("library", "song", json!({"id":id})).await)?;
+    let mut song = ok(ctx
+        .ask("library", "song", json!({"id":id,"_limits":limits}))
+        .await)?;
     let limit = p["bytes"].as_u64().unwrap_or(262144).clamp(16384, 262144);
     if p["playback"] != true || p["sha256"] == true {
         return stream_song(song, p, limit).await;
@@ -1481,6 +1728,7 @@ impl Engine for Server {
                 "upload_result",
                 "backup_audio",
                 "bookshelf",
+                "podcast_state",
                 "uploads",
                 "delete_upload",
                 "web_status",
@@ -1564,6 +1812,7 @@ impl Engine for Server {
                 "set_lan",
                 "allow_companion",
                 "accept_commands",
+                "profile_call",
                 "incoming",
                 "catalog_source",
                 "fetch_catalog",
@@ -1575,6 +1824,19 @@ impl Engine for Server {
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
+                if m == "profile_call" {
+                    s.allowed = vec![OriginKind::Engine];
+                }
+                if m == "podcast_state" {
+                    s.allowed = vec![OriginKind::Engine, OriginKind::Addon];
+                    s.permission = Some("library.read".into());
+                    s.addon_doc = Some(AddonDoc {
+                        params: json!({"type":"object"}),
+                        reply: json!({"type":"object"}),
+                        params_example: json!({}),
+                        reply_example: json!({"owner":"profile","progress":{}}),
+                    });
+                }
                 if m == "bookshelf" {
                     s.allowed = vec![OriginKind::Engine, OriginKind::Addon];
                     s.permission = Some("library.read".into());
@@ -1685,6 +1947,7 @@ impl Engine for Server {
         }
     }
     async fn stop(&mut self) {
+        self.catalog_generation = std::sync::Arc::new(());
         self.media = Default::default();
         #[cfg(not(target_os = "android"))]
         {
@@ -1700,6 +1963,34 @@ impl Engine for Server {
         self.listener = None;
         self.key = None
     }
+}
+async fn profile_identity(ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {
+    match ctx
+        .ask(
+            "remote",
+            "profile_dispatch",
+            json!({"method":"identity","device":device,"params":{"as_profile":p["as_profile"]}}),
+        )
+        .await
+    {
+        Outcome::Error(e) if e.code == ErrorCode::NotInstalled && p["as_profile"].is_null() => {
+            if ctx
+                .data_dir()
+                .parent()
+                .ok_or_else(failed)?
+                .join("remote/household.json")
+                .try_exists()
+                .map_err(|_| failed())?
+            {
+                return Err(denied());
+            }
+            Ok(Value::Null)
+        }
+        other => ok(other),
+    }
+}
+async fn profile_limits(ctx: &Ctx, device: &str) -> Result<Value> {
+    Ok(profile_identity(ctx, device, &Value::Null).await?["limits"].clone())
 }
 #[cfg(test)]
 mod tests;

@@ -29,7 +29,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByRole('button', { name: 'Add music and import' }).click()
   await page.getByRole('menuitem', { name: 'Add music folder' }).click()
   await page.getByLabel('Folder on this computer or server').fill(dir)
-  await page.getByRole('dialog').getByRole('button', { name: 'Add folder' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByText('Test Artist - First Tone').first()).toBeVisible()
 
   // Play now queues the visible list, so the player bar shows the song and Next works.

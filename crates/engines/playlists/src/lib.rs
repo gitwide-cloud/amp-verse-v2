@@ -704,6 +704,20 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
     Ok(json!(saved))
 }
 async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
+    if let Some(owner) = req.params.get("as_profile").filter(|v| !v.is_null()) {
+        if !matches!(req.origin, Origin::LocalUi) || req.method != "list" {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "You can only browse another profile's lists.",
+            ));
+        }
+        let mut items = ask(ctx, "remote", "share_items", json!({"from_profile":owner})).await?;
+        items
+            .as_array_mut()
+            .ok_or_else(failed)?
+            .retain(|row| matches!(row["kind"].as_str(), Some("playlist" | "crate")));
+        return Ok(items);
+    }
     if matches!(req.method.as_str(), "preview_source" | "import_source") {
         return source::handle(ctx, &req).await;
     }

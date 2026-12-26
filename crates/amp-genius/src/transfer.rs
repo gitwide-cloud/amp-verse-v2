@@ -316,8 +316,11 @@ pub(super) async fn phone(
     forward(ctx, "analyze", p.clone()).await?;
     // Running is transient. Publish progress without modifying the preparation
     // file twice or leaving it marked running after a phone restart.
-    for _ in 0..600 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    // A short analysis may finish before the first one-second interval.
+    for poll in 0..=600 {
+        if poll != 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
         let v = forward(
             ctx,
             "result",

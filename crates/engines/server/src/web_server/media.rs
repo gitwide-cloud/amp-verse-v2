@@ -12,8 +12,17 @@ use serde_json::{Value, json};
 use std::{io, path::Path};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-pub(super) async fn serve(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> Response {
-    let mut response = match lookup(ctx, uri, headers).await {
+#[cfg(test)]
+async fn serve(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> Response {
+    serve_for(ctx, uri, headers, Value::Null).await
+}
+pub(super) async fn serve_for(
+    ctx: &Ctx,
+    uri: &Uri,
+    headers: &HeaderMap,
+    limits: Value,
+) -> Response {
+    let mut response = match lookup(ctx, uri, headers, limits).await {
         Ok(response) => response,
         Err(code) => code.into_response(),
     };
@@ -29,7 +38,12 @@ pub(super) async fn serve(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> Response
     response
 }
 
-async fn lookup(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> Result<Response, StatusCode> {
+async fn lookup(
+    ctx: &Ctx,
+    uri: &Uri,
+    headers: &HeaderMap,
+    limits: Value,
+) -> Result<Response, StatusCode> {
     let tail = uri
         .path()
         .strip_prefix("/media/")
@@ -43,6 +57,10 @@ async fn lookup(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> Result<Response, S
     {
         return Err(StatusCode::NOT_FOUND);
     }
+    let mut params = json!({"id":id});
+    if !limits.is_null() {
+        params["_limits"] = limits;
+    }
     let query = uri.query().unwrap_or_default();
     if artwork.is_some() {
         let size = match query {
@@ -53,10 +71,8 @@ async fn lookup(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> Result<Response, S
                 .filter(|n| (1..=1024).contains(n))
                 .ok_or(StatusCode::BAD_REQUEST)?,
         };
-        let Outcome::Ok(Value::String(url)) = ctx
-            .ask("library", "artwork", json!({"id":id,"size":size}))
-            .await
-        else {
+        params["size"] = json!(size);
+        let Outcome::Ok(Value::String(url)) = ctx.ask("library", "artwork", params).await else {
             return Err(StatusCode::NOT_FOUND);
         };
         let png = url
@@ -69,7 +85,7 @@ async fn lookup(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> Result<Response, S
     if !matches!(query, "" | "format=original" | "format=aac") {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let Outcome::Ok(song) = ctx.ask("library", "song", json!({"id":id})).await else {
+    let Outcome::Ok(song) = ctx.ask("library", "song", params).await else {
         return Err(StatusCode::NOT_FOUND);
     };
     let path = Path::new(song["path"].as_str().ok_or(StatusCode::NOT_FOUND)?);

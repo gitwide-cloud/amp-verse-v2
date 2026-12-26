@@ -2,6 +2,16 @@
 
 Read this with [ENGINE_API.md](ENGINE_API.md) and the linked issues. The decisions below reflect Pedro's latest instructions. Treat prospective features as design guidance. Check the active build's manifest before showing an action.
 
+## Household profiles in development (#301 and #303)
+
+These controls are being tested before signing. Refresh the profile list after each change. Never ask the phone to assert its device ID, role or admin status.
+
+- New LAN and VPN controller pairings start with a private restricted profile. An authenticated server admin password unlock promotes the linked profile to admin. Password rotation alone preserves admin status. Only the local server admin can reassign a role. Show `pending` changes until the next authenticated Remote Sync handshake, with immediate denial of privileged actions while demotion is pending. An admin unlock applies to the profile and thus its linked devices.
+- In Remote after pairing, call `remote.profiles {}`. Each row has `id, name, color, avatar_letter, visibility, me, can_view, role, child, counts, unlisted_count`. Linked device details, parents and limits can be absent. The row with `me: true` and `this_device: true` is the linked profile. Only `manage: true` permits parental controls. A redacted devices array is empty. Viewing another person does not relink the device.
+- Link with `remote.profile_link {profile, password?}`. Clear the password field on completion. Successful linking starts a new catalog fetch. Offer Sync for retries. Do not cache passwords or show a successful link after a denial.
+- Server admin creates a profile with `remote.profile_create {name, child, color?}` returning `{id}`. Creating a child starts at All ages with unrated items off. The Remote screen in #310 uses `profile_set_parents {profile, parents: string[], child}` for both toggling child status and changing parents and `profile_set_limits {profile, max_rating, allow_unrated}`. Use `all`, `teen`, `explicit` or `adult`. Only show these controls on the server admin page.
+- Use `playlists.list {as_profile}` or `remote.share_items {from_profile}`. Unlisted entries expose only id, name, kind and requested. Send `remote.share_request {kind,id,from_profile}` without a message. Owners call `remote.requests {status:"pending"}`, then `share_grant` or `share_decline` with the request ID in `{request}`. Refresh on completion. Private entries must stay hidden.
+
 ## What changed
 
 - Alpha 47, #213. In Addons.svelte, exclude `server` from `builtIn`. The client engine exists even when hosting is absent. Use `addons.list` for installation state. Offer Get when absent, Enable after explicit grants, and Open when running. Open calls `addons.open_server {}` to focus the desktop launcher. See ENGINE_API.md for the permission sequence. Test with a fresh desktop profile and verify that viewing the card leaves LAN sharing off.

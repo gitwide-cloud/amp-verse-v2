@@ -252,7 +252,13 @@ impl Site {
             return forbidden();
         };
         if path.starts_with("/media/") {
-            return media::serve(&self.ctx, &parts.uri, h).await;
+            let Some(s) = self.session(&cookie, ip) else {
+                return forbidden();
+            };
+            let Ok(limits) = profile_limits(&self.ctx, &s.device).await else {
+                return forbidden();
+            };
+            return media::serve_for(&self.ctx, &parts.uri, h, limits).await;
         }
         if retire {
             if cookie.starts_with("browser:") {
@@ -313,7 +319,8 @@ impl Site {
                 }=>{
                     match event{
                         Ok(event) if event_allowed(&event.topic,&topics) && (!cookie.starts_with("browser:") || event.topic=="library.changed")=>{
-                            if self.session(cookie,ip).is_none(){break}
+                            let Some(session)=self.session(cookie,ip) else{break};
+                            if !matches!(event.topic.as_str(),"library.changed"|"playlists.changed"|"player.position") && !matches!(profile_limits(&self.ctx,&session.device).await,Ok(v) if v.is_null() || v["admin"]==true){continue}
                             let Ok(data)=serde_json::to_string(&Envelope::Announcement(public_event(event))) else{break};
                             if ws.send(Message::Text(data.into())).await.is_err(){break}
                         }
@@ -373,8 +380,17 @@ impl Site {
             return Outcome::Ok(json!({"done":true}));
         }
         if (engine, method) == ("server", "remote_status") {
+            // The ticket only caps privileges. The household role can change while open.
+            let admin = s.admin && !s.browser && matches!(
+                self.ctx.ask(
+                    "server",
+                    "web_admin",
+                    json!({"device":s.device,"ip":ip,"engine":"server","method":"web_authority","params":{}}),
+                ).await,
+                Outcome::Ok(Value::Bool(true))
+            );
             return Outcome::Ok(
-                json!({"host":true,"paired":true,"admin":s.admin,"name":discovery::name(&self.ctx),"admin_set":self.ctx.data_dir().join(PASSWORD_FILE).exists()}),
+                json!({"host":true,"paired":true,"admin":admin,"name":discovery::name(&self.ctx),"admin_set":self.ctx.data_dir().join(PASSWORD_FILE).exists()}),
             );
         }
         if s.browser
@@ -388,20 +404,49 @@ impl Site {
             return Outcome::Error(denied());
         }
         if member_allowed(engine, method) {
+            let guard = if engine == "library" {
+                None
+            } else {
+                match profile_media::Guard::check(&self.ctx, &s.device, engine, method, &req.params)
+                    .await
+                {
+                    Ok(g) => Some(g),
+                    Err(e) => return Outcome::Error(e),
+                }
+            };
             // Preserve the existing controller checks and Remote's narrow playback
             // method list. Native files and credentials are never parameters here.
             if matches!(engine, "dj" | "dj.ai") || (engine == "player" && method != "set_queue") {
-                return self.ctx.ask("remote","apply_control",json!({"ip":ip,"controller":true,"command":{"engine":engine,"method":method,"params":req.params}})).await;
+                let result=self.ctx.ask("remote","apply_control",json!({"ip":ip,"controller":true,"command":{"engine":engine,"method":method,"params":req.params}})).await;
+                return profile_media::project(&self.ctx, guard, method, result).await;
             }
-            let mut result = self.ctx.ask(engine, method, req.params).await;
+            let mut params = req.params;
+            if engine == "library" {
+                let limits = match profile_limits(&self.ctx, &s.device).await {
+                    Ok(v) => v,
+                    Err(e) => return Outcome::Error(e),
+                };
+                if params.is_null() {
+                    params = json!({});
+                }
+                let Some(fields) = params.as_object_mut() else {
+                    return Outcome::Error(bad());
+                };
+                fields.insert("_limits".into(), limits);
+            }
+            let mut result = self.ctx.ask(engine, method, params).await;
             if (engine, method) == ("library", "song")
                 && let Outcome::Ok(Value::Object(song)) = &mut result
             {
                 song.insert("path".into(), Value::String(String::new()));
             }
-            return result;
+            return profile_media::project(&self.ctx, guard, method, result).await;
         }
-        if s.admin && admin_allowed(engine, method, &req.params) {
+        if s.admin
+            && !s.browser
+            && admin_allowed(engine, method, &req.params)
+            && (method != "profile_set_role" || ip.is_loopback())
+        {
             return self.ctx.ask("server","web_admin",json!({"device":s.device,"ip":ip,"engine":engine,"method":method,"params":req.params})).await;
         }
         Outcome::Error(denied())
@@ -512,7 +557,27 @@ fn member_allowed(engine: &str, method: &str) -> bool {
             )
     )
 }
+pub(super) fn admin_profile(method: &str) -> bool {
+    matches!(
+        method,
+        "profiles"
+            | "profile_capabilities"
+            | "profile_create"
+            | "profile_link"
+            | "profile_unlink"
+            | "profile_rename"
+            | "profile_set_parents"
+            | "profile_set_child"
+            | "profile_set_limits"
+            | "profile_set_role"
+            | "profile_reset_password"
+            | "profile_remove"
+    )
+}
 fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
+    if engine == "remote" {
+        return admin_profile(method);
+    }
     if engine == "core" && !matches!(params["engine"].as_str(), Some("ui" | "player")) {
         return false;
     }
@@ -525,10 +590,9 @@ fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
     )
 }
 impl Server {
-    pub(super) fn web_unlocked(&mut self, device: &str) -> Result<bool> {
-        // A persistent controller role is not an active password session.
+    pub(super) async fn web_unlocked(&mut self, ctx: &Ctx, device: &str) -> Result<bool> {
         self.registry()?.controller(device)?.ok_or_else(denied)?;
-        Ok(self.sessions.contains(device))
+        self.refresh_authority(ctx, device).await
     }
     pub(super) async fn issue_view(
         &mut self,
@@ -545,7 +609,7 @@ impl Server {
         }
         // Only registered LAN controllers have passwordless control rights.
         // A sync partner cannot escalate those rights by opening a web view.
-        let admin = self.web_unlocked(&device)?;
+        let admin = self.web_unlocked(ctx, &device).await?;
         self.ensure_gateway(ctx).await?;
         self.web
             .as_ref()
@@ -619,6 +683,9 @@ fn playback_session_never_gives_administration() {
     for (engine, method) in [
         ("server", "incoming"),
         ("server", "set_desktop_keys"),
+        ("server", "admin_claim"),
+        ("server", "set_admin_password"),
+        ("server", "set_role"),
         ("server", "offer_key"),
         ("genius", "setup"),
         ("genius", "key_exchange"),
@@ -855,7 +922,46 @@ async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
     let control = fake.calls.lock().unwrap().pop().unwrap();
     assert_eq!(control.params["controller"], true);
     assert_eq!(control.params["command"]["method"], "play_next");
+    assert_eq!(
+        fake.calls.lock().unwrap().pop().unwrap().method,
+        "profile_dispatch"
+    );
     session.admin = true;
+    let lan: IpAddr = "192.168.1.21".parse().unwrap();
+    assert!(denied(
+        site.dispatch(&session, req("remote", "profile_set_role"), lan)
+            .await
+    ));
+    assert!(fake.calls.lock().unwrap().is_empty());
+    for current in [true, false] {
+        fake.replies.lock().unwrap().insert(
+            "server.web_admin".into(),
+            if current {
+                Outcome::Ok(json!(true))
+            } else {
+                Outcome::error(ErrorCode::Denied, "Demoted")
+            },
+        );
+        let Outcome::Ok(status) = site
+            .dispatch(&session, req("server", "remote_status"), ip)
+            .await
+        else {
+            panic!("status unavailable")
+        };
+        assert_eq!(status["admin"], current);
+        assert_eq!(
+            fake.calls.lock().unwrap().pop().unwrap().params["method"],
+            "web_authority"
+        );
+    }
+    assert!(denied(
+        site.dispatch(&session, req("addons", "app_check"), ip)
+            .await
+    ));
+    assert_eq!(
+        fake.calls.lock().unwrap().pop().unwrap().params["method"],
+        "app_check"
+    );
     fake.replies
         .lock()
         .unwrap()

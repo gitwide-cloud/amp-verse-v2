@@ -26,6 +26,7 @@ mod network;
 mod offline;
 mod organize;
 mod paired;
+mod ratings;
 mod scans;
 mod tag_policy;
 pub use scans::set_scan_logger;
@@ -201,7 +202,10 @@ impl Index {
         let track = &self.library.tracks[i];
         let p = &track.preparation;
         let artist = search::track_columns::cell(track, "artist");
+        let (rating, rating_source) = self.rating(i);
         SongRow {
+            rating: rating.into(),
+            rating_source: rating_source.into(),
             visibility: self.privacy.songs.get(&loc.id).copied(),
             skip: self.skipped.contains(&loc.id),
             artist: (!artist.trim().is_empty()).then_some(artist),
@@ -298,6 +302,8 @@ pub struct LibraryEngine {
     backup: client_backup::Worker,
     inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
+    catalog_preview: bool,
+    catalog_denied: bool,
     generation: u64,
     copy_generation: u64,
     pending: Option<tokio::sync::mpsc::Receiver<paired::Paired>>,
@@ -309,7 +315,7 @@ pub struct LibraryEngine {
     books: HashMap<String, (data::Track, Location)>,
     scans: scans::Queue,
     cached_pages: catalog::PageIndex,
-    shared_order: Option<(String, Vec<usize>, usize)>,
+    shared_order: Option<ratings::Order>,
     folders: BTreeMap<PathBuf, String>,
     index: Index,
     last_scan: Option<u64>,
@@ -349,14 +355,20 @@ impl LibraryEngine {
         Ok(())
     }
     fn stats(&self) -> Value {
-        self.visible_stats(false)
+        self.visible_stats(false, None)
     }
-    fn visible_stats(&self, shared: bool) -> Value {
+    fn visible_stats(&self, shared: bool, limits: Option<ratings::Limits>) -> Value {
         let mut folders = std::collections::HashSet::new();
         let (mut songs, mut total_size, mut analysed, mut waiting) = (0, 0, 0, 0);
-        for (loc, track) in self.index.locations.iter().zip(&self.index.library.tracks) {
+        for (i, (loc, track)) in self
+            .index
+            .locations
+            .iter()
+            .zip(&self.index.library.tracks)
+            .enumerate()
+        {
             if shared {
-                if !self.index.privacy.shared(loc) {
+                if !self.index.privacy.shared(loc) || !self.index.permits(i, limits) {
                     continue;
                 }
                 folders.insert(&loc.folder);
@@ -465,6 +477,22 @@ impl LibraryEngine {
             }
             return self.upload_change(ctx, &req.method, &req.params);
         }
+        let limits = ratings::limits(&req)?;
+        if req.method == "book_ratings" {
+            if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+                return Err(ratings::denied());
+            }
+            return Ok(json!(
+                self.index
+                    .privacy
+                    .ratings
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("book:")
+                        || k.starts_with("series:")
+                        || k.starts_with("folder:"))
+                    .collect::<std::collections::HashMap<_, _>>()
+            ));
+        }
         if req.method == "has_songs" {
             if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server") {
                 return Err(ApiError::new(
@@ -482,11 +510,10 @@ impl LibraryEngine {
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 512)
                     .ok_or_else(bad)?;
-                present.push(
-                    self.index
-                        .lookup(id)
-                        .is_ok_and(|i| self.index.privacy.shared(&self.index.locations[i])),
-                );
+                present.push(self.index.lookup(id).is_ok_and(|i| {
+                    self.index.privacy.shared(&self.index.locations[i])
+                        && self.index.permits(i, limits)
+                }));
             }
             return Ok(json!(present));
         }
@@ -516,6 +543,12 @@ impl LibraryEngine {
         }
         self.pump(ctx);
         let p = req.params;
+        if matches!(
+            req.method.as_str(),
+            "features" | "set_rating" | "ratings_summary" | "unrated"
+        ) {
+            return self.ratings(ctx, &req.method, p).await;
+        }
         if matches!(req.method.as_str(), "tag_proposals" | "tag_apply")
             && matches!(req.origin, Origin::LocalUi)
         {
@@ -610,9 +643,33 @@ impl LibraryEngine {
             }
             "publish_catalog" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library") =>
             {
-                if p["generation"] == self.generation
-                    && let Some(rx) = self.pending.as_mut()
+                if p["generation"] != self.generation {
+                    return Ok(Value::Null);
+                }
+                if p["failed"] == true {
+                    if p["denied"] == true {
+                        self.catalog_denied = true;
+                    }
+                    if self.catalog_preview || self.catalog_denied {
+                        self.replace_catalog(ctx, Default::default());
+                    }
+                } else if let Some(rows) = p.get("preview") {
+                    if self.paired.is_empty() || self.catalog_preview {
+                        let source = catalog::source(ctx).await?;
+                        if p["source"] == source {
+                            let preview = paired::Paired::preview(
+                                source,
+                                parse(p["name"].clone())?,
+                                parse(rows.clone())?,
+                            )?;
+                            self.replace_catalog(ctx, preview);
+                            self.catalog_preview = true;
+                        }
+                    }
+                } else if let Some(rx) = self.pending.as_mut()
                     && let Ok(remote) = rx.try_recv()
+                    && !(self.catalog_denied && p["offline"] == true)
+                    && catalog::source(ctx).await.is_ok_and(|s| s == remote.source)
                 {
                     self.replace_catalog(ctx, remote);
                 }
@@ -677,29 +734,62 @@ impl LibraryEngine {
             }
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "stats" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
-                Ok(self.visible_stats(true))
+                Ok(self.visible_stats(true, limits))
             }
             "stats" => Ok(self.stats()),
             "sync_catalog" => {
-                let (source, result) = catalog::sync(ctx).await?;
+                let (source, result) = match catalog::sync(ctx).await {
+                    Err(e) if e.code == ErrorCode::Denied => {
+                        self.attach(ctx, json!({}))?;
+                        self.catalog_denied = true;
+                        return Err(e);
+                    }
+                    result => result?,
+                };
                 self.cached_pages = Default::default();
                 // A completed sync supersedes the attached catalog, including songs
                 // reclassified by the server as books since the last connection.
-                if self.paired.source == source {
-                    let name = self.paired.name.clone();
+                {
+                    let name = if self.paired.source == source {
+                        self.paired.name.clone()
+                    } else {
+                        "Server".into()
+                    };
                     let dir = ctx.data_dir();
                     let remote = tokio::task::spawn_blocking(move || {
                         paired::Paired::load(dir, source, name)
                     })
                     .await
                     .map_err(|_| failed())??;
-                    if let Some(rx) = self.pending.as_mut() {
-                        let _ = rx.try_recv();
+                    if catalog::source(ctx).await? != remote.source {
+                        return Err(ApiError::new(
+                            ErrorCode::Denied,
+                            "The paired server changed.",
+                        ));
+                    }
+                    if let Some(job) = self.refresh.take() {
+                        job.abort();
+                    }
+                    self.generation = self.generation.wrapping_add(1);
+                    self.pending = None;
+                    if result["revision"]
+                        .as_str()
+                        .is_some_and(|rev| rev.contains("-profile-"))
+                    {
+                        self.watch_catalog(
+                            ctx,
+                            remote.name.clone(),
+                            Some((remote.source.clone(), result.clone())),
+                        );
                     }
                     self.replace_catalog(ctx, remote);
                 }
                 Ok(result)
             }
+            "cached_catalog" if self.catalog_denied => Err(ApiError::new(
+                ErrorCode::Denied,
+                "Catalog access was denied.",
+            )),
             "cached_catalog" => self.cached_pages.read(ctx, parse(p)?).await,
             "add_folder" => {
                 let AddFolder { path, scan } = parse(p)?;
@@ -847,29 +937,52 @@ impl LibraryEngine {
                 let scanning = self.scans.running();
                 let len = self.index.locations.len();
                 if expected.is_none()
-                    && self.shared_order.as_ref().is_some_and(|(id, _, n)| {
-                        *n != len || id.starts_with(catalog::SCANNING) != scanning
-                    })
+                    && self.shared_order.as_ref().is_some_and(
+                        |ratings::Order { id, len: n, .. }| {
+                            *n != len || id.starts_with(catalog::SCANNING) != scanning
+                        },
+                    )
                 {
                     self.shared_order = None;
                 }
-                let (revision, rows, _) = self.shared_order.get_or_insert_with(|| {
+                let ratings::Order {
+                    id: revision,
+                    rows,
+                    filtered,
+                    ..
+                } = self.shared_order.get_or_insert_with(|| {
                     use std::hash::{BuildHasher, RandomState};
                     let (order, _) = search::indices(&self.index.library, &self.index.docs, "", "");
                     // Opaque generation identifier, never used for authorization.
                     let prefix = if scanning { catalog::SCANNING } else { "" };
                     let generation = format!("{prefix}{}", RandomState::new().hash_one(0_u64));
-                    (
-                        generation,
-                        order
+                    ratings::Order {
+                        id: generation,
+                        filtered: HashMap::new(),
+                        rows: order
                             .into_iter()
                             .map(|(i, _)| i)
                             .filter(|&i| self.index.privacy.shared(&self.index.locations[i]))
                             .collect(),
                         len,
-                    )
+                    }
                 });
-                if expected.as_ref().is_some_and(|value| value != revision) {
+                let mut revision = revision.clone();
+                let rows = if let Some(limit) = limits {
+                    revision.push_str(&format!(
+                        "-profile-{}-{}-{}-{}",
+                        limit.max_rating, limit.unrated_as, limit.allow_unrated, limit.admin
+                    ));
+                    filtered.entry(limit).or_insert_with(|| {
+                        rows.iter()
+                            .copied()
+                            .filter(|&i| self.index.permits(i, limits))
+                            .collect()
+                    })
+                } else {
+                    rows
+                };
+                if expected.as_ref().is_some_and(|value| value != &revision) {
                     return Err(ApiError::new(
                         ErrorCode::Busy,
                         "The library changed. Restart catalog sync from the first page.",
@@ -881,6 +994,8 @@ impl LibraryEngine {
                 for &i in rows.iter().skip(offset).take(100) {
                     let row = self.index.row(i);
                     let track = CatalogTrack {
+                        rating: Some(row.rating),
+                        rating_source: Some(row.rating_source),
                         skip: row.skip,
                         id: row.id,
                         title: row.title,
@@ -910,7 +1025,7 @@ impl LibraryEngine {
                 };
                 Ok(json!(CatalogPage {
                     reused_digest,
-                    revision: revision.clone(),
+                    revision,
                     total,
                     songs,
                     next_offset: (next < total).then_some(next)
@@ -1008,6 +1123,7 @@ impl LibraryEngine {
                 } else if shared {
                     rows.retain(|(i, _)| self.index.privacy.shared(&self.index.locations[*i]));
                 }
+                rows.retain(|(i, _)| self.index.permits(*i, limits));
                 if let Some(skip) = skip {
                     rows.retain(|(i, _)| {
                         self.index.skipped.contains(&self.index.locations[*i].id) == skip
@@ -1057,6 +1173,9 @@ impl LibraryEngine {
                 }
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
+                if !self.index.permits(i, limits) {
+                    return Err(ratings::denied());
+                }
                 if partner && self.index.privacy.level(l) != Visibility::Public {
                     return Err(missing());
                 }
@@ -1080,6 +1199,8 @@ impl LibraryEngine {
                 let row = self.index.row(i);
                 result["id"] = json!(row.id);
                 result["title"] = json!(row.title);
+                result["rating"] = json!(row.rating);
+                result["rating_source"] = json!(row.rating_source);
                 result["path"] = json!(row.path);
                 result["size"] = json!(row.size);
                 self.overrides.detail(&id, &mut result);
@@ -1092,6 +1213,9 @@ impl LibraryEngine {
             "artwork" => {
                 let Artwork { id, size } = parse(p)?;
                 let i = self.index.lookup(&id)?;
+                if !self.index.permits(i, limits) {
+                    return Err(ratings::denied());
+                }
                 if matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if matches!(engine.as_str(),"server"|"remote"|"discord"))
                     && !self.index.privacy.shared(&self.index.locations[i])
                 {
@@ -1212,6 +1336,10 @@ impl Engine for LibraryEngine {
             id: "library".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
+                "features",
+                "set_rating",
+                "ratings_summary",
+                "unrated",
                 "stem_source",
                 "register_stems",
                 "cue_suggestions",
@@ -1301,6 +1429,7 @@ impl Engine for LibraryEngine {
                 "cached_catalog",
                 "register_upload",
                 "forget_upload",
+                "book_ratings",
                 "has_songs",
                 "apply_analysis",
                 "undo_analysis",
@@ -1354,6 +1483,7 @@ impl Engine for LibraryEngine {
                         | "publish_copies"
                         | "publish_catalog"
                         | "book_roots"
+                        | "book_ratings"
                         | "has_songs"
                         | "source_matches"
                         | "register_upload"
