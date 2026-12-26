@@ -1153,7 +1153,7 @@ impl Server {
             }
             let relink = matches!(
                 p["method"].as_str(),
-                Some("profile_link" | "profile_unlink")
+                Some("profile_link" | "profile_unlink" | "profile_create")
             );
             let packet = auth::sign(
                 self.key.as_ref().ok_or_else(denied)?,
@@ -1163,7 +1163,7 @@ impl Server {
                 now(),
             );
             let reply = transport::send(peer.address, &peer.certificate, packet).await?;
-            if relink {
+            if relink && reply["pending"] != true && reply["linked"] != false {
                 self.attach_catalog(ctx);
             }
             return Ok(json!({"reply":reply}));

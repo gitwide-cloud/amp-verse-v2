@@ -564,6 +564,7 @@ pub(super) fn admin_profile(method: &str) -> bool {
             | "profile_capabilities"
             | "profile_create"
             | "profile_link"
+            | "profile_answer_link"
             | "profile_unlink"
             | "profile_rename"
             | "profile_set_parents"
