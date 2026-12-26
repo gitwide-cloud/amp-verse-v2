@@ -86,6 +86,12 @@ fn patches_reject_unknown_ids_before_mutating_rows() {
     assert_eq!(paired.track(id).unwrap().title, "old");
     assert_eq!(paired.patch(vec![row("x", "new")]).unwrap(), vec![id]);
     assert_eq!(paired.track(id).unwrap().title, "new");
+    assert!(paired.song(id).unwrap()["analysis_revision"].is_null());
+    // A grid-only edit must invalidate the DJ cache even at the same file size and BPM.
+    let mut updated = row("x", "new");
+    updated.analysis_revision = Some("7".into());
+    paired.patch(vec![updated]).unwrap();
+    assert_eq!(paired.song(id).unwrap()["analysis_revision"], "7");
 }
 
 #[derive(Default)]
@@ -249,6 +255,7 @@ impl Paired {
         let track = self.track(id)?;
         Some(json!({
             "rating":track.rating.as_deref().unwrap_or("unrated"),"rating_source":track.rating_source.as_deref().unwrap_or("default"),"id": track.id, "title": track.title, "path": "", "size": track.size,
+            "analysis_revision":track.analysis_revision,
             "tags": { "title": track.title, "artist": track.artist },
             "cues": [], "analysis_error": null, "analysis_error_code": null,
             "preparation": { "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }

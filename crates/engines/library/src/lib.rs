@@ -1113,6 +1113,13 @@ impl LibraryEngine {
                 for &i in selected.iter().skip(start).take(100) {
                     let row = self.index.row(i);
                     let track = CatalogTrack {
+                        // Use the sidecar generation already in memory. No file reads or beat grids on the wire.
+                        analysis_revision: self.index.library.tracks[i]
+                            .preparation
+                            .extensions
+                            .get("_amp_sync")
+                            .and_then(|sync| sync["revision"].as_u64())
+                            .map(|n| n.to_string()),
                         rating: Some(row.rating),
                         rating_source: Some(row.rating_source),
                         skip: row.skip,
