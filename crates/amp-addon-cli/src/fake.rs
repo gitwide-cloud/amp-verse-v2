@@ -32,6 +32,9 @@ async fn seed(core: &Core, root: &Path) -> Result<(), String> {
     core.install(|| amp_server_engine::Server::new(false))
         .await
         .map_err(|_| "Cannot start server client")?;
+    core.install(|| amp_genius::Genius::new(amp_genius::Role::Phone))
+        .await
+        .map_err(|_| "Cannot start Genius client")?;
     core.install(amp_playlists::Playlists::default)
         .await
         .map_err(|_| "Cannot start Playlists")?;
