@@ -41,7 +41,11 @@ test('Remote lists profiles, answers a request, and shows parental controls only
   await list.getByRole('button', { name: /^K\s*Kenny/ }).click()
   await expect(list.getByText('Parental controls')).toBeVisible()
   await list.getByRole('radio', { name: /Explicit \(R\)/ }).check()
-  expect(asked.limits).toEqual({ profile: 'k', max_rating: 'explicit', allow_unrated: false })
+  await expect(list.getByText('Unsaved changes')).toBeVisible()
+  expect(asked.limits).toBeUndefined()
+  await list.getByRole('button', { name: 'Save' }).click()
+  await expect.poll(() => asked.limits).toEqual({ profile: 'k', max_rating: 'explicit', allow_unrated: false })
+  await expect(list.getByText('Saved ✓')).toBeVisible()
 
   // Without manage, no parental controls.
   await list.getByRole('button', { name: /^W\s*Wife/ }).click()

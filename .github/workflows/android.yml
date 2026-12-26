@@ -36,6 +36,12 @@ jobs:
           echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Check playback service startup and audio focus
+        working-directory: hosts/android
+        run: |
+          javac -d "$RUNNER_TEMP" auto/{PlaybackStart,FocusInterruption}.java auto-tests/{PlaybackStartTest,FocusInterruptionTest}.java
+          java -ea -cp "$RUNNER_TEMP" cloud.gitwide.ampverse.v2.PlaybackStartTest
+          java -ea -cp "$RUNNER_TEMP" cloud.gitwide.ampverse.v2.FocusInterruptionTest
       - name: Build unsigned phone and TV APK
         shell: pwsh
         run: ./tools/build-android.ps1 -Edition ${{ matrix.edition }}

@@ -7,6 +7,7 @@
   import { call } from '../lib/engine'
   import { player } from '../lib/player.svelte'
   import { songInfos, type SongInfo } from '../lib/songs'
+  import SongActions from '../components/SongActions.svelte'
 
   let { tab = 'songs', onstats }: { tab?: string, onstats?: (s: { waiting: number }) => void } = $props()
   let note = $state('')
@@ -56,6 +57,7 @@
               {#each queueRows as r, i (i + r.id)}
                 <li><button class="row" class:now={player.queueIndex === i} onclick={() => call('player', 'play', { queue_index: i }).catch(fail)}>
                   <span class="n">{i + 1}</span><span class="t"><span class="title">{r.title}</span><span class="sub">{r.artist}</span></span></button>
+                  {#if !r.missing}<SongActions id={r.id} title={r.title} artist={r.artist} size={36} onsay={m => (note = m)} />{/if}
                   <button class="x" aria-label="Remove {r.title} from the queue" onclick={() => call('player', 'remove', { queue_index: i }).catch(fail)}>✕</button></li>
               {/each}
             </ol>

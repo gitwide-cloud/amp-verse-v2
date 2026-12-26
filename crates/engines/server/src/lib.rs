@@ -993,7 +993,21 @@ impl Server {
                 ok(ctx.ask(engine, method, params).await)
             }
             ("library", "scan") => ok(ctx.ask(engine, "rescan", params).await),
-            _ => Err(denied()),
+            // #327: an unlocked admin gets the server's own screens, except host-only actions.
+            _ if !web_server::host_only(engine, method, &params) => {
+                let request = Request {
+                    id: 0,
+                    engine: engine.parse().map_err(|_| bad())?,
+                    method: method.into(),
+                    params,
+                    origin: Origin::LocalUi,
+                };
+                ok(ctx.local_admin(request).await)
+            }
+            _ => Err(ApiError::new(
+                ErrorCode::Denied,
+                "Only on the server itself. Open AMP Verse on that computer for this.",
+            )),
         }
     }
     fn upload(&self, ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {
@@ -1259,6 +1273,7 @@ impl Server {
                     params["bytes"] = p["bytes"].clone();
                     params["variant"] = p["variant"].clone();
                     params["low_bandwidth"] = p["low_bandwidth"].clone();
+                    params["prefetch"] = json!(p["prefetch"] == true);
                 }
                 let key = self.key.as_ref().ok_or_else(denied)?;
                 let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
@@ -1703,6 +1718,7 @@ async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Value> {
         p["variant"].clone()
     };
     song["low_bandwidth"] = json!(p["low_bandwidth"] == true);
+    song["prefetch"] = json!(p["prefetch"] == true);
     let mut selected = stream_variant::select(ctx, song).await?;
     let variant = selected["variant"].take();
     let mut reply = stream_song(selected, p, limit).await?;

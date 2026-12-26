@@ -41,13 +41,14 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 remote(context,data)
                 return
             }
-            if (starting || topic == "player.state") pending[topic] = data
-            if (topic == "player.state" && data.optString("state") == "playing" && !starting) {
+            if (starting || topic == "player.state" || topic == "player.preparing") pending[topic] = data
+            if (!starting && PlaybackStart.startsService(topic, data.optString("state"))) {
                 starting = true
                 try {
                     ContextCompat.startForegroundService(context,Intent(context,AmpPlaybackService::class.java))
                 } catch (_: IllegalStateException) {
                     starting = false
+                    pending.clear()
                 }
             }
         }
@@ -180,7 +181,11 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private var focused = false
     private val interruption = FocusInterruption()
     private var focusRequest:AudioFocusRequest? = null
-    private val expire = Runnable { if (status != "playing") stopSelf() }
+    private val startup = PlaybackStart()
+    private val expire = Runnable {
+        startup.cancel()
+        if (status != "playing") stopSelf()
+    }
     private fun cancelResume() {
         if (!interruption.pending()) return
         interruption.cancel()
@@ -213,6 +218,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         starting = false
         metadata()
         startForeground(ID,notification())
+        pending.remove("player.preparing")?.let { receive("player.preparing", it) }
         pending.toMap().also { pending.clear() }.forEach { (topic,data) -> receive(topic,data) }
     }
 
@@ -231,6 +237,13 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     private fun receive(topic:String,data:JSONObject){
         when(topic){
+            "player.preparing" -> {
+                startup.begin()
+                handler.removeCallbacks(expire)
+                handler.postDelayed(expire, 60000L)
+                if (!wake.isHeld) wake.acquire()
+                return
+            }
             "remote.state" -> return remote(this,data)
             "player.state" -> {
                 val id = data.optString("song")
@@ -250,6 +263,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 }
                 val previous=status
                 status=data.optString("state")
+                if (startup.awaitPlayback(status)) return
                 handler.removeCallbacks(expire)
                 if(status=="playing"){
                     if (interruption.pending() && previous == "paused") cancelResume()
