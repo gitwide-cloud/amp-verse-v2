@@ -5,6 +5,7 @@ pub(super) const METHODS: &[&str] = &[
     "profile_capabilities",
     "profile_create",
     "profile_link",
+    "profile_answer_link",
     "profile_unlink",
     "profile_set_parents",
     "profile_set_child",
@@ -126,11 +127,37 @@ fn dispatch(ctx: &Ctx, g: &mut access::Guard, c: &Value) -> Result<Value> {
     }
     Ok(result)
 }
+fn cancel_links(rows: &mut [Value], dev: &str) {
+    for row in rows {
+        if let Some(requests) = row.get_mut("links").and_then(Value::as_array_mut) {
+            requests.retain(|v| v["device"] != dev);
+        }
+    }
+}
+fn bind_device(rows: &mut [Value], idx: usize, dev: &str, name: &str, local: bool) -> Result<()> {
+    cancel_links(rows, dev);
+    for row in rows.iter_mut() {
+        row["devices"]
+            .as_array_mut()
+            .ok_or_else(failed)?
+            .retain(|d| d["id"] != dev);
+    }
+    rows[idx]["devices"].as_array_mut().ok_or_else(failed)?.push(json!({"id":dev,"name":name,"kind":if local{"host"}else{"paired"},"last_seen":now_ms()}));
+    record(&mut rows[idx], "linked", name);
+    Ok(())
+}
+
 fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> Result<Value> {
     let dev = label(c, "device")?;
     let m = label(c, "method")?;
     let p = &c["params"];
     let name = c["name"].as_str().unwrap_or("Device");
+    let now = now_ms();
+    for row in rows.iter_mut() {
+        if let Some(requests) = row.get_mut("links").and_then(Value::as_array_mut) {
+            requests.retain(|r| r["expires"].as_u64().unwrap_or_default() > now);
+        }
+    }
     let own = rows.iter().find(|r| owns(r, dev));
     let me = own
         .and_then(|r| r["id"].as_str())
@@ -138,6 +165,21 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         .to_owned();
     let server = c["server"] == true && c["local"] == true;
     if m == "handshake" {
+        if let Some(idx) = rows.iter().position(|row| {
+            row["links"].as_array().is_some_and(|links| {
+                links
+                    .iter()
+                    .any(|r| r["device"] == dev && r["approved"] == true && r["from"] == me)
+            })
+        }) {
+            let device_name = rows[idx]["links"]
+                .as_array()
+                .and_then(|links| links.iter().find(|r| r["device"] == dev))
+                .and_then(|r| r["name"].as_str())
+                .unwrap_or(name)
+                .to_owned();
+            bind_device(rows, idx, dev, &device_name, false)?;
+        }
         if let Some(row) = rows.iter_mut().find(|r| owns(r, dev))
             && let Value::Object(pending) = row["pending"].take()
         {
@@ -238,13 +280,13 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         );
     }
     if m == "profile_capabilities" {
-        return Ok(json!({"manage_children":server,"create":admin}));
+        return Ok(json!({"manage_children":server,"create":true}));
     }
     if m == "profiles" {
         let mut list = vec![];
         for r in rows.iter() {
             let reason = why(r, &me, server);
-            if reason.is_none() && r["visibility"] == "unlisted" {
+            if !admin && reason.is_none() && r["visibility"] == "unlisted" {
                 continue;
             }
             let mut out = json!({"devices":[],"manage":server,"this_device":r["id"]==me,"me":r["id"]==me,"why":reason,"can_view":reason.is_some()});
@@ -261,6 +303,22 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                 "badges",
             ] {
                 out[k] = r[k].clone()
+            }
+            out["can_bypass"] = json!(admin);
+            for link in r["links"].as_array().into_iter().flatten() {
+                if link["device"] == dev {
+                    out["link_status"] = json!(if link["approved"] == true {
+                        "approved"
+                    } else {
+                        "pending"
+                    });
+                }
+                if (admin || r["id"] == me) && link["approved"] != true {
+                    if out["link_requests"].is_null() {
+                        out["link_requests"] = json!([]);
+                    }
+                    out["link_requests"].as_array_mut().ok_or_else(failed)?.push(json!({"request":link["request"],"name":link["name"],"expires":link["expires"]}));
+                }
             }
             if reason.is_some() || admin {
                 for k in [
@@ -303,17 +361,38 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         return Err(forbidden());
     }
     if m == "profile_create" {
-        if !admin || (!server && p["child"] == true) {
-            return Err(forbidden());
-        }
         let n = label(p, "name")?.trim();
-        if rows.len() >= 256 || rows.iter().any(|r| r["name"] == n) {
+        let claim = !admin && own.is_some_and(|r| r["provisional"] == true);
+        if n.is_empty()
+            || rows
+                .iter()
+                .any(|r| r["name"] == n && !(claim && r["id"] == me))
+        {
+            return Err(bad());
+        }
+        if claim {
+            cancel_links(rows, dev);
+            let row = rows
+                .iter_mut()
+                .find(|r| owns(r, dev))
+                .ok_or_else(forbidden)?;
+            row["name"] = json!(n);
+            row["avatar_letter"] = json!(n.chars().next());
+            row["provisional"] = json!(false);
+            return Ok(json!({"id":me,"linked":true}));
+        }
+        if rows.len() >= 256 {
             return Err(bad());
         }
         let id = format!("{:032x}", rand::random::<u128>());
-        let child = server && p["child"] == true;
+        let child = !admin || (server && p["child"] == true);
         rows.push(json!({"id":id,"name":n,"color":p["color"].as_str().unwrap_or("#00cfff"),"avatar_letter":n.chars().next(),"avatar":{"kind":"letter"},"visibility":"public","devices":[],"items":[],"share_requests":[],"role":"user","parents":[],"child":child,"max_rating":if child{"all"}else{"adult"},"allow_unrated":!child,"notify_requests":true,"badges":[]}));
-        return Ok(json!({"id":id}));
+        if !admin {
+            let idx = rows.len() - 1;
+            rows[idx]["visibility"] = json!("private");
+            bind_device(rows, idx, dev, name, false)?;
+        }
+        return Ok(json!({"id":id,"linked":!admin}));
     }
     let id = p["profile"]
         .as_str()
@@ -358,23 +437,36 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             }
         }
     }
+    if m == "profile_answer_link" {
+        if !mine && !admin {
+            return Err(forbidden());
+        }
+        let request = label(p, "request")?;
+        let allow = p["allow"].as_bool().ok_or_else(bad)?;
+        let links = rows[idx]["links"].as_array_mut().ok_or_else(forbidden)?;
+        let i = links
+            .iter()
+            .position(|r| r["request"] == request && r["device"] != dev && r["approved"] != true)
+            .ok_or_else(forbidden)?;
+        if allow {
+            links[i]["approved"] = json!(true);
+        } else {
+            links.remove(i);
+        }
+        record(
+            &mut rows[idx],
+            if allow {
+                "link_approved"
+            } else {
+                "link_denied"
+            },
+            name,
+        );
+        return Ok(Value::Null);
+    }
     if m == "profile_link" {
         if mine {
             return Ok(json!({"profile":id}));
-        }
-        if !admin && (rows[idx]["child"] != true || rows[idx]["pending"]["child"] == false) {
-            return Err(ApiError::new(
-                ErrorCode::Denied,
-                "Unlock admin on the server card to link a full profile.",
-            ));
-        }
-        if own.is_some_and(|r| r["child"] == true && r["provisional"] != true) && !admin {
-            return Err(forbidden());
-        }
-        if !admin
-            && ((own.is_some_and(|r| r["provisional"] != true)) || rows[idx]["role"] == "admin")
-        {
-            return Err(forbidden());
         }
         if password.try_exists().map_err(|_| failed())? {
             if admin {
@@ -388,13 +480,27 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                 )?
             }
         }
-        for r in rows.iter_mut() {
-            r["devices"]
-                .as_array_mut()
-                .ok_or_else(failed)?
-                .retain(|d| d["id"] != dev)
+        if !admin {
+            if let Some(existing) = rows[idx]["links"]
+                .as_array()
+                .and_then(|links| links.iter().find(|v| v["device"] == dev))
+            {
+                return Ok(
+                    json!({"profile":id,"pending":true,"approved":existing["approved"]==true}),
+                );
+            }
+            cancel_links(rows, dev);
+            if rows[idx]["links"].is_null() {
+                rows[idx]["links"] = json!([]);
+            }
+            let links = rows[idx]["links"].as_array_mut().ok_or_else(failed)?;
+            if links.len() >= 64 {
+                return Err(bad());
+            }
+            links.push(json!({"device":dev,"from":me,"name":name,"request":format!("{:032x}", rand::random::<u128>()),"expires":now+600_000,"approved":false}));
+            return Ok(json!({"profile":id,"pending":true}));
         }
-        rows[idx]["devices"].as_array_mut().ok_or_else(failed)?.push(json!({"id":dev,"name":name,"kind":if c["local"]==true{"host"}else{"paired"},"last_seen":now_ms()}));
+        bind_device(rows, idx, dev, name, c["local"] == true)?;
         return Ok(json!({"profile":id}));
     }
     if matches!(m, "profile_set_child" | "profile_set_parents") && server && p["child"] == true {
@@ -508,6 +614,8 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         "profile_set_password" | "profile_reset_password"
             if admin || (mine && m == "profile_set_password") =>
         {
+            // A request made under the old password cannot authorize a later link.
+            r["links"] = json!([]);
             if m == "profile_reset_password" || p.get("password") == Some(&Value::Null) {
                 if password.try_exists().map_err(|_| failed())? {
                     std::fs::remove_file(password).map_err(|_| failed())?
@@ -525,7 +633,8 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             r["devices"]
                 .as_array_mut()
                 .ok_or_else(failed)?
-                .retain(|v| v["id"] != d)
+                .retain(|v| v["id"] != d);
+            cancel_links(rows, d);
         }
         "profile_rename" if mine || admin => {
             let n = label(p, "name")?;
@@ -564,6 +673,54 @@ mod tests {
             assert!(deadline(name) > 130_000);
         }
         assert_eq!(deadline("profile_dispatch"), 5000);
+    }
+
+    #[tokio::test]
+    async fn client_claims_restricted_profile_and_any_linked_device_can_answer_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), dir.path().into());
+        let mut g = access::Guard::default();
+        let mut send = |device: &str, method: &str, params: Value| {
+            dispatch(
+                &ctx,
+                &mut g,
+                &json!({"device":device,"name":device,"method":method,"params":params}),
+            )
+        };
+        send("phone", "restrict_pair", json!({})).unwrap();
+        let id = send(
+            "phone",
+            "profile_create",
+            json!({"name":"Hiro","role":"admin","child":false}),
+        )
+        .unwrap()["id"]
+            .clone();
+        let rows = send("phone", "profiles", json!({})).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["name"], "Hiro");
+        assert_eq!(rows[0]["role"], "user");
+        assert_eq!(rows[0]["child"], true);
+        assert_eq!(rows[0]["this_device"], true);
+        for (device, approver, allow) in [
+            ("tablet", "phone", true),
+            ("third", "tablet", false),
+            ("third", "tablet", true),
+        ] {
+            let link = json!({"profile":id});
+            send(device, "profile_link", link.clone()).unwrap();
+            send(device, "profile_link", link).unwrap();
+            let rows = send(approver, "profiles", json!({})).unwrap();
+            assert_eq!(rows[0]["link_requests"].as_array().unwrap().len(), 1);
+            let answer = json!({"profile":id,"request":rows[0]["link_requests"][0]["request"],"allow":allow});
+            assert!(send(device, "profile_answer_link", answer.clone()).is_err());
+            assert!(send("stranger", "profile_answer_link", answer.clone()).is_err());
+            send(approver, "profile_answer_link", answer.clone()).unwrap();
+            assert!(send(approver, "profile_answer_link", answer).is_err());
+            assert_eq!(send(device, "profiles", json!({})).unwrap()[0]["me"], false);
+            send(device, "handshake", json!({})).unwrap();
+            assert_eq!(send(device, "profiles", json!({})).unwrap()[0]["me"], allow);
+        }
     }
 
     #[tokio::test]
@@ -688,8 +845,21 @@ mod tests {
             send("phone", "profile_capabilities", json!({"admin":true})).unwrap()["manage_children"],
             false
         );
-        send("phone", "profile_link", json!({"profile":kid})).unwrap();
-        assert!(send("phone", "profile_link", json!({"profile":adult})).is_err());
+        let request = send("phone", "profile_link", json!({"profile":kid})).unwrap();
+        assert_eq!(request["pending"], true);
+        let link =
+            send("host", "profiles", json!({})).unwrap()[0]["link_requests"][0]["request"].clone();
+        send(
+            "host",
+            "profile_answer_link",
+            json!({"profile":kid,"request":link,"allow":true}),
+        )
+        .unwrap();
+        send("phone", "handshake", json!({})).unwrap();
+        assert_eq!(
+            send("phone", "profile_link", json!({"profile":adult})).unwrap()["pending"],
+            true
+        );
         assert!(send("phone", "profile_unlink", json!({"device":"phone"})).is_err());
         send(
             "phone",
@@ -709,7 +879,10 @@ mod tests {
             send("phone", "identity", json!({})).unwrap()["limits"]["max_rating"],
             "all"
         );
-        assert!(send("other", "profile_link", json!({"profile":adult})).is_err());
+        assert_eq!(
+            send("other", "profile_link", json!({"profile":adult})).unwrap()["pending"],
+            true
+        );
         unlocked.set(true);
         send("other", "profile_link", json!({"profile":adult})).unwrap();
         unlocked.set(false);
@@ -746,6 +919,15 @@ mod tests {
             json!({"profile":kid,"password":"test-only"}),
         )
         .unwrap();
+        let link =
+            send("phone", "profiles", json!({})).unwrap()[0]["link_requests"][0]["request"].clone();
+        send(
+            "phone",
+            "profile_answer_link",
+            json!({"profile":kid,"request":link,"allow":true}),
+        )
+        .unwrap();
+        send("new", "handshake", json!({})).unwrap();
         send("host", "profile_reset_password", json!({"profile":kid})).unwrap();
         let result = send("phone", "profiles", json!({})).unwrap();
         assert_eq!(result[0]["devices"].as_array().unwrap().len(), 2);

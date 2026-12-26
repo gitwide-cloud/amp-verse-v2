@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test'
 // Remote › Profiles with faked replies (issue 301), so it runs before the engine ships profiles.
 test('Remote lists profiles, answers a request, and shows parental controls only where the server allows', async ({ page }) => {
   const profiles = [
-    { id: 'p', name: 'Pedro', color: '#ffd229', visibility: 'public', devices: [{ id: 'd1', name: 'Pixel' }], this_device: true, role: 'admin', manage: true },
+    { id: 'p', name: 'Pedro', color: '#ffd229', visibility: 'public', devices: [{ id: 'd1', name: 'Pixel' }], this_device: true, role: 'admin', manage: true, link_requests: [{ request: 'link1', name: 'New tablet', expires: Date.now() + 600000 }] },
     { id: 'k', name: 'Kenny', color: '#3ddc84', visibility: 'private', devices: [{ id: 'd2', name: "Kenny's phone" }], child: true, parents: ['p'], max_rating: 'teen', has_password: true, can_view: true, why: 'parent', manage: true },
     { id: 'w', name: 'Wife', color: '#a78bfa', visibility: 'public', devices: [], can_view: true, why: 'household' },
   ]
@@ -17,6 +17,7 @@ test('Remote lists profiles, answers a request, and shows parental controls only
       if (r.kind !== 'request' || r.engine !== 'remote') return server.send(m)
       if (r.method === 'profiles') return reply(profiles)
       if (r.method === 'requests') return reply(requests)
+      if (r.method === 'profile_answer_link') { asked.link = r.params; profiles[0].link_requests = []; return reply(null) }
       if (r.method === 'share_grant') { asked.grant = r.params; requests = []; return reply(null) }
       if (r.method === 'profile_set_limits') { asked.limits = r.params; return reply(null) }
       server.send(m)
@@ -32,7 +33,10 @@ test('Remote lists profiles, answers a request, and shows parental controls only
   await expect(page.getByText('Wife requested Edm')).toHaveCount(0)
 
   const list = page.getByRole('region', { name: 'Profiles' })
-  await expect(list.getByText('THIS DEVICE')).toBeVisible()
+  await expect(list.getByText('THIS DEVICE', { exact: true })).toBeVisible()
+  await list.getByRole('button', { name: 'Approve link' }).click()
+  expect(asked.link).toEqual({ profile: 'p', request: 'link1', allow: true })
+  await expect(list.getByText('New tablet')).toHaveCount(0)
   await expect(list.getByRole('button', { name: 'View (parent)' })).toBeVisible()
   await list.getByRole('button', { name: /^K\s*Kenny/ }).click()
   await expect(list.getByText('Parental controls')).toBeVisible()
