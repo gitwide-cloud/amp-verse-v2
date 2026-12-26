@@ -598,6 +598,42 @@ async fn sharing_keeps_own_keys_and_never_serializes_credentials_into_settings()
 }
 
 #[tokio::test]
+async fn dj_catalog_lookups_leave_normal_phone_results_untouched() {
+    let (_dir, f, c) = fixture();
+    let mut g = Genius::new(Role::Phone);
+    g.start(c.clone()).await.unwrap();
+    let track = format!("server:{}:42", "a".repeat(64));
+    let old = json!({"bpm":{"value":116.0,"source":"deep","confidence":1.0}});
+    let new = json!({"downbeats":{"value":[0.,1.],"source":"deep","confidence":1.0}});
+    g.receive(&track, &old).unwrap();
+    f.replies
+        .lock()
+        .unwrap()
+        .insert("server.genius_request".into(), Outcome::Ok(new.clone()));
+    for origin in [
+        Origin::Engine {
+            engine: "dj.ai".parse().unwrap(),
+        },
+        Origin::Addon {
+            id: "dj".parse().unwrap(),
+        },
+    ] {
+        let mut r = req("result", json!({"id":track,"ephemeral":true}));
+        r.origin = origin;
+        assert_eq!(g.dispatch(r, &c).await.unwrap(), new);
+    }
+    assert_eq!(
+        g.dispatch(req("result", json!({"id":track})), &c)
+            .await
+            .unwrap(),
+        old
+    );
+    let calls = f.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].params["params"], json!({"id":"42"}));
+}
+
+#[tokio::test]
 async fn catalog_phone_analysis_preserves_local_id_and_never_transfers_audio() {
     let (_dir, f, c) = fixture();
     let mut g = Genius::new(Role::Phone);

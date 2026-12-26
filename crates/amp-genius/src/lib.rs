@@ -343,6 +343,17 @@ impl Genius {
             _ => {}
         }
         if self.role == Role::Phone || self.paired {
+            // DJ owns a profile- and source-scoped cache. Do not reuse or populate
+            // ordinary phone analysis rows for ephemeral server lookups.
+            if m == "result"
+                && p["ephemeral"] == true
+                && (caller == "dj.ai"
+                    || matches!(&r.origin, Origin::Addon{id} if id.as_str()=="dj"))
+                && let Some(id) = p["id"].as_str()
+                && catalog_id(id)?.is_some()
+            {
+                return forward(ctx, m, json!({"id":id})).await;
+            }
             if self.role == Role::Phone && m == "queue" {
                 // An empty local queue must not turn into the server's unrelated jobs.
                 let mut rows = json!(self.jobs);

@@ -77,7 +77,7 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
         return Ok(hit);
     }
     let mut t = json!({"id":song,"cue_in":row["preparation"]["cue_in"],"cue_out":row["preparation"]["cue_out"],"key":row["preparation"]["key"],"bpm":row["preparation"]["bpm"]});
-    if let Ok(fields) = ask(ctx, "genius", "result", json!({"id":song})).await {
+    if let Ok(fields) = ask(ctx, "genius", "result", json!({"id":song,"ephemeral":true})).await {
         t["confidence"] = fields["bpm"]["confidence"].clone();
         t["manual_override"] = json!(fields["grid"]["source"] == "manual");
         for field in [
@@ -93,6 +93,8 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
             "duration",
             "grid",
             "beat_offset",
+            "bars",
+            "key_timeline",
             "vocal_map",
             "vocals",
             "energy_profile",
@@ -183,6 +185,12 @@ impl DjAi {
             let _ = task.await;
         }
         if pin {
+            if self.pins.len() >= 2 {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "Wait for another offline DJ source to finish.",
+                ));
+            }
             let songs: Vec<String> = parse(list["song_ids"].clone())?;
             let cache = match cache {
                 Some(c) => {
@@ -501,7 +509,7 @@ impl DjAi {
             self.check_deep = Some(tokio::time::Instant::now() + Duration::from_secs(5));
             let mut ready = true;
             for id in [self.current.as_deref().ok_or_else(bad)?, &t.song] {
-                if !matches!(ctx.ask("genius","result",json!({"id":id})).await, Outcome::Ok(v) if v["downbeats"]["value"][0].is_number())
+                if !matches!(ctx.ask("genius","result",json!({"id":id,"ephemeral":true})).await, Outcome::Ok(v) if v["downbeats"]["value"][0].is_number())
                 {
                     ready = false;
                     break;

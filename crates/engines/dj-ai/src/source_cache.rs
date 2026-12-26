@@ -1,7 +1,8 @@
 use super::{ApiError, ErrorCode, Value};
 use rusqlite::{Connection, params};
+const MEMORY_TRACKS: usize = 8;
 use std::{
-    collections::HashMap,
+    collections::VecDeque,
     path::{Path, PathBuf},
 };
 
@@ -30,7 +31,7 @@ pub(super) struct SourceCache {
     dir: PathBuf,
     scope: String,
     pinned: bool,
-    active: HashMap<String, (String, Value)>,
+    active: VecDeque<(String, String, Value)>,
 }
 
 impl SourceCache {
@@ -39,7 +40,7 @@ impl SourceCache {
             dir: dir.to_owned(),
             scope: scope.to_owned(),
             pinned: false,
-            active: HashMap::new(),
+            active: VecDeque::new(),
         };
         if offline {
             cache.set_offline(true)?;
@@ -52,12 +53,20 @@ impl SourceCache {
     pub(super) fn is_offline(dir: &Path, scope: &str) -> bool {
         dir.join("dj-offline.sqlite3").is_file()
             && database(dir).is_ok_and(|db| {
-                db.exists("SELECT 1 FROM pins WHERE scope=?1", [scope])
-                    .unwrap_or(false)
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pins WHERE scope=?1)",
+                    [scope],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap_or(false)
             })
     }
     pub(super) fn get(&self, song: &str, revision: &str) -> Option<Value> {
-        if let Some((_, data)) = self.active.get(song).filter(|(rev, _)| rev == revision) {
+        if let Some((_, _, data)) = self
+            .active
+            .iter()
+            .find(|(id, rev, _)| id == song && rev == revision)
+        {
             return Some(data.clone());
         }
         if !self.offline() {
@@ -91,8 +100,13 @@ impl SourceCache {
         if self.offline() {
             self.save(&database(&self.dir)?, song, revision, data)?;
         }
+        // Deck snapshots are independent of this short lookahead window.
+        self.active.retain(|(id, _, _)| id != song);
+        if self.active.len() >= MEMORY_TRACKS {
+            self.active.pop_front();
+        }
         self.active
-            .insert(song.into(), (revision.into(), data.clone()));
+            .push_back((song.into(), revision.into(), data.clone()));
         Ok(())
     }
     pub(super) fn unpin(dir: &Path, scope: &str) -> Result<(), ApiError> {
@@ -116,7 +130,7 @@ impl SourceCache {
             let tx = db.transaction().map_err(storage)?;
             tx.execute("INSERT OR IGNORE INTO pins VALUES(?1)", [&self.scope])
                 .map_err(storage)?;
-            for (song, (rev, data)) in &self.active {
+            for (song, rev, data) in &self.active {
                 self.save(&tx, song, rev, data)?;
             }
             tx.commit().map_err(storage)?;
@@ -126,6 +140,20 @@ impl SourceCache {
         self.pinned = offline;
         Ok(())
     }
+}
+
+#[test]
+fn pinning_large_sources_bounds_live_memory_but_preserves_disk_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cache = SourceCache::open(dir.path(), "scope", true).unwrap();
+    let fields = serde_json::json!({"bars":[{"vocal_likely":true}]});
+    for n in 0..MEMORY_TRACKS + 2 {
+        cache.put(&n.to_string(), "revision", &fields).unwrap();
+    }
+    assert_eq!(cache.active.len(), MEMORY_TRACKS);
+    assert_eq!(cache.get("0", "revision"), Some(fields));
+    cache.set_offline(false).unwrap();
+    assert!(cache.get("0", "revision").is_none());
 }
 
 #[test]
