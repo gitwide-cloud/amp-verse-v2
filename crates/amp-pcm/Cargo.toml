@@ -6,6 +6,7 @@ publish=false
 [features]
 fixture=["dep:tempfile"]
 [dependencies]
+symphonia-adapter-libopus="0.2.9"
 symphonia={version="0.5.5",features=["all"]}
 tempfile={version="3",optional=true}
 [dev-dependencies]

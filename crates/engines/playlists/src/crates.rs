@@ -137,6 +137,7 @@ async fn expand(
     // DJ snapshots, like partner receipts, retain intentional repeats.
     if !c.summary.id.starts_with("crate:dj-")
         && !c.summary.id.starts_with("crate:source-")
+        && !c.summary.id.starts_with("crate:copy-")
         && !c
             .summary
             .id
@@ -223,11 +224,16 @@ pub(super) async fn dispatch(
                     .skip(page.offset.unwrap_or(0))
                     .take(page.limit.unwrap_or(usize::MAX))
                     .collect::<Vec<_>>();
-                return Ok(
-                    json!({"playlist":c.summary,"options":options,"filters":[],"crate":c.info,"song_ids":song_ids,"total":total}),
-                );
+                let mut details = json!({"playlist":c.summary,"options":options,"filters":[],"crate":c.info,"song_ids":song_ids,"total":total});
+                if audience.is_none() && id.starts_with("crate:source-") {
+                    let settings = ctx.settings().get();
+                    if let Some(rows) = settings["source_lists"][&id]["rows"].as_array() {
+                        details["wanted"]=json!(rows.iter().enumerate().filter(|(_,r)|r["id"].is_null()).map(|(i,r)|json!({"position":i,"label":r["label"],"seconds":r["seconds"]})).collect::<Vec<_>>());
+                    }
+                }
+                return Ok(details);
             }
-            if id.starts_with("crate:source-") {
+            if c.summary.kind == "playlist" {
                 if songs.is_empty() {
                     return Err(missing());
                 }
@@ -334,4 +340,26 @@ pub(super) async fn dispatch(
     } else {
         Ok(json!(Saved { id }))
     }
+}
+pub(super) fn copy_shared(
+    ctx: &Ctx,
+    name: String,
+    group: bool,
+    songs: Vec<String>,
+) -> Result<Value> {
+    let id = format!("crate:copy-{}", coordination::token());
+    let total = songs.len();
+    let mut cfg = ctx.settings().get();
+    let summary = Summary {
+        id: id.clone(),
+        name,
+        kind: if group { "crate" } else { "playlist" }.into(),
+        smart: false,
+        folder: String::new(),
+    };
+    let entries = songs.into_iter().map(|id| Entry::Song { id }).collect();
+    cfg["crates"][&id] = json!({"summary":summary,"info":CrateInfo{entries,played:Default::default(),play_limit:1,auto_reset:AutoReset::Off,last_reset:None,total,remaining:total}});
+    ctx.settings().set(cfg)?;
+    ctx.announce("playlists.changed", Changed { id });
+    Ok(json!(summary))
 }

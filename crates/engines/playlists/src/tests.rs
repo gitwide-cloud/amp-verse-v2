@@ -608,3 +608,114 @@ async fn playlist_backup_snapshot_uses_stable_ids_and_no_paths() {
     assert_eq!(row["public_song_ids"], json!(["A", "A"]));
     assert_eq!(row["crate"]["entries"][1]["id"], "B");
 }
+
+#[tokio::test]
+async fn source_list_with_no_matches_is_visible_and_fills_in_place() {
+    let (_dir, fake, ctx) = fixture();
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("library.folders".into(), Outcome::Ok(json!([])));
+    fake.replies.lock().unwrap().insert(
+        "library.source_matches".into(),
+        Outcome::Ok(json!(vec![json!({"status":"missing"}); 77])),
+    );
+    let mut body = String::from(
+        "#EXTM3U\n#PLAYLIST:Offline mix\n#AMP-PLAYLIST:Fixture https://audio.invalid/list\n",
+    );
+    for n in 0..77 {
+        body.push_str(&format!(
+            "#EXTINF:2,Track {n}\n#AMP-SOURCE:Fixture https://audio.invalid/{n}\nTrack {n}\n"
+        ));
+    }
+    let req = Request {
+        id: 1,
+        engine: "playlists".parse().unwrap(),
+        method: "import_source".into(),
+        params: json!({"body":body}),
+        origin: Origin::Addon {
+            id: "downloader".parse().unwrap(),
+        },
+    };
+    let imported = dispatch(Playlists::default(), req, &ctx).await.unwrap();
+    let id = &imported["id"];
+    assert!(
+        call(&ctx, "list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == *id && s["kind"] == "playlist")
+    );
+    assert_eq!(
+        call(&ctx, "get", json!({"id":id})).await["wanted"]
+            .as_array()
+            .unwrap()
+            .len(),
+        77
+    );
+    call(&ctx,"source_arrived",json!({"key":data::song_registry::legacy_id("Fixture https://audio.invalid/1"),"id":"track-1"})).await;
+    let got = call(&ctx, "get", json!({"id":id})).await;
+    assert_eq!(got["song_ids"], json!(["track-1"]));
+    assert_eq!(got["wanted"].as_array().unwrap().len(), 76);
+}
+
+#[tokio::test]
+async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
+    let (_dir, fake, ctx) = fixture();
+    let req = |method: &str| Request {
+        id: 1,
+        engine: "playlists".parse().unwrap(),
+        method: method.into(),
+        params: if method == "copy" {
+            json!({"from_profile":"dad","id":"sender:mix"})
+        } else {
+            json!({"as_profile":"dad","id":"sender:mix"})
+        },
+        origin: Origin::LocalUi,
+    };
+    let items = json!([{"id":"sender:mix","device":"sender","kind":"playlist","name":"Mix","owner":"dad","can_copy":true}]);
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("remote.share_items".into(), Outcome::Ok(items.clone()));
+    fake.replies.lock().unwrap().insert("server.device_playlists".into(),Outcome::Ok(json!({"device":"sender","id":"mix","source":"abc","song_ids":["one","two","one"],"total":3})));
+    let expected = json!(["server:abc:one", "server:abc:two", "server:abc:one"]);
+    let play = dispatch(Playlists::default(), req("play"), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(play["song_ids"], expected);
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "set_queue" && r.params.get("list_id").is_none())
+    );
+    let copy = dispatch(Playlists::default(), req("copy"), &ctx)
+        .await
+        .unwrap();
+    assert_ne!(copy["id"], "sender:mix");
+    assert_eq!(
+        call(&ctx, "get", json!({"id":copy["id"]})).await["song_ids"],
+        expected
+    );
+    for inaccessible in [
+        json!([]),
+        json!([{"id":"sender:mix","kind":"playlist","name":"Mix","requested":true}]),
+    ] {
+        fake.replies
+            .lock()
+            .unwrap()
+            .insert("remote.share_items".into(), Outcome::Ok(inaccessible));
+        for method in ["play", "copy"] {
+            assert_eq!(
+                dispatch(Playlists::default(), req(method), &ctx)
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Denied
+            )
+        }
+    }
+}

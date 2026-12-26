@@ -126,6 +126,7 @@ pub struct Server {
     media: transport::media::Media,
 
     playlist_transfers: playlist_backup::Transfers,
+    host_lists: playlist_backup::HostLists,
     uploads: music_upload::Uploads,
     launcher_previous: Value,
     boot: Option<std::time::Instant>,
@@ -983,6 +984,14 @@ impl Server {
                 "addons",
                 "app_status" | "app_check" | "app_install" | "list" | "enable" | "disable",
             ) => ok(ctx.ask(engine, method, params).await),
+            ("downloader", "upload_source" | "inspect_source" | "add_source") => {
+                let mut params = params;
+                params
+                    .as_object_mut()
+                    .ok_or_else(bad)?
+                    .insert("_device".into(), json!(device));
+                ok(ctx.ask(engine, method, params).await)
+            }
             ("library", "scan") => ok(ctx.ask(engine, "rescan", params).await),
             _ => Err(denied()),
         }
@@ -1137,6 +1146,19 @@ impl Server {
                 return ok(ctx.ask("remote","profile_dispatch",json!({"method":p["method"],"params":p["params"],"device":device,"ip":ip,"name":name,"local":ip.is_loopback(),"server":!self.desktop && ip.is_loopback(),"admin":true})).await);
             }
             return self.admin_action(ctx, &device, ip, "admin", p).await;
+        }
+        if m == "device_playlists" && !caller.is_empty() {
+            if caller != "playlists" || p["from_profile"].as_str().is_none_or(str::is_empty) {
+                return Err(denied());
+            }
+            if self.host {
+                return self.device_playlists(ctx, None, &p).await;
+            }
+            let mut result = self.send(ctx, m, p).await?;
+            let peer = self.peer.as_ref().ok_or_else(denied)?;
+            use sha2::{Digest, Sha256};
+            result["source"] = json!(format!("{:x}", Sha256::digest(peer.certificate.as_bytes())));
+            return Ok(result);
         }
         if m == "profile_call" {
             if caller != "remote" {
@@ -1867,6 +1889,9 @@ impl Engine for Server {
                         reply_example: json!(null),
                     });
                 }
+                if m == "device_playlists" {
+                    s.allowed.push(OriginKind::Engine);
+                }
                 if matches!(m, "upload_song" | "backup_audio") {
                     s.allowed.push(OriginKind::Engine);
                 }
@@ -1915,6 +1940,7 @@ impl Engine for Server {
             .to_owned();
         if self.host {
             self.auth = Some(auth::Auth::open(&dir)?);
+            self.host_lists.start(ctx.clone());
             #[cfg(not(target_os = "android"))]
             {
                 self.partner_jobs.recover(&ctx)?;
@@ -1981,6 +2007,7 @@ impl Engine for Server {
         self.sessions.clear();
         self.web = None;
         self.listener = None;
+        self.host_lists = Default::default();
         self.key = None
     }
 }

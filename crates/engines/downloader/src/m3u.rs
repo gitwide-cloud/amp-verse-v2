@@ -46,24 +46,14 @@ pub(super) fn export(preview: &Value, url: &str) -> Result<String, ApiError> {
     }
     Ok(out)
 }
-pub(super) async fn call(
-    ctx: &Ctx,
-    mut list: Value,
-    url: &str,
-    import: bool,
-) -> Result<Value, ApiError> {
-    let body = match export(&list, url) {
-        Ok(body) => body,
-        Err(e) if import => return Err(e),
-        Err(_) => return Ok(list),
+pub(super) async fn preview(ctx: &Ctx, mut list: Value, url: &str) -> Result<Value, ApiError> {
+    let Ok(body) = export(&list, url) else {
+        return Ok(list);
     };
-    let method = if import {
-        "import_source"
-    } else {
-        "preview_source"
-    };
-    match ctx.ask("playlists", method, json!({"body":body})).await {
-        Outcome::Ok(reply) if import => Ok(reply),
+    match ctx
+        .ask("playlists", "preview_source", json!({"body":body}))
+        .await
+    {
         Outcome::Ok(Value::Array(items)) => {
             let rows = list["tracks"].as_array_mut().ok_or_else(bad)?;
             if rows.len() != items.len() {
@@ -74,7 +64,7 @@ pub(super) async fn call(
             }
             Ok(list)
         }
-        Outcome::Error(e) if import => Err(e),
+
         _ => Ok(list),
     }
 }

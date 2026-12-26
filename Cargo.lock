@@ -133,6 +133,7 @@ dependencies = [
  "amp-engine-sdk",
  "amp-process",
  "async-trait",
+ "base64 0.22.1",
  "minisign-verify",
  "png",
  "reqwest",
@@ -415,6 +416,7 @@ version = "2.0.0-alpha.9"
 dependencies = [
  "amp-engine-sdk",
  "amp-library-data",
+ "amp-pcm",
  "async-trait",
  "ebur128",
  "hound",
@@ -430,6 +432,7 @@ name = "amp-genius-quick"
 version = "2.0.0-alpha.9"
 dependencies = [
  "amp-engine-sdk",
+ "amp-pcm",
  "amp-search",
  "async-trait",
  "base64 0.22.1",
@@ -605,6 +608,7 @@ name = "amp-pcm"
 version = "2.0.0-alpha.10"
 dependencies = [
  "symphonia",
+ "symphonia-adapter-libopus",
  "tempfile",
 ]
 
@@ -5471,6 +5475,17 @@ dependencies = [
  "symphonia-format-ogg",
  "symphonia-format-riff",
  "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-adapter-libopus"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfc8e95f95c23ed1b5328eb66920ad28d9968c797f9c7aa755d4b45a5f47a41"
+dependencies = [
+ "log",
+ "opusic-sys",
+ "symphonia-core",
 ]
 
 [[package]]
