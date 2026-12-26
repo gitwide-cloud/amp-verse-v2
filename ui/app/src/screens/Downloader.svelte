@@ -86,7 +86,39 @@
       delivery[id]='Retry — '+(typeof e==='string' ? e : 'Could not deliver the download.')
     } finally { pending.delete(id) }
   }
-  let started: Record<string, number> = $state({})
+  // Downloads started from a playlist, by track, kept across reloads so a track isn't downloaded twice.
+  const STARTED = 'amp.downloader.started'
+  let started: Record<string, number> = $state(read(STARTED, {} as Record<string, number>))
+  $effect(() => { keep(STARTED, started) })
+  const jobOf = (item: string) => { const id = started[item]; return id == null ? null : jobs.find(j => j.job === id) ?? null }
+  // What a track's row says while its download runs and right after.
+  function trackState(t: Track): { text: string, tone: 'run' | 'done' | 'fail' } | null {
+    if (started[t.item] == null) return null
+    const j = jobOf(t.item)
+    if (!j) return { text: 'Analysing…', tone: 'done' }   // finished and cleared from the queue
+    if (j.phase === 'Failed' || j.failed > 0) return { text: 'Download failed', tone: 'fail' }
+    if (j.phase === 'Finished') return { text: 'Analysing…', tone: 'done' }
+    return { text: j.total ? `Downloading ${Math.round((j.done / j.total) * 100)}%` : 'Downloading…', tone: 'run' }
+  }
+  // When a download finishes, ask the source again so the rows show what's now in the library.
+  let refreshed = new Set<number>()
+  $effect(() => {
+    const finished = jobs.filter(j => j.phase === 'Finished' && Object.values(started).includes(j.job) && !refreshed.has(j.job))
+    if (!finished.length || !playlist) return
+    for (const j of finished) refreshed.add(j.job)
+    setTimeout(() => void refreshPlaylist(), 3000)
+  })
+  async function refreshPlaylist() {
+    const q = input.trim(); if (!playlist || !provider || !isLink(q)) return
+    try {
+      const next = await call<Playlist>('downloader', 'resolve', { provider, url: q })
+      // Tracks now in the library don't need their 'started' marker any more.
+      const have = new Set(next.tracks.filter(t => t.library.status !== 'missing').map(t => t.item))
+      started = Object.fromEntries(Object.entries(started).filter(([item]) => !have.has(item)))
+      playlist = next
+    } catch { /* keep what's shown */ }
+  }
+  const retry = (t: Track) => { const { [t.item]: _, ...rest } = started; started = rest; void download(t.item, t.title) }
   let wanted: Wanted[] | null = $state(null)
   let wantedNote = $state('')
   let pasted: Record<string, string> = $state({})
@@ -226,6 +258,7 @@
       if (isLink(q)) {
         try {
           playlist = await call<Playlist>('downloader', 'resolve', { provider, url: q })
+          { const have = new Set(playlist.tracks.filter(t => t.library.status !== 'missing').map(t => t.item)); started = Object.fromEntries(Object.entries(started).filter(([item]) => !have.has(item))) }
           const missing = playlist.tracks.filter(t => t.library.status === 'missing').length
           recent = [{ url: q, title: playlist.title, missing, total: playlist.tracks.length }, ...recent.filter(r => r.url !== q)].slice(0, 6)
           keep(RECENT, recent)
@@ -372,9 +405,9 @@
                     <span class="tile" style:background={tileColor(t.item)} aria-hidden="true"></span>
                     <div class="txt"><b>{t.title}</b><span class="meta">{t.artist}</span></div>
                     <span class="len">{length(t.seconds)}</span>
-                    <span class="st">{t.library.status === 'have' ? 'In your library' : t.library.status === 'check' ? `You have “${t.library.title ?? 'a version'}”` : 'Missing from your library'}</span>
+                    <span class="st">{trackState(t)?.tone === 'done' && t.library.status === 'missing' ? 'Downloaded · analysing' : t.library.status === 'have' ? 'In your library' : t.library.status === 'check' ? `You have “${t.library.title ?? 'a version'}”` : 'Missing from your library'}</span>
                     <span class="acts">
-                      {#if started[t.item] != null}<span class="meta">In the queue</span>
+                      {#if trackState(t)}{@const st = trackState(t)!}<span class="meta tstate {st.tone}">{st.text}</span>{#if st.tone === 'fail'}<button class="amp-btn small" onclick={() => retry(t)}>Retry</button>{/if}
                       {:else if t.library.status === 'missing'}<button class="amp-btn small get" onclick={() => download(t.item, t.title)}>Download</button>
                       {:else if t.library.status === 'check'}<button class="amp-btn small same" onclick={() => same(t)}>Same</button><button class="amp-btn small" onclick={() => download(t.item, t.title)}>Get</button>{/if}
                     </span>
@@ -668,4 +701,5 @@
   .choice.upload input[type='file'] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
   .choice.upload:focus-within { outline: 2px solid var(--amp-accent); outline-offset: 2px; }
   .or { color: var(--amp-text-dim); font-size: 13px; margin: 10px 0 4px; }
+  .tstate.run { color: var(--amp-info-soft); } .tstate.done { color: var(--amp-ok); } .tstate.fail { color: var(--amp-danger-soft); }
 </style>
