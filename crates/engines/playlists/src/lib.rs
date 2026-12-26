@@ -608,6 +608,8 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
             }
         }
         "delete" | "rename" if smart => {
+            // Demo can be the first write to Android's private playlist directory.
+            root.prepare()?;
             let mut s = settings(root)?;
             let i = s
                 .playlists

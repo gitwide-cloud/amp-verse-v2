@@ -193,9 +193,11 @@
     const name = nameField.trim(); if (!name || !selected) return
     await act(async () => { await call('playlists', 'rename', { id: selected.id, name }); dialog = null; await loadLists() })
   }
+  let deleteAttempt = $state(0)
   async function remove() {
-    if (!selected) return
+    if (!selected || busy) { deleteAttempt++; return }
     await act(async () => { await call('playlists', 'delete', { id: selected.id }); dialog = null; selectedId = null; await loadLists() })
+    deleteAttempt++
   }
   type Target = { id:string, name:string }
   type Preview = { name:string, matched:number, missing:number, skipped:number, bytes:number, confirm:string }
@@ -461,7 +463,7 @@
     onkeydown={e => e.key === 'Enter' && demoRename()} />
   {#if note && dialog}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}
-    <HoldButton label="Hold to delete" done="Deleted" onconfirm={remove} />
+    {#key deleteAttempt}<HoldButton label="Hold to delete" done="Deleting…" onconfirm={remove} />{/key}
     <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={demoRename}>Keep with this name</button>
   {/snippet}
 </Dialog>
@@ -470,7 +472,7 @@
   <p>Delete <b>{selected?.name}</b>? The songs stay in your library.</p>
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
-    <HoldButton label="Hold to delete" done="Deleted" onconfirm={remove} />
+    {#key deleteAttempt}<HoldButton label="Hold to delete" done="Deleting…" onconfirm={remove} />{/key}
   {/snippet}
 </Dialog>
 

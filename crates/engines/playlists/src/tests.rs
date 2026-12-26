@@ -89,6 +89,33 @@ async fn search_ranks_exact_playlists_before_typos() {
         existing + 3
     );
 }
+#[test]
+fn first_private_write_can_delete_or_rename_demo() {
+    for action in ["delete", "rename"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Folder {
+            music: dir.path().canonicalize().unwrap(),
+            storage: dir.path().join("private"),
+            paired_only: false,
+        };
+        let id = prefix(&root, true) + "demo";
+        assert!(!root.storage.exists());
+        let mut params = json!({"id":id});
+        if action == "rename" {
+            params["name"] = json!("Family");
+        }
+        run(action, params, vec![root.clone()]).unwrap();
+        let saved = settings(&root).unwrap();
+        let demo = saved.playlists.iter().find(|p| p.id == "demo");
+        if action == "delete" {
+            assert!(demo.is_none());
+        } else {
+            assert_eq!(demo.unwrap().name, "Family");
+        }
+        assert!(!root.music.join("ampdj").exists());
+    }
+}
+
 #[tokio::test]
 async fn edit_play_and_learn() {
     let (dir, core, c) = fixture();
