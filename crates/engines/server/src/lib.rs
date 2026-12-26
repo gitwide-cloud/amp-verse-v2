@@ -1092,12 +1092,11 @@ impl Server {
         if m == "bookshelf" {
             use sha2::{Digest, Sha256};
             let player = caller == "player" && p["op"] == "read";
-            if self.host
-                || !(player || matches!(&r.origin,Origin::Addon{id} if id.as_str()=="bookshelf"))
-            {
+            if !(player || matches!(&r.origin,Origin::Addon{id} if id.as_str()=="bookshelf")) {
                 return Err(denied());
             }
-            let Some(peer) = self.peer.as_ref() else {
+            // The host already lists its own books locally. It has no second shelf.
+            let Some(peer) = self.peer.as_ref().filter(|_| !self.host) else {
                 return if p["op"] == "list" {
                     Ok(Value::Null)
                 } else {

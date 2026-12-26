@@ -169,6 +169,9 @@ impl Paired {
             size: t.size,
         }
     }
+    pub(super) fn row_by_id(&self, id: &str) -> Option<SongRow> {
+        self.ids.get(id).map(|&i| self.row(i))
+    }
     pub fn song(&self, id: &str) -> Option<Value> {
         let track = self.track(id)?;
         Some(json!({

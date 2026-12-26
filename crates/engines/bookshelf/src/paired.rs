@@ -262,11 +262,9 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
                 tracks
                     .iter()
                     // Avoid touching every file on the NAS when browsing scanned books.
-                    // Legacy records predate the size hint. Detail and read still check live metadata.
-                    .filter_map(|t| t["bytes"]
-                        .as_u64()
-                        .or_else(|| description(t).ok()?["length"].as_u64()))
-                    .fold(0u64, u64::saturating_add)
+                    // Legacy records have no size hint. Detail and read still check live metadata.
+                    .try_fold(0u64, |total, t| total.checked_add(t["bytes"].as_u64()?))
+                    .unwrap_or_default()
             );
             books.push(book);
         }
@@ -569,7 +567,15 @@ impl Client {
         let mut covers = 0;
         let mut listing_peer = String::new();
         loop {
-            let page = remote(c, json!({"op":"list","offset":offset})).await?;
+            let query = json!({"op":"list","offset":offset});
+            // A busy server can miss one page deadline while indexing. Retry only this read.
+            let page = match remote(c, query.clone()).await {
+                Err(e) if matches!(e.code, ErrorCode::Busy | ErrorCode::Timeout) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    remote(c, query).await?
+                }
+                result => result?,
+            };
             if page.is_null() {
                 self.catalog.clear();
                 self.source.clear();
@@ -804,9 +810,26 @@ impl Client {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+    #[test]
+    fn bookshelf_catalog_deadlines_cover_paged_reads() {
+        let methods = Bookshelf::default().manifest().methods;
+        for (name, ms) in [
+            ("list", 20_000),
+            ("share", 20_000),
+            ("issues", 20_000),
+            ("server_list", 120_000),
+        ] {
+            assert_eq!(
+                methods.iter().find(|m| m.name == name).unwrap().timeout_ms,
+                ms
+            );
+        }
+    }
+
     struct Fixture {
         db: Mutex<Connection>,
         offline: std::sync::atomic::AtomicBool,
+        first_page: std::sync::atomic::AtomicBool,
         offsets: Mutex<Vec<u64>>,
         events: Mutex<Vec<V>>,
     }
@@ -822,6 +845,13 @@ mod tests {
             assert_eq!(m, "bookshelf");
             if self.offline.load(std::sync::atomic::Ordering::Relaxed) {
                 return Outcome::error(ErrorCode::Failed, "Fixture offline");
+            }
+            if p["op"] == "list"
+                && self
+                    .first_page
+                    .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                return Outcome::error(ErrorCode::Timeout, "Fixture timeout");
             }
             if p["op"] != "list" {
                 assert_eq!(p["source"], "a".repeat(64));
@@ -894,6 +924,7 @@ mod tests {
         let fake = Arc::new(Fixture {
             db: Mutex::new(host),
             offline: Default::default(),
+            first_page: true.into(),
             offsets: Mutex::new(vec![]),
             events: Mutex::new(vec![]),
         });
@@ -943,6 +974,7 @@ mod tests {
         assert_eq!(resumed["book"]["seconds"], 9.0);
         let page = shelf.paired.list(&c).await.unwrap();
         assert_eq!(page["books"].as_array().unwrap().len(), 1);
+        assert_eq!(page["books"][0]["size"], 0); // Legacy row, no stored byte count.
         assert_eq!(page["books"][0]["offline"], "none");
         let server = "a".repeat(64);
         shelf.stop().await;

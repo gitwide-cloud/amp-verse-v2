@@ -104,6 +104,13 @@ async fn edit_play_and_learn() {
         .collect();
     assert_eq!(ids.len(), 2);
     call(&c, "add", json!({"id":id,"song_ids":ids})).await;
+    core.replies.lock().unwrap().insert(
+        "library.songs_by_ids".into(),
+        Outcome::Ok(json!({"songs":[{"id":ids[0]}],"missing":[]})),
+    );
+    let enriched = call(&c, "get", json!({"id":id,"with_songs":1})).await;
+    assert_eq!(enriched["songs"], json!([{"id":ids[0]}]));
+    assert_eq!(enriched["song_ids"], json!(ids));
     call(&c, "move", json!({"id":id,"from":0,"to":1})).await;
     call(&c, "remove", json!({"id":id,"positions":[1]})).await;
     core.replies.lock().unwrap().insert(

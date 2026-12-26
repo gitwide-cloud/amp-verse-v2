@@ -1259,6 +1259,49 @@ async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
 }
 
 #[tokio::test]
+async fn shared_analysis_checkout_skips_busy_then_reuses_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("music");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("song.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut a = LibraryEngine::default();
+    let mut b = LibraryEngine::default();
+    for e in [&mut a, &mut b] {
+        e.start(ctx.clone()).await.unwrap();
+        call(e, &ctx, "add_folder", json!({"path":root})).await;
+        finish_scan(e, &ctx).await;
+    }
+    let id = a.index.locations[0].id.clone();
+    let request = |mut params: Value| {
+        params["id"] = json!(id);
+        Request {
+            id: 1,
+            engine: "library".parse().unwrap(),
+            method: "apply_analysis".into(),
+            origin: Origin::Engine {
+                engine: "genius".parse().unwrap(),
+            },
+            params,
+        }
+    };
+    let claim = || request(json!({"checkout":true}));
+    assert_eq!(a.run(claim(), &ctx).await.unwrap()["checkout"], "owned");
+    assert_eq!(b.run(claim(), &ctx).await.unwrap()["checkout"], "busy");
+    a.run(
+        request(json!({"state":"done","fields":{"bpm":{"value":120.0,"source":"deep"}}})),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    a.run(request(json!({"checkin":true})), &ctx).await.unwrap();
+    assert_eq!(b.run(claim(), &ctx).await.unwrap()["checkout"], "complete");
+    assert_eq!(b.index.library.tracks[0].preparation.bpm, Some(120.0));
+}
+
+#[tokio::test]
 async fn folder_visibility_controls_backup_page() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();
@@ -1452,6 +1495,15 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
     };
     let before = e.run(export(), &c).await.unwrap();
     assert_eq!(before["total"], 2);
+    let id = e.index.locations[0].id.clone();
+    let mut ids = vec![id.clone(); 500];
+    ids.push("unknown".into());
+    let start = std::time::Instant::now();
+    let batch = call(&mut e, &c, "songs_by_ids", json!({"ids":ids})).await;
+    assert!(start.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(batch["songs"].as_array().unwrap().len(), 500);
+    assert_eq!(batch["songs"][499]["id"], id);
+    assert_eq!(batch["missing"], json!(["unknown"]));
     let client = Arc::new(FakeCore::default());
     let phone_ctx = client.ctx("library".parse().unwrap(), temp.path().join("phone"));
     let source = "a".repeat(64);
@@ -1463,6 +1515,11 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
     call(&mut mobile, &phone_ctx, "sync_catalog", json!({})).await;
     mobile.paired = paired::Paired::load(phone_ctx.data_dir(), source, "Home".into()).unwrap();
     assert_eq!(mobile.stats()["songs"], 2);
+    let stats = call(&mut mobile, &phone_ctx, "stats", json!({})).await;
+    assert_eq!(
+        stats["device_names"],
+        json!([mobile.index.device_label(), "Home"])
+    );
     bus.send(Announcement {
         engine: "bookshelf".parse().unwrap(),
         topic: "bookshelf.folders".into(),
@@ -2387,4 +2444,56 @@ async fn catalog_old_host_busy_keeps_preview_until_a_complete_retry() {
     }
     e.refresh.take().unwrap().await.unwrap();
     assert_eq!(peer.0.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn nested_startup_source_does_not_reread_unchanged_parent_songs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("music");
+    let child = root.join("downloads");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(child.join("tone.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), tmp.path().join("profile"));
+    ctx.settings().set(json!({"folders":[root,child]})).unwrap();
+    let mut engine = LibraryEngine::default();
+    engine.start(ctx.clone()).await.unwrap();
+    finish_scan(&mut engine, &ctx).await;
+    assert_eq!(engine.stats()["songs"], 1);
+    assert_eq!(engine.index.locations[0].folder, root);
+    assert!(
+        fake.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.topic == "library.scan"
+                && event.data["state"] == "done"
+                && event.data["folder"] == json!(child)
+                && event.data["files_total"] == 0)
+    );
+    engine.stop().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn startup_root_and_verbatim_alias_share_one_registration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("music");
+    fs::create_dir(&root).unwrap();
+    let plain = browse::display(&root.canonicalize().unwrap());
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), tmp.path().join("profile"));
+    ctx.settings().set(json!({"folders":[plain]})).unwrap();
+    let mut engine = LibraryEngine::default();
+    engine.start(ctx.clone()).await.unwrap();
+    call(
+        &mut engine,
+        &ctx,
+        "add_folder",
+        json!({"path":plain,"scan":false}),
+    )
+    .await;
+    assert_eq!(engine.folders.len(), 1);
+    finish_scan(&mut engine, &ctx).await;
+    engine.stop().await;
 }

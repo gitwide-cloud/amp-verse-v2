@@ -330,6 +330,7 @@ pub struct LibraryEngine {
     book_listener: tokio::task::JoinSet<()>,
     book_roots: books::Roots,
     books: HashMap<String, (data::Track, Location)>,
+    analysis_locks: HashMap<String, data::coordination::Lock>,
     scans: scans::Queue,
     cached_pages: catalog::PageIndex,
     shared_order: Option<ratings::Order>,
@@ -550,6 +551,27 @@ impl LibraryEngine {
             }
             if req.params["write_tags"] == true || req.params["organize"] == true {
                 self.guard_sort()?
+            }
+            if req.method == "apply_analysis" {
+                let id = req.params["id"].as_str().ok_or_else(bad)?.to_owned();
+                if req.params["checkout"] == true {
+                    return self.checkout(&id, ctx).await;
+                }
+                if req.params["interrupt"] == true
+                    && !self.analysis_locks.contains_key(&id)
+                    && let Ok(i) = self.index.lookup(&id)
+                    && network::network(&self.index.locations[i].root.to_string_lossy())
+                {
+                    return Ok(Value::Null);
+                }
+                if matches!(req.params["state"].as_str(), Some("failed" | "waiting")) {
+                    let _checkout = self.analysis_locks.remove(&id);
+                    return self.analysis_request(&req.method, req.params, ctx).await;
+                }
+                if req.params["checkin"] == true {
+                    self.analysis_locks.remove(&id);
+                    return Ok(json!(true));
+                }
             }
             return self.analysis_request(&req.method, req.params, ctx).await;
         }
@@ -782,7 +804,17 @@ impl LibraryEngine {
             "stats" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
                 Ok(self.visible_stats(true, limits))
             }
-            "stats" => Ok(self.stats()),
+            "stats" => {
+                let mut stats = self.stats();
+                if matches!(req.origin, Origin::LocalUi) {
+                    let mut names = vec![self.index.device_label()];
+                    if !self.paired.source.is_empty() {
+                        names.push(&self.paired.name);
+                    }
+                    stats["device_names"] = json!(names);
+                }
+                Ok(stats)
+            }
             "sync_catalog" => {
                 let (source, result) = match catalog::sync(ctx).await {
                     Err(e) if e.code == ErrorCode::Denied => {
@@ -850,13 +882,22 @@ impl LibraryEngine {
                     std::fs::read_dir(&folder)
                         .map_err(|e| network::error(&path, e, |_| missing()))?;
                 }
-                if !folder.is_dir()
-                    || self
-                        .folders
-                        .keys()
-                        .any(|f| f != &folder && (f.starts_with(&folder) || folder.starts_with(f)))
-                {
+                if !folder.is_dir() {
                     return Err(bad());
+                }
+                // Startup keeps paths offline-safe. Windows canonicalization adds a verbatim
+                // prefix, so compare normalized spellings but retain the saved privacy key.
+                let key = PathBuf::from(browse::display(&folder));
+                let mut folder = folder;
+                for saved in self.folders.keys() {
+                    let existing = PathBuf::from(browse::display(saved));
+                    if key == existing {
+                        folder = saved.clone();
+                        break;
+                    }
+                    if key.starts_with(&existing) || existing.starts_with(&key) {
+                        return Err(bad());
+                    }
                 }
                 if !self.folders.contains_key(&folder) {
                     self.folders.insert(folder.clone(), path.clone());
@@ -1123,6 +1164,33 @@ impl LibraryEngine {
                     );
                 }
                 Ok(json!({"changed":changed.len()}))
+            }
+            "songs_by_ids" => {
+                if !matches!(req.origin, Origin::LocalUi)
+                    && !matches!(&req.origin, Origin::Engine { engine } if engine.as_str() == "playlists")
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "This song lookup is private.",
+                    ));
+                }
+                let ids = p["ids"]
+                    .as_array()
+                    .filter(|a| a.len() <= 2000)
+                    .ok_or_else(bad)?;
+                let mut songs = Vec::with_capacity(ids.len());
+                let mut missing = Vec::new();
+                for id in ids {
+                    let id = id.as_str().ok_or_else(bad)?;
+                    if let Some(row) = self.paired.row_by_id(id) {
+                        songs.push(row);
+                    } else if let Some(&i) = self.index.ids.get(id) {
+                        songs.push(self.index.row(i));
+                    } else {
+                        missing.push(id);
+                    }
+                }
+                Ok(json!({"songs":songs,"missing":missing}))
             }
             "auto_page" => {
                 // Project only this page. Sorting the entire library for every page
@@ -1462,6 +1530,7 @@ impl Engine for LibraryEngine {
                 "skipped",
                 "set_skip",
                 "songs",
+                "songs_by_ids",
                 "auto_page",
                 "partner_song",
                 "partner_summary",
@@ -1524,6 +1593,7 @@ impl Engine for LibraryEngine {
                     name,
                     "song"
                         | "stats"
+                        | "songs_by_ids"
                         | "folders"
                         | "songs"
                         | "artwork"
@@ -1681,6 +1751,7 @@ impl Engine for LibraryEngine {
             job.abort()
         }
         self.book_listener.abort_all();
+        self.analysis_locks.clear();
         self.scans = Default::default();
     }
 }

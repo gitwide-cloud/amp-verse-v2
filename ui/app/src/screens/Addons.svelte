@@ -36,8 +36,16 @@
   const missing = (r: InstallResult): string[] | null => ('id' in r || !('needs' in r)) ? null : r.needs
   const title = (s: string) => s && s[0] === s[0].toLowerCase() ? s[0].toUpperCase() + s.slice(1) : s
 
+  let loadId = 0
   async function load() {
-    try { list = await call<AddonInfo[]>('addons', 'list'); phase = 'ready' } catch { phase = 'error' }
+    const id = ++loadId
+    try {
+      const rows = await call<AddonInfo[]>('addons', 'list')
+      if (id === loadId) { list = rows; phase = 'ready' }
+      return rows
+    } catch {
+      if (id === loadId) phase = 'error'
+    }
   }
   async function loadCatalog() {
     catalogPhase = 'loading'
@@ -114,9 +122,15 @@
     try {
       const r = await call<{ granted?: boolean, confirmation_required?: boolean } | null>('addons', 'grant',
         { id: a.id, permission, on, ...(confirmed ? { confirm_transcript_sharing: true } : {}) })
-      if (on && r?.confirmation_required) confirmShare = a
-      else if (confirmed) say('Bookshelf will send episode transcripts to Podcasts.')
-      await load()
+      if (on && r?.confirmation_required && !confirmed) {
+        confirmShare = a
+      } else {
+        const rows = await load()
+        const saved = rows?.find(item => item.id === a.id)?.permissions.find(p => p.name === permission)
+        if (!saved) say('Could not verify this permission. Reopen Add-ons to check it.')
+        else if (saved.granted !== on) say('The permission did not change. Please try again.')
+        else if (confirmed) say('Bookshelf will send episode transcripts to Podcasts.')
+      }
     } catch (e) {
       say(e instanceof EngineError && e.code === 'denied' && permission === 'podcasts.transcript'
         ? 'Turn this on in AMP Verse on the computer Bookshelf runs on. It can\'t be changed from another device.'

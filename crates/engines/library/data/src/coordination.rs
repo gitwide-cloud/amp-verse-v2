@@ -66,7 +66,7 @@ impl Lock {
             std::thread::sleep(Duration::from_millis(if catalog { 10 } else { 2 }));
         }
     }
-    fn try_acquire(record: &Path) -> Result<Option<Self>, String> {
+    pub fn try_acquire(record: &Path) -> Result<Option<Self>, String> {
         let path = PathBuf::from(format!("{}.lock", record.display()));
         regular(&path)?;
         let file = fs::OpenOptions::new()

@@ -10,15 +10,28 @@ test('Turning on Bookshelf transcript sharing asks first, then sends the confirm
     permissions: [{ name: 'podcasts.transcript', label: 'Send transcribed episode cues to Podcasts', why: 'Share the timed text of transcribed podcast downloads with Podcasts.', granted: false, new: false }],
   }
   const grants: any[] = []
+  let save = false
+  let delayNext = false
+  const delayed: Array<() => void> = []
   await page.routeWebSocket(/\/api$/, ws => {
     const server = ws.connectToServer()
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
-      if (r.kind === 'request' && r.engine === 'addons' && r.method === 'list') return reply([bookshelf])
+      if (r.kind === 'request' && r.engine === 'addons' && r.method === 'list') {
+        if (delayNext) {
+          delayNext = false
+          const before = structuredClone(bookshelf)
+          delayed.push(() => reply([before]))
+          return
+        }
+        return reply([bookshelf])
+      }
       if (r.kind === 'request' && r.engine === 'addons' && r.method === 'grant') {
         grants.push(r.params)
-        if (r.params.confirm_transcript_sharing) { bookshelf.permissions[0].granted = true; return reply({ granted: true }) }
+        if (r.params.confirm_transcript_sharing) { bookshelf.permissions[0].granted = save; return reply(null) }
+        delayNext = true
+        ws.send(JSON.stringify({ kind: 'announcement', engine: 'addons', topic: 'addons.changed', seq: grants.length, data: {} }))
         return reply({ granted: false, confirmation_required: true })
       }
       server.send(m)
@@ -33,5 +46,17 @@ test('Turning on Bookshelf transcript sharing asks first, then sends the confirm
   await dlg.getByRole('button', { name: 'Share transcripts' }).click()
   await expect.poll(() => grants.length).toBe(2)
   expect(grants[1]).toEqual({ id: 'bookshelf', permission: 'podcasts.transcript', on: true, confirm_transcript_sharing: true })
-  await expect(page.getByRole('switch', { name: 'Allow: Send transcribed episode cues to Podcasts' })).toHaveAttribute('aria-checked', 'true')
+  const toggle = page.getByRole('switch', { name: 'Allow: Send transcribed episode cues to Podcasts' })
+  await expect(page.getByText('The permission did not change. Please try again.')).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  delayed.shift()?.()
+  save = true
+  await toggle.click()
+  await expect.poll(() => delayed.length > 0).toBe(true)
+  await dlg.getByRole('button', { name: 'Share transcripts' }).click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  delayed.shift()?.()
+  await page.getByRole('tab', { name: 'Browse' }).click()
+  await page.getByRole('tab', { name: /Installed/ }).click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
 })
