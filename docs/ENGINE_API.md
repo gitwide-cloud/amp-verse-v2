@@ -842,6 +842,9 @@ The current limit is 500 visible slots per list and 256 MiB per file. Only publi
 
 `library.playlist_visibility {playlist}` is a LocalUi read returning `{visibility}` with the playlist override or library default. `library.circle_catalog` accepts an optional sizes array of at most 500 file sizes for public matching. `playlists.receive_partner {id,name,song_ids,partner,playlist}` accepts only the local Server engine and returns `{id}`. It remembers receipts even after local deletion.
 
+### Forget a paired server
+`server.unpair {}` (LocalUi, paired client) clears the saved peer, routes and session before attempting signed revocation over the pinned LAN endpoint. The network attempt is limited to two seconds. A reply of `{"revoked":false}` means the phone forgot the server but could not confirm server-side revocation. Revoke the old device entry on the server if necessary. Local music is untouched.
+
 ### Explicit away access renewal
 `server.renew_access {}` (LocalUi on a paired client, 130000 ms) uses signed
 `renew_start` and `renew_finish` messages with a single-use 60-second challenge.
