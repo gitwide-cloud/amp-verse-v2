@@ -89,6 +89,28 @@ async fn fake_fetch_and_search() {
     )
     .unwrap();
     let mut dl = Downloader::trusted(dir);
+    assert_eq!(
+        dl.run("providers", json!({"details":true}), &ctx)
+            .await
+            .unwrap(),
+        json!([{"name":"fixture","audio_streams":["auto"]}])
+    );
+    let url = "https://audio.invalid/opus";
+    let req = json!({"provider":"fixture","item":url,"audio_stream":"opus"});
+    assert_eq!(
+        dl.run("download", req.clone(), &ctx)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::BadParams
+    );
+    std::fs::write(fixture.join("provider.json"),json!({"name":"fixture","hosts":["audio.invalid"],"run":["unused"],"audio_streams":["aac","opus"]}).to_string()).unwrap();
+    assert_eq!(
+        dl.run("providers", json!({"details":true}), &ctx)
+            .await
+            .unwrap()[0]["audio_streams"],
+        json!(["auto", "aac", "opus"])
+    );
     let v = dl
         .run(
             "search",
@@ -157,6 +179,30 @@ async fn fake_fetch_and_search() {
     assert_eq!(
         std::fs::read(ctx.data_dir().join("downloads/audio_Fixture_01.wav")).unwrap(),
         b"fixture audio bytes"
+    );
+    let id = dl.run("download", req, &ctx).await.unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let j = dl
+                .jobs()
+                .into_iter()
+                .find(|j| u64::from(j.job) == id)
+                .unwrap();
+            assert_ne!(j.phase, "Failed");
+            if j.phase == "Finished" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        ctx.data_dir()
+            .join("downloads/audio_Fixture_01_opus.wav")
+            .is_file()
     );
 }
 
@@ -339,7 +385,12 @@ fn human_errors_and_source_file_limits() {
 
 #[test]
 fn source_review_and_install_remain_local_only() {
-    for method in ["inspect_source", "add_source", "remove_source"] {
+    for method in [
+        "upload_source",
+        "inspect_source",
+        "add_source",
+        "remove_source",
+    ] {
         let spec = Downloader::default()
             .manifest()
             .methods
@@ -526,4 +577,89 @@ async fn portable_source_review_queue_and_local_delivery() {
     dl.run("remove_source", json!({"name":"Portable"}), &ctx)
         .await
         .unwrap();
+}
+#[tokio::test]
+async fn staged_upload_review_and_install() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::io::{Cursor, Write};
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = context(tmp.path());
+    let mut dl = Downloader::default();
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    w.start_file("provider.json", opts).unwrap();
+    w.write_all(
+        source_manifest()
+            .replace("Direct link", "Portable")
+            .as_bytes(),
+    )
+    .unwrap();
+    w.start_file("test.py", opts).unwrap();
+    w.write_all(b"# fake").unwrap();
+    w.write_all(&vec![b' '; 5 * 512 * 1024]).unwrap();
+    let data = w.finish().unwrap().into_inner();
+    let mut result = Value::Null;
+    for (i, part) in data.chunks(1024 * 1024).enumerate() {
+        let req = json!({"name":"test.zip","size":data.len(),"offset":i*1024*1024,"data":STANDARD.encode(part),"upload":result["upload"],"done":i==2,"_device":"one"});
+        result = dl.run("upload_source", req, &ctx).await.unwrap();
+        assert_eq!(result["path"].is_string(), i == 2);
+    }
+    for method in ["inspect_source", "add_source"] {
+        assert_eq!(
+            dl.run(method, json!({"path":result["path"],"_device":"two"}), &ctx)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+        dl.run(method, json!({"path":result["path"],"_device":"one"}), &ctx)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        dl.run("providers", json!({}), &ctx).await.unwrap(),
+        json!(["Portable"])
+    );
+}
+#[tokio::test]
+async fn upload_limits_and_expiry() {
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = context(tmp.path());
+    let mut dl = Downloader::default();
+    let start = json!({"name":"test.zip","size":100,"offset":0,"data":"UEsDBA==","done":false});
+    for patch in [
+        json!({"name":"../evil.zip"}),
+        json!({"name":"no.exe"}),
+        json!({"size":52428801}),
+        json!({"data":"YWJj"}),
+        json!({"offset":1}),
+        json!({"done":true}),
+    ] {
+        let mut req = start.clone();
+        req.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert_eq!(
+            dl.run("upload_source", req, &ctx).await.unwrap_err().code,
+            ErrorCode::BadParams
+        );
+    }
+    for _ in 0..3 {
+        dl.run("upload_source", start.clone(), &ctx).await.unwrap();
+    }
+    assert!(dl.run("upload_source", start.clone(), &ctx).await.is_err());
+    let root = ctx.data_dir().join("staging");
+    fs::write(root.join("old.zip"), []).unwrap();
+    for e in fs::read_dir(&root).unwrap() {
+        fs::File::options()
+            .write(true)
+            .open(e.unwrap().path())
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+    }
+    dl.run("upload_source", start, &ctx).await.unwrap();
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 }

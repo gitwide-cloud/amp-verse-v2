@@ -4,6 +4,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 #[derive(Deserialize, TS)]
 pub struct Resolve {
+    #[ts(optional)]
+    pub audio_stream: Option<AudioStream>,
     pub provider: String,
     pub url: String,
 }
@@ -137,22 +139,28 @@ pub(super) async fn resolve(
     source: &provider::Provider,
     url: &str,
     valid: impl Fn(&str) -> bool,
+    stream: AudioStream,
 ) -> Result<Value, ApiError> {
     if url.len() > 4096 || !valid(url) {
         return Err(bad());
     }
     // The source guide uses inspect. Older providers only implement resolve.
-    let data = match provider::process::call(source, json!({"verb":"inspect","url":url})).await {
-        Ok(data) => data,
-        Err(_) => provider::process::call(source, json!({"verb":"resolve","url":url}))
+    let data =
+        match provider::process::media_call(source, stream, json!({"verb":"inspect","url":url}))
             .await
-            .map_err(|_| {
-                ApiError::new(
-                    ErrorCode::NotImplemented,
-                    "This source cannot preview links.",
-                )
-            })?,
-    };
+        {
+            Ok(data) => data,
+            Err(_) => {
+                provider::process::media_call(source, stream, json!({"verb":"resolve","url":url}))
+                    .await
+                    .map_err(|_| {
+                        ApiError::new(
+                            ErrorCode::NotImplemented,
+                            "This source cannot preview links.",
+                        )
+                    })?
+            }
+        };
     preview(source.name(), url, &data, valid)
 }
 

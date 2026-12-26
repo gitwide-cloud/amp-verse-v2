@@ -46,7 +46,9 @@ fn timeout_ms(id: &str, method: &str) -> u64 {
         540000
     } else if id == "downloader" && matches!(method, "resolve" | "import_playlist") {
         60000
-    } else if id == "downloader" && matches!(method, "inspect_source" | "add_source") {
+    } else if id == "downloader"
+        && matches!(method, "inspect_source" | "add_source" | "upload_source")
+    {
         30000
     } else {
         5000
@@ -164,11 +166,30 @@ impl Engine for Proxy {
         if self.package.id.as_str() == "bookshelf" && made_books::method(&req.method) {
             req.method = format!("internal.{}", req.method);
         }
-        let (reply, wait) = oneshot::channel();
-        if self.calls.send((req, reply)).await.is_err() {
-            return unavailable();
+        if self.package.id.as_str() == "downloader"
+            && matches!(
+                req.method.as_str(),
+                "upload_source" | "inspect_source" | "add_source"
+            )
+        {
+            match &req.origin {
+                Origin::LocalUi => {
+                    if let Some(p) = req.params.as_object_mut() {
+                        p.remove("_device");
+                    }
+                }
+                Origin::Engine { engine }
+                    if engine.as_str() == "server"
+                        && req.params["_device"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty()) => {}
+                _ => return Outcome::error(ErrorCode::Denied, "Server admin access required."),
+            }
+            if req.method == "upload_source" {
+                return self.upload(req).await;
+            }
         }
-        wait.await.unwrap_or_else(|_| unavailable())
+        self.dispatch(req).await
     }
     async fn stop(&mut self) {
         if let Some(signal) = self.shutdown.take() {
@@ -176,6 +197,105 @@ impl Engine for Proxy {
             let _ = (&mut self.done).await;
         }
     }
+}
+
+impl Proxy {
+    async fn dispatch(&self, req: Request) -> Outcome {
+        let (reply, wait) = oneshot::channel();
+        if self.calls.send((req, reply)).await.is_err() {
+            return unavailable();
+        }
+        wait.await.unwrap_or_else(|_| unavailable())
+    }
+
+    // A 1 MiB browser chunk expands past the JSON Lines frame limit in base64.
+    async fn upload(&self, mut req: Request) -> Outcome {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let bad = || Outcome::error(ErrorCode::BadParams, "Invalid source upload chunk.");
+        let Some(data) = req.params["data"].as_str() else {
+            return bad();
+        };
+        const CUT: usize = 512 * 1024;
+        if data.len() <= CUT {
+            return self.dispatch(req).await;
+        }
+        if data.len() > 1_398_104 {
+            return bad();
+        }
+        let Ok(bytes) = STANDARD.decode(data) else {
+            return bad();
+        };
+        let (Some(offset), Some(size), Some(done)) = (
+            req.params["offset"].as_u64(),
+            req.params["size"].as_u64(),
+            req.params["done"].as_bool(),
+        ) else {
+            return bad();
+        };
+        let Some(end) = offset.checked_add(bytes.len() as u64) else {
+            return bad();
+        };
+        if bytes.len() > 1024 * 1024 || end > size || done != (end == size) {
+            return bad();
+        }
+        let (a, b) = data.split_at(CUT);
+        let mut first = req.clone();
+        first.params["data"] = a.into();
+        first.params["done"] = false.into();
+        req.params["data"] = b.into();
+        req.params["offset"] = (offset + (CUT / 4 * 3) as u64).into();
+        match self.dispatch(first).await {
+            Outcome::Ok(reply) if reply["upload"].is_string() => {
+                req.params["upload"] = reply["upload"].clone()
+            }
+            Outcome::Ok(_) => return unavailable(),
+            error => return error,
+        }
+        self.dispatch(req).await
+    }
+}
+
+#[tokio::test]
+async fn browser_chunk_fits_process_frames() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let (calls, mut rx) = mpsc::channel(2);
+    let proxy = Proxy {
+        package: serde_json::from_str(include_str!("../../../../addons/downloader/addon.json"))
+            .unwrap(),
+        calls,
+        shutdown: None,
+        done: oneshot::channel().1,
+    };
+    let req = Request {
+        id: 1,
+        engine: "downloader".parse().unwrap(),
+        method: "upload_source".into(),
+        origin: Origin::LocalUi,
+        params: serde_json::json!({"name":"fixture.zip","size":1048576,"offset":0,"done":true,"data":STANDARD.encode(vec![7;1048576])}),
+    };
+    let peer = async {
+        let mut total = 0;
+        for done in [false, true] {
+            let (r, tx) = rx.recv().await.unwrap();
+            assert!(serde_json::to_vec(&r).unwrap().len() < amp_addon_runtime::MAX_MESSAGE);
+            assert!(r.params.get("_device").is_none());
+            assert_eq!(r.params["done"], done);
+            assert_eq!(r.params["offset"], total);
+            if done {
+                assert_eq!(r.params["upload"], "fixture");
+            }
+            total += STANDARD
+                .decode(r.params["data"].as_str().unwrap())
+                .unwrap()
+                .len();
+            tx.send(Outcome::Ok(serde_json::json!({"upload":"fixture"})))
+                .unwrap();
+        }
+        assert_eq!(total, 1048576);
+    };
+
+    let (answer, ()) = tokio::join!(proxy.upload(req), peer);
+    assert!(matches!(answer, Outcome::Ok(_)));
 }
 
 /// Only invoke after explicit enable of an installed, verified community package.

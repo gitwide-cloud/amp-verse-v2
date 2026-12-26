@@ -237,6 +237,19 @@ mod tests {
         fs::write(&p, data).unwrap();
         p
     }
+    // Generated with ffmpeg lavfi sine=frequency=440:duration=0.25, stereo 48 kHz libopus.
+    #[tokio::test]
+    async fn webm_opus_converts_to_mp3_in_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.webm");
+        fs::write(&src, include_bytes!("tone.webm")).unwrap();
+        let dst = dir.path().join("converted.mp3");
+        convert(&src, &dst, "192k", true).await.unwrap();
+        let samples = amp_pcm::decode(&dst).unwrap();
+        assert!((22000..30000).contains(&samples.len()));
+        assert!(samples.iter().any(|s| s.abs() > 0.03));
+    }
+
     #[tokio::test]
     async fn both_local_formats_round_trip_a_generated_tone() {
         let dir = tempfile::tempdir().unwrap();

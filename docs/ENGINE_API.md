@@ -413,7 +413,8 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 
 | Method | Input | Result |
 | --- | --- | --- |
-| providers | {} | Available provider names |
+| providers | {details?} | Available provider names by default. With details set to true, returns objects with name and audio_streams. |
+| upload_source | {name,size,offset,data,done,upload?} | Local UI or authenticated server admin. Send contiguous base64 chunks of up to 1 MiB decoded, at most 50 MiB total. Reuse the returned upload ID. The final reply includes path for inspection. |
 | inspect_source | {path} | LocalUi, 30 s. Check one absolute folder or ZIP, returning name, description, hosts, runtime, files and size. Never executes the source. |
 | add_source | {path} | LocalUi, 30 s. After LocalUi approval, repeat validation and require unchanged package contents. Ping the staged program once with an eight-second deadline, require a successful response, verify contents again and publish atomically. Return the source review. Android refuses this call until a compatible runtime is available. |
 | remove_source | {name} | LocalUi, 5 s. Removes only an imported copy with a valid file receipt. Returns null. Active jobs return busy. Manual providers and additional files are protected. |
@@ -423,6 +424,8 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | cancel | {job} | null |
 
 The Android host command `pick_source {folder?}` opens the system ZIP picker by default or a folder picker for true. Cancel returns null. Use the returned private path once for inspection, then select again if needed. Import limits are 50 MiB compressed and expanded, 200 files and 40 characters per source name.
+
+A provider may declare `audio_streams` in provider.json. Use `audio_stream` on resolve, import_playlist and download to select the incoming stream (auto, aac or opus). Auto preserves the provider default. Explicit selections apply to both resolve and fetch. Output format is independent. AMP uses the shared `amp_pcm::codecs()` registry for playback, conversion and Genius. To add a built-in decoder, register its Symphonia adapter there, check container support and add a generated conversion fixture. A source package cannot load a native decoder into the player.
 
 The `downloader.providers` event sends `{name, action}` with action `added` or `removed` after successful changes. Refresh `providers` to get the new list. The `downloader.queue` event sends `{job, phase}` on every job phase change. Refresh `queue` for details.
 

@@ -983,6 +983,14 @@ impl Server {
                 "addons",
                 "app_status" | "app_check" | "app_install" | "list" | "enable" | "disable",
             ) => ok(ctx.ask(engine, method, params).await),
+            ("downloader", "upload_source" | "inspect_source" | "add_source") => {
+                let mut params = params;
+                params
+                    .as_object_mut()
+                    .ok_or_else(bad)?
+                    .insert("_device".into(), json!(device));
+                ok(ctx.ask(engine, method, params).await)
+            }
             ("library", "scan") => ok(ctx.ask(engine, "rescan", params).await),
             _ => Err(denied()),
         }

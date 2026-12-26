@@ -27,6 +27,8 @@ pub struct Completion {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
     #[serde(default)]
+    pub audio_stream: crate::AudioStream,
+    #[serde(default)]
     pub direct: bool,
     pub destination: Option<crate::Destination>,
     pub folder: Option<String>,
@@ -498,6 +500,7 @@ impl Queue {
         let spec = record.spec;
         let errors = Arc::new(Mutex::new(Vec::new()));
         let opts = Options {
+            audio_stream: spec.audio_stream,
             completed: Some(completed.clone()),
             errors: Some(errors.clone()),
             quiet: true,

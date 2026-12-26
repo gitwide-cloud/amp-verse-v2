@@ -273,7 +273,7 @@ impl Site {
             };
             let site = self.clone();
             return ws
-                .max_message_size(1024 * 1024)
+                .max_message_size(1536 * 1024) // A 1 MiB source chunk expands in base64.
                 .on_upgrade(move |socket| site.serve(socket, cookie, ip));
         }
         let path = if path == "/" {
@@ -586,6 +586,10 @@ fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
         (engine, method),
         ("core", "settings.get" | "settings.set")
             | ("library", "folders" | "rescan" | "home")
+            | (
+                "downloader",
+                "upload_source" | "inspect_source" | "add_source"
+            )
             | ("addons", "list" | "app_check" | "app_status")
             | ("server", "devices" | "backups" | "backup_now")
     )
@@ -975,6 +979,21 @@ async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
     let check = fake.calls.lock().unwrap().pop().unwrap();
     assert_eq!(check.params["device"], "phone");
     assert_eq!(check.params["method"], "app_check");
+    for method in ["upload_source", "inspect_source", "add_source"] {
+        session.admin = false;
+        assert!(denied(
+            site.dispatch(&session, req("downloader", method), ip).await
+        ));
+        session.admin = true;
+        assert!(matches!(
+            site.dispatch(&session, req("downloader", method), ip).await,
+            Outcome::Ok(_)
+        ));
+        let call = fake.calls.lock().unwrap().pop().unwrap();
+        assert_eq!(call.method, "web_admin");
+        assert_eq!(call.params["device"], "phone");
+        assert_eq!(call.params["method"], method);
+    }
     assert!(denied(
         site.dispatch(&session, req("addons", "app_install"), ip)
             .await

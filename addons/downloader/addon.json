@@ -35,7 +35,7 @@
       "reply": {
         "type": "object"
       },
-      "callers": []
+      "callers": ["server"]
     },
     {
       "name": "add_source",
@@ -54,7 +54,24 @@
       "reply": {
         "type": "object"
       },
-      "callers": []
+      "callers": ["server"]
+    },
+    {
+      "name": "upload_source",
+      "params": {
+        "type": "object",
+        "required": ["name", "size", "offset", "data", "done"],
+        "properties": {
+          "name": {"type":"string","maxLength":255},
+          "size": {"type":"integer","minimum":1,"maximum":52428800},
+          "offset": {"type":"integer","minimum":0},
+          "data": {"type":"string","maxLength":1398104},
+          "done": {"type":"boolean"},
+          "upload": {"type":"string","maxLength":128}
+        }
+      },
+      "reply": {"type":"object"},
+      "callers": ["server"]
     },
     {
       "name": "remove_source",
@@ -70,6 +87,7 @@
     {
       "name": "providers",
       "params": {
+        "properties": {"details":{"type":"boolean"}},
         "type": "object"
       },
       "reply": {},
@@ -85,13 +103,14 @@
     },
     {
       "name": "import_playlist",
-      "params": { "type":"object","required":["provider","url"],"properties":{"provider":{"type":"string"},"url":{"type":"string","maxLength":4096}}},
+      "params": { "type":"object","required":["provider","url"],"properties":{"audio_stream":{"enum":["auto","aac","opus"]},"provider":{"type":"string"},"url":{"type":"string","maxLength":4096}}},
       "reply": {"type":"object"},
       "callers": []
     },
     {
       "name": "resolve",
       "params": { "type": "object", "required": ["provider","url"], "properties": {
+        "audio_stream": {"enum":["auto","aac","opus"]},
         "provider": { "type": "string" }, "url": { "type": "string", "maxLength": 4096 }
       } },
       "reply": { "type": "object" },
@@ -105,6 +124,7 @@
         "properties": {
           "provider": { "type": "string" },
           "item": { "type": "string" },
+          "audio_stream": {"enum":["auto","aac","opus"]},
           "format": { "type": ["string", "null"] },
           "destination": { "enum": ["downloads", "folder", "library", "lab"] },
           "folder": { "type": "string", "maxLength": 4096 }

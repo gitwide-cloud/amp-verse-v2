@@ -11,6 +11,7 @@ pub enum Format {
     M4a,
 }
 pub struct Options {
+    pub audio_stream: crate::AudioStream,
     pub completed: Option<std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>>,
     pub errors: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
     pub quiet: bool,
@@ -85,9 +86,14 @@ async fn publish(source: &Path, target: &Path, force: bool) -> Result<()> {
 async fn one(raw: &str, opts: &Options, registry: &Registry, out: &Path) -> Result<()> {
     let url = url::Url::parse(raw)?;
     let provider = registry.find(&url)?;
-    let resolved = provider::process::resolve(provider, raw).await?;
+    let resolved = provider::process::resolve(provider, raw, opts.audio_stream).await?;
     let id = sanitize(&resolved.id.chars().take(24).collect::<String>());
-    let base = format!("audio_{}_{}", sanitize(&resolved.title), id);
+    let stream_suffix = match opts.audio_stream {
+        crate::AudioStream::Auto => "",
+        crate::AudioStream::Aac => "_aac",
+        crate::AudioStream::Opus => "_opus",
+    };
+    let base = format!("audio_{}_{}{stream_suffix}", sanitize(&resolved.title), id);
     let container: String = resolved
         .container
         .chars()
@@ -130,7 +136,7 @@ async fn one(raw: &str, opts: &Options, registry: &Registry, out: &Path) -> Resu
     let work = &workspace.path;
     let operation=async {
         let raw_path=work.join(format!("source.{container}"));
-        provider::process::fetch(provider,raw,&resolved.id,&raw_path).await?;
+        provider::process::fetch(provider,raw,&resolved.id,&raw_path,opts.audio_stream).await?;
         let prepared=match opts.format {
             Format::Keep=>raw_path,
             Format::Mp3|Format::M4a=>{
