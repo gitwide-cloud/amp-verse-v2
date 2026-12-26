@@ -1,0 +1,36 @@
+import { test, expect } from '@playwright/test'
+
+// A playlist track shows its download, then "Analysing…", then "In your library" once the source sees it (faked replies).
+test('Downloaded tracks move from Missing to Analysing to In your library, and do not offer Download again', async ({ page }) => {
+  let phase = 'Downloading', inLibrary = false, downloads = 0
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      const ok = (v: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: v }))
+      if (r.kind !== 'request' || r.engine !== 'downloader') return server.send(m)
+      if (r.method === 'providers') return ok(['youtube'])
+      if (r.method === 'resolve') return ok({ title: 'Mix', provider: 'youtube', kind: 'playlist', art: null,
+        tracks: [{ item: 'a1', title: 'Tone', artist: 'Fixture', seconds: 3, library: { status: inLibrary ? 'have' : 'missing' } }] })
+      if (r.method === 'download') { downloads++; return ok({ job: 7 }) }
+      if (r.method === 'queue') return ok(downloads ? [{ transfer_id: 't7', job: 7, phase, title: 'Tone', detail: '', files: 1, done: phase === 'Finished' ? 2 : 1, total: 2, failed: 0 }] : [])
+      server.send(m)
+    })
+    server.onMessage(m => ws.send(m))
+  })
+  await page.goto('http://127.0.0.1:18790/#/downloader')
+  const field = page.getByRole('textbox').first()
+  test.skip(!(await field.waitFor({ timeout: 8000 }).then(() => true, () => false)), 'This build has no Downloader')
+  await page.evaluate(() => localStorage.removeItem('amp.downloader.started'))
+  await field.fill('https://example.com/playlist/1')
+  await page.getByRole('button', { name: 'Open' }).click()
+  await page.getByRole('button', { name: 'Download', exact: true }).click()
+  await expect(page.getByText('Downloading 50%')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Download', exact: true })).toHaveCount(0)
+  phase = 'Finished'
+  await expect(page.getByText('Analysing…')).toBeVisible()
+  await expect(page.getByText('Downloaded · analysing')).toBeVisible()
+  inLibrary = true
+  await expect(page.getByText('In your library')).toBeVisible({ timeout: 10000 })
+  expect(downloads).toBe(1)
+})

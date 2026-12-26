@@ -8,7 +8,7 @@
 
   type Visibility = 'public' | 'unlisted' | 'private'
   type Rating = 'all' | 'teen' | 'explicit' | 'adult'
-  interface Device { id: string, name: string, kind?: string, last_seen?: number }
+  interface Device { id: string, name: string, kind?: string, last_seen?: number, this?: boolean }
   interface Avatar { kind: 'letter' | 'emoji' | 'image', emoji?: string, url?: string }
   interface Profile {
     id: string, name: string, color?: string, avatar?: Avatar, visibility: Visibility, devices: Device[],
@@ -28,7 +28,8 @@
   let open: string | null = $state(null)
   let busy = $state(false)
   let note = $state('')
-  let dialog: 'new' | 'link' | 'password' | null = $state(null)
+  let dialog: 'new' | 'link' | 'password' | 'rename' | 'device' | null = $state(null)
+  let renaming: { profile: Profile, device?: Device } | null = $state(null)
   let nameField = $state('')
   let passwordField = $state('')
   let linkTo: Profile | null = $state(null)
@@ -93,6 +94,16 @@
   const answer = (r: Request, allow: boolean) =>
     act(() => call('remote', allow ? 'share_grant' : 'share_decline', { request: r.request }), allow ? `${r.from_name ?? nameOf(r.from_profile)} can see ${r.name} now.` : 'Request declined.')
 
+  function startRename(p: Profile, d?: Device) { renaming = { profile: p, device: d }; nameField = d ? d.name : p.name; note = ''; dialog = d ? 'device' : 'rename' }
+  async function saveName() {
+    const name = nameField.trim(); if (!name || !renaming) return
+    const { profile, device } = renaming
+    const ok = device
+      ? await act(() => call('remote', 'device_rename', { device: device.id, name }), `Renamed to ${name}.`)
+      : await act(() => call('remote', 'profile_rename', { profile: profile.id, name }), `Profile renamed to ${name}.`)
+    if (ok) { dialog = null; renaming = null }
+    else if (device && /unknown|not found|not implemented/i.test(note)) note = 'Renaming devices arrives with the next server update.'
+  }
   async function create() {
     const name = nameField.trim(); if (!name) return
     if (await act(() => call('remote', 'profile_create', { name }), `${name} added.`)) dialog = null
@@ -199,9 +210,11 @@
               <div class="block">
                 <h3>Linked devices</h3>
                 {#each p.devices as d (d.id)}
-                  <div class="dev"><span>{d.name}</span>{#if p.can_bypass || p.manage || ((p.this_device || p.me) && !p.child)}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
+                  <div class="dev"><span>{d.name}{#if d.this}<span class="tag here"> THIS ONE</span>{/if}</span>
+                    {#if d.this || p.manage || p.this_device || p.me}<button class="amp-btn small" disabled={busy} aria-label="Rename {d.name}" onclick={() => startRename(p, d)}>Rename</button>{/if}{#if p.can_bypass || p.manage || ((p.this_device || p.me) && !p.child)}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
                 {:else}<p class="meta">No devices yet.</p>{/each}
                 {#if !(p.this_device || p.me || p.link_status)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link this device to {p.name}</button>{/if}
+                {#if p.this_device || p.me || p.manage}<button class="amp-btn" disabled={busy} onclick={() => startRename(p)}>Change name</button>{/if}
               </div>
 
               {#if p.this_device || p.me}
@@ -283,6 +296,17 @@
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
     <button class="amp-btn primary" disabled={busy || (!!linkTo?.has_password && !linkTo?.manage && !linkTo?.can_bypass && !passwordField)} onclick={link}>{linkTo?.can_bypass || linkTo?.manage ? 'Link' : 'Request link'}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'rename' || dialog === 'device'} title={dialog === 'device' ? 'Rename device' : 'Change profile name'} onclose={() => (dialog = null)}>
+  <label class="amp-help" for="rn-name">{dialog === 'device' ? 'Device name' : 'Name'}</label>
+  <input id="rn-name" class="amp-field" bind:value={nameField} maxlength="32" onkeydown={e => e.key === 'Enter' && saveName()} />
+  {#if dialog === 'device'}<p class="amp-help">Shown in Remote, Library and Cast, for example "Pedro's phone".</p>{/if}
+  {#if note && dialog}<p class="amp-error">{note}</p>{/if}
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={saveName}>Save</button>
   {/snippet}
 </Dialog>
 
