@@ -180,6 +180,18 @@
                 }
               },
               "properties": {
+                "analysis_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "analysis_error_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "cues": {
                   "items": {
                     "$ref": "#/definitions/Cue"
@@ -310,6 +322,18 @@
                   "properties": {
                     "analysis": {
                       "$ref": "#/definitions/Analysis"
+                    },
+                    "analysis_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "analysis_error_code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     },
                     "art": {
                       "type": [
