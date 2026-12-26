@@ -27,7 +27,7 @@ pub(super) async fn call(core: &Core, engine: &str, method: &str, params: Value)
         _ => None,
     }
 }
-async fn publish(native: &PluginHandle<Wry>, topic: &str, data: Value) {
+pub(super) async fn publish(native: &PluginHandle<Wry>, topic: &str, data: Value) {
     let _ = native
         .run_mobile_plugin_async::<bool>("mediaEvent", json!({"topic":topic,"data":data}))
         .await;

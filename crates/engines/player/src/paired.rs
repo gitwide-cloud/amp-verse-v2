@@ -153,7 +153,7 @@ impl Reader {
             (
                 "server",
                 "stream_read",
-                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"low_bandwidth":self.ctx.settings().get()["low_bandwidth"]!=false}),
+                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"prefetch":self.background,"low_bandwidth":self.ctx.settings().get()["low_bandwidth"]!=false}),
             )
         };
         let start = std::time::Instant::now();
@@ -300,6 +300,17 @@ mod tests {
             .unwrap()
             .insert("server.stream_read".into(), reply(0));
         let mut reader = Reader::open(&ctx, &song, Cache::default()).await.unwrap();
+        assert_eq!(
+            core.calls.lock().unwrap().last().unwrap().params["prefetch"],
+            false
+        );
+        let mut background = Reader::new(&ctx, &song, Cache::default()).unwrap();
+        background.background = true;
+        background.fetch().await.unwrap();
+        assert_eq!(
+            core.calls.lock().unwrap().last().unwrap().params["prefetch"],
+            true
+        );
         let mut head = [0; 4];
         reader.read_exact(&mut head).unwrap();
         assert_eq!(&head, b"RIFF");
