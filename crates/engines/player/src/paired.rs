@@ -38,6 +38,73 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid server audio chunk")
 }
 
+// A deck may borrow an existing compressed prefix but never take over Player's
+// queue or its network-handoff grace period. Each hit requires a live signed
+// EOF read of the same song and variant under the current profile.
+pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value, ApiError> {
+    let song = p["song"].as_str().ok_or_else(bad)?;
+    let mut reader = Reader::new(ctx, song, cache.clone())?;
+    reader.offset = p["offset"].as_u64().ok_or_else(bad)?;
+    reader.window = CHUNK;
+    let denied = || {
+        ApiError::new(
+            ErrorCode::Denied,
+            "Refresh the server profile and try again.",
+        )
+    };
+    let scope = match ctx.ask("server", "dj_scope", json!({})).await {
+        Outcome::Ok(v) if v.as_str().is_some_and(|s| !s.is_empty()) => v,
+        _ => return Err(denied()),
+    };
+    if reader.offset != 0 {
+        if p["scope"] != scope {
+            return Err(denied());
+        }
+        reader.length = p["length"]
+            .as_u64()
+            .filter(|n| *n >= reader.offset)
+            .ok_or_else(bad)?;
+        reader.variant = Some(
+            p["variant"]
+                .as_str()
+                .filter(|v| v.len() <= 128)
+                .ok_or_else(bad)?
+                .into(),
+        );
+    }
+    let hit = cache.read(&mut reader);
+    let offset = if hit { reader.length } else { reader.offset };
+    let query = json!({"source":reader.source,"id":reader.id,"offset":offset,"bytes":CHUNK,
+        "variant":reader.variant,"playback":true,"low_bandwidth":ctx.settings().get()["low_bandwidth"]!=false});
+    let mut reply = match ctx.ask("server", "stream_read", query).await {
+        Outcome::Ok(v) => v,
+        Outcome::Error(e) => {
+            if e.code == ErrorCode::Denied {
+                cache.deny(&reader.source);
+            }
+            return Err(e);
+        }
+    };
+    if reply["offset"] != offset
+        || (reader.length > 0 && reply["length"] != reader.length)
+        || reader
+            .variant
+            .as_ref()
+            .is_some_and(|variant| reply["variant"] != *variant)
+    {
+        return Err(failed());
+    }
+    if hit {
+        if reply["data"] != "" {
+            return Err(failed());
+        }
+        reply["offset"] = json!(reader.offset);
+        reply["data"] = json!(STANDARD.encode(reader.chunk));
+    }
+    reply["scope"] = scope;
+    Ok(reply)
+}
+
 impl Reader {
     pub async fn open(ctx: &Ctx, song: &str, cache: Cache) -> Result<Self, ApiError> {
         let mut reader = Self::new(ctx, song, cache.clone())?;
@@ -270,6 +337,55 @@ impl decode::MediaSource for Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn deck_cache_requires_active_profile_and_live_authorization() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let song = format!("server:{}:test", "a".repeat(64));
+        let mut rolling = Rolling::default();
+        let cache = rolling.focus(&song);
+        let mut r = Reader::new(&ctx, &song, cache.clone()).unwrap();
+        r.length = 3;
+        r.variant = Some("original".into());
+        r.chunk = vec![1, 2, 3];
+        cache.store(&r);
+        let p = json!({"song":song,"offset":0});
+        core.replies
+            .lock()
+            .unwrap()
+            .insert("server.dj_scope".into(), Outcome::Ok(json!("adult")));
+        core.replies.lock().unwrap().insert(
+            "server.stream_read".into(),
+            Outcome::Ok(json!({"data":"","offset":3,"length":3,"variant":"original"})),
+        );
+        let first = dj_audio(&ctx, cache.clone(), p.clone()).await.unwrap();
+        assert_eq!(first["data"], "AQID");
+        assert_eq!(
+            core.calls.lock().unwrap().last().unwrap().params["offset"],
+            3
+        );
+        core.replies
+            .lock()
+            .unwrap()
+            .insert("server.dj_scope".into(), Outcome::Ok(json!("child")));
+        let next =
+            json!({"song":song,"offset":1,"length":3,"variant":"original","scope":first["scope"]});
+        assert_eq!(
+            dj_audio(&ctx, cache.clone(), next).await.unwrap_err().code,
+            ErrorCode::Denied
+        );
+        core.replies.lock().unwrap().insert(
+            "server.stream_read".into(),
+            Outcome::error(ErrorCode::Denied, "Restricted"),
+        );
+        assert_eq!(
+            dj_audio(&ctx, cache.clone(), p).await.unwrap_err().code,
+            ErrorCode::Denied
+        );
+        assert!(!cache.read(&mut r));
+    }
+
     #[test]
     fn adaptive_window_is_bounded() {
         assert_eq!(next_window(FIRST, 500), FIRST * 2);

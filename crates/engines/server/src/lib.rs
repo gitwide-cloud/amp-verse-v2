@@ -1081,7 +1081,7 @@ impl Server {
             _ => "",
         };
         if m == "dj_scope" {
-            if caller != "playlists" {
+            if !matches!(caller, "playlists" | "player") {
                 return Err(denied());
             }
             if let Some(peer) = &self.peer {

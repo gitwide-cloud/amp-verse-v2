@@ -17,6 +17,7 @@
     "linux-x64": "bin/linux-x64/dj"
   },
   "uses": {
+    "player": "*",
     "library": "*",
     "playlists": "*",
     "genius": "*"
