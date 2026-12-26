@@ -1603,3 +1603,27 @@ fn vpn_link_requires_private_socket_full_pin_and_eight_digits() {
         assert!(manual_pair::parse_manual(&json!({"link":link})).is_err());
     }
 }
+
+#[tokio::test]
+async fn catalog_attach_retries_startup_and_cancels_stale_generation() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), temp.path().into());
+    let mut server = Server::new(false);
+    server.attach_catalog(&ctx);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while fake.calls.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    fake.replies.lock().unwrap().insert(
+        "library.attach_catalog".into(),
+        Outcome::error(ErrorCode::Denied, "Denied."),
+    );
+    let count = fake.calls.lock().unwrap().len();
+    server.attach_catalog(&ctx);
+    tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+    assert_eq!(fake.calls.lock().unwrap().len(), count + 1);
+}

@@ -120,6 +120,7 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    catalog_generation: std::sync::Arc<()>,
     media: transport::media::Media,
 
     playlist_transfers: playlist_backup::Transfers,
@@ -199,7 +200,10 @@ impl Server {
             ..Self::default()
         }
     }
-    fn attach_catalog(&self, ctx: &Ctx) {
+    fn attach_catalog(&mut self, ctx: &Ctx) {
+        // Invalidate startup retries on a new pairing, disconnect or role change.
+        self.catalog_generation = std::sync::Arc::new(());
+        let generation = std::sync::Arc::downgrade(&self.catalog_generation);
         let params = if self.host {
             json!({"host":discovery::name(ctx)})
         } else if self.peer.is_some() {
@@ -209,7 +213,22 @@ impl Server {
         };
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            ctx.ask("library", "attach_catalog", params).await;
+            for delay in [0, 100, 500, 1500, 5000, 15000] {
+                if delay > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                if generation.upgrade().is_none() {
+                    break;
+                }
+                match ctx.ask("library", "attach_catalog", &params).await {
+                    Outcome::Error(e)
+                        if matches!(e.code, ErrorCode::NotInstalled | ErrorCode::Busy) =>
+                    {
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
         });
     }
     fn registry(&mut self) -> Result<&mut auth::Auth> {
@@ -1685,6 +1704,7 @@ impl Engine for Server {
         }
     }
     async fn stop(&mut self) {
+        self.catalog_generation = std::sync::Arc::new(());
         self.media = Default::default();
         #[cfg(not(target_os = "android"))]
         {
