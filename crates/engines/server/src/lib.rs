@@ -1259,6 +1259,7 @@ impl Server {
                     params["bytes"] = p["bytes"].clone();
                     params["variant"] = p["variant"].clone();
                     params["low_bandwidth"] = p["low_bandwidth"].clone();
+                    params["prefetch"] = json!(p["prefetch"] == true);
                 }
                 let key = self.key.as_ref().ok_or_else(denied)?;
                 let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
@@ -1703,6 +1704,7 @@ async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Value> {
         p["variant"].clone()
     };
     song["low_bandwidth"] = json!(p["low_bandwidth"] == true);
+    song["prefetch"] = json!(p["prefetch"] == true);
     let mut selected = stream_variant::select(ctx, song).await?;
     let variant = selected["variant"].take();
     let mut reply = stream_song(selected, p, limit).await?;

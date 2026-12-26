@@ -699,6 +699,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         val data=args.getJSONObject("data")
         mainHandler.post {
             AmpPlaybackService.event(activity.applicationContext,topic,data)
+            if (topic == "player.preparing") invoke.resolveObject(true)
             if (topic=="player.state" && data.optString("state")=="playing" &&
                 android.os.Build.VERSION.SDK_INT >= 33 && !activity.isFinishing &&
                 activity.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
@@ -709,7 +710,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                 }
             }
         }
-        invoke.resolveObject(true)
+        if (topic != "player.preparing") invoke.resolveObject(true)
     }
 
     private val services = ConcurrentHashMap<String, IAmpAddon>()

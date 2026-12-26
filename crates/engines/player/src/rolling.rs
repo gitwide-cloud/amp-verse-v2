@@ -255,6 +255,7 @@ impl Cache {
         }
     }
     async fn warm(&self, ctx: Ctx) {
+        let mut backoff = Duration::from_secs(2);
         loop {
             let keys: Vec<_> = self
                 .0
@@ -266,6 +267,10 @@ impl Cache {
             if keys.is_empty() {
                 return;
             }
+            // Prime every track before filling any one of them. A queue
+            // change aborts this task, including any in-flight range.
+            let mut readers = Vec::with_capacity(keys.len());
+            let mut retry = false;
             for key in keys {
                 let Ok(mut r) = Reader::new(&ctx, &key, self.clone()) else {
                     continue;
@@ -286,35 +291,50 @@ impl Cache {
                         r.offset = e.data.len() as u64;
                         r.length = e.length;
                         r.variant = Some(e.token.clone());
-                        if r.offset >= r.length || r.offset >= CAP as u64 {
-                            continue;
-                        }
                     }
                 }
-                loop {
-                    if r.offset > 0 {
-                        r.window = CHUNK
+                if r.offset == 0 {
+                    if r.fetch().await.is_err() {
+                        retry = true;
+                        continue;
                     }
+                    r.offset = r.chunk.len() as u64;
+                }
+                if r.offset < r.length && r.offset < CAP as u64 {
+                    readers.push((key, r));
+                }
+            }
+            let deadline = Instant::now() + backoff;
+            for (key, mut r) in readers {
+                while r.offset < r.length && r.offset < CAP as u64 {
+                    if retry && Instant::now() >= deadline {
+                        break;
+                    }
+                    if self
+                        .0
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|e| e.key == key)
+                        .is_none_or(|e| e.data.len() as u64 != r.offset)
+                    {
+                        break;
+                    }
+                    r.window = CHUNK;
                     if r.fetch().await.is_err() {
                         break;
                     }
                     r.offset += r.chunk.len() as u64;
-                    if r.offset >= r.length
-                        || r.offset >= CAP as u64
-                        || self
-                            .0
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .find(|e| e.key == key)
-                            .is_none_or(|e| e.data.len() as u64 != r.offset)
-                    {
-                        break;
-                    }
                     tokio::time::sleep(Duration::from_millis(15)).await;
                 }
             }
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            if retry {
+                tokio::time::sleep(deadline.saturating_duration_since(Instant::now())).await;
+                backoff = (backoff * 2).min(Duration::from_secs(15));
+            } else {
+                backoff = Duration::from_secs(2);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+            }
         }
     }
 }
@@ -487,6 +507,83 @@ mod tests {
         Outcome::Ok(
             json!({"variant":"mp3-fixture","offset":offset,"length":1024,"data":STANDARD.encode(vec![11;1024-offset as usize])}),
         )
+    }
+    #[tokio::test]
+    async fn prefetches_all_starts_before_any_second_range() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let mut window = Rolling::default();
+        answer(
+            &core,
+            Outcome::Ok(json!({
+                "variant":"original","offset":0,"length":FIRST * 2,
+                "data":STANDARD.encode(vec![11;FIRST])
+            })),
+        );
+        window.sync(&ctx, &queue(), 0, false, true);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let offsets: Vec<_> = core
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r.method == "stream_read")
+                    .take(WINDOW + 1)
+                    .map(|r| r.params["offset"].as_u64().unwrap())
+                    .collect();
+                if offsets.len() == WINDOW + 1 {
+                    assert_eq!(&offsets[..WINDOW], &[0; WINDOW]);
+                    assert_eq!(offsets[WINDOW], FIRST as u64);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
+    async fn retries_pending_compression_and_cancels_on_stop() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let mut window = Rolling::default();
+        answer(
+            &core,
+            Outcome::Error(ApiError::new(ErrorCode::Busy, "Preparing")),
+        );
+        window.sync(&ctx, &queue()[..1], 0, false, true);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !core
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.method == "stream_read")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            answer(&core, ok(0));
+            while window.cache.0.lock().unwrap()[0].data.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            core.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.method == "stream_read")
+                .count(),
+            2
+        );
+        window.sync(&ctx, &[], 0, false, false);
+        assert!(window.task.is_none());
+        assert!(window.cache.0.lock().unwrap().is_empty());
     }
     #[tokio::test]
     async fn current_then_four_next_and_no_copies_after_queue_replacement() {

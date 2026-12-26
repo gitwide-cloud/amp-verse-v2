@@ -120,6 +120,14 @@ async fn api_send(
     if window.label() != "main" { return Err("Local API access denied.") }
     if let Some(req) = topics.receive(envelope)? {
         #[cfg(target_os="android")]
+        if matches!((req.engine.as_str(),req.method.as_str()),
+            ("player","set_queue"|"play"|"play_episode"|"play_file"|"next"|"previous")
+            | ("playlists"|"podcasts"|"bookshelf","play")) {
+            // Start while the user gesture is visible, before a server lookup can delay playback.
+            let native = window.app_handle().state::<tauri::plugin::PluginHandle<tauri::Wry>>();
+            playback::publish(native.inner(), "player.preparing", serde_json::json!({})).await;
+        }
+        #[cfg(target_os="android")]
         if req.engine.as_str()=="library"
             && matches!(req.method.as_str(),"browse"|"find_music"|"add_folder"|"rescan")
             && mobile::request_media_permission(window.app_handle().clone()).await!="granted" {
