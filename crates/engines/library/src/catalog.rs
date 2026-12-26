@@ -83,6 +83,91 @@ fn delta_is_bounded_deduplicated_and_profile_scoped() {
     assert!(probe("view-m104").is_err());
 }
 
+// Busy can also mean an invalidated policy cursor. Only Core's explicit
+// admission errors are safe to retry without invalidating the current view.
+pub(super) fn congestion(err: &ApiError) -> bool {
+    err.code == ErrorCode::Busy
+        && matches!(
+            err.message.as_str(),
+            "Engine is busy." | "Too many reads in progress."
+        )
+}
+
+// Preserve the immutable paged snapshot and offsets. The overlay is keyed by
+// its original revision, including the exact policy and metadata generation.
+pub(super) fn save_patch(path: &Path, base: &str, rows: &Value) -> Result<(), ApiError> {
+    let mut db =
+        rusqlite::Connection::open(path.with_extension("delta.sqlite3")).map_err(|_| failed())?;
+    let tx = db.transaction().map_err(|_| failed())?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS patches(id TEXT PRIMARY KEY,base TEXT NOT NULL,row_json TEXT NOT NULL);").map_err(|_|failed())?;
+    let changed: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM (SELECT base FROM patches LIMIT 1) WHERE base<>?1)",
+            [base],
+            |row| row.get(0),
+        )
+        .map_err(|_| failed())?;
+    if changed {
+        tx.execute("DELETE FROM patches", [])
+            .map_err(|_| failed())?;
+    }
+    {
+        let mut stmt = tx
+            .prepare("INSERT OR REPLACE INTO patches VALUES(?1,?2,?3)")
+            .map_err(|_| failed())?;
+        for row in rows.as_array().ok_or_else(failed)? {
+            let id = row["id"].as_str().ok_or_else(failed)?;
+            stmt.execute(rusqlite::params![id, base, row.to_string()])
+                .map_err(|_| failed())?;
+        }
+    }
+    tx.commit().map_err(|_| failed())
+}
+
+pub(super) fn overlay(path: &Path) -> Option<rusqlite::Connection> {
+    rusqlite::Connection::open_with_flags(
+        path.with_extension("delta.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()
+}
+
+pub(super) fn apply_patch(
+    db: Option<&rusqlite::Connection>,
+    page: &mut CatalogPage,
+) -> Result<(), ApiError> {
+    use rusqlite::OptionalExtension;
+    let Some(db) = db else { return Ok(()) };
+    let tx = db.unchecked_transaction().map_err(|_| failed())?;
+    if !tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM (SELECT base FROM patches LIMIT 1) WHERE base=?1)",
+            [&page.revision],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|_| failed())?
+    {
+        return Ok(());
+    }
+    let mut query = tx
+        .prepare("SELECT row_json FROM patches WHERE id=?1 AND base=?2")
+        .map_err(|_| failed())?;
+    for song in &mut page.songs {
+        let raw: Option<String> = query
+            .query_row([&song.id, &page.revision], |r| r.get(0))
+            .optional()
+            .map_err(|_| failed())?;
+        if let Some(raw) = raw {
+            let replacement: CatalogTrack = serde_json::from_str(&raw).map_err(|_| failed())?;
+            if replacement.id != song.id {
+                return Err(failed());
+            }
+            *song = replacement;
+        }
+    }
+    Ok(())
+}
+
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 // Resolve the local pin through Core even when the paired host is offline.
 pub(super) async fn source(ctx: &Ctx) -> Result<String, ApiError> {
@@ -139,6 +224,7 @@ pub(super) async fn sync_from(
             Outcome::Error(e) => {
                 if e.code == ErrorCode::Denied
                     || (e.code == ErrorCode::Busy
+                        && !congestion(&e)
                         && summary
                             .as_ref()
                             .is_some_and(|s| s.revision.contains("-profile-")))
@@ -279,7 +365,7 @@ impl PageIndex {
             if count == 0 {
                 return Err(bad());
             }
-            let page: CatalogPage = serde_json::from_slice(&bytes).map_err(|_| failed())?;
+            let mut page: CatalogPage = serde_json::from_slice(&bytes).map_err(|_| failed())?;
             if params
                 .revision
                 .as_ref()
@@ -299,6 +385,7 @@ impl PageIndex {
                 self.positions.insert(next, position);
             }
             if offset == params.offset {
+                apply_patch(overlay(path).as_ref(), &mut page)?;
                 return Ok(json!(page));
             }
             if end > params.offset || page.next_offset.is_none() {
@@ -312,6 +399,55 @@ impl PageIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn patches_survive_restart_but_never_cross_profile_generations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog-test.json");
+        let snapshot = |rev: &str| {
+            std::fs::write(&path,json!({"revision":rev,"total":1,"songs":[{"id":"song","size":3,"title":"before"}],"next_offset":null}).to_string()).unwrap();
+        };
+        let page = || {
+            PageIndex::default()
+                .page(
+                    &path,
+                    ShareCatalog {
+                        digest: None,
+                        offset: 0,
+                        revision: None,
+                    },
+                )
+                .unwrap()
+        };
+        let title = || {
+            paired::Paired::load(dir.path().into(), "test".into(), "Demo".into())
+                .unwrap()
+                .song("server:test:song")
+                .unwrap()["title"]
+                .clone()
+        };
+        snapshot("viewer-a-m2");
+        save_patch(
+            &path,
+            "viewer-a-m2",
+            &json!([{"id":"song","size":3,"title":"after"}]),
+        )
+        .unwrap();
+        assert_eq!(page()["songs"][0]["title"], "after");
+        assert_eq!(title(), "after");
+        snapshot("viewer-b-m2");
+        assert_eq!(page()["songs"][0]["title"], "before");
+        assert_eq!(title(), "before");
+        save_patch(
+            &path,
+            "viewer-b-m2",
+            &json!([{"id":"song","size":3,"title":"latest"}]),
+        )
+        .unwrap();
+        assert_eq!(title(), "latest");
+        std::fs::write(dir.path().join("catalog-test.blocked"), []).unwrap();
+        assert!(paired::Paired::load(dir.path().into(), "test".into(), "Demo".into()).is_err());
+    }
+
     #[test]
     fn variable_page_sizes_support_forward_and_backward_seeks() {
         let dir = tempfile::tempdir().unwrap();

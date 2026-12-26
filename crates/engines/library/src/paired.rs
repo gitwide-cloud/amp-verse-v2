@@ -3,6 +3,26 @@ use amp_search::{Doc, Matcher};
 use std::io::{BufRead, BufReader};
 
 // A page at the previous end rechecks policy and sends only authorized metadata changes.
+fn probe_delay(burst: u8) -> std::time::Duration {
+    if burst == 0 {
+        std::time::Duration::from_secs(5)
+    } else {
+        std::time::Duration::from_millis(50)
+    }
+}
+fn next_burst(burst: u8, rows: usize) -> u8 {
+    if rows == 100 { (burst + 1) % 9 } else { 0 }
+}
+#[test]
+fn full_delta_pages_use_bounded_fast_catchup() {
+    let mut burst = 0;
+    for _ in 0..8 {
+        burst = next_burst(burst, 100);
+        assert!(probe_delay(burst) < probe_delay(0));
+    }
+    assert_eq!(next_burst(burst, 100), 0);
+    assert_eq!(next_burst(3, 99), 0);
+}
 enum Probe {
     Reset,
     Wait,
@@ -27,6 +47,7 @@ async fn probe(ctx: &Ctx, source: &str, revision: &str, total: u64) -> Probe {
             }
             Probe::Reset
         }
+        Outcome::Error(e) if catalog::congestion(&e) => Probe::Wait,
         Outcome::Error(e) if matches!(e.code, ErrorCode::Denied | ErrorCode::Busy) => Probe::Reset,
         Outcome::Error(_) => Probe::Wait,
     }
@@ -42,6 +63,11 @@ async fn policy_probe_detects_reassignment_and_revocation() {
         (Outcome::Ok(json!({"revision":"r"})), false),
         (Outcome::Ok(json!({"revision":"s"})), true),
         (Outcome::error(ErrorCode::Busy, "Changed"), true),
+        (Outcome::error(ErrorCode::Busy, "Engine is busy."), false),
+        (
+            Outcome::error(ErrorCode::Busy, "Too many reads in progress."),
+            false,
+        ),
         (Outcome::error(ErrorCode::Denied, "Revoked"), true),
         (Outcome::error(ErrorCode::Timeout, "Offline"), false),
     ] {
@@ -121,16 +147,18 @@ impl Paired {
         {
             return Err(ratings::denied());
         }
-        let file = std::fs::File::open(dir.join(format!("catalog-{source}.json")))
-            .map_err(|_| failed())?;
+        let path = dir.join(format!("catalog-{source}.json"));
+        let file = std::fs::File::open(&path).map_err(|_| failed())?;
+        let overlay = catalog::overlay(&path);
         let mut out = Self {
             source,
             name,
             ..Default::default()
         };
         for line in BufReader::new(file).lines() {
-            let page: CatalogPage =
+            let mut page: CatalogPage =
                 serde_json::from_str(&line.map_err(|_| failed())?).map_err(|_| failed())?;
+            catalog::apply_patch(overlay.as_ref(), &mut page)?;
             out.append(page.songs, selected)?;
         }
         Ok(out)
@@ -656,15 +684,35 @@ impl LibraryEngine {
                     let Some(total) = info["total"].as_u64() else {
                         break;
                     };
-                    let mut revision = revision.to_owned();
+                    let base = revision.to_owned();
+                    let mut revision = base.clone();
+                    let mut burst = 0;
                     loop {
-                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        tokio::time::sleep(probe_delay(burst)).await;
                         match probe(&ctx, remote_source, &revision, total).await {
-                            Probe::Wait => continue,
+                            Probe::Wait => {
+                                burst = 0;
+                                continue;
+                            }
                             Probe::Update(next, rows) => {
-                                if matches!(ctx.ask("library","publish_catalog",json!({"generation":generation,"source":remote_source,"patch":rows})).await,Outcome::Ok(Value::Bool(true))) {
-                                    revision = next;
-                                    continue;
+                                match ctx.ask("library","publish_catalog",json!({"generation":generation,"source":remote_source,"patch":rows})).await {
+                                    Outcome::Ok(Value::Bool(true)) => {
+                                        let len=rows.as_array().map_or(0,Vec::len);
+                                        if len>0 {
+                                            let path=ctx.data_dir().join(format!("catalog-{remote_source}.json"));
+                                            let snapshot=base.clone();
+                                            if !matches!(tokio::task::spawn_blocking(move||catalog::save_patch(&path,&snapshot,&rows)).await,Ok(Ok(()))) {
+                                                // Rebuild the snapshot after a storage failure without marking access revoked.
+                                                break;
+                                            }
+                                        }
+                                        revision=next;
+                                        burst=next_burst(burst,len);
+                                        continue;
+                                    }
+                                    Outcome::Ok(Value::Null) => return, // stale watcher
+                                    Outcome::Error(e) if matches!(e.code,ErrorCode::Busy | ErrorCode::Timeout) => { burst=0; continue; }
+                                    _=>{}
                                 }
                             }
                             Probe::Reset => {}
