@@ -12,7 +12,7 @@ test('Turning on Bookshelf transcript sharing asks first, then sends the confirm
   const grants: any[] = []
   let save = false
   let delayNext = false
-  let releaseOld: (() => void) | undefined
+  const delayed: Array<() => void> = []
   await page.routeWebSocket(/\/api$/, ws => {
     const server = ws.connectToServer()
     ws.onMessage(m => {
@@ -22,7 +22,7 @@ test('Turning on Bookshelf transcript sharing asks first, then sends the confirm
         if (delayNext) {
           delayNext = false
           const before = structuredClone(bookshelf)
-          releaseOld = () => reply([before])
+          delayed.push(() => reply([before]))
           return
         }
         return reply([bookshelf])
@@ -49,14 +49,13 @@ test('Turning on Bookshelf transcript sharing asks first, then sends the confirm
   const toggle = page.getByRole('switch', { name: 'Allow: Send transcribed episode cues to Podcasts' })
   await expect(page.getByText('The permission did not change. Please try again.')).toBeVisible()
   await expect(toggle).toHaveAttribute('aria-checked', 'false')
-  releaseOld?.()
-  releaseOld = undefined
+  delayed.shift()?.()
   save = true
   await toggle.click()
-  await expect.poll(() => !!releaseOld).toBe(true)
+  await expect.poll(() => delayed.length > 0).toBe(true)
   await dlg.getByRole('button', { name: 'Share transcripts' }).click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
-  releaseOld?.()
+  delayed.shift()?.()
   await page.getByRole('tab', { name: 'Browse' }).click()
   await page.getByRole('tab', { name: /Installed/ }).click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
