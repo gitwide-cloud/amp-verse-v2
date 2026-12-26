@@ -207,11 +207,27 @@ impl Genius {
         if self.task.is_some() || self.jobs.is_empty() {
             return;
         }
-        let Some(pos) = self
-            .jobs
-            .iter()
-            .position(|j| !self.live || j.stage != "deep" || matches!(j.priority, Priority::Deck))
-        else {
+        let now = tokio::time::Instant::now();
+        // Keep delayed work in the existing queue. Prefer the first ready job,
+        // sleeping only if every runnable track is waiting on a shared file.
+        let mut next = None;
+        for (pos, j) in self.jobs.iter().enumerate() {
+            if self.live && j.stage == "deep" && !matches!(j.priority, Priority::Deck) {
+                continue;
+            }
+            let due = self
+                .checkout_backoff
+                .get(&j.id)
+                .map_or(now, |entry| entry.1);
+            if due <= now {
+                next = Some((pos, now));
+                break;
+            }
+            if next.is_none_or(|(_, best)| due < best) {
+                next = Some((pos, due));
+            }
+        }
+        let Some((pos, due)) = next else {
             return;
         };
         self.jobs.rotate_left(pos);
@@ -249,6 +265,9 @@ impl Genius {
             ))
         });
         self.task = Some(tokio::spawn(async move {
+            if due > now {
+                tokio::time::sleep_until(due).await;
+            }
             let result = match input {
                 Ok((weights, fields)) => run(&ctx, role, &id, &stage, path, weights, fields).await,
                 Err(e) => Err(e),
@@ -347,13 +366,25 @@ impl Genius {
             ctx.announce("genius.progress",json!({"id":id,"done":self.phone_done,"total":self.phone_done+self.jobs.len(),"state":state,"stage":state,"message":error,"code":code,"analysis_error":(!success).then_some(detail),"analysis_error_code":(!success).then_some(kind)}));
             return Ok(json!(success));
         }
+        let attempts = self.checkout_backoff.remove(&id).map_or(0, |entry| entry.0);
         if matches!(
             p["data"]["checkout"].as_str(),
             Some("busy" | "complete" | "unavailable")
         ) {
+            // A checkout may have completed after the caller timed out.
+            if p["data"]["checkout"] == "unavailable" {
+                Self::checkin(ctx, &id).await;
+            }
+            let retry = p["data"]["checkout"] != "complete" && attempts < 3;
+            if retry {
+                let due = tokio::time::Instant::now() + Duration::from_secs(1 << attempts);
+                self.checkout_backoff
+                    .insert(id.clone(), (attempts + 1, due));
+                self.jobs.push(job);
+            }
             ctx.announce(
                 "genius.progress",
-                json!({"id":id,"stage":p["data"]["checkout"]}),
+                json!({"id":id,"stage":p["data"]["checkout"],"retrying":retry}),
             );
             return Ok(json!(true));
         }
@@ -405,6 +436,9 @@ impl Genius {
         } else if stage == "identified" {
             if p["data"]["checkout"] == "owned" {
                 job.stage = "deep".into();
+                if self.live && !matches!(job.priority, Priority::Deck) {
+                    Self::checkin(ctx, &id).await;
+                }
                 self.jobs.insert(0, job);
                 return Ok(json!(true));
             }

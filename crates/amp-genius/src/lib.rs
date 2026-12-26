@@ -43,6 +43,7 @@ pub struct Genius {
     role: Role,
     db: Option<learning::Db>,
     jobs: Vec<wire::Job>,
+    checkout_backoff: BTreeMap<String, (u8, tokio::time::Instant)>,
     task: Option<tokio::task::JoinHandle<()>>,
     serial: u64,
     inputs: BTreeMap<String, transfer::Input>,
@@ -164,6 +165,7 @@ impl Engine for Genius {
             t.abort()
         }
         self.jobs.clear();
+        self.checkout_backoff.clear();
         self.phone_uploads.clear();
         self.inputs.clear();
         self.key_watch = None;
@@ -192,6 +194,7 @@ impl Genius {
             role,
             db: None,
             jobs: vec![],
+            checkout_backoff: Default::default(),
             task: None,
             serial: 0,
             inputs: BTreeMap::new(),
@@ -355,6 +358,7 @@ impl Genius {
                 self.jobs.retain(|j| p["id"] != j.id);
                 if let Some(id) = p["id"].as_str() {
                     self.phone_uploads.remove(id);
+                    self.checkout_backoff.remove(id);
                 }
                 return Ok(json!(true));
             }
@@ -435,6 +439,7 @@ impl Genius {
                     self.interrupt(ctx).await
                 }
                 self.jobs.retain(|j| j.id != id);
+                self.checkout_backoff.remove(&id);
                 Ok(json!(true))
             }
             "result" if p["wait"] == true && self.jobs.iter().any(|j| j.id == p["id"]) => {
