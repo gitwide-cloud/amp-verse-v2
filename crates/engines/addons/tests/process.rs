@@ -170,16 +170,20 @@ async fn main() {
         call("probe", Origin::LocalUi).await.outcome,
         Outcome::Ok(json!("denied"))
     );
-    let mut events = core.subscribe();
     assert!(matches!(
         call("crash", Origin::LocalUi).await.outcome,
         Outcome::Error(_)
     ));
-    let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(event.data["state"], "unavailable");
+    // A crashed add-on restarts on its own (#341) instead of staying unavailable.
+    let mut back = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if call("probe", Origin::LocalUi).await.outcome == Outcome::Ok(json!("denied")) {
+            back = true;
+            break;
+        }
+    }
+    assert!(back, "the add-on did not restart after a crash");
     core.remove(&id).await.unwrap();
     connect().await.unwrap();
     assert_eq!(
