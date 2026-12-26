@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BackupFolders from './BackupFolders.svelte'
   // Remote › Profiles (issue 301, "AMP Verse Remote mockup"). One profile per person: progress, lists and
   // notes follow the person to every device they link. Parental controls and ratings appear only where the
   // server says this caller may manage them (the server's own admin view); the server enforces it either way.
@@ -228,6 +229,7 @@
                   <p class="meta">{VIS.find(v => v.id === p.visibility)?.about} Songs are always listed. Each playlist, crate and book can have its own setting.</p>
                   <button class="amp-btn" onclick={() => startPassword(p)}>{p.has_password ? 'Change profile password' : 'Set a profile password'}</button>
                 </div>
+                <div class="block"><BackupFolders /></div>
               {/if}
 
               {#if p.manage}
