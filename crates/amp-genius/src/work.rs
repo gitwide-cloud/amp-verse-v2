@@ -401,7 +401,6 @@ impl Genius {
                 stage
             };
             ctx.announce("genius.progress",json!({"id":id,"stage":"failed","operation":step,"code":err.code,"state":effective,"retryable":transient,"message":detail,"analysis_error":detail,"analysis_error_code":kind}));
-            Self::checkin(ctx, &id).await;
             return Err(err);
         } else if stage == "identified" {
             if p["data"]["checkout"] == "owned" {

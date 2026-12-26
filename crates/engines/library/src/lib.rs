@@ -560,6 +560,10 @@ impl LibraryEngine {
                 {
                     return Ok(Value::Null);
                 }
+                if matches!(req.params["state"].as_str(), Some("failed" | "waiting")) {
+                    let _checkout = self.analysis_locks.remove(&id);
+                    return self.analysis_request(&req.method, req.params, ctx).await;
+                }
                 if req.params["checkin"] == true {
                     self.analysis_locks.remove(&id);
                     return Ok(json!(true));
