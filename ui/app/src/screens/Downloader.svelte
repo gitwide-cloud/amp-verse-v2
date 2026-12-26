@@ -156,7 +156,21 @@
   $effect(() => { keep(FORMAT, format) })
 
   let noteTimer: ReturnType<typeof setTimeout> | undefined
-  function say(t: string) { note = t; clearTimeout(noteTimer); noteTimer = setTimeout(() => (note = ''), 8000) }
+  function say(t: string) { note = t; clearTimeout(noteTimer); if (!/doesn't have permission/.test(t)) noteTimer = setTimeout(() => (note = ''), 8000) }
+  // "This add-on doesn't have permission: playlists.write" means Downloader was installed before it asked
+  // for that permission. Offer to switch it on here instead of sending the person to Manage add-ons.
+  const PERMISSION_NAMES: Record<string, string> = { 'playlists.write': 'make the playlists you import', 'library.write': 'add songs to your library' }
+  const missingPermission = $derived(note.match(/doesn't have permission: ([\w.]+)/)?.[1] ?? null)
+  let granting = $state(false)
+  async function allowPermission(permission: string) {
+    granting = true
+    try {
+      await call('addons', 'grant', { id: 'downloader', permission, on: true })
+      clearTimeout(noteTimer); note = ''
+      say('Allowed. Try again.')
+    } catch (e) { say((e as Error).message || 'Couldn\'t change that. Open Manage add-ons › Downloader to allow it.') }
+    granting = false
+  }
   const notYet = (e: unknown) => e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params', 'not_installed'].includes(e.code)
   const isLink = (s: string) => /^https:\/\//i.test(s.trim())
 
@@ -246,7 +260,12 @@
     <button role="tab" aria-selected={tab === 'wanted'} class:on={tab === 'wanted'} onclick={() => (tab = 'wanted')}>Wanted from Library{wanted?.length ? ` · ${wanted.length}` : ''}</button>
   </div>
 
-  {#if note}<p class="note" role="status">{note}</p>{/if}
+  {#if note && missingPermission}
+    <div class="note perm" role="status">
+      <span>Downloader needs your OK to {PERMISSION_NAMES[missingPermission] ?? missingPermission}.</span>
+      <button class="amp-btn small primary" disabled={granting} onclick={() => allowPermission(missingPermission)}>{granting ? 'Allowing…' : 'Allow'}</button>
+    </div>
+  {:else if note}<p class="note" role="status">{note}</p>{/if}
 
   {#if phase === 'loading'}<p class="dim">Loading sources…</p>
   {:else if phase === 'error'}<p class="dim">Couldn't reach the Downloader. <button class="link" onclick={load}>Try again</button></p>
@@ -591,6 +610,7 @@
   .queue .bar { margin-top: 4px; flex: none; width: 100%; }
   .meta.ok { color: var(--amp-ok); } .meta.bad { color: var(--amp-danger-soft); } .meta.run { color: var(--amp-accent); }
   .recent li { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+  .note.perm { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
   .note { margin: 0; padding: 10px 12px; border-radius: var(--amp-radius); background: color-mix(in srgb, var(--amp-warn) 14%, transparent); color: var(--amp-warn-soft); font-size: 13px; }
   .dim { margin: 0; color: var(--amp-text-dim); font-size: 13px; }
   .fine { margin: 0; font-size: 12px; color: var(--amp-text-dim); }
