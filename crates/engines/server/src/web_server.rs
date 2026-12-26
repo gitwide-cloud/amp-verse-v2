@@ -318,7 +318,7 @@ impl Site {
                     }
                 }=>{
                     match event{
-                        Ok(event) if event_allowed(&event.topic,&topics) && (!cookie.starts_with("browser:") || event.topic=="library.changed")=>{
+                        Ok(event) if (event_allowed(&event.topic,&topics) || (admin_event(&event.topic,&topics) && self.session(cookie,ip).is_some_and(|s| s.admin && !s.browser))) && (!cookie.starts_with("browser:") || event.topic=="library.changed")=>{
                             let Some(session)=self.session(cookie,ip) else{break};
                             if !matches!(event.topic.as_str(),"library.changed"|"playlists.changed"|"player.position") && !matches!(profile_limits(&self.ctx,&session.device).await,Ok(v) if v.is_null() || v["admin"]==true){continue}
                             let Ok(data)=serde_json::to_string(&Envelope::Announcement(public_event(event))) else{break};
@@ -444,8 +444,8 @@ impl Site {
         }
         if s.admin
             && !s.browser
-            && admin_allowed(engine, method, &req.params)
-            && (method != "profile_set_role" || ip.is_loopback())
+            && (admin_allowed(engine, method, &req.params)
+                || !host_only(engine, method, &req.params))
         {
             return self.ctx.ask("server","web_admin",json!({"device":s.device,"ip":ip,"engine":engine,"method":method,"params":req.params})).await;
         }
@@ -476,6 +476,21 @@ fn library_change_notifications_do_not_report_private_identifiers() {
         event.data,
         json!({"added":[],"changed":[],"removed":[],"ids":[]})
     );
+}
+/// An unlocked admin's remote view hears what the server's own screens hear, except host,
+/// server and core messages (pairing, launcher and engine control).
+fn admin_event(topic: &str, subscriptions: &std::collections::HashSet<String>) -> bool {
+    !["host.", "server.", "core."]
+        .iter()
+        .any(|p| topic.starts_with(p))
+        && subscriptions.iter().any(|s| {
+            s == topic
+                || s.strip_suffix(".*").is_some_and(|prefix| {
+                    topic
+                        .strip_prefix(prefix)
+                        .is_some_and(|end| end.starts_with('.'))
+                })
+        })
 }
 fn event_allowed(topic: &str, subscriptions: &std::collections::HashSet<String>) -> bool {
     matches!(
@@ -574,6 +589,62 @@ pub(super) fn admin_profile(method: &str) -> bool {
             | "profile_reset_password"
             | "profile_remove"
     )
+}
+/// What an unlocked server admin may not do from another device's remote view (#327).
+/// Everything else runs with the server's own UI rights. Keep this list explicit.
+pub(super) fn host_only(engine: &str, method: &str, params: &Value) -> bool {
+    let lower = method.to_ascii_lowercase();
+    // Native OS actions on the server machine.
+    if [
+        "pick_",
+        "open_",
+        "reveal",
+        "show_in_",
+        "shutdown",
+        "quit",
+        "restart_host",
+        "exit",
+    ]
+    .iter()
+    .any(|w| lower.starts_with(w) || lower.contains(&format!("_{w}")))
+    {
+        return true;
+    }
+    // Secrets and key material never leave the server.
+    if lower.contains("key_exchange")
+        || lower.contains("offer_key")
+        || lower.contains("secret")
+        || lower.contains("keychain")
+        || lower.contains("password_hash")
+    {
+        return true;
+    }
+    match engine {
+        // Pairing, admin passwords, partners and the gateway itself stay on the server.
+        "server" | "host" | "ui" => true,
+        // Settings of the server, genius and add-on engines carry keys and trust decisions.
+        "core" => {
+            !matches!(
+                method,
+                "manifest" | "modules" | "ping" | "settings.get" | "settings.set"
+            ) || matches!(
+                params["engine"].as_str(),
+                Some("server" | "genius" | "addons" | "core")
+            )
+        }
+        // Sharing podcast transcripts with an add-on needs the server's own confirmation.
+        // Installing native code on the server keeps its own confirm flow on the server.
+        "addons" => {
+            method == "app_install"
+                || (method == "grant" && params["permission"] == "podcasts.transcript")
+        }
+        // Remote profile administration goes through profile_dispatch (admin_profile).
+        "remote" => admin_profile(method),
+        // Key setup, and playing an arbitrary file path on the server.
+        "genius" => matches!(method, "setup" | "set_key"),
+        "player" => method == "play_file",
+        _ => false,
+    }
 }
 fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
     if engine == "remote" {
@@ -716,6 +787,56 @@ fn playback_session_never_gives_administration() {
         "settings.get",
         &json!({"engine":"ui"})
     ));
+}
+
+#[test]
+fn unlocked_admin_reaches_screens_but_never_host_actions() {
+    for (engine, method) in [
+        ("addons", "list"),
+        ("addons", "grant"),
+        ("bookshelf", "list"),
+        ("bookshelf", "server_list"),
+        ("lab", "status"),
+        ("downloader", "queue"),
+        ("podcasts", "list"),
+        ("cast", "outputs"),
+        ("remote", "requests"),
+        ("remote", "share_grant"),
+        ("library", "set_visibility"),
+        ("playlists", "rename"),
+        ("genius", "analyze"),
+    ] {
+        assert!(!host_only(engine, method, &json!({})), "{engine}.{method}");
+    }
+    for (engine, method, params) in [
+        ("server", "offer_key", json!({})),
+        ("server", "set_admin_password", json!({})),
+        ("server", "incoming", json!({})),
+        ("host", "open_file", json!({})),
+        ("library", "pick_folder", json!({})),
+        ("library", "open_in_explorer", json!({})),
+        ("genius", "key_exchange", json!({})),
+        ("genius", "setup", json!({})),
+        ("player", "play_file", json!({})),
+        ("core", "setup_status", json!({})),
+        ("core", "settings.set", json!({"engine":"server"})),
+        ("core", "settings.get", json!({"engine":"genius"})),
+        (
+            "addons",
+            "grant",
+            json!({"permission":"podcasts.transcript"}),
+        ),
+        ("remote", "profile_set_role", json!({})),
+    ] {
+        assert!(host_only(engine, method, &params), "{engine}.{method}");
+    }
+    let subs = ["addons.*", "server.*", "bookshelf.changed"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert!(admin_event("addons.changed", &subs));
+    assert!(admin_event("bookshelf.changed", &subs));
+    assert!(!admin_event("server.launcher", &subs));
 }
 
 #[tokio::test]
@@ -933,11 +1054,14 @@ async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
     );
     session.admin = true;
     let lan: IpAddr = "192.168.1.21".parse().unwrap();
-    assert!(denied(
-        site.dispatch(&session, req("remote", "profile_set_role"), lan)
-            .await
-    ));
-    assert!(fake.calls.lock().unwrap().is_empty());
+    // #337: an unlocked admin may set roles from another device; web_admin re-checks authority.
+    let _ = site
+        .dispatch(&session, req("remote", "profile_set_role"), lan)
+        .await;
+    assert_eq!(
+        fake.calls.lock().unwrap().pop().unwrap().method,
+        "web_admin"
+    );
     for current in [true, false] {
         fake.replies.lock().unwrap().insert(
             "server.web_admin".into(),
