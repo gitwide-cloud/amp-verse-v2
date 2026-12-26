@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BackupFolders from './BackupFolders.svelte'
   // Remote › Profiles (issue 301, "AMP Verse Remote mockup"). One profile per person: progress, lists and
   // notes follow the person to every device they link. Parental controls and ratings appear only where the
   // server says this caller may manage them (the server's own admin view); the server enforces it either way.
@@ -8,13 +9,15 @@
 
   type Visibility = 'public' | 'unlisted' | 'private'
   type Rating = 'all' | 'teen' | 'explicit' | 'adult'
-  interface Device { id: string, name: string, kind?: string, last_seen?: number }
+  interface Device { id: string, name: string, kind?: string, last_seen?: number, this?: boolean }
   interface Avatar { kind: 'letter' | 'emoji' | 'image', emoji?: string, url?: string }
   interface Profile {
     id: string, name: string, color?: string, avatar?: Avatar, visibility: Visibility, devices: Device[],
     me?: boolean, role?: 'admin' | 'user', child?: boolean, parents?: string[], max_rating?: Rating,
     allow_unrated?: boolean, has_password?: boolean, can_view?: boolean, why?: string | null,
-    manage?: boolean, this_device?: boolean, can_bypass?: boolean
+    manage?: boolean, this_device?: boolean,
+    // Changes the server has accepted but not applied yet (role, child, parents, limits).
+    pending?: Partial<{ role: 'admin' | 'user', child: boolean, parents: string[], max_rating: Rating, allow_unrated: boolean }> | null, can_bypass?: boolean
     link_status?: 'pending' | 'approved'
     link_requests?: { request: string, name: string, expires: number }[]
   }
@@ -28,7 +31,8 @@
   let open: string | null = $state(null)
   let busy = $state(false)
   let note = $state('')
-  let dialog: 'new' | 'link' | 'password' | null = $state(null)
+  let dialog: 'new' | 'link' | 'password' | 'rename' | 'device' | null = $state(null)
+  let renaming: { profile: Profile, device?: Device } | null = $state(null)
   let nameField = $state('')
   let passwordField = $state('')
   let linkTo: Profile | null = $state(null)
@@ -93,6 +97,16 @@
   const answer = (r: Request, allow: boolean) =>
     act(() => call('remote', allow ? 'share_grant' : 'share_decline', { request: r.request }), allow ? `${r.from_name ?? nameOf(r.from_profile)} can see ${r.name} now.` : 'Request declined.')
 
+  function startRename(p: Profile, d?: Device) { renaming = { profile: p, device: d }; nameField = d ? d.name : p.name; note = ''; dialog = d ? 'device' : 'rename' }
+  async function saveName() {
+    const name = nameField.trim(); if (!name || !renaming) return
+    const { profile, device } = renaming
+    const ok = device
+      ? await act(() => call('remote', 'device_rename', { device: device.id, name }), `Renamed to ${name}.`)
+      : await act(() => call('remote', 'profile_rename', { profile: profile.id, name }), `Profile renamed to ${name}.`)
+    if (ok) { dialog = null; renaming = null }
+    else if (device && /unknown|not found|not implemented/i.test(note)) note = 'Renaming devices arrives with the next server update.'
+  }
   async function create() {
     const name = nameField.trim(); if (!name) return
     if (await act(() => call('remote', 'profile_create', { name }), `${name} added.`)) dialog = null
@@ -115,6 +129,38 @@
     const password = clear ? null : passwordField
     passwordField = ''
     if (await act(() => call('remote', 'profile_set_password', { profile: p.id, password }), clear ? 'Password removed.' : 'Password saved.')) dialog = null
+  }
+  // Edits to an open profile are drafted and sent together with Save, which says when they went through.
+  interface Draft { visibility: Visibility, child: boolean, parents: string[], max_rating: Rating, allow_unrated: boolean, role: 'admin' | 'user' }
+  let draft: Draft | null = $state(null)
+  let savedNote = $state('')
+  const draftOf = (p0: Profile): Draft => {
+    const p = { ...p0, ...(p0.pending ?? {}) }
+    return { visibility: p.visibility, child: !!p.child, parents: [...(p.parents ?? [])], max_rating: p.max_rating ?? 'adult', allow_unrated: !!p.allow_unrated, role: p.role ?? 'user' }
+  }
+  function toggleOpen(p: Profile) { open = open === p.id ? null : p.id; draft = open ? draftOf(p) : null; savedNote = '' }
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x))
+  function changes(p: Profile, d: Draft) {
+    const was = draftOf(p)
+    return {
+      visibility: d.visibility !== was.visibility,
+      parents: d.child !== was.child || !same(d.parents, was.parents),
+      limits: d.max_rating !== was.max_rating || d.allow_unrated !== was.allow_unrated,
+      role: d.role !== was.role,
+    }
+  }
+  const dirty = (p: Profile) => !!draft && Object.values(changes(p, draft)).some(Boolean)
+  async function save(p: Profile) {
+    if (!draft) return
+    const d = draft, c = changes(p, d)
+    savedNote = ''
+    const ok = await act(async () => {
+      if (c.visibility) await call('remote', 'profile_set_visibility', { profile: p.id, visibility: d.visibility })
+      if (c.parents) await call('remote', 'profile_set_parents', { profile: p.id, parents: d.child ? d.parents : [], child: d.child })
+      if (c.limits) await call('remote', 'profile_set_limits', { profile: p.id, max_rating: d.max_rating, allow_unrated: d.allow_unrated })
+      if (c.role) await call('remote', 'profile_set_role', { profile: p.id, role: d.role })
+    })
+    if (ok) { const fresh = profiles.find(x => x.id === p.id); if (fresh) draft = draftOf(fresh); savedNote = 'Saved ✓' }
   }
   const setVisibility = (p: Profile, visibility: Visibility) => act(() => call('remote', 'profile_set_visibility', { profile: p.id, visibility }))
   const setLimits = (p: Profile, max_rating: Rating, allow_unrated: boolean) => act(() => call('remote', 'profile_set_limits', { profile: p.id, max_rating, allow_unrated }))
@@ -174,7 +220,7 @@
     <ul class="people">
       {#each profiles as p (p.id)}
         <li class:open={open === p.id}>
-          <button class="row" aria-expanded={open === p.id} onclick={() => (open = open === p.id ? null : p.id)}>
+          <button class="row" aria-expanded={open === p.id} onclick={() => toggleOpen(p)}>
             <span class="ava" style:background={p.color}>{initial(p)}</span>
             <span class="who">
               <span class="name">{p.name}
@@ -199,9 +245,11 @@
               <div class="block">
                 <h3>Linked devices</h3>
                 {#each p.devices as d (d.id)}
-                  <div class="dev"><span>{d.name}</span>{#if p.can_bypass || p.manage || ((p.this_device || p.me) && !p.child)}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
+                  <div class="dev"><span>{d.name}{#if d.this}<span class="tag here"> THIS ONE</span>{/if}</span>
+                    {#if d.this || p.manage || p.this_device || p.me}<button class="amp-btn small" disabled={busy} aria-label="Rename {d.name}" onclick={() => startRename(p, d)}>Rename</button>{/if}{#if p.can_bypass || p.manage || ((p.this_device || p.me) && !p.child)}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
                 {:else}<p class="meta">No devices yet.</p>{/each}
                 {#if !(p.this_device || p.me || p.link_status)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link this device to {p.name}</button>{/if}
+                {#if p.this_device || p.me || p.manage}<button class="amp-btn" disabled={busy} onclick={() => startRename(p)}>Change name</button>{/if}
               </div>
 
               {#if p.this_device || p.me}
@@ -209,43 +257,57 @@
                   <h3 id="vis-{p.id}">Who can see your lists</h3>
                   <div class="seg" role="radiogroup" aria-labelledby="vis-{p.id}">
                     {#each VIS as v (v.id)}
-                      <button role="radio" aria-checked={p.visibility === v.id} class:on={p.visibility === v.id} disabled={busy} onclick={() => setVisibility(p, v.id)}>{v.name}</button>
+                      <button role="radio" aria-checked={draft?.visibility === v.id} class:on={draft?.visibility === v.id} disabled={busy} onclick={() => draft && (draft.visibility = v.id)}>{v.name}</button>
                     {/each}
                   </div>
-                  <p class="meta">{VIS.find(v => v.id === p.visibility)?.about} Songs are always listed. Each playlist, crate and book can have its own setting.</p>
+                  <p class="meta">{VIS.find(v => v.id === draft?.visibility)?.about} Songs are always listed. Each playlist, crate and book can have its own setting.</p>
                   <button class="amp-btn" onclick={() => startPassword(p)}>{p.has_password ? 'Change profile password' : 'Set a profile password'}</button>
+                  {#if !p.manage}
+                    <div class="savebar">
+                      <button class="amp-btn primary" disabled={busy || !dirty(p)} onclick={() => save(p)}>{busy ? 'Saving…' : 'Save'}</button>
+                      {#if dirty(p)}<span class="meta">Unsaved changes</span>{:else if savedNote}<span class="ok" role="status">{savedNote}</span>{/if}
+                    </div>
+                  {/if}
                 </div>
+                <div class="block"><BackupFolders /></div>
               {/if}
 
               {#if p.manage}
                 <div class="block admin">
                   <h3>Parental controls <span class="tag gold">SERVER ONLY</span></h3>
+                  {#if p.pending && Object.keys(p.pending).length}
+                    <p class="pending" role="status">Saved, not applied yet. The server applies these when {p.name}'s devices next connect.</p>
+                  {/if}
                   <label class="line"><span><b>Child profile</b><span class="meta">Can have parents and rating limits</span></span>
-                    <input type="checkbox" role="switch" checked={!!p.child} disabled={busy} onchange={e => setChild(p, e.currentTarget.checked)} /></label>
-                  {#if p.child}
+                    <input type="checkbox" role="switch" checked={!!draft?.child} disabled={busy} onchange={e => draft && (draft.child = e.currentTarget.checked)} /></label>
+                  {#if draft?.child}
                     <div class="meta">Parents can view {p.name}'s listening even when it's private.</div>
                     <div class="chips">
                       {#each profiles.filter(x => x.id !== p.id && !x.child) as x (x.id)}
-                        <label class="pick"><input type="checkbox" checked={p.parents?.includes(x.id)} disabled={busy} onchange={() => toggleParent(p, x.id)} /> {x.name}</label>
+                        <label class="pick"><input type="checkbox" checked={draft?.parents.includes(x.id)} disabled={busy} onchange={() => draft && (draft.parents = draft.parents.includes(x.id) ? draft.parents.filter(y => y !== x.id) : [...draft.parents, x.id])} /> {x.name}</label>
                       {/each}
                     </div>
                   {/if}
                   <h3 id="rt-{p.id}">Allowed ratings</h3>
                   <div class="ratings" role="radiogroup" aria-labelledby="rt-{p.id}">
                     {#each RATINGS as r (r.id)}
-                      <label class:on={(p.max_rating ?? 'adult') === r.id}><input type="radio" name="rt-{p.id}" checked={(p.max_rating ?? 'adult') === r.id} disabled={busy} onchange={() => setLimits(p, r.id, !!p.allow_unrated)} /><b>{r.name}</b><span class="meta">{r.about}</span></label>
+                      <label class:on={draft?.max_rating === r.id}><input type="radio" name="rt-{p.id}" checked={draft?.max_rating === r.id} disabled={busy} onchange={() => draft && (draft.max_rating = r.id)} /><b>{r.name}</b><span class="meta">{r.about}</span></label>
                     {/each}
                   </div>
                   <label class="line"><span><b>Allow unrated</b><span class="meta">Songs nobody has rated yet</span></span>
-                    <input type="checkbox" role="switch" checked={!!p.allow_unrated} disabled={busy} onchange={e => setLimits(p, p.max_rating ?? 'adult', e.currentTarget.checked)} /></label>
+                    <input type="checkbox" role="switch" checked={!!draft?.allow_unrated} disabled={busy} onchange={e => draft && (draft.allow_unrated = e.currentTarget.checked)} /></label>
                   <label class="line"><span><b>Admin</b><span class="meta">Can manage this server</span></span>
-                    <input type="checkbox" role="switch" checked={p.role === 'admin'} disabled={busy} onchange={e => setRole(p, e.currentTarget.checked ? 'admin' : 'user')} /></label>
+                    <input type="checkbox" role="switch" checked={draft?.role === 'admin'} disabled={busy} onchange={e => draft && (draft.role = e.currentTarget.checked ? 'admin' : 'user')} /></label>
                   <div class="btns">
                     {#if !(p.this_device || p.me || p.link_status)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link without password</button>{/if}
                     {#if p.has_password}<button class="amp-btn warn" disabled={busy} onclick={() => resetPassword(p)}>Reset password</button>{/if}
                   </div>
                   <p class="meta">Admin actions are noted in Remote's activity. Passwords are never shown.</p>
-                  <HoldButton label="Hold to remove {p.name}'s profile" done="Removed" onconfirm={() => remove(p)} />
+                  <div class="savebar">
+                    <button class="amp-btn primary" disabled={busy || !dirty(p)} onclick={() => save(p)}>{busy ? 'Saving…' : 'Save'}</button>
+                    <HoldButton label="Hold to remove {p.name}'s profile" done="Removed" onconfirm={() => remove(p)} />
+                    {#if dirty(p)}<span class="meta">Unsaved changes</span>{:else if savedNote}<span class="ok" role="status">{savedNote}</span>{/if}
+                  </div>
                 </div>
               {/if}
             </div>
@@ -283,6 +345,17 @@
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
     <button class="amp-btn primary" disabled={busy || (!!linkTo?.has_password && !linkTo?.manage && !linkTo?.can_bypass && !passwordField)} onclick={link}>{linkTo?.can_bypass || linkTo?.manage ? 'Link' : 'Request link'}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'rename' || dialog === 'device'} title={dialog === 'device' ? 'Rename device' : 'Change profile name'} onclose={() => (dialog = null)}>
+  <label class="amp-help" for="rn-name">{dialog === 'device' ? 'Device name' : 'Name'}</label>
+  <input id="rn-name" class="amp-field" bind:value={nameField} maxlength="32" onkeydown={e => e.key === 'Enter' && saveName()} />
+  {#if dialog === 'device'}<p class="amp-help">Shown in Remote, Library and Cast, for example "Pedro's phone".</p>{/if}
+  {#if note && dialog}<p class="amp-error">{note}</p>{/if}
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={saveName}>Save</button>
   {/snippet}
 </Dialog>
 
@@ -342,4 +415,7 @@
   .btns { display: flex; flex-wrap: wrap; gap: 8px; }
   .warn { border-color: var(--amp-warn); color: var(--amp-warn-soft); }
   @media (max-width: 560px) { .more { padding-left: 0; } }
+  .savebar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 4px; }
+  .ok { color: var(--amp-ok); font-weight: 700; font-size: 13px; }
+  .pending { margin: 0; padding: 8px 10px; border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-warn-soft); font-size: 13px; }
 </style>

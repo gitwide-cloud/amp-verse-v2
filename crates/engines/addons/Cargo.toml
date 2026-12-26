@@ -16,6 +16,7 @@ zip = { version = "9.10", default-features = false, features = ["deflate"] }
 tempfile = "3"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+base64 = "0.22"
 minisign-verify = "0.3.2"
 reqwest = {version="0.13",default-features=false,features=["native-tls"]}
 amp-core = { path = "../../amp-core" }

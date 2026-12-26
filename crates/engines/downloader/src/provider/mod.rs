@@ -48,6 +48,8 @@ pub struct Manifest {
     pub amp_runtime: Option<String>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub audio_streams: Vec<crate::AudioStream>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +77,18 @@ impl Manifest {
     }
 }
 impl Provider {
+    pub(crate) fn streams(&self) -> Vec<crate::AudioStream> {
+        use crate::AudioStream::*;
+        let mut options = vec![Auto];
+        if !self.direct() {
+            options.extend(
+                [Aac, Opus, Mp3]
+                    .into_iter()
+                    .filter(|s| self.manifest.audio_streams.contains(s)),
+            );
+        }
+        options
+    }
     pub(crate) fn direct(&self) -> bool {
         self.manifest.amp_runtime.as_deref() == Some("direct")
     }
@@ -253,6 +267,7 @@ mod tests {
                 path_prefixes: vec![],
                 run: vec!["unused".into()],
                 timeout_secs: None,
+                audio_streams: vec![],
             },
         };
         assert!(!provider.accepts(&Url::parse("file:///test.wav").unwrap()));

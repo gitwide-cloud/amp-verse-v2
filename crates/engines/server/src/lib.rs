@@ -126,6 +126,7 @@ pub struct Server {
     media: transport::media::Media,
 
     playlist_transfers: playlist_backup::Transfers,
+    host_lists: playlist_backup::HostLists,
     uploads: music_upload::Uploads,
     launcher_previous: Value,
     boot: Option<std::time::Instant>,
@@ -983,8 +984,30 @@ impl Server {
                 "addons",
                 "app_status" | "app_check" | "app_install" | "list" | "enable" | "disable",
             ) => ok(ctx.ask(engine, method, params).await),
+            ("downloader", "upload_source" | "inspect_source" | "add_source") => {
+                let mut params = params;
+                params
+                    .as_object_mut()
+                    .ok_or_else(bad)?
+                    .insert("_device".into(), json!(device));
+                ok(ctx.ask(engine, method, params).await)
+            }
             ("library", "scan") => ok(ctx.ask(engine, "rescan", params).await),
-            _ => Err(denied()),
+            // #327: an unlocked admin gets the server's own screens, except host-only actions.
+            _ if !web_server::host_only(engine, method, &params) => {
+                let request = Request {
+                    id: 0,
+                    engine: engine.parse().map_err(|_| bad())?,
+                    method: method.into(),
+                    params,
+                    origin: Origin::LocalUi,
+                };
+                ok(ctx.local_admin(request).await)
+            }
+            _ => Err(ApiError::new(
+                ErrorCode::Denied,
+                "Only on the server itself. Open AMP Verse on that computer for this.",
+            )),
         }
     }
     fn upload(&self, ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {
@@ -1138,6 +1161,19 @@ impl Server {
             }
             return self.admin_action(ctx, &device, ip, "admin", p).await;
         }
+        if m == "device_playlists" && !caller.is_empty() {
+            if caller != "playlists" || p["from_profile"].as_str().is_none_or(str::is_empty) {
+                return Err(denied());
+            }
+            if self.host {
+                return self.device_playlists(ctx, None, &p).await;
+            }
+            let mut result = self.send(ctx, m, p).await?;
+            let peer = self.peer.as_ref().ok_or_else(denied)?;
+            use sha2::{Digest, Sha256};
+            result["source"] = json!(format!("{:x}", Sha256::digest(peer.certificate.as_bytes())));
+            return Ok(result);
+        }
         if m == "profile_call" {
             if caller != "remote" {
                 return Err(denied());
@@ -1237,6 +1273,7 @@ impl Server {
                     params["bytes"] = p["bytes"].clone();
                     params["variant"] = p["variant"].clone();
                     params["low_bandwidth"] = p["low_bandwidth"].clone();
+                    params["prefetch"] = json!(p["prefetch"] == true);
                 }
                 let key = self.key.as_ref().ok_or_else(denied)?;
                 let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
@@ -1681,6 +1718,7 @@ async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Value> {
         p["variant"].clone()
     };
     song["low_bandwidth"] = json!(p["low_bandwidth"] == true);
+    song["prefetch"] = json!(p["prefetch"] == true);
     let mut selected = stream_variant::select(ctx, song).await?;
     let variant = selected["variant"].take();
     let mut reply = stream_song(selected, p, limit).await?;
@@ -1867,6 +1905,9 @@ impl Engine for Server {
                         reply_example: json!(null),
                     });
                 }
+                if m == "device_playlists" {
+                    s.allowed.push(OriginKind::Engine);
+                }
                 if matches!(m, "upload_song" | "backup_audio") {
                     s.allowed.push(OriginKind::Engine);
                 }
@@ -1915,6 +1956,7 @@ impl Engine for Server {
             .to_owned();
         if self.host {
             self.auth = Some(auth::Auth::open(&dir)?);
+            self.host_lists.start(ctx.clone());
             #[cfg(not(target_os = "android"))]
             {
                 self.partner_jobs.recover(&ctx)?;
@@ -1981,6 +2023,7 @@ impl Engine for Server {
         self.sessions.clear();
         self.web = None;
         self.listener = None;
+        self.host_lists = Default::default();
         self.key = None
     }
 }

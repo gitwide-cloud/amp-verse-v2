@@ -11,9 +11,51 @@ fn failed() -> ApiError {
 fn parse<T: serde::de::DeserializeOwned>(p: Value) -> Result<T, ApiError> {
     serde_json::from_value(p).map_err(|_| bad())
 }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioStream {
+    #[default]
+    Auto,
+    Aac,
+    Opus,
+    Mp3,
+}
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum PreferredStream {
+    Opus,
+    M4a,
+    Mp3,
+}
+impl PreferredStream {
+    fn select(self, available: &[AudioStream]) -> AudioStream {
+        let stream = match self {
+            Self::Opus => AudioStream::Opus,
+            Self::M4a => AudioStream::Aac,
+            Self::Mp3 => AudioStream::Mp3,
+        };
+        if available.contains(&stream) {
+            stream
+        } else {
+            AudioStream::Auto
+        }
+    }
+}
+fn valid_link(registry: &provider::Registry, name: &str, link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.fragment().is_none()
+            && registry.find(&u).is_ok_and(|v| v.name() == name)
+    })
+}
+mod imports;
 mod m3u;
 mod preview;
 pub use preview::{Resolve, ResolvedList, ResolvedTrack};
+mod upload;
+pub use upload::{UploadSource, UploadedSource};
 mod source;
 pub use source::{RemoveSource, SourcePath, SourceReview};
 pub mod engine;
@@ -29,6 +71,10 @@ pub struct Search {
 }
 #[derive(Deserialize, TS)]
 pub struct Download {
+    #[ts(optional)]
+    pub stream: Option<PreferredStream>,
+    #[ts(optional)]
+    pub audio_stream: Option<AudioStream>,
     #[ts(optional)]
     pub destination: Option<Destination>,
     #[ts(optional)]
@@ -70,6 +116,9 @@ pub struct Cancel {
 }
 #[derive(Serialize, TS)]
 pub struct Job {
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
     pub transfer_id: String,
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +137,8 @@ pub struct Job {
 }
 #[derive(Default)]
 pub struct Downloader {
+    imports: imports::Imports,
+    cleanup: tokio::task::JoinSet<()>,
     providers: Option<PathBuf>,
     pending: Option<source::Snapshot>,
     queue: plugin_queue::Queue,
@@ -103,6 +154,9 @@ impl Downloader {
         self.queue.jobs()
     }
     async fn run(&mut self, m: &str, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
+        if m == "imports" {
+            return Ok(self.imports.recent());
+        }
         if m == "read_completed" {
             let request: ReadCompleted = parse(p)?;
             let (path, transfer_id) = self
@@ -128,6 +182,13 @@ impl Downloader {
             self.queue.cancel(id.into());
             return Ok(Value::Null);
         }
+        if m == "upload_source" {
+            let dir = ctx.data_dir().join("staging");
+            let chunk = parse(p)?;
+            return tokio::task::spawn_blocking(move || upload::append(&dir, chunk))
+                .await
+                .map_err(|_| failed())?;
+        }
         let managed = ctx.data_dir().join("providers");
         if m == "remove_source" {
             let name = parse::<RemoveSource>(p)?.name;
@@ -150,6 +211,13 @@ impl Downloader {
             return Ok(Value::Null);
         }
         if matches!(m, "inspect_source" | "add_source") {
+            if let Some(device) = p.get("_device") {
+                upload::authorize(
+                    &ctx.data_dir().join("staging"),
+                    device.as_str().ok_or_else(bad)?,
+                    p["path"].as_str().ok_or_else(bad)?,
+                )?;
+            }
             let path = parse::<SourcePath>(p)?.path;
             if m == "inspect_source" {
                 self.pending = None;
@@ -209,6 +277,15 @@ impl Downloader {
         let registry = provider::Registry::sources(&managed, self.providers.as_deref())
             .map_err(|_| failed())?;
         if m == "providers" {
+            if p["details"] == true {
+                return Ok(json!(
+                    registry
+                        .all()
+                        .iter()
+                        .map(|v| json!({"name":v.name(),"audio_streams":v.streams()}))
+                        .collect::<Vec<_>>()
+                ));
+            }
             return Ok(json!(
                 registry.all().iter().map(|p| p.name()).collect::<Vec<_>>()
             ));
@@ -219,15 +296,7 @@ impl Downloader {
             .iter()
             .find(|v| v.name() == name)
             .ok_or_else(bad)?;
-        let valid = |link: &str| {
-            url::Url::parse(link).is_ok_and(|u| {
-                u.scheme() == "https"
-                    && u.username().is_empty()
-                    && u.password().is_none()
-                    && u.fragment().is_none()
-                    && registry.find(&u).is_ok_and(|v| v.name() == name)
-            })
-        };
+        let valid = |link: &str| valid_link(&registry, name, link);
         match m {
             "resolve" | "import_playlist" => {
                 let url = p["url"].as_str().ok_or_else(bad)?;
@@ -237,8 +306,24 @@ impl Downloader {
                         "Paste a direct HTTPS audio file link from a host listed by this source.",
                     ));
                 }
-                let list = preview::resolve(selected, url, valid).await?;
-                m3u::call(ctx, list, url, m == "import_playlist").await
+                let stream = parse::<Resolve>(p.clone())?
+                    .audio_stream
+                    .unwrap_or_default();
+                if !selected.streams().contains(&stream) {
+                    return Err(bad());
+                }
+                if m == "import_playlist" {
+                    let source = selected.clone();
+                    let link = url.to_owned();
+                    let read = async move {
+                        let valid = |link: &str| valid_link(&registry, source.name(), link);
+                        preview::resolve(&source, &link, valid, stream).await
+                    };
+                    return self.imports.begin(ctx, name, url, read, &mut self.cleanup);
+                }
+                let list = preview::resolve(selected, url, valid, stream).await?;
+                self.imports.remember(name, url, &list);
+                m3u::preview(ctx, list, url).await
             }
             "search" => {
                 let q = parse::<Search>(p.clone())?.query;
@@ -296,7 +381,16 @@ impl Downloader {
                 {
                     return Err(bad());
                 }
+                let available = selected.streams();
+                let audio_stream = d
+                    .audio_stream
+                    .or_else(|| d.stream.map(|s| s.select(&available)))
+                    .unwrap_or_default();
+                if !available.contains(&audio_stream) {
+                    return Err(bad());
+                }
                 let spec = plugin_queue::Spec {
+                    audio_stream,
                     direct: selected.direct(),
                     destination: d.destination,
                     folder: d.folder,
@@ -377,6 +471,7 @@ impl Engine for Downloader {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: vec![
                 MethodSpec::local("providers"),
+                MethodSpec::local("upload_source"),
                 MethodSpec::local("remove_source"),
                 MethodSpec {
                     timeout_ms: 30000,
@@ -400,16 +495,29 @@ impl Engine for Downloader {
                 },
                 MethodSpec::local("download"),
                 MethodSpec::local("queue"),
+                MethodSpec::local("imports"),
                 MethodSpec::local("read_completed"),
                 MethodSpec::local("cancel"),
             ],
-            topics: vec!["downloader.queue".into(), "downloader.providers".into()],
+            topics: vec![
+                "downloader.queue".into(),
+                "downloader.providers".into(),
+                "downloader.import_progress".into(),
+            ],
             module: Some("downloader".parse().unwrap()),
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        let dir = ctx.data_dir().join("staging");
+        self.cleanup.spawn(async move {
+            loop {
+                let root = dir.clone();
+                let _ = tokio::task::spawn_blocking(move || upload::sweep(&root, "")).await;
+                tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            }
+        });
         self.queue.ctx = Some(ctx);
         Ok(())
     }
@@ -421,6 +529,7 @@ impl Engine for Downloader {
     }
     async fn stop(&mut self) {
         self.pending = None;
+        self.cleanup.abort_all();
         self.queue.cancel_all();
     }
 }

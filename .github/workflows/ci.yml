@@ -68,6 +68,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Check generated WAV and MP3 analysis
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p amp-genius --test exports -- --ignored --nocapture
       - name: Verify catalog assembly with a temporary package
         shell: bash
         run: |

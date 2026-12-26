@@ -231,6 +231,16 @@ impl Index {
                     .iter()
                     .any(|c| c.extensions.get("manual") == Some(&Value::Bool(true))),
             analysis: analysis::state(p),
+            analysis_error: p
+                .extensions
+                .get("analysis_error")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            analysis_error_code: p
+                .extensions
+                .get("analysis_error_code")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             on: vec![self.device_label().to_owned()],
             art: loc.art.as_deref().map(str::to_owned),
             matched: Match::Exact,
@@ -446,7 +456,9 @@ impl LibraryEngine {
         if req.method == "source_matches"
             && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists")
         {
-            return self.source_matches(ctx, &req.params);
+            let mut matches = self.source_matches(ctx, &req.params)?;
+            inbox::server_versions(ctx, &req.params["rows"], &mut matches).await;
+            return Ok(matches);
         }
         if req.method == "wanted" && matches!(req.origin, Origin::LocalUi) {
             return match ctx.ask("playlists", "source_wanted", json!({})).await {
@@ -757,6 +769,16 @@ impl LibraryEngine {
                 Ok(Value::Null)
             }
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
+            "folder_visibility" => Ok(json!(FolderVisibilities {
+                folders: self
+                    .folders
+                    .iter()
+                    .map(|(key, path)| FolderVisibility {
+                        path: path.clone(),
+                        visibility: self.index.privacy.folders.get(key).copied(),
+                    })
+                    .collect(),
+            })),
             "stats" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
                 Ok(self.visible_stats(true, limits))
             }
@@ -1234,12 +1256,18 @@ impl LibraryEngine {
                 {
                     return Err(missing());
                 }
-                let mut result = metadata::read(&l.root, &l.relative).map_err(|_| failed())?;
+                let mut result = if matches!(req.origin, Origin::LocalUi) {
+                    metadata::indexed(&self.index.library.tracks[i].preparation)
+                } else {
+                    metadata::read(&l.root, &l.relative).map_err(|_| failed())?
+                };
                 let row = self.index.row(i);
                 result["id"] = json!(row.id);
                 result["title"] = json!(row.title);
                 result["rating"] = json!(row.rating);
                 result["rating_source"] = json!(row.rating_source);
+                result["analysis_error"] = json!(row.analysis_error);
+                result["analysis_error_code"] = json!(row.analysis_error_code);
                 result["path"] = json!(row.path);
                 result["size"] = json!(row.size);
                 self.overrides.detail(&id, &mut result);
@@ -1423,6 +1451,7 @@ impl Engine for LibraryEngine {
                 "add_folder",
                 "remove_folder",
                 "folders",
+                "folder_visibility",
                 "match",
                 "ids_for_paths",
                 "rescan",

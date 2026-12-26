@@ -1,5 +1,27 @@
 use super::*;
 use std::time::Duration;
+// Only known messages may leave the worker. Never pass decoder or OS details to clients.
+fn reason(code: ErrorCode, text: &str) -> (&'static str, &'static str) {
+    match (code, text) {
+        (ErrorCode::Timeout, _) => (
+            "timeout",
+            "Analysis timed out. Try again when the server is responding.",
+        ),
+        (ErrorCode::NotFound, _) => (
+            "unreadable",
+            "Could not read the audio file. Check the folder and try again.",
+        ),
+        (_, "No audible signal.") => ("decode", "No audible signal."),
+        (_, "Cannot decode this track.") => ("decode", "Cannot decode this track."),
+        (_, "The file changed during analysis. Try again.") => {
+            ("changed", "The file changed during analysis. Try again.")
+        }
+        _ => (
+            "internal",
+            "Genius could not finish this analysis. Try again.",
+        ),
+    }
+}
 // A full inbox must not strand the queue. Completed or cancelled serials are ignored.
 async fn deliver(ctx: &Ctx, message: Value) {
     while let Outcome::Error(e) = ctx.ask("genius", "complete", &message).await {
@@ -205,6 +227,7 @@ impl Genius {
                 Err(e) => Err(e),
             };
             let code = result.as_ref().err().map(|e| e.code);
+            let message = result.as_ref().err().map(|e| reason(e.code, &e.message).1);
             let data = result.ok();
             let stage = if stage == "quick" {
                 "identified"
@@ -213,7 +236,7 @@ impl Genius {
             };
             deliver(
                 &ctx,
-                json!({"serial":serial,"stage":stage,"data":data,"code":code}),
+                json!({"serial":serial,"stage":stage,"data":data,"code":code,"error":message}),
             )
             .await;
         }));
@@ -227,7 +250,14 @@ impl Genius {
         if stage == "quick" {
             let fields = self.db()?.read(&id)?;
             self.db()?.save(&id, &fields, &p["features"])?;
-            self.merge(ctx, &id, stage, p["data"].clone()).await?;
+            let merged = self.merge(ctx, &id, stage, p["data"].clone()).await;
+            // A rejected online tag must not discard the completed scan or skip the grid.
+            if stage == "identified" && matches!(&merged, Err(e) if e.code==ErrorCode::BadParams) {
+                self.merge(ctx, &id, stage, json!({"identify":"needs_check"}))
+                    .await
+            } else {
+                merged
+            }?;
             return Ok(json!(true));
         }
         self.task = None;
@@ -264,6 +294,10 @@ impl Genius {
                 None
             };
             let success = error.is_none();
+            let (kind, detail) = reason(
+                parse(p["code"].clone()).unwrap_or(ErrorCode::Failed),
+                error.as_deref().unwrap_or_default(),
+            );
             if success {
                 ctx.announce("genius.done", json!({"id":id,"stage":"deep"}));
             } else if !id.starts_with("server:") {
@@ -271,7 +305,7 @@ impl Genius {
                     .ask(
                         "library",
                         "apply_analysis",
-                        json!({"id":id,"state":"failed"}),
+                        json!({"id":id,"state":"failed","analysis_error":detail,"analysis_error_code":kind}),
                     )
                     .await;
             }
@@ -283,22 +317,30 @@ impl Genius {
             } else {
                 p["code"].clone()
             };
-            ctx.announce("genius.progress",json!({"id":id,"done":self.phone_done,"total":self.phone_done+self.jobs.len(),"state":state,"stage":state,"message":error,"code":code}));
+            ctx.announce("genius.progress",json!({"id":id,"done":self.phone_done,"total":self.phone_done+self.jobs.len(),"state":state,"stage":state,"message":error,"code":code,"analysis_error":(!success).then_some(detail),"analysis_error_code":(!success).then_some(kind)}));
             return Ok(json!(success));
         }
         let result = if p["data"].is_null() {
             let code = parse::<ErrorCode>(p["code"].clone()).unwrap_or(ErrorCode::Failed);
             Err(ApiError::new(
                 code,
-                "Genius could not finish this analysis.",
+                reason(code, p["error"].as_str().unwrap_or_default()).1,
             ))
         } else {
-            self.merge(ctx, &id, stage, p["data"].clone()).await
+            let merged = self.merge(ctx, &id, stage, p["data"].clone()).await;
+            // A rejected online tag must not discard the completed scan or skip the grid.
+            if stage == "identified" && matches!(&merged, Err(e) if e.code==ErrorCode::BadParams) {
+                self.merge(ctx, &id, stage, json!({"identify":"needs_check"}))
+                    .await
+            } else {
+                merged
+            }
         };
         if result.is_err() || stage == "deep" {
             self.inputs.remove(&id);
         }
         if let Err(err) = result {
+            let (kind, detail) = reason(err.code, &err.message);
             let transient = matches!(
                 err.code,
                 ErrorCode::Timeout
@@ -310,7 +352,7 @@ impl Genius {
             let mut effective = json!(state);
             if !transfer::uploaded(&id)
                 && let Outcome::Ok(report) = ctx
-                    .ask("library", "apply_analysis", json!({"id":id,"state":state}))
+                    .ask("library", "apply_analysis", json!({"id":id,"state":state,"analysis_error":detail,"analysis_error_code":kind}))
                     .await
                 && report["state"].is_string()
             {
@@ -321,7 +363,7 @@ impl Genius {
             } else {
                 stage
             };
-            ctx.announce("genius.progress",json!({"id":id,"stage":"failed","operation":step,"code":err.code,"state":effective,"retryable":transient}));
+            ctx.announce("genius.progress",json!({"id":id,"stage":"failed","operation":step,"code":err.code,"state":effective,"retryable":transient,"message":detail,"analysis_error":detail,"analysis_error_code":kind}));
             return Err(err);
         } else if stage == "identified" {
             job.stage = "deep".into();

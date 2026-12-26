@@ -2,8 +2,12 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{fs, sync::Arc};
 
+// The simulated slow encoder occupies one of two global worker slots.
+pub(super) static FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn compact_bytes_are_seekable_and_download_stays_original() {
+    let _slot = FIXTURE.lock().await;
     let profile = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeCore::default());
     let ctx = fake.ctx("server".parse().unwrap(), profile.path().to_owned());
@@ -13,6 +17,14 @@ async fn compact_bytes_are_seekable_and_download_stays_original() {
         "library.song".into(),
         Outcome::Ok(json!({"path":tone.path(),"id":"fixture"})),
     );
+    // Prepare the compact fixture without relying on debug encoder speed.
+    compact::get(
+        ctx.data_dir().join("stream-variants"),
+        tone.path().to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
     let first = json!({"id":"fixture","offset":0,"playback":true,"low_bandwidth":true});
     let (a, b) = tokio::join!(stream(&ctx, first.clone()), stream(&ctx, first.clone()));
     let reply = a.unwrap();

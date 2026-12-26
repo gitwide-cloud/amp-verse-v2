@@ -31,16 +31,30 @@ pub(super) async fn select(ctx: &Ctx, mut song: Value) -> Result<Value> {
     {
         let root = ctx.data_dir().join("stream-variants");
         let path = PathBuf::from(song["path"].as_str().ok_or_else(failed)?);
-        let wait = if song["low_bandwidth"] == true || requested.is_some() {
+        // An encode runs independently after work() starts. Never make a
+        // new stream wait for a whole track. Only pinned reads need that exact copy.
+        let warming =
+            requested.is_none() && song["prefetch"] == true && song["low_bandwidth"] == true;
+        let wait = if requested.is_some() {
             8000
+        } else if song["low_bandwidth"] != true {
+            40
+        } else if warming {
+            300
         } else {
-            1200
+            160
         };
         let result = tokio::time::timeout(
             Duration::from_millis(wait),
             compact::get(root, path, requested.as_deref()),
         )
         .await;
+        if warming && result.is_err() {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "Preparing compressed audio.",
+            ));
+        }
         if let Ok(Some((key, path, size))) = result {
             song["variant"] = json!(key);
             song["path"] = json!(path);
@@ -268,6 +282,37 @@ mod compact {
             tx.send_replace(ok);
         });
         Some(rx)
+    }
+
+    #[tokio::test]
+    async fn slow_encode_never_blocks_a_track_change() {
+        let _slot = tests::FIXTURE.lock().await;
+        let profile = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), profile.path().to_owned());
+        let tone = amp_pcm::tone();
+        let source = Source::new(
+            ctx.data_dir().join("stream-variants"),
+            tone.path().to_owned(),
+        )
+        .unwrap();
+        // Hold the encoder open past the deadline, as on a slow network share.
+        let (tx, rx) = watch::channel(false);
+        JOBS.lock().unwrap().insert(source.output.clone(), rx);
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            select(&ctx, json!({"path":tone.path(), "low_bandwidth":true})),
+        )
+        .await;
+        let warming = select(
+            &ctx,
+            json!({"path":tone.path(), "low_bandwidth":true, "prefetch":true}),
+        )
+        .await;
+        JOBS.lock().unwrap().remove(&source.output);
+        assert_eq!(warming.unwrap_err().code, ErrorCode::Busy);
+        drop(tx);
+        assert_eq!(result.unwrap().unwrap()["variant"], "original");
     }
 
     pub(super) async fn get(

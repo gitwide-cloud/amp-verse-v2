@@ -91,6 +91,20 @@ fn array<'a>(p: &'a mut Value, key: &str) -> Result<&'a mut Vec<Value>> {
     }
     p[key].as_array_mut().ok_or_else(failed)
 }
+fn device_owner(profiles: &[Value], device: &str) -> Option<usize> {
+    profiles
+        .iter()
+        .position(|p| rows(&p["devices"]).iter().any(|d| d["id"] == device))
+        .or_else(|| {
+            if device == "host" {
+                profiles
+                    .iter()
+                    .position(|p| p["role"] == "admin" && p["child"] != true)
+            } else {
+                None
+            }
+        })
+}
 pub(super) fn playlist_access(
     me: &str,
     profiles: &[Value],
@@ -98,10 +112,7 @@ pub(super) fn playlist_access(
     params: &Value,
 ) -> Result<Value> {
     let device = field(params, "owner_device")?;
-    let Some(p) = profiles
-        .iter()
-        .find(|p| rows(&p["devices"]).iter().any(|d| d["id"] == device))
-    else {
+    let Some(p) = device_owner(profiles, device).map(|i| &profiles[i]) else {
         let mode = if !admin && profiles.iter().any(|r| r["child"] == true) {
             "hidden"
         } else {
@@ -138,13 +149,23 @@ pub(super) fn run(
 ) -> Result<Value> {
     if method == "share_register" && params["snapshot"].is_array() {
         // Only the authenticated Server dispatch can supply snapshot metadata.
-        let Some(p) = profiles.iter_mut().find(|p| p["id"] == me) else {
+        let dev = field(params, "device")?;
+        let Some(idx) = device_owner(profiles, dev) else {
             return Ok(json!({"linked":false}));
         };
-        let dev = field(params, "device")?;
-        if !rows(&p["devices"]).iter().any(|d| d["id"] == dev) {
+        if dev != "host" && profiles[idx]["id"] != me {
             return Err(denied());
         }
+        for (i, profile) in profiles.iter_mut().enumerate() {
+            if i != idx {
+                for k in ["items", "share_requests"] {
+                    if let Some(values) = profile[k].as_array_mut() {
+                        values.retain(|r| r["device"] != dev);
+                    }
+                }
+            }
+        }
+        let p = &mut profiles[idx];
         let mut next = rows(&p["items"])
             .iter()
             .filter(|i| i["device"] != dev)
@@ -195,6 +216,11 @@ pub(super) fn run(
             }
             let mut out = Vec::new();
             for i in rows(&p["items"]) {
+                if let Some(device) = i["device"].as_str()
+                    && device_owner(profiles, device).is_none_or(|idx| profiles[idx]["id"] != owner)
+                {
+                    continue;
+                }
                 if full || visible(p, me, i) {
                     let mut item = i.clone();
                     if let Some(obj) = item.as_object_mut() {
@@ -423,4 +449,36 @@ mod tests {
             6
         );
     }
+}
+
+#[test]
+fn host_playlists_follow_linked_owner_and_hide_stale_items() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = std::sync::Arc::new(amp_engine_sdk::FakeCore::default())
+        .ctx("remote".parse().unwrap(), tmp.path().into());
+    let mut profiles = vec![
+        json!({"id":"admin","role":"admin","visibility":"public"}),
+        json!({"id":"viewer","visibility":"public"}),
+    ];
+    let register = json!({"device":"host","snapshot":[{"id":"host:mix","device":"host","name":"Mix","kind":"playlist","visibility":"public"},{"id":"host:private","device":"host","name":"Private","kind":"playlist","visibility":"private"}]});
+    run(&ctx, "share_register", &register, "", &mut profiles, false).unwrap();
+    let list = json!({"from_profile":"admin"});
+    let rows = run(&ctx, "share_items", &list, "viewer", &mut profiles, false).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["owner"], "admin");
+    profiles[1]["devices"] = json!([{"id":"host"}]);
+    assert_eq!(
+        run(&ctx, "share_items", &list, "viewer", &mut profiles, false).unwrap(),
+        json!([])
+    );
+    run(
+        &ctx,
+        "share_register",
+        &register,
+        "viewer",
+        &mut profiles,
+        false,
+    )
+    .unwrap();
+    assert_eq!(profiles[0]["items"], json!([]));
 }

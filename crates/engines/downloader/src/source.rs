@@ -5,7 +5,7 @@ use std::{
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
 };
-const MAX_PACKAGE: u64 = 50 * 1024 * 1024;
+pub(super) const MAX_PACKAGE: u64 = 50 * 1024 * 1024;
 const MAX_FILES: usize = 200;
 const MAX_ENTRIES: usize = 1024;
 const INVALID: &str = "Choose a valid single-disk source ZIP or folder.";
@@ -177,7 +177,7 @@ fn metadata(path: &Path) -> Check<fs::Metadata> {
     Ok(m)
 }
 // ZIP's name index collapses exact duplicates. Check the original count before opening entries.
-fn count<R: Read + Seek>(r: &mut R) -> Check<usize> {
+pub(super) fn count<R: Read + Seek>(r: &mut R) -> Check<usize> {
     let size = r.seek(SeekFrom::End(0)).map_err(|_| INVALID)?;
     if size > MAX_PACKAGE {
         return Err(LARGE);

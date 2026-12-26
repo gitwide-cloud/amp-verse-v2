@@ -95,6 +95,15 @@ impl Engine for Deep {
             let job = self.job.take().unwrap();
             return match job.task.await {
                 Ok(Ok(v)) => Outcome::Ok(v),
+                Ok(Err(reason)) if reason == "No audible signal." => {
+                    Outcome::error(ErrorCode::Failed, reason)
+                }
+                Ok(Err(reason)) if reason == "Audio unavailable." => {
+                    Outcome::error(ErrorCode::NotFound, reason)
+                }
+                Ok(Err(reason)) if reason == "Cannot decode this track." => {
+                    Outcome::error(ErrorCode::Failed, reason)
+                }
                 _ => Outcome::error(ErrorCode::Failed, "Unable to analyze this audio."),
             };
         }
@@ -124,11 +133,11 @@ impl Engine for Deep {
 fn decode(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
     use symphonia::{
         core::{audio::SampleBuffer, errors::Error, io::MediaSourceStream, probe::Hint},
-        default::{get_codecs, get_probe},
+        default::get_probe,
     };
     let err = "Cannot decode this track.";
     let source = MediaSourceStream::new(
-        Box::new(std::fs::File::open(path).map_err(|_| err)?),
+        Box::new(std::fs::File::open(path).map_err(|_| "Audio unavailable.")?),
         Default::default(),
     );
     let mut reader = get_probe()
@@ -142,7 +151,7 @@ fn decode(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
         .format;
     let track = reader.default_track().ok_or(err)?;
     let id = track.id;
-    let mut decoder = get_codecs()
+    let mut decoder = amp_pcm::codecs()
         .make(&track.codec_params, &Default::default())
         .map_err(|_| err)?;
     let mut pcm = vec![];
@@ -197,6 +206,9 @@ fn decode(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
 }
 fn analyze(path: &Path, args: &Value, cancel: &AtomicBool) -> Analysis {
     let pcm = decode(path, cancel)?;
+    if pcm.iter().all(|x| x.abs() < 0.001) {
+        return Err("No audible signal.".into());
+    }
     let prior = args["priors"]["bpm"]
         .as_f64()
         .or_else(|| args["quick"]["bpm"].as_f64())
