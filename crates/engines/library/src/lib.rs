@@ -442,7 +442,9 @@ impl LibraryEngine {
         if req.method == "source_matches"
             && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists")
         {
-            return self.source_matches(ctx, &req.params);
+            let mut matches = self.source_matches(ctx, &req.params)?;
+            inbox::server_versions(ctx, &req.params["rows"], &mut matches).await;
+            return Ok(matches);
         }
         if req.method == "wanted" && matches!(req.origin, Origin::LocalUi) {
             return match ctx.ask("playlists", "source_wanted", json!({})).await {

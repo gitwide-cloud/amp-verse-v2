@@ -63,6 +63,12 @@ fn eligible(index: &Index, l: &Location, profile: &Path) -> bool {
         && l.modified.is_some()
         && l.size > 0
 }
+// An explicit server-specific selection permits reads only, never cleanup or tag writes.
+fn selected(settings: &Value, source: &str, id: &str) -> bool {
+    source.len() == 64
+        && source.bytes().all(|b| b.is_ascii_hexdigit())
+        && settings["backup_selection"][source][id] == true
+}
 impl LibraryEngine {
     pub(super) async fn backup_method(
         &mut self,
@@ -81,13 +87,23 @@ impl LibraryEngine {
                 self.pump(ctx);
                 let offset = p["offset"].as_u64().ok_or_else(bad)? as usize;
                 let profile = ctx.data_dir().parent().ok_or_else(bad)?.to_owned();
+                let settings = ctx.settings().get();
+                let source = p["source"].as_str().ok_or_else(bad)?;
                 let rows = self
                     .index
                     .locations
                     .iter()
                     .skip(offset)
                     .take(128)
-                    .filter(|l| eligible(&self.index, l, &profile) && !self.book_roots.covers(l))
+                    .filter(|l| {
+                        !self.book_roots.covers(l)
+                            && (eligible(&self.index, l, &profile)
+                                || (selected(&settings, source, &l.id)
+                                    && self.index.privacy.shared(l)
+                                    && !l.root.starts_with(&profile)
+                                    && l.modified.is_some()
+                                    && l.size > 0))
+                    })
                     .map(|l| json!({"id":l.id,"stamp":stamp(l)}))
                     .collect::<Vec<_>>();
                 Ok(
@@ -122,7 +138,17 @@ impl LibraryEngine {
                 let i = self.index.lookup(id)?;
                 let l = &self.index.locations[i];
                 let profile = ctx.data_dir().parent().ok_or_else(bad)?.to_owned();
-                if !eligible(&self.index, l, &profile)
+                let requested = caller == "server"
+                    && !l.root.starts_with(&profile)
+                    && self.index.privacy.shared(l)
+                    && l.modified.is_some()
+                    && l.size > 0
+                    && selected(
+                        &ctx.settings().get(),
+                        p["source"].as_str().unwrap_or_default(),
+                        id,
+                    );
+                if (!eligible(&self.index, l, &profile) && !requested)
                     || self.book_roots.covers(l)
                     || stamp(l) != p["stamp"]
                 {
@@ -233,7 +259,11 @@ async fn cycle(ctx: &Ctx, status: &Mutex<Value>) -> Result<(), ApiError> {
     let mut state = json!({"state":"checking","playlists":playlists,"verified":0,"pending":0,"analyzed":0,"matched":0});
     loop {
         let Outcome::Ok(page) = ctx
-            .ask("library", "backup_page", json!({"offset":offset}))
+            .ask(
+                "library",
+                "backup_page",
+                json!({"offset":offset,"source":source}),
+            )
             .await
         else {
             return Err(failed());
@@ -331,6 +361,14 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_only_applies_to_the_requested_server_and_song() {
+        let source = "a".repeat(64);
+        let settings = json!({"backup_selection":{(source.clone()):{"s":true}}});
+        assert!(selected(&settings, &source, "s"));
+        assert!(!selected(&settings, &"b".repeat(64), "s"));
+        assert!(!selected(&settings, &source, "other"));
+    }
     #[test]
     fn receipts_are_scoped_to_server_and_file_revision() {
         let tmp = tempfile::tempdir().unwrap();

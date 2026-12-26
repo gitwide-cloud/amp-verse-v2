@@ -8,7 +8,9 @@ impl LibraryEngine {
         method: &str,
         p: &Value,
     ) -> Result<Value, ApiError> {
-        let root = if method == "receive_download" {
+        let root = if method == "watched_download" {
+            PathBuf::from(p["folder"].as_str().ok_or_else(bad)?)
+        } else if method == "receive_download" {
             ctx.data_dir().join("inbox")
         } else {
             ctx.data_dir()
@@ -16,22 +18,27 @@ impl LibraryEngine {
                 .ok_or_else(bad)?
                 .join("server/received-music")
         };
-        let folder = root.canonicalize().map_err(|_| missing())?;
+        let canonical = root.canonicalize().map_err(|_| missing())?;
+        let folder = if method == "watched_download" {
+            &root
+        } else {
+            &canonical
+        };
         let name = p["file"]
             .as_str()
             .filter(|s| !s.contains(['/', '\\', ':']) && !s.starts_with('.'))
             .ok_or_else(bad)?;
-        let path = folder.join(name);
+        let path = canonical.join(name);
         let known = self
             .index
             .locations
             .iter()
-            .position(|l| l.root == folder && l.relative == Path::new(name));
+            .position(|l| l.root == canonical && l.relative == Path::new(name));
         if method == "forget_upload" {
             if path.try_exists().map_err(|_| failed())? {
                 return Err(bad());
             }
-            self.cancel_scan(None, Some(&folder));
+            self.cancel_scan(None, Some(folder));
             if let Some(i) = known {
                 let removed = self.index.locations.swap_remove(i);
                 self.index.library.tracks.swap_remove(i);
@@ -53,7 +60,7 @@ impl LibraryEngine {
             return Ok(Value::Null);
         }
         if self.book_roots.contains(&path)
-            || !self.folders.contains_key(&folder)
+            || !self.folders.contains_key(folder)
             || path.canonicalize().map_err(|_| missing())? != path
         {
             return Err(bad());
@@ -65,7 +72,7 @@ impl LibraryEngine {
         if !meta.is_file() {
             return Err(bad());
         }
-        data::storage::register(&folder);
+        data::storage::register(&canonical);
         let mut preparation = data::preparation::load(&path).map_err(|_| failed())?;
         data::genres::read_embedded(&path, &mut preparation);
         let id = data::song_registry::registered_id(&preparation)
@@ -86,7 +93,7 @@ impl LibraryEngine {
         let loc = Location {
             art: None,
             folder: folder.clone(),
-            root: folder,
+            root: canonical,
             relative: name.into(),
             id: id.clone(),
             size: meta.len(),

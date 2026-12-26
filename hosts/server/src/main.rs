@@ -127,7 +127,7 @@ async fn api(State(core): State<Core>, headers: HeaderMap, ws: WebSocketUpgrade)
     if !allowed(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    ws.max_message_size(1024 * 1024)
+    ws.max_message_size(1536 * 1024) // A 1 MiB source chunk expands in base64.
         .on_upgrade(move |socket| serve(socket, core))
 }
 

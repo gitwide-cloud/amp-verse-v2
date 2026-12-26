@@ -294,6 +294,41 @@ fn mapped(ctx: &Ctx, owner: &str, source: &str, ids: &[String]) -> Result<Vec<Op
         })
         .collect())
 }
+#[derive(Default)]
+pub(super) struct HostLists {
+    active: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    worker: tokio::task::JoinSet<()>,
+}
+impl HostLists {
+    fn read(&self) -> Result<Vec<Document>> {
+        let raw = self.active.lock().map_err(|_| failed())?;
+        if raw.is_empty() {
+            return Ok(vec![]);
+        }
+        documents(&raw)
+    }
+    pub(super) fn start(&mut self, ctx: Ctx) {
+        self.worker.abort_all();
+        let active = self.active.clone();
+        self.worker.spawn(async move {
+            loop {
+                // Never ask Playlists from within an incoming profile request.
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                if let Outcome::Ok(snapshot) =
+                    ctx.ask("playlists", "backup_snapshot", json!({})).await
+                    && let Ok(raw) = serde_json::to_vec(&snapshot)
+                    && let Ok(docs) = documents(&raw)
+                    && Server::register_lists(&ctx, "host", docs).await.is_ok()
+                    && let Ok(mut slot) = active.lock()
+                {
+                    *slot = raw;
+                } else if let Ok(mut slot) = active.lock() {
+                    slot.clear();
+                }
+            }
+        });
+    }
+}
 impl Server {
     pub(super) async fn send_playlists(&self, ctx: &Ctx) -> Result<Value> {
         let docs = ok(ctx.ask("playlists", "backup_snapshot", json!({})).await)?;
@@ -316,7 +351,10 @@ impl Server {
         Err(bad())
     }
     pub(super) async fn register_snapshot(ctx: &Ctx, device: &str) -> Result<()> {
-        let snapshot = current(ctx, device)?
+        Self::register_lists(ctx, device, current(ctx, device)?).await
+    }
+    async fn register_lists(ctx: &Ctx, device: &str, docs: Vec<Document>) -> Result<()> {
+        let snapshot = docs
             .into_iter()
             .map(|d| {
                 json!({"id":format!("{device}:{}",d.id),"device":device,"name":d.name,
@@ -370,7 +408,10 @@ impl Server {
                 .filter_map(|v| v["id"].as_str().map(str::to_owned))
                 .collect::<Vec<_>>()
         } else {
-            if !hex(target) || viewer.is_some() && !self.registry()?.controller_media(target)? {
+            if target != "host"
+                && (!hex(target)
+                    || viewer.is_some() && !self.registry()?.controller_media(target)?)
+            {
                 return Err(denied());
             }
             vec![target.to_string()]
@@ -378,7 +419,9 @@ impl Server {
         let mut items = vec![];
         let mut total = 0;
         for owner in owners {
-            let policy = if let Some(v) = viewer.filter(|v| *v != owner) {
+            let policy = if let Some(v) =
+                viewer.filter(|v| *v != owner || p["from_profile"].is_string())
+            {
                 match ctx.ask("remote","profile_dispatch",json!({"method":"playlist_access","device":v,"params":{"owner_device":owner}})).await{
                     Outcome::Ok(policy)=>policy,
                     Outcome::Error(e) if e.code==ErrorCode::NotInstalled=>{
@@ -390,11 +433,22 @@ impl Server {
             } else {
                 json!({"mode":"all"})
             };
+            if viewer.is_some()
+                && ((owner == "host" && !policy["owner"].is_string())
+                    || (p["from_profile"].is_string() && p["from_profile"] != policy["owner"]))
+            {
+                return Err(denied());
+            }
             if !matches!(policy["mode"].as_str(), Some("all" | "public")) {
                 continue;
             }
             let private = !all && policy["mode"] == "all";
-            for d in current(ctx, &owner)? {
+            let docs = if owner == "host" {
+                self.host_lists.read()?
+            } else {
+                current(ctx, &owner)?
+            };
+            for d in docs {
                 let key = format!("{owner}:{}", d.id);
                 let visibility = policy["overrides"][&key].as_str().unwrap_or(&d.visibility);
                 let granted = !all
@@ -420,7 +474,15 @@ impl Server {
                     } else {
                         &d.public_song_ids
                     };
-                    let songs = mapped(ctx, &owner, &source, local)?;
+                    let songs = if owner == "host" {
+                        local.iter().cloned().map(Some).collect()
+                    } else {
+                        mapped(ctx, &owner, &source, local)?
+                    };
+                    if !restricted && p["from_profile"].is_string() {
+                        row["revision"] =
+                            json!(digest(&serde_json::to_vec(&songs).map_err(|_| failed())?));
+                    }
                     if restricted {
                         let mut visible = Vec::new();
                         let total = songs.len();
@@ -437,6 +499,10 @@ impl Server {
                                     .zip(mask)
                                     .filter_map(|(id, allow)| allow.then_some(id)),
                             );
+                        }
+                        if p["from_profile"].is_string() {
+                            row["revision"] =
+                                json!(digest(&serde_json::to_vec(&visible).map_err(|_| failed())?));
                         }
                         row["hidden_for_profile"] = json!(total - visible.len());
                         row["total"] = json!(visible.len());
@@ -601,6 +667,32 @@ mod tests {
             .unwrap();
         assert_eq!(public["song_ids"], json!(["S1", "S1"]));
         assert!(public.get("local_ids").is_none() && public.get("filters").is_none());
+        *host.host_lists.active.lock().unwrap() = data.clone();
+        fake.replies.lock().unwrap().insert(
+            "remote.profile_dispatch".into(),
+            Outcome::Ok(json!({"limits":{"admin":true},"mode":"public","owner":"dad"})),
+        );
+        let host_page = host
+            .incoming(
+                &ctx,
+                addr,
+                &browse(json!({"device":"host","id":"p","from_profile":"dad"})),
+            )
+            .await
+            .unwrap();
+        assert_eq!(host_page["song_ids"], json!(["a", "a"]));
+        for (id, owner) in [("p", "other"), ("secret", "dad")] {
+            assert!(
+                host.incoming(
+                    &ctx,
+                    addr,
+                    &browse(json!({"device":"host","id":id,"from_profile":owner}))
+                )
+                .await
+                .is_err()
+            );
+        }
+        fake.replies.lock().unwrap().clear();
         let mut invalid = doc("other", "public");
         invalid["path"] = json!("unsafe");
         assert!(

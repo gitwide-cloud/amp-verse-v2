@@ -80,6 +80,16 @@ pub(crate) async fn call(provider: &Provider, request: Value) -> Result<Value> {
     }
     #[cfg(test)]
     if provider.name() == "fixture" {
+        if matches!(request["verb"].as_str(), Some("resolve" | "fetch")) {
+            let expected = if request["url"] == "https://audio.invalid/opus" {
+                json!("opus")
+            } else {
+                Value::Null
+            };
+            if request["audio_stream"] != expected {
+                return Err(fail(provider, "wrong audio stream"));
+            }
+        }
         return match request["verb"].as_str() {
             Some("search") => Ok(
                 json!({"items":[{"url":"https://audio.invalid/fixture","title":"Fixture"},{"url":"file:///unexpected"}]}),
@@ -167,8 +177,25 @@ pub struct Resolved {
     pub container: String,
 }
 
-pub async fn resolve(provider: &Provider, url: &str) -> Result<Resolved> {
-    let v = call(provider, json!({ "verb": "resolve", "url": url })).await?;
+pub(crate) async fn media_call(
+    provider: &Provider,
+    stream: crate::AudioStream,
+    mut request: Value,
+) -> Result<Value> {
+    if stream != crate::AudioStream::Auto {
+        if !provider.streams().contains(&stream) {
+            return Err(fail(provider, "Unsupported audio stream."));
+        }
+        request["audio_stream"] = json!(stream);
+    }
+    call(provider, request).await
+}
+pub async fn resolve(
+    provider: &Provider,
+    url: &str,
+    stream: crate::AudioStream,
+) -> Result<Resolved> {
+    let v = media_call(provider, stream, json!({ "verb": "resolve", "url": url })).await?;
     let id = v
         .get("id")
         .and_then(Value::as_str)
@@ -190,12 +217,19 @@ pub async fn resolve(provider: &Provider, url: &str) -> Result<Resolved> {
     })
 }
 
-pub async fn fetch(provider: &Provider, url: &str, id: &str, out: &Path) -> Result<u64> {
+pub async fn fetch(
+    provider: &Provider,
+    url: &str,
+    id: &str,
+    out: &Path,
+    stream: crate::AudioStream,
+) -> Result<u64> {
     if provider.direct() {
         return super::direct::fetch(provider, url, id, out).await;
     }
-    call(
+    media_call(
         provider,
+        stream,
         json!({
             "verb": "fetch",
             "url": url,

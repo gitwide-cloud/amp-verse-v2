@@ -177,6 +177,20 @@ pub async fn deliver(
                 Err(error) => return Err(error),
             }
         }
+    } else if source.is_string() && matches!(destination, "folder" | "downloads") {
+        let indexed = call(
+            core,
+            "library",
+            "receive_download",
+            json!({"path":name,"watched_folder":root}),
+        )
+        .await;
+        let arrival = match indexed {
+            Ok(song) if song["id"].is_string() => json!({"key":source,"id":song["id"]}),
+            _ => json!({"key":source,"path":path}),
+        };
+        // Saving has succeeded even if Playlists isn't installed.
+        let _ = call(core, "playlists", "source_arrived", arrival).await;
     }
     Ok(name)
 }

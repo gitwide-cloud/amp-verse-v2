@@ -5,6 +5,7 @@ edition="2024"
 publish=false
 
 [dependencies]
+amp-pcm={path="../amp-pcm"}
 amp-search={path="../amp-search"}
 amp-engine-sdk={path="../amp-engine-sdk"}
 async-trait="0.1"

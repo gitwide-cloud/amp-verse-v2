@@ -3,6 +3,7 @@ mod circle;
 mod crates;
 mod dj_import;
 mod exchange;
+mod people;
 mod source;
 mod store;
 pub mod wire;
@@ -704,6 +705,9 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
     Ok(json!(saved))
 }
 async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
+    if req.method == "copy" || (req.method == "play" && !req.params["as_profile"].is_null()) {
+        return people::use_shared(ctx, &req).await;
+    }
     if let Some(owner) = req.params.get("as_profile").filter(|v| !v.is_null()) {
         if !matches!(req.origin, Origin::LocalUi) || req.method != "list" {
             return Err(ApiError::new(
@@ -720,6 +724,11 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     }
     if matches!(req.method.as_str(), "preview_source" | "import_source") {
         return source::handle(ctx, &req).await;
+    }
+    if matches!(req.method.as_str(), "list" | "get" | "play")
+        && matches!(req.origin, Origin::LocalUi)
+    {
+        source::link_indexed(ctx).await;
     }
     if req.method == "source_arrived" && matches!(req.origin, Origin::LocalUi) {
         return source::source_arrived(ctx, req.params);
@@ -870,6 +879,7 @@ impl Engine for Playlists {
                 "preview_source","import_source","source_arrived","source_wanted",
 
                 "backup_snapshot",
+                "copy",
                 "receive_partner",
 "dj_plan_list","dj_apply_list",
                 "crate_add_playlist",
