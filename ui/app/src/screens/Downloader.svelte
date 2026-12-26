@@ -184,8 +184,8 @@
       srcPath = path
       await checkSource()
     } catch (e) {
-      sourceError = e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code)
-        ? 'Uploading arrives with the next server update. For now, copy the ZIP to the server and type its path.'
+      sourceError = e instanceof EngineError && e.missing
+        ? 'Uploading needs the latest AMP Verse on this device and your server. For now, copy the ZIP to the server and type its path.'
         : (e as Error).message || 'The upload stopped. Try again.'
     } finally { uploadPct = null }
   }
@@ -193,7 +193,7 @@
     sourceError = ''
     checking = true
     try { review = await call('downloader', 'inspect_source', { path: srcPath.trim() }) }
-    catch (e) { sourceError = (e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code) && /method|unknown|implemented/i.test(e.message) ? 'Importing a source from here arrives with the next Downloader update.' : (e as Error).message || 'That isn\'t a source folder or .zip.') }
+    catch (e) { sourceError = (e instanceof EngineError && e.missing && /method|unknown|implemented/i.test(e.message) ? 'Importing a source from here needs the latest AMP Verse on this device and your server.' : (e as Error).message || 'That isn\'t a source folder or .zip.') }
     checking = false
   }
   async function addSource() {
@@ -216,7 +216,7 @@
   async function poll() { try { jobs = await call<Job[]>('downloader', 'queue'); for (const job of jobs) void deliver(job) } catch { /* keep last */ } }
   async function loadWanted() {
     try { wanted = await call<Wanted[]>('library', 'wanted'); wantedNote = '' }
-    catch (e) { wanted = []; wantedNote = notYet(e) ? 'Picking a version you don\'t have yet arrives with the next Library update.' : (e as Error).message }
+    catch (e) { wanted = []; wantedNote = notYet(e) ? 'Picking a version you don\'t have yet needs the latest AMP Verse on this device and your server.' : (e as Error).message }
   }
   onMount(() => {
     load(); poll(); loadWanted()
@@ -243,7 +243,7 @@
     } catch (e) { say((e as Error).message || 'Couldn\'t change that. Open Manage add-ons › Downloader to allow it.') }
     granting = false
   }
-  const notYet = (e: unknown) => e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params', 'not_installed'].includes(e.code)
+  const notYet = (e: unknown) => e instanceof EngineError && e.missing
   const isLink = (s: string) => /^https:\/\//i.test(s.trim())
 
   async function paste(set: (v: string) => void) {
@@ -285,11 +285,11 @@
   async function importPlaylist() {
     if (!playlist) return
     try { await call('downloader', 'import_playlist', { provider, url: input.trim() }); say(`“${playlist.title}” is in your playlists. Missing songs fill in as they download.`) }
-    catch (e) { say(notYet(e) ? 'Importing playlists arrives with the next Downloader update.' : (e as Error).message) }
+    catch (e) { say(notYet(e) ? 'Importing playlists needs the latest AMP Verse on this device and your server.' : (e as Error).message) }
   }
   async function same(t: Track) {
     try { await call('library', 'confirm_match', { item: t.item, id: t.library.id }); t.library.status = 'have'; playlist = { ...playlist! } }
-    catch (e) { say(notYet(e) ? 'That arrives with the next Library update.' : (e as Error).message) }
+    catch (e) { say(notYet(e) ? 'That needs the latest AMP Verse on this device and your server.' : (e as Error).message) }
   }
   async function cancel(job: number) {
     try { await call('downloader', 'cancel', { job }); poll() } catch { say('Couldn\'t cancel that download.') }

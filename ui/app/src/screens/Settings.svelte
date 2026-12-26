@@ -87,7 +87,7 @@
         <p class="amp-help">Match how you move around your phone, so the player bar sits just above the back, home and recents buttons, or the swipe bar.</p>
       </div>
     {/if}
-    <p class="amp-help">{skin.engine ? 'Skins only change how AMP Verse looks. They can\'t run code, so any skin is safe to try. Winamp 2 classic skins (.wsz) work too.' : 'Importing skins arrives with the next update. The built-in looks work now.'}</p>
+    <p class="amp-help">{skin.engine ? 'Skins only change how AMP Verse looks. They can\'t run code, so any skin is safe to try. Winamp 2 classic skins (.wsz) work too.' : 'Importing skins needs the latest AMP Verse on this device and your server. The built-in looks work now.'}</p>
   </section>
 
   <section aria-labelledby="s-music">

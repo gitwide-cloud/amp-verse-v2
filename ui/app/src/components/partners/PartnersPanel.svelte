@@ -72,7 +72,7 @@
   {#if note}<p class="note" role="status">{note}</p>{/if}
 
   {#if phase === 'loading'}<p class="amp-help">Loading…</p>
-  {:else if phase === 'missing'}<p class="amp-help">Partner servers come with the next server update.</p>
+  {:else if phase === 'missing'}<p class="amp-help">Partner servers needs the latest AMP Verse.</p>
   {:else if phase === 'error'}<p class="amp-help">Couldn't load partners. <button class="link" onclick={load}>Try again</button></p>
   {:else}
     {#if pending.length}

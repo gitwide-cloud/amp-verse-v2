@@ -49,14 +49,14 @@
     if (!open) return
     busy = i.id
     try { await call('playlists', 'play', { id: i.id, as_profile: open.id }) }
-    catch (e) { say(e instanceof EngineError && ['bad_params', 'denied', 'not_implemented'].includes(e.code) ? 'Playing someone else\'s list arrives with the next server update.' : (e as Error).message) }
+    catch (e) { say(e instanceof EngineError && e.missing ? 'Playing someone else\'s list needs the latest AMP Verse on this device and your server.' : (e as Error).message) }
     busy = null
   }
   async function copy(i: Item) {
     if (!open) return
     busy = i.id
     try { await call('playlists', 'copy', { id: i.id, from_profile: open.id }); say(`Copied ${i.name} to your playlists.`) }
-    catch (e) { say(e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code) ? 'Copying arrives with the next server update.' : (e as Error).message) }
+    catch (e) { say(e instanceof EngineError && e.missing ? 'Copying needs the latest AMP Verse on this device and your server.' : (e as Error).message) }
     busy = null
   }
 </script>

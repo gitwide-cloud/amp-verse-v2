@@ -39,11 +39,11 @@
   let settingsNote = $state('')
   async function loadSettings() {
     try { skipAds = (await call<{ skip_ads?: boolean }>('podcasts', 'settings')).skip_ads ?? false; settingsNote = '' }
-    catch (e) { if (notYet(e)) settingsNote = 'Skip ads arrives with the next Podcasts update.' }
+    catch (e) { if (notYet(e)) settingsNote = 'Skip ads needs the latest AMP Verse on this device and your server.' }
   }
   async function setSkipAds(on: boolean) {
     try { await call('podcasts', 'set_settings', { skip_ads: on }); settingsNote = '' }
-    catch (e) { skipAds = !on; settingsNote = notYet(e) ? 'Skip ads arrives with the next Podcasts update.' : (e as Error).message }
+    catch (e) { skipAds = !on; settingsNote = notYet(e) ? 'Skip ads needs the latest AMP Verse on this device and your server.' : (e as Error).message }
   }
   async function loadShowSkip(id: string) {
     showSkip = (await call<{ skip_ads?: ShowSkip }>('podcasts', 'show_settings', { id }).catch(() => ({} as { skip_ads?: ShowSkip }))).skip_ads ?? 'default'
@@ -51,7 +51,7 @@
   const skipLabel = (v: ShowSkip) => v === 'default' ? `Use default (${skipAds ? 'on' : 'off'})` : v === 'on' ? 'On' : 'Off'
   let url = $state('')
 
-  const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'not_found' || e.code === 'bad_params')
+  const notYet = (e: unknown) => e instanceof EngineError && e.missing
   const subById = (id: string) => subs.find(s => s.id === id)
 
   async function loadSubs() {
@@ -70,12 +70,12 @@
   async function openShow(s: Sub) { show = s; view = 'show'; void loadShowSkip(s.id); showItems = await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => []) }
   async function loadSuggested() {
     try { suggested = await call<Found[]>('podcasts', 'suggested'); discoverNote = '' }
-    catch (e) { suggested = []; if (notYet(e)) discoverNote = 'Suggestions and search arrive with the next Podcasts update. Meanwhile, add a show by its RSS link.' }
+    catch (e) { suggested = []; if (notYet(e)) discoverNote = 'Suggestions and search needs the latest AMP Verse. Meanwhile, add a show by its RSS link.' }
   }
   async function search() {
     const q = query.trim(); if (!q) { found = []; return }
     try { found = await call<Found[]>('podcasts', 'search', { query: q }); discoverNote = '' }
-    catch (e) { found = []; if (notYet(e)) discoverNote = 'Search arrives with the next Podcasts update. Meanwhile, add a show by its RSS link.'; else discoverNote = (e as Error).message }
+    catch (e) { found = []; if (notYet(e)) discoverNote = 'Search needs the latest AMP Verse on this device and your server. Meanwhile, add a show by its RSS link.'; else discoverNote = (e as Error).message }
   }
   async function refreshAll() { await loadSubs(); await Promise.all([loadFresh(), loadDownloads()]) }
 
@@ -87,7 +87,7 @@
   })
   $effect(() => { query; const t = setTimeout(search, 300); return () => clearTimeout(t) })
 
-  async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done } catch (e) { note = notYet(e) ? 'That arrives with the next Podcasts update.' : (e as Error).message } finally { busy = false } }
+  async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done } catch (e) { note = notYet(e) ? 'That needs the latest AMP Verse on this device and your server.' : (e as Error).message } finally { busy = false } }
   function play(it: Item) {
     const s = it.show ?? show
     player.remember({ id: it.episode.id, title: it.episode.title, artist: s?.title ?? 'Podcast', art: s?.artwork || null, kind: 'episode' })

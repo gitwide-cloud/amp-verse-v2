@@ -30,7 +30,7 @@
   let busy = $state(false)
   let note = $state('')
 
-  const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'bad_params' || e.code === 'not_found')
+  const notYet = (e: unknown) => e instanceof EngineError && e.missing
   const pwProblem = $derived(!pw1 ? '' : pw1.length < 6 ? 'Use at least 6 characters.' : pw2 && pw1 !== pw2 ? 'The two passwords don\'t match.' : '')
 
   async function loadFolders() { try { folders = await call<string[]>('library', 'folders', {}) } catch { folders = [] } }
@@ -73,7 +73,7 @@
       if (isServer && !adminSet) await call('server', 'admin_claim', { password: pw1 })
       pw1 = pw2 = ''; step = 4
     } catch (e) {
-      note = /12/.test((e as Error).message) ? 'This version still asks for 12 or more characters. Use a longer one for now; 6 works after the next update.' : (e as Error).message
+      note = /12/.test((e as Error).message) ? 'This version still asks for 12 or more characters. Use a longer one for now; ' : (e as Error).message
     } finally { busy = false }
   }
   function keepPrivate() { pw1 = pw2 = ''; step = 4 }

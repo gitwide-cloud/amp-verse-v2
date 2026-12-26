@@ -87,7 +87,7 @@
       if (project) addClip(r.recording, nextTrack())
       say(`“${row.title}” is in Lab.`)
     } catch (e) {
-      say(e instanceof EngineError && e.code === 'not_implemented' ? 'Bringing a library song into Lab comes with the next Lab update.'
+      say(e instanceof EngineError && e.missing ? 'Bringing a library song into Lab needs the latest AMP Verse on this device and your server.'
         : row.id.startsWith('server:') ? `“${row.title}” is on your server. Keep it on this device first (song menu › Keep on this device), then add it to Lab.`
         : `Couldn't bring “${row.title}” into Lab${(e as Error).message ? `: ${(e as Error).message}` : '.'}`)
     }
@@ -377,7 +377,6 @@
       <button class="tool" onclick={trim} title="Keep only the part between IN and OUT">Trim</button>
       <button class="tool" onclick={fade} title="Fade the selected clip in and out over a second">Fade</button>
       <button class="tool" onclick={crossfade} title="Overlap the selected clip with the one before it and fade between them">Crossfade</button>
-      <button class="tool" disabled title="Comes with a later Lab update">Blend 2 songs</button>
       <button class="tool" onclick={copy}>Copy</button>
       <button class="tool" onclick={() => (picking = true)}>Add a song</button>
       <button class="tool" onclick={toggleMic}>{recording ? 'Stop mic' : 'Mic record'}</button>

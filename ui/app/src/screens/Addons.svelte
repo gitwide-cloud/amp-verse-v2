@@ -197,7 +197,7 @@
   async function loadApp() {
     app.phase = 'loading'
     try { app.status = await call<AppStatus>('addons', 'app_status'); app.phase = 'ready' }
-    catch (e) { app.phase = e instanceof EngineError && ['not_installed', 'not_found', 'not_implemented', 'denied'].includes(e.code) ? 'none' : 'error' }
+    catch (e) { app.phase = e instanceof EngineError && e.missing ? 'none' : 'error' }
   }
   async function checkApp() {
     app.checking = true
@@ -323,7 +323,7 @@
               <h3 class="amp-label">What it printed</h3>
               {#if output.length}
                 <pre class="out" aria-label="{a.name} output">{output.map(l => `${new Date(l.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}  ${l.text}`).join('\n')}</pre>
-              {:else}<p class="dim">{outputMissing ? 'Its output shows here after the next update (instead of a separate window).' : 'Nothing printed.'}</p>{/if}
+              {:else}<p class="dim">{outputMissing ? 'Its output shows here here once this add-on is updated.' : 'Nothing printed.'}</p>{/if}
             {/if}
 
             <div class="dacts">

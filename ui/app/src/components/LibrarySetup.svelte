@@ -32,7 +32,7 @@
   let note = $state('')
   let hidden = $state(false)
 
-  const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'bad_params' || e.missing)
+  const notYet = (e: unknown) => e instanceof EngineError && e.missing
   const KEY = 'amp.librarySetup.hidden'
   try { hidden = localStorage.getItem(KEY) === '1' } catch { /* storage off */ }
 
@@ -56,7 +56,7 @@
 
   async function setHome(path: string) {
     try { home = await call<Home>('library', 'set_home', { path }) ?? { path, free_bytes: null }; if (!home.path) home = { path, free_bytes: null }; note = '' }
-    catch (e) { if (notYet(e)) { homeMissing = true; note = 'Choosing where the library lives arrives with the next update.' } else throw e }
+    catch (e) { if (notYet(e)) { homeMissing = true; note = 'Choosing where the library lives needs the latest AMP Verse on this device and your server.' } else throw e }
   }
   // The phone app doesn't analyse music itself: it asks the AMP Verse PC or server it's connected to.
   const phone = (inApp() && /Android/i.test(navigator.userAgent))
@@ -66,7 +66,7 @@
     try { const n = await analyseWaiting(); job = { job: 'genius', done: 0, total: n, state: n ? 'running' : 'done' } }
     catch (e) {
       if (phone) needPartner = true
-      else if (notYet(e)) { analyseMissing = true; note = 'Asking before analysing arrives with the next update. Until then, Library → Analysis can analyse songs one batch at a time.' }
+      else if (notYet(e)) { analyseMissing = true; note = 'Asking before analysing needs the latest AMP Verse on this device and your server. Until then, Library → Analysis can analyse songs one batch at a time.' }
       else note = (e as Error).message
     }
   }
@@ -77,7 +77,7 @@
   async function openPlan() {
     note = ''
     try { plan = await call<Plan>('genius', 'sort_plan', { scope: 'all' }); planOpen = true }
-    catch (e) { if (notYet(e)) { sortMissing = true; note = 'Sorting arrives with the next update.' } else note = (e as Error).message }
+    catch (e) { if (notYet(e)) { sortMissing = true; note = 'Sorting needs the latest AMP Verse on this device and your server.' } else note = (e as Error).message }
   }
   async function sort() {
     try { await call('genius', 'sort', { scope: 'all', write_tags: writeTags, copy: false }); planOpen = false; sortable = 0; note = 'Sorting in the background. You can undo it from Library → Analysis.' }

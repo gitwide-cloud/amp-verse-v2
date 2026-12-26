@@ -139,8 +139,7 @@
   {#if dj.auto}
     <div class="actions">
       <button class="now" onclick={mixNow}>Mix now</button>
-      <button disabled title="Holding the mix comes with the DJ⚡Ai update">Hold</button>
-      <button disabled title="Swapping the next song comes with the DJ⚡Ai update">Skip {playingDeck === 'b' ? 'A' : 'B'}</button>
+      <button onclick={() => dj.skip()} title="DJ⚡Ai picks a different next song">Skip next</button>
     </div>
   {:else}
     <div class="actions">
@@ -159,8 +158,7 @@
           <span class="fill" style:height="{(s?.fader ?? 1) * 100}%"></span>
           <span class="cap" style:bottom="calc({(s?.fader ?? 1) * 100}% - 9px)"></span>
         </div>
-        <button class="hp" disabled title="Listening to a deck on headphones comes with the DJ engine update">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z" fill="none" stroke="currentColor" stroke-width="2" /></svg> CUE</button>
+
       </div>
     {/each}
     <div class="master" style:order="1">

@@ -23,8 +23,8 @@
   let job = $state<Job | null>(null)
   let preview: HTMLAudioElement | null = null
 
-  const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'bad_params' || e.code === 'not_found')
-  const SOON = 'Making audiobooks comes with the next Lab update.'
+  const notYet = (e: unknown) => e instanceof EngineError && e.missing
+  const SOON = 'Making audiobooks needs the latest AMP Verse on this device and your server.'
 
   async function start() {
     open = true; note = ''
