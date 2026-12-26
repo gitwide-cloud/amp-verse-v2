@@ -23,7 +23,7 @@
   let rows: SongInfo[] = $state([])
   let status: 'loading' | 'slow' | 'ready' | 'missing' | 'error' = $state('loading')
   let problem = $state('')
-  let dialog: 'partner' | 'visibility' | 'choose' | 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | null = $state(null)
+  let dialog: 'partner' | 'visibility' | 'choose' | 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | 'demo' | null = $state(null)
   let smartOpen = $state(false)
   let smartEdit: { id: string, value: Smart } | null = $state(null)
   let nameField = $state('')
@@ -62,7 +62,7 @@
     try {
       lists = await call<Summary[]>('playlists', 'list', query.trim() ? { query: query.trim() } : {})
       status = 'ready'; listTries = 0
-      if (!selectedId || !lists.some(l => l.id === selectedId)) selectedId = lists[0]?.id ?? null
+      if (!selectedId || !lists.some(l => l.id === selectedId)) selectedId = (lists.find(l => !isDemo(l)) ?? lists[0])?.id ?? null
     } catch (e) {
       if (e instanceof EngineError && e.missing) status = 'missing'
       else if (slow(e) && listTries++ < 3) { status = 'slow'; setTimeout(loadLists, 3000) }
@@ -175,6 +175,17 @@
     const name = nameField.trim(); if (!name) return
     await act(async () => { const r = await call<{ id: string }>('playlists', 'create', { name }); selectedId = r.id; dialog = null; await loadLists() })
   }
+  // The sample smart playlist the library starts with. Opening it asks for a real name or removes it.
+  const isDemo = (l: { id: string, name: string }) => (l.id === 'demo' || l.id.endsWith(':smart:demo')) && l.name === 'Demo'
+  function pick(l: { id: string, name: string }) {
+    selectedId = l.id
+    if (isDemo(l)) { nameField = ''; note = ''; dialog = 'demo' }
+  }
+  async function demoRename() {
+    const name = nameField.trim(); if (!name || !selected) return
+    await act(async () => { await call('playlists', 'rename', { id: selected.id, name }); dialog = null; await loadLists() })
+  }
+  function demoLater() { dialog = null; selectedId = lists.find(l => !isDemo(l))?.id ?? null }
   async function rename() {
     const name = nameField.trim(); if (!name || !selected) return
     await act(async () => { await call('playlists', 'rename', { id: selected.id, name }); dialog = null; await loadLists() })
@@ -288,7 +299,7 @@
     {/if}
     <ul data-part="list">
       {#each lists as l (l.id)}
-        <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => (selectedId = l.id)}>
+        <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => pick(l)}>
           <span class="name">{l.name}</span>{#if kindOf(l) === 'smart'}<Pill tone="info">Smart</Pill>{:else if kindOf(l) === 'crate'}<Pill tone="accent">Crate</Pill>{/if}
         </button></li>
       {/each}
@@ -425,6 +436,18 @@
   <CrateSettings open={dialog === 'crateset'} id={selected.id} limit={details?.crate?.play_limit ?? 1} reset={details?.crate?.auto_reset ?? 'Off'}
     onclose={() => { dialog = null; void loadDetails(selectedId) }} />
 {/if}
+
+<Dialog open={dialog === 'demo'} title="Name this playlist or delete it" onclose={demoLater}>
+  <p>Demo is a sample smart playlist that picks each next song by energy. Give it a name to keep it, or delete it.</p>
+  <label class="amp-help" for="demo-name">New name</label>
+  <input id="demo-name" class="amp-field" bind:value={nameField} maxlength="120" placeholder="e.g. Steady mix"
+    onkeydown={e => e.key === 'Enter' && demoRename()} />
+  {#if note && dialog}<p class="amp-error">{note}</p>{/if}
+  {#snippet actions()}
+    <HoldButton label="Hold to delete" done="Deleted" onconfirm={remove} />
+    <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={demoRename}>Keep with this name</button>
+  {/snippet}
+</Dialog>
 
 <Dialog open={dialog === 'delete'} title="Delete playlist" onclose={() => (dialog = null)}>
   <p>Delete <b>{selected?.name}</b>? The songs stay in your library.</p>
