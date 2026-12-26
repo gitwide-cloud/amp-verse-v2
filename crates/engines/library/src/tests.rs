@@ -2173,3 +2173,64 @@ async fn catalog_empty_phone_fetches_first_pair_without_any_local_files() {
     assert!(e.index.locations.is_empty());
     assert!(e.comparison.is_none());
 }
+
+#[tokio::test]
+async fn catalog_old_host_busy_keeps_preview_until_a_complete_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Peer(AtomicUsize, tokio::sync::mpsc::UnboundedSender<Value>);
+    #[async_trait]
+    impl Backend for Peer {
+        fn get(&self, _: &EngineId) -> Value {
+            json!({})
+        }
+        fn set(&self, _: &EngineId, _: Value) -> Result<(), ApiError> {
+            Ok(())
+        }
+        fn announce(&self, _: &EngineId, _: &str, _: Value) {}
+        async fn ask(&self, _: &EngineId, _: EngineId, method: &str, p: Value) -> Outcome {
+            match method {
+                "catalog_source" => Outcome::Ok(json!("b".repeat(64))),
+                "fetch_catalog" if p["catalog_offset"] == 0 => {
+                    let n = self.0.fetch_add(1, Ordering::SeqCst);
+                    Outcome::Ok(json!({"revision":n.to_string(),"total":2,"next_offset":1,
+                        "songs":[{"id":"one","title":"First","size":4}]}))
+                }
+                "fetch_catalog" if p["catalog_revision"] == "0" => {
+                    Outcome::error(ErrorCode::Busy, "Revision changed.")
+                }
+                "fetch_catalog" => Outcome::Ok(json!({"revision":"1","total":2,
+                    "songs":[{"id":"two","title":"Second","size":6}]})),
+                "publish_catalog" => {
+                    self.1.send(p).unwrap();
+                    Outcome::Ok(Value::Null)
+                }
+                _ => panic!("Unexpected catalog request: {method}"),
+            }
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();
+    let peer = Arc::new(Peer(AtomicUsize::new(0), send));
+    let ctx = Ctx::new("library".parse().unwrap(), temp.path().into(), peer.clone());
+    let mut e = LibraryEngine::default();
+    e.attach(&ctx, json!({"name":"OfficeComp"})).unwrap();
+    for total in [1, 1, 2] {
+        let params = tokio::time::timeout(std::time::Duration::from_secs(10), recv.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let publish = Request {
+            id: 1,
+            engine: "library".parse().unwrap(),
+            method: "publish_catalog".into(),
+            params,
+            origin: Origin::Engine {
+                engine: "library".parse().unwrap(),
+            },
+        };
+        e.run(publish, &ctx).await.unwrap();
+        assert_eq!(e.stats()["songs"], total);
+    }
+    e.refresh.take().unwrap().await.unwrap();
+    assert_eq!(peer.0.load(Ordering::SeqCst), 2);
+}
