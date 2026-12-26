@@ -519,7 +519,11 @@ impl Engine for Remote {
         Manifest {
             id: "remote".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
-            topics: vec!["remote.guests".into(), "remote.request_new".into()],
+            topics: vec![
+                "remote.changed".into(),
+                "remote.guests".into(),
+                "remote.request_new".into(),
+            ],
             module: Some("remote".parse().unwrap()),
             topic_permissions: Default::default(),
             depends_on: vec![],

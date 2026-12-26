@@ -117,6 +117,13 @@ fn dispatch(ctx: &Ctx, g: &mut access::Guard, c: &Value) -> Result<Value> {
     };
     let old = rows.clone();
     let result = apply(ctx, g, c, &mut rows)?;
+    let is_admin = |r: &Value| r["role"] == "admin" && r["child"] != true;
+    if old.iter().any(is_admin) && !rows.iter().any(is_admin) {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "Keep at least one admin profile on this server.",
+        ));
+    }
     if rows != old {
         std::fs::create_dir_all(ctx.data_dir()).map_err(|_| failed())?;
         atomic(
@@ -124,6 +131,22 @@ fn dispatch(ctx: &Ctx, g: &mut access::Guard, c: &Value) -> Result<Value> {
             "household.json",
             &serde_json::to_vec(&rows).map_err(|_| failed())?,
         )?;
+    }
+    if matches!(
+        c["method"].as_str(),
+        Some(
+            "profile_set_role"
+                | "profile_set_child"
+                | "profile_set_parents"
+                | "profile_set_limits"
+                | "profile_set_visibility"
+                | "profile_link"
+                | "profile_unlink"
+                | "profile_remove"
+                | "unlock_pair"
+        )
+    ) {
+        ctx.announce("remote.changed", json!({}));
     }
     Ok(result)
 }
@@ -163,7 +186,8 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         .and_then(|r| r["id"].as_str())
         .unwrap_or_default()
         .to_owned();
-    let server = c["server"] == true && c["local"] == true;
+    // Only Server stamps admin after authenticating the controller. Client params are untrusted.
+    let server = c["admin"] == true && (c["local"] != true || c["server"] == true);
     if m == "handshake" {
         if let Some(idx) = rows.iter().position(|row| {
             row["links"].as_array().is_some_and(|links| {
@@ -197,7 +221,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             json!({"linked":own.is_some(),"admin":linked_admin,"configured":!rows.is_empty()}),
         );
     }
-    let admin = linked_admin || (c["admin"] == true && (c["local"] == true || own.is_none()));
+    let admin = c["admin"] == true || (m == "identity" && linked_admin);
     // Only the server engine can dispatch these operations. Neither is on the wire allowlist.
     if m == "restrict_pair" || m == "unlock_pair" {
         let unlock = m == "unlock_pair";
@@ -342,7 +366,12 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                     .map_err(|_| failed())?
             );
             if server || r["id"] == me {
-                out["pending"] = r["pending"].clone()
+                out["pending"] = r["pending"].clone();
+                if r["pending"].is_object() {
+                    out["pending_reason"] = json!(
+                        "Saved by an older version. Sync the linked device or save the profile again."
+                    );
+                }
             }
             let counts = shares::counts(ctx, &me, label(r, "id")?, server, rows)?;
             out["counts"] = counts["counts"].clone();
@@ -500,6 +529,16 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             links.push(json!({"device":dev,"from":me,"name":name,"request":format!("{:032x}", rand::random::<u128>()),"expires":now+600_000,"approved":false}));
             return Ok(json!({"profile":id,"pending":true}));
         }
+        if linked_admin && rows[idx]["role"] != "admin" {
+            if rows[idx]["child"] == true || rows[idx]["pending"].is_object() {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Clear the target profile's restrictions before linking an admin device.",
+                ));
+            }
+            rows[idx]["role"] = json!("admin");
+            record(&mut rows[idx], "admin_link_promotion", name);
+        }
         bind_device(rows, idx, dev, name, c["local"] == true)?;
         return Ok(json!({"profile":id}));
     }
@@ -516,32 +555,20 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                 .retain(|v| v != &id);
         }
     }
-    let current = &mut rows[idx];
-    let queued = matches!(
+    let r = &mut rows[idx];
+    if matches!(
         m,
-        "profile_set_role" | "profile_set_child" | "profile_set_parents"
-    ) || (m == "profile_set_limits" && current["pending"].is_object());
-    let r = if queued {
-        if !current["pending"].is_object() {
-            let mut values = json!({});
-            for k in [
-                "role",
-                "child",
-                "parents",
-                "allow_unrated",
-                "max_rating",
-                "provisional",
-            ] {
-                values[k] = current[k].clone()
+        "profile_set_role" | "profile_set_child" | "profile_set_parents" | "profile_set_limits"
+    ) {
+        if let Value::Object(pending) = r["pending"].take() {
+            for (k, v) in pending {
+                r[k] = v;
             }
-            current["pending"] = values;
         }
-        &mut current["pending"]
-    } else {
-        current
-    };
+        record(r, m, name);
+    }
     match m {
-        "profile_set_visibility" if mine => {
+        "profile_set_visibility" if mine || server => {
             visibility(&p["visibility"])?;
             r["visibility"] = p["visibility"].clone()
         }
@@ -658,6 +685,60 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn unlocked_session_manages_profiles_immediately_and_lock_restores_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), dir.path().into());
+        let mut g = access::Guard::default();
+        let mut send = |device: &str, admin: bool, method: &str, params: Value| {
+            dispatch(
+                &ctx,
+                &mut g,
+                &json!({"device":device,"admin":admin,"method":method,"name":device,"params":params}),
+            )
+        };
+        for device in ["a", "b", "c"] {
+            send(device, false, "restrict_pair", json!({})).unwrap();
+        }
+        send("a", true, "unlock_pair", json!({})).unwrap();
+        let profiles = send("a", true, "profiles", json!({})).unwrap();
+        assert!(
+            profiles
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["manage"] == true && v["can_bypass"] == true)
+        );
+        let dad = profiles[1]["id"].clone();
+        let params = json!({"profile":dad,"max_rating":"teen","allow_unrated":false,"admin":true});
+        assert!(send("c", false, "profile_set_limits", params.clone()).is_err());
+        send("a", true, "profile_set_limits", params).unwrap();
+        assert_eq!(
+            send("a", true, "profiles", json!({})).unwrap()[1]["max_rating"],
+            "teen"
+        );
+        send(
+            "a",
+            true,
+            "profile_set_role",
+            json!({"profile":dad,"role":"admin"}),
+        )
+        .unwrap();
+        let view = send("a", true, "profiles", json!({})).unwrap();
+        assert_eq!(view[1]["role"], "admin");
+        assert!(view[1]["pending"].is_null());
+        assert_eq!(
+            send("b", false, "admin_authority", json!({})).unwrap()["admin"],
+            true
+        );
+        send("a", true, "profile_link", json!({"profile":dad})).unwrap();
+        for device in ["a", "c"] {
+            let view = send(device, false, "profiles", json!({})).unwrap();
+            assert_eq!(view[1]["manage"], false);
+            assert_eq!(view[1]["can_bypass"], false);
+        }
+    }
     #[tokio::test]
     async fn profile_deadlines_cover_server_calls_without_extending_internal_dispatch() {
         let manifest = Remote::default().manifest();
@@ -786,6 +867,16 @@ mod tests {
             send("admin_authority", false, false, json!({})).unwrap()["admin"],
             true
         );
+        assert!(send("profile_set_role", true, true, json!({"role":"user"})).is_err());
+        let other =
+            send("profile_create", true, true, json!({"name":"Other"})).unwrap()["id"].clone();
+        send(
+            "profile_set_role",
+            true,
+            true,
+            json!({"role":"admin","profile":other}),
+        )
+        .unwrap();
         send("profile_set_role", true, true, json!({"role":"user"})).unwrap();
         assert_eq!(
             send("admin_authority", true, false, json!({})).unwrap()["admin"],
@@ -799,7 +890,7 @@ mod tests {
         assert!(
             send(
                 "profile_set_role",
-                true,
+                false,
                 false,
                 json!({"role":"admin","server":true})
             )

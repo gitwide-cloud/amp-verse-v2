@@ -380,8 +380,8 @@ impl Site {
             return Outcome::Ok(json!({"done":true}));
         }
         if (engine, method) == ("server", "remote_status") {
-            // The ticket only caps privileges. The household role can change while open.
-            let admin = s.admin && !s.browser && matches!(
+            // A paired device can gain or lose its household role while this view is open.
+            let admin = !s.browser && matches!(
                 self.ctx.ask(
                     "server",
                     "web_admin",
@@ -442,10 +442,10 @@ impl Site {
             }
             return profile_media::project(&self.ctx, guard, method, result).await;
         }
-        if s.admin
-            && !s.browser
+        // web_admin verifies authority from the paired device on every call.
+        if !s.browser
+            && (s.admin || engine == "remote" || (engine, method) == ("addons", "list"))
             && admin_allowed(engine, method, &req.params)
-            && (method != "profile_set_role" || ip.is_loopback())
         {
             return self.ctx.ask("server","web_admin",json!({"device":s.device,"ip":ip,"engine":engine,"method":method,"params":req.params})).await;
         }
@@ -571,6 +571,7 @@ pub(super) fn admin_profile(method: &str) -> bool {
             | "profile_set_child"
             | "profile_set_limits"
             | "profile_set_role"
+            | "profile_set_visibility"
             | "profile_reset_password"
             | "profile_remove"
     )
@@ -889,6 +890,13 @@ async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
         assert!(matches!(connect().await,Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status()==StatusCode::FORBIDDEN));
     }).await.unwrap();
     task.abort();
+    let probes = std::mem::take(&mut *fake.calls.lock().unwrap());
+    assert!(!probes.is_empty());
+    assert!(
+        probes
+            .iter()
+            .all(|r| r.method == "web_admin" && r.params["method"] == "web_authority")
+    );
 
     let mut session = Session {
         device: "phone".into(),
@@ -931,13 +939,27 @@ async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
         fake.calls.lock().unwrap().pop().unwrap().method,
         "profile_dispatch"
     );
-    session.admin = true;
     let lan: IpAddr = "192.168.1.21".parse().unwrap();
-    assert!(denied(
-        site.dispatch(&session, req("remote", "profile_set_role"), lan)
-            .await
-    ));
-    assert!(fake.calls.lock().unwrap().is_empty());
+    for method in [
+        "profile_set_role",
+        "profile_set_visibility",
+        "profiles",
+        "list",
+    ] {
+        let engine = if method == "list" { "addons" } else { "remote" };
+        fake.replies
+            .lock()
+            .unwrap()
+            .insert("server.web_admin".into(), Outcome::Ok(Value::Null));
+        assert!(matches!(
+            site.dispatch(&session, req(engine, method), lan).await,
+            Outcome::Ok(_)
+        ));
+        let call = fake.calls.lock().unwrap().pop().unwrap();
+        assert_eq!(call.method, "web_admin");
+        assert_eq!(call.params["method"], method);
+    }
+    session.admin = true;
     for current in [true, false] {
         fake.replies.lock().unwrap().insert(
             "server.web_admin".into(),
