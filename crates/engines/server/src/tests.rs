@@ -19,6 +19,47 @@ pub(super) async fn request(core: &Core, engine: &str, m: &str, p: Value) -> Res
         .outcome)
 }
 #[tokio::test]
+async fn paired_genius_rechecks_profile_and_rejects_hidden_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = std::sync::Arc::new(FakeCore::default());
+    let ctx = core.ctx("server".parse().unwrap(), dir.path().to_owned());
+    std::fs::create_dir_all(ctx.data_dir()).unwrap();
+    let limits =
+        json!({"max_rating":"all","allow_unrated":false,"admin":false,"unrated_as":"adult"});
+    core.replies.lock().unwrap().extend([
+        (
+            "remote.profile_dispatch".into(),
+            Outcome::Ok(json!({"limits":limits})),
+        ),
+        ("library.has_songs".into(), Outcome::Ok(json!([false]))),
+    ]);
+    for (method, params) in [
+        ("result", json!({"id":"private"})),
+        ("need", json!({"ids":["private"]})),
+        ("analyze", json!({"ids":["private"]})),
+    ] {
+        assert_eq!(
+            check_genius_catalog(&ctx, "phone", method, &params)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+        assert_eq!(
+            core.calls.lock().unwrap().last().unwrap().params["_limits"],
+            limits
+        );
+    }
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.has_songs".into(), Outcome::Ok(json!([true])));
+    check_genius_catalog(&ctx, "phone", "result", &json!({"id":"visible"}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn client_process() {
     let Ok(connect) = std::env::var("AMP_TEST_INVITE") else {
         return;

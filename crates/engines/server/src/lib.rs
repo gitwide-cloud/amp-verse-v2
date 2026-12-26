@@ -438,7 +438,17 @@ impl Server {
         let peer = self.peer.as_ref().ok_or_else(denied)?;
         let key = self.key.as_ref().ok_or_else(denied)?;
         let packet = auth::sign(key, &peer.device, m, p, now());
-        let result = transport::send_paired(ctx, peer, packet).await?;
+        let result = match transport::send_paired(ctx, peer, packet).await {
+            Err(e) if m == "sync" && e.code == ErrorCode::Denied => {
+                let mut cfg = ctx.settings().get();
+                if !cfg["dj_source"].is_null() {
+                    cfg["dj_source"] = Value::Null;
+                    ctx.settings().set(cfg)?;
+                }
+                return Err(e);
+            }
+            other => other?,
+        };
         if m == "sync" {
             let mut cfg = ctx.settings().get();
             let changed = result
@@ -866,6 +876,7 @@ impl Server {
                     }
                     return self.upload(ctx, &device, &p["params"]);
                 }
+                check_genius_catalog(ctx, &device, method, &p["params"]).await?;
                 let req = Request {
                     id: 0,
                     engine: "genius".parse().unwrap(),
@@ -2095,6 +2106,43 @@ async fn profile_identity(ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {
         other => ok(other),
     }
 }
+async fn check_genius_catalog(ctx: &Ctx, device: &str, method: &str, params: &Value) -> Result<()> {
+    // Temporary input is keyed to this authenticated device in Genius. Permanent
+    // upload receipts also remain readable by their uploader while being filed.
+    if params["audio"].is_object() || !matches!(method, "result" | "need" | "analyze") {
+        return Ok(());
+    }
+    let ids = if method == "result" {
+        std::slice::from_ref(&params["id"])
+    } else {
+        params["ids"]
+            .as_array()
+            .filter(|ids| ids.len() <= 50_000)
+            .ok_or_else(bad)?
+            .as_slice()
+    };
+    let limits = profile_limits(ctx, device).await?;
+    for chunk in ids.chunks(2000) {
+        let visible = ok(ctx
+            .ask(
+                "library",
+                "has_songs",
+                json!({"ids":chunk,"_limits":limits}),
+            )
+            .await)?;
+        if visible
+            .as_array()
+            .is_some_and(|rows| rows.len() == chunk.len() && rows.iter().all(|v| v == true))
+        {
+            continue;
+        }
+        if method != "result" || !music_upload::owned(ctx, device, &params["id"])? {
+            return Err(denied());
+        }
+    }
+    Ok(())
+}
+
 async fn profile_limits(ctx: &Ctx, device: &str) -> Result<Value> {
     Ok(profile_identity(ctx, device, &Value::Null).await?["limits"].clone())
 }
