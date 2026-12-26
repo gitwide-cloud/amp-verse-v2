@@ -89,6 +89,10 @@ pub(crate) fn read(root: &Path, relative: &Path) -> Result<Value, String> {
     storage::register(root);
     let mut p = preparation::load(&audio).map_err(|_| "Cannot read preparation.")?;
     genres::read_embedded(&audio, &mut p);
+    Ok(indexed(&p))
+}
+
+pub(crate) fn indexed(p: &Preparation) -> Value {
     let mut tags = json!({});
     for &(name, field, embedded) in TAGS {
         if let Some(v) = p
@@ -110,11 +114,9 @@ pub(crate) fn read(root: &Path, relative: &Path) -> Result<Value, String> {
         }
     }
     if tags["genre"].is_null() && p.extensions.contains_key("embedded_genres") {
-        tags["genre"] = json!(genres::values(&p).join("; "));
+        tags["genre"] = json!(genres::values(p).join("; "));
     }
-    Ok(
-        json!({"tags":tags,"cues":p.manual_cues,"preparation":{"bpm":p.bpm,"key":p.harmonic_key.or(p.key),"cue_in":p.cue_in,"cue_out":p.cue_out}}),
-    )
+    json!({"tags":tags,"cues":p.manual_cues,"preparation":{"bpm":p.bpm,"key":p.harmonic_key.as_ref().or(p.key.as_ref()),"cue_in":p.cue_in,"cue_out":p.cue_out}})
 }
 
 #[test]
@@ -136,6 +138,7 @@ fn edits_round_trip_through_legacy_reader() {
     assert_eq!(p.manual_cues[0].seconds, 1.5);
     assert!(p.manual_override);
     assert!(root.join("ampdj").exists());
+    assert_eq!(indexed(&p), read(&root, path).unwrap());
     assert_eq!(read(&root, path).unwrap()["tags"], tags);
     set_tags(&root, path, json!({"artist":null})).unwrap();
     let after = preparation::load(&audio).unwrap();
