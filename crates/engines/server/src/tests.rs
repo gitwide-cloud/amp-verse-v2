@@ -1330,6 +1330,8 @@ async fn paired_music_transfer(permanent: bool) {
     let mut running = false;
     tokio::time::timeout(std::time::Duration::from_secs(100), async {
         loop {
+            // Progress can arrive during the row request. Drain it after observing the state.
+            let state = row().await.unwrap()["songs"][0]["analysis"].clone();
             while let Ok(event) = events.try_recv() {
                 if event.topic == "genius.progress" {
                     let state = &event.data["state"];
@@ -1338,7 +1340,6 @@ async fn paired_music_transfer(permanent: bool) {
                     running |= state == "running";
                 }
             }
-            let state = row().await.unwrap()["songs"][0]["analysis"].clone();
             if state == "done" {
                 break;
             }
