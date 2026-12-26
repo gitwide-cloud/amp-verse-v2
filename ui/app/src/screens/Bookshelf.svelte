@@ -69,13 +69,26 @@
     serverState = 'loading'
     try {
       const r = await call<{ name: string, books: ServerBook[] } | null>('bookshelf', 'server_list', {})
-      if (!r) { server = null; serverState = 'unpaired'; return }
+      if (!r) {
+        server = null
+        // A standalone server already shows its own shelf locally.
+        const status = await call<{ host: boolean, paired: boolean }>('server', 'remote_status', {})
+        if (status.host) serverState = 'none'
+        else if (!status.paired) serverState = 'unpaired'
+        else {
+          serverWhy = 'The paired server returned no shelf. Check that Bookshelf is enabled on the server.'
+          serverState = 'lost'
+        }
+        return
+      }
       server = r; serverState = 'ready'
     } catch (e) {
       server = null
       serverWhy = e instanceof Error && e.message ? e.message : ''
-      serverState = e instanceof EngineError && ['not_implemented', 'bad_params'].includes(e.code) ? 'soon'
-        : e instanceof EngineError && e.code === 'not_found' ? 'unpaired' : 'lost'
+      if (e instanceof EngineError && e.code === 'denied' && serverWhy.includes('library.read')) {
+        serverWhy = 'In Manage add-ons, open Bookshelf and turn on Read your music library.'
+      }
+      serverState = e instanceof EngineError && e.code === 'not_implemented' ? 'soon' : 'lost'
     }
   }
   const localIds = $derived(new Set(books.map(b => b.id)))
@@ -456,7 +469,7 @@
       <p class="amp-error">{problem} <button class="link" onclick={load}>Try again</button></p>
     {:else if status === 'ready' && !books.length && serverNew.length}
       <p class="dim">Nothing on this device yet. Download books from your server below to listen offline, or tap one to stream it.</p>
-    {:else if status === 'ready' && !books.length}
+    {:else if status === 'ready' && !books.length && serverState !== 'loading'}
       <div class="calm"><b>Your shelf is empty.</b>
         <p>Add a folder of audiobooks, trainings or talks: M4B files, or a folder of MP3s per book. Files stay where they are.</p>
         <p class="dim">Books bought on Audible are locked to Audible's apps and can't be added. DRM-free books, like those from Libro.fm, work.</p>
@@ -544,10 +557,16 @@
           <button class="amp-btn small" onclick={() => serverVisible += PAGE}>Show more server books</button>
         {/if}
       </section>
+    {:else if serverState === 'loading'}
+      <p class="dim" role="status">Loading books from your server&hellip;</p>
+    {:else if serverState === 'unpaired'}
+      <p class="dim">Pair in Remote to see books from your server. <button class="link" onclick={loadServer}>Try again</button></p>
+    {:else if serverState === 'ready' && server && !openSeries}
+      <p class="dim">{server.books.some(b => !b.locked) ? 'All available books from ' + server.name + ' are on this device.' : 'No books are available to this profile on ' + server.name + '.'} <button class="link" onclick={loadServer}>Refresh server books</button></p>
     {:else if serverState === 'soon'}
       <p class="dim">Books on your server show up here with the next Bookshelf update.</p>
     {:else if serverState === 'lost'}
-      <p class="dim">Can't reach your server right now.{serverWhy ? ` (${serverWhy})` : ''} <button class="link" onclick={loadServer}>Try again</button></p>
+      <p class="dim">Couldn't load books from the server.{serverWhy ? ` (${serverWhy})` : ''} <button class="link" onclick={loadServer}>Try again</button></p>
     {/if}
   {:else}
     <!-- One book -->
