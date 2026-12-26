@@ -118,6 +118,40 @@
     } finally { picking = false }
   }
   let review = $state<{ name: string, description: string, hosts: string[], runtime: string, files: number, size: number } | null>(null)
+  // On the server's web page there's no file picker for the server's disk, so the ZIP is uploaded from
+  // this device in 1 MB pieces (downloader.upload_source, issue 319). The server keeps it in a staging
+  // folder and the normal inspection runs on it before anything is added.
+  let uploadPct: number | null = $state(null)
+  const MAX_ZIP = 50 * 1024 * 1024
+  async function uploadZip(file: File | undefined) {
+    if (!file) return
+    sourceError = ''
+    if (!/\.zip$/i.test(file.name)) { sourceError = 'Choose a .zip file.'; return }
+    if (file.size > MAX_ZIP) { sourceError = 'That ZIP is over 50 MB. Sources are usually much smaller.'; return }
+    const CHUNK = 1024 * 1024
+    uploadPct = 0
+    try {
+      let upload: string | null = null
+      let path = ''
+      for (let offset = 0; offset < file.size || offset === 0; offset += CHUNK) {
+        const buf = new Uint8Array(await file.slice(offset, offset + CHUNK).arrayBuffer())
+        let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000))
+        const done = offset + CHUNK >= file.size
+        const r: { upload: string, path?: string } = await call<{ upload: string, path?: string }>('downloader', 'upload_source',
+          { name: file.name, size: file.size, offset, data: btoa(bin), done, ...(upload ? { upload } : {}) })
+        upload = r.upload; if (r.path) path = r.path
+        uploadPct = Math.min(100, Math.round(((offset + buf.length) / file.size) * 100))
+        if (done) break
+      }
+      if (!path) throw new Error('The server didn\'t keep the upload.')
+      srcPath = path
+      await checkSource()
+    } catch (e) {
+      sourceError = e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code)
+        ? 'Uploading arrives with the next server update. For now, copy the ZIP to the server and type its path.'
+        : (e as Error).message || 'The upload stopped. Try again.'
+    } finally { uploadPct = null }
+  }
   async function checkSource() {
     sourceError = ''
     checking = true
@@ -442,7 +476,13 @@
     <button class="choice" disabled={picking || checking} onclick={() => browseSource(true)}>Choose source folder…</button>
     <p aria-live="polite">{srcPath.split(/[\\/]/).pop() || 'No source selected'}</p>
   {:else}
-    <p>Enter the path to a source folder or ZIP on the server.</p>
+    <label class="choice upload" aria-disabled={uploadPct !== null || checking}>
+      <b>{uploadPct !== null ? `Uploading… ${uploadPct}%` : 'Upload a ZIP from this device…'}</b>
+      <span>Send the source's .zip to the server. It's checked before anything is added.</span>
+      <input type="file" accept=".zip,application/zip" disabled={uploadPct !== null || checking}
+        onchange={e => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ''; void uploadZip(f) }} />
+    </label>
+    <p class="or">or type the path to a source folder or ZIP that's already on the server</p>
     <input class="amp-field srcpath" bind:value={srcPath} aria-label="Path to the source folder or .zip"
       onkeydown={e => e.key === 'Enter' && !checking && srcPath.trim() && checkSource()} />
   {/if}
@@ -597,4 +637,8 @@
   .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
   .link.plain { color: var(--amp-text); text-decoration: none; text-align: left; }
   @media (max-width: 720px) { .st { width: auto; } .acts { min-width: 0; } }
+  .choice.upload { position: relative; cursor: pointer; }
+  .choice.upload input[type='file'] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .choice.upload:focus-within { outline: 2px solid var(--amp-accent); outline-offset: 2px; }
+  .or { color: var(--amp-text-dim); font-size: 13px; margin: 10px 0 4px; }
 </style>
