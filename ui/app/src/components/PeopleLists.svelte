@@ -3,13 +3,14 @@
   // crates. Public ones can be played or copied. Unlisted ones show only their name with a Request button.
   // Private ones don't appear. Hidden on servers without profiles.
   import { onMount } from 'svelte'
+  import { dj } from '../lib/dj.svelte'
   import { Chip } from '@amp/kit'
   import { call, EngineError } from '../lib/engine'
 
   interface Profile { devices?: { id: string, name: string }[], id: string, name: string, color?: string, avatar?: { kind: string, emoji?: string }, this_device?: boolean, me?: boolean, visibility?: string, can_view?: boolean, why?: string | null }
   interface Item { device?: string, id: string, name: string, kind: string, count?: number, can_copy?: boolean, requested?: string | boolean | null, visibility?: string }
 
-  let { onopened, location = $bindable('all'), query = '' }: { onopened?: () => void, location?: string, query?: string } = $props()
+  let { canDj = false, onopened, location = $bindable('all'), query = '' }: { canDj?: boolean, onopened?: () => void, location?: string, query?: string } = $props()
   let own: Profile | undefined = $state()
   let serverName = $state('Server backups')
   let open = $state<Profile | null>(null)
@@ -76,6 +77,13 @@
     catch (e) { say(e instanceof EngineError && ['bad_params', 'denied', 'not_implemented'].includes(e.code) ? 'Playing someone else\'s list arrives with the next server update.' : (e as Error).message) }
     busy = null
   }
+  async function sendDj(i: Item) {
+    if (!open || busy) return
+    dj.backup = { owner: open.id, name: i.name }
+    dj.setPrefs({ playlist: i.id, sourceType: i.kind === 'crate' ? 'crate' : 'playlist' })
+    window.location.hash = '/dj'
+    await dj.startAi(i.id, dj.prefs.style)
+  }
   async function copy(i: Item) {
     if (!open) return
     busy = i.id
@@ -127,6 +135,9 @@
               {:else}
                 <span class="mark p" aria-hidden="true">{i.kind === 'crate' ? 'C' : 'P'}</span><span class="nm">{i.name}{#if i.count != null}<span class="dim"> · {i.count}</span>{/if}</span>
                 <button class="amp-btn small" disabled={busy === i.id} onclick={() => play(i)}>Play</button>
+                {#if canDj && i.can_copy === true && i.count !== 0}
+                  <button class="amp-btn small" disabled={!!busy} onclick={() => sendDj(i)}>Send to DJ</button>
+                {/if}
                 <button class="amp-btn small" disabled={busy === i.id} onclick={() => copy(i)}>Copy</button>
               {/if}
             </li>
@@ -150,8 +161,8 @@
   .theirs { border: 1px solid var(--amp-line); border-radius: var(--amp-radius); padding: 10px; display: flex; flex-direction: column; gap: 6px; }
   .head { font-weight: 700; font-size: 13.5px; }
   ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-  li { display: flex; align-items: center; gap: 8px; }
-  li .nm { flex: 1; font-size: 14px; }
+  li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  li .nm { flex: 1 1 90px; font-size: 14px; }
   .mark { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 1.5px solid currentColor; display: grid; place-items: center; font-size: 11px; font-weight: 800; }
   .mark.u { color: var(--amp-warn); } .mark.p { color: var(--amp-ok); }
   .dim { color: var(--amp-text-dim); font-size: 12.5px; margin: 0; }

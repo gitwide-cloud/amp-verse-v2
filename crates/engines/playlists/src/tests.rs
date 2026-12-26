@@ -719,6 +719,38 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
         .insert("remote.share_items".into(), Outcome::Ok(items.clone()));
     fake.replies.lock().unwrap().insert("server.device_playlists".into(),Outcome::Ok(json!({"device":"sender","id":"mix","source":"abc","song_ids":["one","two","one"],"total":3})));
     let expected = json!(["server:abc:one", "server:abc:two", "server:abc:one"]);
+    let dj_get = || {
+        let mut r = req("get");
+        r.params["dj_scope"] = json!(true);
+        r.origin = Origin::Addon {
+            id: "dj".parse().unwrap(),
+        };
+        r
+    };
+    let shared = dispatch(Playlists::default(), dj_get(), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(shared["song_ids"], expected);
+    assert_eq!(shared["playlist"]["name"], "Mix");
+    assert!(
+        !fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "set_queue")
+    );
+    let mut other = dj_get();
+    other.origin = Origin::Addon {
+        id: "downloader".parse().unwrap(),
+    };
+    assert_eq!(
+        dispatch(Playlists::default(), other, &ctx)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
     let play = dispatch(Playlists::default(), req("play"), &ctx)
         .await
         .unwrap();
@@ -746,6 +778,13 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
             .lock()
             .unwrap()
             .insert("remote.share_items".into(), Outcome::Ok(inaccessible));
+        assert_eq!(
+            dispatch(Playlists::default(), dj_get(), &ctx)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
         for method in ["play", "copy"] {
             assert_eq!(
                 dispatch(Playlists::default(), req(method), &ctx)

@@ -211,12 +211,14 @@ class DjStore {
     return this.act('dj', 'set_echo', { deck, delay_ms, feedback: on ? 0.45 : 0, mix: on ? 0.35 : 0 })
   }
   crossfader(value: number) { this.slide('cross', value, () => call('dj', 'set_crossfader', { value })) }
+  backup = $state<{ owner: string, name: string } | null>(null)
   selectSource(list: { id: string, smart: boolean, kind?: SourceKind }) {
+    this.backup = null
     this.setPrefs({ playlist: list.id, sourceType: list.kind ?? (list.smart ? 'smart' : 'playlist') })
   }
   setPrefs(patch: Partial<Prefs>) {
     this.prefs = { ...this.prefs, ...patch }
-    try { localStorage.setItem(PREFS, JSON.stringify(this.prefs)) } catch { /* private mode */ }
+    try { localStorage.setItem(PREFS, JSON.stringify(this.backup ? { ...this.prefs, playlist: '', sourceType: undefined } : this.prefs)) } catch { /* private mode */ }
   }
   /** DJ⚡Ai mixes when it's running and nobody has touched a control since. */
   get auto() { return !!this.plan?.running && !this.state?.manual }
@@ -299,7 +301,7 @@ class DjStore {
 
   // DJ⚡Ai
   async startAi(playlist_id: string, energy_style: string) {
-    if (await this.act('dj.ai', 'start', { playlist_id, energy_style, source_type: this.prefs.playlist === playlist_id ? this.prefs.sourceType : undefined })) this.plan = await call<Plan>('dj.ai', 'plan').catch(() => this.plan)
+    if (await this.act('dj.ai', 'start', { playlist_id, energy_style, as_profile: this.prefs.playlist === playlist_id ? this.backup?.owner : undefined, source_type: this.prefs.playlist === playlist_id ? this.prefs.sourceType : undefined })) this.plan = await call<Plan>('dj.ai', 'plan').catch(() => this.plan)
   }
   stopAi() { return this.act('dj.ai', 'stop') }
   skip() { return this.act('dj.ai', 'skip', {}, 'Couldn\'t skip: DJ⚡Ai has nothing ready to mix in yet.') }
@@ -346,6 +348,7 @@ function saveOut(k: string, v: string) { try { localStorage.setItem(`amp.dj.out.
 // be told apart (a load that failed is not an output that failed).
 function explain(what: string, message: string) {
   const why = message ? ` (${message.replace(/\.$/, '')})` : ''
+  if (/permission|grant/i.test(message)) return `${message} Check DJ permissions in Manage add-ons.`
   if (what === 'load' || what === 'load_stems') return `Couldn't load that song${why}. It may have moved or be in a format the DJ can't read.`
   if (/output|device|stream|sink/i.test(message)) return `The DJ couldn't play sound${why}. Tap Outputs at the top of this screen and pick the speaker or your headphones.`
   return message || 'That didn\'t work.'

@@ -310,7 +310,7 @@ impl DjAi {
             ctx,
             "playlists",
             "get",
-            json!({"id":p.playlist_id,"dj_scope":true}),
+            json!({"id":p.playlist_id,"dj_scope":true,"as_profile":p.as_profile}),
         )
         .await?;
         let scope = source_scope(&list, &p.playlist_id, p.source_type.as_deref())?;

@@ -246,12 +246,12 @@
   async function refreshActions(id:string|null) {
     const version = ++menuVersion
     targets = []; visibility = ''; available = new Set()
-    if (!id) return
     try {
       const engines = await call<{id:string,state:string,methods:{name:string}[]}[]>('core','manifest')
       if (menuVersion !== version) return
       const methods = new Set(engines.filter(e => e.state === 'running').flatMap(e => e.methods.map(m => e.id + '.' + m.name)))
       available = methods
+      if (!id) return
       if (methods.has('library.playlist_visibility') && methods.has('library.set_visibility')) {
         const v = await call<{visibility:string}>('library','playlist_visibility',{playlist:id})
         if (version === menuVersion) visibility = v.visibility
@@ -343,7 +343,7 @@
       <SearchField bind:value={query} placeholder="Find a playlist" label="Find a playlist" />
       <button class="amp-btn primary" aria-haspopup="dialog" onclick={() => { if (!showLocal) playlistLocation = 'local'; nameField = ''; dialog = 'choose' }}>+ New</button>
     </div>
-    <PeopleLists bind:location={playlistLocation} {query} />
+    <PeopleLists bind:location={playlistLocation} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')} />
     {#if showLocal}
     {#if status === 'missing'}
       <p class="calm">The Playlists engine isn't in this build.</p>
