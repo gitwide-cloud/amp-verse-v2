@@ -1,4 +1,6 @@
 <script lang="ts">
+  // Guest session starts folded; tapping its title opens the join link and what guests can do.
+  let guestOpen = $state(false)
   // Remote, laid out like the "Remote" mockup: the guest session (QR, way in, what guests can do) on the
   // left; requests and control from your own devices on the right.
   import { onMount } from 'svelte'
@@ -85,7 +87,7 @@
 
   async function startSession() {
     busy = true
-    try { link = await call<Link>('remote', 'session_start', { switches }); started = Date.now(); await poll() }
+    try { link = await call<Link>('remote', 'session_start', { switches }); started = Date.now(); guestOpen = true; await poll() }
     catch { say('Couldn\'t start the party session. Check that this computer is on your network.') }
     busy = false
   }
@@ -150,13 +152,14 @@
       <section class="panel session" class:on={!!link} aria-labelledby="party">
         <div class="shead">
           <span class="dot" class:live={!!link} aria-hidden="true"></span>
-          <div class="titles">
-            <h2 id="party">{link ? 'Guest session is on' : 'Guest session is off'}</h2>
+          <button class="titles fold" aria-expanded={guestOpen} aria-controls="guest-body" onclick={() => (guestOpen = !guestOpen)}>
+            <h2 id="party">{link ? 'Guest session is on' : 'Guest session is off'}<span class="chev" class:open={guestOpen} aria-hidden="true">⌄</span></h2>
             <span class="meta">{#if link}{started ? `Started ${clock(started)} · ` : ''}{view.guests.length} {view.guests.length === 1 ? 'guest' : 'guests'} · {view.waiting.length} {view.waiting.length === 1 ? 'request' : 'requests'} waiting{:else}Guests join from their phones with a QR code, no app needed.{/if}</span>
-          </div>
+          </button>
           {#if link}<button class="amp-btn end" onclick={stopSession}>End session</button>
           {:else}<button class="amp-btn primary" disabled={busy || phase === 'loading'} onclick={startSession}>{busy ? 'Starting…' : 'Start guest session'}</button>{/if}
         </div>
+        {#if guestOpen}<div id="guest-body" class="gbody">
         {#if link}
           <div class="join">
             <button class="qr" onclick={() => (bigQr = true)} aria-label="Show QR full screen"><img src={qr} alt="QR code to join the party session" width="148" height="148" /></button>
@@ -175,6 +178,7 @@
             <li><div><b>{s.name}</b><span>{s.about}</span></div><Toggle on={switches[s.id]} label={s.name} onchange={on => setSwitch(s.id, on)} /></li>
           {/each}
         </ul>
+        </div>{/if}
       </section>
     </div>
 
@@ -283,4 +287,10 @@
   .link { align-self: flex-start; background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
   .bigqr { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; border: 0; background: var(--amp-scrim); backdrop-filter: blur(6px); color: var(--amp-text); font: 600 15px var(--amp-font); cursor: zoom-out; }
   .bigqr img { width: min(70vw, 70vh); height: auto; image-rendering: pixelated; padding: 16px; }
+  .fold { all: unset; flex: 1; min-width: 0; cursor: pointer; display: flex; flex-direction: column; border-radius: 6px; }
+  .fold:focus-visible { outline: 2px solid var(--amp-accent); outline-offset: 3px; }
+  .chev { display: inline-block; margin-left: 8px; color: var(--amp-text-dim); transition: transform .15s; }
+  .chev.open { transform: rotate(180deg); }
+  .gbody { display: flex; flex-direction: column; gap: 12px; }
+  @media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
 </style>
