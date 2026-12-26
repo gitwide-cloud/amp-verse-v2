@@ -204,6 +204,12 @@ impl Engine for Mobile {
         }
     }
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
+        let updates = ctx.clone();
+        tokio::spawn(async move {
+            if let Outcome::Ok(_) = updates.ask("updater", "check", json!({})).await {
+                updates.announce("addons.changed", json!({"updates":true}));
+            }
+        });
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -218,6 +224,11 @@ impl Engine for Mobile {
     async fn stop(&mut self) {}
     async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
         if let Some(reply) = app_updates::route(&req, ctx).await {
+            if matches!(req.method.as_str(), "app_check" | "app_set_channel")
+                && matches!(&reply, Outcome::Ok(_))
+            {
+                ctx.announce("addons.changed", json!({"updates":true}));
+            }
             return reply;
         }
         match crate::services::manage(&self.0, ctx, req, &mut self.1).await {
