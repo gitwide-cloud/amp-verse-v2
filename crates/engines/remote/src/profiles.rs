@@ -188,7 +188,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             if reason.is_none() && r["visibility"] == "unlisted" {
                 continue;
             }
-            let mut out = json!({"me":r["id"]==me,"why":reason,"can_view":reason.is_some()});
+            let mut out = json!({"devices":[],"manage":server,"this_device":r["id"]==me,"me":r["id"]==me,"why":reason,"can_view":reason.is_some()});
             for k in [
                 "id",
                 "name",
@@ -327,7 +327,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         rows[idx]["devices"].as_array_mut().ok_or_else(failed)?.push(json!({"id":dev,"name":name,"kind":if c["local"]==true{"host"}else{"paired"},"last_seen":now_ms()}));
         return Ok(json!({"profile":id}));
     }
-    if m == "profile_set_child" && server && p["child"] == true {
+    if matches!(m, "profile_set_child" | "profile_set_parents") && server && p["child"] == true {
         for profile in rows.iter_mut() {
             profile["parents"]
                 .as_array_mut()
@@ -372,21 +372,24 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         {
             r["role"] = p["role"].clone()
         }
-        "profile_set_child" => {
-            let child = p["child"].as_bool().ok_or_else(bad)?;
-            if r["child"] == child {
-                return Ok(Value::Null);
+        "profile_set_child" | "profile_set_parents" => {
+            let child = match p.get("child") {
+                Some(v) => v.as_bool().ok_or_else(bad)?,
+                None if m == "profile_set_parents" && r["child"] == true => true,
+                _ => return Err(bad()),
+            };
+            if child && m == "profile_set_parents" {
+                r["parents"] = p["parents"].clone()
             }
-            r["child"] = json!(child);
-            if child {
+            if child && r["child"] != true {
                 r["max_rating"] = json!("all");
                 r["allow_unrated"] = json!(false);
                 r["role"] = json!("user")
-            } else {
+            } else if !child {
                 r["parents"] = json!([])
             }
+            r["child"] = json!(child);
         }
-        "profile_set_parents" if r["child"] == true => r["parents"] = p["parents"].clone(),
         "profile_set_limits"
             if matches!(
                 p["max_rating"].as_str(),
@@ -411,7 +414,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                 access::Guard::set(&dir, p["password"].as_str().ok_or_else(bad)?)?
             }
         }
-        "profile_unlink" if admin || (mine && r["child"] != true && p["device"] != dev) => {
+        "profile_unlink" if admin || (mine && r["child"] != true) => {
             let d = label(p, "device")?;
             r["devices"]
                 .as_array_mut()
@@ -424,9 +427,6 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             r["avatar_letter"] = json!(n.chars().next())
         }
         "profile_remove" if server => {
-            if p["confirm"] != true {
-                return Ok(json!({"needs_confirmation":true}));
-            }
             rows.remove(idx);
             for r in rows {
                 r["parents"]
@@ -532,5 +532,49 @@ mod tests {
         let result = send("phone", "profiles", json!({})).unwrap();
         assert_eq!(result[0]["devices"].as_array().unwrap().len(), 2);
         assert!(!result.to_string().contains("test-only"));
+        assert_eq!(result[0]["this_device"], true);
+        assert_eq!(result[0]["manage"], false);
+        assert_eq!(
+            send("host", "profiles", json!({})).unwrap()[0]["manage"],
+            true
+        );
+        send(
+            "host",
+            "profile_set_parents",
+            json!({"profile":kid,"child":false,"parents":[adult]}),
+        )
+        .unwrap();
+        assert!(send("other", "identity", json!({"as_profile":kid})).is_err());
+        send(
+            "host",
+            "profile_set_parents",
+            json!({"profile":kid,"child":true,"parents":[adult]}),
+        )
+        .unwrap();
+        send(
+            "host",
+            "profile_set_limits",
+            json!({"profile":kid,"max_rating":"teen","allow_unrated":false}),
+        )
+        .unwrap();
+        send(
+            "host",
+            "profile_set_parents",
+            json!({"profile":kid,"child":true,"parents":[adult]}),
+        )
+        .unwrap();
+        assert_eq!(
+            send("phone", "identity", json!({})).unwrap()["limits"]["max_rating"],
+            "teen"
+        );
+        send("host", "profile_remove", json!({"profile":kid})).unwrap();
+        assert_eq!(
+            send("host", "profiles", json!({}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

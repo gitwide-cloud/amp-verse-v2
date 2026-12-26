@@ -192,6 +192,10 @@ pub(super) fn run(
             for i in rows(&p["items"]) {
                 if full || visible(p, me, i) {
                     let mut item = i.clone();
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("override");
+                        obj.remove("original");
+                    }
                     item["owner"] = json!(owner);
                     item["can_copy"] = json!(true);
                     out.push(item)
@@ -205,12 +209,18 @@ pub(super) fn run(
             let mut out = Vec::new();
             for p in profiles.iter().filter(|p| manages(p, me, admin)) {
                 for r in rows(&p["share_requests"]) {
-                    if if method == "share_grants" {
+                    let include = if method == "share_grants" {
                         r["status"] == "allowed"
                     } else {
                         params["status"] == "all" || r["status"] == "pending"
-                    } {
-                        out.push(r)
+                    };
+                    if include {
+                        let mut item = r.clone();
+                        if let Some(sender) = profiles.iter().find(|s| s["id"] == r["from_profile"])
+                        {
+                            item["from_name"] = sender["name"].clone();
+                        }
+                        out.push(item)
                     }
                 }
             }

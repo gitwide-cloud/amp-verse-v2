@@ -1054,6 +1054,10 @@ impl Server {
             if !lan(peer.address.ip()) {
                 return Err(denied());
             }
+            let relink = matches!(
+                p["method"].as_str(),
+                Some("profile_link" | "profile_unlink")
+            );
             let packet = auth::sign(
                 self.key.as_ref().ok_or_else(denied)?,
                 &peer.device,
@@ -1061,9 +1065,11 @@ impl Server {
                 p,
                 now(),
             );
-            return transport::send(peer.address, &peer.certificate, packet)
-                .await
-                .map(|reply| json!({"reply":reply}));
+            let reply = transport::send(peer.address, &peer.certificate, packet).await?;
+            if relink {
+                self.attach_catalog(ctx);
+            }
+            return Ok(json!({"reply":reply}));
         }
         if m == "incoming" && caller == "server" && self.host {
             let addr: SocketAddr = parse(p["peer"].clone())?;
@@ -1885,7 +1891,7 @@ async fn profile_identity(ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {
         other => ok(other),
     }
 }
-pub(super) async fn profile_limits(ctx: &Ctx, device: &str) -> Result<Value> {
+async fn profile_limits(ctx: &Ctx, device: &str) -> Result<Value> {
     Ok(profile_identity(ctx, device, &Value::Null).await?["limits"].clone())
 }
 #[cfg(test)]

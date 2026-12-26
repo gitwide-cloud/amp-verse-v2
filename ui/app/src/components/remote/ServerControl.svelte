@@ -6,7 +6,6 @@
   // updates) needs its admin password; the first device to pair sets it if the server has none yet.
   // Pairing codes are only for partner servers (Settings → Partner servers); circles go through Discord.
   import { onMount } from 'svelte'
-  import HouseholdProfiles from './HouseholdProfiles.svelte'
   import { Icon } from '@amp/kit'
   import { call, EngineError } from '../../lib/engine'
   import { hostCommand, inApp } from '@amp/api'
@@ -273,7 +272,6 @@
       {/if}
     {/if}
   </section>
-  {#if paired && !lost}<HouseholdProfiles />{/if}
 {/if}
 
 <style>

@@ -3,7 +3,6 @@
   import { Dialog, HoldButton } from '@amp/kit'
   import { BUILT_IN } from '@amp/kit/skin-contract'
   import { call } from '../lib/engine'
-  import HouseholdProfiles from '../components/remote/HouseholdProfiles.svelte'
   import PartnersPanel from '../components/partners/PartnersPanel.svelte'
   import { isAndroidApp, navMode, setNavMode, type NavMode } from '../lib/safe-area'
   const android = isAndroidApp()
@@ -96,7 +95,6 @@
     <p class="amp-help">Folders, scanning and song analysis are in <a href="#/library/folders">Library → Folders</a> and <a href="#/library/analysis">Analysis</a>.</p>
   </section>
 
-  {#if !android}<HouseholdProfiles settings />{/if}
   <PartnersPanel />
 
   <section aria-labelledby="s-play">
