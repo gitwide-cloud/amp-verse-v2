@@ -1475,6 +1475,11 @@ async fn watched_download_registers_once_only_in_a_music_folder() {
         .insert(folder.clone(), folder.to_string_lossy().into_owned());
     let first = engine.receive_download(&c, params.clone()).await.unwrap();
     assert_eq!(first, engine.receive_download(&c, params).await.unwrap());
+    // A playlist title lookup must not reopen a temporarily unreachable share.
+    fs::rename(folder.join("tone.wav"), folder.join("away.wav")).unwrap();
+    let song = call(&mut engine, &c, "song", json!({"id": first["id"]})).await;
+    assert_eq!(song["id"], first["id"]);
+    assert!(song["title"].is_string());
     assert_eq!(engine.index.locations.len(), 1);
     assert_eq!(
         first["id"],

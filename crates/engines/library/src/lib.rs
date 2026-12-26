@@ -1221,7 +1221,11 @@ impl LibraryEngine {
                 {
                     return Err(missing());
                 }
-                let mut result = metadata::read(&l.root, &l.relative).map_err(|_| failed())?;
+                let mut result = if matches!(req.origin, Origin::LocalUi) {
+                    metadata::indexed(&self.index.library.tracks[i].preparation)
+                } else {
+                    metadata::read(&l.root, &l.relative).map_err(|_| failed())?
+                };
                 let row = self.index.row(i);
                 result["id"] = json!(row.id);
                 result["title"] = json!(row.title);
