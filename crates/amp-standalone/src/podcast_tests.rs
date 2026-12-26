@@ -10,7 +10,11 @@ impl Engine for Fixture {
             version: "1.0.0".into(),
             module: None,
             methods: if self.0 == "bookshelf" {
-                vec![MethodSpec::local("probe")]
+                vec![
+                    MethodSpec::local("probe"),
+                    MethodSpec::local("list"),
+                    MethodSpec::local("server_list"),
+                ]
             } else if self.0 == "discord" {
                 vec![
                     MethodSpec::local("connect"),
@@ -36,6 +40,15 @@ impl Engine for Fixture {
                     .unwrap();
             }
             return Outcome::Ok(ctx.settings().get()["active"].clone());
+        }
+        if self.0 == "bookshelf" && matches!(request.method.as_str(), "list" | "server_list") {
+            assert!(request.params.get(shelf_pages::ENABLE).is_none());
+            let books = vec![json!({"title":"Bookshelf 📚".repeat(16)}); 5000];
+            return Outcome::Ok(if request.method == "list" {
+                json!(books)
+            } else {
+                json!({"books":books})
+            });
         }
         if self.0 == "bookshelf" {
             ctx.ask("podcasts", podcast_cues::METHOD, request.params)
@@ -351,4 +364,65 @@ async fn round_trip() {
             .unwrap();
         job.await.unwrap().unwrap();
     }
+}
+
+#[tokio::test]
+async fn large_shelves_cross_the_pipe_without_restarting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, child) = tokio::io::duplex(16384);
+    let (read, write) = tokio::io::split(child);
+    let job = tokio::spawn(exchange(
+        "bookshelf",
+        vec![|| Box::new(Fixture("bookshelf"))],
+        tmp.path().join("shelf"),
+        json!({"id":"bookshelf"}),
+        read,
+        write,
+    ));
+    let (read, mut output) = tokio::io::split(host);
+    let mut input = Reader::new(BufReader::new(read));
+    send(
+        &mut output,
+        &frame(1, "bookshelf", "hello", json!({"api":1})),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(response(&mut input, 1).await, Outcome::Ok(_)));
+    for (id, method) in [(2, "list"), (3, "server_list")] {
+        let Envelope::Request(req) = frame(id, "bookshelf", method, json!({"_shelf_pages":true}))
+        else {
+            unreachable!()
+        };
+        let mut next = req.clone();
+        let mut pages = shelf_pages::Reader::default();
+        let mut count = 0;
+        loop {
+            send(&mut output, &Envelope::Request(next)).await.unwrap();
+            let Envelope::Reply(reply) = input.receive().await.unwrap() else {
+                panic!("unexpected response")
+            };
+            count += 1;
+            match pages.accept(&req, reply).unwrap() {
+                shelf_pages::Step::Next(n) => next = n,
+                shelf_pages::Step::Done(Outcome::Ok(data)) => {
+                    let rows = if method == "list" {
+                        &data
+                    } else {
+                        &data["books"]
+                    };
+                    assert_eq!(rows.as_array().unwrap().len(), 5000);
+                    assert!(count > 1);
+                    break;
+                }
+                _ => panic!("shelf request failed"),
+            }
+        }
+    }
+    send(
+        &mut output,
+        &frame(u64::MAX, "bookshelf", "stop", json!({})),
+    )
+    .await
+    .unwrap();
+    job.await.unwrap().unwrap();
 }

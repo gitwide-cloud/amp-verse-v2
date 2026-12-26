@@ -155,6 +155,20 @@ fn transcript_granted(params: &Value) -> bool {
         .is_some_and(|grants| grants.iter().any(|g| g == podcast_cues::PERMISSION))
 }
 
+fn shelf_frame(id: u64, bytes: Option<Vec<u8>>) -> Envelope {
+    bytes
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_else(|| {
+            Envelope::Reply(Reply {
+                id,
+                outcome: Outcome::error(
+                    ErrorCode::Failed,
+                    "Bookshelf could not send this page. Refresh the shelf.",
+                ),
+            })
+        })
+}
+
 async fn exchange(
     name: &str,
     engines: Vec<Factory>,
@@ -182,6 +196,8 @@ async fn exchange(
     let mut pending = std::collections::BTreeMap::<u64, oneshot::Sender<Outcome>>::new();
     let mut serial = 0;
     let mut tasks = tokio::task::JoinSet::new();
+    let mut shelf = shelf_pages::Pages::default();
+    let mut shelf_id = None;
     send(
         &mut output,
         &Envelope::Reply(Reply {
@@ -201,6 +217,17 @@ async fn exchange(
         frame=input.receive()=>match frame? {
         Envelope::Request(r) if r.method=="stop" && r.id==u64::MAX =>break,
         Envelope::Request(mut r) if r.engine.as_str()==id && tasks.len()<16=>{
+           if id=="bookshelf" && r.method==shelf_pages::NEXT {
+               let next = r.params["offset"].as_u64().and_then(|n|usize::try_from(n).ok()).and_then(|offset|shelf.page(r.id,offset));
+               send(&mut output,&shelf_frame(r.id,next)).await?;
+               continue;
+           }
+           let paged = shelf_pages::supported(&r) && r.params[shelf_pages::ENABLE]==true;
+           if paged {
+               shelf_id=Some(r.id);
+               shelf=shelf_pages::Pages::default();
+               if let Some(params)=r.params.as_object_mut(){params.remove(shelf_pages::ENABLE);}
+           }
            let (target,method)=if let Some(m)=r.method.strip_prefix("ai."){("dj.ai",m)}else if let Some(m)=r.method.strip_prefix("discord."){("discord",m)}else{(name,r.method.as_str())};
            r.engine=target.parse().map_err(|_|invalid())?;
            r.method=method.to_owned();
@@ -227,7 +254,7 @@ async fn exchange(
                r.method=method.to_owned();
                Origin::Engine{engine:"lab".parse().map_err(|_|invalid())?}
            } else {Origin::LocalUi};
-           tasks.spawn(async move{router.request(r,origin).await});
+           tasks.spawn(async move{(paged,router.request(r,origin).await)});
         }
         Envelope::Reply(reply)=>{if let Some(wait)=pending.remove(&reply.id){let _=wait.send(reply.outcome);}}
         Envelope::Announcement(event) if event.engine.as_str()=="addons" && event.topic=="addons.grants"=>{
@@ -257,7 +284,16 @@ async fn exchange(
            pending.insert(serial,tx);
            send(&mut output,&Envelope::Request(req)).await?;
         }
-        Some(result)=tasks.join_next()=>send(&mut output,&Envelope::Reply(result.map_err(|_|invalid())?)).await?,
+        Some(result)=tasks.join_next()=>{
+            let (paged,reply)=result.map_err(|_|invalid())?;
+            let frame=if paged {
+                if shelf_id!=Some(reply.id){continue;}
+                let token=reply.id;
+                let data=serde_json::to_vec(&Envelope::Reply(reply)).map_err(|_|invalid())?;
+                shelf_frame(token,shelf.start(token,data))
+            }else{Envelope::Reply(reply)};
+            send(&mut output,&frame).await?;
+        },
         }
     }
     eprintln!("Stopping add-on");

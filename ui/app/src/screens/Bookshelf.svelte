@@ -78,7 +78,8 @@
         : e instanceof EngineError && e.code === 'not_found' ? 'unpaired' : 'lost'
     }
   }
-  const serverNew = $derived(server ? server.books.filter(b => !b.locked && !books.some(x => x.id === b.id)) : [])
+  const localIds = $derived(new Set(books.map(b => b.id)))
+  const serverNew = $derived(server ? server.books.filter(b => !b.locked && !localIds.has(b.id)) : [])
   async function download(b: ServerBook) {
     try { await call('bookshelf', 'download', { id: b.id }); setOffline(b.id, { offline: 'downloading', got: 0 }) }
     catch (e) { note = notYet(e) ? soon('Downloading books for offline') : (e as Error).message }
@@ -181,9 +182,17 @@
   const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'bad_params' || e.code === 'not_found')
   const soon = (what: string) => `${what} comes with the next Bookshelf update.`
 
+  let loading = false
+  let queuedRefresh = false
   async function load() {
+    if (loading) { queuedRefresh = true; return }
+    loading = true
     try { books = await call<Book[]>('bookshelf', 'list', {}); status = 'ready' }
     catch (e) { if (e instanceof EngineError && e.missing) status = 'missing'; else { status = 'error'; problem = (e as Error).message } }
+    finally {
+      loading = false
+      if (queuedRefresh && !stopped) { queuedRefresh = false; reloadSoon() }
+    }
   }
   async function openBook(id: string, jump?: number) {
     if (id !== openId) cleanupError = ''
@@ -246,7 +255,18 @@
     return out
   })
   const seriesBooks = $derived(openSeries ? ordered(filtered).filter(b => seriesOf(b)?.toLowerCase() === openSeries!.toLowerCase()).sort(inSeries) : [])
-  const shown = $derived(openSeries ? seriesBooks : filtered)
+  // Filter, sort and group the complete catalog before mounting a window of cards.
+  const PAGE = 80
+  let visible = $state(PAGE)
+  let serverVisible = $state(PAGE)
+  $effect(() => {
+    query; filter; openSeries; sort; grouped
+    visible = PAGE
+    serverVisible = PAGE
+  })
+  const shown = $derived(openSeries ? seriesBooks.map(b => ({ kind: 'book' as const, book: b })) : cards)
+  const serverShown = $derived(ordered(serverNew.filter(b => filter === 'all' || (filter === 'finished' ? b.finished : b.kind === filter))
+    .filter(b => !query.trim() || b.title.toLowerCase().includes(query.trim().toLowerCase()))))
   const reading = $derived(books.filter(b => !b.finished && b.position > 30 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
   $effect(() => {
     const q = query.trim()
@@ -428,7 +448,9 @@
       <div class="series-head"><button class="amp-btn small" onclick={() => (openSeries = null)}>‹ All books</button><b>{openSeries}</b><span class="dim">{seriesBooks.length} books</span></div>
     {/if}
 
-    {#if status === 'missing'}
+    {#if status === 'loading'}
+      <p class="dim" role="status">Loading books…</p>
+    {:else if status === 'missing'}
       <div class="calm"><b>Bookshelf isn't installed yet.</b><p>It arrives as an add-on. Manage add-ons › Browse.</p></div>
     {:else if status === 'error'}
       <p class="amp-error">{problem} <button class="link" onclick={load}>Try again</button></p>
@@ -470,7 +492,7 @@
     {/if}
 
     <ul class="grid" aria-label="Books">
-      {#each (openSeries ? seriesBooks.map(b => ({ kind: 'book' as const, book: b })) : cards) as c (c.kind === 'book' ? c.book.id : `s:${c.name}`)}
+      {#each shown.slice(0, visible) as c (c.kind === 'book' ? c.book.id : `s:${c.name}`)}
         {#if c.kind === 'series'}
           <li><button class="book" onclick={() => (openSeries = c.name)} title="{c.name}: {c.books.length} books">
             <span class="cover stack" style:background={c.books[0].cover ? `center/cover url("${c.books[0].cover}")` : undefined}>{c.books[0].cover ? '' : c.name.slice(0, 1)}
@@ -492,12 +514,15 @@
         {/if}
       {/each}
     </ul>
+    {#if shown.length > visible}
+      <button class="amp-btn small" onclick={() => visible += PAGE}>Show more books</button>
+    {/if}
     {#if serverState === 'ready' && server && serverNew.length && !openSeries}
       <section class="srv" aria-labelledby="srv-h">
         <div class="srv-head"><div><h2 id="srv-h" class="amp-label">On {server.name}</h2><span class="dim">{serverNew.length.toLocaleString()} {serverNew.length === 1 ? 'book' : 'books'} you can stream or download</span></div>
           {#if serverNew.some(b => b.offline === 'none' || b.offline === 'failed')}<button class="amp-btn small" onclick={downloadAll}>Download all</button>{/if}</div>
         <ul class="grid" aria-label="Books on {server.name}">
-          {#each ordered(serverNew.filter(b => filter === 'all' || (filter === 'finished' ? b.finished : b.kind === filter)).filter(b => !query.trim() || b.title.toLowerCase().includes(query.trim().toLowerCase()))) as b (b.id)}
+          {#each serverShown.slice(0, serverVisible) as b (b.id)}
             <li class="sb">
               <button class="book" onclick={() => streamBook(b)} title="Stream {b.title}">
                 <span class="cover" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}</span>
@@ -515,6 +540,9 @@
             </li>
           {/each}
         </ul>
+        {#if serverShown.length > serverVisible}
+          <button class="amp-btn small" onclick={() => serverVisible += PAGE}>Show more server books</button>
+        {/if}
       </section>
     {:else if serverState === 'soon'}
       <p class="dim">Books on your server show up here with the next Bookshelf update.</p>

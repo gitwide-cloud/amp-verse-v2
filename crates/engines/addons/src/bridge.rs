@@ -443,6 +443,7 @@ async fn serve(
     let mut sequence = 0;
     let mut serial = 0u64;
     let mut pending: Option<oneshot::Sender<Outcome>> = None;
+    let mut shelf: Option<(Request, shelf_pages::Reader)> = None;
     let mut incoming = tokio::task::JoinSet::new();
     let mut events = core.subscribe();
     let mut topics = BTreeSet::new();
@@ -465,18 +466,34 @@ async fn serve(
                 }
                 serial+=1;
                 req.id=serial;
+                if id.as_str()=="bookshelf" && shelf_pages::supported(&req) && req.params.is_object(){
+                    req.params[shelf_pages::ENABLE]=serde_json::json!(true);
+                    shelf=Some((req.clone(),shelf_pages::Reader::default()));
+                }
                 deadline.as_mut().reset(tokio::time::Instant::now()+Duration::from_millis(timeout_ms(id.as_str(),&req.method)));
                 pending=Some(reply);
                 send(&mut process.input,&Envelope::Request(req)).await?;
             }
             _=&mut deadline,if pending.is_some()=>{
+                shelf=None;
                 if let Some(reply)=pending.take(){
                     let _=reply.send(Outcome::error(ErrorCode::Timeout,"Request timed out."));
                 }
             }
             frame=process.output.receive()=>match frame? {
                 Envelope::Reply(reply) if reply.id==serial && serial!=0=>{
-                    if let Some(target)=pending.take(){let _=target.send(reply.outcome);}
+                    let outcome=if let Some((request,reader))=shelf.as_mut(){
+                        match reader.accept(request,reply){
+                            Some(shelf_pages::Step::Next(next))=>{
+                                send(&mut process.input,&Envelope::Request(next)).await?;
+                                continue;
+                            }
+                            Some(shelf_pages::Step::Done(result))=>result,
+                            None=>Outcome::error(ErrorCode::Failed,"Bookshelf sent an invalid page. Refresh the shelf."),
+                        }
+                    }else{reply.outcome};
+                    shelf=None;
+                    if let Some(target)=pending.take(){let _=target.send(outcome);}
                 }
                 Envelope::Reply(reply) if reply.id<serial && reply.id!=0=>continue,
                 Envelope::Announcement(a) if &a.engine==id && official_topics(id.as_str()).contains(&a.topic.as_str())=>{
