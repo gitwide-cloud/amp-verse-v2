@@ -112,7 +112,7 @@ async fn asset(headers: HeaderMap, uri: Uri) -> Response {
                 ),
                 (
                     header::CONTENT_SECURITY_POLICY,
-                    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+                    "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
                         .into(),
                 ),
             ],

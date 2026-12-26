@@ -50,6 +50,14 @@
   }
   const skipLabel = (v: ShowSkip) => v === 'default' ? `Use default (${skipAds ? 'on' : 'off'})` : v === 'on' ? 'On' : 'Off'
   let url = $state('')
+  let brokenArt = $state.raw(new Set<string>())
+  function cover(src?: string) {
+    if (!src || brokenArt.has(src)) return null
+    try {
+      const u = new URL(src)
+      return u.protocol === 'https:' && !u.username && !u.password ? src : null
+    } catch { return null }
+  }
 
   const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'not_found' || e.code === 'bad_params')
   const subById = (id: string) => subs.find(s => s.id === id)
@@ -90,7 +98,7 @@
   async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done } catch (e) { note = notYet(e) ? 'That arrives with the next Podcasts update.' : (e as Error).message } finally { busy = false } }
   function play(it: Item) {
     const s = it.show ?? show
-    player.remember({ id: it.episode.id, title: it.episode.title, artist: s?.title ?? 'Podcast', art: s?.artwork || null, kind: 'episode' })
+    player.remember({ id: it.episode.id, title: it.episode.title, artist: s?.title ?? 'Podcast', art: cover(s?.artwork), kind: 'episode' })
     return act(() => call('podcasts', 'play', { episode: it.episode.id }))
   }
   function download(it: Item) { progress[it.episode.id] = 0; return act(() => call('podcasts', 'download', { episode: it.episode.id })).finally(() => { delete progress[it.episode.id]; void loadDownloads() }) }
@@ -142,8 +150,14 @@
   const date = (d: string) => { const t = Date.parse(d); return Number.isNaN(t) ? d : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }
 </script>
 
-{#snippet art(s: Sub | undefined, cls: string)}
-  {#if s?.artwork}<img class={cls} src={s.artwork} alt="" />{:else}<span class="{cls} ph" style:background={tileColor(s?.id ?? '?')} aria-hidden="true">{(s?.title ?? '?').slice(0, 1)}</span>{/if}
+{#snippet art(s: Sub | Found | undefined, cls: string)}
+  {@const src = cover(s?.artwork)}
+  {#if src}
+    <img class={cls} {src} alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async"
+      onerror={() => { brokenArt = new Set(brokenArt).add(src) }} />
+  {:else}
+    <span class="{cls} ph" style:background={tileColor(s?.url ?? '?')} aria-hidden="true">{(s?.title ?? '?').slice(0, 1)}</span>
+  {/if}
 {/snippet}
 
 {#snippet episode(it: Item, withShow: boolean)}
@@ -163,7 +177,7 @@
 
 {#snippet card(f: Found)}
   <li class="card">
-    {#if f.artwork}<img src={f.artwork} alt="" />{:else}<span class="art ph">{f.title.slice(0, 1)}</span>{/if}
+    {@render art(f, 'art')}
     <div class="ct"><div class="title">{f.title}</div><div class="sub">{f.reason ?? f.author}</div></div>
     <button class="amp-btn small primary" disabled={busy || subs.some(s => s.url === f.url)} onclick={() => subscribe(f.url)}>{subs.some(s => s.url === f.url) ? 'Following' : 'Follow'}</button>
   </li>

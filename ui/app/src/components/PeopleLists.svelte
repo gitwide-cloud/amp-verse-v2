@@ -12,7 +12,7 @@
   let { onopened, location = $bindable('all'), query = '' }: { onopened?: () => void, location?: string, query?: string } = $props()
   let own: Profile | undefined = $state()
   let serverName = $state('Server backups')
-  let open: Profile | null = $state(null)
+  let open = $state<Profile | null>(null)
   let items: Item[] = $state([])
   let ticket = 0
   const backups = $derived(location !== 'all' && location !== 'local')
