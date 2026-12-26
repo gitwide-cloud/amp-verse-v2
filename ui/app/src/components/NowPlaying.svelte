@@ -3,6 +3,7 @@
   import { onMount } from 'svelte'
   import { Icon } from '@amp/kit'
   import { clock, player } from '../lib/player.svelte'
+  import SongActions from './SongActions.svelte'
 
   onMount(() => player.start())
   let dragging: number | null = $state(null)
@@ -18,6 +19,7 @@
     <div class="amp-label">{idle ? 'NOTHING PLAYING' : player.now?.kind === 'episode' ? 'PODCAST' : 'NOW PLAYING'}</div>
     <h1 class="amp-display" data-testid="now-title" data-amp-bind="title">{#if player.now}{player.now.title}{:else}<span class="welcome" role="img" aria-label="Welcome to the AMP Universe">Welcome to the AMP<svg class="bolt" viewBox="0 0 60 100" aria-hidden="true"><path d="M44 0 L10 56 H30 L16 100 L52 40 H32 Z" /></svg> Universe</span>{/if}</h1>
     <div class="artist">{player.now ? player.now.artist : 'Choose a song, playlist or podcast below.'}</div>
+    {#if player.now && player.now.kind === 'song'}<div class="songacts"><SongActions id={player.now.id} title={player.now.title} artist={player.now.artist} size={40} /></div>{/if}
 
     <div class="seek" data-part="seek">
       <span class="time">{clock(shown)}</span>
@@ -48,6 +50,7 @@
   .side { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
   h1 { margin: 0; font-size: 34px; line-height: 1.1; overflow-wrap: anywhere; }
   .artist { color: var(--amp-text-soft); font-size: 16px; }
+  .songacts { display: flex; margin-top: 4px; }
   .seek { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
   .time { font-size: 12px; color: var(--amp-text-muted); width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
   input[type=range] { flex: 1; appearance: none; height: 5px; border-radius: 3px; cursor: pointer; background: linear-gradient(to right, var(--amp-accent) var(--pct), var(--amp-raised) var(--pct)); }
@@ -66,6 +69,7 @@
     .art { width: min(62vw, 240px); height: min(62vw, 240px); }
     h1 { font-size: 24px; }
     .controls { justify-content: center; }
+    .songacts { justify-content: center; }
     .volume { display: none; }
   }
 </style>

@@ -368,7 +368,8 @@
         ? { label: `Sending to server… ${sending[s.id]}%`, divider: true, onselect: () => {} }
         : { label: 'Send to my server', hint: 'Your server keeps and analyses a copy', divider: true, onselect: () => void sendToServer([s.id]) },
     android && canSend && !isServer(s.id) ? { label: 'Check backup & free space…', onselect: () => void previewFiles([s.id], s.title) } : null,
-    soon('Send to DJ⚡Ai', 'the DJ engine'),
+    { label: 'Load on DJ deck A', onselect: () => run(call('dj', 'load', { deck: 'a', song: s.id }), 'Loaded on deck A') },
+    { label: 'Load on DJ deck B', onselect: () => run(call('dj', 'load', { deck: 'b', song: s.id }), 'Loaded on deck B') },
     soon('Re-analyze', 'Genius'),
     soon('Edit cues & energy', 'Genius'),
   ] as (MenuItem | null)[]).filter((x): x is MenuItem => !!x)
