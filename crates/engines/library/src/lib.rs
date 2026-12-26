@@ -17,6 +17,7 @@ mod cleanup;
 mod client_backup;
 mod cue_review;
 mod dj_preview;
+mod filters;
 mod journal;
 mod lab_parts;
 mod layout;
@@ -213,6 +214,9 @@ impl Index {
         let artist = search::track_columns::cell(track, "artist");
         let (rating, rating_source) = self.rating(i);
         SongRow {
+            album: filters::field(track, "album"),
+            genre: filters::field(track, "genre"),
+            year: filters::field(track, "year"),
             rating: rating.into(),
             rating_source: rating_source.into(),
             visibility: self.privacy.songs.get(&loc.id).copied(),
@@ -1017,6 +1021,13 @@ impl LibraryEngine {
                         id: row.id,
                         title: row.title,
                         artist: row.artist,
+                        analysis: Some(row.analysis),
+                        album: row.album,
+                        genre: row.genre,
+                        year: row.year,
+                        album_artist: filters::field(&self.index.library.tracks[i], "album_artist"),
+                        comment: filters::field(&self.index.library.tracks[i], "comment"),
+                        grouping: filters::field(&self.index.library.tracks[i], "grouping"),
                         size: row.size,
                         bpm: row.bpm,
                         key: row.key,
@@ -1115,6 +1126,7 @@ impl LibraryEngine {
             }
             "songs" => {
                 let Songs {
+                    filters,
                     device,
                     skip,
                     query,
@@ -1148,6 +1160,9 @@ impl LibraryEngine {
                     rows.retain(|(i, _)| self.index.privacy.shared(&self.index.locations[*i]));
                 }
                 rows.retain(|(i, _)| self.index.permits(*i, limits));
+                if filters.active() {
+                    rows.retain(|(i, _)| filters.local(&self.index.library.tracks[*i]));
+                }
                 if let Some(skip) = skip {
                     rows.retain(|(i, _)| {
                         self.index.skipped.contains(&self.index.locations[*i].id) == skip

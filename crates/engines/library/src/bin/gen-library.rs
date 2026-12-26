@@ -13,6 +13,7 @@ fn main() {
         BrowseResult::decl(&cfg),
         FolderParams::decl(&cfg),
         Rescan::decl(&cfg),
+        AnalysisFilter::decl(&cfg),
         Songs::decl(&cfg),
         SetSkip::decl(&cfg),
         ShareCatalog::decl(&cfg),

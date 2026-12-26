@@ -34,7 +34,37 @@ pub struct Rescan {
     pub folder: Option<String>,
 }
 #[derive(schemars::JsonSchema, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalysisFilter {
+    Done,
+    Waiting,
+    Failed,
+}
+#[derive(Default, Deserialize, TS)]
+pub struct Filters {
+    #[ts(optional)]
+    pub analysis: Option<AnalysisFilter>,
+    #[ts(optional)]
+    pub genre: Option<String>,
+    #[ts(optional)]
+    pub tag: Option<String>,
+    #[ts(optional)]
+    pub keys: Option<Vec<String>>,
+    #[ts(optional)]
+    pub bpm_min: Option<f64>,
+    #[ts(optional)]
+    pub bpm_max: Option<f64>,
+    #[ts(optional)]
+    pub energy_min: Option<f64>,
+    #[ts(optional)]
+    pub energy_max: Option<f64>,
+}
+#[derive(schemars::JsonSchema, Deserialize, TS)]
 pub struct Songs {
+    #[serde(flatten)]
+    #[ts(flatten)]
+    #[schemars(skip)]
+    pub filters: Filters,
     #[ts(optional)]
     #[schemars(skip)]
     pub device: Option<String>,
@@ -71,7 +101,7 @@ pub struct SetCues {
     #[ts(type = "Cue[]")]
     pub cues: Value,
 }
-#[derive(schemars::JsonSchema, Deserialize, Serialize, TS)]
+#[derive(Clone, Copy, schemars::JsonSchema, Deserialize, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Analysis {
     Done,
@@ -89,6 +119,12 @@ pub enum Match {
 }
 #[derive(schemars::JsonSchema, Serialize, TS)]
 pub struct SongRow {
+    #[schemars(skip)]
+    pub album: Option<String>,
+    #[schemars(skip)]
+    pub genre: Option<String>,
+    #[schemars(skip)]
+    pub year: Option<String>,
     pub rating: String,
     pub rating_source: String,
     #[schemars(skip)]
@@ -226,6 +262,27 @@ pub struct ShareCatalog {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub genre: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub year: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub album_artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub grouping: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub analysis: Option<Analysis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub rating: Option<String>,
