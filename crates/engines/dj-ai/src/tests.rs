@@ -300,6 +300,37 @@ async fn source_session_starts_before_distant_reads_and_stops_cleanly() {
 }
 
 #[tokio::test]
+async fn changed_owner_rejects_cached_tracks_and_ends_old_session() {
+    let (_dir, core, ctx) = setup();
+    reply(
+        &core,
+        "playlists.get",
+        json!({"dj_scope":"one","song_ids":["a1","b1"]}),
+    );
+    reply(
+        &core,
+        "genius.result",
+        json!({"downbeats":{"value":[0.,2.]}}),
+    );
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    assert!(ai.active.is_some());
+    reply(&core, "playlists.get", json!({"dj_scope":"two"}));
+    assert_eq!(
+        track(&ctx, "a1", ai.cache.as_ref()).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    assert_eq!(
+        ai.run(&ctx, request("plan", json!({})))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    assert!(ai.active.is_none() && ai.cache.is_none() && ai.current.is_none());
+}
+
+#[tokio::test]
 async fn pinning_is_explicit_profile_scoped_and_reversible_mid_mix() {
     let (_dir, core, ctx) = setup();
     let list = |scope: &str| {

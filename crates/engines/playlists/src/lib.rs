@@ -718,6 +718,11 @@ async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Valu
                 || matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="dj.ai")
                 || matches!(&req.origin, Origin::Addon{id} if id.as_str()=="dj"))
     };
+    // Recheck the owner of a live DJ session without loading the entire playlist.
+    if scope && req.params["scope_only"] == true {
+        let owner = ask(ctx, "server", "dj_scope", json!({})).await?;
+        return Ok(json!({"dj_scope":owner}));
+    }
     let count = if req.method == "get"
         && matches!(req.origin, Origin::LocalUi)
         && let Some(n) = req

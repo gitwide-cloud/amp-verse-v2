@@ -60,9 +60,32 @@ fn source_scope(list: &Value, id: &str, kind: Option<&str>) -> Result<Option<Str
         .map(|s| json!([s, actual, id]).to_string()))
 }
 
+async fn check_scope(ctx: &Ctx, scope: &str) -> Result<()> {
+    if scope.is_empty() {
+        return Ok(());
+    }
+    let [owner, _, id]: [String; 3] = serde_json::from_str(scope).map_err(|_| denied())?;
+    let current = ask(
+        ctx,
+        "playlists",
+        "get",
+        json!({"id":id,"dj_scope":true,"scope_only":true}),
+    )
+    .await?;
+    if current["dj_scope"] != owner {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
     // Always recheck access before consulting even an offline cache.
     let row = ask(ctx, "library", "song", json!({"id":song})).await?;
+    let scope = cache
+        .map(|c| c.lock().map(|c| c.scope.clone()).map_err(|_| failed()))
+        .transpose()?
+        .unwrap_or_default();
+    check_scope(ctx, &scope).await?;
     let revision = json!([
         row["size"],
         row["modified"],
@@ -71,6 +94,7 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
         row["preparation"]
     ])
     .to_string();
+    let cache = cache.filter(|_| !scope.is_empty() || !song.starts_with("server:"));
     if let Some(c) = cache
         && let Some(hit) = c.lock().map_err(|_| failed())?.get(song, &revision)
     {
@@ -105,6 +129,7 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
             }
         }
     }
+    check_scope(ctx, &scope).await?;
     if t["downbeats"][0].is_number()
         && let Some(c) = cache
     {
@@ -117,7 +142,11 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
 fn prefetch(ctx: Ctx, cache: Cache, songs: Vec<String>) -> JoinHandle<()> {
     tokio::spawn(async move {
         for song in songs {
-            let _ = track(&ctx, &song, Some(&cache)).await;
+            if let Err(e) = track(&ctx, &song, Some(&cache)).await
+                && e.code == ErrorCode::Denied
+            {
+                break;
+            }
             tokio::task::yield_now().await;
         }
     })
@@ -321,6 +350,7 @@ impl DjAi {
                     Err(e) => return Err(e),
                 }
             }
+            self.check_session(ctx).await?;
             self.current = Some(first);
             dj(ctx, "play", json!({"deck":"a"})).await?;
             self.schedule(ctx, false).await
@@ -372,7 +402,21 @@ impl DjAi {
         self.halt(ctx, false);
         Ok(())
     }
+    async fn check_session(&mut self, ctx: &Ctx) -> Result<()> {
+        if let Some(scope) = &self.scope
+            && let Err(e) = check_scope(ctx, scope).await
+        {
+            if e.code == ErrorCode::Denied {
+                self.halt(ctx, false);
+                self.cancel_pins();
+                let _ = dj(ctx, "set_auto", json!({"on":false})).await;
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
     async fn state(&mut self, ctx: &Ctx) -> Result<Value> {
+        self.check_session(ctx).await?;
         let state = dj(ctx, "state", json!({})).await?;
         if state["manual"] != false {
             self.halt(ctx, true);
@@ -429,6 +473,9 @@ impl DjAi {
             }
             if state[self.incoming()]["song"] != t.song {
                 dj(ctx, "load", json!({"deck":self.incoming(),"song":t.song})).await?;
+            }
+            if let Some(scope) = &self.scope {
+                check_scope(ctx, scope).await?;
             }
             dj(
                 ctx,
@@ -647,7 +694,10 @@ impl DjAi {
                 }
                 Ok(Value::Null)
             }
-            "plan" => Ok(self.plan()),
+            "plan" => {
+                self.check_session(ctx).await?;
+                Ok(self.plan())
+            }
             "requests" => Ok(json!(self.queue.pending)),
             m => self.queue_action(ctx, m, req.params).await,
         }

@@ -29,7 +29,7 @@ fn database(dir: &Path) -> Result<Connection, ApiError> {
 
 pub(super) struct SourceCache {
     dir: PathBuf,
-    scope: String,
+    pub(super) scope: String,
     pinned: bool,
     active: VecDeque<(String, String, Value)>,
 }

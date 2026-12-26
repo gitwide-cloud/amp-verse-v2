@@ -1342,7 +1342,9 @@ impl LibraryEngine {
                 let SongParams { id } = parse(p)?;
                 // Audio editors can only open verified local copies in the active paired catalog.
                 let editor = matches!(&req.origin, Origin::Addon {id} | Origin::Engine {engine:id} if matches!(id.as_str(), "lab" | "dj"));
-                if (matches!(req.origin, Origin::LocalUi) || editor)
+                let planner =
+                    matches!(&req.origin, Origin::Engine { engine } if engine.as_str() == "dj.ai");
+                if (matches!(req.origin, Origin::LocalUi) || editor || planner)
                     && let Some(mut row) = self.paired.song(&id)
                 {
                     if editor && self.catalog_denied {
