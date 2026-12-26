@@ -993,7 +993,21 @@ impl Server {
                 ok(ctx.ask(engine, method, params).await)
             }
             ("library", "scan") => ok(ctx.ask(engine, "rescan", params).await),
-            _ => Err(denied()),
+            // #327: an unlocked admin gets the server's own screens, except host-only actions.
+            _ if !web_server::host_only(engine, method, &params) => {
+                let request = Request {
+                    id: 0,
+                    engine: engine.parse().map_err(|_| bad())?,
+                    method: method.into(),
+                    params,
+                    origin: Origin::LocalUi,
+                };
+                ok(ctx.local_admin(request).await)
+            }
+            _ => Err(ApiError::new(
+                ErrorCode::Denied,
+                "Only on the server itself. Open AMP Verse on that computer for this.",
+            )),
         }
     }
     fn upload(&self, ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {

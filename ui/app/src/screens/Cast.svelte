@@ -5,6 +5,7 @@
   import { Icon, type IconName } from '@amp/kit'
   import type { Output } from '@amp/api/cast'
   import Toggle from '../components/Toggle.svelte'
+  import CastReceiver from '../components/CastReceiver.svelte'
   import { call, listen } from '../lib/engine'
   import { player } from '../lib/player.svelte'
 
@@ -91,7 +92,7 @@
   <header class="head">
     <div class="titles">
       <h1>Cast</h1>
-      <p class="sub">Send what's playing to speakers, TVs, other AMP Verse devices and OBS, all at once.</p>
+      <p class="sub">Receive music from your other devices, or send what's playing to speakers, TVs, other AMP Verse devices and OBS.</p>
     </div>
     <div class="acts">
       <a class="amp-btn dashed" href="#/addons">+ Add service</a>
@@ -99,6 +100,9 @@
     </div>
   </header>
 
+  <CastReceiver />
+
+  <h2 class="sect">Send</h2>
   <section class="panel now" aria-label="Casting now">
     {#if live.length}
       <span class="art" aria-hidden="true">{#if player.now?.art}<img src={player.now.art} alt="" />{/if}</span>
@@ -217,4 +221,5 @@
   .fine { margin: 0; font-size: 12px; color: var(--amp-text-dim); }
   .dim { color: var(--amp-text-dim); font-size: 13px; margin: 0; }
   .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
+  .sect { margin: 8px 0 -4px; font-size: 18px; }
 </style>

@@ -256,6 +256,7 @@ Use them as `[data-part="<name>"]`.
 | `app` | The whole window. |
 | `nav` | The menu: left column on desktop, drop-down sheet on a phone. |
 | `nav-link` | One entry in the menu. The current one has aria-current="page". |
+| `nav-rail` | The slim strip shown on desktop when the menu is folded, with the Show menu button. |
 | `topbar` | Phone only: the bar with the logo that opens the menu. |
 | `logo` | The AMP⚡ logo and the screen title beside it. |
 | `stage` | Where the current screen is drawn. |

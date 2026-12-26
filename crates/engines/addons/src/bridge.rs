@@ -364,23 +364,64 @@ pub(crate) async fn connect_package(
     .await
     .map_err(|_| "Cannot register the add-on")?;
     let core = core.clone();
+    let (install, data, approved) = (install.to_owned(), data.to_owned(), approved.clone());
     tokio::spawn(async move {
-        tokio::select! {
-            biased;
-            _=stop=>{let _=process.stop().await;}
-            _=serve(&core,&id,&mut process,rx,changes)=>{core.addon_unavailable(&id);}
+        let (mut rx, mut changes, mut stop) = (rx, changes, stop);
+        // An add-on that crashes or breaks its pipe used to stay "unavailable" until the app
+        // restarted (#341: Bookshelf on the server). Restart it with a back-off instead; give
+        // up after RESTARTS quick failures in a row.
+        let mut quick_failures = 0u32;
+        loop {
+            let started = tokio::time::Instant::now();
+            let stopped = tokio::select! {
+                biased;
+                _=&mut stop=>true,
+                _=serve(&core,&id,&mut process,&mut rx,&mut changes)=>false,
+            };
+            let _ = process.stop().await;
+            if stopped || rx.is_closed() {
+                break;
+            }
+            quick_failures = if started.elapsed() > Duration::from_secs(60) {
+                1
+            } else {
+                quick_failures + 1
+            };
+            if quick_failures > RESTARTS {
+                core.addon_unavailable(&id);
+                break;
+            }
+            let wait = Duration::from_millis(500 * 2u64.pow(quick_failures.min(5)));
+            let relaunched = tokio::select! {
+                biased;
+                _=&mut stop=>break,
+                _=tokio::time::sleep(wait)=>{
+                    let grants = changes.borrow().clone();
+                    Process::launch(&install, &data, &approved, &grants, Some(core.clone()), (!id.is_community()).then(|| id.clone())).await
+                }
+            };
+            match relaunched {
+                Ok(next) => process = next,
+                Err(_) => {
+                    core.addon_unavailable(&id);
+                    break;
+                }
+            }
         }
         let _ = done.send(());
     });
     Ok(updates)
 }
 
+/// Quick failures in a row before an add-on is left unavailable.
+const RESTARTS: u32 = 5;
+
 async fn serve(
     core: &Core,
     id: &EngineId,
     process: &mut Process,
-    mut calls: mpsc::Receiver<Call>,
-    mut changes: watch::Receiver<BTreeSet<String>>,
+    calls: &mut mpsc::Receiver<Call>,
+    changes: &mut watch::Receiver<BTreeSet<String>>,
 ) -> std::io::Result<()> {
     let mut listening = true;
     let mut sequence = 0;
