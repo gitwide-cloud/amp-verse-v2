@@ -582,6 +582,10 @@ dj.ai.resume {} returns the updated plan after a manual takeover. LocalUi or Eng
 
 ### Song visibility (#139)
 
+`library.folder_visibility {}` returns `{folders:[{path,visibility}]}` for every registered folder. The value is `public`, `unlisted`, `private`, or null for an inherited setting. Only LocalUi can call it. The timeout is 5 seconds. Set a folder override with `library.set_visibility {folder,visibility}`. Private folders are excluded from backup.
+
+`library.songs` rows and `library.song` include nullable `analysis_error` and `analysis_error_code`. Show the message directly. The code is one of `unreadable`, `decode`, `timeout`, `changed`, or `internal`. Successful analysis clears both fields. Retry with `genius.analyze {ids:[id]}`. A failed optional enrichment step does not discard a valid analysis.
+
 Local UI only, 5 seconds per call. `library.visibility_default {}` returns `{visibility}` (initially `unlisted`). `library.set_visibility_default {visibility}` accepts `public`, `unlisted`, or `private` and returns the selected value. `library.set_visibility {ids, visibility}` accepts 1–20,000 local IDs and also allows null to inherit the default. It returns `{changed}` and announces `library.changed` once with `ids` and `changed` after a successful change. A default change invalidates the whole view. Song rows show each override or null.
 
 The paired catalog, existence check and stream exclude private tracks. Partner and circle endpoints and forwarding remote edits to the owning device are pending. Changing a setting cannot recall previously downloaded files.

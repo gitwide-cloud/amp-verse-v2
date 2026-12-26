@@ -21,3 +21,5 @@ keyring={version="3",features=["windows-native","apple-native","sync-secret-serv
 [dev-dependencies]
 tokio={version="1",features=["macros","rt-multi-thread"]}
 amp-core={path="../amp-core"}
+amp-genius-quick={path="../amp-genius-quick"}
+amp-genius-deep={path="../amp-genius-deep"}

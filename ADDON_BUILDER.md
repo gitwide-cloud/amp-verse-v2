@@ -76,6 +76,18 @@ Only the following calls and events are exposed. List each target in `uses` and 
           "analysis": {
             "$ref": "#/definitions/Analysis"
           },
+          "analysis_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "analysis_error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "art": {
             "type": [
               "string",
@@ -352,6 +364,18 @@ Only the following calls and events are exposed. List each target in `uses` and 
       }
     },
     "properties": {
+      "analysis_error": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "analysis_error_code": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "cues": {
         "items": {
           "$ref": "#/definitions/Cue"

@@ -1191,7 +1191,22 @@ async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
     let i = e.index.lookup(&prior).unwrap();
     assert!(matches!(e.index.row(i).analysis, Analysis::Done));
     assert_eq!(e.index.row(i).bpm, Some(124.));
-    e.run(apply(&new, "failed", json!({})), &c).await.unwrap();
+    let mut failure = apply(&new, "failed", json!({}));
+    failure.params["analysis_error"] = json!("Could not decode this audio.");
+    failure.params["analysis_error_code"] = json!("decode");
+    e.run(failure, &c).await.unwrap();
+    let detail = call(&mut e, &c, "song", json!({"id":new})).await;
+    let page = call(&mut e, &c, "songs", json!({"offset":0,"limit":2})).await;
+    let row = page["songs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == new)
+        .unwrap();
+    for song in [&detail, row] {
+        assert_eq!(song["analysis_error"], "Could not decode this audio.");
+        assert_eq!(song["analysis_error_code"], "decode");
+    }
     assert!(matches!(
         e.index.row(e.index.lookup(&new).unwrap()).analysis,
         Analysis::Failed
@@ -1221,6 +1236,78 @@ async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
     assert_eq!(e.stats()["analysed"], 1);
     assert_eq!(fs::read(root.join("prior.wav")).unwrap(), tone(240.));
     assert_eq!(fs::read(root.join("new.wav")).unwrap(), tone(340.));
+    e.run(
+        apply(&new, "done", json!({"bpm":{"value":120.,"source":"quick"}})),
+        &c,
+    )
+    .await
+    .unwrap();
+    let detail = call(&mut e, &c, "song", json!({"id":new})).await;
+    for key in ["analysis_error", "analysis_error_code"] {
+        assert_eq!(detail.get(key), Some(&Value::Null));
+    }
+    fs::remove_file(root.join("new.wav")).unwrap();
+    let mut failure = apply(&new, "waiting", json!({}));
+    failure.params["analysis_error"] = json!("Could not read this file.");
+    failure.params["analysis_error_code"] = json!("unreadable");
+    assert!(e.run(failure, &c).await.is_err());
+    assert_eq!(
+        call(&mut e, &c, "song", json!({"id":new})).await["analysis_error_code"],
+        "unreadable"
+    );
+    e.stop().await;
+}
+
+#[tokio::test]
+async fn folder_visibility_controls_backup_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("mine");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("song.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), base.join("profile/library"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    // Temp directories can be UNC shares on Windows. Explicit selection
+    // makes the track eligible there but must never override privacy.
+    let mut settings = c.settings().get();
+    settings["backup_selection"]["a".repeat(64)][&e.index.locations[0].id] = json!(true);
+    c.settings().set(settings).unwrap();
+    let page = || Request {
+        id: 1,
+        engine: "library".parse().unwrap(),
+        method: "backup_page".into(),
+        params: json!({"offset":0,"source":"a".repeat(64)}),
+        origin: Origin::Engine {
+            engine: "library".parse().unwrap(),
+        },
+    };
+    assert_eq!(
+        call(&mut e, &c, "folder_visibility", json!({})).await,
+        json!({"folders":[{"path":root,"visibility":null}]})
+    );
+    assert_eq!(
+        e.run(page(), &c).await.unwrap()["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    call(
+        &mut e,
+        &c,
+        "set_visibility",
+        json!({"folder":root,"visibility":"private"}),
+    )
+    .await;
+    assert_eq!(
+        call(&mut e, &c, "folder_visibility", json!({})).await,
+        json!({"folders":[{"path":root,"visibility":"private"}]})
+    );
+    assert_eq!(e.run(page(), &c).await.unwrap()["rows"], json!([]));
     e.stop().await;
 }
 

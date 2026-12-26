@@ -666,6 +666,22 @@ async fn server_retries_completion_when_inbox_is_full() {
 }
 
 #[tokio::test]
+async fn failed_decode_reports_same_reason_to_library_and_progress() {
+    let (_dir, fake, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    g.enqueue(vec!["one".into()], Priority::Normal).unwrap();
+    g.task = Some(tokio::spawn(async {}));
+    let completion = json!({"serial":g.serial,"stage":"identified","code":"failed","error":"Cannot decode this track."});
+    g.complete(&c, completion).await.unwrap_err();
+    let event = fake.events.lock().unwrap().last().unwrap().data.clone();
+    let apply = fake.calls.lock().unwrap().last().unwrap().params.clone();
+    assert_eq!(apply["analysis_error_code"], "decode");
+    assert_eq!(apply["analysis_error"], "Cannot decode this track.");
+    assert_eq!(event["message"], apply["analysis_error"]);
+    assert_eq!(event["analysis_error_code"], apply["analysis_error_code"]);
+}
+#[tokio::test]
 async fn reconcile_failed_worker_preserves_reason_and_advances_queue() {
     let (_dir, fake, c) = fixture();
     let mut g = Genius::new(Role::Server);
@@ -697,6 +713,8 @@ async fn reconcile_failed_worker_preserves_reason_and_advances_queue() {
     assert_eq!(g.jobs[0].id, "two");
     let a = fake.events.lock().unwrap().last().unwrap().data.clone();
     assert_eq!(a["operation"], "quick");
+    assert_eq!(a["analysis_error_code"], "timeout");
+    assert_eq!(a["analysis_error"], a["message"]);
     assert_eq!(a["retryable"], true);
     assert_eq!(a["state"], "waiting");
     assert_eq!(
