@@ -76,6 +76,7 @@ async fn client_process() {
     assert!(tail["next_offset"].is_null());
     use sha2::{Digest, Sha256};
     let tracks: Vec<CatalogTrack> = parse(tail["songs"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(&tracks).unwrap(), tail["songs"]);
     let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&tracks).unwrap()));
     let delta=call(&core,"sync",json!({"since":0,"catalog_offset":100,"catalog_revision":summary["revision"],"catalog_digest":digest})).await.unwrap();
     assert_eq!(delta["catalog"]["reused_digest"], digest);
