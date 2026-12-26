@@ -57,6 +57,12 @@ fn split(provider: &Provider) -> Result<(String, Vec<String>)> {
 }
 
 pub(crate) async fn call(provider: &Provider, request: Value) -> Result<Value> {
+    if provider.direct() {
+        return super::direct::describe(provider, &request);
+    }
+    if cfg!(target_os = "android") {
+        return Err(fail(provider, "Android supports direct sources only."));
+    }
     #[cfg(test)]
     if request["verb"] == "ping" {
         // Never launch even a synthetic provider from an engine test.
@@ -185,6 +191,9 @@ pub async fn resolve(provider: &Provider, url: &str) -> Result<Resolved> {
 }
 
 pub async fn fetch(provider: &Provider, url: &str, id: &str, out: &Path) -> Result<u64> {
+    if provider.direct() {
+        return super::direct::fetch(provider, url, id, out).await;
+    }
     call(
         provider,
         json!({

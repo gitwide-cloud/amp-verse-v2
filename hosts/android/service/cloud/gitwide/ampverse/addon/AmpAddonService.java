@@ -61,6 +61,13 @@ public final class AmpAddonService extends Service {
         } catch (Exception error) { return null; }
     }
 
+    // Called from worker threads via JNI, never exposed through Binder.
+    private String bookTree(String path, String operation) {
+        if (!getPackageName().endsWith(".bookshelf")) return null;
+        try { return BookFolderActivity.access(getContentResolver(), path, operation); }
+        catch (Exception ignored) { return null; }
+    }
+
     private boolean sourceRequest(JSONObject request) {
         String method = request.optString("method");
         return "downloader".equals(request.optString("engine"))

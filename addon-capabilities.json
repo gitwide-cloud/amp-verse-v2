@@ -616,6 +616,45 @@
         }
       },
       "methods": {
+        "enqueue": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "ids": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "position": {
+                  "enum": [
+                    "next",
+                    "end"
+                  ]
+                }
+              },
+              "required": [
+                "ids",
+                "position"
+              ],
+              "type": "object"
+            },
+            "params_example": {
+              "ids": [
+                "example"
+              ],
+              "position": "next"
+            },
+            "reply": {
+              "type": "null"
+            },
+            "reply_example": null
+          },
+          "permission": "player.control",
+          "timeout_ms": 5000
+        },
         "next": {
           "doc": {
             "params": {
@@ -822,6 +861,60 @@
           "permission": "player.control",
           "timeout_ms": 5000
         },
+        "set_volume": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "volume": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "volume"
+              ],
+              "type": "object"
+            },
+            "params_example": {
+              "volume": 0.5
+            },
+            "reply": {
+              "type": "null"
+            },
+            "reply_example": null
+          },
+          "permission": "player.control",
+          "timeout_ms": 5000
+        },
+        "settings": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "properties": {
+                "volume": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "volume"
+              ],
+              "type": "object"
+            },
+            "reply_example": {
+              "volume": 0.5
+            }
+          },
+          "permission": "player.read",
+          "timeout_ms": 5000
+        },
         "state": {
           "doc": {
             "params": {
@@ -893,6 +986,115 @@
         }
       },
       "version": "2.0.0-alpha.3"
+    },
+    "playlists": {
+      "builds": [
+        "lite",
+        "full",
+        "server"
+      ],
+      "events": {},
+      "methods": {
+        "get": {
+          "doc": {
+            "params": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "params_example": {
+              "id": "example"
+            },
+            "reply": {
+              "type": "object"
+            },
+            "reply_example": {
+              "id": "example",
+              "song_ids": []
+            }
+          },
+          "permission": "playlists.read",
+          "timeout_ms": 120000
+        },
+        "import_source": {
+          "doc": {
+            "params": {
+              "properties": {
+                "body": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "body"
+              ],
+              "type": "object"
+            },
+            "params_example": {
+              "body": "#EXTM3U"
+            },
+            "reply": {},
+            "reply_example": {}
+          },
+          "permission": "playlists.write",
+          "timeout_ms": 120000
+        },
+        "list": {
+          "doc": {
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "params_example": {},
+            "reply": {
+              "items": {
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "reply_example": [
+              {
+                "id": "example",
+                "name": "Public playlist"
+              }
+            ]
+          },
+          "permission": "playlists.read",
+          "timeout_ms": 120000
+        },
+        "preview_source": {
+          "doc": {
+            "params": {
+              "properties": {
+                "body": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "body"
+              ],
+              "type": "object"
+            },
+            "params_example": {
+              "body": "#EXTM3U"
+            },
+            "reply": {},
+            "reply_example": {}
+          },
+          "permission": "library.read",
+          "timeout_ms": 120000
+        }
+      },
+      "version": "2.0.0-alpha.4"
     }
   },
   "limits": {

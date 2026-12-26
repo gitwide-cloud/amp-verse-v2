@@ -89,12 +89,60 @@ impl Policy {
         let dir = ctx.data_dir();
         fs::create_dir_all(&dir).map_err(|_| failed())?;
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| failed())?;
-        serde_json::to_writer(&mut file, self).map_err(|_| failed())?;
+        {
+            use std::io::{BufWriter, Write};
+            let mut out = BufWriter::with_capacity(64 * 1024, file.as_file_mut());
+            serde_json::to_writer(&mut out, self).map_err(|_| failed())?;
+            out.flush().map_err(|_| failed())?;
+        }
         file.as_file().sync_all().map_err(|_| failed())?;
-        file.persist(dir.join("visibility.json"))
-            .map_err(|_| failed())?;
-        Ok(())
+        publish_visibility(file.into_temp_path(), &dir.join("visibility.json"))
     }
+}
+
+// SMB and file scanners can briefly deny replacement on Windows. Never remove
+// the previous privacy policy or publish a change in memory before this succeeds.
+fn publish_visibility(
+    mut file: tempfile::TempPath,
+    path: &std::path::Path,
+) -> Result<(), ApiError> {
+    for delay in [10, 20, 40, 80, 160] {
+        match file.persist(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if cfg!(windows) && matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                file = e.path;
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            Err(_) => return Err(failed()),
+        }
+    }
+    file.persist(path).map_err(|_| failed())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn privacy_replacement_keeps_the_previous_policy_when_locked() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("visibility.json");
+    fs::write(&dest, b"private").unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&dest)
+        .unwrap();
+    let stage = || {
+        let f = tempfile::NamedTempFile::new_in(dir.path())
+            .unwrap()
+            .into_temp_path();
+        fs::write(&f, b"unlisted").unwrap();
+        f
+    };
+    assert!(publish_visibility(stage(), &dest).is_err());
+    assert_eq!(fs::read(&dest).unwrap(), b"private");
+    drop(lock);
+    publish_visibility(stage(), &dest).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"unlisted");
 }
 impl LibraryEngine {
     // Server chooses the audience from authenticated peer state. Remote requests

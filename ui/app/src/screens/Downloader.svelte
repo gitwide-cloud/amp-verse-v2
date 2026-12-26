@@ -126,7 +126,7 @@
     checking = false
   }
   async function addSource() {
-    if (android) return
+    if (!review || (android && review.runtime !== "direct")) return
     try {
       await call('downloader', 'add_source', { path: srcPath.trim() })
       const name = review?.name ?? ''
@@ -267,7 +267,7 @@
       <span class="amp-label">Sources</span>
       {#each providers as p}<Chip selected={provider === p} onclick={() => { provider = p; playlist = null; results = [] }}>{p}</Chip>{/each}
       <button type="button" class="addsrc" onclick={() => (adding = 'menu')}>+ Add source</button>
-      <span class="meta">A source is a small program you choose and trust</span>
+      <span class="meta">{android ? 'Choose a direct audio ZIP' : 'Add sources you trust'}</span>
     </div>
 
     <div class="split">
@@ -448,7 +448,7 @@
   {/if}
   {#if sourceError}<p role="alert">{sourceError}</p>{/if}
   {#if android}
-    <p class="fine">You can inspect a source on Android. This version cannot run Python scripts or desktop programs.</p>
+    <p class="fine">Choose a direct audio ZIP. Android can check desktop sources but cannot run their programs.</p>
   {:else}
     <p class="fine">A source is a program. It runs with your permissions on this computer. Add sources only from people you trust, or read the code first.</p>
   {/if}
@@ -458,28 +458,32 @@
   {/snippet}
 </Dialog>
 
-<Dialog open={!!review} title={android ? review?.name ?? 'Source details' : review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
+<Dialog open={!!review} title={android && review?.runtime !== 'direct' ? review?.name ?? 'Source details' : review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
   {#if review}
     {@const r = review}
     {#if r.description}<p>{r.description}</p>{/if}
     <dl class="facts">
       <dt>Sites</dt><dd>{r.hosts.includes('*') ? 'Any link' : r.hosts.join(', ')}</dd>
       <dt>Runs as</dt>
-      {#if android}
+      {#if r.runtime === 'direct'}
+        <dd>Direct audio · Downloader handles the transfer</dd>
+      {:else if android}
         <dd>{r.runtime === 'python' ? 'Python script' : 'Desktop program'}</dd>
       {:else}
         <dd>{r.runtime === 'python' ? "A Python script, with AMP Verse's own Python" : 'A program on this computer'}</dd>
       {/if}
       <dt>Size</dt><dd>{r.files} {r.files === 1 ? 'file' : 'files'} · {kb(r.size)}</dd>
     </dl>
-    {#if android}
+    {#if r.runtime === 'direct'}
+      <p>Downloader can fetch audio from the sites listed above. This source contains no program.</p>
+    {:else if android}
       <p role="status">This source passed inspection. {r.runtime === 'python' ? 'It needs a Python runtime, which this Android app does not include.' : 'It needs a compatible desktop runtime. Android cannot run this program.'} Import it in Downloader on a compatible computer.</p>
     {:else}
       <p class="fine">It can do anything you can on this computer. Only add it if you trust where it came from.</p>
     {/if}
   {/if}
   {#snippet actions()}
-    {#if android}
+    {#if android && review?.runtime !== 'direct'}
       <button class="amp-btn" onclick={() => { review = null; adding = null; srcPath = '' }}>Close</button>
     {:else}
       <button class="amp-btn" onclick={() => (review = null)}>Cancel</button>

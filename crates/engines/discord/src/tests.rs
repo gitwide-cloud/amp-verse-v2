@@ -21,8 +21,8 @@ async fn fake_gateway() {
     let c = core.ctx("discord".parse().unwrap(), dir.path().into());
     let stored = Arc::new(AtomicBool::new(false));
     let mut bot = Discord {
-        vault: Box::new(Memory(stored.clone())),
-        invite: None,
+        vault: Arc::new(Memory(stored.clone())),
+        ..Default::default()
     };
     let invite = bot.run("pair_code", json!({}), &c).await.unwrap();
     let code = invite["code"].as_str().unwrap();
@@ -107,8 +107,8 @@ async fn gateway_session_lifecycle() {
     let c = core.ctx("discord".parse().unwrap(), dir.path().into());
     let stored = Arc::new(AtomicBool::new(false));
     let mut bot = Discord {
-        vault: Box::new(Memory(stored.clone())),
-        invite: None,
+        vault: Arc::new(Memory(stored.clone())),
+        ..Default::default()
     };
     let code = bot.run("pair_code", json!({}), &c).await.unwrap()["code"].clone();
     let dummy = format!("fixture-{}", std::process::id());

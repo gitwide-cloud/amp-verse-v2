@@ -5,8 +5,9 @@ pub const RATE: f64 = 48000.;
 pub struct Parts {
     pub vocals: Option<Arc<Vec<f32>>>,
     pub drums: Option<Arc<Vec<f32>>>,
+    pub bass: Option<Arc<Vec<f32>>>,
     pub three: bool,
-    pub gains: [f32; 3],
+    pub gains: [f32; 4],
 }
 #[derive(Clone)]
 pub struct Audio {
@@ -32,8 +33,11 @@ impl Audio {
             let Some(parts) = &self.parts else {
                 return original;
             };
-            let [voice, backing, drums] = parts.gains;
-            if voice == backing && (!parts.three || drums == backing) {
+            let [voice, backing, drums, bass] = parts.gains;
+            if voice == backing
+                && (parts.bass.is_none() || bass == backing)
+                && (!parts.three || drums == backing)
+            {
                 return original.map(|s| s * backing);
             }
             let onset = if parts.three && parts.drums.is_none() {
@@ -50,7 +54,12 @@ impl Audio {
                 let i = 2 * f + ch;
                 let vocal = parts.vocals.as_ref().map_or(live, |v| v[i]);
                 let drum = parts.drums.as_ref().map_or(original[ch] * onset, |d| d[i]);
-                original[ch] * backing + vocal * (voice - backing) + drum * (drums - backing)
+                // Melody is the original less the three isolated parts. Unity
+                // gain preserves the original samples and avoids a fifth deck buffer.
+                original[ch] * backing
+                    + vocal * (voice - backing)
+                    + drum * (drums - backing)
+                    + parts.bass.as_ref().map_or(0., |v| v[i] * (bass - backing))
             })
         };
         let a = mix(frame);
@@ -270,7 +279,16 @@ impl Voice {
                 .audio
                 .as_ref()
                 .and_then(|a| a.parts.as_ref())
-                .map(|p| p.gains[..if p.three { 3 } else { 2 }].to_vec())
+                .map(|p| {
+                    p.gains[..if p.bass.is_some() {
+                        4
+                    } else if p.three {
+                        3
+                    } else {
+                        2
+                    }]
+                        .to_vec()
+                })
                 .unwrap_or_default(),
             playing: self.playing,
             brake_remaining_ms: self.brake_left.div_ceil(RATE as u32 / 1000),

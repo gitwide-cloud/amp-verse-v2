@@ -29,6 +29,9 @@ mod partner_recovery;
 mod partner_screen;
 #[cfg(not(target_os = "android"))]
 mod partner_send;
+mod stream_variant;
+
+mod playlist_backup;
 mod web_ca;
 mod web_grants;
 mod web_server;
@@ -117,6 +120,9 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    media: transport::media::Media,
+
+    playlist_transfers: playlist_backup::Transfers,
     uploads: music_upload::Uploads,
     launcher_previous: Value,
     boot: Option<std::time::Instant>,
@@ -578,6 +584,30 @@ impl Server {
             return self.desktop_exchange(ctx, &device, method, p).await;
         }
         let role = self.registry()?.controller(&device)?;
+        if matches!(method, "playlist_backup" | "device_playlists") {
+            if !local
+                || !self.host
+                || role.is_none()
+                || !self.registry()?.controller_media(&device)?
+            {
+                return Err(denied());
+            }
+            return if method == "playlist_backup" {
+                self.playlist_transfers.accept(ctx, &device, &p)
+            } else {
+                self.device_playlists(ctx, Some(&device), &p)
+            };
+        }
+        if method == "backup_audio" {
+            if !self.host
+                || !local
+                || (role.is_some() && !self.registry()?.controller_media(&device)?)
+            {
+                return Err(denied());
+            }
+            let name = self.registry()?.device_name(&device)?;
+            return music_upload::blocks::receive(ctx, &device, &name, p).await;
+        }
         if method == "bookshelf" {
             if !self.host
                 || (role.is_some() && !self.registry()?.controller_media(&device)?)
@@ -923,6 +953,8 @@ impl Server {
                             | "ui_session"
                             | "stream"
                             | "bookshelf"
+                            | "playlist_backup"
+                            | "device_playlists"
                             | "genius_request"
                             | "key_status"
                             | "shared_keys"
@@ -959,9 +991,24 @@ impl Server {
                 if caller != "player" || p["source"] != source {
                     return Err(denied());
                 }
-                return self
-                    .send(ctx, "stream", json!({"id":p["id"],"offset":p["offset"]}))
-                    .await;
+                let mut params = json!({"id":p["id"],"offset":p["offset"]});
+                if p["playback"] == true {
+                    params["playback"] = json!(true);
+                    params["bytes"] = p["bytes"].clone();
+                    params["variant"] = p["variant"].clone();
+                    params["low_bandwidth"] = p["low_bandwidth"].clone();
+                }
+                let key = self.key.as_ref().ok_or_else(denied)?;
+                let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
+                if let Some(reply) = self
+                    .media
+                    .read(peer.address, &peer.certificate, &packet)
+                    .await?
+                {
+                    return Ok(reply);
+                }
+                // A range read is idempotent. Sign a fresh nonce on pinned TCP fallback.
+                return self.send(ctx, "stream", params).await;
             }
             if !matches!(r.origin, Origin::LocalUi)
                 || (!p["source"].is_null() && p["source"] != source)
@@ -988,7 +1035,12 @@ impl Server {
             && caller == "library"
             && matches!(
                 m,
-                "catalog_source" | "fetch_catalog" | "upload_song" | "upload_result"
+                "catalog_source"
+                    | "fetch_catalog"
+                    | "upload_song"
+                    | "upload_result"
+                    | "backup_playlists"
+                    | "backup_audio"
             )
         {
             use sha2::{Digest, Sha256};
@@ -1000,7 +1052,7 @@ impl Server {
             if p["source"] != source {
                 return Err(denied());
             }
-            if m == "upload_song" {
+            if matches!(m, "upload_song" | "backup_playlists" | "backup_audio") {
                 #[cfg(target_os = "android")]
                 if MOBILE_VAULT
                     .get()
@@ -1009,6 +1061,12 @@ impl Server {
                     != Some("wifi")
                 {
                     return Err(denied());
+                }
+                if m == "backup_playlists" {
+                    return self.send_playlists(ctx).await;
+                }
+                if m == "backup_audio" {
+                    return self.backup_audio(ctx, &p).await;
                 }
                 return self
                     .upload_checked(
@@ -1142,6 +1200,7 @@ impl Server {
                     }
                     ctx.settings().set(s)?;
                     self.key = None;
+                    self.media = Default::default();
                     self.peer = None;
                     self.admin_status = None;
                     self.has_acoustid_key = None;
@@ -1192,6 +1251,8 @@ impl Server {
                 Ok(Value::Null)
             }
             "upload_song" if !self.host => self.upload_song(ctx, parse(p)?).await,
+            "device_playlists" if self.host => self.device_playlists(ctx, None, &p),
+            "device_playlists" => self.send(ctx, m, p).await,
             "uploads" if self.host => music_upload::list(ctx, parse(p)?),
             "delete_upload" if self.host => music_upload::delete(ctx, parse(p)?).await,
             "upload_song" | "uploads" | "delete_upload" => Err(denied()),
@@ -1341,8 +1402,23 @@ fn relay(ctx: &Ctx) {
 }
 async fn stream(ctx: &Ctx, p: Value) -> Result<Value> {
     let id = p["id"].as_str().ok_or_else(bad)?;
-    let song = ok(ctx.ask("library", "song", json!({"id":id})).await)?;
-    stream_song(song, p, 256 * 1024).await
+    let mut song = ok(ctx.ask("library", "song", json!({"id":id})).await)?;
+    let limit = p["bytes"].as_u64().unwrap_or(262144).clamp(16384, 262144);
+    if p["playback"] != true || p["sha256"] == true {
+        return stream_song(song, p, limit).await;
+    }
+    let offset = p["offset"].as_u64().ok_or_else(bad)?;
+    song["variant"] = if offset != 0 && p["variant"].is_null() {
+        json!("original")
+    } else {
+        p["variant"].clone()
+    };
+    song["low_bandwidth"] = json!(p["low_bandwidth"] == true);
+    let mut selected = stream_variant::select(ctx, song).await?;
+    let variant = selected["variant"].take();
+    let mut reply = stream_song(selected, p, limit).await?;
+    reply["variant"] = variant;
+    Ok(reply)
 }
 async fn stream_song(song: Value, p: Value, limit: u64) -> Result<Value> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -1400,7 +1476,10 @@ impl Engine for Server {
             methods: [
                 "desktop_host",
                 "upload_song",
+                "backup_playlists",
+                "device_playlists",
                 "upload_result",
+                "backup_audio",
                 "bookshelf",
                 "uploads",
                 "delete_upload",
@@ -1506,13 +1585,13 @@ impl Engine for Server {
                         reply_example: json!(null),
                     });
                 }
-                if m == "upload_song" {
+                if matches!(m, "upload_song" | "backup_audio") {
                     s.allowed.push(OriginKind::Engine);
                 }
-                if m == "upload_result" {
+                if matches!(m, "upload_result" | "backup_playlists" | "backup_audio") {
                     s.allowed = vec![OriginKind::Engine];
                 }
-                s.timeout_ms = if m == "upload_song" {
+                s.timeout_ms = if matches!(m, "upload_song" | "backup_playlists" | "backup_audio") {
                     600000
                 } else if m == "discover" && !cfg!(target_os = "android") {
                     4000
@@ -1606,6 +1685,7 @@ impl Engine for Server {
         }
     }
     async fn stop(&mut self) {
+        self.media = Default::default();
         #[cfg(not(target_os = "android"))]
         {
             self.partner_poll = None;

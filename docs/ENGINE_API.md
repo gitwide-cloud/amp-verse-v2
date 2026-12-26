@@ -375,10 +375,13 @@ Player sends interleaved stereo PCM via Core to cast.push_pcm while outputs are 
 | --- | --- | --- |
 | pair_code | {} | {code,expires_in} for a five-minute single-use pairing challenge |
 | status | {} | {paired,guild} |
+| connect | {guild,register?} | {guild,state}. Explicit local start, with optional guild command registration |
+| gateway_status | {} | {guild,state}. Poll for connected or an error |
+| disconnect | {} | null, keeps the pairing and role rules |
 | unpair | {} | null, removes the credential and guild roles |
 | set_roles | {command,roles} | null, stores the allowed role IDs for one command. An empty list permits all roles. |
 
-See [gateway integration](DISCORD_PROGRESS.md). No LocalUi endpoint accepts a Discord identity or token.
+The new methods are LocalUi only with a 5 s deadline. Standalone Remote exports these as `remote.discord.connect`, `remote.discord.gateway_status` and `remote.discord.disconnect`. See [gateway integration](DISCORD_PROGRESS.md). No LocalUi endpoint accepts a bot token or verified member identity.
 
 ### Remote
 
@@ -415,7 +418,7 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | add_source | {path} | LocalUi, 30 s. After LocalUi approval, repeat validation and require unchanged package contents. Ping the staged program once with an eight-second deadline, require a successful response, verify contents again and publish atomically. Return the source review. Android refuses this call until a compatible runtime is available. |
 | remove_source | {name} | LocalUi, 5 s. Removes only an imported copy with a valid file receipt. Returns null. Active jobs return busy. Manual providers and additional files are protected. |
 | search | {provider,query} | Up to 100 accepted HTTPS items from the provider, or a direct matching URL. 30 s. |
-| download | {provider,item,format?} | {job}. Original by default, MP3 or M4A with an installed converter. |
+| download | {provider,item,format?} | {job}. Original keeps the source bytes. MP3 and AAC-LC in M4A use the built-in local converter. |
 | queue | {} | List with job, phase, done, total, failed, title (provider and link without query or fragment), detail and files (count). Provider errors show a failure count. No local paths. |
 | cancel | {job} | null |
 
@@ -423,7 +426,7 @@ The Android host command `pick_source {folder?}` opens the system ZIP picker by 
 
 The `downloader.providers` event sends `{name, action}` with action `added` or `removed` after successful changes. Refresh `providers` to get the new list. The `downloader.queue` event sends `{job, phase}` on every job phase change. Refresh `queue` for details.
 
-No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. AMP_CONVERTER selects an absolute local converter path. Completed files stay inside the engine profile.
+No providers ship in the engine. AMP_TRUSTED_PROVIDERS must be an absolute directory of manually vetted executables. These run with the current user permissions. Never point it at untrusted downloads. On desktop an explicit AMP_CONVERTER can override the built-in converter. Android always converts locally in the add-on. Encodes are 48 kHz stereo at a 256 kbps target. A source must be decodable by AMP and at most 12 hours long. Completed files stay inside the engine profile.
 
 ### Lab filter management and add-on boundaries
 
@@ -444,7 +447,8 @@ An add-on must run with the base package alone. Package its own sub-engines alon
 
 ### Paired LAN control (development)
 - `server.control` accepts `ControlCommand { engine, method, params, password }` from LocalUi on a paired client (130 s). It sends a signed request over pinned TLS to the paired LAN address only. Never save the password with presets or history.
-- `remote.apply_control` accepts `{ ip, command }` only from the server engine (123 s). The transport supplies the address. The target must enable Remote and authenticate the password. Both methods return the selected action's result or error. An absent optional engine returns `not_installed`.
+- `remote.apply_control` accepts `{ ip, command, controller? }` only from Server (123 s). Server supplies the peer address and determines controller status after authentication. Other callers on the transport need Remote enabled and the control password. Local screens, add-ons and guests cannot call this internal export. An absent optional engine returns `not_installed`.
+- Standalone Remote requires `player.read` for playback status, volume and queue, `player.control` for playback changes, and `library.read` for shared song metadata. `player.settings` returns only `{volume}` to add-ons. The playlist picker requests `playlists.read` and shows public playlists. Starting one reads the public song IDs, then calls `player.set_queue` and `player.play` using the live playback grant. This path starts at the first track and does not apply saved playlist shuffle or repeat options. The Remote update needs approval for the new read permissions. Discord commands use the optional gateway described above. Voice streaming is unavailable.
 - Library supports song with an id and returns only title, artist and art (256 px PNG data URL or null). Player supports state, position, settings, queue, play, pause, stop, next, previous, seek, enqueue and set_volume. Playlists supports list and play. DJ supports state, load, play, pause, cue, sync, set_tempo, set_fader, set_crossfader, set_eq and set_filter. DJ AI supports requests, plan, skip, play_next, mix_now and remove_request. Guest and Discord commands remain separate.
 
 ### Library catalog sharing
@@ -689,6 +693,12 @@ Library caches the roots in `book_roots.json` and filters the music index before
 
 Earlier Bookshelf versions kept track paths without the selected parent folder. Migration uses the immediate parent of each known track. For older locked AAX records without a track path, add their folder again.
 
+### Android Bookshelf folders
+
+The Android host routes the existing `pick_folder` command with title `Add books` to the installed, signature-matched Bookshelf APK. Keep that command title stable. Android's system folder chooser runs under the add-on's identity. Selecting a local phone or SD card folder persists a read-only tree grant there, independent of the main app's music access. Both host and Bookshelf require this update.
+
+Call `bookshelf.add_folder {path}` with the returned path. Android accepts a selected folder or a directory beneath it. For a moved or revoked folder choose Browse again. The scanner reads through the system document provider, including complete .mp3.download files. Playback opens one descriptor at a time for the requested range. No copy is made and no URI or descriptor is sent to Player. Removing the root releases its grant unless another selected subfolder relies on it. Existing tracks with legacy media access can still play. Third-party cloud document providers are outside this local picker.
+
 ### Bookshelf scan and reading tools (#204)
 
 New books take series and volume from tags, sibling folders and numbered titles. Bookshelf keeps existing records and user edits during a rescan. `bookshelf.scan` adds `folders_done` and `folders_total`. The total increases as subfolders are discovered.
@@ -696,7 +706,7 @@ New books take series and volume from tags, sibling folders and numbered titles.
 The following Local UI calls use the default five-second reply deadline.
 
 - `bookshelf.list` skips unreadable records and still returns the ordinary array. An actual database failure remains an error. Skipped records stay in place. A local report, `Bookshelf-skipped.txt`, lives in the Bookshelf engine data folder when records are skipped.
-- `bookshelf.issues {offset?,limit?}` (LocalUi, 5 seconds) returns `{total,items:[{id,title,file,reason}]}`. Offset starts at zero, limit defaults to 50 and accepts 1 through 100. Title and file name can be null. Display the record ID if neither is recoverable. The file field omits directory names.
+- `bookshelf.issues {offset?,limit?}` (LocalUi, 5 seconds) returns `{total,items:[{id,title,file,reason}]}`. Offset starts at zero, limit defaults to 50 and accepts 1 through 100. Title and file name can be null. Display the record ID if neither is recoverable. The file field omits directory names. Unreadable audio files (including .mp3.download) and inaccessible folders persist in the issue list and skipped-record report across restarts. The next scan replaces the findings for its selected folder, and removing the folder clears its findings. A rescan can append newly readable tracks to the end of an unchanged, untranscribed book with generated file chapters. Edited chapters, existing listening progress and bookmarks stay intact.
 - `bookshelf.settings {}` returns `{auto_transcribe: boolean}`. Desktop and server can call `bookshelf.set_auto_transcribe {on: boolean}` to update the Bookshelf setting `auto_transcribe`, which defaults to false. This queues newly scanned unlocked books only. The existing local speech worker and a model are required to complete those jobs.
 - `bookshelf.find_chapters {id}` returns `{state: "running"}`. On completion `bookshelf.changed` includes `{id, chapters: "done" | "failed"}`. A single file is decoded in blocks to find pauses of at least two seconds. Multiple files produce one chapter per file. A concurrent chapter edit takes precedence over background results.
 - `bookshelf.export {id, format, include?}` returns `{path}` on the machine running Bookshelf. TXT, Markdown and DOCX accept `format` values `txt`, `md`, and `docx`. Optional `include` booleans `transcript`, `notes`, `chapters` default to true. `srt` exports transcript subtitles only. Output goes under Downloads/AMP Verse/Bookshelf. PDF, summary generation and sending to Google Drive are outside this change.
@@ -981,3 +991,71 @@ All methods below are LocalUi only, unavailable on Android, and require Bookshel
 Use an absolute local PDF, EPUB, DOCX, TXT or Markdown path. Speed is 0.75–1.5. A missing voice returns failed. This version requires Windows media components for encoding. Lab accepts one audiobook job at a time. It announces lab.job {job,state,done,total,book?,message?} with states queued, running, done, failed and cancelled. Units are normalized text characters. Done includes the private Bookshelf book ID. Before final publication, cancellation abandons the output. A native encode already in progress can finish privately and its temporary output is discarded. Once publication starts, cancellation returns busy. No existing book directory is overwritten.
 
 The private job journal contains normalized text so restarting Lab can render again from the beginning without reopening the source. If publication finished before a crash, Lab retries registration of the matching job instead. A normal terminal result clears the text journal. If registration fails after publication, Lab retains a compact receipt with the job ID, title, output root, voice settings, timing estimate, and SHA-256 hashes of both output files. Repeat make_audiobook with the same title to retry only registration, without reopening the source or synthesizing any audio. Lab refuses a changed file or unrelated title collision. A successful registration clears the receipt.
+
+### Downloader source preview
+
+The LocalUi method `downloader.resolve {provider,url}` allows 60 seconds. It asks an approved source to inspect the HTTPS link and supports legacy resolve responses. The result contains title, provider, kind (song, album or playlist), optional PNG/JPEG artwork as a data URL and up to 1,000 tracks. Each track has item, title, artist, seconds and Library status. Only available tracks with URLs accepted by that same source can be queued. Without matching, the preview treats tracks as missing. A preview never starts a download. The existing screen submits individual tracks to `download` and hands completed files to Library while the screen is open. Duplicate deliveries reuse only byte-identical files in the Library inbox.
+
+To verify the generated test provider on a staged desktop, set AMPD_PYTHON to the bundled interpreter executable and run `cargo test -p amp-common --no-default-features --features downloader --lib provider_to_library -- --ignored`. The test works in a temporary profile and needs no network, account or user media.
+
+### Source playlist import and delivery (#103)
+
+The LocalUi call `downloader.import_playlist {provider,url}` (60 s) converts an inspected list into UTF-8 M3U8 text. Downloader passes labels and source links through Core to `playlists.import_source {body}` with the playlists.write grant. The host validates the source format, stores the file under Downloads/Playlists and creates a local multi-folder playlist. The reply includes id, file and songs. Playlist-level #AMP-PLAYLIST identifies reimports. #AMP-SOURCE per row binds matching deliveries. No playlist data is executed or fetched. A new filename gets a numerical suffix if the original is taken. A changed export or manually edited list blocks replacement. Import is explicit and does not start downloads.
+
+With library.read, the official Downloader can also use `playlists.preview_source {body}` for preview matches. Both handoff methods allow only Downloader and have a 120 s outer deadline. Playlists asks Library for `source_matches {rows}`, using the existing text import matcher and prior source bindings. A single alternate version with a matching tagged artist can be offered for review. Without the read grant the screen falls back to unmatched rows. Missing positions remain in the private profile, outside the playable queue, and fill in source order when the host delivers a matching song. `library.wanted {}` returns up to 500 pending rows through `playlists.source_wanted`. These rows are for the existing fallback flow. Arbitrary replacement-link search, dismissing a wanted position and changing a match still need separate work. `playlists.source_arrived {key,id}` is a local host call after successful delivery. It never overwrites edited membership. Reopening an M3U8 through the generic file picker retains its existing text-import behavior.
+
+### Portable direct audio source
+
+A ZIP contains just `provider.json` at its root (one wrapper directory also accepted). A source folder is equivalent. The following manifest demonstrates the full field set.
+
+```json
+{"name":"Direct audio","amp_runtime":"direct","description":"Tracks on my music site","hosts":["audio.example.org"],"path_prefixes":["/tracks/"]}
+```
+
+Replace the example host with your own public audio host. Description and path prefixes are optional. Supply 1–32 exact lowercase DNS names. Prefixes are literal URL path starts, up to 32 entries of 256 ASCII characters each, starting with a slash. No credentials, custom headers, scripts, binaries or extra files are supported. Names use the existing source rules. Inspection, preview and approval do not contact the site. Add compares the selected files with the approved snapshot. Android only installs direct sources. Desktop keeps its separate program and Python adapters.
+
+Use existing LocalUi methods `inspect_source`, `add_source`, `providers`, `resolve`, `download`, `queue`, `read_completed`, `cancel` and `remove_source`. The review reports `runtime: "direct"`. A direct file URL can also be passed to `search`. Text search, playlist scraping and service login are unsupported. Downloader performs its own HTTPS GET after queueing. The URL must end in mp3, m4a, wav, ogg, flac, opus, aac or webm before the optional query. Only port 443 is accepted. DNS must resolve exclusively to public addresses and the transfer uses those addresses. Redirects and proxy settings are ignored. Content must be HTTP 200, have audio MIME or application/ogg, and match a basic container signature. Maximum 512 MiB and 180 seconds including lookup. These header checks do not guarantee decodability. Destination and conversion use the existing local pipeline, subject to installed converter and destination format support. No paired server or remote provider execution is involved.
+
+### Paired music stream variants
+
+Request playback with playback=true and offset=0. The first response selects variant "original" or "mp3-<digest>" (96 kbps stereo, 48 kHz). Reuse that exact token on all subsequent chunks and seeks. Treat an unavailable token as a reason to restart playback from offset zero. Length and offset are bytes of the selected representation. Bytes per request default to 262144 and clamp to 16384–262144.
+
+The server waits up to 1.2 seconds for a compact copy, or 8 seconds when low_bandwidth=true, then selects the original if needed. Two background workers share duplicate requests. Completed server-local playback copies are capped at 96 MiB and 32 files. Hash checks, downloads without playback=true, and legacy requests with a nonzero offset and no token always use original bytes.
+
+### Device playlist snapshots
+
+* `server.backup_playlists {source}` is for the Library engine only. Run it outside the Library request handler because Playlists reads Library metadata through Core. It requires the active catalog source certificate digest and the upload Wi-Fi policy. Returns `{playlists,bytes,changed}`. The signed paired connection carries playlist metadata only. Each device with media access owns a separate SQLite history under device-playlists. Snapshots include private items and are stored without additional encryption. Identical versions are deduplicated. A changed head never deletes prior versions. Limits are 4096 items, 16 MiB per snapshot, 256 MiB of unique history per device.
+* `playlists.backup_snapshot {}` is for the Server engine only. It supplies ordered playlist, smart playlist and crate documents with separate public membership. Audio and local source paths are excluded.
+* `server.device_playlists {device?,id?,offset?,limit?}` is a local UI entry point. Paired requests require media access. Omit device for self or use "public" for public browsing. Server local administration requires an explicit owner for private data. List returns `{items:[{device,id,name,kind,visibility}],total}`. Supplying the owner and id returns one detail with total and song_ids. Owner views include local_ids, filters, options and crate state. Nulls retain positions for unmapped songs. Public views omit hidden or unmapped members. Offset defaults to 0, limit to 100 (1-200). Crate definitions and filters are not paginated. Details over 850000 encoded bytes are rejected.
+
+## Client backup and Android storage cleanup (in development)
+
+Library runs a background pass every 30 seconds after the previous pass, asking Server through Core. It skips private music, Bookshelf roots, recognized network shares, and app-managed content. Android transfer requires Wi-Fi. Permanent copies use the signed device protocol on LAN or a configured VPN. The existing 256 MiB per song and 10 GiB server upload limits apply. No stems are included. Only the Server can delete a server copy. The upload staging folder uses ordinary files under Server data. Each offer compares 256 KiB SHA-256 blocks and the complete file must match before registration. A verified song enters the server Library and Genius queue. A same-version fingerprint may reuse an existing recording for playback but never proves that an original can be removed.
+
+- Local UI calls library.backup_status {} for aggregate state, playlist count, exact receipts (verified), fingerprint matches (matched), analyzed and pending counts. Listen for library.backup. Receipts are scoped to server, song and file revision. A receipt is historical. Recheck before cleanup.
+- Local UI calls library.cleanup_candidates {} for app-managed music copies. Use normal Library rows for original songs. Call library.cleanup_preview {id} for each selection. A successful response returns backed_up, bytes and sha256. Failures, offline status or changed content must keep the local copy. Never infer backup from Genius progress. Keep playlists, notes and listening positions.
+- For an app-managed download, hold to confirm, then library.cleanup_remove {id,sha256,confirm:true}. The server hash and local file are checked again. Never pass paths from the screen.
+- For an original with android_confirmation true, call the Android host command request_music_cleanup {id,sha256,confirm:true} after explicit confirmation. Android 11+ MediaStore shows its own prompt. confirmation_requested means the prompt opened. Refresh the library after returning and verify removal before showing success. Do not use this route for book files.
+- library.backup_item, backup_match, backup_page and backup_apply are internal only. server.backup_audio accepts only Library on a client pinned to the requested server source. The signed server assigns ownership from the authenticated device. The server maps device-local song IDs to its song IDs in backup_links for playlist lookup. No cleanup operation removes a backup or calls server.delete_upload.
+
+### Original-quality offline playlist transfers
+
+- `library.download_playlist {playlist_id}` (LocalUi, 5 s) starts an explicit batch. Resolves the selected playlist via Core's playlists.get in pages of 256. Up to 10,000 entries, deduplicated in playlist order. Local-only entries are skipped. One paired track transfers at a time and failed items do not block later ones. Concurrent downloads return busy.
+- The reply, `library.playlist_download` events and the optional `batch` field in `library.downloads {}` contain `{playlist_id,state,total,saved,reused,skipped,failed}`. State is resolving, downloading, done, partial or failed. A failed resolution yields failed with total 0. Per-track events still use library.download. Core-only `download_batch_resolved` accepts results solely from Library. Re-request after a restart to resume unfinished copies.
+- Both single and playlist transfers use original file bytes via player.download_chunk. Each private .blocks map binds 256 KiB SHA-256 records to the whole-file SHA-256, size and block size. A retry rechecks each saved block, retaining intact regions on both sides of a hole. A different server digest invalidates the map. Legacy contiguous partials can resume. Publication always requires a complete SHA-256 match against the paired server. The map and partial are never playable. This is client/server only.
+
+### Android Bookshelf cleanup
+
+Three LocalUi methods (5 s to start or poll). `bookshelf.cleanup_preview {id}` starts an opt-in byte comparison of a single app-managed download against its paired original. `cleanup_status {job}` returns the current `{id,job,state,size,checked}` in bytes. States checking, ready, removing, removed and failed. Only ready enables `cleanup_remove {id,job,confirm:true}`. This repeats the entire verification before removal and rejects changed or unavailable sources, incomplete files, symlinks, non-managed paths, old job IDs and local transcripts. One active check or removal at a time. Each pass reads the entire original via the paired server, respecting the mobile data preference. No server file is changed.
+
+A successful removal announces bookshelf.download with state none, preserves the book's local history, notes and markers in the paired profile and restores them on the next download. No scan, sync or server action starts cleanup.
+
+### Explicit Lab stem preparation (desktop and server)
+
+Local UI, 5000 ms to enqueue or query. This is asynchronous and never starts from a scan, analysis, deck load or playlist change. Windows and Linux Lab packages include the CPU worker. Android has no preparation command.
+
+- `lab.stems_estimate` and `lab.stems_prepare` each take exactly one of `{song_id}`, `{song_ids: string[]}` or `{playlist_id}`. Both return the initial `StemJob`. Playlist selection reads pages of 256 via `playlists.get` with playlists.read. Up to 10,000 nonempty IDs before deduplication. No whole-library selector.
+- `lab.stems_status {}` returns `{available,jobs}` with up to 32 in-memory jobs. `stems_status {job}` and `stems_cancel {job}` return a job. Cancellation is asynchronous. Poll for the terminal state or subscribe to `lab.stems` (full StemJob). States are queued, resolving, estimating or preparing, then done, partial, failed or cancelled. One song at a time. A partial job includes failure count and the last failed ID and message. Cancelling preserves earlier completed songs.
+- Estimates exclude reusable sets. Each second requires 768,000 bytes plus 176 bytes per song for four WAV headers. Show unknown_duration as a warning before a user commits to preparation. A four-minute song needs about 176 MiB. Estimates do not reserve space or infer on audio.
+- Lab alone may call `library.stem_source {id}` returning local path, duration_ms, revision and optional stems, then `library.register_stems {id,revision,stems}` returning {}. Both require library.read for installed Lab and time out in 5 s. Library checks current source identity and the four equal-sized, locally staged stereo PCM16 WAV files at 48 kHz. It stores only a revision and directory reference in the local profile. Missing or stale sets require a new explicit preparation. The music tree, analysis records and remote catalogues receive no stem data.
+- DJ alone receives available local `lab_stems` paths via `library.song`. Request `dj.load_stems {deck,song,prepared:true}` to opt in (120 s, local UI). Omit explicit vocals/drums IDs in this mode. Missing sets return not_found. Send all four gains via `dj.set_stem_gains {deck,vocals,backing,drums,bass}`, range 0–1. The deck reports those four values in that order. Backing is melody, reconstructed from the original less the three isolated parts to preserve the source at unity. The normal two- and three-part in-memory paths are unchanged.

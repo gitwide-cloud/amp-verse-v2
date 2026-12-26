@@ -11,6 +11,12 @@ impl Engine for Fixture {
             module: None,
             methods: if self.0 == "bookshelf" {
                 vec![MethodSpec::local("probe")]
+            } else if self.0 == "discord" {
+                vec![
+                    MethodSpec::local("connect"),
+                    MethodSpec::local("disconnect"),
+                    MethodSpec::local("gateway_status"),
+                ]
             } else {
                 vec![podcast_cues::spec()]
             },
@@ -23,6 +29,14 @@ impl Engine for Fixture {
         Ok(())
     }
     async fn handle(&mut self, request: Request, ctx: &Ctx) -> Outcome {
+        if self.0 == "discord" {
+            if request.method != "gateway_status" {
+                ctx.settings()
+                    .set(json!({"active":request.method=="connect"}))
+                    .unwrap();
+            }
+            return Outcome::Ok(ctx.settings().get()["active"].clone());
+        }
         if self.0 == "bookshelf" {
             ctx.ask("podcasts", podcast_cues::METHOD, request.params)
                 .await
@@ -63,6 +77,166 @@ async fn response(input: &mut Input, expected_id: u64) -> Outcome {
     };
     assert_eq!(reply.id, expected_id);
     reply.outcome
+}
+
+#[tokio::test]
+async fn remote_control_crosses_only_private_route_and_respects_host_grants() {
+    tokio::time::timeout(std::time::Duration::from_secs(12), remote_round_trip())
+        .await
+        .unwrap();
+}
+
+async fn remote_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, child) = tokio::io::duplex(16384);
+    let (read, write) = tokio::io::split(child);
+    let job = tokio::spawn(exchange(
+        "remote",
+        vec![|| Box::new(amp_remote::Remote::default()), || {
+            Box::new(Fixture("discord"))
+        }],
+        tmp.path().join("remote"),
+        serde_json::from_str(include_str!("../../../addons/remote/addon.json")).unwrap(),
+        read,
+        write,
+    ));
+    let (read, mut output) = tokio::io::split(host);
+    let mut input = Reader::new(BufReader::new(read));
+    send(
+        &mut output,
+        &frame(
+            1,
+            "remote",
+            "hello",
+            json!({"api":1,"grants":["player.read","player.control","playlists.read"]}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(response(&mut input, 1).await, Outcome::Ok(_)));
+    send(
+        &mut output,
+        &frame(15, "remote", "discord.connect", json!({"guild":"45"})),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(response(&mut input,15).await,Outcome::Error(e) if e.code==ErrorCode::Denied));
+    for (seq, names) in [
+        (1, vec!["discord", "net.internet"]),
+        (2, vec!["discord"]),
+        (3, vec!["discord", "net.internet"]),
+        (4, vec!["net.internet"]),
+    ] {
+        send(
+            &mut output,
+            &Envelope::Announcement(Announcement {
+                engine: "addons".parse().unwrap(),
+                topic: "addons.grants".into(),
+                seq,
+                data: json!({"grants":names}),
+            }),
+        )
+        .await
+        .unwrap();
+        let method = if seq % 2 == 1 {
+            "discord.connect"
+        } else {
+            "discord.gateway_status"
+        };
+        send(
+            &mut output,
+            &frame(seq + 20, "remote", method, json!({"guild":"45"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            response(&mut input, seq + 20).await,
+            Outcome::Ok(json!(seq % 2 == 1))
+        );
+    }
+    let command = |engine: &str, method: &str| json!({"controller":true,"ip":"127.0.0.1","command":{"engine":engine,"method":method,"params":{"id":"mix"}}});
+    for (id, method, p) in [
+        (2, "apply_control", command("player", "pause")),
+        (3, "internal.apply_control", command("core", "settings.set")),
+    ] {
+        send(&mut output, &frame(id, "remote", method, p))
+            .await
+            .unwrap();
+        assert!(
+            matches!(response(&mut input,id).await, Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+    }
+    async fn answer(
+        input: &mut Input,
+        output: &mut tokio::io::WriteHalf<Pipe>,
+        target: &str,
+        method: &str,
+        outcome: Outcome,
+    ) {
+        let Envelope::Request(r) = input.receive().await.unwrap() else {
+            panic!("expected host call to {target}.{method}")
+        };
+        assert_eq!(r.engine.as_str(), target);
+        assert_eq!(r.method, method);
+        send(output, &Envelope::Reply(Reply { id: r.id, outcome }))
+            .await
+            .unwrap();
+    }
+    send(
+        &mut output,
+        &frame(
+            4,
+            "remote",
+            "internal.apply_control",
+            command("player", "state"),
+        ),
+    )
+    .await
+    .unwrap();
+    answer(
+        &mut input,
+        &mut output,
+        "player",
+        "state",
+        Outcome::Ok(json!({"state":"playing"})),
+    )
+    .await;
+    assert_eq!(
+        response(&mut input, 4).await,
+        Outcome::Ok(json!({"state":"playing"}))
+    );
+    send(
+        &mut output,
+        &frame(
+            5,
+            "remote",
+            "internal.apply_control",
+            command("playlists", "play"),
+        ),
+    )
+    .await
+    .unwrap();
+    answer(
+        &mut input,
+        &mut output,
+        "playlists",
+        "get",
+        Outcome::Ok(json!({"song_ids":["one"]})),
+    )
+    .await;
+    answer(
+        &mut input,
+        &mut output,
+        "player",
+        "set_queue",
+        Outcome::error(ErrorCode::Denied, "Playback permission revoked."),
+    )
+    .await;
+    assert!(matches!(response(&mut input,5).await,Outcome::Error(e) if e.code==ErrorCode::Denied));
+    send(&mut output, &frame(u64::MAX, "remote", "stop", Value::Null))
+        .await
+        .unwrap();
+    job.await.unwrap().unwrap();
 }
 
 #[tokio::test]

@@ -79,7 +79,7 @@ async function build(work, stage, platform) {
     if (name.endsWith('.zip') && name !== archive) continue
     const data = await load(spec)
     if (name === 'kokoro.onnx') writeFileSync(join(out,name), exposeDurations(data))
-    else if (name === 'af_heart.bin') writeFileSync(join(out,name), data)
+    else if (name === 'af_heart.bin' || name === 'scnet.int8.onnx') writeFileSync(join(out,name), data)
     else writeFileSync(join(name.endsWith('.txt') ? notices : tmp,name), data)
   }
   const read = name => JSON.parse(readFileSync(join(tmp,name)))

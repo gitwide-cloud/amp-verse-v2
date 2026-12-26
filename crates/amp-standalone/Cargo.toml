@@ -17,6 +17,7 @@ jni = "0.21"
 ndk-context = "0.1.1"
 
 [dev-dependencies]
+amp-remote={path="../engines/remote"}
 tempfile="3"
 amp-lab={path="../engines/lab"}
 amp-dj={path="../engines/dj"}

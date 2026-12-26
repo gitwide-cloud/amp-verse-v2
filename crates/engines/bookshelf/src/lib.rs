@@ -32,6 +32,9 @@ mod quicktime;
 mod scan;
 mod search;
 mod shelf;
+mod storage;
+#[cfg(target_os = "android")]
+pub use storage::set_book_tree;
 mod silence;
 mod transcript;
 const METHODS: &str = "organize_transfer organize_sources server_list download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
@@ -122,6 +125,11 @@ impl Engine for Bookshelf {
                         .split_whitespace()
                         .filter(|_| !cfg!(target_os = "android")),
                 )
+                .chain(
+                    "cleanup_preview cleanup_status cleanup_remove"
+                        .split_whitespace()
+                        .filter(|_| cfg!(any(test, target_os = "android"))),
+                )
                 .map(|name| {
                     if made_books::method(name) {
                         return made_books::spec(name);
@@ -199,6 +207,22 @@ impl Engine for Bookshelf {
                 Ok(Ok(v)) => Outcome::Ok(v),
                 Ok(Err(e)) => Outcome::Error(e),
                 Err(_) => Outcome::Error(fail(())),
+            };
+        }
+        #[cfg(any(test, target_os = "android"))]
+        if matches!(
+            r.method.as_str(),
+            "cleanup_preview" | "cleanup_status" | "cleanup_remove"
+        ) {
+            if !matches!(r.origin, Origin::LocalUi) {
+                return Outcome::error(
+                    ErrorCode::Denied,
+                    "Only this device can remove its own offline copies.",
+                );
+            }
+            return match self.paired.cleanup(c, &r.method, &r.params) {
+                Ok(v) => Outcome::Ok(v),
+                Err(e) => Outcome::Error(e),
             };
         }
         if matches!(
@@ -362,10 +386,15 @@ impl Bookshelf {
             if m == "remove_folder" {
                 return folders::remove(db, c, &path);
             }
-            let path = path.canonicalize().map_err(|_| bad())?;
-            if !path.is_dir() {
-                return Err(bad());
-            }
+            let path = storage::root(&path).map_err(|_| {
+                #[cfg(target_os = "android")]
+                return ApiError::new(
+                    ErrorCode::Denied,
+                    "Choose the books folder again with Browse to allow access.",
+                );
+                #[cfg(not(target_os = "android"))]
+                bad()
+            })?;
             folders::add(db, c, &path)?;
             let ctx = c.clone();
             let job = SystemTime::now()

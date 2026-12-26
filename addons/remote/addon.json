@@ -4,7 +4,7 @@
   "name": "Remote",
   "title": "REMOTE",
   "icon_letter": "R",
-  "version": "2.0.0-alpha.49",
+  "version": "2.0.0-alpha.50",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -18,9 +18,18 @@
   },
   "uses": {
     "library": "*",
-    "player": "*"
+    "player": "*",
+    "playlists": "*"
   },
   "exports": [
+    {
+      "name": "apply_control",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": ["server"]
+    },
     {
       "name": "control_status",
       "params": {
@@ -134,6 +143,30 @@
       "callers": []
     },
     {
+      "name": "discord.connect",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "discord.disconnect",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "discord.gateway_status",
+      "params": {
+        "type": "object"
+      },
+      "reply": {},
+      "callers": []
+    },
+    {
       "name": "discord.pair_code",
       "params": {
         "type": "object"
@@ -170,6 +203,14 @@
     {
       "name": "library.read",
       "why": "Look up tracks selected in AMP Verse."
+    },
+    {
+      "name": "playlists.read",
+      "why": "List and select public playlists from a paired device or permitted guest session."
+    },
+    {
+      "name": "player.read",
+      "why": "Show the queue and playback status on paired controllers."
     },
     {
       "name": "player.control",

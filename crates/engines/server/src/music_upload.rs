@@ -1,4 +1,5 @@
 //! Permanent song copies are deliberately separate from Genius' transient input.
+pub(super) mod blocks;
 use super::*;
 use rusqlite::{Connection as Database, OptionalExtension, params};
 use sha2::{Digest, Sha256};

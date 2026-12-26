@@ -1,5 +1,6 @@
 use super::*;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc::{Receiver, channel, error::TryRecvError};
 
 pub(super) struct Stream {
@@ -8,6 +9,8 @@ pub(super) struct Stream {
     pub duration: f64,
     pub rate: f64,
     rx: Receiver<(Vec<f32>, f64, usize)>,
+    _lease: Option<tokio::sync::oneshot::Sender<()>>,
+    interrupted: Arc<AtomicBool>,
     start: usize,
     end: usize,
     block: Vec<f32>,
@@ -64,6 +67,14 @@ impl Stream {
         Self::decode(request, Some(book), files, rate, None, Some(ctx.clone())).await
     }
     pub async fn open_server(ctx: &Ctx, id: String, seconds: f64) -> Result<Self, ApiError> {
+        Self::open_cached(ctx, id, seconds, paired::Cache::default()).await
+    }
+    pub async fn open_cached(
+        ctx: &Ctx,
+        id: String,
+        seconds: f64,
+        cache: paired::Cache,
+    ) -> Result<Self, ApiError> {
         if !(0.0..usize::MAX as f64 / RATE as f64).contains(&seconds) {
             return Err(bad());
         }
@@ -78,7 +89,7 @@ impl Stream {
         {
             return Self::decode(request, None, vec![(path.into(), seconds)], 1., None, None).await;
         }
-        let input = paired::Reader::open(ctx, &request.episode).await?;
+        let input = paired::Reader::open(ctx, &request.episode, cache).await?;
         Self::decode(request, None, Vec::new(), 1., Some(input), None).await
     }
     async fn decode(
@@ -86,11 +97,14 @@ impl Stream {
         book: Option<Arc<book::Book>>,
         files: Vec<(std::path::PathBuf, f64)>,
         rate: f64,
-        remote: Option<paired::Reader>,
+        mut remote: Option<paired::Reader>,
         ctx: Option<Ctx>,
     ) -> Result<Self, ApiError> {
         // Eight 4096-frame stereo blocks bound decoded read-ahead regardless of episode length.
         let (tx, mut rx) = channel(8);
+        let lease = remote.as_mut().map(paired::Reader::playback_lease);
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let decode_failed = interrupted.clone();
         let start = request.seconds;
         let first = (request.seconds * RATE as f64).round() as usize;
         let mut speech = book
@@ -129,7 +143,9 @@ impl Stream {
                         .map_err(|_| "Playback cancelled.".into())
                 };
                 if let Some(reader) = remote {
-                    let _ = decode::source_blocks(Box::new(reader), None, start, output);
+                    if decode::source_blocks(Box::new(reader), None, start, output).is_err() {
+                        decode_failed.store(true, Ordering::Release);
+                    }
                     return;
                 }
                 for (path, seconds) in files {
@@ -166,12 +182,17 @@ impl Stream {
             book,
             block,
             rx,
+            _lease: lease,
+            interrupted,
             cursor: 0,
             start: first,
             end,
         })
     }
 
+    pub(super) fn interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Acquire)
+    }
     pub fn position(&self) -> usize {
         self.start
             + ((self.end - self.start) as f64 * self.cursor as f64 / self.block.len() as f64)
@@ -187,5 +208,35 @@ impl Stream {
         }
         self.cursor += 2;
         Ok([self.block[self.cursor - 2], self.block[self.cursor - 1]])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn interrupted_network_audio_is_not_the_end_of_a_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(FakeCore::default());
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let wav = decode::tone();
+        core.replies.lock().unwrap().insert(
+            "library.download_path".into(),
+            Outcome::Ok(json!(wav.path())),
+        );
+        let id = format!("server:{}:fixture", "e".repeat(64));
+        let stream = Stream::open_server(&ctx, id.clone(), 0.).await.unwrap();
+        let m = Mixer {
+            ids: vec![id, "next".into()],
+            episode: Some(stream),
+            ..Default::default()
+        };
+        assert_eq!(m.stream_boundary().unwrap().1, 1);
+        m.episode
+            .as_ref()
+            .unwrap()
+            .interrupted
+            .store(true, Ordering::Release);
+        assert!(m.stream_boundary().is_none());
     }
 }
