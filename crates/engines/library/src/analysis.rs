@@ -472,7 +472,9 @@ impl LibraryEngine {
                 .ok_or_else(missing)?;
             (i, to)
         };
+        let previous_rating = self.index.rating(i).0.to_owned();
         let loc = &mut self.index.locations[i];
+        let moved = loc.relative != new;
         let path = loc.root.join(&new);
         let info = path.metadata().map_err(|_| missing())?;
         let track = &mut self.index.library.tracks[i];
@@ -503,17 +505,22 @@ impl LibraryEngine {
             cue_review::analyzed(ctx, &loc.id, &track.preparation)?;
         }
         self.index.docs[i] = search::document(track);
-        // Analysis updates a row in place. Keep page indices stable during a
-        // transfer; the page digest still changes when the new tags are read.
+        let id = loc.id.clone();
+        let state = state(&track.preparation);
+        if moved {
+            self.shared_order = None;
+        } else {
+            self.record_metadata(i, &previous_rating);
+        }
         ctx.announce(
             "library.changed",
             Changed {
                 added: vec![],
                 removed: vec![],
-                changed: vec![loc.id.clone()],
+                changed: vec![id.clone()],
             },
         );
-        Ok(json!({"id":loc.id,"path":path,"state":state(&track.preparation)}))
+        Ok(json!({"id":id,"path":path,"state":state}))
     }
 }
 

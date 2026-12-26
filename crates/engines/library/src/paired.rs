@@ -2,18 +2,33 @@ use super::*;
 use amp_search::{Doc, Matcher};
 use std::io::{BufRead, BufReader};
 
-// A page at the previous end rechecks policy and revision without transferring songs.
-async fn policy_changed(ctx: &Ctx, source: &str, revision: &str, total: u64) -> bool {
+// A page at the previous end rechecks policy and sends only authorized metadata changes.
+enum Probe {
+    Reset,
+    Wait,
+    Update(String, Value),
+}
+async fn probe(ctx: &Ctx, source: &str, revision: &str, total: u64) -> Probe {
     match ctx
         .ask(
             "server",
             "fetch_catalog",
-            json!({"source":source,"since":0,"catalog_offset":total,"catalog_revision":revision}),
+            json!({"source":source,"since":0,"catalog_offset":total,"catalog_revision":revision,"catalog_digest":catalog::DELTA}),
         )
         .await
     {
-        Outcome::Ok(page) => page["revision"] != revision,
-        Outcome::Error(e) => matches!(e.code, ErrorCode::Denied | ErrorCode::Busy),
+        Outcome::Ok(page) if page["revision"] == revision => Probe::Wait,
+        Outcome::Ok(mut page) => {
+            let Some(next) = page["revision"].as_str() else { return Probe::Reset };
+            let cursor = |s: &str| s.rsplit_once("-m").and_then(|(base, n)| n.parse::<u64>().ok().map(|n| (base.to_owned(), n)));
+            if let (Some((prev, a)), Some((base, b))) = (cursor(revision), cursor(next))
+                && prev == base && b > a && page["total"] == total && page["songs"].as_array().is_some_and(|rows| rows.len() <= 100) {
+                return Probe::Update(next.to_owned(), page["songs"].take());
+            }
+            Probe::Reset
+        }
+        Outcome::Error(e) if matches!(e.code, ErrorCode::Denied | ErrorCode::Busy) => Probe::Reset,
+        Outcome::Error(_) => Probe::Wait,
     }
 }
 
@@ -34,9 +49,43 @@ async fn policy_probe_detects_reassignment_and_revocation() {
             .lock()
             .unwrap()
             .insert("server.fetch_catalog".into(), reply);
-        assert_eq!(policy_changed(&ctx, "source", "r", 104).await, changed);
+        assert_eq!(
+            matches!(probe(&ctx, "source", "r", 104).await, Probe::Reset),
+            changed
+        );
     }
     assert_eq!(fake.calls.lock().unwrap()[0].params["catalog_offset"], 104);
+    let previous = "v-profile-1-m0";
+    for (next, update) in [("v-profile-1-m4", true), ("v-profile-2-m4", false)] {
+        fake.replies.lock().unwrap().insert(
+            "server.fetch_catalog".into(),
+            Outcome::Ok(json!({"revision":next,"total":104,"songs":[]})),
+        );
+        assert_eq!(
+            matches!(
+                probe(&ctx, "source", previous, 104).await,
+                Probe::Update(..)
+            ),
+            update
+        );
+    }
+}
+
+#[test]
+fn patches_reject_unknown_ids_before_mutating_rows() {
+    let row = |id: &str, title: &str| {
+        parse::<CatalogTrack>(json!({"id":id,"title":title,"size":5})).unwrap()
+    };
+    let mut paired = Paired::preview("a".into(), "Home".into(), vec![row("x", "old")]).unwrap();
+    let id = "server:a:x";
+    assert!(
+        paired
+            .patch(vec![row("x", "new"), row("private", "other")])
+            .is_err()
+    );
+    assert_eq!(paired.track(id).unwrap().title, "old");
+    assert_eq!(paired.patch(vec![row("x", "new")]).unwrap(), vec![id]);
+    assert_eq!(paired.track(id).unwrap().title, "new");
 }
 
 #[derive(Default)]
@@ -106,19 +155,43 @@ impl Paired {
             if selected.is_some_and(|s| !s.saved.contains_key(&track.id)) {
                 continue;
             }
-            self.docs.push(Doc::new(
-                &track.title,
-                track.artist.as_deref().unwrap_or_default(),
-                "",
-                "",
-                "",
-                track.bpm,
-                track.key.as_deref(),
-            ));
+            self.docs.push(Self::document(&track));
             self.ids.insert(track.id.clone(), self.tracks.len());
             self.tracks.push(track);
         }
         Ok(())
+    }
+    fn document(track: &CatalogTrack) -> Doc {
+        Doc::new(
+            &track.title,
+            track.artist.as_deref().unwrap_or_default(),
+            "",
+            "",
+            "",
+            track.bpm,
+            track.key.as_deref(),
+        )
+    }
+    pub(super) fn patch(&mut self, mut rows: Vec<CatalogTrack>) -> Result<Vec<String>, ApiError> {
+        let mut ids = Vec::new();
+        for track in &mut rows {
+            track.id = format!("server:{}:{}", self.source, track.id);
+            if !self.ids.contains_key(&track.id) {
+                return Err(failed());
+            }
+            ids.push(track.id.clone());
+        }
+        for track in rows {
+            let i = self.ids[&track.id];
+            if self.tracks[i].size != track.size
+                && let Some(local) = self.copies.remove(&track.id)
+            {
+                ids.push(local);
+            }
+            self.docs[i] = Self::document(&track);
+            self.tracks[i] = track;
+        }
+        Ok(ids)
     }
     pub(super) fn len(&self) -> usize {
         self.tracks.len()
@@ -496,7 +569,7 @@ impl LibraryEngine {
             let mut delays = [0, 2, 5, 15, 30].into_iter();
             let mut offline_published = false;
             loop {
-                let delay = delays.next().unwrap_or(120);
+                let delay = delays.next().unwrap_or(30);
                 tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
                 let Ok(source) = catalog::source(&ctx).await else {
                     continue;
@@ -508,10 +581,15 @@ impl LibraryEngine {
                 if let Err(error) = &sync {
                     // Older servers invalidate every page revision during analysis.
                     // Keep the authenticated preview only until the next page-one response.
-                    if error.code == ErrorCode::Busy {
+                    if error.code == ErrorCode::Busy
+                        && !ctx
+                            .data_dir()
+                            .join(format!("catalog-{source}.blocked"))
+                            .exists()
+                    {
                         continue;
                     }
-                    let denied = error.code == ErrorCode::Denied;
+                    let denied = matches!(error.code, ErrorCode::Denied | ErrorCode::Busy);
                     let failure = json!({"generation":generation,"source":source,"failed":true,"denied":denied});
                     ctx.ask("library", "publish_catalog", failure).await;
                     if denied {
@@ -564,16 +642,27 @@ impl LibraryEngine {
                     };
                     let Some(revision) = info["revision"]
                         .as_str()
-                        .filter(|r| r.contains("-profile-"))
+                        .filter(|r| r.contains("-profile-") || r.contains("-m"))
                     else {
                         break;
                     };
                     let Some(total) = info["total"].as_u64() else {
                         break;
                     };
+                    let mut revision = revision.to_owned();
                     loop {
-                        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
-                        if policy_changed(&ctx, remote_source, revision, total).await {
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        match probe(&ctx, remote_source, &revision, total).await {
+                            Probe::Wait => continue,
+                            Probe::Update(next, rows) => {
+                                if matches!(ctx.ask("library","publish_catalog",json!({"generation":generation,"source":remote_source,"patch":rows})).await,Outcome::Ok(Value::Bool(true))) {
+                                    revision = next;
+                                    continue;
+                                }
+                            }
+                            Probe::Reset => {}
+                        }
+                        {
                             let _ = std::fs::write(
                                 ctx.data_dir()
                                     .join(format!("catalog-{remote_source}.blocked")),

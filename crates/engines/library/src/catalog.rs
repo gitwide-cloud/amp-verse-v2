@@ -6,6 +6,83 @@ use std::{
 };
 
 pub(super) const SCANNING: &str = "scanning-";
+// The policy/order generation and the metadata cursor have independent lifetimes.
+// During paging the client pins the cursor, then catches up with a bounded delta.
+pub(super) const DELTA: &str = "metadata-delta-v1";
+#[derive(Default)]
+pub(super) struct Changes {
+    serial: u64,
+    rows: std::collections::VecDeque<usize>,
+}
+impl Changes {
+    pub(super) fn record(&mut self, row: usize) {
+        if self.rows.len() == 4096 {
+            self.rows.pop_front();
+        }
+        self.serial += 1;
+        self.rows.push_back(row);
+    }
+
+    pub(super) fn select(
+        &self,
+        revision: &mut String,
+        expected: Option<&str>,
+        delta: bool,
+        rows: &[usize],
+    ) -> Result<Option<Vec<usize>>, ApiError> {
+        let stale = || {
+            ApiError::new(
+                ErrorCode::Busy,
+                "The library changed. Restart catalog sync from the first page.",
+            )
+        };
+        let mut cursor = match expected {
+            Some(v) => v
+                .strip_prefix(revision.as_str())
+                .and_then(|v| v.strip_prefix("-m"))
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&n| n <= self.serial)
+                .ok_or_else(stale)?,
+            None => self.serial,
+        };
+        let mut patch = None;
+        if delta {
+            let count = usize::try_from(self.serial - cursor).map_err(|_| stale())?;
+            let start = self.rows.len().checked_sub(count).ok_or_else(stale)?;
+            let mut ids = Vec::new();
+            for &row in self.rows.range(start..) {
+                // Only rows in this exact authorized view can be returned.
+                if rows.binary_search(&row).is_ok() && !ids.contains(&row) {
+                    if ids.len() == 100 {
+                        break;
+                    }
+                    ids.push(row);
+                }
+                cursor += 1;
+            }
+            patch = Some(ids);
+        }
+        revision.push_str(&format!("-m{cursor}"));
+        Ok(patch)
+    }
+}
+
+#[test]
+fn delta_is_bounded_deduplicated_and_profile_scoped() {
+    let mut changes = Changes::default();
+    let visible: Vec<_> = (1..=101).collect();
+    for i in [0, 1].into_iter().chain(1..=101) {
+        changes.record(i);
+    }
+    let probe = |cursor| changes.select(&mut "view".to_owned(), Some(cursor), true, &visible);
+    let first = probe("view-m0").unwrap().unwrap();
+    assert_eq!(first, visible[..100]);
+    assert_eq!(probe("view-m102").unwrap(), Some(vec![101]));
+    assert_eq!(probe("view-m103").unwrap(), Some(vec![]));
+    assert!(probe("parent-m0").is_err());
+    assert!(probe("view-m104").is_err());
+}
+
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 // Resolve the local pin through Core even when the paired host is offline.
 pub(super) async fn source(ctx: &Ctx) -> Result<String, ApiError> {
@@ -60,7 +137,12 @@ pub(super) async fn sync_from(
         let mut page: CatalogPage = match ctx.ask("server", "fetch_catalog", request).await {
             Outcome::Ok(v) => serde_json::from_value(v).map_err(|_| failed())?,
             Outcome::Error(e) => {
-                if e.code == ErrorCode::Denied {
+                if e.code == ErrorCode::Denied
+                    || (e.code == ErrorCode::Busy
+                        && summary
+                            .as_ref()
+                            .is_some_and(|s| s.revision.contains("-profile-")))
+                {
                     let _ = std::fs::write(&blocked, []);
                 }
                 return Err(e);

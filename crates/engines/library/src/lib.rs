@@ -339,7 +339,17 @@ pub struct LibraryEngine {
     last_scan: Option<u64>,
 }
 impl LibraryEngine {
+    fn record_metadata(&mut self, i: usize, previous_rating: &str) {
+        if previous_rating != self.index.rating(i).0 {
+            // An edit can change visibility through album, artist or explicit tags.
+            self.shared_order = None;
+        } else if let Some(order) = &mut self.shared_order {
+            order.changes.record(i);
+        }
+    }
+
     fn dj_refresh(&mut self, i: usize, ctx: &Ctx) -> Result<(), ApiError> {
+        let previous_rating = self.index.rating(i).0.to_owned();
         let l = &self.index.locations[i];
         let id = l.id.clone();
         let track = &mut self.index.library.tracks[i];
@@ -361,7 +371,7 @@ impl LibraryEngine {
             });
         self.overrides.overlay(&id, track);
         self.index.docs[i] = search::document(track);
-        self.shared_order = None;
+        self.record_metadata(i, &previous_rating);
         ctx.announce(
             "library.changed",
             Changed {
@@ -694,6 +704,21 @@ impl LibraryEngine {
                     if self.catalog_preview.is_some() || self.catalog_denied {
                         self.replace_catalog(ctx, Default::default());
                     }
+                } else if let Some(rows) = p.get("patch") {
+                    if self.catalog_denied
+                        || self.catalog_preview.is_some()
+                        || p["source"] != self.paired.source
+                    {
+                        return Err(ratings::denied());
+                    }
+                    let ids = self.paired.patch(parse(rows.clone())?)?;
+                    if !ids.is_empty() {
+                        ctx.announce(
+                            "library.changed",
+                            json!({"changed":ids,"added":[],"removed":[]}),
+                        );
+                    }
+                    return Ok(Value::Bool(true));
                 } else if let Some(rows) = p.get("preview") {
                     if self.paired.is_empty() || self.catalog_preview.is_some() {
                         let source = catalog::source(ctx).await?;
@@ -852,7 +877,7 @@ impl LibraryEngine {
                     self.pending = None;
                     if result["revision"]
                         .as_str()
-                        .is_some_and(|rev| rev.contains("-profile-"))
+                        .is_some_and(|rev| rev.contains("-profile-") || rev.contains("-m"))
                     {
                         self.watch_catalog(
                             ctx,
@@ -1023,7 +1048,7 @@ impl LibraryEngine {
                 // until a fresh request picks up newly scanned tracks.
                 let scanning = self.scans.running();
                 let len = self.index.locations.len();
-                if expected.is_none()
+                if (expected.is_none() || digest.as_deref() == Some(catalog::DELTA))
                     && self.shared_order.as_ref().is_some_and(
                         |ratings::Order { id, len: n, .. }| {
                             *n != len || id.starts_with(catalog::SCANNING) != scanning
@@ -1036,6 +1061,7 @@ impl LibraryEngine {
                     id: revision,
                     rows,
                     filtered,
+                    changes,
                     ..
                 } = self.shared_order.get_or_insert_with(|| {
                     use std::hash::{BuildHasher, RandomState};
@@ -1044,6 +1070,7 @@ impl LibraryEngine {
                     let generation = format!("{prefix}{}", RandomState::new().hash_one(0_u64));
                     ratings::Order {
                         id: generation,
+                        changes: Default::default(),
                         filtered: HashMap::new(),
                         rows: (0..len)
                             .filter(|&i| self.index.privacy.shared(&self.index.locations[i]))
@@ -1066,16 +1093,14 @@ impl LibraryEngine {
                 } else {
                     rows
                 };
-                if expected.as_ref().is_some_and(|value| value != &revision) {
-                    return Err(ApiError::new(
-                        ErrorCode::Busy,
-                        "The library changed. Restart catalog sync from the first page.",
-                    ));
-                }
                 let total = rows.len();
+                let delta = digest.as_deref() == Some(catalog::DELTA);
+                let patch = changes.select(&mut revision, expected.as_deref(), delta, rows)?;
+                let selected = patch.as_deref().unwrap_or(rows);
+                let start = if delta { 0 } else { offset };
                 let mut songs = Vec::new();
                 let mut bytes = 0;
-                for &i in rows.iter().skip(offset).take(100) {
+                for &i in selected.iter().skip(start).take(100) {
                     let row = self.index.row(i);
                     let track = CatalogTrack {
                         rating: Some(row.rating),
@@ -1102,10 +1127,13 @@ impl LibraryEngine {
                     }
                     songs.push(track);
                 }
-                if songs.is_empty() && offset < total {
+                if delta && songs.len() != selected.len() {
+                    return Err(ApiError::new(ErrorCode::Busy, "Refresh the catalog."));
+                }
+                if !delta && songs.is_empty() && offset < total {
                     return Err(failed());
                 }
-                let next = offset + songs.len();
+                let next = if delta { total } else { offset + songs.len() };
                 let reused_digest = if let Some(candidate) = digest
                     && candidate == catalog::digest(&songs)?
                 {
@@ -1157,7 +1185,11 @@ impl LibraryEngine {
                     settings["skipped"] = json!(next);
                     ctx.settings().set(settings)?;
                     self.index.skipped = next;
-                    self.shared_order = None;
+                    if let Some(order) = &mut self.shared_order {
+                        for id in &changed {
+                            order.changes.record(self.index.lookup(id)?);
+                        }
+                    }
                     ctx.announce(
                         "library.changed",
                         json!({"ids":changed,"changed":changed,"added":[],"removed":[]}),

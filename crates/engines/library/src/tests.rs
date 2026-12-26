@@ -1181,6 +1181,15 @@ async fn reconcile_failed_retry_and_restart_preserve_completed_work() {
     }
     let updated = e.run(catalog(revision.clone()), &c).await.unwrap();
     assert_eq!(updated["revision"], revision);
+    let mut delta = catalog(revision.clone());
+    delta.params["offset"] = updated["total"].clone();
+    delta.params["digest"] = json!(crate::catalog::DELTA);
+    let patch = e.run(delta, &c).await.unwrap();
+    assert_ne!(patch["revision"], revision);
+    assert_eq!(patch["songs"].as_array().unwrap().len(), 1);
+    assert_eq!(patch["songs"][0]["id"], prior);
+    assert_eq!(patch["songs"][0]["bpm"], 124.);
+    assert!(patch["songs"][0].get("path").is_none());
     assert!(
         updated["songs"]
             .as_array()
