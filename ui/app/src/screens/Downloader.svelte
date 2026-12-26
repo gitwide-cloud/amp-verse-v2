@@ -21,10 +21,14 @@
   interface Recent { url: string, title: string, missing: number, total: number }
 
   const FORMATS = [['Original', 'Original'], ['MP3', 'MP3'], ['M4A', 'M4A']] as const
+  // The audio stream the source fetches (what comes in), separate from the format the file is saved in.
+  // "Best" lets the source pick its highest-quality audio. Sent as `stream` to downloader.download.
+  const STREAMS = [['best', 'Best'], ['opus', 'Opus'], ['m4a', 'M4A'], ['mp3', 'MP3']] as const
   const ACTIVE = new Set(['Queued', 'Downloading', 'Converting', 'Canceling'])
   const STEPS: [Wanted['step'], string][] = [['find', 'Find'], ['download', 'Download'], ['analyze', 'Analyze'], ['import', 'Import'], ['tag', 'Name, tag & sort'], ['done', 'In playlist']]
   const RECENT = 'amp.downloader.recent'
   const FORMAT = 'amp.downloader.format'
+  const STREAM = 'amp.downloader.stream'
 
   type Tab = 'link' | 'wanted'
   let tab: Tab = $state('link')
@@ -38,6 +42,7 @@
   let searched = $state('')
   let filter: 'all' | 'missing' | 'check' | 'have' = $state('all')
   let format = $state(read(FORMAT, 'Original'))
+  let stream = $state(read(STREAM, 'best'))
   const android = inApp() && /Android/i.test(navigator.userAgent)
   type Destination = 'downloads' | 'folder' | 'library' | 'lab'
   const destinations: Record<Destination,string> = {downloads:'Downloads',folder:'Choose folder…',library:'Library',lab:'Lab'}
@@ -188,9 +193,24 @@
     return () => clearInterval(t)
   })
   $effect(() => { keep(FORMAT, format) })
+  $effect(() => { keep(STREAM, stream) })
 
   let noteTimer: ReturnType<typeof setTimeout> | undefined
-  function say(t: string) { note = t; clearTimeout(noteTimer); noteTimer = setTimeout(() => (note = ''), 8000) }
+  function say(t: string) { note = t; clearTimeout(noteTimer); if (!/doesn't have permission/.test(t)) noteTimer = setTimeout(() => (note = ''), 8000) }
+  // "This add-on doesn't have permission: playlists.write" means Downloader was installed before it asked
+  // for that permission. Offer to switch it on here instead of sending the person to Manage add-ons.
+  const PERMISSION_NAMES: Record<string, string> = { 'playlists.write': 'make the playlists you import', 'library.write': 'add songs to your library' }
+  const missingPermission = $derived(note.match(/doesn't have permission: ([\w.]+)/)?.[1] ?? null)
+  let granting = $state(false)
+  async function allowPermission(permission: string) {
+    granting = true
+    try {
+      await call('addons', 'grant', { id: 'downloader', permission, on: true })
+      clearTimeout(noteTimer); note = ''
+      say('Allowed. Try again.')
+    } catch (e) { say((e as Error).message || 'Couldn\'t change that. Open Manage add-ons › Downloader to allow it.') }
+    granting = false
+  }
   const notYet = (e: unknown) => e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params', 'not_installed'].includes(e.code)
   const isLink = (s: string) => /^https:\/\//i.test(s.trim())
 
@@ -218,7 +238,7 @@
   }
   async function download(item: string, name: string) {
     try {
-      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format })
+      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format, ...(stream !== 'best' ? { stream } : {}) })
       started[item] = job
       poll()
     } catch (e) {
@@ -280,7 +300,12 @@
     <button role="tab" aria-selected={tab === 'wanted'} class:on={tab === 'wanted'} onclick={() => (tab = 'wanted')}>Wanted from Library{wanted?.length ? ` · ${wanted.length}` : ''}</button>
   </div>
 
-  {#if note}<p class="note" role="status">{note}</p>{/if}
+  {#if note && missingPermission}
+    <div class="note perm" role="status">
+      <span>Downloader needs your OK to {PERMISSION_NAMES[missingPermission] ?? missingPermission}.</span>
+      <button class="amp-btn small primary" disabled={granting} onclick={() => allowPermission(missingPermission)}>{granting ? 'Allowing…' : 'Allow'}</button>
+    </div>
+  {:else if note}<p class="note" role="status">{note}</p>{/if}
 
   {#if phase === 'loading'}<p class="dim">Loading sources…</p>
   {:else if phase === 'error'}<p class="dim">Couldn't reach the Downloader. <button class="link" onclick={load}>Try again</button></p>
@@ -411,7 +436,8 @@
       <aside class="side">
         <section class="panel" aria-labelledby="dls">
           <h2 id="dls">Downloads</h2>
-          <div class="kv"><span>Format</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
+          <div class="kv"><span title="The audio the source fetches. The saved file can still be another format.">Stream</span><span class="fmts" role="group" aria-label="Audio stream to fetch">{#each STREAMS as [id, name]}<Chip selected={stream === id} onclick={() => (stream = id)}>{name}</Chip>{/each}</span></div>
+          <div class="kv"><span title="The file type saved to your library.">Save as</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
           {#if inApp()}
             <div class="kv"><span>Save to</span><span class="fmts">
               {#each Object.keys(destinations).filter(k => k !== 'lab' || installed.engines.has('lab')) as key}
@@ -631,6 +657,7 @@
   .queue .bar { margin-top: 4px; flex: none; width: 100%; }
   .meta.ok { color: var(--amp-ok); } .meta.bad { color: var(--amp-danger-soft); } .meta.run { color: var(--amp-accent); }
   .recent li { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+  .note.perm { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
   .note { margin: 0; padding: 10px 12px; border-radius: var(--amp-radius); background: color-mix(in srgb, var(--amp-warn) 14%, transparent); color: var(--amp-warn-soft); font-size: 13px; }
   .dim { margin: 0; color: var(--amp-text-dim); font-size: 13px; }
   .fine { margin: 0; font-size: 12px; color: var(--amp-text-dim); }
