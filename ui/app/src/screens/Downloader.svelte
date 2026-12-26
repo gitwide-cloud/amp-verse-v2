@@ -21,10 +21,14 @@
   interface Recent { url: string, title: string, missing: number, total: number }
 
   const FORMATS = [['Original', 'Original'], ['MP3', 'MP3'], ['M4A', 'M4A']] as const
+  // The audio stream the source fetches (what comes in), separate from the format the file is saved in.
+  // "Best" lets the source pick its highest-quality audio. Sent as `stream` to downloader.download.
+  const STREAMS = [['best', 'Best'], ['opus', 'Opus'], ['m4a', 'M4A'], ['mp3', 'MP3']] as const
   const ACTIVE = new Set(['Queued', 'Downloading', 'Converting', 'Canceling'])
   const STEPS: [Wanted['step'], string][] = [['find', 'Find'], ['download', 'Download'], ['analyze', 'Analyze'], ['import', 'Import'], ['tag', 'Name, tag & sort'], ['done', 'In playlist']]
   const RECENT = 'amp.downloader.recent'
   const FORMAT = 'amp.downloader.format'
+  const STREAM = 'amp.downloader.stream'
 
   type Tab = 'link' | 'wanted'
   let tab: Tab = $state('link')
@@ -38,6 +42,7 @@
   let searched = $state('')
   let filter: 'all' | 'missing' | 'check' | 'have' = $state('all')
   let format = $state(read(FORMAT, 'Original'))
+  let stream = $state(read(STREAM, 'best'))
   const android = inApp() && /Android/i.test(navigator.userAgent)
   type Destination = 'downloads' | 'folder' | 'library' | 'lab'
   const destinations: Record<Destination,string> = {downloads:'Downloads',folder:'Choose folder…',library:'Library',lab:'Lab'}
@@ -188,6 +193,7 @@
     return () => clearInterval(t)
   })
   $effect(() => { keep(FORMAT, format) })
+  $effect(() => { keep(STREAM, stream) })
 
   let noteTimer: ReturnType<typeof setTimeout> | undefined
   function say(t: string) { note = t; clearTimeout(noteTimer); if (!/doesn't have permission/.test(t)) noteTimer = setTimeout(() => (note = ''), 8000) }
@@ -232,7 +238,7 @@
   }
   async function download(item: string, name: string) {
     try {
-      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format })
+      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format, ...(stream !== 'best' ? { stream } : {}) })
       started[item] = job
       poll()
     } catch (e) {
@@ -430,7 +436,8 @@
       <aside class="side">
         <section class="panel" aria-labelledby="dls">
           <h2 id="dls">Downloads</h2>
-          <div class="kv"><span>Format</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
+          <div class="kv"><span title="The audio the source fetches. The saved file can still be another format.">Stream</span><span class="fmts" role="group" aria-label="Audio stream to fetch">{#each STREAMS as [id, name]}<Chip selected={stream === id} onclick={() => (stream = id)}>{name}</Chip>{/each}</span></div>
+          <div class="kv"><span title="The file type saved to your library.">Save as</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
           {#if inApp()}
             <div class="kv"><span>Save to</span><span class="fmts">
               {#each Object.keys(destinations).filter(k => k !== 'lab' || installed.engines.has('lab')) as key}
