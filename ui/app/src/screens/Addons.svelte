@@ -106,9 +106,22 @@
   }
   function retry(a: AddonInfo) { run(a.id, 'Trying again…', () => call('addons', 'retry', { id: a.id })) }
   let grantBusy: string | null = $state(null)
-  async function grant(a: AddonInfo, permission: string, on: boolean) {
+  // Bookshelf's transcript sharing needs an explicit yes (the engine asks for confirm_transcript_sharing),
+  // and only on this device, not from the server's web page or a phone.
+  let confirmShare: AddonInfo | null = $state(null)
+  async function grant(a: AddonInfo, permission: string, on: boolean, confirmed = false) {
     grantBusy = permission
-    try { await call('addons', 'grant', { id: a.id, permission, on }); await load() } catch (e) { say((e as Error).message) }
+    try {
+      const r = await call<{ granted?: boolean, confirmation_required?: boolean } | null>('addons', 'grant',
+        { id: a.id, permission, on, ...(confirmed ? { confirm_transcript_sharing: true } : {}) })
+      if (on && r?.confirmation_required) confirmShare = a
+      else if (confirmed) say('Bookshelf will send episode transcripts to Podcasts.')
+      await load()
+    } catch (e) {
+      say(e instanceof EngineError && e.code === 'denied' && permission === 'podcasts.transcript'
+        ? 'Turn this on in AMP Verse on the computer Bookshelf runs on. It can\'t be changed from another device.'
+        : (e as Error).message)
+    }
     grantBusy = null
   }
 
@@ -414,6 +427,15 @@
     </div>
   {/if}
 </div>
+
+<Dialog open={!!confirmShare} title="Share transcripts with Podcasts?" onclose={() => (confirmShare = null)} width={480}>
+  <p>When Bookshelf transcribes a downloaded podcast episode, it will send the timed text to Podcasts. Podcasts uses it to find ad breaks and skip them.</p>
+  <p class="amp-help">You can turn this off at any time.</p>
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (confirmShare = null)}>Not now</button>
+    <button class="amp-btn primary" onclick={() => { const a = confirmShare!; confirmShare = null; void grant(a, 'podcasts.transcript', true, true) }}>Share transcripts</button>
+  {/snippet}
+</Dialog>
 
 <Dialog open={importing} title="Import an add-on" onclose={() => (importing = false)} width={520}>
   <p>Have an add-on package (.ampaddon) from someone? Type where the file is on {installed.edition === 'server' ? 'the server' : 'this computer'}. You'll see what it is and what it asks for before anything is installed.</p>
