@@ -780,7 +780,9 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
                             "lab" -> "filters"
                             "cast" -> "outputs"
                             "remote" -> "control_status"
-                            "podcasts", "bookshelf" -> "list"
+                            "podcasts" -> "list"
+                            // Listing an entire library here bypasses Binder paging and delays startup.
+                            "bookshelf" -> "settings"
                             "downloader" -> "providers"
                             else -> error("Unknown service")
                         }

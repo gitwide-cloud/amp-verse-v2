@@ -262,11 +262,9 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
                 tracks
                     .iter()
                     // Avoid touching every file on the NAS when browsing scanned books.
-                    // Legacy records predate the size hint. Detail and read still check live metadata.
-                    .filter_map(|t| t["bytes"]
-                        .as_u64()
-                        .or_else(|| description(t).ok()?["length"].as_u64()))
-                    .fold(0u64, u64::saturating_add)
+                    // Legacy records have no size hint. Detail and read still check live metadata.
+                    .try_fold(0u64, |total, t| total.checked_add(t["bytes"].as_u64()?))
+                    .unwrap_or_default()
             );
             books.push(book);
         }
@@ -812,6 +810,22 @@ impl Client {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+    #[test]
+    fn bookshelf_catalog_deadlines_cover_paged_reads() {
+        let methods = Bookshelf::default().manifest().methods;
+        for (name, ms) in [
+            ("list", 20_000),
+            ("share", 20_000),
+            ("issues", 20_000),
+            ("server_list", 120_000),
+        ] {
+            assert_eq!(
+                methods.iter().find(|m| m.name == name).unwrap().timeout_ms,
+                ms
+            );
+        }
+    }
+
     struct Fixture {
         db: Mutex<Connection>,
         offline: std::sync::atomic::AtomicBool,
@@ -960,6 +974,7 @@ mod tests {
         assert_eq!(resumed["book"]["seconds"], 9.0);
         let page = shelf.paired.list(&c).await.unwrap();
         assert_eq!(page["books"].as_array().unwrap().len(), 1);
+        assert_eq!(page["books"][0]["size"], 0); // Legacy row, no stored byte count.
         assert_eq!(page["books"][0]["offline"], "none");
         let server = "a".repeat(64);
         shelf.stop().await;

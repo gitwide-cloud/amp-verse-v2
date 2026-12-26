@@ -48,6 +48,8 @@ fn timeout_ms(id: &str, method: &str) -> u64 {
     {
         // Match the native Bookshelf budget for paged requests to a paired server.
         120000
+    } else if id == "bookshelf" && matches!(method, "list" | "issues" | "share") {
+        20_000
     } else if id == "bookshelf" && method == "add_made" {
         made_books::TIMEOUT_MS
     } else if id == "bookshelf" && method == "organize_transfer" {
@@ -508,7 +510,10 @@ fn bookshelf_paired_requests_have_the_native_deadline() {
         assert_eq!(timeout_ms("bookshelf", method), 120000);
         assert_eq!(timeout_ms("community.example.reader", method), 5000);
     }
-    assert_eq!(timeout_ms("bookshelf", "list"), 5000);
+    for method in ["list", "issues", "share"] {
+        assert_eq!(timeout_ms("bookshelf", method), 20_000);
+    }
+    assert_eq!(timeout_ms("bookshelf", "settings"), 5000);
 }
 
 #[tokio::test]
