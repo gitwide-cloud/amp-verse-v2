@@ -100,7 +100,7 @@
   const moreCount = $derived([f.genre.trim(), f.tag.trim(), f.bpmMin || f.bpmMax, f.energyMin || f.energyMax, f.keys.length].filter(Boolean).length)
   const filtersOn = $derived((device !== 'All devices' ? 1 : 0) + (analysisFilter !== 'any' ? 1 : 0) + moreCount)
   const filterParams = () => ({
-    ...(device !== 'All devices' ? { on: device } : {}), ...(analysisFilter !== 'any' ? { analysis: analysisFilter } : {}),
+    ...(device !== 'All devices' ? { device } : {}), ...(analysisFilter !== 'any' ? { analysis: analysisFilter } : {}),
     ...(f.genre.trim() ? { genre: f.genre.trim() } : {}), ...(f.tag.trim() ? { tag: f.tag.trim() } : {}),
     ...(numOr(f.bpmMin) !== null ? { bpm_min: numOr(f.bpmMin) } : {}), ...(numOr(f.bpmMax) !== null ? { bpm_max: numOr(f.bpmMax) } : {}),
     ...(numOr(f.energyMin) !== null ? { energy_min: numOr(f.energyMin) } : {}), ...(numOr(f.energyMax) !== null ? { energy_max: numOr(f.energyMax) } : {}),
@@ -158,7 +158,19 @@
   let first = true
   // Load straight away when the screen opens; wait for a pause while typing.
   $effect(() => { query; clearTimeout(typing); if (first) { first = false; void load() } else typing = setTimeout(load, 180) })
-  onMount(() => listen(['library.changed'], () => { load(); void loadOffline() }))
+  onMount(() => listen(['library.changed'], async ev => {
+    // A paired server's catalog arriving page by page: update the total and let background paging fetch the rest.
+    if ((ev.data as { catalog_append?: boolean })?.catalog_append && songs.length && !loadingMore) {
+      const mine = ticket
+      try {
+        const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: 1, ...filterParams() }), source.stats()])
+        if (mine === ticket) { total = page.total; stats = s; onstats?.(s) }
+      } catch { /* keep what's on screen during a reconnect */ }
+      return
+    }
+    void load()
+    void loadOffline()
+  }))
 
   // Songs from your server: keep a copy on this device for offline (library.download), one at a time.
   // Songs on this device: send a copy to your server (server.upload_song); the server analyses it.

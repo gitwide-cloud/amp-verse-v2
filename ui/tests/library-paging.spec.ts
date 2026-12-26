@@ -21,7 +21,7 @@ test('Library loads every page and filters by device and analysis', async ({ pag
     server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/library/songs')
-  await expect.poll(() => asked.filter(p => !p.on).map(p => p.offset)).toEqual(expect.arrayContaining([0, 1000, 2000]))
+  await expect.poll(() => asked.filter(p => !p.device).map(p => p.offset)).toEqual(expect.arrayContaining([0, 1000, 2000]))
   await expect(page.getByText(/Showing .* of 2,300/)).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Filters' }).click()
@@ -30,7 +30,7 @@ test('Library loads every page and filters by device and analysis', async ({ pag
   await dlg.getByRole('radio', { name: 'Analysed' }).check()
   await dlg.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByRole('button', { name: 'Filters, 2 on' })).toBeVisible()
-  expect(asked.at(-1)).toMatchObject({ on: 'OFFICECOMP', analysis: 'done' })
+  expect(asked.at(-1)).toMatchObject({ device: 'OFFICECOMP', analysis: 'done' })
   // Locally filtered too (this fake ignores the filters): s3 is on OFFICECOMP and analysed, s1 is not.
   await expect(page.getByText('Tone 3', { exact: true }).first()).toBeVisible()
   await expect(page.getByText('Tone 1', { exact: true })).toHaveCount(0)

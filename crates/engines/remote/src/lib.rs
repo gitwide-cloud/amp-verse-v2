@@ -552,6 +552,13 @@ impl Engine for Remote {
                 if name == "session_start" {
                     spec.timeout_ms = 20000;
                 }
+                // Client profile calls await Server's 130s signed round trip.
+                // Keep local server dispatch short so a blocked peer cannot stall authorization.
+                if profiles::METHODS.contains(&name)
+                    && !matches!(name, "profile_dispatch" | "share_register" | "share_check")
+                {
+                    spec.timeout_ms = 135_000;
+                }
                 if name == "share_items" {
                     spec.allowed.push(OriginKind::Engine);
                 }

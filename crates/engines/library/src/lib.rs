@@ -116,6 +116,15 @@ impl Default for Index {
     }
 }
 impl Index {
+    fn device_label(&self) -> &str {
+        self.label
+            .as_deref()
+            .unwrap_or(if cfg!(target_os = "android") {
+                "This phone"
+            } else {
+                "This PC"
+            })
+    }
     fn lookup_members(&self, method: &str, p: Value) -> Result<Value, ApiError> {
         let folder: Option<PathBuf> = parse(p["folder"].clone())?;
         let rows = self
@@ -218,13 +227,7 @@ impl Index {
                     .iter()
                     .any(|c| c.extensions.get("manual") == Some(&Value::Bool(true))),
             analysis: analysis::state(p),
-            on: vec![self.label.clone().unwrap_or_else(|| {
-                if cfg!(target_os = "android") {
-                    "This phone".into()
-                } else {
-                    "This PC".into()
-                }
-            })],
+            on: vec![self.device_label().to_owned()],
             art: loc.art.as_deref().map(str::to_owned),
             matched: Match::Exact,
             id: loc.id.clone(),
@@ -302,7 +305,7 @@ pub struct LibraryEngine {
     backup: client_backup::Worker,
     inbox: tokio::task::JoinSet<()>,
     paired: paired::Paired,
-    catalog_preview: bool,
+    catalog_preview: Option<String>,
     catalog_denied: bool,
     generation: u64,
     copy_generation: u64,
@@ -650,20 +653,37 @@ impl LibraryEngine {
                     if p["denied"] == true {
                         self.catalog_denied = true;
                     }
-                    if self.catalog_preview || self.catalog_denied {
+                    if self.catalog_preview.is_some() || self.catalog_denied {
                         self.replace_catalog(ctx, Default::default());
                     }
                 } else if let Some(rows) = p.get("preview") {
-                    if self.paired.is_empty() || self.catalog_preview {
+                    if self.paired.is_empty() || self.catalog_preview.is_some() {
                         let source = catalog::source(ctx).await?;
-                        if p["source"] == source {
+                        if p["source"] != source {
+                            return Ok(Value::Null);
+                        }
+                        let offset: usize = parse(p["offset"].clone())?;
+                        let revision: String = parse(p["revision"].clone())?;
+                        if offset == 0 {
                             let preview = paired::Paired::preview(
                                 source,
                                 parse(p["name"].clone())?,
                                 parse(rows.clone())?,
                             )?;
                             self.replace_catalog(ctx, preview);
-                            self.catalog_preview = true;
+                            self.catalog_preview = Some(revision);
+                        } else if self.catalog_preview.as_ref() == Some(&revision)
+                            && self.paired.source == source
+                            && self.paired.len() == offset
+                        {
+                            self.paired.append(parse(rows.clone())?, None)?;
+                            // Refresh on page two, then coalesce notifications for large libraries.
+                            if offset <= 100 || offset / 1000 != self.paired.len() / 1000 {
+                                ctx.announce(
+                                    "library.changed",
+                                    json!({"added":[],"removed":[],"changed":[],"catalog_append":true}),
+                                );
+                            }
                         }
                     }
                 } else if let Some(rx) = self.pending.as_mut()
@@ -1095,6 +1115,7 @@ impl LibraryEngine {
             }
             "songs" => {
                 let Songs {
+                    device,
                     skip,
                     query,
                     sort,
@@ -1103,6 +1124,12 @@ impl LibraryEngine {
                 } = parse(p)?;
                 if !(1..=1000).contains(&limit) {
                     return Err(bad());
+                }
+                if device
+                    .as_deref()
+                    .is_some_and(|d| d != self.index.device_label())
+                {
+                    return Ok(json!({"songs":[],"total":0,"did_you_mean":null}));
                 }
                 let (mut rows, did_you_mean) = search::indices(
                     &self.index.library,

@@ -550,6 +550,23 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn profile_deadlines_cover_server_calls_without_extending_internal_dispatch() {
+        let manifest = Remote::default().manifest();
+        let deadline = |name: &str| {
+            manifest
+                .methods
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap()
+                .timeout_ms
+        };
+        for name in ["profiles", "profile_create", "profile_link"] {
+            assert!(deadline(name) > 130_000);
+        }
+        assert_eq!(deadline("profile_dispatch"), 5000);
+    }
+
+    #[tokio::test]
     async fn new_controllers_are_restricted_until_admin_unlock() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = std::sync::Arc::new(FakeCore::default())
