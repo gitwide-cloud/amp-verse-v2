@@ -67,6 +67,17 @@
   let addon = $state(parse().addon)
   let waiting: number | null = $state(null)
   let menuOpen = $state(false)
+  // Desktop: the menu folds to a slim strip. DJ starts folded (it needs the width); each choice is remembered.
+  const foldKey = (r: Route) => `amp.nav.folded.${r === 'dj' ? 'dj' : 'other'}`
+  function readFold(r: Route): boolean {
+    try { const v = localStorage.getItem(foldKey(r)); return v == null ? r === 'dj' : v === '1' } catch { return r === 'dj' }
+  }
+  let folded = $state(readFold(parse().route))
+  $effect(() => { folded = readFold(route) })
+  function toggleFold() {
+    folded = !folded
+    try { localStorage.setItem(foldKey(route), folded ? '1' : '0') } catch { /* private mode */ }
+  }
   const here = $derived(route === 'addon'
     ? others.find(o => o.key === addon) ?? { ...catalog.addon, waiting: 'That add-on isn\'t installed.' }
     : catalog[route])
@@ -104,8 +115,19 @@
     </header>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
 
-    <nav id="main-nav" data-part="nav" aria-label="AMP Verse" class:open={menuOpen}>
-      <div class="brand" data-part="logo"><Logo title={here.title} /></div>
+    {#if folded}
+      <div class="rail" data-part="nav-rail">
+        <button class="unfold" aria-controls="main-nav" aria-expanded="false" aria-label="Show menu" title="Show menu" onclick={toggleFold}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        </button>
+      </div>
+    {/if}
+    <nav id="main-nav" data-part="nav" aria-label="AMP Verse" class:open={menuOpen} class:folded>
+      <div class="brand" data-part="logo"><Logo title={here.title} />
+        <button class="fold" aria-controls="main-nav" aria-expanded="true" aria-label="Hide menu" title="Hide menu" onclick={toggleFold}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
+        </button>
+      </div>
       {#each main as item}{@render link(item)}{/each}
       <div class="amp-label group">Add-ons</div>
       {#each addons as item (item.key ?? item.id)}{@render link(item)}{/each}
@@ -164,7 +186,14 @@
     display: flex; flex-direction: column; gap: 3px; position: sticky; top: 0; align-self: flex-start;
     min-height: calc(100vh - 74px); box-sizing: border-box;
   }
-  .brand { padding: 0 10px 18px; }
+  .brand { padding: 0 4px 18px 10px; display: flex; align-items: center; gap: 6px; }
+  .fold { margin-left: auto; }
+  .fold, .unfold { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--amp-text-muted); cursor: pointer; }
+  .fold:hover, .unfold:hover { background: var(--amp-raised-low); color: var(--amp-text); }
+  .fold svg, .unfold svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  nav.folded { display: none; }
+  .rail { flex: 0 0 48px; display: flex; justify-content: center; padding-top: calc(14px + var(--amp-safe-top)); background: var(--amp-panel); position: sticky; top: 0; align-self: flex-start; min-height: calc(100vh - 74px); box-sizing: border-box; }
+  .no-bar .rail { min-height: 100vh; }
   nav a {
     display: flex; justify-content: space-between; align-items: center; padding: 10px 12px;
     border-radius: var(--amp-radius); text-decoration: none; font-weight: 600; font-size: 15px; color: var(--amp-text-soft);
@@ -187,6 +216,8 @@
     .corner { display: none; }
     .shell { flex-direction: column; flex-wrap: nowrap; --amp-topbar-h: 54px; }
     .brand { display: none; }
+    .rail { display: none; }
+    nav.folded { display: flex; }
     .topbar {
       display: flex; align-items: center; gap: 12px; position: sticky; top: 0; z-index: 31; height: calc(var(--amp-topbar-h) + var(--amp-safe-top));
       box-sizing: border-box; padding: calc(10px + var(--amp-safe-top)) 14px 10px; background: var(--amp-panel); border-bottom: 1px solid var(--amp-line);
