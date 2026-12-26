@@ -105,6 +105,10 @@ async fn edit_play_and_learn() {
     assert_eq!(ids.len(), 2);
     call(&c, "add", json!({"id":id,"song_ids":ids})).await;
     core.replies.lock().unwrap().insert(
+        "library.ids_for_paths".into(),
+        Outcome::Ok(json!({"ids":ids})),
+    );
+    core.replies.lock().unwrap().insert(
         "library.songs_by_ids".into(),
         Outcome::Ok(json!({"songs":[{"id":ids[0]}],"missing":[]})),
     );
