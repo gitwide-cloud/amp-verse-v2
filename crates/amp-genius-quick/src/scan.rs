@@ -14,7 +14,7 @@ use symphonia::core::{
     meta::MetadataOptions,
     probe::Hint,
 };
-use symphonia::default::{get_codecs, get_probe};
+use symphonia::default::get_probe;
 
 fn decode(path: &Path, source: Box<dyn MediaSource>) -> Result<(Vec<f32>, usize), ApiError> {
     let stream = MediaSourceStream::new(source, Default::default());
@@ -36,7 +36,7 @@ fn decode(path: &Path, source: Box<dyn MediaSource>) -> Result<(Vec<f32>, usize)
         .format;
     let track = format.default_track().ok_or_else(failed)?;
     let id = track.id;
-    let mut decoder = get_codecs()
+    let mut decoder = amp_pcm::codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|_| failed())?;
     let mut mono = Vec::new();

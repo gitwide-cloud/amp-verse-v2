@@ -48,7 +48,7 @@ pub(super) fn provider() -> Arc<tokio_rustls::rustls::crypto::CryptoProvider> {
 }
 
 pub(super) const NAME: &str = "ampverse.local";
-const MAX_LINE: usize = 1024 * 1024;
+const MAX_LINE: usize = 1536 * 1024; // A 1 MiB source chunk expands in base64.
 const MAX_CONNECTIONS: usize = 32;
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const ROUNDTRIP: Duration = Duration::from_secs(125);

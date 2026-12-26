@@ -80,8 +80,15 @@ pub struct Export {
     pub path: String,
 }
 #[derive(Deserialize, Serialize, TS)]
+pub struct CopyShared {
+    pub id: String,
+    pub from_profile: String,
+}
+#[derive(Deserialize, Serialize, TS)]
 pub struct Play {
     pub id: String,
+    #[ts(optional)]
+    pub as_profile: Option<String>,
     #[ts(optional)]
     pub shuffle: Option<bool>,
 }

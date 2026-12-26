@@ -262,7 +262,7 @@ async fn api(State(view): State<Arc<View>>, h: HeaderMap, upgrade: WebSocketUpgr
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade
-        .max_message_size(1024 * 1024)
+        .max_message_size(1536 * 1024) // A 1 MiB source chunk expands in base64.
         .on_upgrade(move |socket| async move {
             let mut lifetime = view.lifetime.clone();
             tokio::select! {

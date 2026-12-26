@@ -27,6 +27,8 @@ pub struct Completion {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
     #[serde(default)]
+    pub audio_stream: crate::AudioStream,
+    #[serde(default)]
     pub direct: bool,
     pub destination: Option<crate::Destination>,
     pub folder: Option<String>,
@@ -51,6 +53,8 @@ pub struct Failure {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default)]
+    pub stream: Option<String>,
     #[serde(default = "transfer_id")]
     pub transfer_id: String,
     #[serde(default)]
@@ -151,6 +155,7 @@ impl Queue {
                     }
                 }
                 crate::Job {
+                    stream: r.stream.clone(),
                     transfer_id: r.transfer_id.clone(),
                     destination: r.spec.destination,
                     folder: r.spec.folder.clone(),
@@ -193,7 +198,15 @@ impl Queue {
             .find(|i| i.record.id == u64::from(job))?
             .record
             .spec;
-        if spec.destination != Some(crate::Destination::Library) || spec.urls.len() != 1 {
+        if !matches!(
+            spec.destination,
+            Some(
+                crate::Destination::Library
+                    | crate::Destination::Folder
+                    | crate::Destination::Downloads
+            )
+        ) || spec.urls.len() != 1
+        {
             return None;
         }
         use sha2::{Digest, Sha256};
@@ -295,6 +308,7 @@ impl Queue {
         };
         inner.items.push(Item {
             record: Record {
+                stream: None,
                 transfer_id: transfer_id(),
                 completions: Vec::new(),
                 id,
@@ -498,6 +512,8 @@ impl Queue {
         let spec = record.spec;
         let errors = Arc::new(Mutex::new(Vec::new()));
         let opts = Options {
+            input_container: Default::default(),
+            audio_stream: spec.audio_stream,
             completed: Some(completed.clone()),
             errors: Some(errors.clone()),
             quiet: true,
@@ -573,6 +589,7 @@ impl Queue {
                 }
             };
             self.update(record.id, |r| {
+                r.stream = opts.input_container.get().cloned();
                 r.done = index + 1;
                 r.failed += failed;
                 r.files = completed.lock().map(|f| f.clone()).unwrap_or_default();

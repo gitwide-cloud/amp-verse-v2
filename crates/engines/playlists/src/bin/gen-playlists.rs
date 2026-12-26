@@ -18,6 +18,7 @@ fn main() {
         Preview::decl(&cfg),
         Import::decl(&cfg),
         Export::decl(&cfg),
+        CopyShared::decl(&cfg),
         Play::decl(&cfg),
         RecordPlay::decl(&cfg),
         Summary::decl(&cfg),
