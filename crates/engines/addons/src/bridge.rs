@@ -422,6 +422,16 @@ pub(crate) async fn connect_package(
 /// Quick failures in a row before an add-on is left unavailable.
 const RESTARTS: u32 = 5;
 
+// The standalone server only has its local shelf. Asking the add-on for a
+// second one would call back into Server while it may be waiting for share.
+fn local_shelf_reply(core: &Core, id: &str, method: &str, params: &Value) -> Option<Outcome> {
+    (core.is_server_profile()
+        && id == "bookshelf"
+        && method == "server_list"
+        && params["as_profile"].is_null())
+    .then_some(Outcome::Ok(Value::Null))
+}
+
 async fn serve(
     core: &Core,
     id: &EngineId,
@@ -433,6 +443,7 @@ async fn serve(
     let mut sequence = 0;
     let mut serial = 0u64;
     let mut pending: Option<oneshot::Sender<Outcome>> = None;
+    let mut shelf: Option<(Request, shelf_pages::Reader)> = None;
     let mut incoming = tokio::task::JoinSet::new();
     let mut events = core.subscribe();
     let mut topics = BTreeSet::new();
@@ -449,20 +460,40 @@ async fn serve(
             }
             call=calls.recv(),if pending.is_none()=>{
                 let Some((mut req,reply))=call else{break};
+                if let Some(result) = local_shelf_reply(core, id.as_str(), &req.method, &req.params) {
+                    let _ = reply.send(result);
+                    continue;
+                }
                 serial+=1;
                 req.id=serial;
+                if id.as_str()=="bookshelf" && shelf_pages::supported(&req) && req.params.is_object(){
+                    req.params[shelf_pages::ENABLE]=serde_json::json!(true);
+                    shelf=Some((req.clone(),shelf_pages::Reader::default()));
+                }
                 deadline.as_mut().reset(tokio::time::Instant::now()+Duration::from_millis(timeout_ms(id.as_str(),&req.method)));
                 pending=Some(reply);
                 send(&mut process.input,&Envelope::Request(req)).await?;
             }
             _=&mut deadline,if pending.is_some()=>{
+                shelf=None;
                 if let Some(reply)=pending.take(){
                     let _=reply.send(Outcome::error(ErrorCode::Timeout,"Request timed out."));
                 }
             }
             frame=process.output.receive()=>match frame? {
                 Envelope::Reply(reply) if reply.id==serial && serial!=0=>{
-                    if let Some(target)=pending.take(){let _=target.send(reply.outcome);}
+                    let outcome=if let Some((request,reader))=shelf.as_mut(){
+                        match reader.accept(request,reply){
+                            Some(shelf_pages::Step::Next(next))=>{
+                                send(&mut process.input,&Envelope::Request(next)).await?;
+                                continue;
+                            }
+                            Some(shelf_pages::Step::Done(result))=>result,
+                            None=>Outcome::error(ErrorCode::Failed,"Bookshelf sent an invalid page. Refresh the shelf."),
+                        }
+                    }else{reply.outcome};
+                    shelf=None;
+                    if let Some(target)=pending.take(){let _=target.send(outcome);}
                 }
                 Envelope::Reply(reply) if reply.id<serial && reply.id!=0=>continue,
                 Envelope::Announcement(a) if &a.engine==id && official_topics(id.as_str()).contains(&a.topic.as_str())=>{
@@ -502,6 +533,31 @@ async fn serve(
         }
     }
     Ok(())
+}
+
+#[test]
+fn only_server_hosts_skip_the_redundant_remote_shelf() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Core::with_host(dir.path().into(), Edition::Server, true).unwrap();
+    let client = Core::with_host(dir.path().into(), Edition::Server, false).unwrap();
+    let get = |c: &Core, id, m| local_shelf_reply(c, id, m, &Value::Null);
+    assert!(matches!(
+        get(&server, "bookshelf", "server_list"),
+        Some(Outcome::Ok(Value::Null))
+    ));
+    assert!(get(&client, "bookshelf", "server_list").is_none());
+    assert!(get(&server, "bookshelf", "list").is_none());
+    assert!(get(&server, "bookshelf", "share").is_none());
+    assert!(get(&server, "other", "server_list").is_none());
+    assert!(
+        local_shelf_reply(
+            &server,
+            "bookshelf",
+            "server_list",
+            &serde_json::json!({"as_profile":"other"})
+        )
+        .is_none()
+    );
 }
 
 #[test]

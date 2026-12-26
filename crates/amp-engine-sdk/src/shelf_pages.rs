@@ -1,4 +1,4 @@
-//! Private Bookshelf Binder framing. The host returns one normal reply to the UI.
+//! Private Bookshelf Binder and standalone pipe framing. The host returns one normal reply to the UI.
 use super::*;
 use serde_json::json;
 
