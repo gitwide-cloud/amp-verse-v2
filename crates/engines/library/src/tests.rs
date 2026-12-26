@@ -1478,7 +1478,13 @@ async fn watched_download_registers_once_only_in_a_music_folder() {
     assert_eq!(engine.index.locations.len(), 1);
     assert_eq!(
         first["id"],
-        data::song_registry::legacy_id(&folder.join("tone.wav").to_string_lossy())
+        data::song_registry::legacy_id(
+            &folder
+                .canonicalize()
+                .unwrap()
+                .join("tone.wav")
+                .to_string_lossy()
+        )
     );
 }
 
