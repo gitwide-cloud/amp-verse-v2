@@ -816,6 +816,7 @@ async fn podcast_handoff_rejects_wrong_sender_changed_file_and_stale_cues() {
     assert!(p.run(req(sender, params), &ctx).await.is_err());
 }
 
+#[cfg(test)]
 #[tokio::test]
 async fn profile_positions_do_not_overwrite_the_viewer() {
     let dir = tempfile::tempdir().unwrap();
