@@ -21,7 +21,7 @@
   import SkipSwitch from '../components/SkipSwitch.svelte'
   import VisibilityDots from '../components/VisibilityDots.svelte'
   import { onMount } from 'svelte'
-  import { Chip, EnergyBars, Icon, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
+  import { Chip, EnergyBars, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import Visibility from '../components/partners/Visibility.svelte'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
   import { LEVELS, type Visibility as Level } from '../lib/partners'
@@ -39,7 +39,7 @@
   } from '../lib/library'
 
   interface Source {
-    songs: (q: { query: string, offset: number, limit: number, device?: string }) => Promise<SongPage>
+    songs: (q: { query: string, offset: number, limit: number } & Record<string, unknown>) => Promise<SongPage>
     stats: () => Promise<LibraryStats>
   }
   const engine: Source = {
@@ -52,7 +52,8 @@
   interface Props { source?: Source, onstats?: (s: LibraryStats) => void }
   let { source = engine, onstats }: Props = $props()
 
-  const PAGE = 200
+  // Rows are database entries, not files (files load on demand), so the whole library is fetched in pages in the background.
+  const PAGE = 1000
   let query = $state('')
   let device = $state('All devices')
   let songs: SongRow[] = $state((remembered?.songs as SongRow[]) ?? [])
@@ -68,77 +69,103 @@
   onMount(() => afterStage(() => (opened = true)))
   let problem = $state('')
 
-  let locations = $state<string[]>([])
-  const devices = $derived([...new Set(['All devices', ...locations, ...songs.flatMap(s => s.on), device])])
-  let paging = $state(false)
-  let pageError = $state(false)
-  let loadedQuery = $state('')
-  let loadedDevice = $state('All devices')
-  const pageParams = (offset: number) => ({ query, offset, limit: PAGE, ...(device === 'All devices' ? {} : { device }) })
-  async function more() {
-    if (paging || songs.length >= total || query !== loadedQuery || device !== loadedDevice) return
-    const mine = ticket
-    paging = true
-    try {
-      const page = await source.songs(pageParams(songs.length))
-      if (mine !== ticket) return
-      const ids = new Set(songs.map(s => s.id))
-      const next = page.songs.filter(s => !ids.has(s.id))
-      pageError = !next.length && page.total > songs.length
-      songs = [...songs, ...next]
-      total = page.total
-    } catch {
-      if (mine === ticket) pageError = true
-    } finally {
-      if (mine === ticket) paging = false
-    }
+  // Filters (☰ funnel next to the search). The server filters too when it knows `on` / `analysis`;
+  // older servers ignore them, so the list is filtered here as well.
+  type AnalysisFilter = 'any' | 'waiting' | 'done' | 'failed'
+  let analysisFilter: AnalysisFilter = $state('any')
+  let filterOpen = $state(false)
+  let seenDevices = $state(new Set<string>())
+  $effect(() => { const add = songs.flatMap(s => s.on).filter(d => !seenDevices.has(d)); if (add.length) seenDevices = new Set([...seenDevices, ...add]) })
+  const devices = $derived(['All devices', ...seenDevices])
+  const doneStates = new Set(['done', 'yours', 'new_cues'])
+  const analysisOk = (a: string) => analysisFilter === 'any' || (analysisFilter === 'done' ? doneStates.has(a) : analysisFilter === 'waiting' ? (a === 'waiting' || a === 'running') : a === 'failed')
+  // Tag and analysis filters. Empty means off.
+  interface More { genre: string, tag: string, bpmMin: string, bpmMax: string, energyMin: string, energyMax: string, keys: string[] }
+  const NO_MORE: More = { genre: '', tag: '', bpmMin: '', bpmMax: '', energyMin: '', energyMax: '', keys: [] }
+  let f: More = $state({ ...NO_MORE })
+  const numOr = (v: string) => (v.trim() === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+  const has = (hay: (string | null | undefined)[], needle: string) => { const n = needle.trim().toLowerCase(); return !n || hay.some(h => h?.toLowerCase().includes(n)) }
+  const inRange = (v: number | null, lo: string, hi: string) => {
+    const a = numOr(lo), b = numOr(hi)
+    if (a === null && b === null) return true
+    return v !== null && (a === null || v >= a) && (b === null || v <= b)
   }
-  function watchEnd(node: HTMLElement) {
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(e => e.isIntersecting) && !pageError) void more()
-    }, { rootMargin: '300px' })
-    observer.observe(node)
-    return { destroy: () => observer.disconnect() }
-  }
-  const shown = $derived(device === 'All devices' ? songs : songs.filter(s => s.on.includes(device)))
+  const moreOk = (s: SongRow) =>
+    inRange(s.bpm, f.bpmMin, f.bpmMax) && inRange(s.energy, f.energyMin, f.energyMax)
+    && (!f.keys.length || (!!s.key && f.keys.includes(s.key)))
+    // Genre and tags only narrow locally when the server sent them; otherwise the server filters (issue 313).
+    && (!f.genre.trim() || s.genre === undefined || has([s.genre], f.genre))
+    && (!f.tag.trim() || (s.album === undefined && s.year === undefined) || has([s.title, s.artist, s.album, s.year, s.genre], f.tag))
+  const shown = $derived(songs.filter(s => (device === 'All devices' || s.on.includes(device)) && analysisOk(String(s.analysis)) && moreOk(s)))
+  const moreCount = $derived([f.genre.trim(), f.tag.trim(), f.bpmMin || f.bpmMax, f.energyMin || f.energyMax, f.keys.length].filter(Boolean).length)
+  const filtersOn = $derived((device !== 'All devices' ? 1 : 0) + (analysisFilter !== 'any' ? 1 : 0) + moreCount)
+  const filterParams = () => ({
+    ...(device !== 'All devices' ? { device } : {}), ...(analysisFilter !== 'any' ? { analysis: analysisFilter } : {}),
+    ...(f.genre.trim() ? { genre: f.genre.trim() } : {}), ...(f.tag.trim() ? { tag: f.tag.trim() } : {}),
+    ...(numOr(f.bpmMin) !== null ? { bpm_min: numOr(f.bpmMin) } : {}), ...(numOr(f.bpmMax) !== null ? { bpm_max: numOr(f.bpmMax) } : {}),
+    ...(numOr(f.energyMin) !== null ? { energy_min: numOr(f.energyMin) } : {}), ...(numOr(f.energyMax) !== null ? { energy_max: numOr(f.energyMax) } : {}),
+    ...(f.keys.length ? { keys: [...f.keys] } : {}),
+  })
+  const CAMELOT = Array.from({ length: 12 }, (_, i) => [`${i + 1}A`, `${i + 1}B`]).flat()
+  const toggleKey = (k: string) => { f.keys = f.keys.includes(k) ? f.keys.filter(x => x !== k) : [...f.keys, k] }
+  let refilter: ReturnType<typeof setTimeout>
+  const applyMore = () => { clearTimeout(refilter); refilter = setTimeout(() => void load(), 300) }
   const selected = $derived(shown.find(s => s.id === selectedId) ?? shown[0])
 
   let ticket = 0
   async function load() {
     const mine = ++ticket
-    paging = true
-    pageError = false
-    const requested = pageParams(0)
     try {
-      const [page, s] = await Promise.all([source.songs(requested), source.stats()])
-      if (mine !== ticket || requested.query !== query || (requested.device ?? 'All devices') !== device) return
-      loadedQuery = query
-      loadedDevice = device
-      if (!query && !requested.device) locations = [...new Set(page.songs.flatMap(s => s.on))]
+      const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: PAGE, ...filterParams() }), source.stats()])
+      if (mine !== ticket) return
       songs = page.songs; total = page.total; didYouMean = page.did_you_mean ?? null; stats = s; status = 'ready'
-      if (!query && !requested.device) remembered = { songs: page.songs, total: page.total, stats: s }
+      if (!query && !filtersOn) remembered = { songs: page.songs, total: page.total, stats: s }
       onstats?.(s)
     } catch (e) {
       if (mine !== ticket) return
       if (e instanceof EngineError && e.missing) status = 'missing'
       else { status = 'error'; problem = e instanceof Error ? e.message : String(e) }
-    } finally {
-      if (mine === ticket) paging = false
     }
+  }
+
+  // Scrolling near the end loads the next page.
+  let loadingMore = $state(false)
+  async function more() {
+    if (loadingMore || status !== 'ready' || songs.length >= total) return
+    const mine = ticket; loadingMore = true
+    try {
+      const page = await source.songs({ query, offset: songs.length, limit: PAGE, ...filterParams() })
+      if (mine !== ticket) return
+      const have = new Set(songs.map(x => x.id))
+      songs = [...songs, ...page.songs.filter(x => !have.has(x.id))]; total = page.total
+    } catch { /* the next scroll tries again */ }
+    finally { loadingMore = false }
+  }
+  function nearEnd(node: HTMLElement) {
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) void more() }, { rootMargin: '600px' })
+    io.observe(node)
+    return { destroy: () => io.disconnect() }
+  }
+  // Keep fetching until the whole library (or the whole search result) is here.
+  $effect(() => { if (status === 'ready' && songs.length < total && !loadingMore) void more() })
+  function setFilter(next: { device?: string, analysis?: AnalysisFilter }) {
+    if (next.device !== undefined) device = next.device
+    if (next.analysis !== undefined) analysisFilter = next.analysis
+    void load()
   }
 
   let typing: ReturnType<typeof setTimeout>
   let first = true
   // Load straight away when the screen opens; wait for a pause while typing.
-  $effect(() => { query; device; clearTimeout(typing); if (first) { first = false; void load() } else typing = setTimeout(load, 180) })
+  $effect(() => { query; clearTimeout(typing); if (first) { first = false; void load() } else typing = setTimeout(load, 180) })
   onMount(() => listen(['library.changed'], async ev => {
-    // Appending server rows preserves the order of the unfiltered list.
-    if ((ev.data as { catalog_append?: boolean })?.catalog_append && !query && songs.length && !paging) {
+    // A paired server's catalog arriving page by page: update the total and let background paging fetch the rest.
+    if ((ev.data as { catalog_append?: boolean })?.catalog_append && songs.length && !loadingMore) {
       const mine = ticket
       try {
-        const [page, s] = await Promise.all([source.songs({ ...pageParams(0), limit: 1 }), source.stats()])
-        if (mine === ticket && !paging) { total = page.total; stats = s; onstats?.(s) }
-      } catch { /* Keep the current page available during a reconnect. */ }
+        const [page, s] = await Promise.all([source.songs({ query, offset: 0, limit: 1, ...filterParams() }), source.stats()])
+        if (mine === ticket) { total = page.total; stats = s; onstats?.(s) }
+      } catch { /* keep what's on screen during a reconnect */ }
       return
     }
     void load()
@@ -364,21 +391,29 @@
   ] as (MenuItem | null)[]).filter((x): x is MenuItem => !!x)
   const subtitle = (s: SongRow) => [s.artist, s.bpm && `${Math.round(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')
   const art = (s: SongRow) => s.art ? `center/cover url("${s.art}")` : tileColor(s.id)
+  const ANALYSIS_FILTERS: { id: AnalysisFilter, name: string }[] = [
+    { id: 'any', name: 'Any' }, { id: 'done', name: 'Analysed' }, { id: 'waiting', name: 'Waiting' }, { id: 'failed', name: 'Failed' },
+  ]
   const padColors = ['#ef4444', '#f59e0b', '#facc15', '#3ddc84', '#22d3ee', '#3b82f6', '#a78bfa', '#f472b6']
 </script>
 
 <main>
   <div class="bar">
     <SearchField bind:value={query} placeholder="Search songs, artists, playlists" label="Search the library" />
+    <span class="filter-btn"><IconButton icon="filter" label={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'} tone={filtersOn ? 'accent' : 'raised'} onclick={() => (filterOpen = true)} />{#if filtersOn}<span class="fcount" aria-hidden="true">{filtersOn}</span>{/if}</span>
     <MenuButton label="Add music and import" title="Add music" subtitle="To the library on every device"
       swatch="var(--amp-accent)" items={addItems} />
   </div>
 
-  {#if devices.length > 1}
-    <div class="chips" role="group" aria-label="Show music from">
-      {#each devices as d}
-        <Chip selected={device === d} dot={d === 'All devices' ? undefined : 'var(--amp-ok)'} onclick={() => (device = d)}>{d}</Chip>
-      {/each}
+  {#if filtersOn}
+    <div class="chips" role="group" aria-label="Filters on">
+      {#if device !== 'All devices'}<Chip selected dot="var(--amp-ok)" onclick={() => setFilter({ device: 'All devices' })}>{device} ✕</Chip>{/if}
+      {#if analysisFilter !== 'any'}<Chip selected onclick={() => setFilter({ analysis: 'any' })}>{ANALYSIS_FILTERS.find(a => a.id === analysisFilter)?.name} ✕</Chip>{/if}
+      {#if f.genre.trim()}<Chip selected onclick={() => { f.genre = ''; void load() }}>Genre: {f.genre} ✕</Chip>{/if}
+      {#if f.tag.trim()}<Chip selected onclick={() => { f.tag = ''; void load() }}>Tags: {f.tag} ✕</Chip>{/if}
+      {#if f.bpmMin || f.bpmMax}<Chip selected onclick={() => { f.bpmMin = ''; f.bpmMax = ''; void load() }}>BPM {f.bpmMin || '…'}–{f.bpmMax || '…'} ✕</Chip>{/if}
+      {#if f.energyMin || f.energyMax}<Chip selected onclick={() => { f.energyMin = ''; f.energyMax = ''; void load() }}>Energy {f.energyMin || '…'}–{f.energyMax || '…'} ✕</Chip>{/if}
+      {#if f.keys.length}<Chip selected onclick={() => { f.keys = []; void load() }}>Key {f.keys.join(', ')} ✕</Chip>{/if}
     </div>
   {/if}
 
@@ -448,12 +483,7 @@
           {/each}
         </tbody>
       </table>
-      {#if opened && total > songs.length}
-        <div class="more" use:watchEnd>
-          <span role="status">{pageError ? 'Couldn’t load more songs.' : `Showing ${songs.length.toLocaleString()} of ${total.toLocaleString()}`}</span>
-          <button class="amp-btn" disabled={paging} onclick={() => pageError ? load() : more()}>{paging ? 'Loading…' : pageError ? 'Refresh list' : 'Load more'}</button>
-        </div>
-      {/if}
+      {#if total > songs.length}<div class="more" use:nearEnd>{loadingMore ? 'Loading more…' : `Showing ${songs.length.toLocaleString()} of ${total.toLocaleString()}`}{#if !loadingMore} · <button class="link" onclick={() => more()}>Load more</button>{/if}</div>{/if}
     </div>
   {/if}
   {#if picking}
@@ -556,9 +586,53 @@
   {#snippet actions()}<button class="amp-btn primary" onclick={() => (colsHelp = false)}>Got it</button>{/snippet}
 </Dialog>
 
+<Dialog open={filterOpen} title="Filter songs" onclose={() => (filterOpen = false)}>
+  <fieldset class="fset"><legend>Show music from</legend>
+    {#each devices as d (d)}<label class="fopt"><input type="radio" name="f-device" checked={device === d} onchange={() => setFilter({ device: d })} /> {d}</label>{/each}
+  </fieldset>
+  <div class="fgrid">
+    <label class="ffield"><span>Genre</span><input class="amp-field" bind:value={f.genre} oninput={applyMore} placeholder="House, Techno…" /></label>
+    <label class="ffield"><span>Tags</span><input class="amp-field" bind:value={f.tag} oninput={applyMore} placeholder="Album, year, comment…" /></label>
+    <fieldset class="frange"><legend>BPM</legend>
+      <input class="amp-field" inputmode="decimal" aria-label="BPM from" placeholder="from" bind:value={f.bpmMin} oninput={applyMore} />
+      <span aria-hidden="true">–</span>
+      <input class="amp-field" inputmode="decimal" aria-label="BPM to" placeholder="to" bind:value={f.bpmMax} oninput={applyMore} /></fieldset>
+    <fieldset class="frange"><legend>Energy (1–10)</legend>
+      <input class="amp-field" inputmode="numeric" aria-label="Energy from" placeholder="from" bind:value={f.energyMin} oninput={applyMore} />
+      <span aria-hidden="true">–</span>
+      <input class="amp-field" inputmode="numeric" aria-label="Energy to" placeholder="to" bind:value={f.energyMax} oninput={applyMore} /></fieldset>
+  </div>
+  <fieldset class="fset"><legend>Key</legend>
+    <div class="keys">{#each CAMELOT as k (k)}<button type="button" class="key" aria-pressed={f.keys.includes(k)} onclick={() => { toggleKey(k); applyMore() }}>{k}</button>{/each}</div>
+  </fieldset>
+  <fieldset class="fset"><legend>Analysis</legend>
+    {#each ANALYSIS_FILTERS as a (a.id)}<label class="fopt"><input type="radio" name="f-analysis" checked={analysisFilter === a.id} onchange={() => setFilter({ analysis: a.id })} /> {a.name}</label>{/each}
+  </fieldset>
+  {#snippet actions()}
+    {#if filtersOn}<button class="amp-btn" onclick={() => { f = { ...NO_MORE }; setFilter({ device: 'All devices', analysis: 'any' }) }}>Clear filters</button>{/if}
+    <button class="amp-btn primary" onclick={() => (filterOpen = false)}>Done</button>
+  {/snippet}
+</Dialog>
+
 <style>
   main { flex: 999 1 560px; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; }
   .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .filter-btn { position: relative; display: inline-flex; }
+  .fcount { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 999px; background: var(--amp-accent); color: var(--amp-on-accent); font-size: 11px; font-weight: 800; display: grid; place-items: center; pointer-events: none; }
+  .fgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .ffield { display: flex; flex-direction: column; gap: 4px; font-weight: 700; font-size: 13px; }
+  .frange { border: 0; margin: 0; padding: 0; display: flex; align-items: center; gap: 6px; }
+  .frange legend { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
+  .frange input { width: 100%; min-width: 0; }
+  .keys { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+  .key { min-height: 36px; border-radius: 8px; border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text-soft); font: inherit; font-size: 13px; cursor: pointer; }
+  .key[aria-pressed='true'] { background: var(--amp-accent); border-color: var(--amp-accent); color: var(--amp-on-accent); font-weight: 700; }
+  @media (max-width: 420px) { .fgrid { grid-template-columns: 1fr; } }
+  .fset { border: 0; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .fset legend { font-weight: 700; margin-bottom: 4px; }
+  .fopt { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+  .fopt input { width: 18px; height: 18px; accent-color: var(--amp-accent); }
+  .link { border: 0; background: none; padding: 0; color: var(--amp-accent); font: inherit; cursor: pointer; text-decoration: underline; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .summary { font-size: 13px; color: var(--amp-text-muted); }
   .accent { color: var(--amp-accent); }
@@ -569,6 +643,8 @@
   td { padding: 9px 0; }
   .menu-col { width: 52px; padding-right: 10px; }
   tr { cursor: default; }
+  /* Thousands of rows: let the browser skip laying out the ones off screen. */
+  tbody tr { content-visibility: auto; contain-intrinsic-size: auto 56px; }
   tbody tr:hover { background: var(--amp-raised-low); }
   tr.selected { background: var(--amp-selected); box-shadow: inset 3px 0 0 var(--amp-accent); }
   .song { display: flex; gap: 12px; align-items: center; }
