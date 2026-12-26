@@ -2445,3 +2445,55 @@ async fn catalog_old_host_busy_keeps_preview_until_a_complete_retry() {
     e.refresh.take().unwrap().await.unwrap();
     assert_eq!(peer.0.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn nested_startup_source_does_not_reread_unchanged_parent_songs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("music");
+    let child = root.join("downloads");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(child.join("tone.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), tmp.path().join("profile"));
+    ctx.settings().set(json!({"folders":[root,child]})).unwrap();
+    let mut engine = LibraryEngine::default();
+    engine.start(ctx.clone()).await.unwrap();
+    finish_scan(&mut engine, &ctx).await;
+    assert_eq!(engine.stats()["songs"], 1);
+    assert_eq!(engine.index.locations[0].folder, root);
+    assert!(
+        fake.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.topic == "library.scan"
+                && event.data["state"] == "done"
+                && event.data["folder"] == json!(child)
+                && event.data["files_total"] == 0)
+    );
+    engine.stop().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn startup_root_and_verbatim_alias_share_one_registration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("music");
+    fs::create_dir(&root).unwrap();
+    let plain = browse::display(&root.canonicalize().unwrap());
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), tmp.path().join("profile"));
+    ctx.settings().set(json!({"folders":[plain]})).unwrap();
+    let mut engine = LibraryEngine::default();
+    engine.start(ctx.clone()).await.unwrap();
+    call(
+        &mut engine,
+        &ctx,
+        "add_folder",
+        json!({"path":plain,"scan":false}),
+    )
+    .await;
+    assert_eq!(engine.folders.len(), 1);
+    finish_scan(&mut engine, &ctx).await;
+    engine.stop().await;
+}

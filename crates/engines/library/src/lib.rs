@@ -878,13 +878,22 @@ impl LibraryEngine {
                     std::fs::read_dir(&folder)
                         .map_err(|e| network::error(&path, e, |_| missing()))?;
                 }
-                if !folder.is_dir()
-                    || self
-                        .folders
-                        .keys()
-                        .any(|f| f != &folder && (f.starts_with(&folder) || folder.starts_with(f)))
-                {
+                if !folder.is_dir() {
                     return Err(bad());
+                }
+                // Startup keeps paths offline-safe. Windows canonicalization adds a verbatim
+                // prefix, so compare normalized spellings but retain the saved privacy key.
+                let key = PathBuf::from(browse::display(&folder));
+                let mut folder = folder;
+                for saved in self.folders.keys() {
+                    let existing = PathBuf::from(browse::display(saved));
+                    if key == existing {
+                        folder = saved.clone();
+                        break;
+                    }
+                    if key.starts_with(&existing) || existing.starts_with(&key) {
+                        return Err(bad());
+                    }
                 }
                 if !self.folders.contains_key(&folder) {
                     self.folders.insert(folder.clone(), path.clone());
