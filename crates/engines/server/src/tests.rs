@@ -1722,3 +1722,32 @@ async fn catalog_attach_retries_startup_and_cancels_stale_generation() {
     tokio::time::sleep(std::time::Duration::from_millis(750)).await;
     assert_eq!(fake.calls.lock().unwrap().len(), count + 1);
 }
+
+#[tokio::test]
+async fn bookshelf_paired_listing_on_host_means_no_remote_shelf() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), dir.path().to_owned());
+    let req = |addon: &str, op: &str| Request {
+        id: 1,
+        engine: "server".parse().unwrap(),
+        method: "bookshelf".into(),
+        origin: Origin::Addon {
+            id: addon.parse().unwrap(),
+        },
+        params: json!({"op":op}),
+    };
+    for mut server in [Server::new(true), Server::new(false)] {
+        assert_eq!(
+            server.run(&ctx, req("bookshelf", "list")).await.unwrap(),
+            Value::Null
+        );
+        for r in [req("bookshelf", "read"), req("other", "list")] {
+            assert_eq!(
+                server.run(&ctx, r).await.unwrap_err().code,
+                ErrorCode::Denied
+            );
+        }
+    }
+    assert!(fake.calls.lock().unwrap().is_empty());
+}

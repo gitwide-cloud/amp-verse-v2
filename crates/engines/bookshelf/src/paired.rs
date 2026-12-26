@@ -569,7 +569,15 @@ impl Client {
         let mut covers = 0;
         let mut listing_peer = String::new();
         loop {
-            let page = remote(c, json!({"op":"list","offset":offset})).await?;
+            let query = json!({"op":"list","offset":offset});
+            // A busy server can miss one page deadline while indexing. Retry only this read.
+            let page = match remote(c, query.clone()).await {
+                Err(e) if matches!(e.code, ErrorCode::Busy | ErrorCode::Timeout) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    remote(c, query).await?
+                }
+                result => result?,
+            };
             if page.is_null() {
                 self.catalog.clear();
                 self.source.clear();
@@ -807,6 +815,7 @@ mod tests {
     struct Fixture {
         db: Mutex<Connection>,
         offline: std::sync::atomic::AtomicBool,
+        first_page: std::sync::atomic::AtomicBool,
         offsets: Mutex<Vec<u64>>,
         events: Mutex<Vec<V>>,
     }
@@ -822,6 +831,13 @@ mod tests {
             assert_eq!(m, "bookshelf");
             if self.offline.load(std::sync::atomic::Ordering::Relaxed) {
                 return Outcome::error(ErrorCode::Failed, "Fixture offline");
+            }
+            if p["op"] == "list"
+                && self
+                    .first_page
+                    .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                return Outcome::error(ErrorCode::Timeout, "Fixture timeout");
             }
             if p["op"] != "list" {
                 assert_eq!(p["source"], "a".repeat(64));
@@ -894,6 +910,7 @@ mod tests {
         let fake = Arc::new(Fixture {
             db: Mutex::new(host),
             offline: Default::default(),
+            first_page: true.into(),
             offsets: Mutex::new(vec![]),
             events: Mutex::new(vec![]),
         });
