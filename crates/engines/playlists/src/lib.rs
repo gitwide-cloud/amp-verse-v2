@@ -730,6 +730,18 @@ async fn dispatch(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
     {
         source::link_indexed(ctx).await;
     }
+    // Imported lists with only song entries have no folder-backed lists to expand.
+    if req.method == "get"
+        && matches!(req.origin, Origin::LocalUi)
+        && let Some(id) = req.params["id"]
+            .as_str()
+            .filter(|id| id.starts_with("crate:source-"))
+        && ctx.settings().get()["crates"][id]["info"]["entries"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(|e| e["type"] == "Song"))
+    {
+        return crates::dispatch(ctx, vec![], req, None).await;
+    }
     if req.method == "source_arrived" && matches!(req.origin, Origin::LocalUi) {
         return source::source_arrived(ctx, req.params);
     }

@@ -479,6 +479,13 @@ mod tests {
             .map(|e| e["id"].as_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(ids, ["a", "2", "3", "d", "5"]);
+        let mut get = req.clone();
+        get.origin = Origin::LocalUi;
+        get.method = "get".into();
+        get.params = json!({"id":id});
+        fake.replies.lock().unwrap().clear();
+        let details = dispatch(Playlists::default(), get, &c).await.unwrap();
+        assert_eq!(details["song_ids"], json!(ids));
         assert!(wanted(&c).unwrap().as_array().unwrap().is_empty());
         let mut other = req.clone();
         other.origin = Origin::Addon {
