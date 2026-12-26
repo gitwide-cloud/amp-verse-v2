@@ -106,6 +106,32 @@ fn request(ai: bool, method: &str, params: Value) -> Request {
     }
 }
 #[tokio::test]
+async fn paired_song_uses_extensionless_offline_copy_and_keeps_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
+    let id = format!("server:{}:track", "a".repeat(64));
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("library.song".into(), Outcome::Ok(json!({"path":""})));
+    let error = load(&ctx, id.clone()).await.err().unwrap();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(error.message.contains("offline"));
+
+    let copy = dir.path().join("offline");
+    std::fs::copy(amp_pcm::tone().path(), &copy).unwrap();
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":copy,"preparation":{"bpm":120}})),
+    );
+    let audio = load(&ctx, id.clone()).await.unwrap();
+    assert_eq!(audio.song, id);
+    assert_eq!(audio.bpm, Some(120.));
+    assert!(!audio.samples.is_empty());
+}
+
+#[tokio::test]
 async fn controls_takeover_preview_sampler_and_live_notifications() {
     let file = amp_pcm::tone();
     let dir = tempfile::tempdir().unwrap();

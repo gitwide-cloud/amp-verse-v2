@@ -49,6 +49,12 @@ async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, Api
         Outcome::Error(e) => return Err(e),
     };
     let path = data["path"].as_str().ok_or_else(failed)?.to_owned();
+    if path.is_empty() && song.starts_with("server:") {
+        return Err(ApiError::new(
+            ErrorCode::NotFound,
+            "Save this song offline in Library before loading it in DJ.",
+        ));
+    }
     let samples = tokio::task::spawn_blocking(move || amp_pcm::decode(std::path::Path::new(&path)))
         .await
         .map_err(|_| failed())?

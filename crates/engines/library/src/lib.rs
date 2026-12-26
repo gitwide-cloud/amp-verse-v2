@@ -1323,11 +1323,15 @@ impl LibraryEngine {
                 let controller = p["controller"] == true
                     && matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if engine.as_str()=="remote");
                 let SongParams { id } = parse(p)?;
-                let lab = matches!(&req.origin, Origin::Addon {id} | Origin::Engine {engine:id} if id.as_str()=="lab");
-                if (matches!(req.origin, Origin::LocalUi) || lab)
+                // Audio editors can only open verified local copies in the active paired catalog.
+                let editor = matches!(&req.origin, Origin::Addon {id} | Origin::Engine {engine:id} if matches!(id.as_str(), "lab" | "dj"));
+                if (matches!(req.origin, Origin::LocalUi) || editor)
                     && let Some(mut row) = self.paired.song(&id)
                 {
-                    if lab && let Some(path) = self.offline.saved_path(ctx, &id) {
+                    if editor && self.catalog_denied {
+                        return Err(ratings::denied());
+                    }
+                    if editor && let Some(path) = self.offline.saved_path(ctx, &id) {
                         row["path"] = json!(path);
                     }
                     return Ok(row);

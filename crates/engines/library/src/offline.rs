@@ -573,14 +573,33 @@ mod tests {
             e.run(req.clone(), &ctx).await.unwrap()["path"],
             json!(audio)
         );
+        for origin in [
+            Origin::Addon {
+                id: "dj".parse().unwrap(),
+            },
+            Origin::Engine {
+                engine: "dj".parse().unwrap(),
+            },
+        ] {
+            req.origin = origin;
+            assert_eq!(
+                e.run(req.clone(), &ctx).await.unwrap()["path"],
+                json!(audio)
+            );
+        }
         req.origin = Origin::Addon {
             id: "other".parse().unwrap(),
         };
         assert!(e.run(req.clone(), &ctx).await.is_err());
         req.origin = Origin::LocalUi;
         req.method = "remove_download".into();
-        assert_eq!(e.run(req, &ctx).await.unwrap()["removed"], true);
+        assert_eq!(e.run(req.clone(), &ctx).await.unwrap()["removed"], true);
         assert!(!audio.exists());
+        req.method = "song".into();
+        req.origin = Origin::Addon {
+            id: "dj".parse().unwrap(),
+        };
+        assert_eq!(e.run(req, &ctx).await.unwrap()["path"], "");
         assert!(Offline::load(&ctx).saved.is_empty());
     }
     #[tokio::test]
