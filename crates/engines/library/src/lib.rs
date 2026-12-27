@@ -1007,7 +1007,7 @@ impl LibraryEngine {
                 Ok(Value::Null)
             }
             "scheduled_scan" if matches!(&req.origin, Origin::Engine { engine } if engine.as_str()=="library") => {
-                self.scheduled_scan(ctx, chrono::Local::now().naive_local())
+                self.scheduled_scan(ctx, jiff::Zoned::now().datetime())
             }
             "scan_schedule" | "set_scan_schedule" if matches!(req.origin, Origin::LocalUi) => {
                 Self::scan_schedule(ctx, (req.method == "set_scan_schedule").then_some(p)).await

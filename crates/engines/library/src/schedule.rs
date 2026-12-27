@@ -1,11 +1,11 @@
 use super::*;
-use chrono::{Local, NaiveDateTime, Timelike};
+use jiff::civil::DateTime;
 
 fn time(settings: &Value) -> &str {
     settings["scan_time"].as_str().unwrap_or("03:00")
 }
 
-fn due(settings: &Value, now: NaiveDateTime) -> bool {
+fn due(settings: &Value, now: DateTime) -> bool {
     settings["scan_enabled"] != false
         && time(settings) == format!("{:02}:{:02}", now.hour(), now.minute())
         && settings["scan_day"] != now.date().to_string()
@@ -20,7 +20,7 @@ impl LibraryEngine {
         self.book_listener.spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(25)).await;
-                if due(&ctx.settings().get(), Local::now().naive_local())
+                if due(&ctx.settings().get(), jiff::Zoned::now().datetime())
                     && matches!(
                         ctx.ask("server", "library_host", json!({})).await,
                         Outcome::Ok(Value::Bool(true))
@@ -32,11 +32,7 @@ impl LibraryEngine {
         });
     }
 
-    pub(super) fn scheduled_scan(
-        &mut self,
-        ctx: &Ctx,
-        now: NaiveDateTime,
-    ) -> Result<Value, ApiError> {
+    pub(super) fn scheduled_scan(&mut self, ctx: &Ctx, now: DateTime) -> Result<Value, ApiError> {
         let mut settings = ctx.settings().get();
         if self.folders.is_empty()
             || self.scans.running()
@@ -63,8 +59,8 @@ impl LibraryEngine {
         let mut settings = ctx.settings().get();
         if let Some(p) = update {
             let minute = p["time"].as_str().ok_or_else(bad)?;
-            let parsed = chrono::NaiveTime::parse_from_str(minute, "%H:%M").map_err(|_| bad())?;
-            if parsed.format("%H:%M").to_string() != minute {
+            let parsed = jiff::civil::Time::strptime("%H:%M", minute).map_err(|_| bad())?;
+            if parsed.strftime("%H:%M").to_string() != minute {
                 return Err(bad());
             }
             settings["scan_time"] = json!(minute);

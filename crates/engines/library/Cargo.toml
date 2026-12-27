@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-chrono = "0.4"
+jiff = "0.2"
 flate2="1"
 roxmltree="0.21"
 rusqlite={version="0.41",features=["bundled"]}
