@@ -1,0 +1,90 @@
+name: Test builds
+on:
+  push:
+    branches: ['alpha/**', 'nightly/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    env:
+      # The bundled Windows Opus project predates CMake 4.
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev libdbus-1-dev libopus-dev ffmpeg
+      - uses: Swatinem/rust-cache@v2
+      - working-directory: ui
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r build
+      - run: cargo build --locked --release -p amp-server
+      - name: Package Linux server
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -czf target/amp-server-linux-x86_64.tar.gz -C target/release amp-server
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-server
+          if-no-files-found: error
+          path: target/amp-server-linux-x86_64.tar.gz
+      - name: Stage Full and Lite Windows installers
+        if: runner.os == 'Windows'
+        working-directory: hosts/desktop
+        shell: pwsh
+        run: |
+          $release = '../../target/release'
+          $stage = '../../target/windows'
+          New-Item -ItemType Directory -Force "$stage/bundle/nsis", "$stage/lite" | Out-Null
+          Copy-Item "$release/amp-server.exe" $stage
+          python ../../tools/check-windows-icons.py "$release/amp-server.exe"
+          if ($LASTEXITCODE) { throw "Windows icon validation failed" }
+          foreach ($edition in 'full', 'lite') {
+            $installerConfig = if ($edition -eq 'lite') { @('--config','lite-installer.json') } else { @() }
+            pnpm dlx @tauri-apps/cli@2.13.1 build --bundles nsis --features $edition @installerConfig -- --no-default-features
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $installer = @(Get-ChildItem "$release/bundle/nsis/*_x64-setup.exe")
+            if ($installer.Count -ne 1 -or $installer[0].Length -eq 0) { throw "Invalid $edition installer" }
+            $destination = if ($edition -eq 'full') { "$stage/bundle/nsis" } else { "$stage/lite" }
+            Move-Item -LiteralPath $installer[0].FullName -Destination $destination
+          }
+      - name: Package and verify Windows server installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nsis = Get-ChildItem "$env:LOCALAPPDATA\tauri\NSIS-*\makensis.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$nsis) { throw 'Missing Tauri NSIS compiler' }
+          $stage = (Resolve-Path target/windows).Path
+          $version = (Select-String -Path hosts/server/Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $setup = "$stage\AMP-Verse-Server-v$version-x64-setup.exe"
+          & $nsis.FullName /V2 "/DVERSION=$version" "/DBINARY=$stage\amp-server.exe" "/DOUTPUT=$setup" hosts/server/windows.nsi
+          if ($LASTEXITCODE) { throw 'Server packaging failed' }
+          7z e $setup amp-server.exe "-o$env:RUNNER_TEMP\server-check" -y
+          if ($LASTEXITCODE -or (Get-FileHash "$stage\amp-server.exe").Hash -ne (Get-FileHash "$env:RUNNER_TEMP\server-check\amp-server.exe").Hash) {
+            throw 'Server installer payload mismatch'
+          }
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          if-no-files-found: error
+          path: target/windows/
