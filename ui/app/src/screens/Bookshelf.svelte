@@ -1,4 +1,7 @@
 <script lang="ts">
+  import '@fontsource/libre-baskerville/400.css'
+  import '@fontsource/libre-baskerville/700.css'
+  import Shelf from '../components/bookshelf/Shelf.svelte'
   import ResumePlayback from '../components/ResumePlayback.svelte'
   // Bookshelf add-on (issue 143): audiobooks, trainings and speeches. Plays through the Player,
   // remembers where you stopped, and once transcribed you can read along, search and export.
@@ -288,6 +291,10 @@
     return () => clearTimeout(t)
   })
 
+  // Issue 360 shelf: the filtered books in order, series spines kept together; the grid opens below it.
+  const shelfBooks = $derived(shown.flatMap(c => c.kind === 'book' ? [c.book] : c.books))
+  let showAll = $state(false)
+  const resumeFromShelf = (b: Book) => call('bookshelf', 'play', { id: b.id }).catch(e => { note = (e as Error).message })
   // Playing.
   async function play(from?: number) {
     if (!book) return
@@ -419,7 +426,8 @@
 <main class="shelf">
   {#if !book}
     <header class="top">
-      <SearchField bind:value={query} placeholder="Search books, and what's said in them" label="Search Bookshelf" />
+      <h1 class="lib">Bookshelf</h1>
+      <SearchField bind:value={query} placeholder="Search books and spoken word" label="Search Bookshelf" />
       <button class="amp-btn primary" onclick={() => (adding = true)}>+ Add books</button>
     </header>
     {#if status === 'ready'}<ResumePlayback owner="bookshelf" title={id => books.find(b => b.id === id)?.title} />{/if}
@@ -489,9 +497,18 @@
       </section>
     {/if}
 
+
+    {#if shelfBooks.length && !openSeries}
+      <section class="wood" aria-label="My shelf">
+        <h2 class="lib">My shelf</h2>
+        <Shelf books={shelfBooks} onopen={b => openBook(b.id)} onresume={resumeFromShelf} left={b => `${hours(left(b))} left`} />
+        <div class="lip" aria-hidden="true"></div>
+        <button class="allbtn" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>{showAll ? '▴' : '▾'} Show all books · {shelfBooks.length.toLocaleString()}</button>
+      </section>
+    {/if}
     {#if reading.length && !query && filter === 'all' && !openSeries}
-      <section aria-label="Continue listening">
-        <div class="amp-label">Continue listening</div>
+      <section class="wood" aria-label="Continue listening">
+        <h2 class="lib">Continue listening</h2>
         <div class="row">
           {#each reading as b (b.id)}
             <button class="cont" onclick={() => openBook(b.id)}>
@@ -503,7 +520,7 @@
         </div>
       </section>
     {/if}
-
+    {#if showAll || openSeries || !shelfBooks.length}
     <ul class="grid" aria-label="Books">
       {#each shown.slice(0, visible) as c (c.kind === 'book' ? c.book.id : `s:${c.name}`)}
         {#if c.kind === 'series'}
@@ -529,6 +546,7 @@
     </ul>
     {#if shown.length > visible}
       <button class="amp-btn small" onclick={() => visible += PAGE}>Show more books</button>
+    {/if}
     {/if}
     {#if serverState === 'ready' && server && serverNew.length && !openSeries}
       <section class="srv" aria-labelledby="srv-h">
@@ -742,6 +760,15 @@
 </Dialog>
 
 <style>
+  .lib { font-family: 'Libre Baskerville', Georgia, serif; font-weight: 700; margin: 0; }
+  h1.lib { font-size: 38px; margin-right: auto; }
+  h2.lib { font-size: 20px; }
+  .wood { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 16px 16px 0; border-radius: 14px; background: linear-gradient(180deg, color-mix(in srgb, var(--amp-warn) 8%, var(--amp-bg)), color-mix(in srgb, var(--amp-warn) 5%, var(--amp-bg-deep))); border-bottom: 14px solid color-mix(in srgb, var(--amp-warn) 18%, var(--amp-bg-deep)); }
+  .wood + .wood { margin-top: 4px; }
+  .wood .row { padding-bottom: 14px; }
+  .lip { height: 10px; margin: 0 -16px; background: color-mix(in srgb, var(--amp-warn) 22%, var(--amp-bg-deep)); box-shadow: 0 -2px 6px rgb(0 0 0 / .4); }
+  .allbtn { align-self: center; margin: 8px 0 12px; border: 1px solid var(--amp-border); border-radius: var(--amp-radius-pill); padding: 6px 16px; background: var(--amp-panel); color: var(--amp-text); font: 700 13px 'Libre Baskerville', Georgia, serif; cursor: pointer; }
+  .shelf :global(.amp-btn), .shelf :global(.chip), .shelf .name { font-family: 'Libre Baskerville', Georgia, serif; }
   .offline-copy { margin-block: 1rem; overflow-wrap: anywhere; }
   .offline-copy :global(button) { min-height: 48px; max-width: 100%; white-space: normal; }
   .shelf { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px; }
