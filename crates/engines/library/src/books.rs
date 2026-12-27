@@ -20,6 +20,14 @@ impl Roots {
             return Err(bad());
         }
         let mut paths: Vec<_> = paths.iter().map(|p| key(p)).collect();
+        // A share can be selected by drive letter in Bookshelf and UNC in Music.
+        #[cfg(windows)]
+        for i in 0..paths.len() {
+            let unc = network::mapped(browse::display(&paths[i]));
+            if Path::new(&unc) != paths[i] {
+                paths.push(key(Path::new(&unc)));
+            }
+        }
         paths.sort();
         paths.dedup();
         Ok(Self(paths))
@@ -122,6 +130,28 @@ impl LibraryEngine {
             }
         });
         Ok(())
+    }
+
+    pub(super) fn spoken_review(&self, p: &Value) -> Result<Value, ApiError> {
+        let offset = p["offset"].as_u64().unwrap_or(0) as usize;
+        let mut rows: Vec<_> = self
+            .books
+            .values()
+            .filter(|(_, loc)| !self.book_roots.covers(loc))
+            .collect();
+        rows.sort_unstable_by(|a, b| a.1.id.cmp(&b.1.id));
+        let total = rows.len();
+        let items: Vec<_> = rows
+            .into_iter()
+            .skip(offset)
+            .take(50)
+            .map(|(t, loc)| {
+                let path = loc.root.join(&loc.relative);
+                json!({"id":loc.id,"title":t.title,"path":browse::display(&path),
+                   "kind":data::media_kind::kind(&path, &t.preparation).id()})
+            })
+            .collect();
+        Ok(json!({"items":items,"total":total}))
     }
 
     pub(super) fn apply_roots(

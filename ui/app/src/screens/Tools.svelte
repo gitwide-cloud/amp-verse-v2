@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SpokenReview from '../components/SpokenReview.svelte'
   import { onMount } from 'svelte'
   import { Dialog } from '@amp/kit'
   import { call } from '../lib/engine'
@@ -35,6 +36,7 @@
 </script>
 
 <div class="grid">
+  <div class="panel wide"><SpokenReview /></div>
   <section class="panel">
     <h2>Import a playlist</h2>
     <p class="amp-help">M3U, M3U8, PLS or a text list. Songs are matched to your library; ones you don't have are skipped.</p>

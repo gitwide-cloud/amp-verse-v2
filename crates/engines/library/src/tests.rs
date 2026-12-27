@@ -1556,6 +1556,17 @@ async fn music_scan_excludes_spoken_audio_without_removing_the_files() {
         PathBuf::from("Albums/fixture.wav")
     );
     assert!(root.join("Audio Books/fixture.wav").is_file());
+    let review = call(&mut e, &c, "spoken_review", json!({})).await;
+    assert_eq!(review["total"], 4);
+    assert!(
+        review["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "audiobook")
+    );
+    e.apply_roots(&c, vec![root.join("Audio Books")]).unwrap();
+    assert_eq!(e.spoken_review(&json!({})).unwrap()["total"], 3);
     assert!(!data::media_kind::is_music(
         Path::new("Volume 2.M4B"),
         &Default::default()

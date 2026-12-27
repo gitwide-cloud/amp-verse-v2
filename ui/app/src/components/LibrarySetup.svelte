@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SpokenReview from '../components/SpokenReview.svelte'
   import { analyseWaiting } from '../lib/analyse'
   // "Set up your library": the four steps Pedro asked for, in order (issue #52).
   // 1 Import (list only)  2 Choose where the library lives  3 Ask to analyse, basic, in the background  4 Offer to sort.
@@ -150,6 +151,7 @@
   note="Sorted music goes here, in artist and album folders. Nothing moves until you say so. Pick a drive with room to spare." />
 
 <Dialog open={planOpen} title="Sort your music" onclose={() => (planOpen = false)}>
+  {#if planOpen}<SpokenReview />{/if}
   {#if plan}
     <p>{n(plan.moves.length)} songs move into your library{plan.conflicts.length ? `, ${n(plan.conflicts.length)} need a look` : ''}, {n(plan.unchanged)} are already in place.</p>
     <ul class="moves">{#each plan.moves.slice(0, 60) as m (m.id)}<li><span class="from" title={m.from}>{short(m.from)}</span><span aria-hidden="true">→</span><span title={m.to}>{short(m.to)}</span></li>{/each}</ul>

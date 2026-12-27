@@ -100,8 +100,9 @@ impl Stream {
         mut remote: Option<paired::Reader>,
         ctx: Option<Ctx>,
     ) -> Result<Self, ApiError> {
-        // Eight 4096-frame stereo blocks bound decoded read-ahead regardless of episode length.
-        let (tx, mut rx) = channel(8);
+        // Book reads can cross a network and track boundaries. At 1x, 128 stereo
+        // blocks hold 10.9 seconds (4 MiB). Start as soon as the first block arrives.
+        let (tx, mut rx) = channel(if book.is_some() { 128 } else { 8 });
         let lease = remote.as_mut().map(paired::Reader::playback_lease);
         let interrupted = Arc::new(AtomicBool::new(false));
         let decode_failed = interrupted.clone();
@@ -149,6 +150,9 @@ impl Stream {
                     return;
                 }
                 for (path, seconds) in files {
+                    if tx.is_closed() {
+                        break;
+                    }
                     if let Some(stream) = path.to_str().and_then(|s| s.strip_prefix("bookstream:"))
                     {
                         let Some(ctx) = ctx.as_ref() else { break };
@@ -214,6 +218,29 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn books_decode_across_file_boundaries_before_playback_catches_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(FakeCore::default());
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let wav = decode::tone();
+        let book = book::Book::from_saved(json!({
+            "source":format!("book:{}", "a".repeat(64)), "title":"Fixture", "seconds":0., "duration":2.,
+            "tracks":[{"path":wav.path(),"start":0.},{"path":wav.path(),"start":1.}],
+            "chapters":[{"title":"One","start":0.},{"title":"Two","start":1.}]
+        })).unwrap();
+        let stream = Stream::open_book(&ctx, book, 0.).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !stream.rx.is_closed() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(stream.rx.len() > 12);
+        assert_eq!(stream.position(), 0);
+    }
+
     #[tokio::test]
     async fn interrupted_network_audio_is_not_the_end_of_a_song() {
         let dir = tempfile::tempdir().unwrap();

@@ -689,6 +689,7 @@ impl LibraryEngine {
             {
                 self.dj_write(ctx, &req.method, p).await
             }
+            "spoken_review" if matches!(req.origin, Origin::LocalUi) => self.spoken_review(&p),
             "book_roots" if matches!(req.origin, Origin::Engine{ref engine} if engine.as_str()=="library") => {
                 self.apply_roots(ctx, parse(p)?)
             }
@@ -1631,6 +1632,7 @@ impl Engine for LibraryEngine {
                 "tag_apply",
                 "organize_rules",
                 "set_organize_rules",
+                "spoken_review",
                 "organize_preview",
                 "organize_plan",
                 "source_matches",
