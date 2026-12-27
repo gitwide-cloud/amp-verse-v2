@@ -44,6 +44,8 @@ impl LibraryEngine {
                 self.index.library.tracks.swap_remove(i);
                 self.index.docs.swap_remove(i);
                 self.index.ids.remove(&removed.id);
+                self.scan_cache
+                    .update(std::iter::empty(), std::slice::from_ref(&removed.id), None);
                 if let Some(other) = self.index.locations.get(i) {
                     self.index.ids.insert(other.id.clone(), i);
                 }
@@ -108,6 +110,23 @@ impl LibraryEngine {
             loc,
         );
         self.shared_order = None;
+        let i = self.index.lookup(&id)?;
+        self.cache_track(i);
+        if method == "watched_download"
+            && !cfg!(target_os = "android")
+            && matches!(
+                analysis::state(&self.index.library.tracks[i].preparation),
+                Analysis::Waiting
+            )
+            && ctx.settings().get()["analyse_new_songs"]
+                .as_str()
+                .is_none_or(|m| m == "auto")
+        {
+            let mut settings = ctx.settings().get();
+            settings["download_inbox"][&id] = json!({"watched":true,"file":name});
+            ctx.settings().set(settings)?;
+            self.start_inbox(ctx);
+        }
         ctx.announce(
             "library.changed",
             Changed {

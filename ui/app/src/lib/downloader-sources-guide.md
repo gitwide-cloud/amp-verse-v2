@@ -6,6 +6,36 @@ Only build or install sources for music you have the right to download: your own
 
 This guide is everything a person, or an AI like Claude or Gemini, needs to write one. You can paste this whole file into an AI chat and ask: "Write an AMP Verse Downloader source for <site>, following this guide."
 
+## Audio output
+
+Return the real container from `resolve` and write the matching audio bytes in `fetch`. Downloader handles conversion locally. The output choices are Original, MP3, Opus and FLAC. Existing M4A settings remain compatible. The input stream preference is independent of the output format.
+
+Original preserves the source bytes. FLAC preserves an existing FLAC download unchanged. For other formats, Downloader encodes the decoded 48 kHz stereo signal as 24-bit FLAC. This can increase file size and cannot recover detail lost in a compressed source. Choose Original to keep an existing sample rate, channel layout and tags.
+
+## Android and paired clients
+
+Install sources in Downloader on the desktop or server that hosts your library. A paired phone receives the portable definitions on sync. After installing or enabling Downloader, use Remote → Sync to refresh them. Share an HTTPS link to AMP Verse or paste it in Downloader, check the preview and select the tracks. Downloads run on the phone and need internet access to the source. No desktop program runs on the phone.
+
+**Prompt for AI builders**
+
+> Deliver a desktop or server provider package with provider.json and README.md. For a Python provider include mobile.json alongside provider.json if the site is supported by the mobile extractor or serves direct HTTPS audio. Match the name exactly. Declare only exact HTTPS hosts and path prefixes. Document a permitted test track and playlist, include tests for a wrong host, and state any unsupported mobile features. Never ship credentials, cookies or executable code in mobile.json.
+
+A direct provider uses the same portable manifest as provider.json and needs no companion. For a desktop program, put this companion at the root of the ZIP, replacing the example values.
+
+```json
+{
+  "name": "Example",
+  "amp_runtime": "extractor",
+  "hosts": ["music.example.org","tracks.example.org"],
+  "path_prefixes": ["/playlist/", "/song/"]
+}
+```
+
+- Use `extractor` for pages supported by the bundled yt-dlp engine with an audio-only format. Include the hosts and prefixes of playlist entries as well as the playlist itself. Test the exact links. A desktop script, custom login, private API or video-only stream does not automatically become portable.
+- Use `direct` for links pointing to actual audio files. An empty prefix list allows all paths on the listed hosts. Up to 32 lowercase hosts and 32 prefixes are allowed. Do not use wildcard hosts, commands, keys, cookies, file paths or custom arguments.
+- Only the name, runtime, hosts and prefixes sync. The mobile recipe selects a built-in implementation. Changing it requires installing the updated package on the host and syncing again. Removing a source on the host removes its synced copy at the next successful refresh.
+- For an older Python wrapper referencing yt-dlp, the host can derive extractor rules from exact hosts and the www, m and music subdomains of declared wildcards. Explicit mobile.json takes precedence. Other Python packages need a companion. Android does not import desktop ZIPs. The phone can use its synced rules while disconnected from the AMP server if the source itself is reachable.
+
 ## What a source is on disk
 
 One folder:

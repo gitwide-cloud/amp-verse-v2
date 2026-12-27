@@ -19,26 +19,32 @@ pub(super) async fn select(ctx: &Ctx, mut song: Value) -> Result<Value> {
         Value::Null => None,
         Value::String(s) if s == "original" => return Ok(song),
         Value::String(s)
-            if s.len() == 68
-                && s.starts_with("mp3-")
-                && s[4..].bytes().all(|b| b.is_ascii_hexdigit()) =>
+            if s.strip_prefix("mp3-")
+                .or_else(|| s.strip_prefix("opus-"))
+                .is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                }) =>
         {
             Some(s.clone())
         }
         _ => return Err(bad()),
     };
+    if requested.is_none() && song["low_bandwidth"] != true {
+        song["variant"] = json!("original");
+        return Ok(song);
+    }
     #[cfg(not(target_os = "android"))]
     {
+        let opus = requested
+            .as_deref()
+            .map_or(song["accept_opus"] == true, |key| key.starts_with("opus-"));
         let root = ctx.data_dir().join("stream-variants");
         let path = PathBuf::from(song["path"].as_str().ok_or_else(failed)?);
         // An encode runs independently after work() starts. Never make a
         // new stream wait for a whole track. Only pinned reads need that exact copy.
-        let warming =
-            requested.is_none() && song["prefetch"] == true && song["low_bandwidth"] == true;
+        let warming = requested.is_none() && song["prefetch"] == true;
         let wait = if requested.is_some() {
             8000
-        } else if song["low_bandwidth"] != true {
-            40
         } else if warming {
             300
         } else {
@@ -46,7 +52,7 @@ pub(super) async fn select(ctx: &Ctx, mut song: Value) -> Result<Value> {
         };
         let result = tokio::time::timeout(
             Duration::from_millis(wait),
-            compact::get(root, path, requested.as_deref()),
+            compact::get(root, path, requested.as_deref(), opus),
         )
         .await;
         if warming && result.is_err() {
@@ -105,9 +111,10 @@ mod compact {
         output: PathBuf,
         len: u64,
         modified: SystemTime,
+        opus: bool,
     }
     impl Source {
-        fn new(root: PathBuf, input: PathBuf) -> Option<Self> {
+        fn new(root: PathBuf, input: PathBuf, opus: bool) -> Option<Self> {
             let meta = fs::metadata(&input).ok()?;
             let len = meta.len();
             if !meta.is_file() || len == 0 {
@@ -115,7 +122,8 @@ mod compact {
             }
             let modified = meta.modified().ok()?;
             let mut hash = Sha256::new();
-            hash.update(b"amp-mp3-96-48k-v1");
+            let codec = if opus { "opus" } else { "mp3" };
+            hash.update(format!("amp-{codec}-96-48k-v1"));
             hash.update(len.to_le_bytes());
             hash.update(
                 modified
@@ -125,17 +133,18 @@ mod compact {
                     .to_le_bytes(),
             );
             hash.update(input.as_os_str().as_encoded_bytes());
-            let key = format!("mp3-{:x}", hash.finalize());
+            let key = format!("{codec}-{:x}", hash.finalize());
             fs::create_dir_all(&root).ok()?;
             if !fs::symlink_metadata(&root).ok()?.is_dir() {
                 return None;
             }
-            let output = root.join(format!("{key}.mp3"));
+            let output = root.join(format!("{key}.{codec}"));
             Some(Self {
                 input,
                 output,
                 len,
                 modified,
+                opus,
                 key,
             })
         }
@@ -158,28 +167,13 @@ mod compact {
             Some(meta.len())
         }
 
-        fn encode(&self) -> Option<()> {
-            let root = self.output.parent()?;
-            let mut tmp = tempfile::NamedTempFile::new_in(root).ok()?;
-            let mut encoder = Mp3Encoder::new(Mp3EncoderConfig {
-                bitrate_kbps: KBPS,
-                vbr_quality: None,
-            });
+        fn samples(
+            &self,
+            mut emit: impl FnMut(&[f32]) -> std::result::Result<(), String>,
+        ) -> std::result::Result<(), String> {
             let started = Instant::now();
             let mut frames = 0;
-            let mut written = 0;
-            let mut drain = |encoder: &mut Mp3Encoder| -> Option<()> {
-                while let Ok(packet) = encoder.next_packet() {
-                    written += packet.len() as u64;
-                    if written >= self.len {
-                        return None;
-                    }
-                    tmp.write_all(&packet).ok()?;
-                }
-                Some(())
-            };
             amp_pcm::blocks(&self.input, 0., |pcm, seconds| {
-                // Avoid CPU work when even the CBR payload would be larger.
                 if frames == 0
                     && seconds > 0.
                     && (seconds > MAX_SECONDS as f64
@@ -193,8 +187,29 @@ mod compact {
                 {
                     return Err("Conversion limit".into());
                 }
+                emit(&pcm)
+            })
+        }
+
+        fn mp3(&self, out: &mut fs::File) -> Option<()> {
+            let mut encoder = Mp3Encoder::new(Mp3EncoderConfig {
+                bitrate_kbps: KBPS,
+                vbr_quality: None,
+            });
+            let mut written = 0;
+            let mut drain = |encoder: &mut Mp3Encoder| -> Option<()> {
+                while let Ok(packet) = encoder.next_packet() {
+                    written += packet.len() as u64;
+                    if written >= self.len {
+                        return None;
+                    }
+                    out.write_all(&packet).ok()?;
+                }
+                Some(())
+            };
+            self.samples(|pcm| {
                 encoder
-                    .push_pcm_f32(&pcm, 2, RATE)
+                    .push_pcm_f32(pcm, 2, RATE)
                     .map_err(|_| "Unsupported audio")?;
                 drain(&mut encoder).ok_or_else(|| "Keep original".into())
             })
@@ -204,9 +219,25 @@ mod compact {
             if written == 0 {
                 return None;
             }
-            tmp.rewind().ok()?;
-            tmp.write_all(encoder.lame_tag_frame()?).ok()?;
+            out.rewind().ok()?;
+            out.write_all(encoder.lame_tag_frame()?).ok()
+        }
+
+        fn encode(&self) -> Option<()> {
+            let root = self.output.parent()?;
+            let mut tmp = tempfile::NamedTempFile::new_in(root).ok()?;
+            if self.opus {
+                let mut out = std::io::BufWriter::new(tmp.as_file_mut());
+                amp_pcm::write_opus(&mut out, KBPS, |emit| self.samples(emit)).ok()?;
+                out.flush().ok()?;
+            } else {
+                self.mp3(tmp.as_file_mut())?;
+            }
             tmp.flush().ok()?;
+            let written = tmp.as_file().metadata().ok()?.len();
+            if written == 0 || written >= self.len {
+                return None;
+            }
             let now = fs::metadata(&self.input).ok()?;
             if now.len() != self.len || now.modified().ok()? != self.modified {
                 return None;
@@ -224,11 +255,14 @@ mod compact {
         for entry in fs::read_dir(root).ok()? {
             let entry = entry.ok()?;
             let name = entry.file_name();
-            let Some(hash) = name
-                .to_str()
-                .and_then(|s| s.strip_prefix("mp3-"))
-                .and_then(|s| s.strip_suffix(".mp3"))
-            else {
+            let Some(hash) = name.to_str().and_then(|s| {
+                s.strip_prefix("mp3-")
+                    .and_then(|rest| rest.strip_suffix(".mp3"))
+                    .or_else(|| {
+                        s.strip_prefix("opus-")
+                            .and_then(|rest| rest.strip_suffix(".opus"))
+                    })
+            }) else {
                 continue;
             };
             if hash.len() != 64
@@ -294,6 +328,7 @@ mod compact {
         let source = Source::new(
             ctx.data_dir().join("stream-variants"),
             tone.path().to_owned(),
+            false,
         )
         .unwrap();
         // Hold the encoder open past the deadline, as on a slow network share.
@@ -319,9 +354,10 @@ mod compact {
         root: PathBuf,
         input: PathBuf,
         requested: Option<&str>,
+        opus: bool,
     ) -> Option<(String, PathBuf, u64)> {
         let (source, found) = tokio::task::spawn_blocking(move || {
-            let source = Source::new(root, input)?;
+            let source = Source::new(root, input, opus)?;
             let found = source.cached();
             Some((source, found))
         })

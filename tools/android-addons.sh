@@ -40,6 +40,8 @@ for arch in aarch64 x86_64; do
   done
   for id in $ids; do cp "target/$target/release/libamp_addon_$id.so" "$out/lib/$abi/"; done
 done
+python3 tools/test-mobile-extract.py
+python3 tools/android-extractor.py "$out"
 for id in $ids; do
   stage="$out/$id"
   mkdir -p "$stage/res/"{values,raw,mipmap-anydpi-v26}
@@ -76,6 +78,10 @@ EOF
   aapt2 compile --dir "$stage/res" -o "$stage/res.zip"
   aapt2 link -I "$sdk" --manifest "$stage/AndroidManifest.xml" -o "$apk" "$stage/res.zip"
   (cd "$out" && zip -q "$apk" classes.dex lib/{arm64-v8a,x86_64}/libamp_addon_"$id".so)
+  if [[ "$id" == downloader ]]; then
+    (cd "$out" && zip -q -0 "$apk" lib/{arm64-v8a,x86_64}/{libpython,libqjs,libamp_runtime}.so)
+    test "$(unzip -Z1 "$apk" | grep -c '/libamp_runtime.so')" = 2
+  fi
   unzip -tq "$apk"
   test "$(unzip -Z1 "$apk" | grep -c '/libamp_addon_')" = 2
   if [[ "$id" == bookshelf ]]; then

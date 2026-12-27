@@ -265,7 +265,16 @@ impl Downloader {
             );
             return Ok(review);
         }
-        if self.providers.is_none() && !managed.is_dir() {
+        if m == "sync_sources" {
+            return source::apply(ctx, p);
+        }
+        let mut registry = provider::Registry::sources(&managed, self.providers.as_deref())
+            .map_err(|_| failed())?;
+        if m == "export_sources" {
+            return source::export(&registry);
+        }
+        registry.include_mirror(ctx).map_err(|_| failed())?;
+        if registry.all().is_empty() {
             if m == "providers" {
                 return Ok(json!([]));
             }
@@ -277,8 +286,7 @@ impl Downloader {
                 "Install a download provider first.",
             ));
         };
-        let registry = provider::Registry::sources(&managed, self.providers.as_deref())
-            .map_err(|_| failed())?;
+
         // Which source handles a pasted link (issue 360: the screen picks the source for you).
         if m == "detect" {
             let found = p["url"]
@@ -299,7 +307,13 @@ impl Downloader {
                     registry
                         .all()
                         .iter()
-                        .map(|v| json!({"name":v.name(),"audio_streams":v.streams()}))
+                        .map(|v| {
+                            let mut row = json!({"name":v.name(),"audio_streams":v.streams()});
+                            if v.dir.as_os_str().is_empty() {
+                                row["synced"] = json!(true);
+                            }
+                            row
+                        })
                         .collect::<Vec<_>>()
                 ));
             }
@@ -317,6 +331,12 @@ impl Downloader {
         match m {
             "resolve" | "import_playlist" => {
                 let url = p["url"].as_str().ok_or_else(bad)?;
+                if selected.extractor() && !valid(url) {
+                    return Err(ApiError::new(
+                        ErrorCode::BadParams,
+                        "Paste an HTTPS link from a host listed by this source.",
+                    ));
+                }
                 if selected.direct() && !valid(url) {
                     return Err(ApiError::new(
                         ErrorCode::BadParams,
@@ -380,7 +400,10 @@ impl Downloader {
                     return Err(bad());
                 }
                 let format = d.format.unwrap_or_else(|| "Original".into());
-                if !matches!(format.as_str(), "Original" | "MP3" | "M4A") {
+                if !matches!(
+                    format.as_str(),
+                    "Original" | "MP3" | "Opus" | "FLAC" | "M4A"
+                ) {
                     return Err(bad());
                 }
                 // Android and the isolated package ship the Rust converter.
@@ -417,7 +440,7 @@ impl Downloader {
                     urls: vec![d.item],
                     local: None,
                     out: ctx.data_dir().join("downloads"),
-                    providers: selected.dir.parent().ok_or_else(failed)?.to_owned(),
+                    providers: selected.dir.parent().map(PathBuf::from).unwrap_or_default(),
                     converter,
                     format,
                     bitrate: "256".into(),
@@ -487,6 +510,14 @@ impl Engine for Downloader {
             id: "downloader".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
             methods: vec![
+                MethodSpec {
+                    allowed: vec![OriginKind::Engine],
+                    ..MethodSpec::local("export_sources")
+                },
+                MethodSpec {
+                    allowed: vec![OriginKind::Engine],
+                    ..MethodSpec::local("sync_sources")
+                },
                 MethodSpec::local("providers"),
                 MethodSpec::local("detect"),
                 MethodSpec::local("upload_source"),
@@ -540,6 +571,11 @@ impl Engine for Downloader {
         Ok(())
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
+        if matches!(r.method.as_str(), "export_sources" | "sync_sources")
+            && !matches!(&r.origin, Origin::Engine {engine} if engine.as_str()=="server")
+        {
+            return Outcome::error(ErrorCode::Denied, "Only Server can sync download sources.");
+        }
         match self.run(&r.method, r.params, ctx).await {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),

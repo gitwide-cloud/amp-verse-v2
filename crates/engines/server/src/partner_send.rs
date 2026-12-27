@@ -637,7 +637,7 @@ mod tests {
     }
     #[tokio::test]
     async fn only_identical_public_files_supply_middle_pieces_while_authorized() {
-        async fn serve(ctx: &Ctx, id: &str, p: Value) -> Result<Value> {
+        async fn serve(ctx: Ctx, id: String, p: Value) -> Result<Value> {
             assert_eq!(id, "second");
             partner_copy::serve(&ctx, &id, "public_piece", p).await
         }

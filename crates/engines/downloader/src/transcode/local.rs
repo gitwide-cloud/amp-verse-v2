@@ -1,6 +1,6 @@
 //! In-process conversion for Android and isolated add-ons. AMP's decoder
 //! supplies bounded, interleaved 48 kHz stereo blocks. Never buffer a whole song.
-use super::{Error, Path};
+use super::{Error, Format, Path};
 use mp4::{AacConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig};
 use rusty_aac::{AacEncoder, AacEncoderConfig};
 use rusty_mp3::{Mp3Encoder, Mp3EncoderConfig};
@@ -27,7 +27,12 @@ impl Drop for Cancel {
     }
 }
 
-pub(super) async fn convert(src: &Path, dst: &Path, bitrate: &str, mp3: bool) -> super::Result<()> {
+pub(super) async fn convert(
+    src: &Path,
+    dst: &Path,
+    bitrate: &str,
+    format: Format,
+) -> super::Result<()> {
     let kbps = bitrate
         .trim_end_matches('k')
         .parse::<u32>()
@@ -44,10 +49,12 @@ pub(super) async fn convert(src: &Path, dst: &Path, bitrate: &str, mp3: bool) ->
     let job = tokio::task::spawn_blocking(move || -> super::Result<NamedTempFile> {
         let mut tmp = NamedTempFile::new_in(parent)?;
         let out = tmp.as_file_mut();
-        if mp3 {
-            write_mp3(&input, out, kbps, &stop)
-        } else {
-            write_m4a(&input, out, kbps, &stop)
+        match format {
+            Format::Mp3 => write_mp3(&input, out, kbps, &stop),
+            Format::M4a => write_m4a(&input, out, kbps, &stop),
+            Format::Opus => amp_pcm::write_opus(out, kbps, |emit| blocks(&input, &stop, emit)),
+            Format::Flac => write_flac(&input, out, &stop),
+            Format::Keep => return Err(Error::Msg(ENCODE_ERROR.into())),
         }
         .map_err(Error::Msg)?;
         out.sync_all()?;
@@ -86,6 +93,67 @@ fn blocks(
         return Err(ENCODE_ERROR.into());
     }
     Ok(())
+}
+
+fn write_flac(input: &Path, out: &mut File, stop: &AtomicBool) -> Result<(), String> {
+    use flacenc::{
+        bitsink::ByteSink,
+        component::{BitRepr, Stream},
+        config::Encoder,
+        encode_fixed_size_frame,
+        error::Verify,
+        source::{Context, Fill, FrameBuf},
+    };
+    const BLOCK: usize = 4096;
+    const HEADER: usize = 42; // fLaC, metadata header and STREAMINFO
+    let config = Encoder::default()
+        .into_verified()
+        .map_err(|_| ENCODE_ERROR)?;
+    let mut stream = Stream::new(RATE as usize, 2, 24).map_err(|_| ENCODE_ERROR)?;
+    let mut context = Context::new(24, 2);
+    let mut buffer = FrameBuf::with_size(2, BLOCK).map_err(|_| ENCODE_ERROR)?;
+    let mut pending = Vec::with_capacity(BLOCK * 2);
+    let mut bytes = ByteSink::new();
+    out.write_all(&[0; HEADER]).map_err(|_| WRITE_ERROR)?;
+    let mut emit = |pcm: &[i32]| -> Result<(), String> {
+        buffer.fill_interleaved(pcm).map_err(|_| ENCODE_ERROR)?;
+        let number = context.total_samples() / BLOCK;
+        context.fill_interleaved(pcm).map_err(|_| ENCODE_ERROR)?;
+        let frame = encode_fixed_size_frame(&config, &buffer, number, stream.stream_info())
+            .map_err(|_| ENCODE_ERROR)?;
+        stream.stream_info_mut().update_frame_info(&frame);
+        bytes.clear();
+        frame.write(&mut bytes).map_err(|_| ENCODE_ERROR)?;
+        out.write_all(bytes.as_slice())
+            .map_err(|_| WRITE_ERROR.to_string())
+    };
+    blocks(input, stop, |samples| {
+        for sample in samples {
+            pending.push((sample * 8_388_608.).round().clamp(-8_388_608., 8_388_607.) as i32);
+            if pending.len() == BLOCK * 2 {
+                emit(&pending)?;
+                pending.clear();
+            }
+        }
+        Ok(())
+    })?;
+    if !pending.is_empty() {
+        emit(&pending)?;
+    }
+    // Rewrite only STREAMINFO once we know the exact frame sizes and sample count.
+    let info = stream.stream_info_mut();
+    info.set_block_sizes(BLOCK, BLOCK)
+        .map_err(|_| ENCODE_ERROR)?;
+    info.set_total_samples(context.total_samples());
+    info.set_md5_digest(&context.md5_digest());
+    bytes.clear();
+    stream.write(&mut bytes).map_err(|_| ENCODE_ERROR)?;
+    if bytes.as_slice().len() != HEADER {
+        return Err(ENCODE_ERROR.into());
+    }
+    out.rewind()
+        .and_then(|_| out.write_all(bytes.as_slice()))
+        .map_err(|_| WRITE_ERROR.to_string())
 }
 
 fn write_mp3(input: &Path, out: &mut File, kbps: u32, stop: &AtomicBool) -> Result<(), String> {
@@ -209,7 +277,7 @@ fn complete_mp4_descriptor(out: &mut File) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Path, convert};
+    use super::{Format, Path, convert};
     use std::fs;
     fn tone(dir: &Path) -> std::path::PathBuf {
         let p = dir.join("fixture.wav");
@@ -244,27 +312,45 @@ mod tests {
         let src = dir.path().join("source.webm");
         fs::write(&src, include_bytes!("tone.webm")).unwrap();
         let dst = dir.path().join("converted.mp3");
-        convert(&src, &dst, "192k", true).await.unwrap();
+        convert(&src, &dst, "192k", Format::Mp3).await.unwrap();
         let samples = amp_pcm::decode(&dst).unwrap();
         assert!((22000..30000).contains(&samples.len()));
         assert!(samples.iter().any(|s| s.abs() > 0.03));
     }
 
     #[tokio::test]
-    async fn both_local_formats_round_trip_a_generated_tone() {
+    async fn local_formats_round_trip_a_generated_tone() {
         let dir = tempfile::tempdir().unwrap();
         let src = tone(dir.path());
         let original = fs::read(&src).unwrap();
-        for (mp3, name) in [(true, "song.mp3"), (false, "song.m4a")] {
+        for (format, name) in [
+            (Format::Mp3, "song.mp3"),
+            (Format::M4a, "song.m4a"),
+            (Format::Opus, "song.opus"),
+            (Format::Flac, "song.flac"),
+        ] {
             let dst = dir.path().join(name);
-            super::super::convert(Path::new(""), &src, &dst, "256k", mp3)
+            super::super::convert(Path::new(""), &src, &dst, "256k", format)
                 .await
                 .unwrap();
             let bytes = fs::read(&dst).unwrap();
-            if mp3 {
-                assert_eq!(bytes[0], 0xff);
-            } else {
-                assert_eq!(&bytes[4..12], b"ftypM4A ");
+            match format {
+                Format::Mp3 => assert_eq!(bytes[0], 0xff),
+                Format::M4a => assert_eq!(&bytes[4..12], b"ftypM4A "),
+                Format::Opus => assert_eq!(&bytes[..4], b"OggS"),
+                Format::Flac => {
+                    assert_eq!(&bytes[..4], b"fLaC");
+                    let decoded = amp_pcm::decode(&dst).unwrap();
+                    let input = amp_pcm::decode(&src).unwrap();
+                    assert_eq!(decoded.len(), input.len());
+                    assert!(
+                        decoded
+                            .iter()
+                            .zip(input)
+                            .all(|(a, b)| (a - b).abs() <= 1. / 8_388_608.)
+                    );
+                }
+                Format::Keep => unreachable!(),
             }
             let pcm = amp_pcm::decode(&dst).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(
@@ -294,12 +380,12 @@ mod tests {
         let src = dir.path().join("bad.wav");
         let dst = dir.path().join("existing.mp3");
         fs::write(&src, b"invalid").unwrap();
-        assert!(convert(&src, &dst, "256k", true).await.is_err());
+        assert!(convert(&src, &dst, "256k", Format::Mp3).await.is_err());
         assert!(!dst.exists());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         fs::write(&dst, b"keep").unwrap();
         assert!(
-            convert(&tone(dir.path()), &dst, "256k", true)
+            convert(&tone(dir.path()), &dst, "256k", Format::Mp3)
                 .await
                 .is_err()
         );

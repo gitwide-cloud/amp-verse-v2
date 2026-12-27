@@ -9,6 +9,7 @@ mod commands;
 mod companion;
 mod desktop;
 mod discovery;
+mod jellyfin;
 mod key_link;
 mod manual_pair;
 mod music_upload;
@@ -148,6 +149,7 @@ pub struct Server {
     mirror: metadata::Mirror,
     catalog_generation: std::sync::Arc<()>,
     media: transport::media::Media,
+    jellyfin: Option<jellyfin::Session>,
 
     playlist_transfers: playlist_backup::Transfers,
     host_lists: playlist_backup::HostLists,
@@ -246,7 +248,12 @@ impl Server {
         if !resume || scope.is_none() {
             let _ = replay::clear(&ctx.data_dir());
         }
+        let changed_scope = self.mirror.scope != scope;
         self.mirror.scope = scope.clone();
+        if (!resume && changed_scope) || (!self.host && scope.is_none()) {
+            self.jellyfin = None;
+            self.apply_sources(ctx, json!([]));
+        }
         if !self.host {
             self.refresh_metadata(ctx, !resume || scope.is_none());
         }
@@ -1188,6 +1195,21 @@ impl Server {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
+        if m == "downloader_ready" {
+            if caller != "addons" {
+                return Err(denied());
+            }
+            return ok(ctx
+                .ask("downloader", "sync_sources", self.source_snapshot(ctx))
+                .await);
+        }
+        if m == "library_host" {
+            return if caller == "library" {
+                Ok(json!(self.host))
+            } else {
+                Err(denied())
+            };
+        }
         if m == "dj_scope" {
             if !matches!(caller, "playlists" | "player") {
                 return Err(denied());
@@ -1444,20 +1466,10 @@ impl Server {
                     params["bytes"] = p["bytes"].clone();
                     params["variant"] = p["variant"].clone();
                     params["low_bandwidth"] = p["low_bandwidth"].clone();
+                    params["accept_opus"] = json!(p["accept_opus"] == true);
                     params["prefetch"] = json!(p["prefetch"] == true);
                 }
-                let key = self.key.as_ref().ok_or_else(denied)?;
-                let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
-                let result = match self
-                    .media
-                    .read(peer.address, &peer.certificate, &packet)
-                    .await
-                {
-                    Ok(Some(reply)) => Ok(reply),
-                    // A range read is idempotent. Sign a fresh nonce on pinned TCP fallback.
-                    Ok(None) => self.send(ctx, "stream", params).await,
-                    Err(e) => Err(e),
-                };
+                let result = self.delivery(ctx, params).await;
                 if let Some(scope) = self.mirror.scope.as_deref() {
                     return replay::finish(ctx, scope, &p, result);
                 }
@@ -1469,9 +1481,8 @@ impl Server {
                 return Err(denied());
             }
             let offset = p["offset"].as_u64().ok_or_else(bad)?;
-            let request = self.send(
+            let request = self.metadata_handshake(
                 ctx,
-                "sync",
                 json!({"since":0,"catalog_offset":offset,"catalog_revision":p["revision"]}),
             );
             let mut page = tokio::time::timeout(std::time::Duration::from_secs(3), request)
@@ -1615,6 +1626,9 @@ impl Server {
             request_lan_permission(move || plugin(json!({"lanPermission":true}))).await?;
         }
         match m {
+            "jellyfin_status" | "jellyfin_login" | "jellyfin_logout" | "jellyfin_mapping" => {
+                self.jellyfin_settings(ctx, m, p).await
+            }
             "ui_session" if !self.host => {
                 let peer = self.peer.as_ref().ok_or_else(denied)?;
                 if !discovery::same_lan(peer.address.ip()) {
@@ -1867,7 +1881,15 @@ fn dj_identity(source: &str, owner: &str) -> String {
 }
 async fn sync_device(ctx: &Ctx, params: Sync, device: &str) -> Result<Value> {
     let identity = profile_identity(ctx, device, &Value::Null).await?;
-    let mut page = sync_for(ctx, params, identity["limits"].clone()).await?;
+    let first = params.catalog_offset.unwrap_or(0) == 0;
+    let (page, sources) = tokio::join!(
+        sync_for(ctx, params, identity["limits"].clone()),
+        metadata::export_sources(ctx, first)
+    );
+    let mut page = page?;
+    if let Some(sources) = sources {
+        page["downloader_sources"] = sources;
+    }
     page["metadata_policy"] = json!(dj_identity(
         device,
         &json!([identity["profile"], identity["limits"]]).to_string()
@@ -1909,7 +1931,11 @@ async fn stream(ctx: &Ctx, p: Value) -> Result<Value> {
 async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Value> {
     let id = p["id"].as_str().ok_or_else(bad)?;
     let mut song = ok(ctx
-        .ask("library", "song", json!({"id":id,"_limits":limits}))
+        .ask(
+            "library",
+            "song",
+            json!({"id":id,"_limits":limits,"_stream":true}),
+        )
         .await)?;
     let limit = p["bytes"].as_u64().unwrap_or(262144).clamp(16384, 262144);
     if p["playback"] != true || p["sha256"] == true {
@@ -1922,7 +1948,13 @@ async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Value> {
         p["variant"].clone()
     };
     song["low_bandwidth"] = json!(p["low_bandwidth"] == true);
+    song["accept_opus"] = json!(p["accept_opus"] == true);
     song["prefetch"] = json!(p["prefetch"] == true);
+    if p["jellyfin"] == true
+        && let Some(ticket) = jellyfin::ticket(&ctx.settings().get()["jellyfin"], &song, offset)
+    {
+        return Ok(ticket);
+    }
     let mut selected = stream_variant::select(ctx, song).await?;
     let variant = selected["variant"].take();
     let mut reply = stream_song(selected, p, limit).await?;
@@ -2067,6 +2099,10 @@ impl Engine for Server {
                 "backups",
                 "restore",
                 "remote_status",
+                "jellyfin_status",
+                "jellyfin_mapping",
+                "jellyfin_login",
+                "jellyfin_logout",
                 "renew_access",
                 "set_remote",
                 "connection_log",
@@ -2077,6 +2113,8 @@ impl Engine for Server {
                 "profile_call",
                 "dj_scope",
                 "incoming",
+                "library_host",
+                "downloader_ready",
                 "catalog_source",
                 "fetch_catalog",
                 "auto_catalog",
@@ -2087,7 +2125,10 @@ impl Engine for Server {
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
-                if matches!(m, "profile_call" | "dj_scope") {
+                if matches!(
+                    m,
+                    "profile_call" | "dj_scope" | "library_host" | "downloader_ready"
+                ) {
                     s.allowed = vec![OriginKind::Engine];
                 }
                 if m == "podcast_state" {
@@ -2217,6 +2258,7 @@ impl Engine for Server {
     async fn stop(&mut self) {
         self.catalog_generation = std::sync::Arc::new(());
         self.internet = None;
+        self.jellyfin = None;
         self.mirror = Default::default();
         self.media = Default::default();
         #[cfg(not(target_os = "android"))]

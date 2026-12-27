@@ -66,15 +66,22 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await expect(page.getByText('Added to Screen test')).toBeVisible()
 
   await page.getByRole('link', { name: 'Playlists', exact: true }).click()
-  for (const choice of ['Playlist', 'Smart playlist', 'Crate']) {
+  for (const choice of ['Playlist', 'Station', 'Crate']) {
     await page.getByRole('button', { name: 'New playlist', exact: true }).click()
     await page.getByRole('button', { name: choice, exact: true }).click()
     await expect(page.getByRole('heading', { name: 'New ' + choice.toLowerCase(), exact: true })).toBeVisible()
+    if (choice === 'Station') {
+      const type = page.getByRole('combobox', { name: 'Station type' })
+      await expect(type.locator('option')).toHaveText(['Genre', 'Artist', 'Mood', 'Energy', 'Similar-sounding music', 'Personal discovery', 'Custom rules'])
+      await type.selectOption('energy')
+      await expect(page.getByLabel('Energy from')).toHaveValue('1')
+      await expect(page.getByLabel('Energy to')).toHaveValue('10')
+    }
     await page.keyboard.press('Escape')
   }
   await page.getByRole('complementary', { name: 'Playlists' }).getByRole('button', { name: 'Screen test' }).click()
   await expect(page.getByRole('heading', { name: 'Screen test' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Make smart', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Make station', exact: true })).toBeVisible()
   await expect(page.getByText('Edits save automatically.', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
   await expect(page.getByText('1 song', { exact: true })).toBeVisible()

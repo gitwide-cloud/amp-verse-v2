@@ -10,6 +10,7 @@ amp-pcm = { path = "../../amp-pcm" }
 rusty_mp3 = "=1.8.1"
 rusty_aac = "=2.3.1"
 mp4 = "=0.14.0"
+flacenc={version="=0.5.1",default-features=false}
 amp-engine-sdk={path="../../amp-engine-sdk"}
 async-trait="0.1"
 base64="0.22"

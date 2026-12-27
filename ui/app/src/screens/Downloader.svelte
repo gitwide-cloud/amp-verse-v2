@@ -13,7 +13,10 @@
   import { hostCommand, inApp } from '@amp/api'
   import { installed } from '../lib/modules.svelte'
   import type { Job } from '@amp/api/downloader'
-  import { call, EngineError } from '../lib/engine'
+  import { call, EngineError, listen } from '../lib/engine'
+  import { sharedAudioLink, sourceForLink } from '../lib/downloader-link'
+
+  let { sharedLink = $bindable(null) }: { sharedLink?: string | null } = $props()
   import { tileColor } from '../lib/library'
 
   interface Result { item: string, title?: string }
@@ -24,7 +27,7 @@
   interface Wanted { id: string, title: string, artist: string, playlist: string, replaces: string, search: string, step: 'find' | 'download' | 'analyze' | 'import' | 'tag' | 'done', progress: number | null, link: string | null }
   interface Recent { url: string, title: string, missing: number, total: number }
 
-  const FORMATS = [['Original', 'Original'], ['MP3', 'MP3'], ['M4A', 'M4A']] as const
+  const FORMATS = [['Original', 'Original'], ['MP3', 'MP3'], ['Opus', 'Opus'], ['FLAC', 'FLAC']] as const
   // The audio stream the source fetches (what comes in), separate from the format the file is saved in.
   // "Best" lets the source pick its highest-quality audio. Sent as `stream` to downloader.download.
   const STREAMS = [['best', 'Best'], ['opus', 'Opus'], ['m4a', 'M4A'], ['mp3', 'MP3']] as const
@@ -36,7 +39,9 @@
 
   type Tab = 'link' | 'wanted'
   let tab: Tab = $state('link')
-  let providers: string[] = $state([])
+  type Source = { name: string, audio_streams?: string[], synced?: boolean }
+  let sources: Source[] = $state([])
+  const providers = $derived(sources.map(s => s.name))
   let provider = $state('')
   let phase: 'loading' | 'ready' | 'error' = $state('loading')
   let input = $state('')
@@ -45,7 +50,11 @@
   let results: Result[] = $state([])
   let searched = $state('')
   let filter: 'all' | 'missing' | 'check' | 'have' = $state('all')
-  let format = $state(read(FORMAT, 'Original'))
+  const savedFormat = read<string>(FORMAT, 'Original')
+  let format = $state(savedFormat)
+  const outputs = savedFormat === 'M4A' ? [...FORMATS, ['M4A', 'M4A']] : FORMATS
+  const source = $derived(sources.find(s => s.name === provider))
+  const streams = $derived(STREAMS.filter(([id]) => id === 'best' || !source?.audio_streams || source.audio_streams.includes(id === 'm4a' ? 'aac' : id)))
   let stream = $state(read(STREAM, 'best'))
   const android = inApp() && /Android/i.test(navigator.userAgent)
   type Destination = 'downloads' | 'folder' | 'library' | 'lab'
@@ -115,7 +124,9 @@
   async function refreshPlaylist() {
     const q = input.trim(); if (!playlist || !provider || !isLink(q)) return
     try {
-      const next = await call<Playlist>('downloader', 'resolve', { provider, url: q })
+      const token = request
+      const next = await call<Playlist>('downloader', 'resolve', { provider: playlist.provider, url: q })
+      if (token !== request) return
       // Tracks now in the library don't need their 'started' marker any more.
       const have = new Set(next.tracks.filter(t => t.library.status !== 'missing').map(t => t.item))
       started = Object.fromEntries(Object.entries(started).filter(([item]) => !have.has(item)))
@@ -133,12 +144,16 @@
   function read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback } catch { return fallback } }
   function keep(key: string, value: unknown) { try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* private mode */ } }
 
+  let providerVersion = 0
   async function load() {
+    const version = ++providerVersion
     try {
-      providers = await call<string[]>('downloader', 'providers')
+      const next = await call<(string | Source)[]>('downloader', 'providers', { details: true })
+      if (version !== providerVersion) return
+      sources = next.map(s => typeof s === 'string' ? { name: s } : s)
       if (!providers.includes(provider)) provider = providers[0] ?? ''
       phase = 'ready'
-    } catch { phase = 'error' }
+    } catch { if (version === providerVersion) phase = 'error' }
   }
   // Add source: import one (checked before it's added), or the guide to build one (issue 225).
   const GUIDE_URL = 'https://github.com/gitwide-cloud/amp-verse-v2/blob/main/docs/DOWNLOADER_SOURCES.md'
@@ -201,12 +216,13 @@
     checking = false
   }
   async function addSource() {
-    if (!review || (android && review.runtime !== "direct")) return
+    if (android || !review) return
     try {
       await call('downloader', 'add_source', { path: srcPath.trim() })
       const name = review?.name ?? ''
       say(`${name} added.`); review = null; adding = null; srcPath = ''
-      providers = await call<string[]>('downloader', 'providers'); provider = providers.includes(name) ? name : providers[0] ?? provider
+      await load()
+      if (providers.includes(name)) provider = name
     } catch (e) { say((e as Error).message || 'Couldn\'t add that source.') }
   }
   async function copyGuide() { try { await navigator.clipboard.writeText(GUIDE_MD); say('Guide copied. Paste it into an AI chat and ask it to write a source for your site.') } catch { say('Couldn\'t copy. Use Save instead.') } }
@@ -224,9 +240,9 @@
   }
   onMount(() => {
     load(); poll(); loadWanted()
-    // The Downloader has no announcements yet; check the queue every 1.5 s while this screen is open.
+    const stop = listen(['downloader.providers'], () => void load())
     const t = setInterval(poll, 1500)
-    return () => clearInterval(t)
+    return () => { clearInterval(t); stop(); clearTimeout(noteTimer) }
   })
   $effect(() => { keep(FORMAT, format) })
   $effect(() => { keep(STREAM, stream) })
@@ -253,15 +269,41 @@
   async function paste(set: (v: string) => void) {
     try { set((await navigator.clipboard.readText()).trim()) } catch { say('Couldn\'t read the clipboard. Paste with Ctrl+V or long-press instead.') }
   }
-  // A link: try to open it as a playlist; else search the source with the link or the words.
+  let request = 0
+  function changeInput(value: string) {
+    ++request
+    input = value
+    looking = false
+    results = []
+    searched = ''
+    playlist = null
+    detected = undefined
+    filter = 'all'
+  }
+  $effect(() => {
+    if (!sharedLink) return
+    tab = 'link'
+    changeInput(sharedLink)
+    sharedLink = null
+  })
+
+  // Resolve the link only after its source is known, even when Paste beats the debounce.
   async function look() {
     const q = input.trim()
-    if (!q || !provider) return
+    if (!q || !provider || looking) return
+    const token = ++request
     looking = true; playlist = null; results = []
     try {
       if (isLink(q)) {
+        const source = await sourceForLink(q, providers)
+        if (token !== request) return
+        detected = source
+        if (!source) return
+        provider = source
         try {
-          playlist = await call<Playlist>('downloader', 'resolve', { provider, url: q })
+          const resolved = await call<Playlist>('downloader', 'resolve', { provider, url: q })
+          if (token !== request) return
+          playlist = resolved
           { const have = new Set(playlist.tracks.filter(t => t.library.status !== 'missing').map(t => t.item)); started = Object.fromEntries(Object.entries(started).filter(([item]) => !have.has(item))) }
           const missing = playlist.tracks.filter(t => t.library.status === 'missing').length
           recent = [{ url: q, title: playlist.title, missing, total: playlist.tracks.length }, ...recent.filter(r => r.url !== q)].slice(0, 6)
@@ -269,18 +311,22 @@
           return
         } catch (e) { if (!notYet(e)) throw e }
       }
-      results = await call<Result[]>('downloader', 'search', { provider, query: q }); searched = q
-    } catch { results = []; searched = q; say(`${provider} couldn't open that right now. Check the link, or try again.`) }
-    finally { looking = false }
+      if (token !== request) return
+      const rows = await call<Result[]>('downloader', 'search', { provider, query: q })
+      if (token === request) { results = rows; searched = q }
+    } catch { if (token === request) { results = []; searched = q; say('Could not open that link or search. Check the source and try again.') } }
+    finally { if (token === request) looking = false }
   }
-  async function download(item: string, name: string) {
+  async function download(item: string, name: string, providerName = playlist?.provider ?? provider) {
     try {
-      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format, ...(stream !== 'best' ? { stream } : {}) })
+      const supported = sources.find(s => s.name === providerName)?.audio_streams
+      const selected = stream !== 'best' && (!supported || supported.includes(stream === 'm4a' ? 'aac' : stream))
+      const { job } = await call<{ job: number }>('downloader', 'download', { provider: providerName, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format, ...(selected ? { stream } : {}) })
       started[item] = job
       poll()
     } catch (e) {
       const m = (e as Error).message
-      say(/converter/i.test(m) ? 'MP3 and M4A need the converter, which isn\'t installed. Choose Original, or add the converter.' : m || `Couldn't start downloading ${name}.`)
+      say(/converter/i.test(m) ? 'This format needs a converter. Choose Original or install the converter.' : m || `Couldn't start downloading ${name}.`)
     }
   }
   async function downloadMissing() {
@@ -288,7 +334,7 @@
   }
   async function importPlaylist() {
     if (!playlist) return
-    try { await call('downloader', 'import_playlist', { provider, url: input.trim() }); say(`“${playlist.title}” is in your playlists. Missing songs fill in as they download.`) }
+    try { await call('downloader', 'import_playlist', { provider: playlist.provider, url: input.trim() }); say(`“${playlist.title}” is in your playlists. Missing songs fill in as they download.`) }
     catch (e) { say(notYet(e) ? 'Importing playlists arrives with the next Downloader update.' : (e as Error).message) }
   }
   async function same(t: Track) {
@@ -304,8 +350,10 @@
   async function wantedDownload(w: Wanted) {
     const link = (pasted[w.id] ?? '').trim()
     if (!isLink(link)) { say('Paste the link you found first.'); return }
-    try { await call('library', 'wanted_link', { id: w.id, provider, url: link, format: format === 'Original' ? null : format }); loadWanted() }
-    catch (e) { if (notYet(e)) await download(link, w.title); else say((e as Error).message) }
+    const source = await sourceForLink(link, providers).catch(() => null)
+    if (!source) { say('No source handles this link.'); return }
+    try { await call('library', 'wanted_link', { id: w.id, provider: source, url: link, format: format === 'Original' ? null : format }); loadWanted() }
+    catch (e) { if (notYet(e)) await download(link, w.title, source); else say((e as Error).message) }
   }
   async function dropWanted(w: Wanted) {
     try { await call('library', 'wanted_remove', { id: w.id }); loadWanted() } catch (e) { say((e as Error).message) }
@@ -328,11 +376,12 @@
   let detected: string | null | undefined = $state(undefined)
   $effect(() => {
     const v = input.trim()
-    if (!isLink(v)) { detected = undefined; return }
+    const sources = providers
+    if (!isLink(v) || !sources.length) { detected = undefined; return }
     let live = true
     const t = setTimeout(() => {
-      call<{ provider: string | null }>('downloader', 'detect', { url: v })
-        .then(r => { if (!live) return; detected = r.provider; if (r.provider) provider = r.provider })
+      sourceForLink(v, sources)
+        .then(source => { if (!live) return; detected = source; if (source) provider = source })
         .catch(() => { if (live) detected = undefined })
     }, 150)
     return () => { live = false; clearTimeout(t) }
@@ -404,10 +453,10 @@
       <form class="linkrow" onsubmit={e => { e.preventDefault(); look() }}>
         <label class="linkbox" class:has={!!input.trim()}>
           <Icon name="search" size={16} />
-          <input bind:value={input} placeholder={providers.length ? 'Paste a playlist link, or type a song to search' : 'Add a source first'} aria-label="Playlist link or search" disabled={!providers.length} />
+          <input value={input} oninput={e => changeInput(e.currentTarget.value)} placeholder={providers.length ? 'Paste a playlist link, or type a song to search' : android ? 'Sync sources first' : 'Add a source first'} aria-label="Playlist link or search" disabled={!providers.length} />
           {#if playlist}<span class="srctag">{playlist.provider} · {playlist.kind}</span>{/if}
         </label>
-        <button type="button" class="amp-btn" disabled={!providers.length} onclick={() => paste(v => { input = v; look() })}>Paste</button>
+        <button type="button" class="amp-btn" disabled={!providers.length} onclick={() => paste(v => { changeInput(sharedAudioLink(v) ?? v); look() })}>Paste</button>
         <button class="amp-btn primary" aria-label={looking ? 'Opening' : 'Open'} disabled={!input.trim() || !provider || looking || detected === null}>{looking ? 'Opening…' : '▶ Open'}</button>
       </form>
     {/if}
@@ -418,7 +467,12 @@
       {:else if provider}<span class="srcpill">♪ {provider}{#if detected}<em>AUTO</em>{/if}</span><span class="meta">{detected ? '// detected from the link' : isLink(input) ? '// checking the link…' : '// paste a link and the source is picked for you'}</span>
       {:else}<span class="meta">// no sources yet</span>{/if}
       <span class="grow"></span>
-      <button type="button" class="addsrc" onclick={() => (adding = 'menu')}>Manage sources ›</button>
+      {#if android}
+        {#if source?.synced}<span class="meta">Synced</span>{/if}
+        <button type="button" class="addsrc" onclick={load}>Refresh sources</button>
+      {:else}
+        <button type="button" class="addsrc" onclick={() => (adding = 'menu')}>Manage sources ›</button>
+      {/if}
     </div>
 
     <div class="split">
@@ -426,8 +480,13 @@
         {#if !providers.length}
           <section class="panel empty">
             <b>No download sources yet</b>
-            <span>Downloader gets music through sources: small programs you choose and trust. AMP Verse doesn't include any. Import one someone gave you, or build your own with the guide.</span>
-            <button type="button" class="amp-btn" onclick={() => (adding = 'menu')}>Add a source</button>
+            {#if android}
+              <span>Install a mobile-compatible source on your server or hosting desktop. Open Remote and tap Sync. Downloads run on this phone.</span>
+              <a class="amp-btn" href="#/remote">Open Remote</a>
+            {:else}
+              <span>Downloader gets music through sources: small programs you choose and trust. AMP Verse doesn't include any. Import one someone gave you, or build your own with the guide.</span>
+              <button type="button" class="amp-btn" onclick={() => (adding = 'menu')}>Add a source</button>
+            {/if}
           </section>
 
         {:else if tab === 'link'}
@@ -522,8 +581,8 @@
       <aside class="side">
         <section class="panel" aria-labelledby="dls">
           <h2 id="dls">&gt; Downloads</h2>
-          <div class="kv"><span title="The audio the source fetches. The saved file can still be another format.">Stream</span><span class="fmts" role="group" aria-label="Audio stream to fetch">{#each STREAMS as [id, name]}<Chip selected={stream === id} onclick={() => (stream = id)}>{name}</Chip>{/each}</span></div>
-          <div class="kv"><span title="The file type saved to your library.">Save as</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
+          <div class="kv"><span title="The audio the source fetches. The saved file can still be another format.">Stream</span><span class="fmts" role="group" aria-label="Audio stream to fetch">{#each streams as [id, name]}<Chip selected={stream === id || (id === 'best' && !streams.some(([value]) => value === stream))} onclick={() => (stream = id)}>{name}</Chip>{/each}</span></div>
+          <div class="kv"><span title="The file type saved to your library.">Save as</span><span class="fmts">{#each outputs as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
           {#if inApp()}
             <div class="kv"><span>Save to</span><span class="fmts">
               {#each Object.keys(destinations).filter(k => k !== 'lab' || installed.engines.has('lab')) as key}
@@ -580,7 +639,7 @@
             <span class="amp-label" id="rl">Recent links</span>
             <ul class="recent">
               {#each recent as r (r.url)}
-                <li><button class="link plain" onclick={() => { tab = 'link'; input = r.url; look() }}>{r.title}</button><span class={r.missing ? 'badt' : 'okt'}>{r.missing ? `${r.missing} still missing` : `all ${r.total}`}</span></li>
+                <li><button class="link plain" onclick={() => { tab = 'link'; changeInput(r.url); look() }}>{r.title}</button><span class={r.missing ? 'badt' : 'okt'}>{r.missing ? `${r.missing} still missing` : `all ${r.total}`}</span></li>
               {/each}
             </ul>
           </section>
@@ -590,6 +649,7 @@
   {/if}
 </div>
 
+{#if !android}
 <Dialog open={adding === 'menu'} title="Add a source" onclose={() => (adding = null)} width={520}>
   <div class="choices">
     <button type="button" class="choice" onclick={() => { srcPath = ''; sourceError = ''; adding = 'import' }}>
@@ -617,18 +677,14 @@
       onkeydown={e => e.key === 'Enter' && !checking && srcPath.trim() && checkSource()} />
   {/if}
   {#if sourceError}<p role="alert">{sourceError}</p>{/if}
-  {#if android}
-    <p class="fine">Choose a direct audio ZIP. Android can check desktop sources but cannot run their programs.</p>
-  {:else}
-    <p class="fine">A source is a program. It runs with your permissions on this computer. Add sources only from people you trust, or read the code first.</p>
-  {/if}
+  <p class="fine">A source is a program. It runs with your permissions on this computer. Add sources only from people you trust, or read the code first.</p>
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (adding = 'menu')}>Back</button>
     <button class="amp-btn primary" disabled={!srcPath.trim() || picking || checking} onclick={checkSource}>{checking ? 'Checking…' : 'Check source'}</button>
   {/snippet}
 </Dialog>
 
-<Dialog open={!!review} title={android && review?.runtime !== 'direct' ? review?.name ?? 'Source details' : review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
+<Dialog open={!!review} title={review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
   {#if review}
     {@const r = review}
     {#if r.description}<p>{r.description}</p>{/if}
@@ -637,8 +693,6 @@
       <dt>Runs as</dt>
       {#if r.runtime === 'direct'}
         <dd>Direct audio · Downloader handles the transfer</dd>
-      {:else if android}
-        <dd>{r.runtime === 'python' ? 'Python script' : 'Desktop program'}</dd>
       {:else}
         <dd>{r.runtime === 'python' ? "A Python script, with AMP Verse's own Python" : 'A program on this computer'}</dd>
       {/if}
@@ -646,19 +700,13 @@
     </dl>
     {#if r.runtime === 'direct'}
       <p>Downloader can fetch audio from the sites listed above. This source contains no program.</p>
-    {:else if android}
-      <p role="status">This source passed inspection. {r.runtime === 'python' ? 'It needs a Python runtime, which this Android app does not include.' : 'It needs a compatible desktop runtime. Android cannot run this program.'} Import it in Downloader on a compatible computer.</p>
     {:else}
       <p class="fine">It can do anything you can on this computer. Only add it if you trust where it came from.</p>
     {/if}
   {/if}
   {#snippet actions()}
-    {#if android && review?.runtime !== 'direct'}
-      <button class="amp-btn" onclick={() => { review = null; adding = null; srcPath = '' }}>Close</button>
-    {:else}
-      <button class="amp-btn" onclick={() => (review = null)}>Cancel</button>
-      <button class="amp-btn primary" onclick={addSource}>Add source</button>
-    {/if}
+    <button class="amp-btn" onclick={() => (review = null)}>Cancel</button>
+    <button class="amp-btn primary" onclick={addSource}>Add source</button>
   {/snippet}
 </Dialog>
 
@@ -673,6 +721,7 @@
     <button class="amp-btn primary" onclick={copyGuide}>Copy guide</button>
   {/snippet}
 </Dialog>
+{/if}
 
 <style>
   /* Issue 360 Downloader mockup: body. */

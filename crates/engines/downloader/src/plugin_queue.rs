@@ -522,6 +522,8 @@ impl Queue {
             format: match spec.format.as_str() {
                 "Original" => Format::Keep,
                 "M4A" => Format::M4a,
+                "Opus" => Format::Opus,
+                "FLAC" => Format::Flac,
                 _ => Format::Mp3,
             },
             bitrate: format!("{}k", spec.bitrate),
@@ -545,7 +547,14 @@ impl Queue {
             self.update(record.id, |r| r.done = 1);
             return;
         }
-        let registry = match Registry::load(&spec.providers) {
+        let loaded = if spec.providers.as_os_str().is_empty()
+            && let Some(ctx) = &self.ctx
+        {
+            Registry::mirror(ctx)
+        } else {
+            Registry::load(&spec.providers)
+        };
+        let registry = match loaded {
             Ok(r) => r,
             Err(error) => {
                 self.update(record.id, |r| {
@@ -558,19 +567,24 @@ impl Queue {
         };
         // A different source installed while this job waited must never take
         // over a reviewed direct URL or turn it into a subprocess request.
-        if spec.direct
+        if (spec.direct || spec.providers.as_os_str().is_empty())
             && !spec.urls.iter().all(|raw| {
                 url::Url::parse(raw).is_ok_and(|url| {
-                    registry
-                        .find(&url)
-                        .is_ok_and(|p| p.direct() && p.name() == spec.title)
+                    registry.find(&url).is_ok_and(|p| {
+                        p.name() == spec.title
+                            && if spec.direct {
+                                p.direct()
+                            } else {
+                                p.extractor()
+                            }
+                    })
                 })
             })
         {
             self.update(record.id, |r| {
                 r.failed = r.total;
                 r.done = r.total;
-                r.detail = "The selected direct source changed. Check the source and retry.".into();
+                r.detail = "The selected source changed. Check the source and retry.".into();
             });
             return;
         }

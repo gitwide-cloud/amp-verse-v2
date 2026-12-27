@@ -19,4 +19,6 @@ $view = $activities[1].'intent-filter'[1]
 if ($view.action.name -ne 'android.intent.action.VIEW' -or $view.data.scheme -ne 'ampverse' -or
     $view.category.name -notcontains 'android.intent.category.DEFAULT' -or
     $view.category.name -notcontains 'android.intent.category.BROWSABLE') { throw 'Invalid QR filter' }
+$share = $activities[1].'intent-filter'[2]
+if ($share.action.name -ne 'android.intent.action.SEND' -or $share.data.mimeType -ne 'text/plain') { throw 'Invalid share filter' }
 'Android pairing manifest fixture passed'

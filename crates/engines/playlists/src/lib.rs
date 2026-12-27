@@ -5,6 +5,7 @@ mod dj_import;
 mod exchange;
 mod people;
 mod source;
+mod station;
 mod store;
 pub mod wire;
 use amp_engine_sdk::*;
@@ -195,10 +196,10 @@ fn list(roots: &[Folder]) -> Result<Vec<Summary>> {
         for (id, n) in store::list(root)? {
             all.push(summary(root, false, &id, n))
         }
-        if root.paired_only {
-            continue;
-        }
         for p in settings(root)?.playlists {
+            if root.paired_only && p.station.is_none() {
+                continue;
+            }
             all.push(summary(root, true, &p.id, p.name))
         }
     }
@@ -255,6 +256,7 @@ async fn indexed(
     } else {
         None
     };
+    let station_roots = roots.clone();
     let (mut playlist, mut filters, query, manual_total) =
         tokio::task::spawn_blocking(move || -> Result<_> {
             let id = params["id"].as_str().ok_or_else(bad)?;
@@ -301,6 +303,11 @@ async fn indexed(
         })
         .await
         .map_err(|_| failed())??;
+    let station = if audience.is_none() {
+        query.get("rule").and_then(|r| r.get("station")).cloned()
+    } else {
+        None
+    };
     let (mut song_ids, mut total) = if let Some((total, mut page)) = manual_total {
         if page.iter().any(Option::is_none) {
             let mut data = ask(ctx, "library", "ids_for_paths", query).await?;
@@ -321,6 +328,7 @@ async fn indexed(
             total,
         )
     } else {
+        let query = station::query(ctx, station_roots, query, audience).await?;
         let mut data = ask(ctx, "library", "match", query).await?;
         (
             parse(data["song_ids"].take())?,
@@ -346,17 +354,33 @@ async fn indexed(
     }
     let options = options(ctx, &playlist.id)?;
     if !play {
-        return Ok(json!(Details {
+        let mut details = json!(Details {
             crate_info: None,
             options,
             playlist,
             filters,
             song_ids,
             total
-        }));
+        });
+        if let Some(v) = station {
+            details["station"] = v;
+        }
+        return Ok(details);
     }
     if song_ids.is_empty() {
         return Err(bad());
+    }
+    if station
+        .as_ref()
+        .is_some_and(|s| s["start"]["type"] == "Shuffle")
+        && song_ids.len() > 1
+    {
+        let offset = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos() as usize
+            % song_ids.len();
+        song_ids.rotate_left(offset);
     }
     let shuffle = explicit.unwrap_or(options.shuffle);
     ask(
@@ -493,7 +517,10 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
         return reply(ranked.into_iter().map(|(_, row)| row).collect::<Vec<_>>());
     }
     let root = roots.first().ok_or_else(missing)?;
-    if root.paired_only && matches!(method, "create_smart" | "smart_preview" | "import") {
+    if root.paired_only
+        && (method == "import"
+            || (matches!(method, "create_smart" | "smart_preview") && params["station"].is_null()))
+    {
         return Err(missing());
     }
     match method {
@@ -509,25 +536,30 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
             return Ok(Action::Changed(prefix(root, false) + &key));
         }
         "create_smart" => {
+            let config = station::validate(&params["station"])?;
             let args: CreateSmart = parse(params)?;
             root.prepare()?;
             let mut s = settings(root)?;
-            let p = rule(name(args.name)?, args.filters)?;
+            let mut p = rule(name(args.name)?, args.filters)?;
+            p.station = config;
             let id = prefix(root, true) + &p.id;
             s.playlists.push(p);
             s.version = s.version.max(s.required_version());
             s.save(&root.storage).map_err(|_| {
                 ApiError::new(
                     ErrorCode::Failed,
-                    "Couldn't save the smart playlist. Check storage space and permissions.",
+                    "Couldn't save the station. Check storage space and permissions.",
                 )
             })?;
             return Ok(Action::Changed(id));
         }
         "smart_preview" => {
+            let config = station::validate(&params["station"])?;
             let args: Preview = parse(params)?;
+            let mut preview = rule("Preview".into(), args.filters)?;
+            preview.station = config;
             return Ok(Action::Preview(
-                json!({"folder":root.music,"rule":rule("Preview".into(),args.filters)?,"limit":args.limit}),
+                json!({"folder":root.music,"rule":preview,"limit":args.limit}),
             ));
         }
         _ => {}
@@ -536,6 +568,7 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
     let (root, smart, key) = resolve(&roots, &id)?;
     match method {
         "export" => {
+            let selected = params.get("_selected_station").cloned();
             let args: Export = parse(params)?;
             let p = if smart {
                 let r = settings(root)?
@@ -544,12 +577,33 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
                     .find(|p| p.id == key)
                     .ok_or_else(missing)?;
                 let mut p = empty(r.name.clone());
-                p.tracks = scan(root)?
-                    .tracks
-                    .into_iter()
-                    .filter(|t| show::eligible(&r, t))
-                    .map(|t| t.path)
-                    .collect();
+                let lib = scan(root)?;
+                if r.station.is_some() {
+                    let ids: Vec<String> = parse(selected.ok_or_else(bad)?)?;
+                    let paths = lib
+                        .tracks
+                        .iter()
+                        .map(|t| Ok((track_id(root, t)?, t.path.clone())))
+                        .collect::<Result<HashMap<_, _>>>()?;
+                    p.tracks = ids
+                        .iter()
+                        .map(|id| {
+                            paths.get(id).cloned().ok_or_else(|| {
+                                ApiError::new(
+                                    ErrorCode::BadParams,
+                                    "File export requires all station tracks in this folder.",
+                                )
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                } else {
+                    p.tracks = lib
+                        .tracks
+                        .into_iter()
+                        .filter(|t| show::eligible(&r, t))
+                        .map(|t| t.path)
+                        .collect();
+                }
                 p
             } else {
                 let (mut p, entries) = store::members(root, key)?;
@@ -607,7 +661,7 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
                 return reply(Saved { id });
             }
         }
-        "delete" | "rename" if smart => {
+        "delete" | "rename" | "update_smart" if smart => {
             // Demo can be the first write to Android's private playlist directory.
             root.prepare()?;
             let mut s = settings(root)?;
@@ -618,13 +672,24 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
                 .ok_or_else(missing)?;
             if method == "delete" {
                 s.playlists.remove(i);
+            } else if method == "update_smart" {
+                let config = station::validate(&params["station"])?;
+                let args: CreateSmart = parse(params)?;
+                let edited = rule(name(args.name)?, args.filters)?;
+                let old = &mut s.playlists[i];
+                old.name = edited.name;
+                old.filters = edited.filters;
+                if config.is_some() {
+                    old.station = config;
+                }
+                s.version = s.version.max(s.required_version());
             } else {
                 s.playlists[i].name = name(parse::<Rename>(params)?.name)?
             }
             s.save(&root.storage).map_err(|_| {
                 ApiError::new(
                     ErrorCode::Failed,
-                    "Couldn't save the smart playlist. Check storage space and permissions.",
+                    "Couldn't save the station. Check storage space and permissions.",
                 )
             })?;
         }
@@ -884,6 +949,14 @@ async fn dispatch_inner(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Va
     if matches!(req.method.as_str(), "get" | "play") {
         return indexed(ctx, roots, req.method, req.params, audience).await;
     }
+    if req.method == "export"
+        && let Some(id) = req.params["id"].as_str()
+        && resolve(&roots, id)?.1
+    {
+        let mut current = indexed(ctx, roots.clone(), "get".into(), json!({"id":id}), None).await?;
+        req.params["_selected_station"] = current["song_ids"].take();
+    }
+    let station_roots = roots.clone();
     let action = tokio::task::spawn_blocking(move || run(&req.method, req.params, roots))
         .await
         .map_err(|_| failed())??;
@@ -914,7 +987,15 @@ async fn dispatch_inner(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Va
             ctx.announce("playlists.changed", Changed { id: id.clone() });
             Ok(json!(Saved { id }))
         }
-        Action::Preview(query) => ask(ctx, "library", "match", query).await,
+        Action::Preview(query) => {
+            ask(
+                ctx,
+                "library",
+                "match",
+                station::query(ctx, station_roots, query, audience).await?,
+            )
+            .await
+        }
     }
 }
 #[async_trait]
@@ -934,6 +1015,7 @@ impl Engine for Playlists {
                 "remove",
                 "move",
                 "create_smart",
+                "update_smart",
                 "create_crate",
                 "preview_source","import_source","source_arrived","source_wanted",
 

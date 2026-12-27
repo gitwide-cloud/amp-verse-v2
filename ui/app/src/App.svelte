@@ -15,6 +15,8 @@
   import Cast from './screens/Cast.svelte'
   import Remote from './screens/Remote.svelte'
   import Downloader from './screens/Downloader.svelte'
+  import { sharedAudioLink } from './lib/downloader-link'
+  import { inApp } from '@amp/api'
   import Lab from './screens/Lab.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
@@ -72,6 +74,22 @@
   let addon = $state(parse().addon)
   let waiting: number | null = $state(null)
   let menuOpen = $state(false)
+  let sharedLink = $state<string | null>(null)
+  onMount(() => {
+    if (!inApp() || !/Android/i.test(navigator.userAgent)) return
+    const host = window as Window & { __AMP_DOWNLOADER_LINK__?: string }
+    function receive(event?: Event) {
+      const link = sharedAudioLink((event as CustomEvent | undefined)?.detail ?? host.__AMP_DOWNLOADER_LINK__)
+      delete host.__AMP_DOWNLOADER_LINK__
+      if (!link) return
+      sharedLink = link
+      menuOpen = false
+      location.hash = '#/downloader'
+    }
+    window.addEventListener('amp-downloader-link', receive)
+    receive()
+    return () => window.removeEventListener('amp-downloader-link', receive)
+  })
   // Desktop: the menu folds to a slim strip. Issue 360 mockups: DJ Simple has the full menu and
   // DJ Pro the icon strip; each choice is remembered (DJ separately for Simple and Pro).
   const foldKey = (r: Route) => `amp.nav.folded.${r === 'dj' ? `dj.${dj.prefs.view}` : 'other'}`
@@ -169,7 +187,7 @@
       {:else if route === 'lab'}
         <Lab />
       {:else if route === 'downloader'}
-        <Downloader />
+        <Downloader bind:sharedLink />
       {:else if route === 'remote'}
         <Remote />
       {:else if route === 'cast'}

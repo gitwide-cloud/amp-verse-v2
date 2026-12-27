@@ -17,6 +17,9 @@ fn load(ctx: &Ctx) -> Result<BTreeMap<String, Crate>> {
         parse(value)
     }
 }
+pub(super) fn station_entries(ctx: &Ctx, id: &str) -> Result<Vec<Entry>> {
+    Ok(load(ctx)?.remove(id).ok_or_else(missing)?.info.entries)
+}
 pub(super) fn summaries(ctx: &Ctx, p: &Value) -> Result<Vec<Value>> {
     let matcher = p["query"]
         .as_str()

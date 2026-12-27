@@ -28,7 +28,10 @@ mod offline;
 mod organize;
 mod paired;
 mod ratings;
+mod scan_cache;
 mod scans;
+mod schedule;
+mod stations;
 mod tag_policy;
 pub use scans::set_scan_logger;
 mod inbox;
@@ -78,6 +81,7 @@ fn parse<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
     serde_json::from_value(value).map_err(|_| bad())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Location {
     art: Option<std::sync::Arc<str>>,
     folder: PathBuf,
@@ -323,6 +327,7 @@ pub struct LibraryEngine {
     catalog_denied: bool,
     catalog_scope: String,
     active_tracks: Vec<String>,
+    station_history: std::collections::VecDeque<String>,
     generation: u64,
     copy_generation: u64,
     pending: Option<tokio::sync::mpsc::Receiver<paired::Paired>>,
@@ -334,6 +339,7 @@ pub struct LibraryEngine {
     books: HashMap<String, (data::Track, Location)>,
     analysis_locks: HashMap<String, data::coordination::Lock>,
     scans: scans::Queue,
+    scan_cache: scan_cache::Cache,
     cached_pages: catalog::PageIndex,
     shared_order: Option<ratings::Order>,
     folders: BTreeMap<PathBuf, String>,
@@ -342,6 +348,7 @@ pub struct LibraryEngine {
 }
 impl LibraryEngine {
     fn record_metadata(&mut self, i: usize, previous_rating: &str) {
+        self.cache_track(i);
         if previous_rating != self.index.rating(i).0 {
             // An edit can change visibility through album, artist or explicit tags.
             self.shared_order = None;
@@ -698,6 +705,14 @@ impl LibraryEngine {
             {
                 if let Some(active) = p.get("active") {
                     self.active_tracks = parse(active.clone())?;
+                    if let Some(song) = p["played"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 512)
+                    {
+                        self.station_history.retain(|id| id != song);
+                        self.station_history.push_front(song.to_owned());
+                        self.station_history.truncate(128);
+                    }
                     let changed = self.paired.release(&self.active_tracks);
                     if !changed.is_empty() {
                         ctx.announce(
@@ -792,6 +807,9 @@ impl LibraryEngine {
                         ErrorCode::Denied,
                         "Only Playlists and DJ AI may use this lookup.",
                     ));
+                }
+                if req.method == "match" && !p["rule"]["station"].is_null() {
+                    return self.station_matches(&p, limits);
                 }
                 self.index.lookup_members(&req.method, p)
             }
@@ -984,8 +1002,15 @@ impl LibraryEngine {
                 self.shared_order = None;
                 self.books.retain(|_, (_, loc)| loc.folder != folder);
                 self.cancel_scan(None, Some(&folder));
+                self.scan_cache.forget(&folder);
                 ctx.announce("library.changed", self.index.replace(&folder, vec![]));
                 Ok(Value::Null)
+            }
+            "scheduled_scan" if matches!(&req.origin, Origin::Engine { engine } if engine.as_str()=="library") => {
+                self.scheduled_scan(ctx, chrono::Local::now().naive_local())
+            }
+            "scan_schedule" | "set_scan_schedule" if matches!(req.origin, Origin::LocalUi) => {
+                Self::scan_schedule(ctx, (req.method == "set_scan_schedule").then_some(p)).await
             }
             "rescan" => {
                 let Rescan { folder } = parse(p)?;
@@ -1359,6 +1384,9 @@ impl LibraryEngine {
                         "Only Server can request a partner song.",
                     ));
                 }
+                let stream = !partner
+                    && p["_stream"] == true
+                    && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
                 let controller = p["controller"] == true
                     && matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if engine.as_str()=="remote");
                 let SongParams { id } = parse(p)?;
@@ -1400,6 +1428,10 @@ impl LibraryEngine {
                     && !self.index.privacy.shared(l)
                 {
                     return Err(missing());
+                }
+                if stream {
+                    return Ok(json!({"id":l.id,"title":self.index.library.tracks[i].title,
+                        "path":l.root.join(&l.relative),"size":l.size}));
                 }
                 let mut result = if matches!(req.origin, Origin::LocalUi) {
                     metadata::indexed(&self.index.library.tracks[i].preparation)
@@ -1601,6 +1633,9 @@ impl Engine for LibraryEngine {
                 "ids_for_paths",
                 "rescan",
                 "scan_cancel",
+                "scheduled_scan",
+                "scan_schedule",
+                "set_scan_schedule",
                 "scans",
                 "book_roots",
                 "scan_apply",
@@ -1725,6 +1760,7 @@ impl Engine for LibraryEngine {
                 if matches!(
                     name,
                     "inbox_update"
+                        | "scheduled_scan"
                         | "backup_item"
                         | "backup_match"
                         | "backup_apply"
@@ -1803,8 +1839,9 @@ impl Engine for LibraryEngine {
             if changed {
                 self.save(&ctx)?;
             }
-            self.enqueue(self.folders.keys().cloned().collect(), &ctx);
         }
+        self.restore_scan(&ctx).await;
+        self.start_schedule(&ctx);
         self.start_inbox(&ctx);
         self.backup.start(ctx);
         Ok(())

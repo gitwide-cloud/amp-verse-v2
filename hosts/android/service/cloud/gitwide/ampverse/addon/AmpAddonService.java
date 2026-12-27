@@ -43,6 +43,12 @@ public final class AmpAddonService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         String name = getPackageName();
+        if (name.endsWith(".downloader")) {
+            try {
+                android.system.Os.setenv("AMP_EXTRACTOR_BIN", getApplicationInfo().nativeLibraryDir, true);
+                android.system.Os.setenv("AMP_EXTRACTOR_HOME", extractorDir().getAbsolutePath(), true);
+            } catch (Exception error) { throw new IllegalStateException("Downloader configuration failed", error); }
+        }
         System.loadLibrary("amp_addon_" + name.substring(name.lastIndexOf('.') + 1));
         if (!boot(getFilesDir().getAbsolutePath())) throw new IllegalStateException("Engine startup failed");
         if (name.endsWith(".dj")) watchOutputs();
@@ -78,8 +84,37 @@ public final class AmpAddonService extends Service {
         return "lab".equals(request.optString("engine")) && "import_download".equals(request.optString("method"));
     }
 
+    private java.io.File extractorDir() throws android.content.pm.PackageManager.NameNotFoundException {
+        long version = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+        return new java.io.File(getNoBackupFilesDir(), "extractor-" + version);
+    }
+
+    // Extract only the runtime signed into this APK. No server files enter this directory.
+    private synchronized void prepareExtractor() throws Exception {
+        var dest = extractorDir();
+        if (dest.isDirectory()) return;
+        var stage = new java.io.File(dest.getPath() + ".new");
+        var archive = new java.io.File(getApplicationInfo().nativeLibraryDir, "libamp_runtime.so");
+        try (var zip = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(new java.io.FileInputStream(archive)))) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                var file = new java.io.File(stage, entry.getName());
+                if (!file.getCanonicalPath().startsWith(stage.getCanonicalPath() + "/")) throw new SecurityException();
+                java.nio.file.Files.createDirectories(file.getParentFile().toPath());
+                java.nio.file.Files.copy(zip, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        if (!new java.io.File(stage, "extract.py").isFile() || !stage.renameTo(dest))
+            throw new java.io.IOException("Could not prepare the audio extractor");
+    }
+
     private byte[] checkedDispatch(byte[] data) {
         if (data == null || data.length > LIMIT) throw new IllegalArgumentException("too_large");
+        if (getPackageName().endsWith(".downloader")) {
+            try {
+                String method = new JSONObject(new String(data, "UTF-8")).optString("method");
+                if ("resolve".equals(method) || "download".equals(method) || "import_playlist".equals(method)) prepareExtractor();
+            } catch (Exception e) { throw new IllegalStateException("Cannot prepare the audio extractor", e); }
+        }
         byte[] result = dispatch(data);
         if (result == null) throw new IllegalArgumentException("too_large");
         return result;

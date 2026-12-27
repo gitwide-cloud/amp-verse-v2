@@ -325,6 +325,11 @@ impl Paired {
             "preparation": { "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }
         }))
     }
+    pub(super) fn station_tracks(&self) -> impl Iterator<Item = (&CatalogTrack, Option<&str>)> {
+        self.tracks
+            .iter()
+            .map(|t| (t, self.copies.get(&t.id).map(String::as_str)))
+    }
     fn unique(&self, index: &Index, i: usize) -> bool {
         !self
             .copies
@@ -559,7 +564,7 @@ impl LibraryEngine {
                 let song = |row: &Value| {
                     row["song"]
                         .as_str()
-                        .filter(|id| id.starts_with("server:"))
+                        .filter(|id| !id.is_empty())
                         .map(str::to_owned)
                 };
                 let mut next = slots.clone();
@@ -584,9 +589,22 @@ impl LibraryEngine {
                     _ => continue,
                 }
                 if next != slots {
-                    let active: Vec<_> = next.iter().flatten().collect();
+                    let active: Vec<_> = next
+                        .iter()
+                        .flatten()
+                        .filter(|id| id.starts_with("server:"))
+                        .collect();
+                    let played = if next[0] != slots[0] {
+                        next[0].as_deref()
+                    } else {
+                        None
+                    };
                     if let Outcome::Ok(_) = ctx
-                        .ask("library", "publish_catalog", json!({"active":active}))
+                        .ask(
+                            "library",
+                            "publish_catalog",
+                            json!({"active":active,"played":played}),
+                        )
                         .await
                     {
                         slots = next;
@@ -726,7 +744,11 @@ impl LibraryEngine {
         self.cached_pages = Default::default();
         self.catalog_preview = None;
         self.paired = Default::default();
-        self.catalog_scope = p["scope"].as_str().unwrap_or_default().to_owned();
+        let next_scope = p["scope"].as_str().unwrap_or_default();
+        if self.catalog_scope != next_scope {
+            self.station_history.clear();
+        }
+        self.catalog_scope = next_scope.to_owned();
         ctx.announce(
             "library.changed",
             json!({"added":[],"removed":[],"changed":[]}),

@@ -7,10 +7,14 @@ use std::sync::{Arc, Weak};
 pub(super) struct Mirror {
     pub(super) scope: Option<String>,
     job: Option<tokio::task::JoinHandle<()>>,
+    sources: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for Mirror {
     fn drop(&mut self) {
+        if let Some(task) = self.sources.take() {
+            task.abort();
+        }
         if let Some(job) = self.job.take() {
             job.abort();
         }
@@ -20,6 +24,7 @@ impl Drop for Mirror {
 fn db(dir: &std::path::Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(dir.join("metadata.sqlite3"))?;
     db.execute_batch("PRAGMA secure_delete=ON;
+        CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS catalog(scope TEXT,query TEXT,data TEXT NOT NULL,PRIMARY KEY(scope,query));")?;
     Ok(db)
 }
@@ -281,10 +286,96 @@ fn publish(
     tx.commit()
 }
 
+// Keep the network envelope data-only. Downloader revalidates the manifest and URL rules.
+fn portable(sources: &Value) -> bool {
+    sources.as_array().is_some_and(|list| {
+        list.len() <= 128
+            && list.iter().all(|item| {
+                matches!(item["amp_runtime"].as_str(), Some("direct" | "extractor"))
+                    && item.as_object().is_some_and(|map| {
+                        map.keys().all(|key| {
+                            matches!(
+                                key.as_str(),
+                                "name" | "amp_runtime" | "hosts" | "path_prefixes"
+                            )
+                        })
+                    })
+            })
+            && sources.to_string().len() <= 128 * 1024
+    })
+}
+
+pub(super) async fn export_sources(ctx: &Ctx, first: bool) -> Option<Value> {
+    if !first {
+        return None;
+    }
+    // An absent or busy add-on must not hold up music sync or erase a valid offline snapshot.
+    let Outcome::Ok(mut data) = tokio::time::timeout(
+        std::time::Duration::from_millis(400),
+        ctx.ask("downloader", "export_sources", json!({})),
+    )
+    .await
+    .ok()?
+    else {
+        return None;
+    };
+    let sources = data.get_mut("sources")?.take();
+    portable(&sources).then_some(sources)
+}
+
 impl Server {
+    // A disabled Downloader may have missed both a full sync and a revoke.
+    pub(super) fn source_snapshot(&self, ctx: &Ctx) -> Value {
+        let scope = self.mirror.scope.as_deref().unwrap_or_default();
+        let cached = if scope.is_empty() || self.host {
+            None
+        } else {
+            db(&ctx.data_dir())
+                .ok()
+                .and_then(|conn| {
+                    conn.query_row(
+                        "SELECT data FROM sources WHERE id=1 AND scope=?1",
+                        [scope],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .ok()
+                })
+                .and_then(|body| serde_json::from_str::<Value>(&body).ok())
+                .filter(portable)
+        };
+        json!({"scope":scope,"sources":cached.unwrap_or_else(||json!([]))})
+    }
+    pub(super) fn apply_sources(&mut self, ctx: &Ctx, sources: Value) {
+        if !portable(&sources) {
+            return;
+        }
+        if let Some(old) = self.mirror.sources.take() {
+            old.abort();
+        }
+        let ctx = ctx.clone();
+        let generation = Arc::downgrade(&self.catalog_generation);
+        let scope = self.mirror.scope.clone().unwrap_or_default();
+        if let Ok(conn) = db(&ctx.data_dir()) {
+            if scope.is_empty() {
+                let _ = conn.execute("DELETE FROM sources", []);
+            } else {
+                let _ = conn.execute("INSERT INTO sources VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET scope=excluded.scope,data=excluded.data WHERE scope<>excluded.scope OR data<>excluded.data",params![scope,sources.to_string()]);
+            }
+        }
+        self.mirror.sources = Some(tokio::spawn(async move {
+            if generation.upgrade().is_some() {
+                ctx.ask(
+                    "downloader",
+                    "sync_sources",
+                    json!({"sources":sources,"scope":scope}),
+                )
+                .await;
+            }
+        }));
+    }
     pub(super) async fn metadata_handshake(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
         let first = p["catalog_offset"].as_u64().unwrap_or(0) == 0;
-        let result = match self.send(ctx, "sync", p).await {
+        let mut result = match self.send(ctx, "sync", p).await {
             Err(e) if e.code == ErrorCode::Denied => {
                 let mut cfg = ctx.settings().get();
                 cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
@@ -316,6 +407,14 @@ impl Server {
             self.attach_catalog(ctx, false);
         } else if first {
             self.refresh_metadata(ctx, false);
+        }
+        if let Some(sources) = result
+            .as_object_mut()
+            .and_then(|page| page.remove("downloader_sources"))
+            && first
+            && self.mirror.scope.is_some()
+        {
+            self.apply_sources(ctx, sources);
         }
         Ok(result)
     }
@@ -385,6 +484,66 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn portable_sources_only_on_paired_handshake_and_purge_on_detach() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), dir.path().into());
+        let reply = |v| {
+            fake.replies
+                .lock()
+                .unwrap()
+                .insert("downloader.export_sources".into(), Outcome::Ok(v));
+        };
+        let sources = json!([{"name":"radio","amp_runtime":"direct","hosts":["media.example"]}]);
+        reply(json!({"sources":sources,"local_path":"private"}));
+        let params = || parse(json!({"since":0})).unwrap();
+        assert!(
+            sync_page(&ctx, params())
+                .await
+                .unwrap()
+                .get("downloader_sources")
+                .is_none()
+        );
+        assert!(export_sources(&ctx, false).await.is_none());
+        assert!(fake.calls.lock().unwrap().is_empty());
+        let page = sync_device(&ctx, params(), "phone").await.unwrap();
+        assert_eq!(page["downloader_sources"], sources);
+        assert!(!page.to_string().contains("private"));
+        reply(json!({"sources":[{"amp_runtime":"direct","run":["python"]}]}));
+        assert!(export_sources(&ctx, true).await.is_none());
+        assert!(portable(
+            &json!([{"amp_runtime":"extractor","name":"video","hosts":["video.example"]}])
+        ));
+        assert!(!portable(&json!([{"amp_runtime":"python"}])));
+        assert!(!portable(&json!(vec![sources[0].clone(); 129])));
+        assert!(!portable(
+            &json!([{"amp_runtime":"direct","name":"a".repeat(131072)}])
+        ));
+        let mut client = Server::new(false);
+        std::fs::create_dir_all(ctx.data_dir()).unwrap();
+        client.mirror.scope = Some("one".into());
+        client.apply_sources(&ctx, page["downloader_sources"].clone());
+        client.mirror.sources.take().unwrap().await.unwrap();
+        let mut reconnect = Server::new(false);
+        reconnect.mirror.scope = Some("one".into());
+        assert_eq!(reconnect.source_snapshot(&ctx)["sources"], sources);
+        reconnect.mirror.scope = Some("two".into());
+        assert_eq!(reconnect.source_snapshot(&ctx)["sources"], json!([]));
+        client.attach_catalog(&ctx, false);
+        reconnect.mirror.scope = Some("one".into());
+        assert_eq!(reconnect.source_snapshot(&ctx)["sources"], json!([]));
+        client.mirror.sources.take().unwrap().await.unwrap();
+        let calls = fake.calls.lock().unwrap();
+        let updates: Vec<_> = calls
+            .iter()
+            .filter(|r| r.method == "sync_sources")
+            .map(|r| &r.params)
+            .collect();
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0], &json!({"sources":sources,"scope":"one"}));
+        assert_eq!(updates[1]["sources"], json!([]));
+    }
     #[test]
     fn snapshot_is_scoped_ordered_and_purges_hidden_rows() {
         let dir = tempfile::tempdir().unwrap();

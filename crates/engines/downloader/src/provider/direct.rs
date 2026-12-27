@@ -72,10 +72,11 @@ pub(super) fn accepts(m: &Manifest, u: &Url) -> bool {
         && !["%2f", "%5c", "%25", "%00", "%2e"]
             .iter()
             .any(|v| path.contains(v))
-        && matches!(
-            extension(u).as_str(),
-            "mp3" | "m4a" | "wav" | "ogg" | "flac" | "opus" | "aac" | "webm"
-        )
+        && (m.amp_runtime.as_deref() == Some("extractor")
+            || matches!(
+                extension(u).as_str(),
+                "mp3" | "m4a" | "wav" | "ogg" | "flac" | "opus" | "aac" | "webm"
+            ))
 }
 fn parse(p: &Provider, raw: &str) -> Result<Url> {
     let u = Url::parse(raw).map_err(|_| bad())?;

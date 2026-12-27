@@ -651,6 +651,16 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
             engine: caller.parse().unwrap(),
         },
     };
+    let check = |caller| request(caller, "library_host", json!({}));
+    assert_eq!(
+        server.run(&ctx, check("library")).await.unwrap(),
+        json!(false)
+    );
+    assert!(server.run(&ctx, check("remote")).await.is_err());
+    assert_eq!(
+        Server::new(true).run(&ctx, check("library")).await.unwrap(),
+        json!(true)
+    );
     let scope = || request("playlists", "dj_scope", json!({}));
     assert!(server.run(&ctx, scope()).await.is_err());
     let mut cfg = ctx.settings().get();

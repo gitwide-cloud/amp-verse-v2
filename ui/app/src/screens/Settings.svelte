@@ -24,13 +24,68 @@
   let lufs = $state(-14)
   let note = $state('')
 
+  interface Jellyfin {
+    host: boolean, paired: boolean, connected: boolean, url: string, amp_root: string, jellyfin_root: string
+  }
+  type Schedule = { enabled: boolean, analyze_new: boolean, time: string, last_day?: string | null }
+  let schedule = $state<Schedule | null>(null)
+  let scanMessage = $state('')
+  let savingScan = $state(false)
+  async function saveSchedule() {
+    if (!schedule || savingScan) return
+    savingScan = true
+    scanMessage = ''
+    try {
+      schedule = await call<Schedule>('library', 'set_scan_schedule', { enabled: schedule.enabled, time: schedule.time, analyze_new: schedule.analyze_new })
+      scanMessage = schedule.enabled ? 'Daily scan saved.' : 'Daily scans off.'
+    } catch { scanMessage = 'The schedule could not be saved. Check the time and try again.' }
+    finally { savingScan = false }
+  }
+
+  let jellyfin = $state<Jellyfin | null>(null)
+  let ampRoot = $state('')
+  let jellyfinRoot = $state('')
+  let jellyfinUrl = $state('')
+  let username = $state('')
+  let password = $state('')
+  let busy = $state(false)
+  let message = $state('')
+
+  async function configure(method: 'status' | 'mapping' | 'login' | 'logout', disable = false) {
+    if (busy) return
+    busy = true
+    message = ''
+    try {
+      const params = method === 'mapping'
+        ? { amp_root: disable ? '' : ampRoot.trim(), jellyfin_root: disable ? '' : jellyfinRoot.trim() }
+        : method === 'login' ? { url: jellyfinUrl.trim(), username: username.trim(), password } : {}
+      const result = await call<Jellyfin>('server', 'jellyfin_' + method, params)
+      jellyfin = result
+      ampRoot = result.amp_root || ''
+      jellyfinRoot = result.jellyfin_root || ''
+      jellyfinUrl = result.url || ''
+      if (method === 'mapping') message = disable ? 'Folder mapping removed.' : 'Folder mapping saved.'
+    } catch {
+      if (method === 'login') message = 'Could not sign in. Check the HTTPS address and Jellyfin account.'
+      if (method === 'mapping') message = 'Could not save these folders. Check both paths and try again.'
+      if (method === 'logout') message = 'Could not disconnect. Try again.'
+    } finally {
+      password = ''
+      busy = false
+    }
+  }
+
   async function safe<T>(p: Promise<T>, fallback: T): Promise<T> { try { return await p } catch { return fallback } }
   async function load() {
     outputs = await safe(call<string[]>('player', 'outputs'), [])
     const s = await safe(call<{ device_id: string, crossfade: number, on: boolean, target_lufs: number }>('player', 'settings'), null)
     if (s) { device = s.device_id; crossfade = s.crossfade; loudOn = s.on; lufs = s.target_lufs }
   }
-  onMount(() => { void load() })
+  onMount(() => {
+    void load()
+    void configure('status')
+    void call<Schedule>('library', 'scan_schedule').then(value => { schedule = value }).catch(() => {})
+  })
   async function importSkin() {
     importReport = []
     try {
@@ -94,8 +149,55 @@
 
   <section aria-labelledby="s-music">
     <h2 id="s-music">Music folders</h2>
+    {#if schedule}
+      <label class="check"><input type="checkbox" bind:checked={schedule.enabled} disabled={savingScan} /> Scan server folders once a day</label>
+      <label class="field">Server local time
+        <input class="amp-field" type="time" bind:value={schedule.time} disabled={savingScan || !schedule.enabled} />
+      </label>
+      <label class="check"><input type="checkbox" bind:checked={schedule.analyze_new} disabled={savingScan} /> Analyse new songs and downloads in watched folders</label>
+      {#if schedule.last_day}<span class="amp-help">Last scheduled scan started {schedule.last_day}</span>{/if}
+      <button class="amp-btn" disabled={savingScan || !schedule.time} onclick={saveSchedule}>Save schedule</button>
+      {#if scanMessage}<p class="amp-help" role="status">{scanMessage}</p>{/if}
+    {/if}
     <p class="amp-help">Folders, scanning and song analysis are in <a href="#/library/folders">Library → Folders</a> and <a href="#/library/analysis">Analysis</a>.</p>
   </section>
+
+  {#if jellyfin && (jellyfin.host || jellyfin.paired)}
+    <section aria-labelledby="s-jellyfin">
+      <h2 id="s-jellyfin">Jellyfin playback</h2>
+      {#if jellyfin.host}
+        <p class="amp-help">Map the same music folder on both servers. Enter each path as that server sees it. Use the same network path twice if both read the same NAS share.</p>
+        <label class="field">AMP Verse music folder
+          <input class="amp-field" bind:value={ampRoot} placeholder="\\NAS\Public\Plex\Music" disabled={busy} />
+        </label>
+        <label class="field">Corresponding Jellyfin folder
+          <input class="amp-field" bind:value={jellyfinRoot} placeholder="/media/music" disabled={busy} />
+        </label>
+        <div class="row">
+          <button class="amp-btn primary" disabled={busy || !ampRoot.trim() || !jellyfinRoot.trim()} onclick={() => configure('mapping')}>Save mapping</button>
+          {#if jellyfin.amp_root}
+            <button class="amp-btn" disabled={busy} onclick={() => configure('mapping', true)}>Remove mapping</button>
+          {/if}
+        </div>
+      {:else if jellyfin.connected}
+        <p class="amp-help">Connected to {jellyfin.url} for this session. AMP Verse can stream when Jellyfin is unavailable.</p>
+        <button class="amp-btn" disabled={busy} onclick={() => configure('logout')}>Disconnect Jellyfin</button>
+      {:else}
+        <p class="amp-help">Sign in to your own Jellyfin server for this session. AMP Verse can stream when Jellyfin is unavailable.</p>
+        <label class="field">Jellyfin HTTPS address
+          <input class="amp-field" type="url" bind:value={jellyfinUrl} placeholder="https://music.example.org" disabled={busy} />
+        </label>
+        <label class="field">Jellyfin username
+          <input class="amp-field" bind:value={username} autocomplete="username" disabled={busy} />
+        </label>
+        <label class="field">Jellyfin password
+          <input class="amp-field" type="password" bind:value={password} autocomplete="current-password" disabled={busy} />
+        </label>
+        <button class="amp-btn primary" disabled={busy || !jellyfinUrl.trim() || !username.trim()} onclick={() => configure('login')}>Connect Jellyfin</button>
+      {/if}
+      {#if message}<p class="amp-help" role="status">{message}</p>{/if}
+    </section>
+  {/if}
 
   <PartnersPanel />
 

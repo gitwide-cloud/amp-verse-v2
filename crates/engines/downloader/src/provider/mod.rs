@@ -60,12 +60,14 @@ pub struct Provider {
 
 impl Manifest {
     pub(crate) fn valid(&self) -> bool {
+        matches!(
+            self.amp_runtime.as_deref(),
+            None | Some("python" | "direct")
+        ) && self.valid_fields()
+    }
+    pub(crate) fn valid_fields(&self) -> bool {
         !(self.hosts.is_empty()
             || self.run.is_empty()
-            || self
-                .amp_runtime
-                .as_deref()
-                .is_some_and(|runtime| !matches!(runtime, "python" | "direct"))
             || self.name.is_empty()
             || self.name.trim() != self.name
             || self.name.len() > 80
@@ -79,6 +81,9 @@ impl Manifest {
 impl Provider {
     pub(crate) fn streams(&self) -> Vec<crate::AudioStream> {
         use crate::AudioStream::*;
+        if self.extractor() {
+            return vec![Auto, Opus];
+        }
         let mut options = vec![Auto];
         if !self.direct() {
             options.extend(
@@ -88,6 +93,9 @@ impl Provider {
             );
         }
         options
+    }
+    pub(crate) fn extractor(&self) -> bool {
+        self.manifest.amp_runtime.as_deref() == Some("extractor")
     }
     pub(crate) fn direct(&self) -> bool {
         self.manifest.amp_runtime.as_deref() == Some("direct")
@@ -101,7 +109,7 @@ impl Provider {
     }
 
     pub fn accepts(&self, url: &Url) -> bool {
-        if self.direct() {
+        if self.direct() || self.extractor() {
             return direct::accepts(&self.manifest, url);
         }
         let Some(host) = url.host_str() else {
@@ -221,6 +229,42 @@ impl Registry {
             }
         }
         Ok(Self::sorted(entries))
+    }
+    pub(crate) fn mirror(ctx: &amp_engine_sdk::Ctx) -> Result<Self> {
+        let data = ctx.settings().get();
+        let Some(rows) = data.get("synced_sources") else {
+            return Ok(Self {
+                providers: Vec::new(),
+            });
+        };
+        let manifests = crate::source::validate_mobile(rows)
+            .map_err(|_| Error::Msg("Sync your download sources again.".into()))?;
+        // An empty directory marks a synced source. It never contains an executable.
+        Ok(Self::sorted(
+            manifests
+                .into_iter()
+                .filter(|m| {
+                    cfg!(target_os = "android") || m.amp_runtime.as_deref() == Some("direct")
+                })
+                .map(|manifest| Provider {
+                    dir: PathBuf::new(),
+                    manifest,
+                })
+                .collect(),
+        ))
+    }
+    pub(crate) fn include_mirror(&mut self, ctx: &amp_engine_sdk::Ctx) -> Result<()> {
+        for provider in Self::mirror(ctx)?.providers {
+            if !self
+                .providers
+                .iter()
+                .any(|p| p.name().eq_ignore_ascii_case(provider.name()))
+            {
+                self.providers.push(provider);
+            }
+        }
+        *self = Self::sorted(std::mem::take(&mut self.providers));
+        Ok(())
     }
     fn sorted(mut providers: Vec<Provider>) -> Self {
         providers.sort_by(|a, b| {

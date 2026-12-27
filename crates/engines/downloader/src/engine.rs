@@ -9,6 +9,8 @@ pub enum Format {
     Keep,
     Mp3,
     M4a,
+    Opus,
+    Flac,
 }
 pub struct Options {
     pub input_container: std::sync::OnceLock<String>,
@@ -116,6 +118,8 @@ async fn one(raw: &str, opts: &Options, registry: &Registry, out: &Path) -> Resu
         Format::Keep => container.as_str(),
         Format::Mp3 => "mp3",
         Format::M4a => "m4a",
+        Format::Opus => "opus",
+        Format::Flac => "flac",
     };
     let target = out.join(format!("{base}.{extension}"));
     if target.exists() && !opts.force {
@@ -142,9 +146,11 @@ async fn one(raw: &str, opts: &Options, registry: &Registry, out: &Path) -> Resu
         provider::process::fetch(provider,raw,&resolved.id,&raw_path,opts.audio_stream).await?;
         let prepared=match opts.format {
             Format::Keep=>raw_path,
-            Format::Mp3|Format::M4a=>{
+            Format::Opus if container=="opus"=>raw_path,
+            Format::Flac if container=="flac"=>raw_path,
+            Format::Mp3|Format::M4a|Format::Opus|Format::Flac=>{
                 let converted=work.join(format!("converted.{extension}"));
-                transcode::convert(&opts.converter, &raw_path,&converted,&opts.bitrate,matches!(opts.format,Format::Mp3)).await?;
+                transcode::convert(&opts.converter, &raw_path,&converted,&opts.bitrate,opts.format).await?;
                 converted
             }
         };
@@ -178,16 +184,22 @@ pub async fn convert_local(source: &Path, opts: &Options) -> Result<PathBuf> {
     let extension = match opts.format {
         Format::Mp3 => "mp3",
         Format::M4a => "m4a",
-        Format::Keep => return Err(Error::Msg("Choose MP3 or M4A for conversion".into())),
+        Format::Opus => "opus",
+        Format::Flac => "flac",
+        Format::Keep => return Err(Error::Msg("Choose an audio format for conversion".into())),
     };
     tokio::fs::create_dir_all(&opts.out).await?;
     let out = tokio::fs::canonicalize(&opts.out).await?;
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-    let target = out.join(format!(
-        "{}_{}k.{extension}",
-        sanitize(&stem),
-        opts.bitrate.trim_end_matches('k')
-    ));
+    let target = if matches!(opts.format, Format::Flac) {
+        out.join(format!("{}_converted.flac", sanitize(&stem)))
+    } else {
+        out.join(format!(
+            "{}_{}k.{extension}",
+            sanitize(&stem),
+            opts.bitrate.trim_end_matches('k')
+        ))
+    };
     if target.exists() {
         return Err(Error::Msg(
             "Destination already exists. Choose another output folder or bitrate.".into(),
@@ -201,7 +213,7 @@ pub async fn convert_local(source: &Path, opts: &Options) -> Result<PathBuf> {
             &source,
             &converted,
             &opts.bitrate,
-            matches!(opts.format, Format::Mp3),
+            opts.format,
         )
         .await?;
         publish(&converted, &target, false).await?;

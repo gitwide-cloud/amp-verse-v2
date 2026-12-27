@@ -12,12 +12,12 @@
   import SongArt from '../components/library/SongArt.svelte'
 
   type Kind = 'playlist' | 'smart' | 'crate'
-  interface Summary { id: string, name: string, smart: boolean, folder: string, kind?: Kind }
+  interface Summary { station?: Smart['station'], id: string, name: string, smart: boolean, folder: string, kind?: Kind }
   type Repeat = 'off' | 'all' | 'one'
   interface Options { shuffle: boolean, repeat: Repeat }
   interface CrateInfo { entries: { type: 'Song' | 'Playlist', id: string, name?: string }[], played: Record<string, number>, play_limit: number, auto_reset: AutoReset, remaining: number, total: number }
   const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
-  interface Details { songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
+  interface Details { station?: Smart['station'], songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
 
   let playlistLocation = $state('all')
   const showLocal = $derived(playlistLocation === 'all' || playlistLocation === 'local')
@@ -31,7 +31,7 @@
   let problem = $state('')
   let dialog: 'partner' | 'visibility' | 'choose' | 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | 'demo' | null = $state(null)
   let smartOpen = $state(false)
-  let smartEdit: { id: string, value: Smart } | null = $state(null)
+  let smartEdit: { id: string | null, value: Smart } | null = $state(null)
   let nameField = $state('')
   let busy = $state(false)
   let note = $state('')
@@ -60,7 +60,7 @@
     setOpts({ repeat: order[(order.indexOf(opts.repeat) + 1) % order.length] ?? 'off' })
   }
 
-  // A big smart playlist on a network drive can keep the Playlists engine busy for a while,
+  // A big station on a network drive can keep the Playlists engine busy for a while,
   // and other requests wait behind it. Try the list again a few times before giving up.
   const slow = (e: unknown) => /timed out|busy/i.test((e as Error)?.message ?? '')
   let listTries = 0
@@ -123,13 +123,13 @@
     await call('playlists', 'play', { id: selected.id, shuffle: opts.shuffle })
     call('player', 'set_repeat', { mode: opts.repeat }).catch(() => { /* comes with issue 130 */ })
   })
-  // Smart playlists are saved lists: Update re-pulls their sources on request, even mid-mix (issue 128).
+  // Stations are saved lists: Update re-pulls their sources on request, even mid-mix (issue 128).
   const smartUpdate = () => selected && act(async () => {
     try {
       const r = await call<{ added: string[], removed: string[] }>('playlists', 'smart_update', { id: selected.id })
       note = r.added.length || r.removed.length ? `Updated: ${r.added.length} added, ${r.removed.length} removed.` : 'Already up to date.'
       void loadDetails(selected.id)
-    } catch (e) { if (/unknown|method/i.test((e as Error).message)) throw new Error('Update comes with the next Playlists update. Smart playlists stay live until then.'); throw e }
+    } catch (e) { if (/unknown|method/i.test((e as Error).message)) throw new Error('Update comes with the next Playlists update. Stations stay live until then.'); throw e }
   })
 
   // Suggestions while building a list, and after new music arrives (issue 131).
@@ -137,7 +137,7 @@
   let suggOk = $state(true)
   let suggNew = $state(false)
   // Until the engine has it, this screen works suggestions out from the library itself
-  // (playlists and crates; a smart playlist's rules need the engine).
+  // (playlists and crates; a station's rules need the engine).
   let localNew = $state(0)
   async function loadSugg(id: string | null, newOnly = false) {
     sugg = []; localNew = 0; if (!id) return
@@ -217,9 +217,15 @@
   }
   const addList = (playlist_id: string) => selected && act(async () => { await call('playlists', 'crate_add_playlist', { id: selected.id, playlist_id }); dialog = null }, 'Added.')
   const resetPlays = () => selected && act(() => call('playlists', 'crate_reset', { id: selected.id }), 'Plays reset. Every song can play again.')
+  function stationFromList() {
+    if (!selected || kind === 'smart') return
+    const source: Smart['source'] = kind === 'crate' ? { type: 'Crate', id: selected.id } : { type: 'Playlist', id: selected.id }
+    smartEdit = { id: null, value: { name: selected.name + ' station', source, filters: [], sort: 'Auto', start: { type: 'Shuffle' } } }
+    smartOpen = true
+  }
   function editSmart() {
     if (!selected || !details) return
-    smartEdit = { id: selected.id, value: { name: selected.name, source: details.source ?? { type: 'All' }, filters: details.filters ?? [], sort: details.sort ?? 'Auto', start: details.start ?? { type: 'Shuffle' } } }
+    smartEdit = { id: selected.id, value: { name: selected.name, station: details.station ?? details.playlist.station, source: details.source ?? { type: 'All' }, filters: details.filters ?? [], sort: details.sort ?? 'Auto', start: details.start ?? { type: 'Shuffle' } } }
     smartOpen = true
   }
   async function smartSaved(id: string) { smartOpen = false; smartEdit = null; selectedId = id; await loadLists(); void loadDetails(id) }
@@ -227,7 +233,7 @@
     const name = nameField.trim(); if (!name) return
     await act(async () => { const r = await call<{ id: string }>('playlists', 'create', { name }); selectedId = r.id; dialog = null; await loadLists() })
   }
-  // The sample smart playlist the library starts with. Opening it asks for a real name or removes it.
+  // The sample station the library starts with. Opening it asks for a real name or removes it.
   const isDemo = (l: { id: string, name: string }) => (l.id === 'demo' || l.id.endsWith(':smart:demo')) && l.name === 'Demo'
   function pick(l: { id: string, name: string }) {
     selectedId = l.id
@@ -401,7 +407,7 @@
       {#each lists.filter(l => crates ? kindOf(l) === 'crate' : kindOf(l) !== 'crate') as l (l.id)}
         <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => pick(l)}>
           <SongArt id={l.id} title={l.name} size={44} />
-          <span class="name">{l.name}</span>{#if kindOf(l) === 'smart'}<span class="tag smart">Smart</span>{:else if /^likes?$/i.test(l.name)}<span class="tag like">♥</span>{/if}
+          <span class="name">{l.name}</span>{#if kindOf(l) === 'smart'}<span class="tag smart">Station</span>{:else if /^likes?$/i.test(l.name)}<span class="tag like">♥</span>{/if}
         </button></li>
       {/each}
     </ul>
@@ -435,14 +441,14 @@
       {#if kind === 'crate'}<div class="smart-how">Plays in order and marks each song played. Stops when every song has played.</div>{/if}
       <div class="actions">
         {#if visibility}<button class="ob" onclick={() => (dialog = 'visibility')}>{VIS[visibility] ?? visibility} ▾</button>{/if}
-        {#if kind !== 'smart' && kind !== 'crate'}<button class="ob" onclick={() => { dialog = null; smartEdit = null; smartOpen = true }}>Make smart</button>{/if}
+        {#if kind !== 'smart'}<button class="ob" onclick={stationFromList}>Make station</button>{/if}
         <button class="ob" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()} aria-label="Play {selected.name}">▶</button>
         <MenuButton label="Playlist options" title={selected.name} items={listMenu()} size={36} tone="ghost" />
         {#if details && editable}<span class="autosave">Edits save automatically.</span>{/if}
       </div>
       {#if note}<p class="amp-help" role="status">{note}{#if !details} <button class="link" onclick={() => loadDetails(selectedId)}>Try again</button>{/if}</p>{/if}
       {#if kind === 'smart' && details?.update_available}
-        <div class="banner" role="status"><span><b>{details.update_available} new {details.update_available === 1 ? 'song fits' : 'songs fit'}</b> this smart playlist.</span>
+        <div class="banner" role="status"><span><b>{details.update_available} new {details.update_available === 1 ? 'song fits' : 'songs fit'}</b> this station.</span>
           <button class="amp-btn primary" disabled={busy} onclick={smartUpdate}>Update</button></div>
       {/if}
       {#if (details?.new_suggestions ?? localNew) && !suggNew}
@@ -525,7 +531,7 @@
 
 <Dialog open={dialog === 'choose'} title="What would you like to create?" onclose={() => (dialog = null)}>
   <button class="amp-btn" onclick={() => (dialog = 'new')}>Playlist</button>
-  <button class="amp-btn" onclick={() => { dialog = null; smartEdit = null; smartOpen = true }}>Smart playlist</button>
+  <button class="amp-btn" onclick={() => { dialog = null; smartEdit = null; smartOpen = true }}>Station</button>
   <button class="amp-btn" onclick={() => (dialog = 'crate')}>Crate</button>
 </Dialog>
 
@@ -548,7 +554,7 @@
   <p class="amp-help">The crate plays the playlist's songs in order. Songs added to that playlist later are in the crate too.</p>
   <ul class="pick">
     {#each lists.filter(l => kindOf(l) !== 'crate') as l (l.id)}
-      <li><button class="amp-btn" disabled={busy} onclick={() => addList(l.id)}>{l.name}{#if kindOf(l) === 'smart'} · Smart{/if}</button></li>
+      <li><button class="amp-btn" disabled={busy} onclick={() => addList(l.id)}>{l.name}{#if kindOf(l) === 'smart'} · Station{/if}</button></li>
     {:else}<li class="amp-help">No playlists yet.</li>{/each}
   </ul>
   {#if note}<p class="amp-error">{note}</p>{/if}
@@ -561,7 +567,7 @@
 {/if}
 
 <Dialog open={dialog === 'demo'} title="Name this playlist or delete it" onclose={demoLater}>
-  <p>Demo is a sample smart playlist that picks each next song by energy. Give it a name to keep it, or delete it.</p>
+  <p>Demo is a sample station that picks each next song by energy. Give it a name to keep it, or delete it.</p>
   <label class="amp-help" for="demo-name">New name</label>
   <input id="demo-name" class="amp-field" bind:value={nameField} maxlength="120" placeholder="e.g. Steady mix"
     onkeydown={e => e.key === 'Enter' && demoRename()} />

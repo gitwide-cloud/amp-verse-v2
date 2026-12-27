@@ -8,6 +8,12 @@ pub(super) static FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_ne
 #[tokio::test]
 async fn compact_bytes_are_seekable_and_download_stays_original() {
     let _slot = FIXTURE.lock().await;
+    for opus in [false, true] {
+        exercise_codec(opus).await;
+    }
+}
+
+async fn exercise_codec(opus: bool) {
     let profile = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeCore::default());
     let ctx = fake.ctx("server".parse().unwrap(), profile.path().to_owned());
@@ -22,19 +28,31 @@ async fn compact_bytes_are_seekable_and_download_stays_original() {
         ctx.data_dir().join("stream-variants"),
         tone.path().to_owned(),
         None,
+        opus,
     )
     .await
     .unwrap();
-    let first = json!({"id":"fixture","offset":0,"playback":true,"low_bandwidth":true});
+    let mut first = json!({"id":"fixture","offset":0,"playback":true,"low_bandwidth":true});
+    if opus {
+        first["accept_opus"] = json!(true);
+    }
     let (a, b) = tokio::join!(stream(&ctx, first.clone()), stream(&ctx, first.clone()));
     let reply = a.unwrap();
     assert_eq!(b.unwrap(), reply);
     let token = reply["variant"].as_str().unwrap();
-    assert!(token.starts_with("mp3-"));
+    let codec = if opus { "opus" } else { "mp3" };
+    assert!(token.starts_with(&format!("{codec}-")));
+    let direct = stream(
+        &ctx,
+        json!({"id":"fixture","offset":0,"playback":true,"low_bandwidth":false,"accept_opus":true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(direct["variant"], "original");
     let bytes = STANDARD.decode(reply["data"].as_str().unwrap()).unwrap();
     assert!(bytes.len() < source.len());
     assert_eq!(reply["length"], bytes.len());
-    let saved = profile.path().join("check.mp3");
+    let saved = profile.path().join(format!("check.{codec}"));
     fs::write(&saved, &bytes).unwrap();
     let samples = amp_pcm::decode(&saved).unwrap();
     assert!((94000..106000).contains(&samples.len()));

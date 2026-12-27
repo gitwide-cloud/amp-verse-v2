@@ -1,5 +1,6 @@
 mod identify;
 mod scan;
+mod sonic;
 use amp_engine_sdk::*;
 use async_trait::async_trait;
 pub use scan::scan_file;

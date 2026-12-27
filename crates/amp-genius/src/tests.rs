@@ -1009,3 +1009,30 @@ async fn a_new_song_replaces_only_that_phones_unfinished_input() {
     );
     g.stop().await;
 }
+
+#[tokio::test]
+async fn sonic_goes_to_the_database_and_library_then_survives_deep_analysis() {
+    let (_dir, core, c) = fixture();
+    let mut genius = Genius::new(Role::Server);
+    genius.start(c.clone()).await.unwrap();
+    let descriptor = [0.25; 12];
+    genius
+        .merge(&c, "track", "quick", json!({"sonic":descriptor}))
+        .await
+        .unwrap();
+    genius
+        .merge(&c, "track", "deep", json!({"bpm":120}))
+        .await
+        .unwrap();
+    let saved = genius.db().unwrap().read("track").unwrap();
+    assert_eq!(saved["sonic"]["source"], "quick");
+    assert_eq!(saved["sonic"]["value"], json!(descriptor));
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "apply_analysis"
+                && r.params["fields"]["sonic"]["value"] == json!(descriptor))
+    );
+}

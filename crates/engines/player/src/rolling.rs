@@ -3,7 +3,8 @@ use super::*;
 use std::time::Instant;
 
 const CAP: usize = 8 * 1024 * 1024;
-const WINDOW: usize = 5;
+const LOOKAHEAD: usize = 5;
+const WINDOW: usize = LOOKAHEAD + 1;
 const REFRESH: Duration = Duration::from_secs(40);
 const GRACE: Duration = Duration::from_secs(90);
 
@@ -64,16 +65,20 @@ impl Rolling {
         wrap: bool,
         playing: bool,
     ) {
-        let mut keys = Vec::with_capacity(WINDOW);
+        let target =
+            LOOKAHEAD + usize::from(ids.get(index).is_some_and(|id| id.starts_with("server:")));
+        let mut keys = Vec::with_capacity(target);
         for key in ids
             .iter()
             .skip(index)
             .chain(ids.iter().take(if wrap { index } else { 0 }))
-            .take(WINDOW)
             .filter(|id| id.starts_with("server:"))
         {
             if !keys.contains(&key) {
-                keys.push(key)
+                keys.push(key);
+                if keys.len() == target {
+                    break;
+                }
             }
         }
         {
@@ -325,6 +330,7 @@ impl Cache {
                     }
                     r.window = CHUNK;
                     if r.fetch().await.is_err() {
+                        retry = true;
                         break;
                     }
                     r.offset += r.chunk.len() as u64;
@@ -589,7 +595,23 @@ mod tests {
         assert!(window.cache.0.lock().unwrap().is_empty());
     }
     #[tokio::test]
-    async fn current_then_four_next_and_no_copies_after_queue_replacement() {
+    async fn mixed_queue_prefetches_five_distinct_server_tracks() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let mut ids = queue();
+        ids.insert(1, ids[0].clone());
+        ids.insert(0, "local".into());
+        let mut window = Rolling::default();
+        window.sync(&ctx, &ids, 0, false, false);
+        let entries = window.cache.0.lock().unwrap();
+        assert_eq!(
+            entries.iter().map(|e| &e.key).collect::<Vec<_>>(),
+            queue().iter().take(5).collect::<Vec<_>>()
+        );
+    }
+    #[tokio::test]
+    async fn current_then_five_next_and_no_copies_after_queue_replacement() {
         let core = Arc::new(FakeCore::default());
         let dir = tempfile::tempdir().unwrap();
         let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
@@ -606,7 +628,7 @@ mod tests {
                 .iter()
                 .filter(|e| e.data.len() == 1024)
                 .count()
-                != 5
+                != WINDOW
             {
                 tokio::task::yield_now().await;
             }
@@ -621,7 +643,10 @@ mod tests {
             .filter(|r| r.method == "stream_read")
             .map(|r| r.params["id"].clone())
             .collect();
-        assert_eq!(order, vec!["song0", "song1", "song2", "song3", "song4"]);
+        assert_eq!(
+            order,
+            vec!["song0", "song1", "song2", "song3", "song4", "song5"]
+        );
         let cache = window.focus(&ids[1]);
         answer(
             &core,

@@ -176,7 +176,7 @@
     <select value={dj.prefs.playlist} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
       {#if dj.backup}<option value={dj.prefs.playlist}>{dj.backup.name}</option>
       {:else if !lists.length}<option value="">No playlists yet</option>{/if}
-      {#each lists as l}<option value={l.id}>{l.name}{l.smart ? ' (smart)' : ''}</option>{/each}
+      {#each lists as l}<option value={l.id}>{l.name}{l.smart ? ' (station)' : ''}</option>{/each}
     </select>
   </label>
   <div class="styles" role="radiogroup" aria-label="Mixing mode">

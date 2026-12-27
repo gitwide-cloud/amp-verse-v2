@@ -175,6 +175,12 @@ impl Manager {
                 }
                 self.failed.remove(id);
                 self.live.insert(id.clone(), sender);
+                if id.as_str() == "downloader" && !matches!(self.edition, Edition::Server) {
+                    let context = ctx.clone();
+                    self.background.spawn(async move {
+                        context.ask("server", "downloader_ready", json!({})).await;
+                    });
+                }
                 Ok(())
             }
             Err(message) => {

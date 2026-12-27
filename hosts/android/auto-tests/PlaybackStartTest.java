@@ -12,6 +12,9 @@ public final class PlaybackStartTest {
         assert PlaybackStart.idleDelayMs("stopped", true) > 60000L;
         assert PlaybackStart.idleDelayMs("stopped", true) <= 65000L;
         assert PlaybackStart.idleDelayMs("paused", true) == 600000L;
+        assert "buffering".equals(PlaybackStart.sessionState("stopped", true));
+        assert "stopped".equals(PlaybackStart.sessionState("stopped", false));
+        assert "paused".equals(PlaybackStart.sessionState("paused", true));
         PlaybackStart start = new PlaybackStart();
         assert !start.awaitPlayback("stopped");
         start.begin();

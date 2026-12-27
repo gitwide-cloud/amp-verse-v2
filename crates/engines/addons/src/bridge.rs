@@ -91,7 +91,10 @@ impl Engine for Proxy {
                 }
                 let mut spec = MethodSpec::local(&export.name);
                 spec.timeout_ms = timeout_ms(p.id.as_str(), &export.name);
-                if p.id.as_str() == "remote" && export.name == "apply_control" {
+                if (p.id.as_str() == "remote" && export.name == "apply_control")
+                    || (p.id.as_str() == "downloader"
+                        && matches!(export.name.as_str(), "export_sources" | "sync_sources"))
+                {
                     spec.allowed = vec![OriginKind::Engine];
                     return spec;
                 }
@@ -164,6 +167,14 @@ impl Engine for Proxy {
                 ErrorCode::Denied,
                 "This engine cannot call that add-on method.",
             );
+        }
+        if self.package.id.as_str() == "downloader"
+            && matches!(req.method.as_str(), "export_sources" | "sync_sources")
+        {
+            if !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "server") {
+                return Outcome::error(ErrorCode::Denied, "Only Server can sync sources.");
+            }
+            req.method = format!("internal.{}", req.method);
         }
         if self.package.id.as_str() == "remote" && req.method == "apply_control" {
             if !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "server") {
