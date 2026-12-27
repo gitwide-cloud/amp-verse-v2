@@ -226,17 +226,26 @@ mod tests {
         );
         let id = format!("server:{}:fixture", "e".repeat(64));
         let stream = Stream::open_server(&ctx, id.clone(), 0.).await.unwrap();
-        let m = Mixer {
+        let mut m = Mixer {
             ids: vec![id, "next".into()],
             episode: Some(stream),
             ..Default::default()
         };
         assert_eq!(m.stream_boundary().unwrap().1, 1);
+        assert_eq!(m.report()["advancing_stream"], true);
         m.episode
             .as_ref()
             .unwrap()
             .interrupted
             .store(true, Ordering::Release);
         assert!(m.stream_boundary().is_none());
+        assert!(m.report().get("advancing_stream").is_none());
+        m.episode
+            .as_ref()
+            .unwrap()
+            .interrupted
+            .store(false, Ordering::Release);
+        m.reset(); // Explicit stop never waits for the next track.
+        assert!(m.report().get("advancing_stream").is_none());
     }
 }

@@ -40,6 +40,9 @@ impl Mixer {
     }
     pub(super) fn report(&self) -> Value {
         let mut state = self.state_json();
+        if self.stream_boundary().is_some() {
+            state["advancing_stream"] = json!(true);
+        }
         if let Some(meta) = &self.file
             && meta["song"] == state["song"]
         {

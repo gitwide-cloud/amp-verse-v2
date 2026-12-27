@@ -281,7 +281,10 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     } else if(!interruption.pending()) {
                         abandon()
                     }
-                    if(!interruption.pending()) handler.postDelayed(expire, PlaybackStart.idleDelayMs(status))
+                    if(!interruption.pending()) {
+                        val delay = PlaybackStart.idleDelayMs(status, data.optBoolean("advancing_stream"))
+                        handler.postDelayed(expire, delay)
+                    }
                 }
             }
             "player.position" -> {

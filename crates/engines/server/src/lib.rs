@@ -29,6 +29,7 @@ mod partner_recovery;
 mod partner_screen;
 #[cfg(not(target_os = "android"))]
 mod partner_send;
+mod replay;
 mod stream_variant;
 
 mod metadata;
@@ -220,6 +221,9 @@ impl Server {
             });
         // Invalidate startup retries on a new pairing, disconnect or role change.
         self.catalog_generation = std::sync::Arc::new(());
+        if !resume || scope.is_none() {
+            let _ = replay::clear(&ctx.data_dir());
+        }
         self.mirror.scope = scope.clone();
         if !self.host {
             self.refresh_metadata(ctx, !resume || scope.is_none());
@@ -1380,15 +1384,20 @@ impl Server {
                 }
                 let key = self.key.as_ref().ok_or_else(denied)?;
                 let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
-                if let Some(reply) = self
+                let result = match self
                     .media
                     .read(peer.address, &peer.certificate, &packet)
-                    .await?
+                    .await
                 {
-                    return Ok(reply);
+                    Ok(Some(reply)) => Ok(reply),
+                    // A range read is idempotent. Sign a fresh nonce on pinned TCP fallback.
+                    Ok(None) => self.send(ctx, "stream", params).await,
+                    Err(e) => Err(e),
+                };
+                if let Some(scope) = self.mirror.scope.as_deref() {
+                    return replay::finish(ctx, scope, &p, result);
                 }
-                // A range read is idempotent. Sign a fresh nonce on pinned TCP fallback.
-                return self.send(ctx, "stream", params).await;
+                return result;
             }
             if !matches!(r.origin, Origin::LocalUi)
                 || (!p["source"].is_null() && p["source"] != source)

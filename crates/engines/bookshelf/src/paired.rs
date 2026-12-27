@@ -1006,6 +1006,55 @@ mod tests {
         assert!(check_space(100, 100, 0).is_ok());
         assert!(check_space(100, 101, 0).is_err());
     }
+    #[test]
+    fn paired_stream_seeks_and_rechecks_revision_and_access() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Connection::open(tmp.path().join("server.db")).unwrap();
+        host.execute_batch("CREATE TABLE books(id TEXT PRIMARY KEY,data TEXT,tracks TEXT);")
+            .unwrap();
+        install(&host).unwrap();
+        let key = "e".repeat(64);
+        let mut wav = b"RIFF\x24\x00\x08\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\0\x08\0".to_vec();
+        for sample in 0..262144_u32 {
+            wav.extend_from_slice(&((sample ^ (sample >> 9)) as i16).to_le_bytes());
+        }
+        let path = tmp.path().join("seek.wav");
+        fs::write(&path, &wav).unwrap();
+        host.execute(
+            "INSERT INTO books VALUES(?,?,?)",
+            rusqlite::params![
+                key,
+                json!({"book":{"id":key,"title":"Seek","rating":"adult","duration":32.768,"locked":false},"chapters":[]}).to_string(),
+                json!([{"path":path,"start":0}]).to_string()
+            ],
+        ).unwrap();
+        let mut req = json!({"device":"test","profile":"reader","op":"detail","id":key,"_limits":{"max_rating":"adult"}});
+        let detail = share(&host, &req).unwrap();
+        assert!(!detail.to_string().contains("seek.wav"));
+        req["op"] = json!("read");
+        req["track"] = json!(0);
+        req["expected"] = detail["tracks"][0].clone();
+        for offset in [CHUNK + 73, 0, wav.len() as u64 - 9] {
+            req["offset"] = json!(offset);
+            let packet = share(&host, &req).unwrap();
+            assert_eq!(packet["offset"], offset);
+            assert_eq!(packet["length"], wav.len());
+            let bytes = STANDARD.decode(packet["data"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                bytes,
+                wav[offset as usize..wav.len().min((offset + CHUNK) as usize)]
+            );
+        }
+        req["_limits"]["max_rating"] = json!("all");
+        assert_eq!(share(&host, &req).unwrap_err().code, ErrorCode::Denied);
+        req["_limits"]["max_rating"] = json!("adult");
+        req["offset"] = json!(wav.len());
+        assert!(share(&host, &req).is_err());
+        req["offset"] = json!(0);
+        fs::write(path, &wav[..1024]).unwrap();
+        assert!(share(&host, &req).is_err());
+    }
+
     #[tokio::test]
     async fn interrupted_download_resumes_and_plays_from_phone() {
         let tmp = tempfile::tempdir().unwrap();

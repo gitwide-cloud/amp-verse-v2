@@ -438,7 +438,7 @@
         {#if kind !== 'smart' && kind !== 'crate'}<button class="ob" onclick={() => { dialog = null; smartEdit = null; smartOpen = true }}>Make smart</button>{/if}
         <button class="ob" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()} aria-label="Play {selected.name}">▶</button>
         <MenuButton label="Playlist options" title={selected.name} items={listMenu()} size={36} tone="ghost" />
-        <button class="save" disabled={busy} onclick={() => act(async () => {})}>Save</button>
+        {#if details && editable}<span class="autosave">Edits save automatically.</span>{/if}
       </div>
       {#if note}<p class="amp-help" role="status">{note}{#if !details} <button class="link" onclick={() => loadDetails(selectedId)}>Try again</button>{/if}</p>{/if}
       {#if kind === 'smart' && details?.update_available}
@@ -592,7 +592,7 @@
   .hero h1 { margin: 0; font-size: 36px !important; font-weight: 800; line-height: 1; }
   .meta { font-size: 15px; color: var(--amp-text-2); }
   .ob { height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--amp-text-2); background: transparent; color: var(--amp-text); font: inherit; font-weight: 600; cursor: pointer; }
-  .save { margin-left: auto; height: 36px; padding: 0 18px; border-radius: 8px; border: 0; background: var(--amp-accent); color: var(--amp-on-accent); font: inherit; font-weight: 800; cursor: pointer; }
+  .autosave { margin-left: auto; color: var(--amp-text-soft); font-size: 13px; }
   .foot :global(.amp-btn) { flex: 1; height: 44px; }
   .screen { flex: 1 1 600px; min-width: 0; display: grid; grid-template-columns: 260px minmax(0, 1.25fr) minmax(320px, 1fr); align-items: start; gap: 20px; padding: 20px; }
   @media (max-width: 1280px) { .screen { grid-template-columns: 240px minmax(0, 1fr); } .detail { grid-column: 1 / -1; } }

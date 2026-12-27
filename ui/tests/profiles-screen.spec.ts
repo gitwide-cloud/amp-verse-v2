@@ -26,7 +26,7 @@ test('Remote lists profiles, answers a request, and shows parental controls only
   })
   await page.goto('http://127.0.0.1:18790/#/remote')
 
-  await expect(page.getByRole('link', { name: /2 devices synced/ })).toHaveAttribute('href', '#/remote')
+  await expect(page.getByRole('link', { name: '2 devices linked', exact: true })).toHaveAttribute('href', '#/remote')
   await expect(page.getByRole('link', { name: /Pedro ▾/ })).toBeVisible()
   const req = page.getByRole('region', { name: 'Requests' }).filter({ hasText: 'requested' })
   await expect(req.getByText('Wife requested Edm')).toBeVisible()

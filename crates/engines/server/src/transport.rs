@@ -56,6 +56,10 @@ const ROUNDTRIP: Duration = Duration::from_secs(125);
 fn failed() -> ApiError {
     ApiError::new(ErrorCode::Failed, "The secure server connection failed.")
 }
+pub(super) fn disconnected(e: &ApiError) -> bool {
+    (e.code == ErrorCode::Failed && e.message == failed().message)
+        || (e.code == ErrorCode::Timeout && e.message == expired().message)
+}
 fn expired() -> ApiError {
     ApiError::new(
         ErrorCode::Timeout,
