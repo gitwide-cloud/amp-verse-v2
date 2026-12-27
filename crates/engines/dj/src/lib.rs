@@ -442,6 +442,25 @@ impl Dj {
             *self.media_paused.lock().unwrap() = None;
         }
         match method {
+            "waveform" => {
+                // Issue 360 overview: up to 400 peaks (0 to 1) of the song on a deck or side deck.
+                let deck = p["deck"].as_str().ok_or_else(bad)?;
+                let buckets = p["buckets"].as_u64().unwrap_or(200).clamp(16, 400) as usize;
+                let m = self.mixer.lock().unwrap();
+                let voice = match deck {
+                    "a" => &m.decks[0],
+                    "b" => &m.decks[1],
+                    "3" | "4" | "5" | "6" => &m.side[deck.parse::<usize>().unwrap() - 3],
+                    _ => return Err(bad()),
+                };
+                let samples = voice.audio.as_ref().map(|a| a.samples.clone());
+                drop(m);
+                return Ok(json!(
+                    samples
+                        .map(|s| mixer::peaks(&s, buckets))
+                        .unwrap_or_default()
+                ));
+            }
             "media_transport" => {
                 let action = p["action"].as_str().ok_or_else(bad)?;
                 if !matches!(action, "play" | "pause" | "stop") {
@@ -658,6 +677,7 @@ impl Dj {
                 m.cancel();
                 m.manual = true;
                 m.decks[i].load(audio.ok_or_else(bad)?);
+                m.deck_loop[i] = None;
                 let state = m.state();
                 if let Some(tx) = &self.live {
                     notify(tx, m.live());
@@ -673,6 +693,7 @@ impl Dj {
                 }
                 m.cancel();
                 m.decks[i].load(audio.ok_or_else(bad)?);
+                m.deck_loop[i] = None;
             }
             "play" | "pause" => {
                 let i = parse::<SelectDeck>(p)?.deck as usize;
@@ -695,6 +716,36 @@ impl Dj {
                     m.cancel();
                 }
             }
+            "loop" => {
+                let DeckLoop { deck, beats } = parse(p)?;
+                let i = deck as usize;
+                if beats == 0 {
+                    m.deck_loop[i] = None;
+                } else {
+                    if !matches!(beats, 1 | 2 | 4 | 8 | 16) {
+                        return Err(bad());
+                    }
+                    let d = &m.decks[i];
+                    let len = d.beat_frames(f64::from(beats)).ok_or_else(bad)?;
+                    let frames = d.audio.as_ref().map_or(0, mixer::Audio::frames) as f64;
+                    if d.pos + len > frames {
+                        return Err(bad());
+                    }
+                    m.deck_loop[i] = Some((d.pos, d.pos + len, beats));
+                }
+            }
+            "jump" => {
+                let DeckJump { deck, beats } = parse(p)?;
+                if beats == 0 || beats.unsigned_abs() > 64 {
+                    return Err(bad());
+                }
+                let i = deck as usize;
+                let d = &mut m.decks[i];
+                let step = d.beat_frames(f64::from(beats)).ok_or_else(bad)?;
+                let frames = d.audio.as_ref().map_or(0, mixer::Audio::frames) as f64;
+                d.seek((d.pos + step).clamp(0., (frames - 1.).max(0.)).round());
+                m.deck_loop[i] = None;
+            }
             "cue" => {
                 let Cue { deck, index } = parse(p)?;
                 let d = &mut m.decks[deck as usize];
@@ -715,6 +766,26 @@ impl Dj {
                     cue.seek(pos.round());
                     cue.rate = d.rate;
                     cue.playing = true;
+                }
+            }
+            "listen" => {
+                // Issue 360 headphones CUE: hear deck A or B on the headphones output from where it is
+                // now, at its tempo, without the room hearing it. Null turns it off.
+                let mut cue = self.preview.lock().unwrap();
+                match p["deck"].as_str() {
+                    None => cue.playing = false,
+                    Some(d) => {
+                        let i = match d {
+                            "a" => 0,
+                            "b" => 1,
+                            _ => return Err(bad()),
+                        };
+                        let v = &m.decks[i];
+                        cue.load(v.audio.as_ref().ok_or_else(bad)?.clone());
+                        cue.seek(v.pos.round());
+                        cue.rate = v.rate;
+                        cue.playing = true;
+                    }
                 }
             }
             "sync" => {
@@ -952,6 +1023,7 @@ impl Dj {
                         let moved = std::mem::take(&mut m.side[i]);
                         let playing = moved.playing;
                         m.decks[t].load(moved.audio.clone().ok_or_else(bad)?);
+                        m.deck_loop[t] = None;
                         m.decks[t].seek(moved.pos);
                         m.decks[t].rate = moved.rate;
                         m.decks[t].playing = playing;
@@ -1035,6 +1107,10 @@ impl Engine for Dj {
             "sample_trigger",
             "sample_stop",
             "sample_volume",
+            "waveform",
+            "listen",
+            "loop",
+            "jump",
             "side_load",
             "side_play",
             "side_pause",

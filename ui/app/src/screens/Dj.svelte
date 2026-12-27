@@ -9,6 +9,7 @@
   import Browser from '../components/dj/Browser.svelte'
   import SideDeck from '../components/dj/SideDeck.svelte'
   import SongPicker from '../components/dj/SongPicker.svelte'
+  import MeBadge from '../components/MeBadge.svelte'
   import { dj, outName as djOutName, sortOutputs, type SourceKind, type Style } from '../lib/dj.svelte'
   import { call } from '../lib/engine'
 
@@ -31,7 +32,7 @@
   let target: 'a' | 'b' = $state('a')
   let padFor: number | null = $state(null)
   let width = $state(1400)
-  let page = $state(0)
+  let page = $state(1) // phones open on the Mixer page (issue 360 phone mockup)
   let outputs: string[] = $state([])
   let outsOpen = $state(false)
   let lists: Summary[] = $state([])
@@ -39,7 +40,7 @@
   const narrow = $derived(width < 1000)
   const pro = $derived(dj.prefs.view === 'pro')
   // Issue 360: Pro always has decks 3–6 beside A and B (desktop only).
-  const six = $derived(pro && !narrow)
+  const six = $derived(pro && !narrow && dj.prefs.six)
   const master = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) : undefined)
   const bpm = $derived(master && dj.state![master].bpm ? (dj.state![master].bpm! * dj.state![master].rate).toFixed(1) : '–')
   const styleName = $derived([...STYLES, ...AMPED].find(s => s.id === dj.prefs.style)?.name ?? 'Steady')
@@ -76,7 +77,7 @@
   }
 </script>
 
-<div class="dj" bind:clientWidth={width}>
+<div class="dj" class:pro bind:clientWidth={width}>
   {#if dj.status === 'loading'}
     <p class="state">Starting the DJ…</p>
   {:else if dj.status === 'missing'}
@@ -84,51 +85,70 @@
   {:else if dj.status === 'error'}
     <div class="state"><b>Couldn't reach the DJ.</b><span>{dj.problem}</span><button class="pill" onclick={() => dj.load()}>Try again</button></div>
   {:else}
+    {#if narrow}
+      <div class="ptop"><button class="pill small" onclick={() => { outsOpen = true; call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {}) }}>Outputs</button>
+        <span class="pill small static">{bpm} BPM</span><MeBadge size={34} /></div>
+    {/if}
     <header class="bar">
+      <h1>DJ</h1>
       {#if dj.aiInstalled}
-        <div class="seg" role="group" aria-label="Who mixes">
-          <button aria-pressed={dj.auto} class:on={dj.auto} class="ai" onclick={() => mixer(true)}>DJ⚡Ai mixes</button>
-          <button aria-pressed={!dj.auto} class:on={!dj.auto} onclick={() => mixer(false)}>I mix</button>
+        <div class="seg" role="radiogroup" aria-label="Who mixes">
+          <button role="radio" aria-checked={dj.auto} class:on={dj.auto} onclick={() => mixer(true)}>DJ⚡Ai mixes</button>
+          <button role="radio" aria-checked={!dj.auto} class:on={!dj.auto} onclick={() => mixer(false)}>I mix</button>
         </div>
-        <button class="pill outline" onclick={() => (vibe = true)} aria-haspopup="dialog">Vibe · {styleName} ▾</button>
+        {#if !narrow}<button class="pill" onclick={() => (vibe = true)} aria-haspopup="dialog">Vibe · {styleName} ▾</button>{/if}
+      {/if}
+      {#if !narrow}
+      <span class="pill static">{bpm} BPM</span>
+      <div class="seg" role="radiogroup" aria-label="View">
+        <button role="radio" aria-checked={!pro} class:on={!pro} onclick={() => dj.setPrefs({ view: 'simple' })}>Simple</button>
+        <button role="radio" aria-checked={pro} class:on={pro} onclick={() => dj.setPrefs({ view: 'pro' })}>Pro</button>
+      </div>
+      {#if pro && !narrow}
+        <label class="pill nd"><span class="sr">Decks</span>
+          <select value={dj.prefs.six ? '6' : '2'} onchange={e => dj.setPrefs({ six: e.currentTarget.value === '6' })}><option value="6">6 decks</option><option value="2">2 decks</option></select> ▾</label>
       {/if}
       <span class="grow"></span>
-      <span class="bpm">{bpm} <small>BPM</small></span>
-      <div class="seg" role="group" aria-label="View">
-        <button aria-pressed={!pro} class:on={!pro} onclick={() => dj.setPrefs({ view: 'simple' })}>Simple</button>
-        <button aria-pressed={pro} class:on={pro} onclick={() => dj.setPrefs({ view: 'pro' })}>Pro</button>
-      </div>
-
-      <button class="pill outs" onclick={() => { outsOpen = true; call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {}) }} title="Where the mix and your headphones play">
-        <span aria-hidden="true">🔊</span> Outputs</button>
-      <button class="pill rec" disabled title="Recording the mix comes with the DJ engine update">● Rec</button>
+      <button class="pill" onclick={() => { outsOpen = true; call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {}) }} title="Where the mix and your headphones play">Outputs</button>
+      <button class="pill" disabled title="Recording the mix comes with the DJ engine update"><span class="dot">●</span> Rec</button>
+      <MeBadge size={pro ? 30 : 32} />
+      {/if}
     </header>
-
-    {#if narrow}
-      <div class="tabs" role="tablist" aria-label="DJ pages">
-        {#each ['Deck A', 'Mix', 'Deck B'] as name, i}
-          <button role="tab" aria-selected={page === i} class:on={page === i} onclick={() => (page = i)}>{name}</button>
-        {/each}
+    {#if narrow && dj.auto}
+      <div class="phone">
+        <div class="two"><Deck deck="a" compact onload={() => pick('a')} onpad={p => (padFor = p)} /><Deck deck="b" compact onload={() => pick('b')} onpad={p => (padFor = p)} /></div>
+        <Mixer {outputs} phone />
+        <Browser compact />
       </div>
-      <Pager pages={['a', 'mix', 'b']} bind:page label="Decks and mix">
-        {#snippet children(item)}
-          <div class="page">
-            {#if item === 'mix'}<Mixer {outputs} />{:else}<Deck deck={item as 'a' | 'b'} onload={() => pick(item as 'a' | 'b')} onpad={p => (padFor = p)} />{/if}
-          </div>
-        {/snippet}
-      </Pager>
+    {:else if narrow}
+      <nav class="tabs" aria-label="Swipe pages">
+        {#each ['Deck A', 'Mixer', 'Deck B'] as name, i}
+          <button aria-current={page === i ? 'page' : undefined} class:on={page === i} class:a={i === 0} class:b={i === 2} onclick={() => (page = i)}>{name}</button>
+        {/each}
+      </nav>
+      <div class="pages">
+        <span class="edge l" aria-hidden="true"></span><span class="edge r" aria-hidden="true"></span>
+        <Pager pages={['a', 'mix', 'b']} bind:page label="Decks and mixer">
+          {#snippet children(item)}
+            <div class="page">
+              {#if item === 'mix'}<Mixer {outputs} phone />{:else}<Deck deck={item as 'a' | 'b'} onload={() => pick(item as 'a' | 'b')} onpad={p => (padFor = p)} />{/if}
+            </div>
+          {/snippet}
+        </Pager>
+      </div>
+      <p class="dots" aria-hidden="true"><span>‹ Deck A</span><i class:on={page === 0}></i><i class:on={page === 1}></i><i class:on={page === 2}></i><span>Deck B ›</span></p>
     {:else}
       <section class="decks" class:six aria-label="Decks">
-        {#if six}<div class="sidecol"><SideDeck slot={3} /><SideDeck slot={5} /></div>{/if}
-        <Deck deck="a" badge="A" onload={() => pick('a')} onpad={p => (padFor = p)} />
+        {#if six}<div class="sidecol"><b>DECKS 3 · 5</b><SideDeck slot={3} /><SideDeck slot={5} /></div>{/if}
+        <Deck deck="a" onload={() => pick('a')} onpad={p => (padFor = p)} />
         <Mixer {outputs} />
-        <Deck deck="b" badge="B" onload={() => pick('b')} onpad={p => (padFor = p)} />
-        {#if six}<div class="sidecol"><SideDeck slot={4} /><SideDeck slot={6} /></div>{/if}
+        <Deck deck="b" onload={() => pick('b')} onpad={p => (padFor = p)} />
+        {#if six}<div class="sidecol r"><b>DECKS 4 · 6</b><SideDeck slot={4} /><SideDeck slot={6} /></div>{/if}
       </section>
     {/if}
 
     {#if dj.note}<p class="note" role="status">{dj.note}</p>{/if}
-    <Browser />
+    {#if !narrow}<Browser />{/if}
   {/if}
 </div>
 
@@ -178,28 +198,49 @@
 </Dialog>
 
 <style>
-  .sidecol { display: flex; flex-direction: column; gap: 12px; padding-top: 40px; flex: none; }
-  .decks.six { gap: 14px; }
-  .dj { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px;
-    background: radial-gradient(1200px 500px at 50% 30%, color-mix(in srgb, var(--amp-panel) 70%, var(--amp-bg)) 0%, var(--amp-bg-deep, var(--amp-bg)) 70%); }
-  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 24px; }
+  /* Issue 360 DJ mockup: Simple and Pro. */
+  .dj { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 14px 20px 16px; box-sizing: border-box; background: var(--amp-bg); }
+  .dj.pro { gap: 12px; padding: 12px 16px 14px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .pro .bar { gap: 8px; }
+  .bar h1 { margin: 0 10px 0 0; font-size: 40px; font-weight: 800; line-height: 1; }
+  .pro .bar h1 { margin-right: 8px; font-size: 34px; }
   .grow { flex: 1; }
-  .seg { display: flex; background: var(--amp-panel); border-radius: 999px; padding: 4px; }
-  .seg button { height: 34px; padding: 0 14px; border: 0; border-radius: 999px; font: inherit; font-weight: 700; background: transparent; color: var(--amp-text-soft); cursor: pointer; }
-  .seg button.on { background: var(--amp-text); color: var(--amp-bg-deep, var(--amp-bg)); }
-  .seg button.ai.on { background: var(--amp-deck-b); color: var(--amp-on-deck-b); }
-  .pill { height: 34px; padding: 0 14px; border-radius: 999px; border: 0; font: inherit; font-weight: 700; cursor: pointer; background: var(--amp-raised-low); color: var(--amp-text); }
-  .outline { background: none; border: 1px solid var(--amp-border); color: var(--amp-text-soft); font-weight: 600; }
-  .rec { background: color-mix(in srgb, var(--amp-danger) 18%, transparent); color: var(--amp-danger-soft); }
-  .rec:disabled { opacity: .6; cursor: default; }
-  .bpm { font-family: var(--amp-font-display, inherit); font-weight: 700; font-size: 18px; font-variant-numeric: tabular-nums; }
-  .bpm small { font-size: 12px; color: var(--amp-text-dim); font-weight: 600; }
-  .out select { height: 34px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--amp-border); background: none; color: var(--amp-text-soft); font: inherit; font-size: 13px; font-weight: 600; max-width: 200px; }
-  .decks { display: flex; flex-wrap: nowrap; align-items: flex-start; justify-content: center; gap: 28px; padding: 8px 24px 16px; }
-  .tabs { display: flex; gap: 4px; padding: 0 12px; }
-  .tabs button { flex: 1; height: 36px; border-radius: 999px; border: 0; background: var(--amp-panel); color: var(--amp-text-soft); font: inherit; font-weight: 700; }
-  .tabs button.on { background: var(--amp-text); color: var(--amp-bg-deep, var(--amp-bg)); }
-  .page { display: flex; justify-content: center; padding: 10px 12px 16px; }
+  .seg { display: flex; padding: 3px; border-radius: 9px; border: 1px solid var(--amp-edge); }
+  .seg button { height: 34px; padding: 0 14px; border-radius: 6px; border: 0; font: inherit; font-weight: 600; background: transparent; color: var(--amp-text-soft); cursor: pointer; }
+  .pro .seg button { height: 32px; padding: 0 12px; }
+  .seg button.on { background: var(--amp-accent); color: var(--amp-on-accent); font-weight: 800; }
+  .pill { height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--amp-edge); background: transparent; color: var(--amp-text); font: inherit; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; }
+  .pro .pill { height: 38px; padding: 0 12px; }
+  .pill.static { font-weight: 700; cursor: default; font-variant-numeric: tabular-nums; }
+  .pill:disabled { cursor: default; }
+  .pill .dot { color: var(--amp-danger-soft, var(--amp-danger)); }
+  .pill.nd select { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; padding: 0; }
+  .pill.nd select option { background: var(--amp-panel); }
+  .decks { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(380px, 1.25fr) minmax(300px, 1fr); gap: 14px; align-items: stretch; }
+  .pro .decks { grid-template-columns: minmax(250px, 1fr) minmax(360px, 1.3fr) minmax(250px, 1fr); gap: 10px; }
+  .pro .decks.six { grid-template-columns: 172px minmax(250px, 1fr) minmax(360px, 1.3fr) minmax(250px, 1fr) 172px; }
+  .sidecol { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .sidecol > b { font-size: 11px; letter-spacing: 1.2px; color: var(--amp-text-muted); }
+  .sidecol.r > b { text-align: right; }
+  /* Phones (issue 360 phone mockups). */
+  .ptop { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: -4px; }
+  .pill.small { height: 30px; padding: 0 10px; font-size: 13px; font-weight: 700; }
+  .phone { display: flex; flex-direction: column; gap: 10px; }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .tabs { display: flex; gap: 6px; }
+  .tabs button { flex: 1; height: 30px; border-radius: 8px; border: 1px solid var(--amp-line); background: transparent; color: var(--amp-text-soft); font: inherit; font-size: 12px; font-weight: 800; }
+  .tabs button.a { color: var(--amp-deck-a); }
+  .tabs button.b { color: var(--amp-deck-b); }
+  .tabs button.on { background: var(--amp-accent); border-color: var(--amp-accent); color: var(--amp-on-accent); }
+  .pages { position: relative; margin: 0 -12px; }
+  .edge { position: absolute; top: 12px; bottom: 12px; width: 12px; z-index: 1; pointer-events: none; }
+  .edge.l { left: -2px; border-radius: 0 10px 10px 0; background: linear-gradient(90deg, var(--amp-deck-a), color-mix(in srgb, var(--amp-deck-a) 18%, var(--amp-bg))); }
+  .edge.r { right: -2px; border-radius: 10px 0 0 10px; background: linear-gradient(270deg, var(--amp-deck-b), color-mix(in srgb, var(--amp-deck-b) 18%, var(--amp-bg))); }
+  .dots { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; font-size: 12px; color: var(--amp-text-muted); }
+  .dots i { width: 6px; height: 6px; border-radius: 3px; background: var(--amp-edge-strong); }
+  .dots i.on { width: 18px; background: var(--amp-accent); }
+  .page { display: flex; flex-direction: column; padding: 0 16px; }
   .page :global(.mix) { margin-top: 0; }
   .note { margin: 0 24px; padding: 10px 12px; border-radius: var(--amp-radius); background: color-mix(in srgb, var(--amp-warn) 14%, transparent); color: var(--amp-warn-soft); font-size: 13px; }
   .state { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 40px 24px; color: var(--amp-text-soft); }
@@ -215,5 +256,10 @@
   .outs { display: inline-flex; align-items: center; gap: 6px; }
   .route { display: flex; flex-direction: column; gap: 6px; }
   .route select { width: 100%; }
-  @media (max-width: 720px) { .bar { padding: 10px 12px; gap: 8px; } .bpm, .rec { display: none; } }
+  @media (max-width: 720px) {
+    .dj { padding: 4px 14px 10px; gap: 10px; }
+    .bar { gap: 10px; }
+    .bar h1 { font-size: 30px; margin-right: auto; }
+    .bar .seg button { height: 32px; padding: 0 12px; font-size: 13px; }
+  }
 </style>

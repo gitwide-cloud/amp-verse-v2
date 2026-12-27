@@ -5,7 +5,7 @@
   import { call } from '../../lib/engine'
   import { sectionTone } from '../../lib/sections'
   let { slot }: { slot: 3 | 4 | 5 | 6 } = $props()
-  const TONE: Record<number, string> = { 3: 'var(--amp-accent-violet)', 4: 'var(--amp-accent-green)', 5: 'var(--amp-danger)', 6: 'var(--amp-info)' }
+  const TONE: Record<number, string> = { 3: 'var(--amp-accent-violet)', 4: 'var(--amp-accent-green)', 5: 'var(--amp-danger)', 6: 'var(--amp-warn)' }
   const x = $derived(dj.side(slot))
   const s = $derived(x?.deck)
   const info = $derived(s?.song ? dj.songs[s.song] : undefined)
@@ -25,55 +25,87 @@
   })
   const at = $derived(s?.duration ? ((s.seconds ?? 0) / s.duration) * 100 : 0)
   const status = $derived(!s?.song ? 'EMPTY' : s.playing ? 'PLAYING' : 'LOADED')
+  // Mini waveform, 44 bars, section colours, played part dimmed (issue 360 mockup).
+  const bars = $derived.by(() => {
+    const d = s?.duration ?? 0
+    if (!d || !s?.song) return Array.from({ length: 44 }, () => ({ h: 20, c: 'var(--amp-raised)' }))
+    const peaks = dj.waveFor(String(slot) as '3' | '4' | '5' | '6', s.song)
+    const marks = [{ seconds: info?.cueIn ?? 0, kind: 'intro' }, ...(info?.cues ?? [])].sort((p, q) => p.seconds - q.seconds)
+    return Array.from({ length: 44 }, (_, i) => {
+      const sec = ((i + 0.5) / 44) * d
+      let tone = 'var(--amp-info)'; for (const m of marks) if (m.seconds <= sec) tone = sectionTone(m.kind) ?? tone
+      const p = peaks?.length ? peaks[Math.min(peaks.length - 1, Math.floor((sec / d) * peaks.length))] : 0.6
+      return { h: Math.round(25 + p * 75), c: sec < (s.seconds ?? 0) ? `color-mix(in srgb, ${tone} 40%, var(--amp-raised))` : tone }
+    })
+  })
+  function volDrag(e: PointerEvent) {
+    if (!s?.song) return
+    const el = e.currentTarget as HTMLElement; el.setPointerCapture(e.pointerId)
+    const set = (x: number) => { const r = el.getBoundingClientRect(); void dj.sideFader(slot, Math.min(1, Math.max(0, (x - r.left) / r.width))) }
+    set(e.clientX)
+    const move = (m: PointerEvent) => set(m.clientX)
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up) }
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up)
+  }
+  function volKey(e: KeyboardEvent) {
+    const v = s?.fader ?? 1, k = e.shiftKey ? 0.1 : 0.02
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') void dj.sideFader(slot, Math.min(1, v + k))
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') void dj.sideFader(slot, Math.max(0, v - k))
+    else return
+    e.preventDefault()
+  }
   function cycleLoop() { const next = loopLen === 0 ? 4 : loopLen === 4 ? 8 : loopLen === 8 ? 16 : 0; void dj.sideLoop(slot, next) }
 </script>
 
-<section class="side" style:--c={TONE[slot]} aria-label="Deck {slot}">
-  <div class="top">
-    <span class="num">{slot}</span><span class="st" class:on={status === 'PLAYING'}>{status}</span>
+<section class="side" class:live={!!s?.song} style:--c={TONE[slot]} style:--main="var(--amp-deck-{moveTo})" aria-label="Deck {slot}">
+  <div class="top"><span class="num">{slot}</span><span class="st">{status}</span></div>
+  <span class="ring" role="img" aria-label="{info?.title ?? 'Empty'} cover art" style:background-image={art ? `url(${art})` : undefined}></span>
+  <div class="names">
+    <b>{info?.title ?? (s?.song ? 'Loading…' : 'Empty')}</b>
+    <small>{s?.song ? `${s.bpm ? Math.round(s.bpm * s.rate) : '–'} · ${info?.key ?? '–'} · −${time(Math.max(0, (s.duration ?? 0) - (s.seconds ?? 0)))}` : 'Drop a song here'}</small>
   </div>
-  <div class="row1">
-    <span class="ring" style:background-image={art ? `url(${art})` : undefined} aria-hidden="true"></span>
-    <div class="names">
-      <b>{info?.title ?? (s?.song ? 'Loading…' : 'No song')}</b>
-      <small>{s?.song ? `${info?.artist ?? ''} · ${s.bpm ? Math.round(s.bpm * s.rate) : '–'} · ${info?.key ?? '–'} · −${time(Math.max(0, (s.duration ?? 0) - (s.seconds ?? 0)))}` : 'Load one with 3–6 ▾ in the browser'}</small>
-    </div>
+  <div class="wave" aria-label="Deck {slot} waveform">
+    {#each bars as b}<span style:height="{b.h}%" style:background={b.c}></span>{/each}
+    {#if s?.song}<i style:left="{at}%"></i>{/if}
   </div>
-  <div class="wave" aria-hidden="true">
-    {#each segs as g}<span style:left="{g.left}%" style:width="{g.width}%" style:--t={g.tone}></span>{/each}
-    <i style:left="{at}%"></i>
-  </div>
-  <div class="ctl">
-    <button disabled={!s?.song} onclick={() => dj.sideCue(slot)} aria-label="Cue deck {slot}">CUE</button>
+  <div class="row">
+    <button class="t" disabled={!s?.song} onclick={() => dj.sideCue(slot)} aria-label="Cue deck {slot}">CUE</button>
     <button class="play" disabled={!s?.song} onclick={() => dj.sidePlayPause(slot)} aria-label="{s?.playing ? 'Pause' : 'Play'} deck {slot}">{s?.playing ? '❚❚' : '▶'}</button>
-    <button disabled={!s?.song} onclick={() => dj.sideSync(slot)} aria-label="Sync deck {slot}">SYNC</button>
-    <button class:lit={loopLen > 0} disabled={!s?.song} onclick={cycleLoop} aria-label={loopLen ? `Loop deck ${slot}, ${loopLen} beats. Change` : `Loop deck ${slot}`}>LOOP{loopLen ? ` ${loopLen}` : ''}</button>
+    <span class="vol" role="slider" tabindex="0" aria-label="Deck {slot} level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((s?.fader ?? 1) * 100)} aria-disabled={!s?.song}
+      onpointerdown={volDrag} onkeydown={volKey}><span style:width="{s?.song ? (s?.fader ?? 1) * 100 : 0}%"></span></span>
   </div>
-  <input type="range" min="0" max="1" step="0.01" value={s?.fader ?? 1} disabled={!s?.song} aria-label="Deck {slot} volume" style:--pct="{(s?.fader ?? 1) * 100}%" oninput={e => dj.sideFader(slot, +e.currentTarget.value)} />
+  <div class="two">
+    <button class="t" disabled={!s?.song} onclick={() => dj.sideSync(slot)} aria-label="Sync deck {slot}">SYNC</button>
+    <button class="t" class:lit={loopLen > 0} disabled={!s?.song} onclick={cycleLoop} aria-label="Loop deck {slot}">{loopLen ? `LOOP ${loopLen}` : 'LOOP'}</button>
+  </div>
   <button class="move" disabled={!s?.song} onclick={() => dj.sideMove(slot, moveTo)}>{moveTo === 'a' ? '◀ Move to deck A' : 'Move to deck B ▶'}</button>
 </section>
 
 <style>
-  .side { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 14px; border: 1px solid var(--amp-line); background: color-mix(in srgb, var(--amp-panel) 88%, transparent); width: 220px; box-sizing: border-box; }
+  /* Issue 360 DJ Pro mockup: side decks 3 to 6. */
+  .side { flex: 1; padding: 10px; border-radius: 14px; border: 1px solid var(--amp-line); background: var(--amp-panel); display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; min-width: 0; }
+  .side.live { border-color: color-mix(in srgb, var(--c) 45%, var(--amp-line)); }
+  button { font: inherit; cursor: pointer; }
+  button:disabled { cursor: default; }
   .top { display: flex; align-items: center; gap: 8px; }
-  .num { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: var(--c); color: var(--amp-bg-deep); font-weight: 800; font-size: 13px; }
-  .st { font: 800 10px var(--amp-font); letter-spacing: 1px; color: var(--amp-text-dim); }
-  .st.on { color: var(--c); }
-  .row1 { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .ring { width: 48px; height: 48px; flex: none; border-radius: 50%; border: 3px solid var(--c); background: var(--amp-raised) center/cover; }
-  .names { min-width: 0; display: flex; flex-direction: column; }
-  .names b, .names small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .names b { font-size: 13px; }
-  .names small { font-size: 11px; color: var(--amp-text-muted); }
-  .wave { position: relative; height: 18px; border-radius: 4px; background: var(--amp-raised); overflow: hidden; }
-  .wave span { position: absolute; top: 3px; bottom: 3px; background: color-mix(in srgb, var(--t) 70%, transparent); }
-  .wave i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--amp-text); }
-  .ctl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
-  .ctl button, .move { height: 28px; border-radius: 7px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font: 800 10px var(--amp-font); cursor: pointer; }
-  .ctl .play { background: var(--c); color: var(--amp-bg-deep); border: 0; font-size: 11px; }
-  .ctl .lit { border-color: var(--amp-accent); color: var(--amp-accent); }
-  button:disabled { opacity: .45; cursor: default; }
-  input[type=range] { appearance: none; height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--c) var(--pct), var(--amp-raised) var(--pct)); }
-  input[type=range]::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border-radius: 6px; background: var(--amp-text); }
-  .move { font-size: 11px; }
+  .num { width: 26px; height: 26px; border-radius: 7px; background: var(--c); color: var(--amp-on-accent); display: grid; place-items: center; font-weight: 800; flex: none; }
+  .st { font-size: 11px; font-weight: 700; color: var(--amp-text-muted); }
+  .ring { width: 66%; align-self: center; aspect-ratio: 1; border-radius: 50%; background: var(--amp-well) center/cover; box-shadow: 0 0 0 4px var(--amp-bg), 0 0 0 7px var(--amp-raised); margin: 7px 0; }
+  .live .ring { box-shadow: 0 0 0 4px var(--amp-bg), 0 0 0 7px var(--c); background-color: color-mix(in srgb, var(--c) 40%, var(--amp-bg)); }
+  .names { display: flex; flex-direction: column; min-width: 0; }
+  .names b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .names small { font-size: 12px; color: var(--amp-text-muted); }
+  .wave { height: 26px; display: flex; align-items: center; gap: 1px; position: relative; }
+  .wave span { flex: 1; border-radius: 1px; }
+  .wave i { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--amp-text); }
+  .row { display: flex; align-items: center; gap: 6px; }
+  .t { height: 30px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--amp-edge); background: transparent; color: var(--amp-text); font-size: 11px; font-weight: 800; }
+  .t.lit { border-color: var(--amp-accent); background: color-mix(in srgb, var(--amp-accent) 18%, var(--amp-panel)); }
+  .t:disabled, .play:disabled { opacity: .6; }
+  .play { width: 30px; height: 30px; border-radius: 50%; border: 0; background: var(--c); color: var(--amp-on-accent); font-size: 11px; font-weight: 800; padding: 0; flex: none; }
+  .vol { flex: 1; height: 4px; border-radius: 2px; background: var(--amp-raised); cursor: ew-resize; touch-action: none; padding: 6px 0; background-clip: content-box; }
+  .vol span { display: block; height: 4px; border-radius: 2px; background: var(--amp-text-2); }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .move { height: 32px; border-radius: 8px; border: 1px solid var(--main); background: transparent; color: var(--main); font-size: 12px; font-weight: 800; }
+  .move:disabled { opacity: .7; }
 </style>

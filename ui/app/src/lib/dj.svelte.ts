@@ -16,7 +16,7 @@ const PADS = 'amp.dj.samplerPads'
 const VOLUME = 'amp.dj.samplerVolume'
 function readVolume(): number { try { const v = Number(localStorage.getItem(VOLUME)); return Number.isFinite(v) && localStorage.getItem(VOLUME) !== null ? Math.min(1, Math.max(0, v)) : 1 } catch { return 1 } }
 function readPrefs(): Prefs {
-  const base: Prefs = { view: 'simple', six: false, style: 'steady', playlist: '' }
+  const base: Prefs = { view: 'simple', six: true, style: 'steady', playlist: '' }
   try { return { ...base, ...JSON.parse(localStorage.getItem(PREFS) ?? '{}') } } catch { return base }
 }
 export type Fx = 'echo' | 'filter' | 'robot' | 'auto_tune' | 'reverb' | 'flanger' | 'lofi' | 'brake'
@@ -202,6 +202,28 @@ class DjStore {
   sideMove(slot: number, to: Deck) { return this.act('dj', 'side_move', { slot, to }, `Deck ${to.toUpperCase()} is playing. Move it when that deck stops.`) }
   playPause(deck: Deck) { const s = this.deck(deck); return this.act('dj', s?.playing ? 'pause' : 'play', { deck }) }
   cue(deck: Deck, index: number) { return this.act('dj', 'cue', { deck, index }) }
+  // Issue 360: loops and beat jumps on decks A and B, and the overview waveforms.
+  listening: Deck | null = $state(null)
+  async listen(deck: Deck | null) {
+    const next = this.listening === deck ? null : deck
+    if (await this.act('dj', 'listen', { deck: next }, 'Couldn\'t send that deck to the headphones.')) this.listening = next
+  }
+  loopOf(deck: Deck) { return this.state?.loops?.[deck === 'a' ? 0 : 1] ?? 0 }
+  loop(deck: Deck, beats: number) { return this.act('dj', 'loop', { deck, beats }, 'That loop doesn\'t fit before the end of the song, or the song has no BPM yet.') }
+  jump(deck: Deck, beats: number) { return this.act('dj', 'jump', { deck, beats }, 'Beat jumps need a song with a BPM.') }
+  waves: Record<string, number[]> = $state({})
+  private waveAsked = new Set<string>()
+  waveFor(deck: Deck | '3' | '4' | '5' | '6', song: string | null | undefined) {
+    if (!song) return null
+    // Read inside $derived: fetch outside it (a derived can't change state).
+    if (!this.waves[song] && !this.waveAsked.has(song)) {
+      this.waveAsked.add(song)
+      queueMicrotask(() => {
+        call<number[]>('dj', 'waveform', { deck, buckets: 200 }).then(w => { this.waves[song] = w }).catch(() => { this.waveAsked.delete(song) })
+      })
+    }
+    return this.waves[song]?.length ? this.waves[song] : null
+  }
   sync(deck: Deck) { return this.act('dj', 'sync', { deck }, 'Sync needs a song with a BPM on both decks.') }
   brake(deck: Deck) { return this.act('dj', 'brake', { deck, duration_ms: 1500 }) }
   keyLock(deck: Deck, on: boolean) { return this.act('dj', 'set_key_lock', { deck, on }) }
@@ -331,6 +353,9 @@ class DjStore {
   }
   stopAi() { return this.act('dj.ai', 'stop') }
   skip() { return this.act('dj.ai', 'skip', {}, 'Couldn\'t skip: DJ⚡Ai has nothing ready to mix in yet.') }
+  // Issue 360 Hold and Skip: stay on this song, or drop the song lined up next.
+  hold(on: boolean) { return this.act('dj.ai', 'hold', { on }) }
+  skipNext() { return this.act('dj.ai', 'skip_next', {}, 'There\'s no other song lined up to skip to.') }
   request(method: 'play_next' | 'mix_now' | 'remove_request', request: string) {
     return this.act('dj.ai', method, { request }).then(ok => { if (ok) this.loadRequests(); return ok })
   }

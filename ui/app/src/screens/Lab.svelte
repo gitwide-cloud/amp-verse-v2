@@ -219,6 +219,42 @@
     }
     el.addEventListener('pointermove', move); el.addEventListener('pointerup', up)
   }
+  // Trim handles on the selected clip (issue 360): drag an edge; snap follows the Snap setting.
+  function trimDrag(e: PointerEvent, i: number, side: 'in' | 'out') {
+    if (!project) return
+    e.stopPropagation()
+    const c = project.clips[i], x0 = e.clientX, max = frames(c.recording)
+    const before = $state.snapshot(project.clips) as Clip[]
+    const el = e.currentTarget as HTMLElement
+    el.setPointerCapture(e.pointerId)
+    const move = (m: PointerEvent) => {
+      const d = Math.round(((m.clientX - x0) / zoom) * RATE)
+      let next: Clip
+      if (side === 'in') {
+        const shift = Math.max(-c.offset, Math.min(c.frames - RATE / 10, snapTo(c.start + d) - c.start))
+        next = { ...c, start: c.start + shift, offset: c.offset + shift, frames: c.frames - shift }
+      } else {
+        const end = Math.max(c.start + RATE / 10, Math.min(c.start + max - c.offset, snapTo(c.start + c.frames + d)))
+        next = { ...c, frames: Math.round(end - c.start) }
+      }
+      next = { ...next, fade_in: Math.min(next.fade_in, next.frames), fade_out: Math.min(next.fade_out, next.frames) }
+      if (project) project = { ...project, clips: project.clips.map((x, j) => j === i ? next : x) }
+    }
+    const up = () => {
+      el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up)
+      if (project) { history = [...history.slice(-49), before]; change(project.clips, false) }
+    }
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up)
+  }
+  async function saveNow() { if (!project) return; try { await call('lab', 'project_save', $state.snapshot(project)); saved = true; say('Saved.') } catch { say('Couldn\'t save the project.') } }
+  async function exportMix() {
+    // Render the mix to a recording, then save it as WAV (MP3 and FLAC aren't in Lab yet).
+    if (!project) return
+    const before = new Set(recordings)
+    await render()
+    const id = recordings.find(r => !before.has(r))
+    if (id) await exportWav(id)
+  }
   let timeline: HTMLElement | undefined = $state()
   function seek(e: MouseEvent) {
     if (!timeline) return
@@ -287,7 +323,7 @@
   let tune = $state({ on: false, key: '', strength: 0.8 })
   let filterOn = $state(false)
   let more = $state(false)
-  async function render() {
+  async function render(range?: { start_frame: number, end_frame: number }) {
     if (!project) return
     if (!project.clips.length) { say('Add a recording to the project first.'); return }
     rendering = true
@@ -299,12 +335,13 @@
       ...(robot.on ? { robot: { hz: robot.hz, mix: robot.mix } } : {}),
       ...(lofi.on ? { lofi: { bits: lofi.bits, hold_frames: lofi.hold_frames } } : {}),
       ...(tune.on ? { auto_tune: { ...(tune.key ? { key: tune.key } : {}), strength: tune.strength } } : {}),
+      ...(range ?? {}),
     }
     try {
       await call('lab', 'project_save', $state.snapshot(project))
       const r = await call<{ recording: string } | string>('lab', 'project_render', params)
       const id = typeof r === 'string' ? r : r.recording
-      rename(id, `${nameOf(project.project, 'Project')} mix`)
+      rename(id, `${nameOf(project.project, 'Project')} ${range ? `clip ${clock(range.start_frame)}–${clock(range.end_frame)}` : 'mix'}`)
       await load(); say(`Rendered “${nameOf(id)}”. It's in your recordings.`)
     } catch { say('Couldn\'t render the project. Check the effect settings and try again.') }
     rendering = false
@@ -349,8 +386,8 @@
   <header class="head">
     <div class="titles">
       {#if project}
-        <input class="title" value={nameOf(project.project, 'Project')} aria-label="Project name" onchange={e => rename(project!.project, e.currentTarget.value)} />
-        <p class="sub">{used} {used === 1 ? 'track' : 'tracks'} · {clock(length).replace(/\.\d$/, '')} · <span>{saved ? 'Saved' : 'Saving…'}</span></p>
+        <div class="tline"><span class="lname">Lab</span><span class="bar">|</span><input class="title" value={nameOf(project.project, 'Project')} aria-label="Project name" onchange={e => rename(project!.project, e.currentTarget.value)} /><span class="pen" aria-hidden="true">✎</span></div>
+        <p class="sub">{used} {used === 1 ? 'track' : 'tracks'} · {clock(length).replace(/\.\d$/, '')} · <span class="save" class:ok={saved}>● {saved ? 'Saved' : 'Saving…'}</span></p>
       {:else}
         <h1>Lab</h1>
         <p class="sub">Mashups, clips, samples and your microphone</p>
@@ -379,7 +416,7 @@
       <button class="tool" onclick={crossfade} title="Overlap the selected clip with the one before it and fade between them">Crossfade</button>
       <button class="tool" disabled title="Comes with a later Lab update">Blend 2 songs</button>
       <button class="tool" onclick={copy}>Copy</button>
-      <button class="tool" onclick={() => (picking = true)}>Add a song</button>
+      <button class="tool add" onclick={() => (picking = true)}>+ Add a song</button>
       <button class="tool" onclick={toggleMic}>{recording ? 'Stop mic' : 'Mic record'}</button>
       <button class="tool" disabled={!history.length} onclick={undo}>Undo</button>
     </div>
@@ -409,6 +446,7 @@
                 {#each Array(tracks) as _, t}
                   <div class="lane">
                     <div class="lhead" style:--tone={tone(t)}>
+                      <span class="tnum">{t + 1}</span>
                       <input class="tname" value={trackName(t)} aria-label="Track {t + 1} name" onclick={e => e.stopPropagation()} onchange={e => rename(`${project!.project}:t${t}`, e.currentTarget.value)} />
                       <span class="tsrc">{trackSource(t)}</span>
                     </div>
@@ -421,6 +459,7 @@
                     onkeydown={e => { if (e.key === 'Delete' || e.key === 'Backspace') { selected = i; removeClip() } }}>
                     <small>{nameOf(c.recording)}</small>
                     <div class="cw">{#if waves[c.recording]}<Wave peaks={waves[c.recording].peaks} from={c.offset / frames(c.recording)} to={(c.offset + c.frames) / frames(c.recording)} />{/if}</div>
+                    {#if selected === i}<span class="hdl l" role="slider" tabindex="-1" aria-label="Trim the start of {nameOf(c.recording)}" aria-valuenow={c.offset} onpointerdown={e => trimDrag(e, i, 'in')}></span><span class="hdl r" role="slider" tabindex="-1" aria-label="Trim the end of {nameOf(c.recording)}" aria-valuenow={c.frames} onpointerdown={e => trimDrag(e, i, 'out')}></span>{/if}
                     {#if c.fade_in}<span class="fade in" style:width="{px(c.fade_in)}px"></span>{/if}
                     {#if c.fade_out}<span class="fade out" style:width="{px(c.fade_out)}px"></span>{/if}
                   </div>
@@ -465,6 +504,12 @@
               {#each FADES as [l, s]}<button class="chip" class:on={clip && Math.abs(clip.fade_in - s * RATE) < 10} disabled={!clip} onclick={() => edit({ fade_in: Math.min(clip!.frames, Math.round(s * RATE)) })}>{l}{s ? ' s' : ''}</button>{/each}
               <span class="meta">Fade out</span>
               {#each FADES as [l, s]}<button class="chip" class:on={clip && Math.abs(clip.fade_out - s * RATE) < 10} disabled={!clip} onclick={() => edit({ fade_out: Math.min(clip!.frames, Math.round(s * RATE)) })}>{l}{s ? ' s' : ''}</button>{/each}
+            </div>
+            <div class="bigs">
+              <button class="amp-btn" onclick={saveNow}>Save</button>
+              <button class="amp-btn" disabled={rendering} onclick={exportMix} title="Renders the whole mix and saves it as a WAV file">Export WAV</button>
+              <button class="amp-btn primary" disabled={rendering || inAt == null || outAt == null} title={inAt == null || outAt == null ? 'Set IN and OUT first' : 'Saves the IN–OUT part as a new recording'}
+                onclick={() => render({ start_frame: Math.round(inAt!), end_frame: Math.round(outAt!) })}>✂ Clip IN–OUT</button>
             </div>
           </section>
         {/if}
@@ -540,7 +585,7 @@
                 <Fader label="Bass" min={-1} max={1} step={0.01} home={0} value={fx.bass} show={v => v.toFixed(2)} oninput={v => (fx.bass = v)} />
               </div>
             {/if}
-            <button class="amp-btn primary" disabled={rendering} onclick={render}>{rendering ? 'Rendering…' : 'Render to a new recording'}</button>
+            <button class="amp-btn primary" disabled={rendering} onclick={() => render()}>{rendering ? 'Rendering…' : 'Render to a new recording'}</button>
             <p class="fine">Effects apply to the whole mix when you render. Your clips aren't changed.</p>
           </section>
         </aside>
@@ -582,6 +627,21 @@
 </Dialog>
 
 <style>
+  .tline { display: flex; align-items: center; gap: 10px; }
+  .tline .lname { font: 800 40px/1.1 var(--amp-font); }
+  .tline .bar { font: 300 34px var(--amp-font); color: var(--amp-text-dim); }
+  .tline .title { font: 800 30px var(--amp-font); width: auto; flex: 0 1 auto; min-width: 4ch; field-sizing: content; max-width: 60vw; margin-left: 0; }
+  .tline { justify-content: flex-start; }
+  .pen { color: var(--amp-text-muted); font-size: 18px; }
+  .save { color: var(--amp-warn); }
+  .save.ok { color: var(--amp-ok); }
+  .tool.add { margin-left: auto; background: var(--amp-accent); color: var(--amp-on-accent); border-color: var(--amp-accent); font-weight: 800; }
+  .tnum { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--tone); color: var(--amp-bg-deep); font: 800 12px var(--amp-font); flex: none; }
+  .clip.sel { outline: 2px solid var(--amp-text); outline-offset: 0; }
+  .hdl { position: absolute; top: 0; bottom: 0; width: 8px; background: var(--amp-text); cursor: ew-resize; z-index: 2; touch-action: none; }
+  .hdl.l { left: -4px; border-radius: 4px 0 0 4px; } .hdl.r { right: -4px; border-radius: 0 4px 4px 0; }
+  .bigs { display: flex; gap: 10px; flex-wrap: wrap; }
+  .bigs .amp-btn { flex: 1 1 140px; height: 44px; font-size: 15px; justify-content: center; }
   .lab { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .lab { padding: 12px 12px 24px; } }
   .head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }

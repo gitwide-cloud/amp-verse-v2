@@ -263,12 +263,38 @@ async fn resume_keeps_the_playlist_and_does_not_restart_audio() {
         ai.run(&ctx, request("filter", json!({}))).await.unwrap(),
         json!({"filter":"sweep"})
     );
-    let calls = core.calls.lock().unwrap();
-    assert!(calls.iter().any(|r| r.method == "transition"));
+    {
+        let calls = core.calls.lock().unwrap();
+        assert!(calls.iter().any(|r| r.method == "transition"));
+        assert!(
+            !calls
+                .iter()
+                .any(|r| matches!(r.method.as_str(), "get" | "play"))
+        );
+    }
+    // Hold (issue 360): no mix is planned while held; releasing plans one again.
+    core.calls.lock().unwrap().clear();
+    ai.run(&ctx, request("hold", json!({"on":true})))
+        .await
+        .unwrap();
+    assert!(ai.plan()["hold"] == true && ai.plan()["next"] == json!([]));
     assert!(
-        !calls
+        !core
+            .calls
+            .lock()
+            .unwrap()
             .iter()
-            .any(|r| matches!(r.method.as_str(), "get" | "play"))
+            .any(|r| r.method == "transition")
+    );
+    ai.run(&ctx, request("hold", json!({"on":false})))
+        .await
+        .unwrap();
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "transition")
     );
 }
 

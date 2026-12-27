@@ -37,6 +37,20 @@ fn side_decks_mix_after_the_crossfader_and_loop() {
     assert_eq!(m.state().side.len(), 4);
 }
 #[test]
+fn deck_loops_hold_the_playhead_and_show_in_state() {
+    let mut m = Mixer::default();
+    m.decks[0].load(tone(0));
+    m.decks[0].playing = true;
+    let len = m.decks[0].beat_frames(1.).unwrap();
+    let start = m.decks[0].pos;
+    m.deck_loop[0] = Some((start, start + len, 1));
+    let mut out = vec![0.; 2 * 60000];
+    m.render(&mut out);
+    assert!(m.decks[0].pos >= start && m.decks[0].pos < start + len);
+    assert_eq!(m.state().loops, [1, 0]);
+    assert!(m.state().a.level > 0.);
+}
+#[test]
 fn transition_filter_closes_the_outgoing_deck_and_resets_after_the_blend() {
     let mut m = Mixer::default();
     m.decks[0].load(tone(0));

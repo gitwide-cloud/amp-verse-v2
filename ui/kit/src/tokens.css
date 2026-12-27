@@ -7,6 +7,7 @@
 @import '@fontsource/space-grotesk/600.css';
 @import '@fontsource/space-grotesk/700.css';
 @import '@fontsource/anton/400.css';
+@import '@fontsource/space-grotesk/700.css';
 
 /* :where() keeps these at zero specificity, so built-in and installed skins always win. */
 :where(:root) {
@@ -67,6 +68,15 @@
   --amp-font: Inter, system-ui, sans-serif;
   --amp-font-display: Inter, system-ui, sans-serif;
   --amp-font-logo: Anton, Impact, 'Arial Narrow', sans-serif;
+  /* Big numbers on the DJ decks (issue 360 mockups). */
+  --amp-font-time: 'Space Grotesk', Inter, system-ui, sans-serif;
+  /* Mockup greys (issue 360): control edges, wells and secondary text. */
+  --amp-edge: #3a3d46;
+  --amp-edge-strong: #4a4d57;
+  --amp-well: #1c1e25;
+  --amp-text-2: #c9cbd2;
+  --amp-text-3: #8d93a0;
+  --amp-accent-pink: #ff5fa8;
   --amp-label: 700 11px/1.2 var(--amp-font);
   --amp-label-spacing: 1px;
 

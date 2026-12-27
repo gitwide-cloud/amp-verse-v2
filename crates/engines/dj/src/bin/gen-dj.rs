@@ -38,6 +38,8 @@ fn main() {
         SideCue::decl(&cfg),
         SideFader::decl(&cfg),
         SideLoop::decl(&cfg),
+        DeckLoop::decl(&cfg),
+        DeckJump::decl(&cfg),
         SideMove::decl(&cfg),
         SideState::decl(&cfg),
         State::decl(&cfg),

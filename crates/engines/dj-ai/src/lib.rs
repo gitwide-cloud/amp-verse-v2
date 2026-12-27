@@ -174,6 +174,8 @@ pub struct DjAi {
     retry_at: Option<tokio::time::Instant>,
     /// Filter shape for each mix (issue 360 Filter block): off, low_pass, high_pass, sweep or echo_out.
     filter: Option<String>,
+    /// Hold (issue 360): stay on the song that's playing; no mix is planned until released.
+    hold: bool,
 }
 impl Drop for DjAi {
     fn drop(&mut self) {
@@ -259,7 +261,8 @@ impl DjAi {
             manual: self.manual,
             safe_mode: self.next.first().is_some_and(|t| t.safe_mode),
             current: self.current.clone(),
-            next: self.next.clone()
+            next: if self.hold { vec![] } else { self.next.clone() },
+            hold: self.hold
         })
     }
     fn announce(&self, ctx: &Ctx) {
@@ -271,6 +274,7 @@ impl DjAi {
         }
     }
     fn halt(&mut self, ctx: &Ctx, manual: bool) {
+        self.hold = false;
         self.cancel_timer();
         self.cancel_ahead();
         self.incoming_data = None;
@@ -438,6 +442,12 @@ impl DjAi {
             return Err(busy());
         }
         self.cancel_ahead();
+        if self.hold && !immediate {
+            if state["scheduled"] == true {
+                dj(ctx, "cancel_transition", json!({})).await?;
+            }
+            return Ok(());
+        }
         let current = self.current.as_deref().ok_or_else(bad)?;
         let mut track_now = match self.active.as_ref().filter(|v| v["id"] == current) {
             Some(snapshot) => snapshot.clone(),
@@ -721,6 +731,27 @@ impl DjAi {
                 Ok(json!({"filter":f}))
             }
             "filter" => Ok(json!({"filter":self.filter.as_deref().unwrap_or("off")})),
+            "hold" => {
+                let on = req.params["on"].as_bool().ok_or_else(bad)?;
+                self.hold = on;
+                if self.current.is_some() && !self.manual {
+                    self.schedule(ctx, false).await?;
+                }
+                self.announce(ctx);
+                Ok(json!({"hold":on}))
+            }
+            "skip_next" => {
+                // Drop the song lined up next and plan the one after it.
+                if self.current.is_none() || self.remaining.is_empty() {
+                    return Err(bad());
+                }
+                self.remaining.pop_front();
+                if !self.manual {
+                    self.schedule(ctx, false).await?;
+                }
+                self.announce(ctx);
+                Ok(Value::Null)
+            }
             m => self.queue_action(ctx, m, req.params).await,
         }
     }
@@ -747,6 +778,8 @@ impl Engine for DjAi {
                 "block",
                 "set_filter",
                 "filter",
+                "hold",
+                "skip_next",
                 "tick",
             ]
             .into_iter()

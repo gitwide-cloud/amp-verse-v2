@@ -8,6 +8,7 @@
   import Bookshelf from './screens/Bookshelf.svelte'
   import Settings from './screens/Settings.svelte'
   import Dj from './screens/Dj.svelte'
+  import { dj } from './lib/dj.svelte'
   import Addons from './screens/Addons.svelte'
   import Cast from './screens/Cast.svelte'
   import Remote from './screens/Remote.svelte'
@@ -69,13 +70,15 @@
   let addon = $state(parse().addon)
   let waiting: number | null = $state(null)
   let menuOpen = $state(false)
-  // Desktop: the menu folds to a slim strip. DJ starts folded (it needs the width); each choice is remembered.
-  const foldKey = (r: Route) => `amp.nav.folded.${r === 'dj' ? 'dj' : 'other'}`
+  // Desktop: the menu folds to a slim strip. Issue 360 mockups: DJ Simple has the full menu and
+  // DJ Pro the icon strip; each choice is remembered (DJ separately for Simple and Pro).
+  const foldKey = (r: Route) => `amp.nav.folded.${r === 'dj' ? `dj.${dj.prefs.view}` : 'other'}`
   function readFold(r: Route): boolean {
-    try { const v = localStorage.getItem(foldKey(r)); return v == null ? r === 'dj' : v === '1' } catch { return r === 'dj' }
+    const dflt = r === 'dj' && dj.prefs.view === 'pro'
+    try { const v = localStorage.getItem(foldKey(r)); return v == null ? dflt : v === '1' } catch { return dflt }
   }
   let folded = $state(readFold(parse().route))
-  $effect(() => { folded = readFold(route) })
+  $effect(() => { void dj.prefs.view; folded = readFold(route) })
   function toggleFold() {
     folded = !folded
     try { localStorage.setItem(foldKey(route), folded ? '1' : '0') } catch { /* private mode */ }
