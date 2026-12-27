@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Energy5 from '../library/Energy5.svelte'
   // The song browser under the decks, laid out like the DJ mockup: sources on the left
   // (Fits next, Requests, the whole library, then your smart playlists, playlists or crates),
   // and the chosen source's songs on the right as a compact table with Preview and load to A or B.
@@ -137,10 +138,20 @@
   const total = $derived(source === 'lib' ? (query.trim() ? found.length : poolTotal) : source === 'fits' ? fits.length : source === 'req' ? dj.requests.length : listIds.length)
   const heading = $derived(source === 'fits' ? 'Fits next' : source === 'req' ? 'Requests' : source === 'lib' ? 'Whole library' : chosen?.name ?? 'List')
 
+  // Row preview (issue 360): one at a time, on the headphones output, with its own little timer.
+  let since = $state(0)
+  let tick = $state(0)
+  let pvTimer: ReturnType<typeof setInterval> | undefined
   async function preview(id: string) {
+    clearInterval(pvTimer)
     if (listening === id) { await call('dj', 'stop_preview').catch(() => {}); listening = null; return }
-    if (await dj.act('dj', 'preview', { song: id }, 'Couldn\'t play that on the headphones.')) listening = id
+    if (await dj.act('dj', 'preview', { song: id }, 'Couldn\'t play that on the headphones.')) {
+      listening = id; since = Date.now(); tick = 0
+      pvTimer = setInterval(() => { tick = Math.floor((Date.now() - since) / 1000) }, 500)
+    }
   }
+  $effect(() => () => clearInterval(pvTimer))
+  const mmss = (n: number) => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`
   const aiOn = $derived(dj.prefs.playlist === source)
   async function useForAi() {
     if (!chosen) return
@@ -236,12 +247,14 @@
     <span class="soft" title={s.artist}>{s.artist || 'Unknown artist'}</span>
     <span class="num">{bpm(s)}</span>
     <span class="num">{s.key ?? '–'}</span>
-    <span class="num">{s.energy ?? '–'}</span>
+    <span class="num"><Energy5 value={s.energy} /></span>
     <span class="status" class:warn>{status}</span>
     <span class="acts">
-      <button class="pv" class:on={listening === s.id} onclick={() => preview(s.id)} aria-label="{listening === s.id ? 'Stop preview of' : 'Preview'} {s.title} on headphones" title="Preview on headphones">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3z"/><path d="M3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>
-      </button>
+      <span class="mini" class:on={listening === s.id}>
+        <button class="pp" onclick={() => preview(s.id)} aria-label="{listening === s.id ? 'Stop preview of' : 'Preview'} {s.title} on headphones" title="Preview on headphones">{listening === s.id ? '■' : '▶'}</button>
+        <span class="mbar" aria-hidden="true"><span style:width="{listening === s.id ? Math.min(100, (tick / 30) * 100) : 0}%"></span></span>
+        <span class="mt">{listening === s.id ? mmss(tick) : 'Preview'}</span>
+      </span>
       <button class="ld a" onclick={() => dj.load_('a', s.id)} aria-label="Load {s.title} on deck A">A</button>
       <button class="ld b" onclick={() => dj.load_('b', s.id)} aria-label="Load {s.title} on deck B">B</button>
     </span>
@@ -249,6 +262,13 @@
 {/snippet}
 
 <style>
+  .mini { display: inline-flex; align-items: center; gap: 6px; width: 132px; height: 30px; padding: 0 8px 0 3px; border-radius: 999px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); }
+  .mini.on { border-color: var(--amp-accent); }
+  .pp { width: 24px; height: 24px; border-radius: 50%; border: 0; background: var(--amp-text); color: var(--amp-on-text); font-size: 10px; cursor: pointer; flex: none; }
+  .mini.on .pp { background: var(--amp-accent); color: var(--amp-on-accent); }
+  .mbar { flex: 1; height: 3px; border-radius: 2px; background: var(--amp-raised); overflow: hidden; }
+  .mbar span { display: block; height: 100%; background: var(--amp-accent); transition: width .5s linear; }
+  .mt { font-size: 11px; color: var(--amp-text-muted); font-variant-numeric: tabular-nums; min-width: 40px; text-align: right; }
   .browser { display: flex; gap: 14px; padding: 14px 24px 20px; background: color-mix(in srgb, var(--amp-panel) 70%, transparent); border-top: 1px solid var(--amp-line); min-height: 280px; max-height: 46vh; box-sizing: border-box; }
   .src { flex: 0 0 230px; display: flex; flex-direction: column; gap: 4px; min-height: 0; }
   .item { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--amp-text-soft); font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
@@ -267,7 +287,7 @@
   .count { font-size: 13px; color: var(--amp-text-dim); margin-right: auto; }
   .table { display: flex; flex-direction: column; min-height: 0; flex: 1; }
   .table ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; flex: 1; }
-  .row { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) 52px 44px 56px minmax(70px, .9fr) 118px; gap: 10px; align-items: center; height: 36px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
+  .row { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) 52px 44px 56px minmax(60px, .7fr) 210px; gap: 10px; align-items: center; height: 36px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
   .row.req { grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) minmax(0, 1fr) 220px; }
   .row:not(.head):hover { background: var(--amp-raised-low); }
   .row.cued { background: color-mix(in srgb, var(--amp-accent) 10%, transparent); }
@@ -296,7 +316,7 @@
     .browser { flex-direction: column; max-height: none; }
     .src { flex: none; }
     .lists { max-height: 160px; }
-    .row { grid-template-columns: minmax(0, 1fr) 44px 40px 118px; }
+    .row { grid-template-columns: minmax(0, 1fr) 44px 40px 210px; }
     .row > :nth-child(2), .row > :nth-child(5), .row > :nth-child(6) { display: none; }
     .row.req { grid-template-columns: minmax(0, 1fr) 200px; }
     .row.req > :nth-child(2), .row.req > :nth-child(3) { display: none; }

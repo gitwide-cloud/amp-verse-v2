@@ -246,7 +246,7 @@
   .remote { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .remote { padding: 12px 12px 24px; } }
   .head { display: flex; align-items: flex-start; gap: 12px; }
-  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .sub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
   .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
   @media (max-width: 1000px) { .split { grid-template-columns: minmax(0, 1fr); } }

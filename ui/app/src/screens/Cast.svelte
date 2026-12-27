@@ -180,7 +180,7 @@
   @media (max-width: 720px) { .cast { padding: 12px 12px 24px; } }
   .head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
   .head > .titles { flex: 1 1 320px; }
-  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .sub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
   .acts { display: flex; gap: 8px; flex-wrap: wrap; }
   .acts a { text-decoration: none; }

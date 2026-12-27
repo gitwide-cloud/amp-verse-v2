@@ -851,6 +851,13 @@ impl Dj {
                 }
                 m.cross = value;
             }
+            "sample_volume" => {
+                let Crossfader { value } = parse(p)?;
+                if !(0.0..=1.).contains(&value) {
+                    return Err(bad());
+                }
+                m.pad_gain = value;
+            }
             "sample_load" | "sample_trigger" | "sample_stop" => {
                 let Pad { pad } = parse(p)?;
                 let v = m.pads.get_mut(pad).ok_or_else(bad)?;
@@ -918,6 +925,7 @@ impl Engine for Dj {
             "sample_load",
             "sample_trigger",
             "sample_stop",
+            "sample_volume",
             "state",
             "transition",
             "cancel_transition",

@@ -3,14 +3,16 @@
   // Cues, Sampler and FX (Pro adds Loops and Jump), plus pitch and KEY LOCK in Pro.
   import DeckRing from './DeckRing.svelte'
   import { dj, FX } from '../../lib/dj.svelte'
+  import { sectionTone } from '../../lib/sections'
   interface Props { deck: 'a' | 'b', badge?: string, onload: () => void, onpad: (pad: number) => void }
   let { deck, badge, onload, onpad }: Props = $props()
-  type Tab = 'cues' | 'loops' | 'sampler' | 'fx' | 'jump'
-  let tab: Tab = $state(deck === 'a' ? 'cues' : 'sampler')
+  type Tab = 'cues' | 'loops' | 'fx' | 'jump'
+  let tab: Tab = $state('cues')
   const pro = $derived(dj.prefs.view === 'pro')
+  // Issue 360: Cues / Loops / FX (+ Jump in Pro); the sampler sits under them, always shown.
   const tabs = $derived<{ id: Tab, label: string }[]>(pro
-    ? [{ id: 'cues', label: 'Cues' }, { id: 'loops', label: 'Loops' }, { id: 'sampler', label: 'Sampler' }, { id: 'fx', label: 'FX' }, { id: 'jump', label: 'Jump' }]
-    : [{ id: 'cues', label: 'Cues' }, { id: 'sampler', label: 'Sampler' }, { id: 'fx', label: 'FX' }])
+    ? [{ id: 'cues', label: 'Cues' }, { id: 'loops', label: 'Loops' }, { id: 'fx', label: 'FX' }, { id: 'jump', label: 'Jump' }]
+    : [{ id: 'cues', label: 'Cues' }, { id: 'loops', label: 'Loops' }, { id: 'fx', label: 'FX' }])
   $effect(() => { if (!tabs.some(t => t.id === tab)) tab = 'cues' })
   const s = $derived(dj.deck(deck))
   const song = $derived(s?.song ? dj.songs[s.song] : undefined)
@@ -18,17 +20,18 @@
   const name = $derived(deck.toUpperCase())
   const pct = $derived(s ? (s.rate - 1) * 100 : 0)
   const bpm = $derived(s?.bpm ? (s.bpm * s.rate).toFixed(0) : song?.bpm ? Math.round(song.bpm) : '–')
-  const padCount = $derived(pro ? 8 : 4)
+  const padCount = 8
   // Cue pads: the cue-in point, then the song's numbered cues; colour by kind.
   const cuePads = $derived(Array.from({ length: padCount }, (_, i) => {
     if (i === 0) return { index: 0, label: 'Intro', kind: 'intro' }
     const c = song?.cues.find(c => c.number === i)
     return c ? { index: i, label: c.label || `Cue ${i}`, kind: c.kind } : null
   }))
-  const tone = (kind: string) => /drop/i.test(kind) ? 'var(--amp-danger)' : /break|build|vocal/i.test(kind) ? 'var(--amp-accent-violet)'
-    : /intro|in/i.test(kind) ? 'var(--amp-gold)' : /outro|out/i.test(kind) ? 'var(--amp-ok, var(--amp-accent-green))' : `var(--amp-deck-${deck})`
+  // Section colours (issue 360): intro and outro blue, verse yellow, build and break violet, drop red.
+  const tone = (kind: string) => sectionTone(kind) ?? `var(--amp-deck-${deck})`
   const PAD_TONES = ['var(--amp-gold)', 'var(--amp-info)', 'var(--amp-accent-violet)', 'var(--amp-accent-green)', 'var(--amp-danger)', 'var(--amp-accent-violet)', 'var(--amp-warn)', 'var(--amp-info)']
-  const hint = $derived(tab === 'cues' ? 'Tap to jump' : tab === 'sampler' ? 'Shared by A and B' : tab === 'fx' ? 'Tap to turn on or off' : '')
+  const hint = $derived(tab === 'cues' ? 'Tap to jump' : tab === 'fx' ? 'Tap to turn on or off' : '')
+  const bankPads = $derived(Array.from({ length: 8 }, (_, i) => ({ index: dj.bank * 8 + i, pad: dj.pads[dj.bank * 8 + i] ?? null })))
   function pitch(e: KeyboardEvent) {
     if (!s) return
     const step = e.shiftKey ? 0.01 : 0.001
@@ -77,11 +80,6 @@
           {#if p}<button class="pad full" style:--p={tone(p.kind)} disabled={empty} onclick={() => dj.cue(deck, p.index)}>{p.label}</button>
           {:else}<button class="pad unset" disabled title="DJ marks cues when it prepares a song">{i + 1}</button>{/if}
         {/each}
-      {:else if tab === 'sampler'}
-        {#each dj.pads.slice(0, padCount) as p, i}
-          {#if p}<button class="pad soft" style:--p={PAD_TONES[i]} onclick={() => dj.hitPad(i)} oncontextmenu={e => { e.preventDefault(); onpad(i) }} title="Right-click to change">{p.name}</button>
-          {:else}<button class="pad unset" onclick={() => onpad(i)} aria-label="Load a sound on pad {i + 1}">+</button>{/if}
-        {/each}
       {:else if tab === 'fx'}
         {#each FX.slice(0, padCount === 8 ? 8 : 4) as f, i}
           <button class="pad soft" class:lit={dj.fxOn(deck, f.id)} style:--p={PAD_TONES[i]} disabled={empty && f.id !== 'filter'} aria-pressed={dj.fxOn(deck, f.id)}
@@ -90,6 +88,21 @@
       {:else}
         <p class="soon">{tab === 'loops' ? 'Loops' : 'Beat jumps'} come with the DJ engine update.</p>
       {/if}
+    </div>
+    <div class="sampler" aria-label="Sampler, shared by A and B">
+      <div class="shead"><span class="amp-label">Sampler</span><span class="grow"></span>
+        <button class="bk" aria-label="Previous bank" disabled={dj.bank === 0} onclick={() => (dj.bank = Math.max(0, dj.bank - 1))}>‹</button>
+        <span class="hint">Bank {dj.bank + 1} of {dj.BANKS}</span>
+        <button class="bk" aria-label="Next bank" disabled={dj.bank >= dj.BANKS - 1} onclick={() => (dj.bank = Math.min(dj.BANKS - 1, dj.bank + 1))}>›</button></div>
+      <div class="pads" role="group" aria-label="Sampler bank {dj.bank + 1}">
+        {#each bankPads as { index, pad: p }, i (index)}
+          {#if p}<button class="pad full" style:--p={PAD_TONES[i]} onclick={() => dj.hitPad(index)} oncontextmenu={e => { e.preventDefault(); onpad(index) }} title="Right-click to change">{p.name}</button>
+          {:else}<button class="pad unset" onclick={() => onpad(index)} aria-label="Load a sound on pad {i + 1}, bank {dj.bank + 1}">+</button>{/if}
+        {/each}
+      </div>
+      <label class="svol"><span>Sampler volume</span>
+        <input type="range" min="0" max="1" step="0.01" value={dj.sampleVolume} style:--pct="{dj.sampleVolume * 100}%" oninput={e => dj.setSampleVolume(+e.currentTarget.value)} />
+        <b>{Math.round(dj.sampleVolume * 100)}%</b></label>
     </div>
   </div>
 
@@ -119,14 +132,14 @@
   .sync { border-color: var(--c); color: var(--c); }
   .loop { width: 52px; font-size: 11px; flex-direction: column; gap: 2px; }
   .loop svg { width: 16px; height: 16px; }
-  .pads-box { width: 320px; max-width: 100%; box-sizing: border-box; background: color-mix(in srgb, var(--amp-panel) 85%, transparent); border: 1px solid var(--amp-line); border-radius: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .pads-box { width: 360px; max-width: 100%; box-sizing: border-box; background: color-mix(in srgb, var(--amp-panel) 85%, transparent); border: 1px solid var(--amp-line); border-radius: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
   .tabs { display: flex; gap: 4px; align-items: center; }
   .tabs button { height: 28px; padding: 0 10px; border-radius: 999px; border: 0; font-size: 12px; font-weight: 700; background: transparent; color: var(--amp-text-soft); }
   .tabs button.on { background: var(--c); color: var(--on); }
   .grow { flex: 1; }
   .hint { font-size: 11px; color: var(--amp-text-dim); font-weight: 600; white-space: nowrap; }
   .pads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-  .pad { height: 44px; border-radius: 10px; font-size: 12px; font-weight: 800; line-height: 1.15; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; border: 1px solid transparent; }
+  .pad { height: 54px; border-radius: 10px; font-size: 12px; font-weight: 800; line-height: 1.15; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; border: 1px solid transparent; }
   .pad.full { background: var(--p); color: var(--amp-bg-deep, var(--amp-bg)); }
   .pad.full:active { filter: brightness(1.15); }
   .pad.soft { background: color-mix(in srgb, var(--p) 16%, var(--amp-panel)); border-color: color-mix(in srgb, var(--p) 55%, transparent); color: var(--p); }
@@ -134,6 +147,14 @@
   .pad.locked { opacity: .45; }
   .pad.unset { background: transparent; border: 1px dashed var(--amp-line); color: var(--amp-text-dim); }
   .pad:disabled { opacity: .5; }
+  .sampler { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--amp-line); padding-top: 8px; }
+  .shead { display: flex; align-items: center; gap: 6px; }
+  .bk { width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--amp-border); background: none; color: var(--amp-text); font-size: 14px; line-height: 1; }
+  .bk:disabled { opacity: .35; }
+  .svol { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--amp-text-soft); }
+  .svol input { flex: 1; appearance: none; height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--amp-accent) var(--pct), var(--amp-raised) var(--pct)); }
+  .svol input::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border-radius: 6px; background: var(--amp-text); }
+  .svol b { width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
   .soon { grid-column: 1 / -1; margin: 6px 0; font-size: 12px; color: var(--amp-text-dim); text-align: center; }
   .pro { display: flex; gap: 6px; width: 300px; max-width: 100%; }
   .pitch, .keylock { flex: 1; height: 32px; border-radius: 9px; background: none; font-size: 12px; font-weight: 700; }

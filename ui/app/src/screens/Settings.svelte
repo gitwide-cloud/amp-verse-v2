@@ -138,7 +138,7 @@
   .navpick { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--amp-line); }
   .navl { font-weight: 700; font-size: 14px; }
   .screen { flex: 1 1 600px; min-width: 0; max-width: 760px; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
-  h1 { margin: 0; font-size: 28px; }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   section { background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
   h2 { margin: 0; font-size: 13px; letter-spacing: var(--amp-label-spacing); text-transform: uppercase; color: var(--amp-text-muted); }
   .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }

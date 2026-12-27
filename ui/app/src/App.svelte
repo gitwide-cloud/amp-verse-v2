@@ -108,7 +108,7 @@
   </a>
 {/snippet}
 
-<div class="app" data-part="app" class:no-bar={route === 'music'}>
+<div class="app" data-part="app" class:no-bar={route === 'music' || route === 'dj'}>
   <div class="shell">
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
@@ -176,7 +176,7 @@
     </Stage>
     </div>
   </div>
-  {#if route !== 'music'}<PlayerBar />{/if}
+  {#if route !== 'music' && route !== 'dj'}<PlayerBar />{/if}
 <ScanChip />
 <OpenedFile />
 <FirstRun />

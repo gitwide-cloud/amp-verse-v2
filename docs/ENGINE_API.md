@@ -283,6 +283,7 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | set_reverb | deck, decay_ms (whole 100–5000), mix (0–1). Uses the Lab stereo reverb after echo and before the fader. Mix 0 clears and bypasses the effect. A seek clears its tail. |
 | set_echo | deck, delay_ms (whole 1–2000), feedback (0–0.95), mix (0–1). Adds delayed stereo after flanger and before the fader. Mix 0 clears and bypasses echo. |
 | set_fader | deck, value from 0 to 1 |
+| sample_volume | value from 0 to 1. Sampler level for every pad; default 1. |
 | set_crossfader | value from −1 to 1 |
 | outputs | {} returns output names |
 | set_output, set_preview_output | device_id |

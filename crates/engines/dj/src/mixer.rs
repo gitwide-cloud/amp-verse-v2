@@ -418,6 +418,8 @@ pub struct Mixer {
     pub cross: f32,
     pub manual: bool,
     pub pads: [Voice; 9],
+    /// Sampler level, 0 to 1 (`sample_volume`). Applied on top of the pads' fixed 0.7 headroom.
+    pub pad_gain: f32,
     fade: Option<Fade>,
 }
 impl Default for Mixer {
@@ -425,6 +427,7 @@ impl Default for Mixer {
         Self {
             decks: Default::default(),
             pads: Default::default(),
+            pad_gain: 1.,
             manual: true,
             cross: 0.,
             fade: None,
@@ -511,7 +514,7 @@ impl Mixer {
                 if pad.playing {
                     let sample = pad.frame();
                     for i in 0..2 {
-                        mixed[i] += sample[i] * 0.7;
+                        mixed[i] += sample[i] * 0.7 * self.pad_gain;
                     }
                 }
             }

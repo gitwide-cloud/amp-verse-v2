@@ -616,7 +616,7 @@
   .guide { max-height: 40vh; overflow: auto; white-space: pre-wrap; font: 12px/1.5 var(--amp-mono, ui-monospace, monospace); background: var(--amp-field); padding: 12px; border-radius: var(--amp-radius); }
   .dl { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .dl { padding: 12px 12px 24px; } }
-  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .sub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
   h2 { margin: 0; font: 700 18px var(--amp-font-display); }
   .tabs { display: flex; gap: 8px; flex-wrap: wrap; }

@@ -205,6 +205,15 @@ async fn controls_takeover_preview_sampler_and_live_notifications() {
             .await
             .is_err()
     );
+    dj.run(request(false, "sample_volume", json!({"value":0.25})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(dj.mixer.lock().unwrap().pad_gain, 0.25);
+    assert!(
+        dj.run(request(false, "sample_volume", json!({"value":1.5})), &ctx)
+            .await
+            .is_err()
+    );
     for _ in 0..80 {
         tokio::time::sleep(Duration::from_millis(25)).await;
         if !dj.mixer.lock().unwrap().live()

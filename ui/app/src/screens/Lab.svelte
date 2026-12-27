@@ -586,7 +586,7 @@
   @media (max-width: 720px) { .lab { padding: 12px 12px 24px; } }
   .head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
   .head .titles { flex: 1 1 320px; min-width: 0; }
-  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .title { width: 100%; max-width: 560px; font: 700 30px/1.15 var(--amp-font-display); color: var(--amp-text); background: transparent; border: 1px solid transparent; border-radius: var(--amp-radius-sm); padding: 0 4px; margin-left: -5px; }
   .title:hover, .title:focus { border-color: var(--amp-border); outline: none; }
   .sub { margin: 4px 0 0; color: var(--amp-text-muted); font-size: 14px; }

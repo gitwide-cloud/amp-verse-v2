@@ -5,6 +5,7 @@
   import Knob from './Knob.svelte'
   import { dj, section, time } from '../../lib/dj.svelte'
   import { call } from '../../lib/engine'
+  import { sectionTone } from '../../lib/sections'
   interface Props { outputs: string[] }
   let { outputs }: Props = $props()
   const pro = $derived(dj.prefs.view === 'pro')
@@ -17,7 +18,13 @@
     const x = (sec: number) => ((sec - from) / WINDOW) * 100
     const cues = [{ label: 'Intro', seconds: info?.cueIn ?? 0, kind: 'intro' }, ...(info?.cues ?? [])]
       .map(c => ({ ...c, x: x(c.seconds) })).filter(c => c.x >= 0 && c.x <= 100)
-    return { start: Math.max(0, x(0)), end: Math.min(100, x(s.duration)), cues, played: Math.max(0, Math.min(100, 50)) }
+    // Lanes coloured by section, like the cue pads (issue 360): each cue starts a section.
+    const marks = [{ seconds: info?.cueIn ?? 0, kind: 'intro' }, ...(info?.cues ?? [])].sort((p, q) => p.seconds - q.seconds)
+    const segs = marks.map((m, i) => {
+      const a = Math.max(0, x(m.seconds)), b = Math.min(100, x(marks[i + 1]?.seconds ?? s.duration))
+      return { left: a, width: Math.max(0, b - a), tone: sectionTone(m.kind) ?? `var(--amp-deck-${deck})` }
+    }).filter(g => g.width > 0)
+    return { start: Math.max(0, x(0)), end: Math.min(100, x(s.duration)), cues, segs, played: Math.max(0, Math.min(100, 50)) }
   }
   const la = $derived(lane('a'))
   const lb = $derived(lane('b'))
@@ -49,6 +56,22 @@
   const filt = (v: number) => Math.abs(v) < 0.02 ? 'Off' : v < 0 ? `Low-pass ${Math.round(-v * 100)}%` : `High-pass ${Math.round(v * 100)}%`
   const name = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : o
 
+  // Filter block under Mix now (issue 360): a quick filter for one or both decks.
+  type FType = 'off' | 'low' | 'high' | 'echo'
+  const FILTERS: { id: FType, name: string }[] = [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low pass' }, { id: 'high', name: 'High pass' }, { id: 'echo', name: 'Echo out' }]
+  let fdeck: 'both' | 'a' | 'b' = $state('both')
+  let ftype: FType = $state('off')
+  async function setFilter(t: FType) {
+    const decks = fdeck === 'both' ? (['a', 'b'] as const) : [fdeck]
+    for (const d of decks) {
+      if (t === 'echo') { if (!dj.fxOn(d, 'echo')) await dj.fx(d, 'echo') }
+      else {
+        if (dj.fxOn(d, 'echo')) await dj.fx(d, 'echo')
+        await dj.filter(d, t === 'low' ? -0.6 : t === 'high' ? 0.6 : 0)
+      }
+    }
+    ftype = t
+  }
   async function mixNow() {
     if (dj.auto) await dj.skip()
     else await dj.manualMix()
@@ -94,6 +117,7 @@
       <div class="lane" style:--c="var(--amp-deck-{deck})" aria-label="Deck {deck.toUpperCase()} position">
         {#if l}
           <span class="track" style:left="{l.start}%" style:width="{l.end - l.start}%"></span>
+          {#each l.segs as g}<span class="seg" style:left="{g.left}%" style:width="{g.width}%" style:--t={g.tone}></span>{/each}
           <span class="played" style:left="{l.start}%" style:width="{Math.max(0, 50 - l.start)}%"></span>
           {#each l.cues as c}<span class="cue" style:left="{c.x}%" title={c.label}></span>{/each}
         {:else}<span class="empty">Deck {deck.toUpperCase()} is empty</span>{/if}
@@ -149,6 +173,15 @@
     </div>
   {/if}
 
+  <div class="filterbox" aria-label="Filter">
+    <div class="fhead"><span class="amp-label">Filter</span>
+      <select aria-label="Filter on" bind:value={fdeck}><option value="both">Both decks</option><option value="a">Deck A</option><option value="b">Deck B</option></select></div>
+    <div class="fopts" role="radiogroup" aria-label="Filter type">
+      {#each FILTERS as f}<button role="radio" aria-checked={ftype === f.id} class:on={ftype === f.id} onclick={() => setFilter(f.id)}>{f.name}</button>{/each}
+    </div>
+    <p class="fnote">Sets the filter on {fdeck === 'both' ? 'both decks' : `deck ${fdeck.toUpperCase()}`}. Turn the Filter knobs to fine-tune it by hand.</p>
+  </div>
+
   <div data-part="mixer" class="mixer" aria-label="Mixer">
     {#each ['a', 'b'] as const as deck, i}
       {@const s = dj.deck(deck)}
@@ -179,7 +212,8 @@
   .overview { position: relative; background: color-mix(in srgb, var(--amp-panel) 85%, transparent); border: 1px solid var(--amp-line); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
   .lane { position: relative; height: 52px; }
   .track { position: absolute; top: 14px; height: 24px; border-radius: 4px; background: color-mix(in srgb, var(--c) 22%, transparent); }
-  .played { position: absolute; top: 14px; height: 24px; border-radius: 4px 0 0 4px; background: color-mix(in srgb, var(--c) 75%, transparent); }
+  .seg { position: absolute; top: 14px; height: 24px; background: color-mix(in srgb, var(--t) 70%, transparent); }
+  .played { position: absolute; top: 14px; height: 24px; border-radius: 4px 0 0 4px; background: rgb(0 0 0 / .55); }
   .cue { position: absolute; top: 4px; bottom: 4px; width: 2px; margin-left: -1px; background: var(--c); }
   .zone { position: absolute; top: -4px; bottom: -4px; border-radius: 10px; border: 1px dashed color-mix(in srgb, var(--amp-text) 60%, transparent); background: color-mix(in srgb, var(--amp-text) 5%, transparent); animation: glow 1.6s ease-in-out infinite alternate; }
   @keyframes glow { from { opacity: .55 } to { opacity: 1 } }
@@ -194,11 +228,18 @@
   .xtrack { position: relative; flex: 1; height: 14px; border-radius: 7px; background: linear-gradient(90deg, color-mix(in srgb, var(--amp-deck-a) 35%, transparent), color-mix(in srgb, var(--amp-deck-b) 35%, transparent)); cursor: pointer; touch-action: none; }
   .xtrack:focus-visible { outline: 2px solid var(--amp-accent); outline-offset: 4px; }
   .thumb { position: absolute; top: -11px; width: 36px; height: 36px; border-radius: 10px; background: var(--amp-text); box-shadow: 0 4px 14px rgb(0 0 0 / .5); }
+  .filterbox { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 16px; border: 1px solid var(--amp-line); background: color-mix(in srgb, var(--amp-panel) 85%, transparent); }
+  .fhead { display: flex; align-items: center; justify-content: space-between; }
+  .fhead select { height: 30px; border-radius: 8px; border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); font: 600 13px var(--amp-font); padding: 0 8px; }
+  .fopts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .fopts button { height: 34px; border-radius: 9px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text-soft); font: 700 12px var(--amp-font); cursor: pointer; }
+  .fopts button.on { border-color: var(--amp-accent); color: var(--amp-accent); background: color-mix(in srgb, var(--amp-accent) 12%, transparent); }
+  .fnote { margin: 0; font-size: 12px; color: var(--amp-text-dim); }
   .knobs { display: flex; justify-content: center; gap: 0; flex-wrap: wrap; }
   .actions { display: flex; gap: 8px; }
   .actions button { flex: 1; height: 48px; border-radius: 14px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font: inherit; font-weight: 700; cursor: pointer; }
   .actions button:disabled { opacity: .45; cursor: default; }
-  .actions .now { flex: 2; border: 0; background: var(--amp-deck-b); color: var(--amp-on-deck-b); font-weight: 800; font-size: 15px; }
+  .actions .now { flex: 2; border: 0; background: var(--amp-accent); color: var(--amp-on-accent); font-weight: 800; font-size: 15px; }
   .note { flex: 2; display: flex; align-items: center; justify-content: center; padding: 0 10px; border-radius: 14px; border: 1px dashed var(--amp-border); color: var(--amp-text-soft); font-size: 13px; text-align: center; }
   .mixer { background: color-mix(in srgb, var(--amp-panel) 85%, transparent); border: 1px solid var(--amp-line); border-radius: 20px; padding: 14px 16px; display: flex; justify-content: space-between; gap: 12px; }
   .ch { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 110px; }

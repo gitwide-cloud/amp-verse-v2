@@ -13,6 +13,8 @@ export type SourceKind = 'playlist' | 'smart' | 'crate'
 export interface Prefs { view: View, six: boolean, style: Style, playlist: string, sourceType?: SourceKind }
 const PREFS = 'amp.dj.prefs'
 const PADS = 'amp.dj.samplerPads'
+const VOLUME = 'amp.dj.samplerVolume'
+function readVolume(): number { try { const v = Number(localStorage.getItem(VOLUME)); return Number.isFinite(v) && localStorage.getItem(VOLUME) !== null ? Math.min(1, Math.max(0, v)) : 1 } catch { return 1 } }
 function readPrefs(): Prefs {
   const base: Prefs = { view: 'simple', six: false, style: 'steady', playlist: '' }
   try { return { ...base, ...JSON.parse(localStorage.getItem(PREFS) ?? '{}') } } catch { return base }
@@ -89,6 +91,7 @@ class DjStore {
   start(): () => void {
     if (this.users++ === 0) {
       this.load()
+      if (this.sampleVolume !== 1) void call("dj", "sample_volume", { value: this.sampleVolume }).catch(() => {})
       this.stops.push(listen(['dj.decks'], a => this.apply(a.data as State)))
       this.stops.push(listen(['dj.ai.plan'], a => { this.plan = a.data as Plan; this.fetchSongs() }))
       this.stops.push(listen(['dj.ai.requests'], () => this.loadRequests()))
@@ -261,19 +264,32 @@ class DjStore {
     }
   }
 
-  // Sampler (8 pads, shared by both decks; sounds up to 30 s)
+  // Sampler: 3 banks of 8 pads, shared by both decks; sounds up to 30 s. The engine holds 8 sounds,
+  // one per slot, so a pad in another bank is loaded into its slot when it's hit.
+  bank = $state(0)
+  readonly BANKS = 3
+  private slots: (number | null)[] = Array(8).fill(null)
+  sampleVolume = $state(readVolume())
   async loadPad(pad: number, song: string, name: string) {
-    if (!(await this.act('dj', 'sample_load', { pad, song }, 'That sound is longer than 30 seconds, or couldn\'t be read.'))) return false
+    if (!(await this.act('dj', 'sample_load', { pad: pad % 8, song }, 'That sound is longer than 30 seconds, or couldn\'t be read.'))) return false
+    this.slots[pad % 8] = pad
+    while (this.pads.length <= pad) this.pads.push(null)
     this.pads[pad] = { song, name }
     try { localStorage.setItem(PADS, JSON.stringify(this.pads)) } catch { /* private mode */ }
     return true
   }
   async hitPad(pad: number) {
     const p = this.pads[pad]; if (!p) return
-    // After a restart the engine has forgotten the sound; load it again, then play.
-    if (!(await call('dj', 'sample_trigger', { pad }).then(() => true, () => false))) {
-      if (await this.loadPad(pad, p.song, p.name)) await this.act('dj', 'sample_trigger', { pad })
+    const slot = pad % 8
+    // Another bank's sound, or the engine forgot it after a restart: load it again, then play.
+    if (this.slots[slot] !== pad || !(await call('dj', 'sample_trigger', { pad: slot }).then(() => true, () => false))) {
+      if (await this.loadPad(pad, p.song, p.name)) await this.act('dj', 'sample_trigger', { pad: slot })
     }
+  }
+  async setSampleVolume(value: number) {
+    this.sampleVolume = Math.min(1, Math.max(0, value))
+    try { localStorage.setItem(VOLUME, String(this.sampleVolume)) } catch { /* private mode */ }
+    await call('dj', 'sample_volume', { value: this.sampleVolume }).catch(() => { /* older DJ engine: no sampler level */ })
   }
 
   /** "Mix now" while you mix: start the other deck and move the crossfader over 8 seconds. */
@@ -313,7 +329,7 @@ class DjStore {
 
 /** Put one held value back into a state from the engine. Keys: cross, a.fader, a.rate, a.eq.0, a.sweep. */
 function readPads(): ({ song: string, name: string } | null)[] {
-  try { const v = JSON.parse(localStorage.getItem(PADS) ?? '[]'); return Array.from({ length: 8 }, (_, i) => v[i] ?? null) } catch { return Array(8).fill(null) }
+  try { const v = JSON.parse(localStorage.getItem(PADS) ?? "[]"); return Array.from({ length: 24 }, (_, i) => v[i] ?? null) } catch { return Array(24).fill(null) }
 }
 
 /** Where a deck is in its song, from its cues: the section it's in and how long until the next. */
