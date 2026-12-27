@@ -9,6 +9,8 @@
   let nav: NavMode = $state(navMode())
   function pickNav(m: NavMode) { nav = m; setNavMode(m) }
   import { skin, SYSTEM, type SkinInfo } from '../lib/skin.svelte'
+  import { desktopApp, setToastOn, toastOn } from '../lib/desktop-player.svelte'
+  let toast = $state(toastOn())
 
   const looks = [{ id: SYSTEM, name: 'Follow the system', about: 'Modern black at night, Light by day.' }, ...BUILT_IN]
   let importing = $state(false)
@@ -114,6 +116,10 @@
       <label class="field"><span>Target <b>{lufs} LUFS</b></span>
         <input type="range" min="-24" max="-9" step="1" bind:value={lufs} onchange={() => act(() => call('player', 'set_loudness', { on: true, target_lufs: lufs }))} />
       </label>
+    {/if}
+    {#if desktopApp()}
+      <label class="check"><input type="checkbox" bind:checked={toast} onchange={() => setToastOn(toast)} />
+        Show a pop-up when the song changes</label>
     {/if}
   </section>
 </main>

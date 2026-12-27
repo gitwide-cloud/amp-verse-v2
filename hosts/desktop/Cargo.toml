@@ -31,3 +31,7 @@ tauri-build = { version = "2", features = [] }
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 amp-updater = { path = "../../crates/amp-updater" }
 windows-sys = { version="0.61", features=["Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tauri-plugin-global-shortcut = "2"

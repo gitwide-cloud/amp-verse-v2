@@ -18,6 +18,7 @@
   import { onMount } from 'svelte'
   import { Logo, Stage, focusStage, Icon, GeniusWorking, type IconName } from '@amp/kit'
   import { geniusBusy } from './lib/genius-busy.svelte'
+  import { startDesktopPlayer } from './lib/desktop-player.svelte'
   import { installed } from './lib/modules.svelte'
   import { skin } from './lib/skin.svelte'
   import { scans } from './lib/scans.svelte'
@@ -45,7 +46,7 @@
     settings: { id: 'settings', name: 'Settings', title: 'SETTINGS', icon: 'settings' },
     addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON', icon: 'puzzle' },
   }
-  onMount(() => { installed.start(); skin.start(); scans.start(); taskbarIcon.start(); geniusBusy.start() })
+  onMount(() => { installed.start(); skin.start(); scans.start(); taskbarIcon.start(); geniusBusy.start(); void startDesktopPlayer() })
   const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
   // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
   const others: Item[] = $derived(installed.others.map(m => ({

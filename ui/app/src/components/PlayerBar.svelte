@@ -6,6 +6,7 @@
   import { listen } from '../lib/engine'
   import { likes } from '../lib/likes.svelte'
   import OutputPicker from './OutputPicker.svelte'
+  import { desktopApp, openPlayerWindow } from '../lib/desktop-player.svelte'
 
   // "Skipped ad · 0:45 · Undo" when the Player jumps over an ad (Podcasts, off by default).
   let skipped: { start: number, end: number } | null = $state(null)
@@ -73,6 +74,7 @@
       oninput={e => player.setVolume(+e.currentTarget.value).catch(() => {})} />
   </label>
   <OutputPicker />
+  {#if desktopApp()}<button class="popout" aria-label="Open the mini player" title="Mini player" onclick={() => openPlayerWindow('mini').catch(() => {})}>⧉</button>{/if}
   </div>
   <div class="thin" style:width="{pct}%" aria-hidden="true"></div>
 </section>
@@ -113,6 +115,7 @@
   .transport button.main:disabled { opacity: .6; }
   .like { flex: none; width: 34px; height: 34px; border: 0; border-radius: 50%; background: none; color: var(--amp-text-muted); font-size: 20px; cursor: pointer; }
   .like.on { color: var(--amp-danger); }
+  .popout { width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--amp-border); background: none; color: var(--amp-text); cursor: pointer; font-size: 16px; }
   .right { display: flex; align-items: center; gap: 14px; justify-self: end; }
   .transport button:disabled { opacity: .35; cursor: default; }
   .seek { display: flex; align-items: center; gap: 10px; width: 100%; }
