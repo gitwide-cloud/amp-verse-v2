@@ -15,12 +15,12 @@
     open: boolean, onclose: () => void, onadded?: () => void
     /** Pick mode: choose a folder for something else (the library home) instead of adding music. */
     onpick?: (path: string) => Promise<void>
-    title?: string, label?: string, confirm?: string, note?: string
+    title?: string, label?: string, confirm?: string, note?: string, placeholder?: string
   }
   // On the Android app the folders are the phone's own storage, not drives like D:\.
   const android = inApp() && /Android/i.test(navigator.userAgent)
   const PHONE = '/storage/self/primary'
-  let { open, onclose, onadded, onpick, title = 'Add a music folder', label = android ? 'Folder on this phone' : 'Folder on this computer or server', confirm, note }: Props = $props()
+  let { open, onclose, onadded, onpick, title = 'Add a music folder', label = android ? 'Folder on this phone' : 'Folder on this computer or server', confirm, note, placeholder }: Props = $props()
   let path = $state('')
   let busy = $state(false)
   let error = $state('')
@@ -182,7 +182,7 @@
   {:else}
     <label class="amp-help" for="folder-path">{label}</label>
     <div class="row">
-      <input id="folder-path" class="amp-field" placeholder={android ? `${PHONE}/Music` : 'D:\\Music,  \\\\NAS\\Music  or  /home/me/Music'} bind:value={path}
+      <input id="folder-path" class="amp-field" placeholder={placeholder ?? (android ? `${PHONE}/Music` : 'D:\\Music,  \\\\NAS\\Music  or  /home/me/Music')} bind:value={path}
         onkeydown={e => e.key === 'Enter' && add()} />
       <button class="amp-btn" onclick={browse}>Browse…</button>
     </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PlaybackFolder from '../components/PlaybackFolder.svelte'
   import { onMount } from 'svelte'
   import { Dialog, HoldButton } from '@amp/kit'
   import { BUILT_IN } from '@amp/kit/skin-contract'
@@ -224,6 +225,7 @@
 
   <section aria-labelledby="s-play">
     <h2 id="s-play">Playback</h2>
+    <PlaybackFolder />
     <label class="field"><span>Output</span>
       <select class="amp-field" bind:value={device} onchange={() => act(() => call('player', 'set_output', { device_id: device }))}>
         {#each outputs.length ? outputs : [device] as o}<option value={o}>{outputName(o)}</option>{/each}

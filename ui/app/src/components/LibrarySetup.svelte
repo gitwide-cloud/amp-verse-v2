@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PlaybackFolder from '../components/PlaybackFolder.svelte'
   import SpokenReview from '../components/SpokenReview.svelte'
   import { analyseWaiting } from '../lib/analyse'
   // "Set up your library": the four steps Pedro asked for, in order (issue #52).
@@ -141,6 +142,7 @@
       <p>Analysis is done. <b>{n(sortable ?? 0)} songs</b> can be sorted into <b title={home?.path ?? ''}>{home?.path ? short(home.path) : 'your library'}</b>, by artist and album. You'll see every move first, and you can undo it.</p>
       <div class="row"><button class="amp-btn primary" onclick={openPlan}>Show what would move</button><button class="amp-btn ghost" onclick={hide}>Not now</button></div>
     {/if}
+    {#if phone}<PlaybackFolder />{/if}
     {#if note}<p class="amp-help" role="status">{note}</p>{/if}
   </section>
 {/if}

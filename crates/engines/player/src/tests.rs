@@ -817,3 +817,42 @@ async fn cue_preview_uses_library_and_rejects_out_of_bounds_position() {
     call(&mut p, &ctx, "preview_stop", json!({"resume_main":true})).await;
     p.stop().await;
 }
+
+#[tokio::test]
+async fn cache_folder_is_local_persistent_and_resettable() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().join("player"));
+    let mut player = Player::default();
+    let spec = player
+        .manifest()
+        .methods
+        .into_iter()
+        .find(|s| s.name == "cache_folder")
+        .unwrap();
+    assert_eq!(spec.allowed, vec![OriginKind::LocalUi]);
+    let default = call(&mut player, &ctx, "cache_folder", json!({})).await;
+    assert_eq!(default["custom"], false);
+    let named = call(&mut player, &ctx, "cache_folder", json!({"path":"Audio"})).await;
+    assert_eq!(named["path"], json!(ctx.data_dir().join("cache/Audio")));
+    let custom = call(
+        &mut player,
+        &ctx,
+        "cache_folder",
+        json!({"path":dir.path()}),
+    )
+    .await;
+    assert_eq!(custom["custom"], true);
+    assert!(cache_folder(&ctx, json!({"path":"../escape"})).is_err());
+    assert!(cache_folder(&ctx, json!({"path":dir.path().join("missing")})).is_err());
+    assert_eq!(cache_dir(&ctx), dir.path());
+    let mut restarted = Player::default();
+    assert_eq!(
+        call(&mut restarted, &ctx, "cache_folder", json!({})).await,
+        custom
+    );
+    assert_eq!(
+        call(&mut restarted, &ctx, "cache_folder", json!({"path":""})).await,
+        default
+    );
+}

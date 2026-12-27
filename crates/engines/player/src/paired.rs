@@ -1,4 +1,4 @@
-//! Seekable, bounded server audio for the decoder thread. No file cache.
+//! Seekable, bounded server audio for the decoder thread. Music prefixes use the temporary rolling cache.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::io::{self, Read, Seek, SeekFrom};

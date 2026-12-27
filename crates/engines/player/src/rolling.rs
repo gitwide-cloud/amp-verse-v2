@@ -1,5 +1,6 @@
 //! Shared compressed prefixes only. Decoder and all authorization requests stay in Reader.
 use super::*;
+use std::io::Write;
 use std::time::Instant;
 
 const CAP: usize = 8 * 1024 * 1024;
@@ -13,8 +14,32 @@ struct Prefix {
     key: String,
     length: u64,
     token: String,
-    data: Vec<u8>,
+    file: Option<std::fs::File>,
+    cached: usize,
     verified: Option<Instant>,
+}
+
+impl Prefix {
+    fn read_at(&self, offset: u64, count: usize) -> io::Result<Vec<u8>> {
+        let mut file = self.file.as_ref().ok_or_else(invalid)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut data = vec![0; count];
+        file.read_exact(&mut data)?;
+        Ok(data)
+    }
+
+    fn append(&mut self, ctx: &Ctx, bytes: &[u8]) -> io::Result<()> {
+        if self.file.is_none() {
+            let dir = super::super::cache_dir(ctx);
+            std::fs::create_dir_all(&dir)?;
+            self.file = Some(tempfile::tempfile_in(dir)?);
+        }
+        let file = self.file.as_mut().ok_or_else(invalid)?;
+        file.seek(SeekFrom::Start(self.cached as u64))?;
+        file.write_all(bytes)?;
+        self.cached += bytes.len();
+        Ok(())
+    }
 }
 
 #[derive(Default, Clone)]
@@ -131,16 +156,17 @@ impl Cache {
             return false;
         };
         if e.verified.is_none_or(|t| t.elapsed() > GRACE)
-            || r.offset >= e.data.len() as u64
+            || r.offset >= e.cached as u64
             || r.variant
                 .as_ref()
                 .is_some_and(|v| v != &e.token || r.length != e.length)
         {
             return false;
         }
-        let start = r.offset as usize;
-        let end = (start + r.window).min(e.data.len());
-        r.chunk = e.data[start..end].to_vec();
+        let Ok(data) = e.read_at(r.offset, r.window.min(e.cached - r.offset as usize)) else {
+            return false;
+        };
+        r.chunk = data;
         r.chunk_start = r.offset;
         r.variant = Some(e.token.clone());
         r.length = e.length;
@@ -156,9 +182,13 @@ impl Cache {
         if r.offset == 0
             && (e.token != *token
                 || e.length != r.length
-                || !e.data.iter().zip(&r.chunk).all(|(a, b)| a == b))
+                || (e.cached > 0
+                    && !e
+                        .read_at(0, e.cached.min(r.chunk.len()))
+                        .is_ok_and(|prefix| r.chunk.starts_with(&prefix))))
         {
-            e.data.clear();
+            e.file = None;
+            e.cached = 0;
             e.token = token.clone();
             e.length = r.length;
         }
@@ -166,15 +196,15 @@ impl Cache {
             return;
         }
         e.verified = Some(Instant::now());
-        if r.offset <= e.data.len() as u64 {
-            let overlap = e.data.len() - r.offset as usize;
+        if r.offset <= e.cached as u64 {
+            let overlap = e.cached - r.offset as usize;
             if let Some(tail) = r.chunk.get(overlap..) {
-                let count = tail.len().min(CAP - e.data.len());
-                if e.data.len() + count > e.data.capacity() {
-                    let cap = (e.data.len() + count).next_power_of_two();
-                    e.data.reserve_exact(cap - e.data.len());
+                let count = tail.len().min(CAP - e.cached);
+                if count > 0 && e.append(&r.ctx, &tail[..count]).is_err() {
+                    // A full or inaccessible working folder must not stop live playback.
+                    e.file = None;
+                    e.cached = 0;
                 }
-                e.data.extend_from_slice(&tail[..count]);
             }
         }
     }
@@ -295,8 +325,8 @@ impl Cache {
                     let Some(e) = entries.iter().find(|e| e.key == key) else {
                         continue;
                     };
-                    if !e.data.is_empty() {
-                        r.offset = e.data.len() as u64;
+                    if e.cached > 0 {
+                        r.offset = e.cached as u64;
                         r.length = e.length;
                         r.variant = Some(e.token.clone());
                     }
@@ -324,7 +354,7 @@ impl Cache {
                         .unwrap()
                         .iter()
                         .find(|e| e.key == key)
-                        .is_none_or(|e| e.data.len() as u64 != r.offset)
+                        .is_none_or(|e| e.cached as u64 != r.offset)
                     {
                         break;
                     }
@@ -575,7 +605,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             answer(&core, ok(0));
-            while window.cache.0.lock().unwrap()[0].data.is_empty() {
+            while window.cache.0.lock().unwrap()[0].cached == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -626,7 +656,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|e| e.data.len() == 1024)
+                .filter(|e| e.cached == 1024)
                 .count()
                 != WINDOW
             {
@@ -657,7 +687,7 @@ mod tests {
         r.fetch().await.unwrap();
         assert_eq!((r.offset, r.chunk_start, r.chunk.len()), (97, 97, 927));
         window.sync(&ctx, &ids, 1, false, false);
-        assert_eq!(cache.0.lock().unwrap()[0].data.len(), 1024);
+        assert_eq!(cache.0.lock().unwrap()[0].cached, 1024);
         cache.0.lock().unwrap()[0].verified = Some(Instant::now() - GRACE - Duration::from_secs(1));
         assert!(!cache.read(&mut r));
         answer(
@@ -669,7 +699,12 @@ mod tests {
         window.sync(&ctx, &ids, 2, false, false);
         window.sync(&ctx, &[], 0, false, false);
         assert!(cache.0.lock().unwrap().is_empty());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(super::super::super::cache_dir(&ctx))
+                .unwrap()
+                .count(),
+            0
+        );
     }
     #[tokio::test]
     async fn network_retry_preserves_offset_and_rejects_mixed_variants() {
@@ -717,7 +752,9 @@ mod tests {
             r.offset += CHUNK as u64;
         }
         let entries = cache.0.lock().unwrap();
-        assert_eq!(entries[0].data.len(), CAP);
-        assert!(entries[0].data.capacity() <= CAP);
+        assert_eq!(entries[0].cached, CAP);
+        let file = entries[0].file.as_ref().unwrap();
+        assert_eq!(file.metadata().unwrap().len(), CAP as u64);
+        assert_eq!(entries[0].read_at((FIRST - 1) as u64, 2).unwrap(), [1, 2]);
     }
 }

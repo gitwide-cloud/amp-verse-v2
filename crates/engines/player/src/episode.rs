@@ -3,7 +3,90 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc::{Receiver, channel, error::TryRecvError};
 
+const BOOK_BLOCKS: usize = (300 * RATE).div_ceil(4096);
+
+type AudioBlock = (Vec<f32>, f64, usize);
+
+// Keep the five-minute queue off the mixer thread. Only offsets travel through
+// the long queue. One slot can be reading and one writing when it is full.
+fn book_spool(
+    dir: &Path,
+    playback: tokio::sync::mpsc::Sender<AudioBlock>,
+    interrupted: Arc<AtomicBool>,
+    mut voice: voice::Speech,
+    first: usize,
+) -> std::io::Result<impl FnMut(AudioBlock) -> Result<(), String> + use<>> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    const SLOT: usize = 8192 * 4;
+    std::fs::create_dir_all(dir)?;
+    let file = Arc::new(std::sync::Mutex::new(tempfile::tempfile_in(dir)?));
+    let reader = file.clone();
+    let (send, receive) = std::sync::mpsc::sync_channel::<(u64, usize, f64, usize)>(BOOK_BLOCKS);
+    std::thread::Builder::new()
+        .name("book-cache".into())
+        .spawn(move || {
+            let mut bytes = vec![0; SLOT];
+            for (offset, len, duration, end) in receive {
+                if playback.is_closed() {
+                    break;
+                }
+                let mut input = reader.lock().unwrap();
+                if input
+                    .seek(SeekFrom::Start(offset))
+                    .and_then(|_| input.read_exact(&mut bytes[..len]))
+                    .is_err()
+                {
+                    interrupted.store(true, Ordering::Release);
+                    break;
+                }
+                drop(input);
+                let samples: Vec<f32> = bytes[..len]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|v| f32::from_ne_bytes(*v))
+                    .collect();
+                let (block, position) = voice.process(&samples, len == 0);
+                if !block.is_empty()
+                    && playback
+                        .blocking_send((block, duration, first + position))
+                        .is_err()
+                {
+                    break;
+                }
+                if len == 0
+                    && end == 0
+                    && playback.blocking_send((Vec::new(), duration, 0)).is_err()
+                {
+                    break;
+                }
+            }
+        })?;
+    let mut slot = 0;
+    let mut bytes = Vec::with_capacity(SLOT);
+    Ok(move |(samples, duration, end): AudioBlock| {
+        if samples.len() > SLOT / 4 {
+            return Err("Oversized audio block".into());
+        }
+        bytes.clear();
+        bytes.extend(samples.iter().flat_map(|s| s.to_ne_bytes()));
+        let offset = (slot * SLOT) as u64;
+        let mut output = file.lock().unwrap();
+        output
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| output.write_all(&bytes))
+            .map_err(|e| e.to_string())?;
+        drop(output);
+
+        send.send((offset, bytes.len(), duration, end))
+            .map_err(|_| "Playback cancelled.".to_owned())?;
+        slot = (slot + 1) % (BOOK_BLOCKS + 2);
+        Ok(())
+    })
+}
+
 pub(super) struct Stream {
+    advance: std::sync::mpsc::Sender<()>,
     pub request: PlayEpisode,
     pub book: Option<Arc<book::Book>>,
     pub duration: f64,
@@ -100,25 +183,34 @@ impl Stream {
         mut remote: Option<paired::Reader>,
         ctx: Option<Ctx>,
     ) -> Result<Self, ApiError> {
-        // Book reads can cross a network and track boundaries. At 1x, 128 stereo
-        // blocks hold 10.9 seconds (4 MiB). Start as soon as the first block arrives.
-        let (tx, mut rx) = channel(if book.is_some() { 128 } else { 8 });
+        // Five minutes of source audio at 4096 frames per block. Music uses rolling.rs.
+        let (tx, mut rx) = channel(8);
+        let (advance, boundary) = std::sync::mpsc::channel();
         let lease = remote.as_mut().map(paired::Reader::playback_lease);
         let interrupted = Arc::new(AtomicBool::new(false));
         let decode_failed = interrupted.clone();
         let start = request.seconds;
         let first = (request.seconds * RATE as f64).round() as usize;
-        let mut speech = book
-            .as_ref()
-            .map(|b| voice::Speech::new(b.voice))
-            .or_else(|| {
-                (rate != 1.).then(|| {
-                    voice::Speech::new(voice::Settings {
-                        rate,
-                        ..Default::default()
-                    })
-                })
-            });
+        let mut speech = (book.is_none() && rate != 1.).then(|| {
+            voice::Speech::new(voice::Settings {
+                rate,
+                ..Default::default()
+            })
+        });
+        let mut spool = if let Some(book) = &book {
+            Some(
+                book_spool(
+                    &cache_dir(ctx.as_ref().ok_or_else(failed)?),
+                    tx.clone(),
+                    interrupted.clone(),
+                    voice::Speech::new(book.voice),
+                    first,
+                )
+                .map_err(|_| failed())?,
+            )
+        } else {
+            None
+        };
         let runtime = tokio::runtime::Handle::current();
         let mut consumed = 0;
         let total = book.as_ref().map_or(0., |b| b.duration);
@@ -127,8 +219,12 @@ impl Stream {
             .name("episode-decode".into())
             .spawn(move || {
                 let mut output = |block: Vec<f32>, duration: f64| {
+                    if let Some(write) = &mut spool {
+                        return write((block, duration, 0))
+                            .inspect_err(|_| decode_failed.store(true, Ordering::Release));
+                    }
                     let (block, end) = if let Some(s) = speech.as_mut() {
-                        s.process(&block, false)
+                        s.process(&block, block.is_empty())
                     } else {
                         consumed += block.len() / 2;
                         (block, consumed)
@@ -149,7 +245,13 @@ impl Stream {
                     }
                     return;
                 }
-                for (path, seconds) in files {
+                for (index, (path, seconds)) in files.into_iter().enumerate() {
+                    if index > 0 {
+                        // Flush speech, then wait for playback to consume the file boundary.
+                        if output(Vec::new(), total).is_err() || boundary.recv().is_err() {
+                            return;
+                        }
+                    }
                     if tx.is_closed() {
                         break;
                     }
@@ -170,7 +272,11 @@ impl Stream {
                         break;
                     }
                 }
-                if let Some(mut speech) = speech {
+                if let Some(mut write) = spool {
+                    if write((Vec::new(), total, 1)).is_err() {
+                        decode_failed.store(true, Ordering::Release);
+                    }
+                } else if let Some(mut speech) = speech {
                     let (last, end) = speech.process(&[], true);
                     if !last.is_empty() {
                         let _ = tx.blocking_send((last, total, first + end));
@@ -179,6 +285,9 @@ impl Stream {
             })
             .map_err(|_| failed())?;
         let (block, duration, end) = rx.recv().await.ok_or_else(failed)?;
+        if block.is_empty() {
+            return Err(failed());
+        }
         Ok(Self {
             request,
             rate,
@@ -186,6 +295,7 @@ impl Stream {
             book,
             block,
             rx,
+            advance,
             _lease: lease,
             interrupted,
             cursor: 0,
@@ -205,6 +315,10 @@ impl Stream {
     pub fn pull(&mut self) -> Result<[f32; 2], TryRecvError> {
         if self.cursor == self.block.len() {
             let (block, _, end) = self.rx.try_recv()?;
+            if block.is_empty() {
+                let _ = self.advance.send(());
+                return Err(TryRecvError::Empty);
+            }
             self.start = self.end;
             self.end = end;
             self.block = block;
@@ -218,8 +332,31 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spool_wraps_without_overwriting_unplayed_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = channel(8);
+        let mut write = book_spool(
+            dir.path(),
+            tx,
+            Arc::new(AtomicBool::new(false)),
+            voice::Speech::new(Default::default()),
+            0,
+        )
+        .unwrap();
+        let count = BOOK_BLOCKS + 8;
+        for i in 0..count {
+            write((vec![i as f32 / 4096.; 2], 0., 0)).unwrap();
+        }
+        drop(write);
+        for i in 0..count {
+            assert_eq!(rx.blocking_recv().unwrap().0[0], i as f32 / 4096.);
+        }
+        assert!(rx.blocking_recv().is_none());
+    }
+
     #[tokio::test]
-    async fn books_decode_across_file_boundaries_before_playback_catches_up() {
+    async fn book_buffer_waits_for_playback_before_opening_next_file() {
         let dir = tempfile::tempdir().unwrap();
         let core = Arc::new(FakeCore::default());
         let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
@@ -229,16 +366,37 @@ mod tests {
             "tracks":[{"path":wav.path(),"start":0.},{"path":wav.path(),"start":1.}],
             "chapters":[{"title":"One","start":0.},{"title":"Two","start":1.}]
         })).unwrap();
-        let stream = Stream::open_book(&ctx, book, 0.).await.unwrap();
+        let mut stream = Stream::open_book(&ctx, book, 0.).await.unwrap();
+        assert_eq!(BOOK_BLOCKS, 3516);
+        assert_eq!(stream.rx.max_capacity(), 8);
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while !stream.rx.is_closed() {
+            while stream.rx.len() < 8 {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
         .await
         .unwrap();
-        assert!(stream.rx.len() > 12);
+        assert!(!stream.rx.is_closed());
         assert_eq!(stream.position(), 0);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while stream.position() < RATE || stream.rx.is_empty() {
+                if stream.position() < RATE && stream.pull().is_ok() {
+                    continue;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stream.pull(), Err(TryRecvError::Empty));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while stream.rx.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(stream.pull().is_ok());
     }
 
     #[tokio::test]
