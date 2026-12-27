@@ -1,8 +1,8 @@
 <script lang="ts" module>
-  export type Tab = 'songs' | 'playlists' | 'analysis' | 'folders' | 'tools'
+  export type Tab = 'songs' | 'playlists' | 'analysis' | 'backups' | 'folders' | 'tools'
   export const tabs: { id: Tab, name: string }[] = [
     { id: 'songs', name: 'Songs' }, { id: 'playlists', name: 'Playlists' },
-    { id: 'analysis', name: 'Analysis' }, { id: 'folders', name: 'Folders' }, { id: 'tools', name: 'Tools' },
+    { id: 'analysis', name: 'Analysis' }, { id: 'backups', name: 'Backups' }, { id: 'folders', name: 'Folders' }, { id: 'tools', name: 'Tools' },
   ]
 </script>
 
@@ -15,6 +15,7 @@
   import Analysis from './Analysis.svelte'
   import LibrarySetup from '../components/LibrarySetup.svelte'
   import Folders from './Folders.svelte'
+  import Backups from './Backups.svelte'
   import Tools from './Tools.svelte'
 
   import type { Snippet } from 'svelte'
@@ -38,6 +39,7 @@
     {:else if tab === 'songs'}<LibrarySetup /><Library {onstats} />
     {:else if tab === 'playlists'}<Playlists />
     {:else if tab === 'analysis'}<div class="pad"><Analysis /></div>
+    {:else if tab === 'backups'}<div class="pad"><Backups /></div>
     {:else if tab === 'folders'}<div class="pad"><Folders /></div>
     {:else}<div class="pad"><Tools /></div>{/if}
   </div>
@@ -45,12 +47,12 @@
 
 <style>
   .hub { flex: 1 1 600px; min-width: 0; display: flex; flex-direction: column; }
-  .tabs { display: flex; gap: 4px; padding: 14px 20px 0; overflow-x: auto; scrollbar-width: none; }
-  .tabs a { padding: 9px 14px; border-radius: var(--amp-radius-pill); text-decoration: none; color: var(--amp-text-soft); font-weight: 700; font-size: 14px; white-space: nowrap; }
-  .tabs a:hover { background: var(--amp-raised-low); color: var(--amp-text); }
-  .tabs a.on { background: var(--amp-text); color: var(--amp-on-text); }
+  .tabs { display: flex; gap: 22px; margin: 8px 20px 0; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--amp-line); }
+  .tabs a { padding: 12px 0 10px; text-decoration: none; color: var(--amp-text-soft); font-weight: 600; font-size: 15px; white-space: nowrap; border-bottom: 3px solid transparent; margin-bottom: -1px; }
+  .tabs a:hover { color: var(--amp-text); }
+  .tabs a.on { color: var(--amp-accent); border-bottom-color: var(--amp-accent); }
   .body { flex: 1; display: flex; flex-wrap: wrap; align-content: flex-start; min-width: 0; }
   .body > :global(*) { flex: 1; min-width: 0; }
   .pad { padding: 20px; }
-  @media (max-width: 720px) { .tabs { padding: 10px 12px 0; } .pad { padding: 12px; } }
+  @media (max-width: 720px) { .tabs { margin: 6px 12px 0; gap: 18px; } .pad { padding: 12px; } }
 </style>

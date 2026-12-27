@@ -9,7 +9,7 @@
     { name: 'BPM', short: 'BPM', about: 'Beats per minute, from analysis.' },
     { name: 'Key', short: 'Key', about: 'Musical key in Camelot notation (like 8A), for mixing songs that sound good together.' },
     { name: 'Energy', short: 'Energy', about: 'How intense the song feels, 1 to 10, from analysis.' },
-    { name: 'Cues', short: 'Cues', about: 'How many cue points it has; "yours" means you set some.' },
+    { name: 'Rating', short: 'Rating', about: 'Who it suits: All ages, Teen, Explicit or Adult. Unrated until someone sets it.' },
     { name: 'Analysis', short: 'Done', about: 'Empty box: waiting. Filling box: analysing now. Ticked box: analysed. Warning: failed.' },
   ]
   let colsHelp = $state(false)
@@ -19,7 +19,7 @@
   import AnalysisMark from '../components/AnalysisMark.svelte'
   import SkipSwitch from '../components/SkipSwitch.svelte'
   import { onMount, untrack } from 'svelte'
-  import { Chip, EnergyBars, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
+  import { Chip, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
   import { hostCommand, inApp } from '@amp/api'
   import { Dialog, HoldButton, FIRST_ROWS, afterStage } from '@amp/kit'
@@ -28,6 +28,10 @@
   import { player } from '../lib/player.svelte'
   import { skips } from '../lib/skips.svelte'
   import PlayAllBar from '../components/PlayAllBar.svelte'
+  import MiniEditor from '../components/library/MiniEditor.svelte'
+  import Energy5 from '../components/library/Energy5.svelte'
+  import RatingChip from '../components/library/RatingChip.svelte'
+  import { target } from '../lib/target.svelte'
   import AddFolderDialog from '../components/AddFolderDialog.svelte'
   import {
     analysisLabel, analysisTone, deviceShort, tileColor, toRow, toStats,
@@ -396,7 +400,17 @@
   function rowUp() { clearTimeout(press) }
   function rowClick(s: SongRow) {
     if (pressed) { pressed = false; return }
-    if (picking) togglePick(s.id); else { selectedId = s.id; sheet = true }
+    if (picking) togglePick(s.id); else { selectedId = s.id; sheet = true; pane = 'song' }
+  }
+  // Right side (issue 360): the playlist you're adding to, or the song you clicked.
+  let pane: 'target' | 'song' = $state('target')
+  async function addToTarget(s: SongRow) {
+    try { await target.add([s.id]); say(`Added ${s.title}`) } catch (e) { say((e as Error).message) }
+  }
+  function dragSong(e: DragEvent, s: SongRow) {
+    const ids = picking && picked.has(s.id) ? [...picked] : [s.id]
+    e.dataTransfer?.setData('application/x-amp-songs', JSON.stringify(ids))
+    e.dataTransfer?.setData('text/plain', s.title)
   }
   async function analysePicked() {
     const ids = [...picked]
@@ -526,7 +540,7 @@
         </tr></thead>
         <tbody>
           {#each opened ? shown : shown.slice(0, FIRST_ROWS) as s (s.id)}
-            <tr class={{ selected: s.id === selected?.id && !picking, picked: picked.has(s.id) }} aria-selected={picking ? picked.has(s.id) : undefined}
+            <tr class={{ selected: s.id === selected?.id && !picking && pane === 'song', picked: picked.has(s.id) }} draggable="true" ondragstart={e => dragSong(e, s)} aria-selected={picking ? picked.has(s.id) : undefined}
               onclick={() => rowClick(s)} onpointerdown={() => rowDown(s.id)} onpointerup={rowUp} onpointerleave={rowUp} onpointercancel={rowUp}
               oncontextmenu={e => { if (!picking) { e.preventDefault(); startPicking(s.id) } }}>
               <td class="first">
@@ -542,12 +556,13 @@
               <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
               <td class="soft">{s.bpm ? Math.round(s.bpm) : '—'}</td>
               <td class="soft">{s.key ?? '—'}</td>
-              <td>{#if s.energy == null}<span class="dim">—</span>{:else}<EnergyBars value={s.energy} />{/if}</td>
-              <td class="soft">{s.cues ? `${s.cues}${s.cues_yours ? ' · yours' : ''}` : '—'}</td>
+              <td>{#if s.energy == null}<span class="dim">—</span>{:else}<Energy5 value={s.energy} />{/if}</td>
+              <td><RatingChip rating={s.rating} /></td>
               <td class="an"><AnalysisMark state={s.analysis} label /></td>
               <td class="menu-col" onclick={e => e.stopPropagation()}>
+                <span class="rowacts">{#if target.id}<button class="add" aria-label="Add {s.title} to the playlist" title="Add to the playlist" onclick={() => addToTarget(s)}>+</button>{/if}
                 <MenuButton label="Options for {s.title}" title={s.title} subtitle={subtitle(s)}
-                  swatch={art(s)} items={() => songItems(s)} size={36} tone="ghost" />
+                  swatch={art(s)} items={() => songItems(s)} size={36} tone="ghost" /></span>
               </td>
             </tr>
           {/each}
@@ -603,9 +618,15 @@
 </Dialog>
 
 
-{#if selected && status === 'ready'}
+{#if status === 'ready' && (pane === 'target' || !selected)}
+  <aside class="target" aria-label="Adding to">
+    {#if selected}<div class="panes" role="tablist"><button role="tab" aria-selected="true" class="on">Adding to</button><button role="tab" aria-selected="false" onclick={() => (pane = 'song')}>Song</button></div>{/if}
+    <MiniEditor />
+  </aside>
+{:else if selected && status === 'ready'}
   {#if sheet}<button class="scrim" aria-label="Close song details" onclick={() => (sheet = false)}></button>{/if}
   <aside data-part="detail" aria-label="Selected song" class:open={sheet}>
+    <div class="panes" role="tablist"><button role="tab" aria-selected="false" onclick={() => (pane = 'target')}>Adding to</button><button role="tab" aria-selected="true" class="on">Song</button></div>
     <button class="amp-btn small closer" onclick={() => (sheet = false)}>Close</button>
     <div class="head">
       <span class="big-art" style:background={art(selected)}></span>
@@ -725,6 +746,13 @@
   .empty button { margin-top: 8px; border: 0; border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text); padding: 8px 14px; font: 600 14px var(--amp-font); cursor: pointer; }
   .sr { position: absolute; left: -9999px; }
 
+  aside.target { flex: 1 1 320px; max-width: 380px; background: var(--amp-panel); padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+  .panes { display: flex; gap: 4px; border-bottom: 1px solid var(--amp-line); }
+  .panes button { padding: 8px 12px; border: 0; background: none; color: var(--amp-text-muted); font: 600 14px var(--amp-font); cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -1px; }
+  .panes button.on { color: var(--amp-accent); border-bottom-color: var(--amp-accent); }
+  .rowacts { display: inline-flex; align-items: center; gap: 4px; }
+  .add { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--amp-border); background: none; color: var(--amp-text); font-size: 17px; line-height: 1; cursor: pointer; }
+  .add:hover { border-color: var(--amp-accent); color: var(--amp-accent); }
   aside { flex: 1 1 320px; max-width: 380px; background: var(--amp-panel); padding: 22px; display: flex; flex-direction: column; gap: 16px; }
   .head { display: flex; gap: 14px; align-items: center; }
   .big-art { width: 64px; height: 64px; border-radius: var(--amp-radius-md); flex: none; }
