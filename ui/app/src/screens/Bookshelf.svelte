@@ -2,6 +2,7 @@
   import MeBadge from '../components/MeBadge.svelte'
   import '@fontsource/libre-baskerville/400.css'
   import '@fontsource/libre-baskerville/700.css'
+  import { coverBackground } from '../lib/shelfCovers'
   import Shelf from '../components/bookshelf/Shelf.svelte'
   import ResumePlayback from '../components/ResumePlayback.svelte'
   // Bookshelf add-on (issue 143): audiobooks, trainings and speeches. Plays through the Player,
@@ -73,7 +74,7 @@
   let serverRequest = 0
   let loadingMore = $state(false)
   let pollShelf: ReturnType<typeof setTimeout> | undefined
-  function serverPage(offset: number, search = query.trim(), kind: string = filter) {
+  function serverPage(offset: number, search = query.trim() || (showAll ? bq.trim() : ''), kind: string = filter) {
     return call<ShelfPage | null>('bookshelf', 'server_list', { offset, limit: PAGE, query: search, kind, exclude_local: true })
   }
   let serverState: 'none' | 'loading' | 'ready' | 'unpaired' | 'soon' | 'lost' = $state('none')
@@ -112,6 +113,12 @@
       server = null
       serverWhy = e instanceof Error && e.message ? e.message : ''
       if (e instanceof EngineError && e.code === 'denied' && serverWhy.includes('library.read')) {
+        const remote = await call<{host:boolean, paired:boolean}>('server', 'remote_status', {}).catch(() => null)
+        if (request !== serverRequest || stopped) return
+        if (remote && !remote.paired) {
+          serverState = remote.host ? 'none' : 'unpaired'
+          return
+        }
         serverWhy = 'In Manage add-ons, open Bookshelf and turn on Read your music library.'
       }
       serverState = e instanceof EngineError && e.code === 'not_implemented' ? 'soon' : 'lost'
@@ -295,7 +302,9 @@
   })
 
   // Search: titles here, and inside transcripts and notes once the engine can.
-  const filtered = $derived(books.filter(b => {
+  const catalog = $derived([...books, ...serverNew])
+  const remoteBooks = $derived(new Map(serverNew.map(b => [b.id, b])))
+  const filtered = $derived(catalog.filter(b => {
     if (filter === 'finished' ? !b.finished : filter !== 'all' && b.kind !== filter) return false
     const q = query.trim().toLowerCase()
     return !q || [b.title, b.author, b.narrator, b.series].some(v => v?.toLowerCase().includes(q))
@@ -324,7 +333,7 @@
   let serverVisible = $state(PAGE)
   let previousSearch = 'all:'
   $effect(() => {
-    const search = filter + ':' + query.trim()
+    const search = filter + ':' + (query.trim() || (showAll ? bq.trim() : ''))
     if (previousSearch === search) return
     previousSearch = search
     ++serverRequest
@@ -333,14 +342,17 @@
     return () => clearTimeout(t)
   })
   $effect(() => {
-    query; filter; openSeries; sort; grouped
+    query; filter; openSeries; sort; grouped; bq; bstatus; bwhere
     visible = PAGE
+  })
+  $effect(() => {
+    query; filter; sort
     serverVisible = PAGE
   })
   const shown = $derived(openSeries ? seriesBooks.map(b => ({ kind: 'book' as const, book: b })) : cards)
   const serverShown = $derived(ordered(serverNew.filter(b => filter === 'all' || (filter === 'finished' ? b.finished : b.kind === filter))
     .filter(b => !query.trim() || [b.title, b.author, b.narrator, b.series].some(v => v?.toLowerCase().includes(query.trim().toLowerCase())))))
-  const reading = $derived(books.filter(b => !b.finished && b.position > 30 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
+  const reading = $derived(catalog.filter(b => !b.finished && b.position > 30 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
   $effect(() => {
     const q = query.trim()
     if (q.length < 3) { hits = []; return }
@@ -355,19 +367,37 @@
   // All-books grid filters (issue 360 Bookshelf mockup).
   let bq = $state('')
   let bstatus: 'any' | 'new' | 'going' | 'done' = $state('any')
-  let bwhere: 'any' | 'here' = $state('any')
-  const gridShown = $derived(shown.filter(c => {
-    if (c.kind !== 'book') return !bq.trim() && bstatus === 'any'
-    const b = c.book, q = bq.trim().toLowerCase()
+  let bwhere: 'any' | 'here' | 'server' = $state('any')
+  const shelfCount = $derived(shelfBooks.length + Math.max(0, (server?.total ?? 0) - (server?.books.length ?? 0)))
+  const gridShown = $derived(shelfBooks.filter(b => {
+    const q = bq.trim().toLowerCase()
     if (q && !`${b.title} ${b.author ?? ''} ${b.narrator ?? ''}`.toLowerCase().includes(q)) return false
     if (bstatus === 'done' && !b.finished) return false
     if (bstatus === 'going' && (b.finished || b.position <= 30)) return false
     if (bstatus === 'new' && (b.finished || b.position > 30)) return false
-    if (bwhere === 'here' && !b.here) return false
+    if (bwhere === 'here' && (remoteBooks.has(b.id) || !b.here) && b.offline !== 'done') return false
+    if (bwhere === 'server' && !remoteBooks.has(b.id)) return false
     return true
   }))
+  async function moreGrid() {
+    if (server?.next != null && !loadingMore) await readServer(server.next)
+    visible += PAGE
+  }
+  function openFromShelf(b: Book) {
+    const series = seriesOf(b)
+    if (grouped && series && cards.some(c => c.kind === 'series' && c.name === series)) {
+      openSeries = series
+      showAll = true
+      return
+    }
+    void selectBook(b)
+  }
+  function selectBook(b: Book) {
+    const remote = remoteBooks.get(b.id)
+    return remote ? streamBook(remote) : openBook(b.id)
+  }
   let serverOpen = $state(false)
-  const resumeFromShelf = (b: Book) => call('bookshelf', 'play', { id: b.id }).catch(e => { note = (e as Error).message })
+  const resumeFromShelf = (b: Book) => remoteBooks.has(b.id) ? streamBook(remoteBooks.get(b.id)!) : call('bookshelf', 'play', { id: b.id }).catch(e => { note = (e as Error).message })
   // Playing.
   async function play(from?: number) {
     if (!book) return
@@ -493,7 +523,7 @@
   const pct = (b: Book) => b.duration ? Math.min(100, (at(b) / b.duration) * 100) : 0
   const hours = (s: number) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : `${Math.max(1, Math.round(s / 60))} min`
   const scriptLabel: Record<Script, string> = { none: 'Not transcribed', queued: 'Waiting to transcribe', running: 'Transcribing…', done: 'Transcribed', aligned: 'Matched to its text', failed: 'Transcribing failed' }
-  const titleOf = (id: string) => books.find(b => b.id === id)?.title ?? 'A book'
+  const titleOf = (id: string) => catalog.find(b => b.id === id)?.title ?? 'A book'
 </script>
 
 <main class="shelf">
@@ -504,7 +534,7 @@
       <button class="amp-btn primary" onclick={() => (adding = true)}>+ Add books</button>
       <MeBadge size={30} withName />
     </header>
-    {#if status === 'ready'}<ResumePlayback owner="bookshelf" title={id => books.find(b => b.id === id)?.title} />{/if}
+    {#if status === 'ready'}<ResumePlayback owner="bookshelf" title={id => catalog.find(b => b.id === id)?.title} />{/if}
     {#if note}<p class="amp-help" role="status">{note}</p>{/if}
 
     {#if (scan && scan.state === 'running') || running || waiting || failedJobs || (scan && scan.state === 'failed')}
@@ -536,9 +566,7 @@
       <div class="calm"><b>Bookshelf isn't installed yet.</b><p>It arrives as an add-on. Manage add-ons › Browse.</p></div>
     {:else if status === 'error'}
       <p class="amp-error">{problem} <button class="link" onclick={load}>Try again</button></p>
-    {:else if status === 'ready' && !books.length && serverNew.length}
-      <p class="dim">Nothing on this device yet. Download books from your server below to listen offline, or tap one to stream it.</p>
-    {:else if status === 'ready' && !books.length && serverState !== 'loading'}
+    {:else if status === 'ready' && !catalog.length && !query && filter === 'all' && (serverState === 'none' || serverState === 'unpaired')}
       <div class="calm"><b>Your shelf is empty.</b>
         <p>Add a folder of audiobooks, trainings or talks: M4B files, or a folder of MP3s per book. Files stay where they are.</p>
         <p class="dim">Books bought on Audible are locked to Audible's apps and can't be added. DRM-free books, like those from Libro.fm, work.</p>
@@ -559,8 +587,8 @@
     {/if}
 
 
-    {#if shelfBooks.length && !openSeries}
-      <section class="wood" aria-label="My shelf">
+    {#if catalog.length || query || filter !== 'all' || showAll || openSeries}
+      <section class="wood" class:allopen={showAll || !!openSeries} aria-label="My shelf">
         <div class="shelfhead"><h2 class="lib">My shelf</h2>
       <div class="tools in">
         <label class="sort"><span class="amp-label">Sort</span>
@@ -575,41 +603,34 @@
       {#each KINDS as k (k.id)}<Chip selected={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</Chip>{/each}
     </div>
 
-        <Shelf books={shelfBooks} onopen={b => openBook(b.id)} onresume={resumeFromShelf} left={b => `${hours(left(b))} left`} />
+        {#if shelfBooks.length}
+        <Shelf books={shelfBooks} onopen={openFromShelf} onresume={resumeFromShelf} left={b => b.duration ? `${hours(left(b))} left` : 'Duration unavailable'} />
+        {:else}<p class="dim">No books match these filters.</p>{/if}
         <div class="lip" aria-hidden="true"></div>
-        <button class="allbtn" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>{showAll ? '▴' : '▾'} {showAll ? 'Hide' : 'Show'} all books · {shelfBooks.length.toLocaleString()}</button>
-    {#if showAll || openSeries || !shelfBooks.length}
+        <button class="allbtn" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>{showAll ? '▴' : '▾'} {showAll ? 'Hide' : 'Show'} all books · {shelfCount.toLocaleString()}</button>
+    {#if showAll || openSeries}
+      <div class="allhead"><button aria-label="Back to my shelf" onclick={() => { openSeries = null; showAll = false }}>‹</button><h2 class="lib">All books</h2><span>{shelfCount.toLocaleString()}</span><button class="amp-btn primary" onclick={() => (adding = true)}>+ Add</button></div>
       <div class="gfilters">
         <label class="gsearch"><span aria-hidden="true">⌕</span><input bind:value={bq} aria-label="Filter books" placeholder="Filter by title, author or narrator" /></label>
-        {#each KINDS as k (k.id)}<button class="gchip" aria-pressed={filter === k.id} class:on={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</button>{/each}
+        <div class="gkinds">{#each KINDS as k (k.id)}<button class="gchip" aria-pressed={filter === k.id} class:on={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</button>{/each}</div>
         <select aria-label="Status" bind:value={bstatus}><option value="any">Any status</option><option value="new">Not started</option><option value="going">In progress</option><option value="done">Finished</option></select>
-        <select aria-label="Where" bind:value={bwhere}><option value="any">On any device</option><option value="here">On this device</option></select>
+        <select aria-label="Where" bind:value={bwhere}><option value="any">On any device</option><option value="here">On this device</option>{#if server}<option value="server">On {server.name}</option>{/if}</select>
         <select aria-label="Sort books in the grid" bind:value={sort}>{#each SORTS as o (o.id)}<option value={o.id}>{o.name}</option>{/each}</select>
       </div>
       <ul class="grid all" aria-label="Books">
-        {#each gridShown.slice(0, visible) as c (c.kind === 'book' ? c.book.id : `s:${c.name}`)}
-          {#if c.kind === 'series'}
-            <li><button class="book" onclick={() => (openSeries = c.name)} title="{c.name}: {c.books.length} books">
-              <span class="cover stack" style:background={c.books[0].cover ? `center/cover url("${c.books[0].cover}")` : undefined}>{c.books[0].cover ? '' : c.name.slice(0, 1)}
-                <span class="vols">{c.books.length}</span></span>
-              <b class="name">{c.name}</b>
-              <span class="by">{c.books.length} books{c.books.filter(b => b.finished).length ? ` · ${c.books.filter(b => b.finished).length} finished` : ''}</span>
-            </button></li>
-          {:else}
-          {@const b = c.book}
-          <li><button class="book" onclick={() => openBook(b.id)} disabled={b.locked} title={b.locked ? 'Locked by Audible. Only Audible\'s apps can play it.' : b.title}>
-            <span class="cover" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}
-              {#if b.finished}<span class="done" aria-label="Finished">✓</span>{/if}</span>
+        {#each gridShown.slice(0, visible) as b (b.id)}
+          <li><button class="book" onclick={() => selectBook(b)} disabled={b.locked} title={b.locked ? 'Locked by Audible. Only Audible\'s apps can play it.' : b.title}>
+            <span class="cover" style:background={coverBackground(b)}>{b.cover ? '' : b.title}
+              {#if b.finished}<span class="done" aria-label="Finished">DONE</span>{/if}</span>
             <b class="name">{b.title}</b>
             <span class="by">{b.locked ? 'Locked by Audible' : b.author ?? KIND_NAME[b.kind]}</span>
             {#if android && b.offline === 'done'}<span class="by">Saved offline</span>{/if}
             {#if b.transcript === 'queued' || b.transcript === 'running' || b.transcript === 'failed'}<span class="tx {b.transcript}">{b.transcript === 'running' ? 'Transcribing…' : b.transcript === 'queued' ? 'Waiting to transcribe' : 'Transcribing failed'}</span>{/if}
-            {#if b.position > 30 && !b.finished}<span class="bar"><span style:width="{pct(b)}%"></span></span>{/if}
+            <span class="bar"><span style:width="{b.finished ? 100 : pct(b)}%"></span></span>
           </button></li>
-          {/if}
         {/each}
       </ul>
-      <span class="showing">Showing {Math.min(visible, gridShown.length).toLocaleString()} of {gridShown.length.toLocaleString()}{gridShown.length > visible ? ' · ' : ''}{#if gridShown.length > visible}<button class="link" onclick={() => visible += PAGE}>show more</button>{/if}</span>
+      <span class="showing">Showing {Math.min(visible, gridShown.length).toLocaleString()} of {gridShown.length.toLocaleString()}{gridShown.length > visible ? ' · ' : ''}{#if gridShown.length > visible || server?.next != null}<button class="link" disabled={loadingMore} onclick={moreGrid}>show more</button>{/if}</span>
       {/if}
 
       </section>
@@ -619,9 +640,9 @@
         <h2 class="lib">Continue listening</h2>
         <div class="row">
           {#each reading as b (b.id)}
-            <button class="cont" onclick={() => openBook(b.id)}>
-              <span class="cover sm" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}</span>
-              <span class="t"><b>{b.title}</b><span>{b.author ?? ''}</span><span class="bar"><span style:width="{pct(b)}%"></span></span><span>{hours(left(b))} left</span>{#if b.last_device}<span class="where">Last played on {b.last_device}{b.last_played ? ` · ${ago(b.last_played)}` : ''}</span>{/if}</span>
+            <button class="cont" onclick={() => resumeFromShelf(b)}>
+              <span class="cover sm" style:background={coverBackground(b)}>{b.cover ? '' : b.title}</span>
+              <span class="t"><b>{b.title}</b><span>{b.author ?? ''}</span><span class="bar"><span style:width="{pct(b)}%"></span></span>{#if b.duration}<span>{hours(left(b))} left</span>{/if}{#if b.last_device}<span class="where">Last played on {b.last_device}{b.last_played ? ` · ${ago(b.last_played)}` : ''}</span>{/if}</span>
               <span class="cplay" aria-hidden="true">▶</span>
             </button>
           {/each}
@@ -635,7 +656,7 @@
           <span class="ssep" aria-hidden="true"></span>
           {#each serverNew.slice(0, 2) as b (b.id)}
             <div class="sitem">
-              <span class="scov" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}></span>
+              <span class="scov" style:background={coverBackground(b)}></span>
               <span class="st"><b>{b.title}</b><span>{b.author ?? KIND_NAME[b.kind]}{b.size ? ` · ${mb(b.size)}` : ''}</span></span>
               <button class="sbtn" aria-label="Stream {b.title}" onclick={() => streamBook(b)}>▶</button>
               <button class="sbtn" aria-label="Download {b.title}" disabled={b.offline === 'downloading' || b.offline === 'done'} onclick={() => download(b)}>{b.offline === 'done' ? '✓' : '↓'}</button>
@@ -649,7 +670,7 @@
           {#each serverShown.slice(0, serverVisible) as b (b.id)}
             <li class="sb">
               <button class="book" onclick={() => streamBook(b)} title="Stream {b.title}">
-                <span class="cover" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}</span>
+                <span class="cover" style:background={coverBackground(b)}>{b.cover ? '' : b.title}</span>
                 <b class="name">{b.title}</b>
                 <span class="by">{b.author ?? KIND_NAME[b.kind]}{b.size ? ` · ${mb(b.size)}` : ''}</span>
               </button>
@@ -861,9 +882,24 @@
   .gchip { height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text-soft); font: 700 12px var(--amp-font); cursor: pointer; }
   .gchip.on { background: var(--amp-accent); border-color: var(--amp-accent); color: var(--amp-on-accent); }
   .gfilters select { height: 32px; border-radius: 8px; border: 1px solid var(--amp-border); background: var(--amp-panel); color: var(--amp-text); font: 600 12px var(--amp-font); padding: 0 8px; }
-  .grid.all { grid-template-columns: repeat(8, minmax(0, 1fr)) !important; }
-  @media (max-width: 1100px) { .grid.all { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; } }
-  .grid.all .cover { aspect-ratio: 2 / 3 !important; border-radius: 4px !important; }
+  .allhead { display: none; }
+  .gkinds { display: flex; gap: 6px; overflow-x: auto; max-width: 100%; }
+  .gchip { flex: none; font-family: 'Libre Baskerville', Georgia, serif; }
+  .gsearch { min-width: 0; }
+  .gsearch:focus-within { outline: 2px solid var(--amp-accent); }
+  .grid.all { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 1100px) { .grid.all { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+  .grid .cover, .cont .cover.sm {
+    aspect-ratio: 2 / 3; border-radius: 4px; box-sizing: border-box; padding: 7px 6px;
+    display: block; min-width: 0; min-height: 0; overflow: hidden; overflow-wrap: anywhere;
+    color: var(--shelf-ink); font: 700 13px/1.25 'Libre Baskerville', Georgia, serif;
+    box-shadow: inset 4px 0 rgb(0 0 0 / .18);
+  }
+  .grid.all .done { top: 4px; bottom: auto; right: 4px; width: auto; height: auto; border-radius: 3px; font: 800 9px var(--amp-font); padding: 1px 4px; }
+  .grid .name, .grid .by, .cont .t > span { display: block; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .grid.all .by { font-size: 12px; }
+  .grid.all .book > .bar { width: 100%; height: 3px; }
+  .grid.all .book:has(.done) .bar span { background: var(--amp-ok); }
   .showing { display: block; text-align: center; font-size: 12px; color: var(--amp-text-muted); margin: 8px 0; }
   .strip { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--amp-line); background: var(--amp-panel); flex-wrap: wrap; }
   .sname { display: flex; flex-direction: column; }
@@ -876,20 +912,25 @@
   .sbtn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text); cursor: pointer; }
   .cont .where { font-size: 11px; color: var(--amp-text-dim); }
   .sall { margin-left: auto; color: var(--amp-accent); font-weight: 700; }
-  .cont { display: flex !important; align-items: center; gap: 12px; padding: 10px !important; min-width: 300px; }
-  .cont .cover.sm { width: 64px !important; height: 92px !important; border-radius: 4px !important; flex: none; font-size: 22px; }
-  .cont .t { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; text-align: left; }
-  .cont .t .bar { position: static !important; display: block; height: 4px; border-radius: 2px; background: var(--amp-raised); width: 100%; }
-  .cont .t .bar span { display: block; height: 4px; border-radius: 2px; background: var(--amp-accent); }
-  .cplay { width: 32px; height: 32px; border-radius: 50%; background: var(--amp-text); color: var(--amp-on-text); display: grid; place-items: center; font-size: 12px; flex: none; }
-  /* Issue 360 Bookshelf mockup: the kind tabs and shelf tools live in the My shelf panel. */
+  .cont { flex: 1 0 calc((100% - 20px) / 3); min-width: min(290px, 100%); scroll-snap-align: start; display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
+  .cont .cover.sm { flex: none; width: 30%; max-width: 112px; }
+  .cont .t { flex: 1; text-align: left; gap: 7px; }
+  .cont .t .bar { height: 4px; background: var(--amp-raised); }
+  .cont .t .bar span { display: block; height: 100%; background: var(--amp-accent); }
+  .cplay { width: 36px; height: 36px; border-radius: 50%; background: var(--amp-text); color: var(--amp-on-text); display: grid; place-items: center; font-size: 12px; flex: none; }
   .shelfhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .shelfhead .tools.in { flex: 1; margin: 0; justify-content: flex-end; }
-  .shelfhead .tools.in .grow { display: none; }
-  .chips.kinds { display: grid !important; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0 !important; margin: 8px 0 4px; border-radius: 8px; overflow: hidden; background: color-mix(in srgb, var(--amp-bg) 40%, transparent); }
-  .chips.kinds :global(button) { border-radius: 0 !important; border: 0 !important; font-family: var(--amp-font-serif, 'Libre Baskerville', serif); }
-  .top h1.lib { font-size: 34px !important; }
-  .top :global(.search), .top > :global(label) { max-width: 360px; }
+  .tools.in .grow, .tools.in .count, .tools.in .sort > span { display: none; }
+  .chips.kinds { flex-wrap: nowrap; gap: 5px; overflow-x: auto; }
+  .chips.kinds :global(button) { flex: 1 0 auto; justify-content: center; padding: 0 10px; color: var(--amp-text); border-radius: 6px; border: 0; border-bottom: 2px solid transparent; font-family: 'Libre Baskerville', Georgia, serif; background: color-mix(in srgb, var(--amp-bg-deep) 44%, transparent); }
+  .chips.kinds :global(button[aria-pressed="true"]) { color: var(--amp-accent); background: color-mix(in srgb, var(--amp-accent) 9%, transparent); border-bottom-color: var(--amp-accent); }
+  .top h1.lib { font-size: 34px; }
+  .top { align-items: center; }
+  .shelf > * { min-width: 0; }
+  .sitem { max-width: 100%; }
+  .sbtn { flex: none; }
+  .wood[aria-label="My shelf"] { border: 1px solid color-mix(in srgb, var(--amp-warn) 14%, transparent); }
+  .wood .lip { margin: -10px 0 0; }
   .lib { font-family: 'Libre Baskerville', Georgia, serif; font-weight: 700; margin: 0; }
   h1.lib { font-size: 38px; margin-right: auto; }
   h2.lib { font-size: 20px; }
@@ -901,7 +942,7 @@
   .shelf :global(.amp-btn), .shelf :global(.chip), .shelf .name { font-family: 'Libre Baskerville', Georgia, serif; }
   .offline-copy { margin-block: 1rem; overflow-wrap: anywhere; }
   .offline-copy :global(button) { min-height: 48px; max-width: 100%; white-space: normal; }
-  .shelf { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px; }
+  .shelf { --shelf-ink: rgb(255 250 235); flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px; }
   .top { display: flex; gap: 8px; flex-wrap: wrap; }
   .top :global(label) { flex: 1 1 220px; min-width: 0; }
   .chips { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -917,8 +958,6 @@
   .grow { flex: 1; }
   .count { font-size: 13px; }
   .series-head { display: flex; align-items: center; gap: 10px; }
-  .stack { position: relative; box-shadow: 6px -6px 0 -1px var(--amp-panel), 6px -6px 0 0 var(--amp-line); }
-  .vols { position: absolute; right: 6px; bottom: 6px; min-width: 24px; padding: 2px 6px; border-radius: 12px; background: var(--amp-accent); color: var(--amp-on-accent); font: 700 12px var(--amp-font); text-align: center; }
   .tx { font-size: 12px; color: var(--amp-text-dim); }
   .srv { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
   .srv-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
@@ -928,10 +967,10 @@
   .tx.running { color: var(--amp-accent); }
   .tx.failed { color: var(--amp-danger); }
   .row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x mandatory; }
-  .cont { flex: none; width: 240px; scroll-snap-align: start; display: grid; grid-template-columns: 56px 1fr; gap: 4px 10px; align-items: center; padding: 10px; border-radius: var(--amp-radius); border: 1px solid var(--amp-line); background: var(--amp-panel); color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
+
   .cont .t { display: flex; flex-direction: column; min-width: 0; font-size: 13px; color: var(--amp-text-muted); }
   .cont .t b { color: var(--amp-text); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .cont .bar { grid-column: 1 / -1; }
+  .grid > li, .book { min-width: 0; overflow-wrap: anywhere; }
   .grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
   .book { width: 100%; display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
   .book:disabled { opacity: .5; cursor: default; }
@@ -982,7 +1021,44 @@
   .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
   textarea { resize: vertical; font: inherit; }
   @media (max-width: 720px) {
-    .shelf { padding: 12px; }
+    .shelf { padding: 12px; gap: 10px; }
+    .top h1.lib { font-size: clamp(21px, 6vw, 27px); }
+    .top > :global(label) { order: 1; flex-basis: 100%; }
+    .wood { gap: 8px; padding: 10px 10px 0; }
+    .wood .lip { margin-top: -8px; }
+    .shelfhead h2.lib { font-size: 16px; }
+    .shelfhead { gap: 6px; }
+    .shelfhead .tools.in { min-width: 0; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; gap: 8px; }
+    .shelfhead .tools.in > :global(button) { flex: none; }
+    .sort select { max-width: 42vw; font-size: 12px; }
+    .chips.kinds { order: -1; }
+    .chips.kinds :global(button) { min-height: 44px; font-size: 12px; }
+    .allbtn { margin: 0 0 6px; min-height: 44px; }
+    .wood[aria-label="Continue listening"], .wood.allopen { background: none; border: 0; padding: 0; }
+    .wood .row { flex-direction: column; overflow: visible; }
+    .row .cont { min-width: 0; width: 100%; padding: 6px 0; border-bottom: 1px solid var(--amp-line); flex-basis: auto; }
+    .cont .cover.sm { width: 48px; font-size: 0; }
+    .cont .t .where { display: none; }
+    .cont .t { gap: 3px; }
+    .cont .t .bar { order: 1; }
+    .strip { gap: 8px; }
+    .sitem { width: 100%; }
+    .sitem .st { flex: 1; max-width: none; }
+    .ssep { display: none; }
+    .sbtn { width: 44px; height: 44px; }
+    .shelf:has(.allopen) > .top, .wood.allopen ~ .wood, .wood.allopen ~ .srv,
+    .allopen > .shelfhead, .allopen > .chips.kinds, .allopen > .lip, .allopen > .allbtn,
+    .allopen > :global(.shelfrow) { display: none; }
+    .allhead { display: flex; align-items: center; gap: 6px; }
+    .allhead button:first-child { border: 0; background: var(--amp-panel); color: var(--amp-text); width: 44px; height: 44px; font-size: 24px; border-radius: 8px; }
+    .allhead span { color: var(--amp-text-muted); font-size: 12px; margin-right: auto; }
+    .gfilters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0 0 6px; }
+    .gsearch, .gkinds { grid-column: 1 / -1; }
+    .gfilters select { width: 100%; min-width: 0; padding: 0 4px; }
+    .gsearch, .gchip, .gfilters select { height: 44px; }
+    .grid.all { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 8px; }
+    .grid.all .cover, .grid.all .name { font-size: 12px; }
+    .grid.all .by { font-size: 11px; }
     .grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
     .cover.lg { width: 96px; }
     h1 { font-size: 22px; }

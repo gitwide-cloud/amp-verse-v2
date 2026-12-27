@@ -587,7 +587,13 @@ impl Client {
                 let state: V = serde_json::from_str(&s).map_err(fail)?;
                 let change = &state["pending"];
                 let key = id(change)?;
-                remote(c, change.clone()).await?;
+                // A removed or restricted book must not block the independently
+                // authorized catalog. Keep its pending position for its owner.
+                match remote(c, change.clone()).await {
+                    Err(e) if matches!(e.code, ErrorCode::Denied | ErrorCode::NotFound) => continue,
+                    Err(e) => return Err(e),
+                    Ok(_) => {}
+                }
                 db.execute("UPDATE shelf_peers SET state=json_remove(state,'$.pending') WHERE peer=? AND id=? AND state=?",
                     (&pull.source,key,s)).map_err(fail)?;
             }
@@ -912,7 +918,7 @@ impl Client {
         }
         let mut result = mirror::read(db, p)?;
         if result.is_null() {
-            if self.unpaired {
+            if std::mem::take(&mut self.unpaired) {
                 return Ok(V::Null);
             }
             if let Some(e) = self.sync_error.take() {
@@ -944,6 +950,27 @@ mod tests {
                 ms
             );
         }
+    }
+
+    #[tokio::test]
+    async fn opening_after_pairing_retries_a_previous_unpaired_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let c = fake.ctx("bookshelf".parse().unwrap(), tmp.path().into());
+        let mut shelf = Bookshelf::default();
+        shelf.start(c.clone()).await.unwrap();
+        let db = shelf.db.as_ref().unwrap();
+        let client = &mut shelf.paired;
+        client.unpaired = true;
+        assert!(client.cached(db, &c, &json!({})).unwrap().is_null());
+        fake.replies.lock().unwrap().insert(
+            "server.bookshelf".into(),
+            Outcome::Ok(json!({"source":"a".repeat(64),"name":"Paired","books":[]})),
+        );
+        assert_eq!(client.cached(db, &c, &json!({})).unwrap()["syncing"], true);
+        assert!(client.sync.join_next().await.unwrap().unwrap().unwrap());
+        assert_eq!(client.cached(db, &c, &json!({})).unwrap()["name"], "Paired");
+        shelf.stop().await;
     }
 
     struct Fixture {
@@ -984,7 +1011,10 @@ mod tests {
                     return Outcome::error(ErrorCode::Failed, "Fixture interruption");
                 }
             }
-            let mut out = share(&self.db.lock().unwrap(), &p).unwrap();
+            let mut out = match share(&self.db.lock().unwrap(), &p) {
+                Ok(out) => out,
+                Err(e) => return Outcome::Error(e),
+            };
             if p["op"] == "list" {
                 out["source"] = json!("a".repeat(64));
                 out["name"] = json!("Fixture");
@@ -1199,6 +1229,20 @@ mod tests {
         shelf.call("remove", json!({"id":key}), &c).unwrap();
         let page = shelf.paired.list(&c).await.unwrap();
         assert_eq!(page["books"][0]["offline"], "none");
+        let db = shelf.db.as_ref().unwrap();
+        let removed = "9".repeat(64);
+        let source = "a".repeat(64);
+        for owner in [V::Null, json!("previous-profile")] {
+            let pending = json!({"op":"progress","source":source,"id":removed,"expected_owner":owner,"position":2});
+            save(db, &source, &removed, &json!({"pending":pending})).unwrap();
+            let page = shelf.paired.list(&c).await.unwrap();
+            assert_eq!(page["books"][0]["id"], key);
+            assert_eq!(
+                read_state(db, &source, &removed).unwrap()["pending"],
+                pending
+            );
+        }
+        save(db, &source, &removed, &json!({})).unwrap();
         assert_eq!(page["books"][0]["got"], 0);
         assert_eq!(fs::read(audio).unwrap(), wav);
         download(&c, &server, &key, &mut None).await.unwrap();
