@@ -211,14 +211,32 @@ pub(super) fn apply_patch(
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 // Resolve the local pin through Core even when the paired host is offline.
 pub(super) async fn source(ctx: &Ctx) -> Result<String, ApiError> {
-    match ctx.ask("server", "catalog_source", json!({})).await {
-        Outcome::Ok(Value::String(id))
-            if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) =>
-        {
-            Ok(id)
-        }
-        Outcome::Error(e) => Err(e),
-        _ => Err(failed()),
+    source_scope(ctx).await.map(|(source, _)| source)
+}
+
+pub(super) async fn source_scope(ctx: &Ctx) -> Result<(String, Option<String>), ApiError> {
+    let (id, scope) = match ctx
+        .ask("server", "catalog_source", json!({"with_scope":true}))
+        .await
+    {
+        Outcome::Ok(Value::String(id)) => (id, None),
+        Outcome::Ok(v) => (
+            v["source"].as_str().ok_or_else(failed)?.to_owned(),
+            Some(
+                v["scope"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(failed)?
+                    .to_owned(),
+            ),
+        ),
+        Outcome::Error(e) => return Err(e),
+        _ => return Err(failed()),
+    };
+    if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok((id, scope))
+    } else {
+        Err(failed())
     }
 }
 

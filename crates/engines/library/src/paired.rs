@@ -497,7 +497,13 @@ impl Paired {
 
 impl LibraryEngine {
     pub(super) async fn sync_now(&mut self, ctx: &Ctx) -> Result<(String, Value), ApiError> {
-        let source = catalog::source(ctx).await?;
+        // A manual sync can arrive before the server's startup attach retry.
+        let (source, scope) = catalog::source_scope(ctx).await?;
+        if let Some(scope) = scope
+            && scope != self.catalog_scope
+        {
+            self.attach(ctx, json!({"scope":scope}))?;
+        }
         let path = ctx.data_dir().join(format!("catalog-{source}.json"));
         if source == self.paired.source
             && !self.catalog_denied

@@ -1427,6 +1427,10 @@ impl Server {
             let peer = self.peer.as_ref().ok_or_else(denied)?;
             let source = format!("{:x}", Sha256::digest(peer.certificate.as_bytes()));
             if m == "catalog_source" {
+                if p["with_scope"] == true {
+                    let scope = self.mirror.scope.as_deref().ok_or_else(denied)?;
+                    return Ok(json!({"source":source,"scope":scope}));
+                }
                 return Ok(json!(source));
             }
             if p["source"] != source {
