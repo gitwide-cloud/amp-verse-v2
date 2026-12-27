@@ -128,7 +128,7 @@ async fn start_inner(
         .await
         .map_err(|_| io::Error::other("Podcasts failed to start"))?;
     #[cfg(feature = "lite")]
-    core.install(|| amp_skins::Skins)
+    core.install(amp_skins::Skins::default)
         .await
         .map_err(|_| io::Error::other("Skins engine failed to start"))?;
     #[cfg(feature = "lite")]

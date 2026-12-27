@@ -7,7 +7,7 @@ export type Repeat = 'off' | 'all' | 'one'
 interface State { state: Status, song: string | null, queue_index: number | null, shuffle?: boolean, repeat?: Repeat, repeat_all_available?: boolean }
 interface Position { seconds: number, duration: number }
 interface Queue { ids: string[], start: number | null }
-export interface NowPlaying { id: string, title: string, artist: string, art: string | null, kind: 'song' | 'episode' | 'book' }
+export interface NowPlaying { id: string, title: string, artist: string, art: string | null, kind: 'song' | 'episode' | 'book', showId?: string }
 
 class PlayerStore {
   status: Status = $state('stopped')

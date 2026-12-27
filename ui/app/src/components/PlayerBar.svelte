@@ -78,7 +78,7 @@
   {#if desktopApp()}<button class="popout" aria-label="Open the mini player" title="Mini player" onclick={() => openPlayerWindow('mini').catch(() => {})}>⧉</button>{/if}
   </div>
   <div class="thin" style:width="{pct}%" aria-hidden="true"></div>
-  {#if player.song?.startsWith('book:')}<div class="book-row"><BookNotes /></div>{/if}
+  {#if player.song?.startsWith('book:') || player.now?.kind === 'episode'}<div class="book-row"><BookNotes /></div>{/if}
 </section>
 
 <style>

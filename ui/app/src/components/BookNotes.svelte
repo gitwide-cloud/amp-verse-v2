@@ -1,14 +1,24 @@
 <script lang="ts">
+  import { podcastMarks, savePodcastMark, type PodcastMark } from '../lib/podcastNotes'
   import { Dialog } from '@amp/kit'
   import { call } from '../lib/engine'
   import { clock, player } from '../lib/player.svelte'
 
   type Mark = { id: string, at: number, note: string, quote: string, created: number }
   let { bookId, seconds, onsave }: { bookId?: string, seconds?: number, onsave?: (mark: Mark) => void } = $props()
-  const id = $derived(bookId ?? (player.song?.startsWith('book:') ? player.song.slice(5) : ''))
+  const episode = $derived(!bookId && player.now?.kind === 'episode' && player.now.id === player.song ? player.now : null)
+  const id = $derived(bookId ?? episode?.id ?? (player.song?.startsWith('book:') ? player.song.slice(5) : ''))
+  let podcast = $state(false)
+  let showId = $state<string>()
+  let loading = $state(false)
+  function capture() {
+    source = id
+    podcast = !!episode
+    showId = episode?.showId
+  }
   let source = $state('')
-  let marks = $state<Mark[]>([])
-  let draft = $state<{ at: number, label: string, comment: string, original?: Mark } | null>(null)
+  let marks = $state<PodcastMark[]>([])
+  let draft = $state<{ at: number, label: string, comment: string, original?: PodcastMark } | null>(null)
   let busy = $state(false)
   let error = $state('')
   let request = 0
@@ -19,21 +29,24 @@
     draft = null
     error = ''
   }
-  function edit(mark?: Mark) {
-    source = source || id
+  function edit(mark?: PodcastMark) {
+    if (!source) capture()
     const [label, ...rest] = (mark?.note ?? '').split('\n')
     draft = { at: mark?.at ?? Math.max(0, seconds ?? player.seconds), label, comment: rest.join('\n'), original: mark }
     error = ''
   }
   async function notes() {
     const current = ++request
-    source = id
+    capture()
+    loading = true
     marks = []
     error = ''
     try {
-      const data = await call<{ bookmarks: Mark[] }>('bookshelf', 'get', { id })
-      if (request === current) marks = data.bookmarks ?? []
+      const rows = podcast ? await podcastMarks(source, showId)
+        : (await call<{ bookmarks: Mark[] }>('bookshelf', 'get', { id: source })).bookmarks
+      if (request === current) marks = rows ?? []
     } catch (e) { if (request === current) error = (e as Error).message }
+    finally { if (request === current) loading = false }
   }
   async function save() {
     if (!draft || busy) return
@@ -44,9 +57,12 @@
     error = ''
     try {
       const { original, at } = draft
-      if (original) await call('bookshelf', 'update_bookmark', { id: source, bookmark: original.id, note })
-      const mark = original ? { ...original, note } : await call<Mark>('bookshelf', 'bookmark', { id: source, at, note })
-      onsave?.(mark)
+      if (podcast) await savePodcastMark(source, showId, at, note, original)
+      else if (original) await call('bookshelf', 'update_bookmark', { id: source, bookmark: original.id, note })
+      else {
+        const mark = await call<Mark>('bookshelf', 'bookmark', { id: source, at, note })
+        onsave?.(mark)
+      }
       source = ''
       draft = null
     } catch (e) { error = (e as Error).message }
@@ -71,7 +87,7 @@
     {#each marks as mark (mark.id)}
       <button class="entry" onclick={() => edit(mark)}>{clock(mark.at)} · {mark.note?.split('\n')[0] || 'Bookmark'}</button>
     {:else}
-      {#if !error}<p>No bookmarks yet.</p>{/if}
+      {#if loading}<p role="status">Loading notes…</p>{:else if !error}<p>No bookmarks yet.</p>{/if}
     {/each}
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}

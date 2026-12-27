@@ -44,6 +44,18 @@ pub async fn request_media_permission(app: AppHandle) -> String {
 }
 
 #[tauri::command]
+pub async fn pick_addon(window: tauri::WebviewWindow) -> Result<bool, &'static str> {
+    if window.label() != "main" {
+        return Err("Open Add-ons in the main app.");
+    }
+    window
+        .state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<bool>("pickAddon", json!({}))
+        .await
+        .map_err(|_| "Choose a newer Android add-on APK signed by AMP Verse. Desktop .ampaddon packages cannot run on this phone.")
+}
+
+#[tauri::command]
 pub async fn pick_source(
     app: AppHandle,
     folder: Option<bool>,

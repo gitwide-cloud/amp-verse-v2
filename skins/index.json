@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "skins": [
+    {
+      "id": "aces-united-light",
+      "name": "Aces United Light",
+      "author": "Aces United",
+      "version": "1.0.0",
+      "description": "Dodger blue and white on white pages, for projectors, with the AU logo.",
+      "size": 264368,
+      "sha256": "6d6c18f11e24e4e6782bc151a883c174db84eba8f4902fe1769fcc8db4d3054b"
+    },
+    {
+      "id": "aces-united",
+      "name": "Aces United",
+      "author": "Aces United",
+      "version": "1.0.0",
+      "description": "Dodger blue and white on deep blue, with the AU logo.",
+      "size": 264602,
+      "sha256": "a98376aba72a78c7006ae182c102a1f4eb28bd69d0774254481e7b61226c5b7e"
+    }
+  ]
+}

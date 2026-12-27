@@ -13,8 +13,27 @@
   let toast = $state(toastOn())
 
   const looks = [{ id: SYSTEM, name: 'Follow the system', about: 'Modern black at night, Light by day.' }, ...BUILT_IN]
+  let skinPicker: HTMLInputElement | undefined
   let importing = $state(false)
-  let importPath = $state('')
+  import { gallery, getPackage, installSkin, type Entry } from '../lib/skinGallery'
+  let picked = $state<File | null>(null)
+  let browsing = $state(false)
+  let packages = $state<Entry[]>([])
+  let working = $state(false)
+
+  async function openSkins(browse: boolean) {
+    if (working) return
+    importReport = []
+    picked = null
+    browsing = browse
+    importing = true
+    if (!browse) return
+    working = true
+    packages = []
+    try { packages = await gallery() }
+    catch (e) { importReport = [{ file: '', level: 'error', message: (e as Error).message }] }
+    finally { working = false }
+  }
   let importReport: { file: string, line?: number, level: string, message: string }[] = $state([])
   let removing: SkinInfo | null = $state(null)
   let outputs: string[] = $state([])
@@ -86,16 +105,18 @@
     void configure('status')
     void call<Schedule>('library', 'scan_schedule').then(value => { schedule = value }).catch(() => {})
   })
-  async function importSkin() {
+  async function importSkin(entry?: Entry) {
+    if (working || (!entry && !picked)) return
+    working = true
     importReport = []
     try {
-      const r = await call<{ skin: SkinInfo, report: typeof importReport }>('skins', 'import', { path: importPath.trim() })
+      const r = await installSkin(entry ? await getPackage(entry) : picked!)
       importReport = r.report; await skin.load(); await skin.choose(r.skin.id); note = `${r.skin.name} is on.`
       if (!r.report.some(l => l.level !== 'note')) importing = false
     } catch (e) {
       const err = e as Error & { details?: { report?: typeof importReport } }
       importReport = err.details?.report ?? [{ file: '', level: 'error', message: err.message }]
-    }
+    } finally { working = false }
   }
 
   async function act(fn: () => Promise<unknown>, done = '') {
@@ -127,8 +148,8 @@
       {/each}
     </div>
     <div class="row">
-      <button class="amp-btn small" disabled={!skin.engine} onclick={() => { importPath = ''; importReport = []; importing = true }}>Import skin (.ampskin or .wsz)…</button>
-      <a class="amp-btn small" href="#/addons">Get more skins</a>
+      <button class="amp-btn small" onclick={() => openSkins(false)}>Import skin (.ampskin or .wsz)…</button>
+      <button class="amp-btn small" onclick={() => openSkins(true)}>Get more skins</button>
       <a class="amp-btn small ghost" href="https://github.com/gitwide-cloud/amp-verse-v2/blob/main/docs/SKIN_BUILDER.md" target="_blank" rel="noopener noreferrer">Make your own (guide) ↗</a>
       {#if skin.installed.some(s => s.id === skin.chosen)}
         <button class="amp-btn small ghost" onclick={() => (removing = skin.installed.find(s => s.id === skin.chosen) ?? null)}>Remove this skin…</button>
@@ -144,7 +165,7 @@
         <p class="amp-help">Match how you move around your phone, so the player bar sits just above the back, home and recents buttons, or the swipe bar.</p>
       </div>
     {/if}
-    <p class="amp-help">{skin.engine ? 'Skins only change how AMP Verse looks. They can\'t run code, so any skin is safe to try. Winamp 2 classic skins (.wsz) work too.' : 'Importing skins arrives with the next update. The built-in looks work now.'}</p>
+    <p class="amp-help">Choose a skin from GitHub or browse your files. You can switch back to a built-in look at any time.</p>
   </section>
 
   <section aria-labelledby="s-music">
@@ -227,14 +248,30 @@
 </main>
 
 
-<Dialog open={importing} title="Import a skin" onclose={() => (importing = false)}>
-  <label class="amp-help" for="skin-path">Path to an .ampskin or a Winamp classic .wsz file</label>
-  <input id="skin-path" class="amp-field" placeholder="C:\\Users\\you\\Downloads\\cool-skin.wsz" bind:value={importPath} onkeydown={e => e.key === 'Enter' && importSkin()} />
+<Dialog open={importing} title={browsing ? 'Skin library' : 'Import a skin'} onclose={() => (importing = false)}>
+  {#if browsing}
+    <p class="amp-help">From the AMP Verse library on GitHub</p>
+    {#each packages as entry}
+      <div class="skin-entry">
+        <b>{entry.name}</b> · {entry.author} · v{entry.version}
+        <p>{entry.description}</p>
+        <button class="amp-btn small" disabled={working} onclick={() => importSkin(entry)}>Import and use {entry.name}</button>
+      </div>
+    {:else}
+      {#if !working && !importReport.length}<p>No skins published yet.</p>{/if}
+    {/each}
+    {#if importReport.length}<button class="amp-btn" disabled={working} onclick={() => openSkins(true)}>Try again</button>{/if}
+  {:else}
+    <input type="file" hidden bind:this={skinPicker} accept={android ? undefined : '.ampskin,.wsz'} onchange={e => { picked = e.currentTarget.files?.[0] ?? null; importReport = [] }} />
+    <button class="amp-btn" disabled={working} onclick={() => skinPicker?.click()}>Browse for a skin…</button>
+    <p>{picked?.name ?? 'Choose an .ampskin or Winamp classic .wsz file.'}</p>
+  {/if}
+  {#if working}<p role="status">{browsing && !packages.length ? 'Loading skins…' : 'Checking and applying skin…'}</p>{/if}
   {#if importReport.length}
     <ul class="report">{#each importReport as l}<li class={l.level}><b>{l.level === 'error' ? 'Problem' : l.level === 'removed' ? 'Removed' : 'Note'}</b> {l.file}{l.line ? `:${l.line}` : ''} {l.message}</li>{/each}</ul>
   {/if}
   {#snippet actions()}<button class="amp-btn" onclick={() => (importing = false)}>Close</button>
-    <button class="amp-btn primary" disabled={!importPath.trim()} onclick={importSkin}>Import and use</button>{/snippet}
+    {#if !browsing}<button class="amp-btn primary" disabled={working || !picked} onclick={() => importSkin()}>Import and use</button>{/if}{/snippet}
 </Dialog>
 <Dialog open={!!removing} title="Remove skin" onclose={() => (removing = null)}>
   <p>Remove <b>{removing?.name}</b>? AMP Verse switches back to Modern black.</p>
@@ -243,6 +280,7 @@
 </Dialog>
 
 <style>
+  .skin-entry { border-top: 1px solid var(--amp-line); padding: 12px 0; }
   .navpick { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--amp-line); }
   .navl { font-weight: 700; font-size: 14px; }
   .screen { flex: 1 1 600px; min-width: 0; max-width: 760px; padding: 20px; display: flex; flex-direction: column; gap: 16px; }

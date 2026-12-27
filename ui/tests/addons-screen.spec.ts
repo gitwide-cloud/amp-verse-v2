@@ -67,3 +67,37 @@ test('An installed add-on shows its panel; Updates lists the app and add-on upda
   await expect(page.getByRole('button', { name: 'Download and install' })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Add-on updates' }).getByText('Lyrics 0.6.1')).toBeVisible()
 })
+
+test('Browse checks the selected add-on in chunks before offering to install it', async ({ page }) => {
+  const offsets: number[] = []
+  const actions: string[] = []
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      if (r.kind !== 'request' || r.engine !== 'addons') return server.send(m)
+      const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.method === 'list') return reply([])
+      actions.push(r.method)
+      if (r.method === 'upload_package') {
+        offsets.push(r.params.offset)
+        return reply(r.params.upload === 'part' ? { upload: 'part', path: 'checked.ampaddon' } : { upload: 'part' })
+      }
+      if (r.method === 'inspect' && r.params.path === 'checked.ampaddon') return reply({
+        id: 'community.test.example', name: 'Sample', version: '1.0.0', publisher: { name: 'Tester' },
+        size_bytes: 262145, warnings: [], needs: [], permissions: [], provides: ['engine'], runs_on: 'desktop',
+      })
+      server.send(m)
+    })
+    server.onMessage(m => ws.send(m))
+  })
+  await page.goto('http://127.0.0.1:18790/#/addons')
+  await page.getByRole('button', { name: 'Import add-on (.ampaddon)…' }).click()
+  await page.getByLabel('Browse for package…').setInputFiles({
+    name: 'example.ampaddon', mimeType: 'application/zip', buffer: Buffer.alloc(262145),
+  })
+  await page.getByRole('button', { name: 'Check package' }).click()
+  await expect(page.getByRole('dialog')).toContainText('Install Sample?')
+  expect(offsets).toEqual([0, 262144])
+  expect(actions).toEqual(['upload_package', 'upload_package', 'inspect'])
+})
