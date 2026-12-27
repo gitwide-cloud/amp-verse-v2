@@ -382,6 +382,31 @@ Only the following calls and events are exposed. List each target in `uses` and 
         },
         "type": "array"
       },
+      "dj_pads": {
+        "items": {
+          "items": [
+            {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "type": "array"
+      },
       "id": {
         "type": "string"
       },
@@ -411,6 +436,7 @@ Only the following calls and events are exposed. List each target in `uses` and 
     },
     "required": [
       "cues",
+      "dj_pads",
       "id",
       "path",
       "preparation",
