@@ -1,9 +1,9 @@
-<script lang="ts" generics="B extends { id: string, title: string, author: string | null, cover: string | null, duration: number, position: number, finished: boolean, locked: boolean, series_index?: number | null }">
+<script lang="ts" generics="B extends { id: string, title: string, author: string | null, cover: string | null, duration: number, position: number, finished: boolean, locked: boolean, series?: string | null, series_index?: number | null }">
   // Issue 360 "My shelf": every book is a closed spine; the selected book and its two neighbours
   // show their covers (just the selected one on a phone). Tap a spine to bring it to the centre;
   // the edges fade out and scroll with ‹ ›.
   import { coverBackground } from '../../lib/shelfCovers'
-  let { books, onopen, onresume, left }: { books: B[], onopen: (b: B) => void, onresume: (b: B) => void, left: (b: B) => string } = $props()
+  let { books, onmore, onopen, onresume, left }: { books: B[], onmore: () => void, onopen: (b: B) => void, onresume: (b: B) => void, left: (b: B) => string } = $props()
   // Issue 360 mockup: spines on both sides, so the shelf opens on the middle book.
   let center = $state(-1)
   $effect(() => { if (center < 0 && books.length) center = Math.floor(books.length / 2) })
@@ -22,9 +22,24 @@
   const spineH = (b: B) => 148 + (Math.abs(hash(b.id)) % 46)
   const spineW = (b: B) => 22 + Math.min(18, Math.round(b.duration / 3600) * 2) + (Math.abs(hash(b.id) >> 3) % 6)
   function hash(s: string) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return h }
+  let start: Touch | undefined
+  function select(index: number) {
+    center = Math.max(0, Math.min(books.length - 1, index))
+    if (center + side >= books.length) onmore()
+  }
+  function swipe(e: TouchEvent) {
+    const origin = start
+    start = undefined
+    if (!origin || e.touches.length) return
+    const end = e.changedTouches[0]
+    const dx = origin.clientX - end.clientX
+    if (Math.abs(dx) < 32 || Math.abs(dx) <= Math.abs(origin.clientY - end.clientY)) return
+    e.preventDefault()
+    select(center + Math.sign(dx))
+  }
   function key(e: KeyboardEvent) {
-    if (e.key === 'ArrowRight') center = Math.min(books.length - 1, center + 1)
-    else if (e.key === 'ArrowLeft') center = Math.max(0, center - 1)
+    if (e.key === 'ArrowRight') select(center + 1)
+    else if (e.key === 'ArrowLeft') select(center - 1)
     else return
     e.preventDefault()
   }
@@ -33,7 +48,7 @@
 {#snippet bookFace(b: B, i: number)}
   {#if Math.abs(i - center) <= span}
     <div class="open" class:sel={i === center} id="book-{b.id}" role="option" aria-selected={i === center}>
-      <button class="cover" onclick={() => (i === center ? onopen(b) : (center = i))} aria-label="{b.title}{i === center ? ', open' : ''}" disabled={b.locked && i === center}
+      <button class="cover" onclick={() => (i === center ? onopen(b) : select(i))} aria-label="{b.title}{i === center ? ', open' : ''}" disabled={b.locked && i === center}
         style:background={coverBackground(b)}>
         {#if !b.cover}
           <span class="ttl">{b.title}</span>
@@ -48,16 +63,18 @@
       {/if}
     </div>
   {:else}
-    <button class="spine" class:named={!phone || Math.abs(i - center) <= 2} style:height="{spineH(b)}px" style:width="{spineW(b)}px" style:background={coverBackground({ id: b.id })}
-      role="option" aria-selected="false" aria-label={b.title} onclick={() => (center = i)}>
+    <button class="spine" class:named={!phone || Math.abs(i - center) <= 2} style:height="{spineH(b)}px" style:width="{spineW(b)}px" style:background={coverBackground({ id: b.id, series: b.series })}
+      role="option" aria-selected="false" aria-label={b.title} onclick={() => select(i)}>
       <span>{b.title}</span>
       {#if b.series_index != null}<small>{b.series_index}</small>{/if}
     </button>
   {/if}
 {/snippet}
 
-<div class="shelfrow" role="listbox" tabindex="0" aria-label="My shelf" aria-activedescendant={books[center] ? `book-${books[center].id}` : undefined} onkeydown={key}>
-  <button class="edge l" aria-label="Scroll left" disabled={center === 0} onclick={() => (center = Math.max(0, center - (span * 2 + 1)))}>‹</button>
+<div class="shelfrow" role="listbox" tabindex="0" aria-label="My shelf" aria-activedescendant={books[center] ? `book-${books[center].id}` : undefined} onkeydown={key}
+  ontouchstart={e => { start = e.touches.length === 1 ? e.touches[0] : undefined }}
+  ontouchend={swipe}>
+  <button class="edge l" aria-label="Scroll left" disabled={center === 0} onclick={() => select(center - 1)}>‹</button>
   {#if books[center]}
     <div class="flank before">
       {#each books.slice(from, center) as b, k (b.id)}{@render bookFace(b, from + k)}{/each}
@@ -67,11 +84,11 @@
       {#each books.slice(center + 1, to) as b, k (b.id)}{@render bookFace(b, center + 1 + k)}{/each}
     </div>
   {/if}
-  <button class="edge r" aria-label="Scroll right" disabled={center >= books.length - 1} onclick={() => (center = Math.min(books.length - 1, center + (span * 2 + 1)))}>›</button>
+  <button class="edge r" aria-label="Scroll right" disabled={center >= books.length - 1} onclick={() => select(center + 1)}>›</button>
 </div>
 
 <style>
-  .shelfrow { position: relative; display: flex; align-items: flex-end; padding: 12px 0 0; outline: none; isolation: isolate; }
+  .shelfrow { touch-action: pan-y pinch-zoom; position: relative; display: flex; align-items: flex-end; padding: 12px 0 0; outline: none; isolation: isolate; }
   .shelfrow:focus-visible { box-shadow: inset 0 0 0 2px var(--amp-accent); border-radius: 10px; }
   .flank { flex: 1; display: flex; align-items: flex-end; gap: 3px; min-width: 0; overflow: clip; padding-top: 4px; }
   .before { justify-content: flex-end; mask-image: linear-gradient(to right, transparent, black 16%); }
@@ -82,9 +99,9 @@
   .spine:hover { filter: brightness(1.2); }
   .open { flex: none; position: relative; margin: 0 6px; }
   .cover { width: clamp(88px, 10vw, 128px); aspect-ratio: 2 / 3; border-radius: 5px; border: 0; padding: 12px 10px; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; gap: 4px; text-align: left; box-shadow: inset 4px 0 rgb(0 0 0 / .18); color: var(--shelf-ink); }
-  .sel .cover { width: clamp(150px, 13vw, 172px); aspect-ratio: 3 / 4; box-shadow: inset 0 0 0 1.5px var(--amp-accent), inset 6px 0 rgb(0 0 0 / .15); }
+  .sel .cover { width: clamp(150px, 13vw, 172px); aspect-ratio: 172 / 236; box-shadow: inset 0 0 0 1.5px var(--amp-accent), inset 6px 0 rgb(0 0 0 / .15); }
   .ttl { font: 700 16px/1.13 'Libre Baskerville', Georgia, serif; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
-  .sel .ttl { font-size: 22px; }
+  .sel .ttl { font-size: clamp(22px, 2vw, 28px); }
   .au { font: 800 10px var(--amp-font); letter-spacing: .08em; text-transform: uppercase; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .raised { margin-bottom: 54px; }
   .done { position: absolute; top: 4px; right: 4px; padding: 1px 5px; border-radius: 3px; background: var(--amp-ok); color: var(--amp-on-accent); font: 800 10px var(--amp-font); }
@@ -94,7 +111,7 @@
   .edge.l { left: -8px; } .edge.r { right: -8px; }
   .edge:disabled { opacity: .3; cursor: default; }
   @media (max-width: 720px) {
-    .sel .cover { width: clamp(108px, 31vw, 140px); height: 182px; }
+    .sel .cover { width: clamp(108px, 31vw, 140px); height: 184px; }
     .sel .ttl { font-size: 17px; }
     .au { display: none; }
     .spine { max-height: 166px; max-width: 28px; }
