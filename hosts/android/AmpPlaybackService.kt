@@ -274,14 +274,14 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     if(!wake.isHeld) wake.acquire()
                     wifi?.let { if(!it.isHeld) it.acquire() }
                 } else {
-                    releaseLocks()
+                    if (status != "stopped") releaseLocks()
                     if(status!="paused") interruption.cancel()
                     if(status=="paused" && interruption.paused()) {
                         transport(1,0,false)
                     } else if(!interruption.pending()) {
                         abandon()
                     }
-                    if(!interruption.pending()) handler.postDelayed(expire,600000L)
+                    if(!interruption.pending()) handler.postDelayed(expire, PlaybackStart.idleDelayMs(status))
                 }
             }
             "player.position" -> {
@@ -309,9 +309,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         }
         metadata()
         session.setPlaybackState(state(status,position,mix,book,rate))
-        if(status=="stopped" && topic=="player.state") {
-            stopSelf()
-        } else startForeground(ID,notification())
+        startForeground(ID,notification())
     }
 
     private fun metadata(){

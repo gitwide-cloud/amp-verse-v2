@@ -43,9 +43,7 @@ fn invalid() -> io::Error {
 // EOF read of the same song and variant under the current profile.
 pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value, ApiError> {
     let song = p["song"].as_str().ok_or_else(bad)?;
-    let mut reader = Reader::new(ctx, song, cache.clone())?;
-    reader.offset = p["offset"].as_u64().ok_or_else(bad)?;
-    reader.window = CHUNK;
+    let offset = p["offset"].as_u64().ok_or_else(bad)?;
     let denied = || {
         ApiError::new(
             ErrorCode::Denied,
@@ -56,10 +54,16 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
         Outcome::Ok(v) if v.as_str().is_some_and(|s| !s.is_empty()) => v,
         _ => return Err(denied()),
     };
-    if reader.offset != 0 {
-        if p["scope"] != scope {
-            return Err(denied());
-        }
+    if offset != 0 && p["scope"] != scope {
+        return Err(denied());
+    }
+    if p["local"] == true {
+        return local_dj_audio(ctx, song, offset, scope, &p).await;
+    }
+    let mut reader = Reader::new(ctx, song, cache.clone())?;
+    reader.offset = offset;
+    reader.window = CHUNK;
+    if offset != 0 {
         reader.length = p["length"]
             .as_u64()
             .filter(|n| *n >= reader.offset)
@@ -103,6 +107,51 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
     }
     reply["scope"] = scope;
     Ok(reply)
+}
+
+// The service supplies only an ID. Recheck Library access on every range, including EOF.
+async fn local_dj_audio(
+    ctx: &Ctx,
+    song: &str,
+    offset: u64,
+    scope: Value,
+    p: &Value,
+) -> Result<Value, ApiError> {
+    let offline = song.starts_with("server:");
+    let method = if offline { "download_path" } else { "song" };
+    let row = match ctx.ask("library", method, json!({"id":song})).await {
+        Outcome::Ok(row) => row,
+        Outcome::Error(e) => return Err(e),
+    };
+    let path = if offline { &row } else { &row["path"] };
+    let path = path
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(failed)?
+        .to_owned();
+    let expected = (p["variant"].clone(), p["length"].clone());
+    tokio::task::spawn_blocking(move || {
+        let mut file = std::fs::File::open(path).map_err(|_| failed())?;
+        let meta = file.metadata().map_err(|_| failed())?;
+        let length = meta.len();
+        let modified = meta.modified().map_err(|_| failed())?;
+        let variant = format!("local:{modified:?}");
+        if !meta.is_file()
+            || offset > length
+            || (offset != 0 && (expected.0 != variant || expected.1 != length))
+        {
+            return Err(failed());
+        }
+        let mut data = vec![0; (length - offset).min(CHUNK as u64) as usize];
+        file.seek(SeekFrom::Start(offset)).map_err(|_| failed())?;
+        file.read_exact(&mut data).map_err(|_| failed())?;
+        Ok(json!({
+            "offset": offset, "length": length, "variant": variant,
+            "scope": scope, "data": STANDARD.encode(data)
+        }))
+    })
+    .await
+    .map_err(|_| failed())?
 }
 
 impl Reader {
@@ -337,6 +386,57 @@ impl decode::MediaSource for Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn android_deck_ranges_read_only_library_paths_and_reauthorize_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("song");
+        let audio = vec![17u8; CHUNK + 3];
+        std::fs::write(&file, &audio).unwrap();
+        for (id, method, row) in [
+            ("local", "library.song", json!({"path":file})),
+            (
+                "server:paired:fixture",
+                "library.download_path",
+                json!(file),
+            ),
+        ] {
+            let core = Arc::new(FakeCore::default());
+            let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+            let cache = Rolling::default().shared();
+            core.replies
+                .lock()
+                .unwrap()
+                .insert("server.dj_scope".into(), Outcome::Ok(json!("adult")));
+            core.replies
+                .lock()
+                .unwrap()
+                .insert(method.into(), Outcome::Ok(row));
+            let mut p = json!({"song":id,"local":true,"offset":0,"path":"untrusted"});
+            let first = dj_audio(&ctx, cache.clone(), p.clone()).await.unwrap();
+            assert_eq!(first["data"], STANDARD.encode(&audio[..CHUNK]));
+            assert!(serde_json::to_vec(&first).unwrap().len() < 512 * 1024);
+            for k in ["scope", "variant", "length"] {
+                p[k] = first[k].clone();
+            }
+            p["offset"] = json!(CHUNK);
+            let end = dj_audio(&ctx, cache.clone(), p.clone()).await.unwrap();
+            assert_eq!(end["data"], STANDARD.encode(&audio[CHUNK..]));
+            p["offset"] = json!(audio.len());
+            assert_eq!(
+                dj_audio(&ctx, cache.clone(), p.clone()).await.unwrap()["data"],
+                ""
+            );
+            core.replies.lock().unwrap().insert(
+                method.into(),
+                Outcome::error(ErrorCode::Denied, "Restricted"),
+            );
+            assert_eq!(
+                dj_audio(&ctx, cache, p).await.unwrap_err().code,
+                ErrorCode::Denied
+            );
+        }
+    }
+
     #[tokio::test]
     async fn deck_cache_requires_active_profile_and_live_authorization() {
         let core = Arc::new(FakeCore::default());

@@ -24,8 +24,8 @@ async fn read(ctx: &Ctx, params: &Value) -> Result<Value, ApiError> {
     }
 }
 
-pub(super) async fn decode(ctx: &Ctx, song: &str) -> Result<Vec<f32>, ApiError> {
-    let mut query = json!({"song":song,"offset":0});
+pub(super) async fn decode(ctx: &Ctx, song: &str, local: bool) -> Result<Vec<f32>, ApiError> {
+    let mut query = json!({"song":song,"offset":0,"local":local});
     let mut bytes = Vec::new();
     loop {
         let part = read(ctx, &query).await?;
@@ -35,7 +35,7 @@ pub(super) async fn decode(ctx: &Ctx, song: &str) -> Result<Vec<f32>, ApiError> 
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::Failed,
-                    "Save large tracks offline before loading them in DJ.",
+                    "This track exceeds the DJ transfer limit of 64 MiB.",
                 )
             })?;
         if bytes.is_empty() {
@@ -129,11 +129,11 @@ mod tests {
             )
         };
         assert_eq!(
-            decode(&ctx(false), &song).await.unwrap(),
+            decode(&ctx(false), &song, false).await.unwrap(),
             amp_pcm::decode(file.path()).unwrap()
         );
         assert_eq!(
-            decode(&ctx(true), &song).await.unwrap_err().code,
+            decode(&ctx(true), &song, false).await.unwrap_err().code,
             ErrorCode::Denied
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);

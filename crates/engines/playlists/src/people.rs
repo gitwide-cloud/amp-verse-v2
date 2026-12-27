@@ -8,7 +8,8 @@ fn denied() -> ApiError {
     )
 }
 pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
-    if !matches!(req.origin, Origin::LocalUi) {
+    // Only the scoped DJ dispatch can enter here with get.
+    if req.method != "get" && !matches!(req.origin, Origin::LocalUi) {
         return Err(denied());
     }
     let p = &req.params;
@@ -84,6 +85,9 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
             ErrorCode::NotFound,
             "No songs from this list are available on the server yet.",
         ));
+    }
+    if req.method == "get" {
+        return Ok(json!({"playlist":item, "song_ids":songs}));
     }
     if copy {
         return crates::copy_shared(

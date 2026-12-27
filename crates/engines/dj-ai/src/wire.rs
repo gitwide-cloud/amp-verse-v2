@@ -7,6 +7,8 @@ pub struct Start {
     pub energy_style: String,
     #[ts(optional)]
     pub source_type: Option<String>,
+    #[ts(optional)]
+    pub as_profile: Option<String>,
 }
 #[derive(Deserialize, TS)]
 pub struct AddRequest {

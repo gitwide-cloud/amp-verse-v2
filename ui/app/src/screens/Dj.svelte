@@ -49,6 +49,7 @@
     dj.restoreOutputs()
     call<Summary[]>('playlists', 'list').then(l => {
       lists = l
+      if (dj.backup) return
       const source = l.find(x => x.id === dj.prefs.playlist) ?? l.find(x => /demo/i.test(x.name)) ?? l[0]
       if (source) dj.selectSource(source)
       else dj.setPrefs({ playlist: '', sourceType: undefined })
@@ -156,7 +157,8 @@
 <Dialog open={vibe} title="Vibe" onclose={() => (vibe = false)} width={520}>
   <label class="field"><span>Playlist DJ⚡Ai mixes</span>
     <select value={dj.prefs.playlist} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
-      {#if !lists.length}<option value="">No playlists yet</option>{/if}
+      {#if dj.backup}<option value={dj.prefs.playlist}>{dj.backup.name}</option>
+      {:else if !lists.length}<option value="">No playlists yet</option>{/if}
       {#each lists as l}<option value={l.id}>{l.name}{l.smart ? ' (smart)' : ''}</option>{/each}
     </select>
   </label>

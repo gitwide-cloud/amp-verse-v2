@@ -734,7 +734,11 @@ async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Valu
     } else {
         None
     };
-    let mut result = dispatch_inner(engine, req, ctx).await?;
+    let mut result = if scope && !req.params["as_profile"].is_null() {
+        people::use_shared(ctx, &req).await?
+    } else {
+        dispatch_inner(engine, req, ctx).await?
+    };
     if scope && let Ok(owner) = ask(ctx, "server", "dj_scope", json!({})).await {
         result["dj_scope"] = owner;
     }
