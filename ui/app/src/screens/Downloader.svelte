@@ -435,27 +435,21 @@
             {@const p = playlist}
             <section class="panel pl" aria-label="Playlist {p.title}">
               <div class="plhead">
-                {#if p.art}<img class="plart" src={p.art} alt="" />{:else}<span class="plart grad" aria-hidden="true"></span>{/if}
+                {#if p.art}<img class="plart" src={p.art} alt="" />{:else}<span class="plart wire" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
                 <div class="titles">
-                  <span class="amp-label">Playlist from {p.provider}</span>
+                  <span class="pltag">// Playlist from {p.provider}</span>
                   <h2>{p.title}</h2>
-                  <span class="meta">{counts.all} songs · {total}</span>
-                  <div class="stack" aria-hidden="true">
-                    <span class="have" style:flex={counts.have}></span><span class="check" style:flex={counts.check}></span><span class="miss" style:flex={counts.missing}></span>
-                  </div>
-                  <span class="meta"><b class="okt">{counts.have}</b> in your library · <b class="warnt">{counts.check}</b> to check · <b class="badt">{counts.missing}</b> missing</span>
+                  <span class="plmeta">{counts.all} songs · {total} · {counts.have + counts.check} found · {counts.missing} missing</span>
                 </div>
                 <div class="placts">
-                  <button class="amp-btn" onclick={importPlaylist}>Import playlist</button>
-                  <button class="amp-btn get" disabled={!counts.missing} onclick={downloadMissing}>Download {counts.missing} missing</button>
+                  <button class="dbtn" onclick={importPlaylist} title="Makes this playlist in AMP Verse with the songs you have. Missing songs fill in as they download.">↓ Import playlist</button>
+                  <button class="dbtn go" disabled={!counts.missing} onclick={downloadMissing}>↓ Download {counts.missing} missing</button>
                 </div>
               </div>
-              <p class="fine">Import makes this playlist in AMP Verse with the songs you have. Missing songs stay in it as red slots and fill in as they download.</p>
-              <div class="filters">
-                <Chip selected={filter === 'all'} onclick={() => (filter = 'all')}>All · {counts.all}</Chip>
-                <Chip selected={filter === 'missing'} onclick={() => (filter = 'missing')}>Missing · {counts.missing}</Chip>
-                <Chip selected={filter === 'check'} onclick={() => (filter = 'check')}>To check · {counts.check}</Chip>
-                <Chip selected={filter === 'have'} onclick={() => (filter = 'have')}>In library · {counts.have}</Chip>
+              <div class="ftabs" role="tablist" aria-label="Show">
+                {#each [['all', 'All', counts.all], ['missing', 'Missing', counts.missing], ['check', 'To check', counts.check], ['have', 'In library', counts.have]] as const as [id, name, n]}
+                  <button role="tab" aria-selected={filter === id} class:on={filter === id} onclick={() => (filter = id)}>{name} {n}</button>
+                {/each}
               </div>
               <ol class="tracks">
                 {#each shown as t, i (t.item)}
@@ -464,11 +458,11 @@
                     <span class="tile" style:background={tileColor(t.item)} aria-hidden="true"></span>
                     <div class="txt"><b>{t.title}</b><span class="meta">{t.artist}</span></div>
                     <span class="len">{length(t.seconds)}</span>
-                    <span class="st">{trackState(t)?.tone === 'done' && t.library.status === 'missing' ? 'Downloaded · analysing' : t.library.status === 'have' ? 'In your library' : t.library.status === 'check' ? `You have “${t.library.title ?? 'a version'}”` : 'Missing from your library'}</span>
+                    <span class="st" title={t.library.status === 'check' ? `You have “${t.library.title ?? 'a version'}”` : undefined}><i aria-hidden="true">●</i> {trackState(t)?.tone === 'done' && t.library.status === 'missing' ? 'Downloaded' : t.library.status === 'have' ? 'In library' : t.library.status === 'check' ? 'To check' : 'Missing'}</span>
                     <span class="acts">
                       {#if trackState(t)}{@const st = trackState(t)!}<span class="meta tstate {st.tone}">{st.text}</span>{#if st.tone === 'fail'}<button class="amp-btn small" onclick={() => retry(t)}>Retry</button>{/if}
-                      {:else if t.library.status === 'missing'}<button class="amp-btn small get" onclick={() => download(t.item, t.title)}>Download</button>
-                      {:else if t.library.status === 'check'}<button class="amp-btn small same" onclick={() => same(t)}>Same</button><button class="amp-btn small" onclick={() => download(t.item, t.title)}>Get</button>{/if}
+                      {:else if t.library.status === 'missing'}<button class="rbtn miss" onclick={() => download(t.item, t.title)}>↓ Download</button>
+                      {:else if t.library.status === 'check'}<button class="rbtn ok" onclick={() => same(t)} title="It's the same song as the one you have">Same</button><button class="rbtn chk" onclick={() => download(t.item, t.title)}>⟳ Get</button>{:else}<span class="dash">—</span>{/if}
                     </span>
                   </li>
                 {/each}
@@ -581,7 +575,7 @@
           {/if}
         </section>
 
-        {#if recent.length}
+        {#if recent.length && false}
           <section class="panel" aria-labelledby="rl">
             <span class="amp-label" id="rl">Recent links</span>
             <ul class="recent">
@@ -681,12 +675,44 @@
 </Dialog>
 
 <style>
+  /* Issue 360 Downloader mockup: body. */
+  .plart.wire { position: relative; width: 96px; height: 96px; border: 1px solid var(--dl-green, var(--amp-ok)); background: color-mix(in srgb, var(--amp-deck-b) 10%, transparent); display: block; box-shadow: inset 0 0 18px color-mix(in srgb, var(--amp-deck-b) 30%, transparent); }
+  .plart.wire i { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--amp-deck-b) 60%, transparent); }
+  .plart.wire i:nth-child(1) { left: 33%; } .plart.wire i:nth-child(2) { left: 50%; } .plart.wire i:nth-child(3) { left: 66%; }
+  .pltag { font-family: var(--dl-mono, ui-monospace, monospace); font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--dl-green, var(--amp-ok)); }
+  .plmeta { font-family: var(--dl-mono, ui-monospace, monospace); font-size: 12px; letter-spacing: .5px; text-transform: uppercase; color: var(--amp-text-soft); }
+  .placts { display: flex; flex-direction: column; gap: 8px; min-width: 220px; }
+  .dbtn { height: 36px; border-radius: 6px; border: 1px solid var(--amp-deck-b); background: transparent; color: var(--amp-deck-b); font-family: var(--dl-mono, ui-monospace, monospace); font-size: 12px; letter-spacing: 1px; text-transform: uppercase; cursor: pointer; }
+  .dbtn.go { border: 0; height: 40px; background: var(--dl-green, var(--amp-ok)); color: var(--amp-on-accent); font-weight: 800; }
+  .dbtn:disabled { opacity: .5; cursor: default; }
+  .ftabs { display: flex; gap: 0; border-bottom: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 25%, transparent); margin-top: 6px; }
+  .ftabs button { height: 32px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--amp-text-soft); font-family: var(--dl-mono, ui-monospace, monospace); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; cursor: pointer; }
+  .ftabs button.on { color: var(--dl-green, var(--amp-ok)); border-bottom-color: currentColor; }
+  .tracks { border: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 20%, transparent); border-radius: 8px; overflow: hidden; }
+  .tracks li { background: transparent !important; border-left: 0 !important; border-radius: 0 !important; border-bottom: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 12%, transparent); }
+  .tracks li b { color: var(--amp-text) !important; }
+  .st { font-family: var(--dl-mono, ui-monospace, monospace); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--amp-text-soft); }
+  .st i { font-style: normal; }
+  .have .st i, .have .st { color: var(--dl-green, var(--amp-ok)); }
+  .missing .st i, .missing .st { color: var(--amp-danger); }
+  .check .st i, .check .st { color: var(--amp-warn); }
+  .rbtn { height: 28px; padding: 0 12px; border-radius: 5px; background: transparent; font-family: var(--dl-mono, ui-monospace, monospace); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; cursor: pointer; }
+  .rbtn.miss { border: 1px solid var(--amp-danger); color: var(--amp-danger); }
+  .rbtn.chk { border: 1px solid var(--amp-warn); color: var(--amp-warn); }
+  .rbtn.ok { border: 1px solid var(--dl-green, var(--amp-ok)); color: var(--dl-green, var(--amp-ok)); }
+  .dash { color: var(--amp-text-3); padding: 0 24px; }
+  .side { border-left: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 25%, transparent); padding-left: 14px; }
+  .side > .panel { background: transparent !important; border: 0 !important; padding: 4px 0 !important; }
+  .queue li:not(.tags) { border: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 30%, transparent); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+  .queue li.tags { border: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 30%, transparent); border-top: 0; border-radius: 0 0 8px 8px; margin: -9px 0 8px; padding: 8px 10px; }
+  .qhead h2 { font-family: var(--dl-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 1px; font-size: 14px; color: var(--dl-green, var(--amp-ok)); }
   /* Issue 360 Downloader mockup, second pass: smaller title line, underline mono tabs, segmented options in a side column. */
   .head { align-items: center; }
   .head h1 { font-size: 40px !important; }
   .tabs { gap: 0 !important; border-bottom: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 25%, transparent); }
   .tabs button { border: 0 !important; border-radius: 0 !important; background: transparent !important; border-bottom: 2px solid transparent !important; height: 34px; padding: 0 14px !important; font-size: 12px !important; }
-  .tabs button.on { border-bottom-color: currentColor !important; }
+  .tabs button.on { border-bottom-color: currentColor !important; color: var(--dl-green, var(--amp-ok)) !important; }
+  .tabs button { color: var(--amp-text-soft) !important; }
   .cnt { font-style: normal; margin-left: 6px; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font-size: 11px; }
   .side h2 { font-family: var(--dl-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 1px; font-size: 14px !important; }
   .fmts { display: inline-flex !important; flex-wrap: nowrap !important; gap: 0 !important; border: 1px solid currentColor; border-radius: 6px; overflow: hidden; }

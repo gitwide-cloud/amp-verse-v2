@@ -1,5 +1,6 @@
 <script lang="ts">
   import MeBadge from '../components/MeBadge.svelte'
+  import OutputPicker from '../components/OutputPicker.svelte'
   import ResumePlayback from '../components/ResumePlayback.svelte'
   // Podcasts, laid out like the "Podcasts" mockup: Continue cards on top, your shows as tiles on the left,
   // the chosen show's episodes on the right (Discover and Downloads open there too, from the ☰ menu).
@@ -201,11 +202,9 @@
 
 <main class="pod">
   <header class="head">
-    <div class="titles">
-      <h1>Podcasts</h1>
-      <p class="hsub">{subs.length} {subs.length === 1 ? 'show' : 'shows'}{fresh.length ? ` · ${fresh.length} new ${fresh.length === 1 ? 'episode' : 'episodes'}` : ''}</p>
-    </div>
-    <button class="amp-btn" onclick={() => { url = ''; dialog = 'url' }}>+ Add by RSS link</button>
+    <div class="titles"><h1>Podcasts</h1></div>
+    <label class="psearch"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
+      <input type="search" bind:value={query} placeholder="Search podcasts" aria-label="Search podcasts" onkeydown={e => { if (e.key === 'Enter') { goTab('discover'); void search() } }} /></label>
     <MenuButton label="Podcast options" title="Podcasts" items={topMenu} />
     <MeBadge size={30} withName />
   </header>
@@ -230,7 +229,8 @@
           <div class="sub">{hero.show?.title ?? 'Podcast'} · {date(hero.episode.date)}</div>
           <div class="hbar"><div class="bar"><span style:width="{part(hero) * 100}%"></span></div><span class="sub">{left(hero)}</span></div>
           <div class="hact"><button class="amp-btn primary" disabled={busy} onclick={() => play(hero)}>▶ Resume</button>
-            {#if hero.downloaded}<span class="where">Downloaded on this device</span>{/if}</div>
+            <span class="pon">Play on <OutputPicker /></span>
+            <span class="where">{hero.downloaded ? 'Same spot on all your devices · downloaded on this device' : 'Same spot on all your devices'}</span></div>
         </div>
       </section>
     {/if}
@@ -345,6 +345,13 @@
 </Dialog>
 
 <style>
+  /* Issue 360 Podcasts mockup: title, search and profile in one row. */
+  .head { align-items: center !important; }
+  .psearch { margin-left: auto; height: 38px; width: 300px; max-width: 40vw; border-radius: 10px; border: 1px solid var(--amp-border); display: flex; align-items: center; gap: 8px; padding: 0 12px; box-sizing: border-box; color: var(--amp-text-dim); }
+  .psearch svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  .psearch input { flex: 1; min-width: 0; border: 0; background: none; color: var(--amp-text); font: inherit; font-size: 14px; outline: none; }
+  .pon { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--amp-text-soft); }
+  @media (max-width: 720px) { .psearch { display: none; } }
   .pod { flex: 1 1 600px; min-width: 0; box-sizing: border-box; padding: 24px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
   .pod > :global(*) { flex: none; }
   .head { display: flex; align-items: flex-start; gap: 10px; }

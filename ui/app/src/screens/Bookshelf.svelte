@@ -433,9 +433,6 @@
       <MeBadge size={30} withName />
     </header>
     {#if status === 'ready'}<ResumePlayback owner="bookshelf" title={id => books.find(b => b.id === id)?.title} />{/if}
-    <div class="chips" role="tablist" aria-label="Show">
-      {#each KINDS as k (k.id)}<Chip selected={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</Chip>{/each}
-    </div>
     {#if note}<p class="amp-help" role="status">{note}</p>{/if}
 
     {#if (scan && scan.state === 'running') || running || waiting || failedJobs || (scan && scan.state === 'failed')}
@@ -457,16 +454,6 @@
       </section>
     {/if}
 
-    {#if books.length}
-      <div class="tools">
-        <label class="sort"><span class="amp-label">Sort</span>
-          <select class="amp-field" bind:value={sort} aria-label="Sort books">{#each SORTS as o (o.id)}<option value={o.id}>{o.name}</option>{/each}</select></label>
-        <Chip selected={grouped} onclick={() => (grouped = !grouped)}>Group series</Chip>
-        <span class="grow"></span>
-        <span class="dim count">{books.length.toLocaleString()} {books.length === 1 ? 'book' : 'books'}{searchable ? ` · ${searchable.toLocaleString()} searchable` : ''}</span>
-        {#if untranscribed.length}<button class="amp-btn small" onclick={() => (dialog = 'transcribe-all')}>Transcribe all…</button>{/if}
-      </div>
-    {/if}
     {#if openSeries}
       <div class="series-head"><button class="amp-btn small" onclick={() => (openSeries = null)}>‹ All books</button><b>{openSeries}</b><span class="dim">{seriesBooks.length} books</span></div>
     {/if}
@@ -502,7 +489,20 @@
 
     {#if shelfBooks.length && !openSeries}
       <section class="wood" aria-label="My shelf">
-        <h2 class="lib">My shelf</h2>
+        <div class="shelfhead"><h2 class="lib">My shelf</h2>
+      <div class="tools in">
+        <label class="sort"><span class="amp-label">Sort</span>
+          <select class="amp-field" bind:value={sort} aria-label="Sort books">{#each SORTS as o (o.id)}<option value={o.id}>{o.name}</option>{/each}</select></label>
+        <Chip selected={grouped} onclick={() => (grouped = !grouped)}>Group series</Chip>
+        <span class="grow"></span>
+        <span class="dim count">{books.length.toLocaleString()} {books.length === 1 ? 'book' : 'books'}{searchable ? ` · ${searchable.toLocaleString()} searchable` : ''}</span>
+        {#if untranscribed.length}<button class="amp-btn small" onclick={() => (dialog = 'transcribe-all')}>Transcribe all…</button>{/if}
+      </div>
+        </div>
+    <div class="chips kinds" role="tablist" aria-label="Show">
+      {#each KINDS as k (k.id)}<Chip selected={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</Chip>{/each}
+    </div>
+
         <Shelf books={shelfBooks} onopen={b => openBook(b.id)} onresume={resumeFromShelf} left={b => `${hours(left(b))} left`} />
         <div class="lip" aria-hidden="true"></div>
         <button class="allbtn" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>{showAll ? '▴' : '▾'} Show all books · {shelfBooks.length.toLocaleString()}</button>
@@ -515,8 +515,8 @@
           {#each reading as b (b.id)}
             <button class="cont" onclick={() => openBook(b.id)}>
               <span class="cover sm" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}</span>
-              <span class="t"><b>{b.title}</b><span>{hours(left(b))} left</span></span>
-              <span class="bar"><span style:width="{pct(b)}%"></span></span>
+              <span class="t"><b>{b.title}</b><span>{b.author ?? ''}</span><span class="bar"><span style:width="{pct(b)}%"></span></span><span>{hours(left(b))} left</span></span>
+              <span class="cplay" aria-hidden="true">▶</span>
             </button>
           {/each}
         </div>
@@ -762,6 +762,19 @@
 </Dialog>
 
 <style>
+  .cont { display: flex !important; align-items: center; gap: 12px; padding: 10px !important; min-width: 300px; }
+  .cont .cover.sm { width: 64px !important; height: 92px !important; border-radius: 4px !important; flex: none; font-size: 22px; }
+  .cont .t { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; text-align: left; }
+  .cont .t .bar { position: static !important; display: block; height: 4px; border-radius: 2px; background: var(--amp-raised); width: 100%; }
+  .cont .t .bar span { display: block; height: 4px; border-radius: 2px; background: var(--amp-accent); }
+  .cplay { width: 32px; height: 32px; border-radius: 50%; background: var(--amp-text); color: var(--amp-on-text); display: grid; place-items: center; font-size: 12px; flex: none; }
+  /* Issue 360 Bookshelf mockup: the kind tabs and shelf tools live in the My shelf panel. */
+  .shelfhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .shelfhead .tools.in { flex: 1; margin: 0; justify-content: flex-end; }
+  .shelfhead .tools.in .grow { display: none; }
+  .chips.kinds { display: grid !important; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0 !important; margin: 8px 0 4px; border-radius: 8px; overflow: hidden; background: color-mix(in srgb, var(--amp-bg) 40%, transparent); }
+  .chips.kinds :global(button) { border-radius: 0 !important; border: 0 !important; font-family: var(--amp-font-serif, 'Libre Baskerville', serif); }
+  .top h1.lib { font-size: 34px !important; }
   .top :global(.search), .top > :global(label) { max-width: 360px; }
   .lib { font-family: 'Libre Baskerville', Georgia, serif; font-weight: 700; margin: 0; }
   h1.lib { font-size: 38px; margin-right: auto; }
