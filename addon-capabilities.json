@@ -1357,6 +1357,7 @@
     "--amp-field",
     "--amp-font",
     "--amp-font-display",
+    "--amp-font-logo",
     "--amp-gold",
     "--amp-hold-ms",
     "--amp-info",
