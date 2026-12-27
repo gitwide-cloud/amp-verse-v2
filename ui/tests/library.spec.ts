@@ -29,6 +29,12 @@ test('library scans a temporary tone and finds it by title', async ({ page }) =>
     await page.getByRole('button', { name: 'Send' }).click()
   }
   const reply = page.getByTestId('reply')
+  // Exercise the unanalysed row deterministically, even with fast background workers.
+  await send('scan_schedule', {})
+  await expect(reply).toContainText('"analyze_new":true')
+  const schedule = JSON.parse(await reply.innerText())
+  await send('set_scan_schedule', {...schedule, analyze_new:false})
+  await expect(reply).toContainText('"analyze_new":false')
   await send('add_folder', {path})
   await expect(reply).toContainText('"job":')
   await expect(async () => {
@@ -43,6 +49,8 @@ test('library scans a temporary tone and finds it by title', async ({ page }) =>
     artist:null, bpm:null, key:null, energy:null, cues:0, cues_yours:false,
     analysis:'waiting', art:null, match:'exact'
   })
+  await send('set_scan_schedule', schedule)
+  await expect(reply).toContainText('"analyze_new":true')
   const song = pageResult.songs[0].id
   await send('songs', {query:'fixtuer', offset:0, limit:5})
   await expect(reply).toContainText('"match":"fuzzy"')

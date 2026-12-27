@@ -1,5 +1,5 @@
 import { InstanceBase, InstanceStatus } from '@companion-module/base'
-import { connection, readKey, send } from './client.js'
+import { connection, identity, readKey, send } from './client.js'
 
 export const UpgradeScripts = []
 
@@ -81,6 +81,7 @@ export default class AmpVerse extends InstanceBase {
   }
 
   async init(config) {
+    this.setVariableDefinitions({ amp_pairing_key: { name: 'AMP Verse public pairing key' } })
     this.setActionDefinitions(definitions(request => this.run(request)))
     await this.configUpdated(config)
   }
@@ -90,6 +91,7 @@ export default class AmpVerse extends InstanceBase {
     try {
       const conn = connection(config)
       const key = await readKey(config.keyPath)
+      this.setVariableValues({ amp_pairing_key: identity(key).device_key })
       this.session = { conn, key, controller: new AbortController() }
       this.updateStatus(InstanceStatus.Ok, 'Ready to send on demand')
     } catch {
@@ -114,5 +116,6 @@ export default class AmpVerse extends InstanceBase {
   async destroy() {
     this.session?.controller.abort()
     this.session = undefined
+    this.setVariableValues({ amp_pairing_key: '' })
   }
 }

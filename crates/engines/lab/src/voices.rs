@@ -1,5 +1,6 @@
 //! Local narration on desktop and server. No user-supplied executable or voice paths.
 use super::*;
+use amp_pcm::ogg_page as page;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 const VOICE: &str = "af_heart";
@@ -27,29 +28,6 @@ pub fn installed(id: &str) -> bool {
 }
 pub fn list() -> Value {
     json!([{"id":VOICE,"name":"Heart","language":"en-US","gender":"female","size_mb":1,"installed":installed(VOICE)}])
-}
-
-// One packet per Ogg page. Include a terminal zero lace for exact multiples of 255.
-fn page(out: &mut Vec<u8>, sequence: u32, flags: u8, granule: u64, body: &[u8]) {
-    let at = out.len();
-    out.extend(b"OggS");
-    out.extend([0, flags]);
-    out.extend(granule.to_le_bytes());
-    out.extend(1u32.to_le_bytes());
-    out.extend(sequence.to_le_bytes());
-    out.extend([0; 4]);
-    out.push((body.len() / 255 + 1) as u8);
-    out.extend(std::iter::repeat_n(255, body.len() / 255));
-    out.push((body.len() % 255) as u8);
-    out.extend(body);
-    let mut crc = 0u32;
-    for byte in &out[at..] {
-        crc ^= u32::from(*byte) << 24;
-        for _ in 0..8 {
-            crc = (crc << 1) ^ if crc >> 31 != 0 { 0x04c11db7 } else { 0 };
-        }
-    }
-    out[at + 22..at + 26].copy_from_slice(&crc.to_le_bytes());
 }
 
 fn encode(mut samples: Vec<i16>) -> Result<Vec<u8>, ApiError> {

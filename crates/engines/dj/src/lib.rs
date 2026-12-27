@@ -105,6 +105,15 @@ async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, Api
             }
         }
     }
+    for pad in data["dj_pads"].as_array().into_iter().flatten() {
+        if let (Some(n @ 0..=7), Some(at)) = (pad[0].as_u64(), pad[1].as_f64()) {
+            if n == 0 {
+                cues[0].1 = at;
+            } else if !cues.iter().any(|c| c.0 == n as u16) {
+                cues.push((n as u16, at));
+            }
+        }
+    }
     Ok(Audio {
         parts,
         song,
@@ -284,6 +293,8 @@ impl Dj {
         }
         self.headphones = None;
         self.preview_id = Some("default".into());
+        // A disconnected headphone route must never spill a private cue into the room.
+        *self.preview.lock().unwrap() = Voice::default();
         self.bus.shared.store(true, Ordering::Release);
     }
     fn refresh_outputs(&mut self, ctx: &Ctx) -> Result<Value, ApiError> {
@@ -433,6 +444,8 @@ impl Dj {
                 | "sample_load"
                 | "sample_trigger"
                 | "sample_stop"
+                | "side_load"
+                | "side_play"
                 | "preview"
                 | "stop_preview"
                 | "set_auto"
@@ -440,6 +453,28 @@ impl Dj {
             *self.media_paused.lock().unwrap() = None;
         }
         match method {
+            "waveform" => {
+                // Issue 360 overview: up to 400 peaks (0 to 1) of the song on a deck or side deck.
+                let deck = p["deck"].as_str().ok_or_else(bad)?;
+                let buckets = p["buckets"].as_u64().unwrap_or(200).clamp(16, 400) as usize;
+                let m = self.mixer.lock().unwrap();
+                let voice = match deck {
+                    "a" => &m.decks[0],
+                    "b" => &m.decks[1],
+                    "3" | "4" | "5" | "6" => &m.side[deck.parse::<usize>().unwrap() - 3],
+                    _ => return Err(bad()),
+                };
+                let samples = voice.audio.as_ref().map(|a| a.samples.clone());
+                drop(m);
+                let (peaks, energy) = samples
+                    .map(|s| mixer::overview(&s, buckets))
+                    .unwrap_or_default();
+                return Ok(if p["with_energy"] == true {
+                    json!({"peaks":peaks,"energy":energy})
+                } else {
+                    json!(peaks)
+                });
+            }
             "media_transport" => {
                 let action = p["action"].as_str().ok_or_else(bad)?;
                 if !matches!(action, "play" | "pause" | "stop") {
@@ -498,6 +533,39 @@ impl Dj {
                 let Device { device_id } = parse(p)?;
                 self.open(device_id, method == "set_preview_output")?;
                 self.watch_routes(ctx);
+                return Ok(Value::Null);
+            }
+            "listen" => {
+                // Preview is independent of automation and never uses a shared master bus.
+                let i = match p.get("deck") {
+                    Some(Value::Null) => {
+                        *self.preview.lock().unwrap() = Voice::default();
+                        return Ok(Value::Null);
+                    }
+                    Some(deck) if deck == "a" => 0,
+                    Some(deck) if deck == "b" => 1,
+                    _ => return Err(bad()),
+                };
+                if self.headphones.as_ref().is_none_or(output::Output::failed) {
+                    self.open(
+                        self.phone_pin.clone().unwrap_or_else(|| "default".into()),
+                        true,
+                    )?;
+                    self.watch_routes(ctx);
+                }
+                if self.bus.shared.load(Ordering::Acquire) || self.headphones.is_none() {
+                    return Err(ApiError::new(
+                        ErrorCode::Failed,
+                        "Select a separate headphones output before listening to a deck.",
+                    ));
+                }
+                let m = self.mixer.lock().unwrap();
+                let v = &m.decks[i];
+                let mut cue = self.preview.lock().unwrap();
+                cue.load(v.audio.as_ref().ok_or_else(bad)?.clone());
+                cue.seek(v.pos.round());
+                cue.rate = v.rate;
+                cue.playing = true;
                 return Ok(Value::Null);
             }
             "preview" => {
@@ -578,9 +646,10 @@ impl Dj {
             }
             "load" => Some(load(ctx, parse::<Load>(p.clone())?.song).await?),
             "sample_load" => Some(load(ctx, parse::<Sample>(p.clone())?.song).await?),
+            "side_load" => Some(load(ctx, parse::<SideLoad>(p.clone())?.song).await?),
             _ => None,
         };
-        if matches!(method, "play" | "sample_trigger")
+        if matches!(method, "play" | "sample_trigger" | "side_play")
             && self.main.as_ref().is_none_or(output::Output::failed)
         {
             self.open(
@@ -655,6 +724,7 @@ impl Dj {
                 m.cancel();
                 m.manual = true;
                 m.decks[i].load(audio.ok_or_else(bad)?);
+                m.deck_loop[i] = None;
                 let state = m.state();
                 if let Some(tx) = &self.live {
                     notify(tx, m.live());
@@ -670,6 +740,7 @@ impl Dj {
                 }
                 m.cancel();
                 m.decks[i].load(audio.ok_or_else(bad)?);
+                m.deck_loop[i] = None;
             }
             "play" | "pause" => {
                 let i = parse::<SelectDeck>(p)?.deck as usize;
@@ -692,11 +763,48 @@ impl Dj {
                     m.cancel();
                 }
             }
+            "loop" => {
+                let DeckLoop { deck, beats } = parse(p)?;
+                let i = deck as usize;
+                if beats == 0 {
+                    m.deck_loop[i] = None;
+                } else {
+                    if !matches!(beats, 1 | 2 | 4 | 8 | 16) {
+                        return Err(bad());
+                    }
+                    let d = &m.decks[i];
+                    let len = d.beat_frames(f64::from(beats)).ok_or_else(bad)?;
+                    let frames = d.audio.as_ref().map_or(0, mixer::Audio::frames) as f64;
+                    if d.pos + len > frames {
+                        return Err(bad());
+                    }
+                    m.deck_loop[i] = Some((d.pos, d.pos + len, beats));
+                }
+            }
+            "jump" => {
+                let DeckJump { deck, beats } = parse(p)?;
+                if beats == 0 || beats.unsigned_abs() > 64 {
+                    return Err(bad());
+                }
+                let i = deck as usize;
+                let d = &mut m.decks[i];
+                let step = d.beat_frames(f64::from(beats)).ok_or_else(bad)?;
+                let frames = d.audio.as_ref().map_or(0, mixer::Audio::frames) as f64;
+                d.seek((d.pos + step).clamp(0., (frames - 1.).max(0.)).round());
+                m.deck_loop[i] = None;
+            }
             "cue" => {
+                let live_pad = p["seconds"]
+                    .as_f64()
+                    .zip(p["song"].as_str().map(str::to_owned));
                 let Cue { deck, index } = parse(p)?;
                 let d = &mut m.decks[deck as usize];
                 let a = d.audio.as_ref().ok_or_else(bad)?;
-                let pos = a.cues.iter().find(|(n, _)| *n == index).ok_or_else(bad)?.1 * RATE;
+                let pos = match live_pad {
+                    Some((at, id)) if id == a.song => at,
+                    Some(_) => return Err(bad()),
+                    None => a.cues.iter().find(|(n, _)| *n == index).ok_or_else(bad)?.1,
+                } * RATE;
                 if !(0.0..a.frames() as f64).contains(&pos) {
                     return Err(bad());
                 }
@@ -714,6 +822,7 @@ impl Dj {
                     cue.playing = true;
                 }
             }
+
             "sync" => {
                 let i = parse::<SelectDeck>(p)?.deck as usize;
                 let reference = &m.decks[1 - i];
@@ -851,6 +960,119 @@ impl Dj {
                 }
                 m.cross = value;
             }
+            "side_load" | "side_play" | "side_pause" | "side_cue" | "side_fader" | "side_sync"
+            | "side_loop" | "side_move" | "side_eject" => {
+                let slot = parse::<SideSlot>(p.clone())?.slot;
+                if !(3..=6).contains(&slot) {
+                    return Err(bad());
+                }
+                let i = slot as usize - 3;
+                match method {
+                    "side_load" => {
+                        m.side[i].load(audio.ok_or_else(bad)?);
+                        m.side_loop[i] = None;
+                    }
+                    "side_eject" => {
+                        m.side[i] = Voice::default();
+                        m.side_loop[i] = None;
+                    }
+                    "side_play" => {
+                        let d = &mut m.side[i];
+                        let end = d.audio.as_ref().ok_or_else(bad)?.frames();
+                        if d.pos >= end as f64 {
+                            d.seek(0.);
+                        }
+                        d.playing = true;
+                    }
+                    "side_pause" => m.side[i].pause(),
+                    "side_cue" => {
+                        let SideCue { index, .. } = parse(p)?;
+                        let d = &mut m.side[i];
+                        let a = d.audio.as_ref().ok_or_else(bad)?;
+                        let pos = if index == 0 {
+                            a.cues.first().map_or(0., |c| c.1) * RATE
+                        } else {
+                            a.cues.iter().find(|(n, _)| *n == index).ok_or_else(bad)?.1 * RATE
+                        };
+                        if !(0.0..a.frames() as f64).contains(&pos) {
+                            return Err(bad());
+                        }
+                        d.seek(pos.round());
+                    }
+                    "side_fader" => {
+                        let SideFader { value, .. } = parse(p)?;
+                        if !(0.0..=1.).contains(&value) {
+                            return Err(bad());
+                        }
+                        m.side[i].fader = value;
+                    }
+                    "side_sync" => {
+                        // Match the tempo of the main deck that's playing (A if both or neither).
+                        let r = if m.decks[1].playing && !m.decks[0].playing {
+                            1
+                        } else {
+                            0
+                        };
+                        let reference = &m.decks[r];
+                        let bpm = reference
+                            .audio
+                            .as_ref()
+                            .and_then(|a| a.bpm)
+                            .ok_or_else(bad)?;
+                        let target = m.side[i]
+                            .audio
+                            .as_ref()
+                            .and_then(|a| a.bpm)
+                            .ok_or_else(bad)?;
+                        let matched = amp_dj_policy::tempo_match(bpm, reference.rate, target, 0.2)
+                            .ok_or_else(bad)?;
+                        m.side[i].rate = matched.rate;
+                    }
+                    "side_loop" => {
+                        let SideLoop { beats, .. } = parse(p)?;
+                        if beats == 0 {
+                            m.side_loop[i] = None;
+                        } else {
+                            if !matches!(beats, 1 | 2 | 4 | 8 | 16) {
+                                return Err(bad());
+                            }
+                            let d = &m.side[i];
+                            let a = d.audio.as_ref().ok_or_else(bad)?;
+                            let bpm = a.bpm.ok_or_else(bad)?;
+                            let len = f64::from(beats) * 60. / bpm * RATE;
+                            let start = d.pos;
+                            if start + len > a.frames() as f64 {
+                                return Err(bad());
+                            }
+                            m.side_loop[i] = Some((start, start + len, beats));
+                        }
+                    }
+                    _ => {
+                        // side_move: hand the song, place and tempo to deck A or B for DJ⚡Ai.
+                        let SideMove { to, .. } = parse(p)?;
+                        let t = to as usize;
+                        if m.decks[t].playing {
+                            return Err(ApiError::new(ErrorCode::Busy, "That deck is playing."));
+                        }
+                        m.cancel();
+                        let moved = std::mem::take(&mut m.side[i]);
+                        let playing = moved.playing;
+                        m.decks[t].load(moved.audio.clone().ok_or_else(bad)?);
+                        m.deck_loop[t] = None;
+                        m.decks[t].seek(moved.pos);
+                        m.decks[t].rate = moved.rate;
+                        m.decks[t].playing = playing;
+                        m.side_loop[i] = None;
+                    }
+                }
+            }
+            "sample_volume" => {
+                let Crossfader { value } = parse(p)?;
+                if !(0.0..=1.).contains(&value) {
+                    return Err(bad());
+                }
+                m.pad_gain = value;
+            }
             "sample_load" | "sample_trigger" | "sample_stop" => {
                 let Pad { pad } = parse(p)?;
                 let v = m.pads.get_mut(pad).ok_or_else(bad)?;
@@ -876,7 +1098,8 @@ impl Dj {
                 ));
             }
         }
-        if !ai {
+        // Decks 3–6 are yours alongside DJ⚡Ai: using them, or moving one into A or B, doesn't take over.
+        if !ai && !method.starts_with("side_") {
             m.manual = true;
             m.cancel();
         }
@@ -918,6 +1141,20 @@ impl Engine for Dj {
             "sample_load",
             "sample_trigger",
             "sample_stop",
+            "sample_volume",
+            "waveform",
+            "listen",
+            "loop",
+            "jump",
+            "side_load",
+            "side_play",
+            "side_pause",
+            "side_cue",
+            "side_fader",
+            "side_sync",
+            "side_loop",
+            "side_move",
+            "side_eject",
             "state",
             "transition",
             "cancel_transition",
@@ -938,7 +1175,7 @@ impl Engine for Dj {
             }
             if matches!(
                 name,
-                "load" | "load_file" | "load_stems" | "sample_load" | "preview"
+                "load" | "load_file" | "load_stems" | "sample_load" | "side_load" | "preview"
             ) {
                 s.timeout_ms = 120000;
             }

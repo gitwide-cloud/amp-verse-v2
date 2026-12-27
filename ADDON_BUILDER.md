@@ -382,6 +382,31 @@ Only the following calls and events are exposed. List each target in `uses` and 
         },
         "type": "array"
       },
+      "dj_pads": {
+        "items": {
+          "items": [
+            {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "type": "array"
+      },
       "id": {
         "type": "string"
       },
@@ -411,6 +436,7 @@ Only the following calls and events are exposed. List each target in `uses` and 
     },
     "required": [
       "cues",
+      "dj_pads",
       "id",
       "path",
       "preparation",
@@ -1085,7 +1111,7 @@ Permission names alone do not make a feature available. Screen rendering, file, 
 
 ### Theme variables
 
---amp-accent, --amp-accent-cyan, --amp-accent-green, --amp-accent-violet, --amp-accent-yellow, --amp-bg, --amp-bg-deep, --amp-border, --amp-danger, --amp-danger-soft, --amp-deck-a, --amp-deck-b, --amp-dur, --amp-dur-fast, --amp-dur-slow, --amp-ease-in, --amp-ease-in-out, --amp-ease-out, --amp-field, --amp-font, --amp-font-display, --amp-gold, --amp-hold-ms, --amp-info, --amp-info-soft, --amp-label, --amp-label-spacing, --amp-line, --amp-ok, --amp-ok-soft, --amp-on-accent, --amp-on-deck-a, --amp-on-deck-b, --amp-on-text, --amp-panel, --amp-pop-scale, --amp-radius, --amp-radius-lg, --amp-radius-md, --amp-radius-pill, --amp-radius-sm, --amp-radius-xl, --amp-radius-xs, --amp-raised, --amp-raised-low, --amp-scrim, --amp-selected, --amp-shadow-art, --amp-shadow-menu, --amp-text, --amp-text-dim, --amp-text-muted, --amp-text-soft, --amp-warn, --amp-warn-soft, --amp-wave
+--amp-accent, --amp-accent-cyan, --amp-accent-green, --amp-accent-pink, --amp-accent-violet, --amp-accent-yellow, --amp-bg, --amp-bg-deep, --amp-border, --amp-danger, --amp-danger-soft, --amp-deck-a, --amp-deck-b, --amp-dur, --amp-dur-fast, --amp-dur-slow, --amp-ease-in, --amp-ease-in-out, --amp-ease-out, --amp-edge, --amp-edge-strong, --amp-field, --amp-font, --amp-font-display, --amp-font-logo, --amp-font-time, --amp-gold, --amp-hold-ms, --amp-info, --amp-info-soft, --amp-label, --amp-label-spacing, --amp-line, --amp-ok, --amp-ok-soft, --amp-on-accent, --amp-on-deck-a, --amp-on-deck-b, --amp-on-text, --amp-panel, --amp-pop-scale, --amp-radius, --amp-radius-lg, --amp-radius-md, --amp-radius-pill, --amp-radius-sm, --amp-radius-xl, --amp-radius-xs, --amp-raised, --amp-raised-low, --amp-scrim, --amp-selected, --amp-shadow-art, --amp-shadow-menu, --amp-text, --amp-text-2, --amp-text-3, --amp-text-dim, --amp-text-muted, --amp-text-soft, --amp-warn, --amp-warn-soft, --amp-wave, --amp-well
 
 ## 3. Limits
 

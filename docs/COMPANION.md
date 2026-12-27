@@ -1,14 +1,19 @@
-# AMP Verse and Bitfocus Companion
+# Bitfocus Companion in Remote
 
-Install the Node module from integrations/companion separately. No AMP Verse installer includes the module. This is an opt-in controller. It only works with a paired device explicitly authorized for Companion. It cannot configure engines or call arbitrary APIs.
+Companion support is part of Remote. Install the AMP Verse connection module inside Bitfocus Companion. The server or hosting desktop authorizes each controller. A paired desktop can separately opt in to receiving its commands. Neither setup requires a guest session.
 
-## Pairing
+## Connect a controller
 
-1. Use a dedicated, user-provisioned Ed25519 PKCS#8 PEM key stored in an owner-only location outside this repository. Keep its private bytes off the server. From the module directory run `node public-key.js <absolute-key-path>` using the existing path.
-2. In the local server call server.pair_start with {}. Transfer the base64 DER certificate directly to the controller over a trusted channel. Confirm the address. The WebSocket endpoint uses wss:// followed by that address and /api.
-3. On the host call server.pair_finish with the one-time code and the public device_key from step 1. Grant the returned device ID using server.allow_companion with device and on=true. The invitation expires in five minutes.
-4. Configure endpoint, certificate and keyPath in Companion. Leave the target blank for the host. To control a paired desktop, enable server.accept_commands with on=true on that desktop and use its device ID as the target.
-5. Disable the grant with on=false or revoke the device. A disabled Companion ID stays restricted. Grant changes purge commands queued for that recipient. Keep the controller on a private network.
+1. On the host itself open **Remote → Control this device from another device**. Turn on **Bitfocus Companion** below the password fields. Turning it off stops Companion commands and clears queued commands while preserving paired controllers. For a controller on a separate computer, enable LAN access first. Check that the displayed server address points at this host.
+2. Click **Download AMP Verse module (.tgz)**. In Bitfocus Companion open **Modules → Import module package**, select the downloaded file without unpacking it and add an AMP Verse connection. Choose a Companion build with the Node 22 module runtime and API 2.0.4 support.
+3. Copy the displayed Server URL and pinned server certificate directly from the trusted host into the connection. Set the absolute path of a dedicated Ed25519 PKCS#8 PEM private key accessible only to the Companion account. Keep that file on the controller and outside this repository.
+4. In Companion copy the **amp_pairing_key** variable for the AMP Verse connection. Paste only that public value into Remote and choose **Pair and allow control**. The host checks the key and registers it for Companion only. Already paired or revoked keys cannot be registered again.
+5. Leave the target empty for the server. For a paired desktop, open its Remote page, enable **Accept Companion commands** and copy its Target device ID into the button. The controller must reach the host over a trusted local network.
+6. Switch off an individual controller in Remote to disable commands without restoring normal client access. Revoke lost devices in server settings. Replacing the host certificate requires checking and updating the pinned certificate.
+
+## Build and release
+
+In integrations/companion with Node 22.22.x run npm ci --ignore-scripts, npm test and npm run build. The official Bitfocus packager builds the importable module with its runtime dependencies and license inventory. The companion.yml workflow checks the download path, imports the extracted module, and stages the bitfocus-companion artifact for release. Publish ampverse-core-2.0.0-alpha.58.tgz alongside the app under v2.0.0-alpha.58 after the batch passes. Bump the download path together with the package and manifest versions when shipping a new module.
 
 ## Actions
 
@@ -25,7 +30,7 @@ Install the Node module from integrations/companion separately. No AMP Verse ins
 | session_start | remote.session_start | switches |
 | session_stop | remote.session_stop | {} |
 
-Guest session actions require Remote. The add-on host and Remote are deferred. Unavailable actions cannot start a guest session.
+Guest session actions require Remote. Only installed engines can receive their actions.
 
 ## Delivery
 

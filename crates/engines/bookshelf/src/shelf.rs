@@ -76,7 +76,7 @@ pub(super) fn read(db: &Connection, c: &Ctx, p: &V, issues_only: bool) -> Result
     let mut issues = Vec::new();
     // SQLite JSON functions in ORDER BY would abort the entire list on one malformed row.
     let mut stmt = db
-        .prepare("SELECT id,data,tracks,bytes FROM books LEFT JOIN shelf_completed USING(id) ORDER BY id")
+        .prepare("SELECT id,data,tracks,bytes FROM books LEFT JOIN shelf_completed USING(id) WHERE id NOT IN (SELECT id FROM shelf_revoked) ORDER BY id")
         .map_err(fail)?;
     let mut rows = stmt.query([]).map_err(fail)?;
     while let Some(row) = rows.next().map_err(fail)? {
@@ -117,6 +117,7 @@ pub(super) fn read(db: &Connection, c: &Ctx, p: &V, issues_only: bool) -> Result
         }
         book["id"] = json!(id);
         paired::local_status(&mut book, row.get(3).map_err(fail)?);
+        cover::ensure(&mut book);
         books.push(book);
     }
     let mut stmt = db

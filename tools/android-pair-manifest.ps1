@@ -18,5 +18,16 @@ function Set-PairingManifest([xml]$Document) {
             [void]$element.SetAttribute($part[1],$ns,$part[2])
         }
     }
+    if (!$mainActivity.SelectSingleNode('intent-filter/action[@android:name="android.intent.action.SEND"]', $names)) {
+        $share = $mainActivity.AppendChild($Document.CreateElement('intent-filter'))
+        foreach ($part in @(
+            @('action','name','android.intent.action.SEND'),
+            @('category','name','android.intent.category.DEFAULT'),
+            @('data','mimeType','text/plain')
+        )) {
+            $element = $share.AppendChild($Document.CreateElement($part[0]))
+            [void]$element.SetAttribute($part[1],$ns,$part[2])
+        }
+    }
     return $Document.OuterXml
 }

@@ -198,6 +198,42 @@ pub struct Render {
     pub project: String,
     #[ts(optional)]
     pub fx: Option<processing::Processing>,
+    /// Render only from this frame (issue 360 "Clip IN–OUT"). Both or neither of start and end.
+    #[ts(optional)]
+    pub start_frame: Option<u32>,
+    #[ts(optional)]
+    pub end_frame: Option<u32>,
+}
+/// The clips that sound between `from` and `to`, cut to that window and moved to start at 0.
+pub fn window(clips: &[Clip], from: u32, to: u32) -> Vec<Clip> {
+    clips
+        .iter()
+        .filter_map(|c| {
+            let a = c.start.max(from);
+            let b = (c.start + c.frames).min(to);
+            (b > a).then(|| {
+                let frames = b - a;
+                Clip {
+                    recording: c.recording.clone(),
+                    track: c.track,
+                    start: a - from,
+                    offset: c.offset + (a - c.start),
+                    frames,
+                    gain: c.gain,
+                    fade_in: if a == c.start {
+                        c.fade_in.min(frames)
+                    } else {
+                        0
+                    },
+                    fade_out: if b == c.start + c.frames {
+                        c.fade_out.min(frames)
+                    } else {
+                        0
+                    },
+                }
+            })
+        })
+        .collect()
 }
 fn processor(fx: processing::Processing) -> Result<impl FnMut(usize, f32) -> f32, ApiError> {
     fx.validate().map_err(|_| bad())?;
@@ -292,7 +328,20 @@ fn preview(dir: &Path, params: ProjectRead) -> Result<Value, ApiError> {
     }))
 }
 fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
-    let edit = open(dir, params.project)?;
+    let mut edit = open(dir, params.project)?;
+    // Validate before window arithmetic, including clips restored from disk.
+    let total = validate(dir, &edit.clips)?;
+    let end = match (params.start_frame, params.end_frame) {
+        (None, None) => total,
+        (Some(from), Some(to)) if to > from && to <= total => {
+            edit.clips = window(&edit.clips, from, to);
+            if edit.clips.is_empty() {
+                return Err(bad());
+            }
+            to - from
+        }
+        _ => return Err(bad()),
+    };
     let clips = &edit.clips;
     let mut process = processor(params.fx.unwrap_or_default())?;
     let mut tune = amp_lab_dsp::AutoTune::default();
@@ -310,7 +359,6 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
             .set_lofi(l.bits, l.hold_frames.try_into().map_err(|_| bad())?, 1.)
             .map_err(|_| bad())?;
     }
-    let end = validate(dir, clips)?;
     if end == 0 {
         return Err(bad());
     }
@@ -576,4 +624,52 @@ pub(super) fn pcm(
         offset,
         total
     }))
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    fn clip(start: u32, offset: u32, frames: u32) -> Clip {
+        Clip {
+            recording: "r".into(),
+            track: 0,
+            start,
+            offset,
+            frames,
+            gain: 1.,
+            fade_in: 100,
+            fade_out: 100,
+        }
+    }
+    #[test]
+    fn cuts_clips_to_the_in_out_window() {
+        let w = window(
+            &[clip(0, 0, 1000), clip(1500, 50, 1000), clip(5000, 0, 10)],
+            500,
+            2000,
+        );
+        assert_eq!(w.len(), 2);
+        // First clip keeps its tail from 500, loses its fade-in.
+        assert_eq!(
+            (
+                w[0].start,
+                w[0].offset,
+                w[0].frames,
+                w[0].fade_in,
+                w[0].fade_out
+            ),
+            (0, 500, 500, 0, 100)
+        );
+        // Second starts 1000 into the window and is cut at 2000.
+        assert_eq!(
+            (
+                w[1].start,
+                w[1].offset,
+                w[1].frames,
+                w[1].fade_in,
+                w[1].fade_out
+            ),
+            (1000, 50, 500, 100, 0)
+        );
+    }
 }

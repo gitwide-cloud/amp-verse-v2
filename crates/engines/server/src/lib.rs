@@ -9,6 +9,7 @@ mod commands;
 mod companion;
 mod desktop;
 mod discovery;
+mod jellyfin;
 mod key_link;
 mod manual_pair;
 mod music_upload;
@@ -29,8 +30,10 @@ mod partner_recovery;
 mod partner_screen;
 #[cfg(not(target_os = "android"))]
 mod partner_send;
+mod replay;
 mod stream_variant;
 
+mod metadata;
 mod playlist_backup;
 mod podcast_state;
 mod profile_media;
@@ -95,6 +98,27 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+// A transport marker, never an address supplied by a peer.
+const IROH_PEER: SocketAddr = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
+fn away_method(packet: &Value) -> bool {
+    match packet["method"].as_str() {
+        Some(
+            "sync" | "stream" | "bookshelf" | "podcast_state" | "device_playlists" | "renew_start"
+            | "renew_finish",
+        ) => true,
+        Some("profile_call") => matches!(
+            packet["params"]["method"].as_str(),
+            Some("profiles" | "share_items")
+        ),
+        _ => false,
+    }
+}
+struct InternetTask(tokio::task::JoinHandle<()>);
+impl Drop for InternetTask {
+    fn drop(&mut self) {
+        self.0.abort()
+    }
+}
 fn lan(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(a) => a.is_loopback() || a.is_private(),
@@ -122,8 +146,10 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    mirror: metadata::Mirror,
     catalog_generation: std::sync::Arc<()>,
     media: transport::media::Media,
+    jellyfin: Option<jellyfin::Session>,
 
     playlist_transfers: playlist_backup::Transfers,
     host_lists: playlist_backup::HostLists,
@@ -143,6 +169,7 @@ pub struct Server {
     partner_jobs: partner_jobs::Jobs,
     #[cfg(not(target_os = "android"))]
     partner_timer: Option<partner_mirror::Timer>,
+    internet: Option<InternetTask>,
     listener: Option<Listener>,
     advertisement: Option<discovery::Mdns>,
     cache: discovery::Cache,
@@ -203,14 +230,38 @@ impl Server {
             ..Self::default()
         }
     }
-    fn attach_catalog(&mut self, ctx: &Ctx) {
+    fn attach_catalog(&mut self, ctx: &Ctx, resume: bool) {
+        let settings = ctx.settings().get();
+        let scope = self
+            .peer
+            .as_ref()
+            .filter(|_| !self.host && settings["metadata_revoked"] != true)
+            .map(|peer| {
+                let pair = dj_identity(&peer.certificate, &peer.device);
+                dj_identity(
+                    &pair,
+                    settings["catalog_epoch"].as_str().unwrap_or_default(),
+                )
+            });
         // Invalidate startup retries on a new pairing, disconnect or role change.
         self.catalog_generation = std::sync::Arc::new(());
+        if !resume || scope.is_none() {
+            let _ = replay::clear(&ctx.data_dir());
+        }
+        let changed_scope = self.mirror.scope != scope;
+        self.mirror.scope = scope.clone();
+        if (!resume && changed_scope) || (!self.host && scope.is_none()) {
+            self.jellyfin = None;
+            self.apply_sources(ctx, json!([]));
+        }
+        if !self.host {
+            self.refresh_metadata(ctx, !resume || scope.is_none());
+        }
         let generation = std::sync::Arc::downgrade(&self.catalog_generation);
         let params = if self.host {
             json!({"host":discovery::name(ctx)})
-        } else if self.peer.is_some() {
-            json!({"name":ctx.settings().get()["server_name"].as_str().unwrap_or("Server")})
+        } else if scope.is_some() {
+            json!({"name":settings["server_name"].as_str().unwrap_or("Server"),"scope":scope,"resume":resume})
         } else {
             json!({})
         };
@@ -243,6 +294,28 @@ impl Server {
             && settings["lan"] == true
             && settings["web"]["lan_enabled"] != false
             && launcher::has_web_assets()
+    }
+    fn restart_iroh(&mut self, ctx: &Ctx) {
+        self.internet = None;
+        if self.host && ctx.settings().get()["remote"]["mode"] == "iroh" && !cfg!(test) {
+            let ctx = ctx.clone();
+            self.internet = Some(InternetTask(tokio::spawn(async move {
+                #[cfg(not(test))]
+                let Ok(Ok(seed)) = tokio::task::spawn_blocking({
+                    let dir = ctx.data_dir();
+                    move || transport::endpoint_secret(&dir)
+                })
+                .await
+                else {
+                    return;
+                };
+                #[cfg(test)]
+                let seed = [0; 32];
+                if transport::iroh_link::listen(ctx, seed).await.is_err() {
+                    eprintln!("AMP internet connection unavailable");
+                }
+            })));
+        }
     }
     async fn listen(&mut self, ctx: &Ctx) -> Result<&Listener> {
         if !self.host {
@@ -421,6 +494,10 @@ impl Server {
         let mut s = ctx.settings().get();
         #[cfg(target_os = "android")]
         mobile_key(&peer, Some(&key))?;
+        s["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
+        s["remote"] = Value::Null;
+        s["metadata_policy"] = Value::Null;
+        s["metadata_revoked"] = json!(false);
         s["peer"] = json!(peer);
         s["server_name"] = v["name"].clone();
         s["admin_set"] = v["admin_set"].clone();
@@ -502,11 +579,18 @@ impl Server {
     }
 
     async fn incoming(&mut self, ctx: &Ctx, peer: SocketAddr, packet: &Value) -> Result<Value> {
-        let local = lan(peer.ip());
+        let internet = peer == IROH_PEER;
+        if internet && ctx.settings().get()["remote"]["mode"] != "iroh" {
+            return Err(denied());
+        }
+        let local = !internet && lan(peer.ip());
         let method = packet["method"].as_str().ok_or_else(bad)?;
         #[cfg(not(target_os = "android"))]
         if let Some(operation) = method.strip_prefix("partner_") {
             return self.partner_packet(ctx, peer, operation, packet).await;
+        }
+        if internet && !away_method(packet) {
+            return Err(denied());
         }
         let p = packet["params"].clone();
         if matches!(method, "pair_lan" | "pair_controller") {
@@ -561,11 +645,13 @@ impl Server {
             return Ok(response);
         }
         let config = ctx.settings().get();
-        let local = peer.ip().is_loopback()
-            || discovery::trusted_vpn(&config, peer.ip())
-            || discovery::same_lan(peer.ip());
+        let local = !internet
+            && (peer.ip().is_loopback()
+                || discovery::trusted_vpn(&config, peer.ip())
+                || discovery::same_lan(peer.ip()));
         let renewing = matches!(method, "renew_start" | "renew_finish");
         if !local
+            && !internet
             && (!matches!(
                 config["remote"]["mode"].as_str(),
                 Some("manual" | "direct" | "tailscale" | "tunnel")
@@ -609,7 +695,7 @@ impl Server {
         }
         let grant = config["companion"].get(&device);
         if method == "companion" {
-            if !local || grant != Some(&Value::Bool(true)) {
+            if !local || config["companion_enabled"] == false || grant != Some(&Value::Bool(true)) {
                 return Err(denied());
             }
             return self.action(ctx, p).await;
@@ -644,12 +730,15 @@ impl Server {
             return self.uploads.receive(ctx, &device, &name, p).await;
         }
         if method == "profile_call" {
-            if !local || self.registry()?.controller(&device)?.is_none() {
+            if (!local && !internet)
+                || self.registry()?.controller(&device)?.is_none()
+                || (internet && !self.registry()?.controller_media(&device)?)
+            {
                 return Err(denied());
             }
             let name = self.registry()?.device_name(&device)?;
             let method = p["method"].as_str().ok_or_else(bad)?;
-            if !(method == "profiles"
+            if !(matches!(method, "profiles" | "device_rename")
                 || method.starts_with("profile_")
                 || matches!(
                     method,
@@ -666,7 +755,8 @@ impl Server {
             {
                 return Err(denied());
             }
-            return ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"params":p["params"],"device":device,"name":name,"ip":peer.ip(),"admin":self.sessions.contains(&device)})).await);
+            let reply=ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"params":p["params"],"device":device,"name":name,"ip":peer.ip(),"admin":!internet && self.sessions.contains(&device)})).await)?;
+            return Ok(metadata::conditional(&p, reply));
         }
         if method == "admin_status" {
             if !local {
@@ -684,7 +774,7 @@ impl Server {
         }
         let role = self.registry()?.controller(&device)?;
         if matches!(method, "playlist_backup" | "device_playlists") {
-            if !local
+            if (!local && !internet)
                 || !self.host
                 || role.is_none()
                 || !self.registry()?.controller_media(&device)?
@@ -698,7 +788,9 @@ impl Server {
                 }
                 Ok(ack)
             } else {
-                self.device_playlists(ctx, Some(&device), &p).await
+                self.device_playlists(ctx, Some(&device), &p)
+                    .await
+                    .map(|v| metadata::conditional(&p, v))
             };
         }
         if method == "backup_audio" {
@@ -715,7 +807,9 @@ impl Server {
             if !self.host || (role.is_some() && !self.registry()?.controller_media(&device)?) {
                 return Err(denied());
             }
-            return podcast_state::handle(ctx, &device, &p).await;
+            return podcast_state::handle(ctx, &device, &p)
+                .await
+                .map(|v| metadata::conditional(&p, v));
         }
         if method == "bookshelf" {
             if !self.host
@@ -755,6 +849,16 @@ impl Server {
                 .unwrap_or_default();
             if hidden.contains(&p["id"]) {
                 return Err(denied());
+            }
+            if p["op"] == "progress" {
+                query["_device_name"] = json!(self.registry()?.device_name(&device)?);
+            }
+            if p["op"] == "list" && p["catalog_api"] == 1 {
+                use sha2::{Digest, Sha256};
+                query["_hidden_hash"] = json!(format!(
+                    "{:x}",
+                    Sha256::digest(identity["hidden"].to_string())
+                ));
             }
             let mut result = ok(ctx.ask("bookshelf", "share", query).await)?;
             if let Some(books) = result["books"].as_array_mut() {
@@ -1091,6 +1195,21 @@ impl Server {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
+        if m == "downloader_ready" {
+            if caller != "addons" {
+                return Err(denied());
+            }
+            return ok(ctx
+                .ask("downloader", "sync_sources", self.source_snapshot(ctx))
+                .await);
+        }
+        if m == "library_host" {
+            return if caller == "library" {
+                Ok(json!(self.host))
+            } else {
+                Err(denied())
+            };
+        }
         if m == "dj_scope" {
             if !matches!(caller, "playlists" | "player") {
                 return Err(denied());
@@ -1125,13 +1244,31 @@ impl Server {
             if self.host {
                 return podcast_state::handle(ctx, "host", &p).await;
             }
-            return self.send(ctx, m, p).await;
+            if p["local_only"] == true {
+                if self.peer.is_none() || self.mirror.scope.is_none() {
+                    return Err(denied());
+                }
+                return self.mirrored(ctx, m, &p).ok_or_else(|| {
+                    ApiError::new(ErrorCode::NotFound, "Profile has not synced yet.")
+                });
+            }
+            let writing = p.get("changes").is_some() || p.get("edits").is_some();
+            let response = self.send(ctx, m, p).await?;
+            if writing {
+                self.refresh_metadata(ctx, false);
+            }
+            return Ok(response);
         }
         if m == "bookshelf" {
             use sha2::{Digest, Sha256};
             let player = caller == "player" && p["op"] == "read";
             if !(player || matches!(&r.origin,Origin::Addon{id} if id.as_str()=="bookshelf")) {
                 return Err(denied());
+            }
+            if self.host && p["op"] == "device_name" {
+                return Ok(
+                    json!({"name":self.registry()?.device_name(p["device"].as_str().ok_or_else(bad)?)?}),
+                );
             }
             // The host already lists its own books locally. It has no second shelf.
             let Some(peer) = self.peer.as_ref().filter(|_| !self.host) else {
@@ -1205,7 +1342,10 @@ impl Server {
             if self.host {
                 return self.device_playlists(ctx, None, &p).await;
             }
-            let mut result = self.send(ctx, m, p).await?;
+            let mut result = match self.mirrored(ctx, m, &p) {
+                Some(v) => v,
+                None => self.send(ctx, m, p).await?,
+            };
             let peer = self.peer.as_ref().ok_or_else(denied)?;
             use sha2::{Digest, Sha256};
             result["source"] = json!(format!("{:x}", Sha256::digest(peer.certificate.as_bytes())));
@@ -1224,6 +1364,9 @@ impl Server {
             if !lan(peer.address.ip()) {
                 return Err(denied());
             }
+            if let Some(reply) = self.mirrored(ctx, m, &p) {
+                return Ok(json!({"reply":reply}));
+            }
             let relink = matches!(
                 p["method"].as_str(),
                 Some("profile_link" | "profile_unlink" | "profile_create")
@@ -1235,17 +1378,27 @@ impl Server {
                 p,
                 now(),
             );
-            let reply = transport::send(peer.address, &peer.certificate, packet).await?;
+            let reply = if away_method(&packet) {
+                transport::send_paired(ctx, peer, packet).await?
+            } else {
+                transport::send(peer.address, &peer.certificate, packet).await?
+            };
             if relink && reply["pending"] != true && reply["linked"] != false {
                 let mut cfg = ctx.settings().get();
                 cfg["dj_source"] = Value::Null;
+                cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
                 ctx.settings().set(cfg)?;
-                self.attach_catalog(ctx);
+                self.attach_catalog(ctx, false);
+            } else if !relink {
+                self.refresh_metadata(ctx, false);
             }
             return Ok(json!({"reply":reply}));
         }
         if m == "incoming" && caller == "server" && self.host {
             let addr: SocketAddr = parse(p["peer"].clone())?;
+            if (addr == IROH_PEER) != (p["iroh"] == true) {
+                return Err(denied());
+            }
             let reply = self.incoming(ctx, addr, &p["packet"]).await;
             let operation = p["packet"]["method"]
                 .as_str()
@@ -1313,19 +1466,14 @@ impl Server {
                     params["bytes"] = p["bytes"].clone();
                     params["variant"] = p["variant"].clone();
                     params["low_bandwidth"] = p["low_bandwidth"].clone();
+                    params["accept_opus"] = json!(p["accept_opus"] == true);
                     params["prefetch"] = json!(p["prefetch"] == true);
                 }
-                let key = self.key.as_ref().ok_or_else(denied)?;
-                let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
-                if let Some(reply) = self
-                    .media
-                    .read(peer.address, &peer.certificate, &packet)
-                    .await?
-                {
-                    return Ok(reply);
+                let result = self.delivery(ctx, params).await;
+                if let Some(scope) = self.mirror.scope.as_deref() {
+                    return replay::finish(ctx, scope, &p, result);
                 }
-                // A range read is idempotent. Sign a fresh nonce on pinned TCP fallback.
-                return self.send(ctx, "stream", params).await;
+                return result;
             }
             if !matches!(r.origin, Origin::LocalUi)
                 || (!p["source"].is_null() && p["source"] != source)
@@ -1333,9 +1481,8 @@ impl Server {
                 return Err(denied());
             }
             let offset = p["offset"].as_u64().ok_or_else(bad)?;
-            let request = self.send(
+            let request = self.metadata_handshake(
                 ctx,
-                "sync",
                 json!({"since":0,"catalog_offset":offset,"catalog_revision":p["revision"]}),
             );
             let mut page = tokio::time::timeout(std::time::Duration::from_secs(3), request)
@@ -1364,6 +1511,10 @@ impl Server {
             let peer = self.peer.as_ref().ok_or_else(denied)?;
             let source = format!("{:x}", Sha256::digest(peer.certificate.as_bytes()));
             if m == "catalog_source" {
+                if p["with_scope"] == true {
+                    let scope = self.mirror.scope.as_deref().ok_or_else(denied)?;
+                    return Ok(json!({"source":source,"scope":scope}));
+                }
                 return Ok(json!(source));
             }
             if p["source"] != source {
@@ -1413,7 +1564,7 @@ impl Server {
             }
             let params: Sync = parse(p)?;
             let offset = params.catalog_offset.ok_or_else(bad)?;
-            let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
+            let mut reply=self.metadata_handshake(ctx,json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
             return Ok(reply["catalog"].take());
         }
         if caller == "genius" && m == "keys_changed" {
@@ -1475,6 +1626,9 @@ impl Server {
             request_lan_permission(move || plugin(json!({"lanPermission":true}))).await?;
         }
         match m {
+            "jellyfin_status" | "jellyfin_login" | "jellyfin_logout" | "jellyfin_mapping" => {
+                self.jellyfin_settings(ctx, m, p).await
+            }
             "ui_session" if !self.host => {
                 let peer = self.peer.as_ref().ok_or_else(denied)?;
                 if !discovery::same_lan(peer.address.ip()) {
@@ -1515,7 +1669,7 @@ impl Server {
                 self.has_acoustid_key = None;
                 self.poller = None;
                 self.sessions.clear();
-                self.attach_catalog(ctx);
+                self.attach_catalog(ctx, false);
                 let relay_ctx = ctx.clone();
                 tokio::spawn(async move {
                     relay_ctx
@@ -1553,7 +1707,7 @@ impl Server {
                     relay(ctx);
                 }
                 if m != "control" && m != "admin" {
-                    self.attach_catalog(ctx);
+                    self.attach_catalog(ctx, false);
                 }
                 Ok(answer)
             }
@@ -1570,14 +1724,17 @@ impl Server {
                     return Err(denied());
                 }
                 self.admin_status = None;
-                self.attach_catalog(ctx);
+                let mut cfg = ctx.settings().get();
+                cfg["metadata_revoked"] = json!(false);
+                ctx.settings().set(cfg)?;
+                self.attach_catalog(ctx, false);
                 Ok(result)
             }
             "connect" | "pair_lan" => {
                 let result = self.connect(ctx, p, m == "pair_lan").await?;
                 self.sessions.clear();
                 self.poll(ctx)?;
-                self.attach_catalog(ctx);
+                self.attach_catalog(ctx, false);
                 relay(ctx);
                 Ok(result)
             }
@@ -1594,9 +1751,21 @@ impl Server {
             "uploads" if self.host => music_upload::list(ctx, parse(p)?),
             "delete_upload" if self.host => music_upload::delete(ctx, parse(p)?).await,
             "upload_song" | "uploads" | "delete_upload" => Err(denied()),
+            "companion_status" if !cfg!(target_os = "android") => self.companion_status(ctx).await,
+            "enable_companion" if self.host => {
+                let on = p["on"].as_bool().ok_or_else(bad)?;
+                let mut settings = ctx.settings().get();
+                settings["companion_enabled"] = json!(on);
+                ctx.settings().set(settings)?;
+                if !on {
+                    self.commands = Default::default();
+                }
+                Ok(Value::Null)
+            }
+            "pair_companion" if self.host => self.pair_companion(ctx, p),
             "allow_companion" if self.host => self.allow(ctx, p),
             "sync" if !self.host => {
-                let result = self.send(ctx, m, p).await?;
+                let result = self.metadata_handshake(ctx, p).await?;
                 let mut config = ctx.settings().get();
                 if result.get("remote").is_some() && config["remote"] != result["remote"] {
                     config["remote"] = result["remote"].clone();
@@ -1685,7 +1854,7 @@ impl Server {
                 let mode = parse::<Remote>(p)?;
                 if !matches!(
                     mode.mode.as_str(),
-                    "off" | "direct" | "manual" | "tailscale" | "tunnel"
+                    "off" | "direct" | "manual" | "tailscale" | "tunnel" | "iroh"
                 ) {
                     return Err(bad());
                 }
@@ -1700,6 +1869,7 @@ impl Server {
                 let mut config = ctx.settings().get();
                 config["remote"] = json!({"mode":mode.mode,"address":address});
                 ctx.settings().set(config)?;
+                self.restart_iroh(ctx);
                 Ok(Value::Null)
             }
             "sync" => sync_page(ctx, parse(p)?).await,
@@ -1723,7 +1893,19 @@ fn dj_identity(source: &str, owner: &str) -> String {
 }
 async fn sync_device(ctx: &Ctx, params: Sync, device: &str) -> Result<Value> {
     let identity = profile_identity(ctx, device, &Value::Null).await?;
-    let mut page = sync_for(ctx, params, identity["limits"].clone()).await?;
+    let first = params.catalog_offset.unwrap_or(0) == 0;
+    let (page, sources) = tokio::join!(
+        sync_for(ctx, params, identity["limits"].clone()),
+        metadata::export_sources(ctx, first)
+    );
+    let mut page = page?;
+    if let Some(sources) = sources {
+        page["downloader_sources"] = sources;
+    }
+    page["metadata_policy"] = json!(dj_identity(
+        device,
+        &json!([identity["profile"], identity["limits"]]).to_string()
+    ));
     page["dj_owner"] = json!(dj_identity(
         device,
         identity["profile"].as_str().unwrap_or("unlinked")
@@ -1733,6 +1915,9 @@ async fn sync_device(ctx: &Ctx, params: Sync, device: &str) -> Result<Value> {
 async fn sync_for(ctx: &Ctx, params: Sync, limits: Value) -> Result<Value> {
     let mut result =
         json!({"since":params.since,"time":now(),"remote":ctx.settings().get()["remote"]});
+    if result["remote"]["mode"] == "iroh" {
+        result["remote"]["iroh_id"] = json!(transport::iroh_link::local_id(ctx));
+    }
     if let Some(offset) = params.catalog_offset {
         // Keep a typed allowlist at the network boundary too.
         let mut query = json!({"offset":offset,"revision":params.catalog_revision,"digest":params.catalog_digest});
@@ -1758,7 +1943,11 @@ async fn stream(ctx: &Ctx, p: Value) -> Result<Value> {
 async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Value> {
     let id = p["id"].as_str().ok_or_else(bad)?;
     let mut song = ok(ctx
-        .ask("library", "song", json!({"id":id,"_limits":limits}))
+        .ask(
+            "library",
+            "song",
+            json!({"id":id,"_limits":limits,"_stream":true}),
+        )
         .await)?;
     let limit = p["bytes"].as_u64().unwrap_or(262144).clamp(16384, 262144);
     if p["playback"] != true || p["sha256"] == true {
@@ -1771,7 +1960,13 @@ async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Value> {
         p["variant"].clone()
     };
     song["low_bandwidth"] = json!(p["low_bandwidth"] == true);
+    song["accept_opus"] = json!(p["accept_opus"] == true);
     song["prefetch"] = json!(p["prefetch"] == true);
+    if p["jellyfin"] == true
+        && let Some(ticket) = jellyfin::ticket(&ctx.settings().get()["jellyfin"], &song, offset)
+    {
+        return Ok(ticket);
+    }
     let mut selected = stream_variant::select(ctx, song).await?;
     let variant = selected["variant"].take();
     let mut reply = stream_song(selected, p, limit).await?;
@@ -1916,16 +2111,25 @@ impl Engine for Server {
                 "backups",
                 "restore",
                 "remote_status",
+                "jellyfin_status",
+                "jellyfin_mapping",
+                "jellyfin_login",
+                "jellyfin_logout",
                 "renew_access",
                 "set_remote",
                 "connection_log",
                 "set_admin",
                 "set_lan",
+                "companion_status",
+                "enable_companion",
+                "pair_companion",
                 "allow_companion",
                 "accept_commands",
                 "profile_call",
                 "dj_scope",
                 "incoming",
+                "library_host",
+                "downloader_ready",
                 "catalog_source",
                 "fetch_catalog",
                 "auto_catalog",
@@ -1936,7 +2140,10 @@ impl Engine for Server {
             ]
             .map(|m| {
                 let mut s = MethodSpec::local(m);
-                if matches!(m, "profile_call" | "dj_scope") {
+                if matches!(
+                    m,
+                    "profile_call" | "dj_scope" | "library_host" | "downloader_ready"
+                ) {
                     s.allowed = vec![OriginKind::Engine];
                 }
                 if m == "podcast_state" {
@@ -2001,6 +2208,7 @@ impl Engine for Server {
     }
     async fn start(&mut self, ctx: Ctx) -> Result<()> {
         self.boot = Some(std::time::Instant::now());
+        self.restart_iroh(&ctx);
         let dir = ctx.data_dir();
         std::fs::create_dir_all(&dir).map_err(|_| failed())?;
         self.profile = dir
@@ -2052,7 +2260,7 @@ impl Engine for Server {
             self.end_sharing();
         }
         if self.host || self.peer.is_some() {
-            self.attach_catalog(&ctx);
+            self.attach_catalog(&ctx, true);
         }
         self.poll(&ctx)
     }
@@ -2064,6 +2272,9 @@ impl Engine for Server {
     }
     async fn stop(&mut self) {
         self.catalog_generation = std::sync::Arc::new(());
+        self.internet = None;
+        self.jellyfin = None;
+        self.mirror = Default::default();
         self.media = Default::default();
         #[cfg(not(target_os = "android"))]
         {

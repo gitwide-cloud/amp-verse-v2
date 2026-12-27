@@ -1,0 +1,35 @@
+name: Bitfocus Companion module
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/companion
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.x
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - name: Verify importable bundle matches Remote download
+        run: |
+          version=$(node -p "require('./package.json').version")
+          file="ampverse-core-$version.tgz"
+          grep -F "releases/download/v$version/$file" ../../ui/app/src/components/remote/Companion.svelte
+          tar -xzf "$file" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/ampverse-core"
+          node --input-type=module -e "import assert from 'node:assert/strict'; import mod from './main.js'; assert.equal(typeof mod,'function')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitfocus-companion
+          path: integrations/companion/ampverse-core-*.tgz
+          if-no-files-found: error

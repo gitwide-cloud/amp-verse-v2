@@ -321,6 +321,46 @@ async fn two_process_sync_and_revocation() {
     core.stop().await;
 }
 
+#[cfg(not(target_os = "android"))]
+#[tokio::test]
+async fn remote_companion_setup_keeps_grants_and_rejects_duplicate_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let c = Core::new(root.path().into()).unwrap();
+    c.install(|| Server::new(true)).await.unwrap();
+    let key = auth::device_key().unwrap();
+    let params = json!({"device_key": STANDARD.encode(key.verifying_key().to_bytes())});
+    assert!(
+        call(&c, "pair_companion", json!({"device_key":"bad"}))
+            .await
+            .is_err()
+    );
+    assert!(call(&c, "pair_companion", params.clone()).await.is_err());
+    call(&c, "enable_companion", json!({"on":true}))
+        .await
+        .unwrap();
+    let paired = call(&c, "pair_companion", params.clone()).await.unwrap();
+    let device = &paired["device"];
+    let state = call(&c, "companion_status", json!({})).await.unwrap();
+    assert_eq!(state["host"], true);
+    assert!(state["endpoint"].as_str().unwrap().starts_with("wss://"));
+    assert_eq!(state["controllers"], json!([{"device":device,"on":true}]));
+    call(&c, "allow_companion", json!({"device":device,"on":false}))
+        .await
+        .unwrap();
+    assert!(call(&c, "pair_companion", params.clone()).await.is_err());
+    assert_eq!(
+        call(&c, "companion_status", json!({})).await.unwrap()["controllers"][0]["on"],
+        false
+    );
+    call(&c, "revoke", paired.clone()).await.unwrap();
+    assert!(call(&c, "pair_companion", params).await.is_err());
+    assert_eq!(
+        call(&c, "companion_status", json!({})).await.unwrap()["controllers"],
+        json!([])
+    );
+    c.stop().await;
+}
+
 #[tokio::test]
 async fn companion_requires_grant_and_cannot_elevate() {
     let root = tempfile::tempdir().unwrap();
@@ -353,6 +393,16 @@ async fn companion_requires_grant_and_cannot_elevate() {
         ErrorCode::Denied
     );
     call(&c, "allow_companion", json!({"device":id,"on":true}))
+        .await
+        .unwrap();
+    call(&c, "enable_companion", json!({"on":false}))
+        .await
+        .unwrap();
+    assert_eq!(
+        send(action("player", "pause")).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    call(&c, "enable_companion", json!({"on":true}))
         .await
         .unwrap();
     assert_eq!(
@@ -651,6 +701,16 @@ async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
             engine: caller.parse().unwrap(),
         },
     };
+    let check = |caller| request(caller, "library_host", json!({}));
+    assert_eq!(
+        server.run(&ctx, check("library")).await.unwrap(),
+        json!(false)
+    );
+    assert!(server.run(&ctx, check("remote")).await.is_err());
+    assert_eq!(
+        Server::new(true).run(&ctx, check("library")).await.unwrap(),
+        json!(true)
+    );
     let scope = || request("playlists", "dj_scope", json!({}));
     assert!(server.run(&ctx, scope()).await.is_err());
     let mut cfg = ctx.settings().get();
@@ -1822,14 +1882,71 @@ fn vpn_link_requires_private_socket_full_pin_and_eight_digits() {
 }
 
 #[tokio::test]
+async fn internet_route_never_grants_lan_or_admin_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), dir.path().to_owned());
+    let mut server = Server::new(true);
+    let sync = json!({"method":"sync"});
+    assert_eq!(
+        server
+            .incoming(&ctx, IROH_PEER, &sync)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    ctx.settings()
+        .set(json!({"remote":{"mode":"iroh"},"lan":true}))
+        .unwrap();
+    for method in [
+        "pair_lan",
+        "pair_controller",
+        "pair_finish",
+        "admin",
+        "admin_unlock",
+        "ui_session",
+        "control",
+        "companion",
+        "playlist_backup",
+        "music_chunk",
+        "profile_call",
+    ] {
+        let packet = json!({"method":method,"params":{"method":"profile_link"}});
+        assert!(!away_method(&packet));
+        assert_eq!(
+            server
+                .incoming(&ctx, IROH_PEER, &packet)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
+    assert!(away_method(&sync));
+    assert!(away_method(
+        &json!({"method":"profile_call","params":{"method":"share_items"}})
+    ));
+    assert!(!lan(IROH_PEER.ip()));
+}
+
+#[tokio::test]
 async fn catalog_attach_retries_startup_and_cancels_stale_generation() {
     let temp = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());
     let ctx = fake.ctx("server".parse().unwrap(), temp.path().into());
     let mut server = Server::new(false);
-    server.attach_catalog(&ctx);
+    let attaches = || {
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "attach_catalog")
+            .count()
+    };
+    server.attach_catalog(&ctx, false);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while fake.calls.lock().unwrap().len() < 2 {
+        while attaches() < 2 {
             tokio::task::yield_now().await;
         }
     })
@@ -1839,10 +1956,10 @@ async fn catalog_attach_retries_startup_and_cancels_stale_generation() {
         "library.attach_catalog".into(),
         Outcome::error(ErrorCode::Denied, "Denied."),
     );
-    let count = fake.calls.lock().unwrap().len();
-    server.attach_catalog(&ctx);
+    let count = attaches();
+    server.attach_catalog(&ctx, false);
     tokio::time::sleep(std::time::Duration::from_millis(750)).await;
-    assert_eq!(fake.calls.lock().unwrap().len(), count + 1);
+    assert_eq!(attaches(), count + 1);
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-/* AMP Verse design tokens, taken from the Dec 18 "AMP Library redesign" set.
+/* AMP Verse design tokens: the #360 new look (Dec 26): near-black, line icons, orange accent.
    Screens use these variables only; no raw colors in screens. */
 @import '@fontsource/inter/400.css';
 @import '@fontsource/inter/500.css';
@@ -6,32 +6,34 @@
 @import '@fontsource/inter/700.css';
 @import '@fontsource/space-grotesk/600.css';
 @import '@fontsource/space-grotesk/700.css';
+@import '@fontsource/anton/400.css';
+@import '@fontsource/space-grotesk/700.css';
 
 /* :where() keeps these at zero specificity, so built-in and installed skins always win. */
 :where(:root) {
   /* Surfaces, darkest to lightest */
-  --amp-bg-deep: #090b0f;
-  --amp-bg: #0b0e13;
-  --amp-panel: #10141b;
-  --amp-field: #151a22;
-  --amp-selected: #18202c;
-  --amp-raised-low: #1b212c;
-  --amp-raised: #232b38;
-  --amp-line: #222a36;
-  --amp-border: #2a3240;
+  --amp-bg-deep: #08090c;
+  --amp-bg: #0b0c10;
+  --amp-panel: #111217;
+  --amp-field: #16181e;
+  --amp-selected: #2a1a0b;
+  --amp-raised-low: #1a1c22;
+  --amp-raised: #2c2f38;
+  --amp-line: #23252d;
+  --amp-border: #2c2f38;
 
   /* Text */
-  --amp-text: #f2f4f7;
-  --amp-text-soft: #c3cad5;
-  --amp-gold: #ffd229;
-  --amp-text-muted: #aab3c0;
-  --amp-text-dim: #8a94a3;
-  --amp-wave: #5b6577;
+  --amp-text: #f2f2f4;
+  --amp-text-soft: #d3d6dc;
+  --amp-gold: #ff8a1f;
+  --amp-text-muted: #a9aeb8;
+  --amp-text-dim: #858a95;
+  --amp-wave: #4a4e59;
   --amp-on-accent: #090b0f; /* text and icons on an accent fill */
   --amp-on-text: #090b0f;   /* text on a fill of --amp-text (selected tabs, the big play button) */
 
-  /* Accent: Pedro picks one in Settings; cyan is the default */
-  --amp-accent: #22d3ee;
+  /* Accent: Pedro picks one in Settings; orange is the default (#360) */
+  --amp-accent: #ff8a1f;
   --amp-accent-cyan: #22d3ee;
   --amp-accent-yellow: #ffd229;
   --amp-accent-violet: #a78bfa;
@@ -44,9 +46,9 @@
   --amp-on-deck-b: #090b0f;
 
   /* Status */
-  --amp-ok: #3ddc84;
+  --amp-ok: #34d17a;
   --amp-ok-soft: #86efac;
-  --amp-warn: #f59e0b;
+  --amp-warn: #ffc53d;
   --amp-warn-soft: #fcd34d;
   --amp-danger: #ef4444;
   --amp-danger-soft: #fca5a5;
@@ -64,7 +66,17 @@
 
   /* Type */
   --amp-font: Inter, system-ui, sans-serif;
-  --amp-font-display: 'Space Grotesk', Inter, sans-serif;
+  --amp-font-display: Inter, system-ui, sans-serif;
+  --amp-font-logo: Anton, Impact, 'Arial Narrow', sans-serif;
+  /* Big numbers on the DJ decks (issue 360 mockups). */
+  --amp-font-time: 'Space Grotesk', Inter, system-ui, sans-serif;
+  /* Mockup greys (issue 360): control edges, wells and secondary text. */
+  --amp-edge: #3a3d46;
+  --amp-edge-strong: #4a4d57;
+  --amp-well: #1c1e25;
+  --amp-text-2: #c9cbd2;
+  --amp-text-3: #8d93a0;
+  --amp-accent-pink: #ff5fa8;
   --amp-label: 700 11px/1.2 var(--amp-font);
   --amp-label-spacing: 1px;
 

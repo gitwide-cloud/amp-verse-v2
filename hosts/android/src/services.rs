@@ -72,6 +72,12 @@ impl Engine for Proxy {
         EVENTS.lock().unwrap().remove(&self.manifest.id);
     }
     async fn handle(&mut self, mut r: Request, ctx: &Ctx) -> Outcome {
+        if self.owner.as_str() == "downloader"
+            && r.method == "sync_sources"
+            && !matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="server")
+        {
+            return Outcome::error(ErrorCode::Denied, "Only Server can sync sources.");
+        }
         // Older service APKs cannot prove support for declarative packages.
         let inspect = self.owner.as_str() == "downloader" && r.method == "inspect_source";
         if inspect {
@@ -95,6 +101,7 @@ impl Engine for Proxy {
                 (engine.as_str(), r.method.as_str()),
                 ("player", "set_position" | "read_track")
                     | ("library", "folders" | "organize_sources")
+                    | ("server", "sync_catalog" | "invalidate_catalog")
             )
         {
             return Outcome::error(ErrorCode::Denied, "Access to Bookshelf was denied.");
@@ -258,9 +265,12 @@ async fn connect(
         access.grants.insert("lab.filters".into());
     }
     for mut manifest in list {
-        manifest
-            .methods
-            .retain(|spec| spec.allowed.contains(&OriginKind::LocalUi));
+        manifest.methods.retain(|spec| {
+            spec.allowed.contains(&OriginKind::LocalUi)
+                || (name == "downloader"
+                    && spec.name == "sync_sources"
+                    && spec.allowed.contains(&OriginKind::Engine))
+        });
         for spec in &mut manifest.methods {
             spec.allowed
                 .retain(|origin| matches!(origin, OriginKind::LocalUi | OriginKind::Engine));
@@ -269,11 +279,12 @@ async fn connect(
             manifest
                 .methods
                 .retain(|m| !matches!(m.name.as_str(), "share" | "organize_transfer"));
-            for spec in manifest
-                .methods
-                .iter_mut()
-                .filter(|m| matches!(m.name.as_str(), "read_track" | "organize_sources"))
-            {
+            for spec in manifest.methods.iter_mut().filter(|m| {
+                matches!(
+                    m.name.as_str(),
+                    "read_track" | "organize_sources" | "sync_catalog" | "invalidate_catalog"
+                )
+            }) {
                 spec.allowed = vec![OriginKind::Engine];
             }
         }
@@ -424,6 +435,8 @@ pub async fn manage(
             if connect(core, native, name, &settings).await.is_none() {
                 disconnect(core, native, name).await;
                 retried.insert(name.to_owned());
+            } else if name == "downloader" {
+                ctx.ask("server", "downloader_ready", json!({})).await;
             }
             ctx.announce("addons.changed", json!({"id":name}));
         }
@@ -511,6 +524,9 @@ pub async fn manage(
             {
                 disconnect(core, native, name).await;
                 return Err(failed());
+            }
+            if name == "downloader" {
+                ctx.ask("server", "downloader_ready", json!({})).await;
             }
             settings[name]["enabled"] = json!(true);
             if let Err(err) = ctx.settings().set(settings) {

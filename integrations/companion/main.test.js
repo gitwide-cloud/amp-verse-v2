@@ -62,6 +62,15 @@ test('only Ed25519 public identity is exported and signatures match the server f
   await writeFile(path, privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 })
   const key = await readKey(path)
   const { device, device_key } = identity(key)
+  const module = Object.create(AmpVerse.prototype)
+  let pairing
+  module.setVariableValues = values => { pairing = values }
+  module.updateStatus = () => {}
+  await module.configUpdated({ endpoint: 'wss://127.0.0.1:18791/api',
+    certificate: new X509Certificate(rootCertificates[0]).raw.toString('base64'), keyPath: path })
+  assert.deepEqual(pairing, { amp_pairing_key: device_key })
+  await module.destroy()
+  assert.deepEqual(pairing, { amp_pairing_key: '' })
   assert.equal(Buffer.from(device_key, 'base64').length, 32)
   assert.match(device, /^[a-f0-9]{64}$/)
   const request = { engine: 'server', method: 'command',

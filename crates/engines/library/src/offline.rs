@@ -96,7 +96,8 @@ impl LibraryEngine {
             "download_path" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="player") =>
             {
                 // On startup the player can resume before Server attaches a catalog.
-                // A durable revocation must apply during that window as well.
+                // A persisted mirror must reattach the authorized profile first.
+                // Keep pre-mirror downloads working when no checkpoint exists.
                 let blocked = self.generation == 0
                     && id
                         .strip_prefix("server:")
@@ -104,6 +105,11 @@ impl LibraryEngine {
                         .is_some_and(|(source, _)| {
                             source.len() != 64
                                 || !source.bytes().all(|b| b.is_ascii_hexdigit())
+                                || ctx
+                                    .data_dir()
+                                    .join(format!("catalog-{source}.delta.sqlite3"))
+                                    .try_exists()
+                                    .unwrap_or(true)
                                 || ctx
                                     .data_dir()
                                     .join(format!("catalog-{source}.blocked"))
@@ -581,7 +587,20 @@ mod tests {
             ErrorCode::Denied
         );
         fs::remove_file(blocked).unwrap();
-        req.origin = Origin::LocalUi;
+        let checkpoint = ctx
+            .data_dir()
+            .join(format!("catalog-{source}.delta.sqlite3"));
+        let db = rusqlite::Connection::open(&checkpoint).unwrap();
+        db.execute_batch(
+            "CREATE TABLE mirror(scope TEXT); INSERT INTO mirror VALUES('former-viewer')",
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            e.run(req.clone(), &ctx).await.unwrap_err().code,
+            ErrorCode::Denied
+        );
+        fs::remove_file(checkpoint).unwrap();
         let page = json!({"revision":"fixture","total":1,"songs":[{"id":"../fixture","size":raw.len(),"title":"Test"}]});
         fs::write(
             ctx.data_dir().join(format!("catalog-{source}.json")),
@@ -589,6 +608,9 @@ mod tests {
         )
         .unwrap();
         e.paired = paired::Paired::load(ctx.data_dir(), source, "Office".into()).unwrap();
+        e.generation = 1;
+        assert_eq!(e.run(req.clone(), &ctx).await.unwrap(), json!(audio));
+        req.origin = Origin::LocalUi;
         req.method = "song".into();
         assert_eq!(e.run(req.clone(), &ctx).await.unwrap()["path"], "");
         req.origin = Origin::Addon {

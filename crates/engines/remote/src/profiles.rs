@@ -14,6 +14,7 @@ pub(super) const METHODS: &[&str] = &[
     "profile_set_visibility",
     "profile_set_password",
     "profile_reset_password",
+    "device_rename",
     "profile_rename",
     "profile_remove",
     "profile_item_visibility",
@@ -415,7 +416,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
     let id = p["profile"]
         .as_str()
         .or_else(|| {
-            if m == "profile_unlink" {
+            if matches!(m, "profile_unlink" | "device_rename") {
                 rows.iter()
                     .find(|r| owns(r, p["device"].as_str().unwrap_or_default()))
                     .and_then(|r| r["id"].as_str())
@@ -631,6 +632,17 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                 .ok_or_else(failed)?
                 .retain(|v| v["id"] != d);
             cancel_links(rows, d);
+        }
+        "device_rename" if mine || admin => {
+            let target = label(p, "device")?;
+            let new_name = label(p, "name")?.trim();
+            let linked = r["devices"]
+                .as_array_mut()
+                .ok_or_else(failed)?
+                .iter_mut()
+                .find(|d| d["id"] == target)
+                .ok_or_else(forbidden)?;
+            linked["name"] = json!(new_name);
         }
         "profile_rename" if mine || admin => {
             let n = label(p, "name")?;
@@ -1011,6 +1023,20 @@ mod tests {
         )
         .unwrap();
         send("new", "handshake", json!({})).unwrap();
+        let rename = |name: &str| json!({"device":"new","name":name});
+        assert!(send("phone", "device_rename", rename("  ")).is_err());
+        assert!(send("other", "device_rename", rename("Wrong")).is_err());
+        send("host", "device_rename", rename("Bedroom")).unwrap();
+        assert_eq!(
+            send("phone", "profiles", json!({})).unwrap()[0]["devices"][1]["name"],
+            "Bedroom"
+        );
+        send("phone", "device_rename", rename(" Pixel 7 ")).unwrap();
+        send("new", "handshake", json!({})).unwrap();
+        assert_eq!(
+            send("new", "profiles", json!({})).unwrap()[0]["devices"][1]["name"],
+            "Pixel 7"
+        );
         send("host", "profile_reset_password", json!({"profile":kid})).unwrap();
         let result = send("phone", "profiles", json!({})).unwrap();
         assert_eq!(result[0]["devices"].as_array().unwrap().len(), 2);

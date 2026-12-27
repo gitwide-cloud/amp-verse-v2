@@ -90,6 +90,8 @@ pub struct Item {
     pub episode: Episode,
     pub seconds: f64,
     pub downloaded: bool,
+    pub saved: bool,
+    pub note: String,
 }
 #[derive(Serialize, TS)]
 pub struct Download {

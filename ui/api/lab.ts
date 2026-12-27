@@ -31,7 +31,11 @@ export type LoFi = { bits: number, hold_frames: number, };
 export type AutoTune = { key?: string, strength: number, };
 export type Robot = { hz: number, mix: number, };
 export type Reverb = { decay_ms: number, mix: number, };
-export type Render = { auto_tune?: AutoTune, reverb?: Reverb, robot?: Robot, lofi?: LoFi, echo?: Echo, project: string, fx?: Processing, };
+export type Render = { auto_tune?: AutoTune, reverb?: Reverb, robot?: Robot, lofi?: LoFi, echo?: Echo, project: string, fx?: Processing,
+/**
+ * Render only from this frame (issue 360 "Clip IN–OUT"). Both or neither of start and end.
+ */
+start_frame?: number, end_frame?: number, };
 export type Split = { project: string, index: number, frame: number, };
 export type Audition = { test: string, choice: string, offset: number, };
 export type ReadAudio = { recording: string, offset: number, };

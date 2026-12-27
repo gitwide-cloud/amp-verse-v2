@@ -6,4 +6,9 @@ commands.allow = ["api_send"]
 [[permission]]
 identifier = "allow-main-commands"
 description = "Allow the main window to send engine requests, pick local files and folders, deliver downloads and set its playback icon."
-commands.allow = ["api_send", "take_opened_file", "open_server_ui", "set_taskbar_icon", "pick_source", "pick_folder", "deliver_download"]
+commands.allow = ["api_send", "take_opened_file", "open_server_ui", "set_taskbar_icon", "pick_source", "pick_folder", "deliver_download", "open_player_window", "show_song_toast", "set_thumb_playing"]
+
+[[permission]]
+identifier = "allow-player-api"
+description = "Allow the mini, micro and toast player windows to send engine requests and switch between player windows."
+commands.allow = ["api_send", "open_player_window", "close_player_window"]

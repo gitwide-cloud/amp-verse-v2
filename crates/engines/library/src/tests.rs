@@ -1,5 +1,7 @@
 use super::*;
 use std::{fs, sync::Arc, time::Instant};
+#[path = "mirror_tests.rs"]
+mod mirror_tests;
 
 pub(super) fn tone(hz: f64) -> Vec<u8> {
     let mut bytes = b"RIFF".to_vec();
@@ -981,6 +983,19 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
     assert_eq!(e.stats()["devices"], 2);
     assert_eq!(e.stats()["songs"], 1);
     let cached = call(&mut e, &c, "cached_catalog", json!({"offset":0})).await;
+    let wrong_profile = e
+        .cached_pages
+        .read(
+            &c,
+            ShareCatalog {
+                digest: None,
+                offset: 0,
+                revision: None,
+            },
+            "different-viewer",
+        )
+        .await;
+    assert_eq!(wrong_profile.unwrap_err().code, ErrorCode::Denied);
     let tracks: Vec<CatalogTrack> = parse(cached["songs"].clone()).unwrap();
     let digest = catalog::digest(&tracks).unwrap();
     let reuse = |tag: &str| {
@@ -1025,7 +1040,8 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
                     digest: None,
                     offset: 0,
                     revision: None
-                }
+                },
+                "",
             )
             .await
             .unwrap_err()
@@ -2546,4 +2562,75 @@ async fn startup_root_and_verbatim_alias_share_one_registration() {
     assert_eq!(engine.folders.len(), 1);
     finish_scan(&mut engine, &ctx).await;
     engine.stop().await;
+}
+
+#[tokio::test]
+async fn local_cache_survives_restart_then_scheduled_scan_reconciles_the_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let folder = root.join("music");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("old.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), root);
+    let mut first = LibraryEngine::default();
+    first.start(ctx.clone()).await.unwrap();
+    call(&mut first, &ctx, "add_folder", json!({"path":folder})).await;
+    finish_scan(&mut first, &ctx).await;
+    let id = first.index.locations[0].id.clone();
+    first.stop().await;
+    drop(first);
+
+    fs::remove_file(folder.join("old.wav")).unwrap();
+    fs::write(folder.join("new.wav"), tone(440.)).unwrap();
+    let mut second = LibraryEngine::default();
+    second.start(ctx.clone()).await.unwrap();
+    assert!(!second.scans.running());
+    assert!(second.index.ids.contains_key(&id));
+    let now = "2026-12-26T03:00:01".parse().unwrap();
+    assert!(second.scheduled_scan(&ctx, now).unwrap()["job"].is_string());
+    assert!(second.scheduled_scan(&ctx, now).unwrap().is_null());
+    finish_scan(&mut second, &ctx).await;
+    assert_eq!(second.index.locations.len(), 1);
+    assert!(!second.index.ids.contains_key(&id));
+    second.stop().await;
+    drop(second);
+    let mut third = LibraryEngine::default();
+    third.start(ctx.clone()).await.unwrap();
+    assert!(!third.scans.running());
+    assert!(third.scheduled_scan(&ctx, now).unwrap().is_null());
+    assert_eq!(third.index.locations.len(), 1);
+    assert_eq!(third.index.locations[0].relative, Path::new("new.wav"));
+    assert!(call(&mut third, &ctx, "rescan", json!({})).await["job"].is_string());
+    finish_scan(&mut third, &ctx).await;
+    third.stop().await;
+}
+
+#[tokio::test]
+async fn watched_auto_download_queues_only_the_new_song() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let folder = root.join("music");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("tone.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), root);
+    ctx.settings()
+        .set(json!({"analyse_new_songs":"auto"}))
+        .unwrap();
+    let mut e = LibraryEngine::default();
+    e.folders
+        .insert(folder.clone(), folder.to_string_lossy().into_owned());
+    let p = json!({"watched_folder":folder,"path":"tone.wav"});
+    let song = e.receive_download(&ctx, p.clone()).await.unwrap();
+    assert_eq!(song, e.receive_download(&ctx, p).await.unwrap());
+    tokio::task::yield_now().await;
+    assert!(!e.scans.running());
+    let calls = fake.calls.lock().unwrap();
+    let jobs: Vec<_> = calls
+        .iter()
+        .filter(|r| r.engine.as_str() == "genius" && r.method == "analyze")
+        .collect();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].params["ids"], json!([song["id"]]));
 }

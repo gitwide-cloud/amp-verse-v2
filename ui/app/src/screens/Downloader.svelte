@@ -1,4 +1,8 @@
 <script lang="ts">
+  import MeBadge from '../components/MeBadge.svelte'
+  import '@fontsource/share-tech-mono/400.css'
+  import '@fontsource/orbitron/900.css'
+  import { DOWNLOADER_THEME, rainColumns } from '../lib/downloader-theme'
   // Downloader, laid out like the "Downloader" mockups. Playlist link: paste or share a playlist link, see
   // which songs you already have, import the playlist and download what's missing. Wanted from Library:
   // versions you picked in a playlist that you don't have yet. Sources are provider add-ons; AMP Verse
@@ -9,7 +13,10 @@
   import { hostCommand, inApp } from '@amp/api'
   import { installed } from '../lib/modules.svelte'
   import type { Job } from '@amp/api/downloader'
-  import { call, EngineError } from '../lib/engine'
+  import { call, EngineError, listen } from '../lib/engine'
+  import { sharedAudioLink, sourceForLink } from '../lib/downloader-link'
+
+  let { sharedLink = $bindable(null) }: { sharedLink?: string | null } = $props()
   import { tileColor } from '../lib/library'
 
   interface Result { item: string, title?: string }
@@ -20,7 +27,7 @@
   interface Wanted { id: string, title: string, artist: string, playlist: string, replaces: string, search: string, step: 'find' | 'download' | 'analyze' | 'import' | 'tag' | 'done', progress: number | null, link: string | null }
   interface Recent { url: string, title: string, missing: number, total: number }
 
-  const FORMATS = [['Original', 'Original'], ['MP3', 'MP3'], ['M4A', 'M4A']] as const
+  const FORMATS = [['Original', 'Original'], ['MP3', 'MP3'], ['Opus', 'Opus'], ['FLAC', 'FLAC']] as const
   // The audio stream the source fetches (what comes in), separate from the format the file is saved in.
   // "Best" lets the source pick its highest-quality audio. Sent as `stream` to downloader.download.
   const STREAMS = [['best', 'Best'], ['opus', 'Opus'], ['m4a', 'M4A'], ['mp3', 'MP3']] as const
@@ -32,7 +39,9 @@
 
   type Tab = 'link' | 'wanted'
   let tab: Tab = $state('link')
-  let providers: string[] = $state([])
+  type Source = { name: string, audio_streams?: string[], synced?: boolean }
+  let sources: Source[] = $state([])
+  const providers = $derived(sources.map(s => s.name))
   let provider = $state('')
   let phase: 'loading' | 'ready' | 'error' = $state('loading')
   let input = $state('')
@@ -41,7 +50,11 @@
   let results: Result[] = $state([])
   let searched = $state('')
   let filter: 'all' | 'missing' | 'check' | 'have' = $state('all')
-  let format = $state(read(FORMAT, 'Original'))
+  const savedFormat = read<string>(FORMAT, 'Original')
+  let format = $state(savedFormat)
+  const outputs = savedFormat === 'M4A' ? [...FORMATS, ['M4A', 'M4A']] : FORMATS
+  const source = $derived(sources.find(s => s.name === provider))
+  const streams = $derived(STREAMS.filter(([id]) => id === 'best' || !source?.audio_streams || source.audio_streams.includes(id === 'm4a' ? 'aac' : id)))
   let stream = $state(read(STREAM, 'best'))
   const android = inApp() && /Android/i.test(navigator.userAgent)
   type Destination = 'downloads' | 'folder' | 'library' | 'lab'
@@ -111,7 +124,9 @@
   async function refreshPlaylist() {
     const q = input.trim(); if (!playlist || !provider || !isLink(q)) return
     try {
-      const next = await call<Playlist>('downloader', 'resolve', { provider, url: q })
+      const token = request
+      const next = await call<Playlist>('downloader', 'resolve', { provider: playlist.provider, url: q })
+      if (token !== request) return
       // Tracks now in the library don't need their 'started' marker any more.
       const have = new Set(next.tracks.filter(t => t.library.status !== 'missing').map(t => t.item))
       started = Object.fromEntries(Object.entries(started).filter(([item]) => !have.has(item)))
@@ -129,12 +144,16 @@
   function read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback } catch { return fallback } }
   function keep(key: string, value: unknown) { try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* private mode */ } }
 
+  let providerVersion = 0
   async function load() {
+    const version = ++providerVersion
     try {
-      providers = await call<string[]>('downloader', 'providers')
+      const next = await call<(string | Source)[]>('downloader', 'providers', { details: true })
+      if (version !== providerVersion) return
+      sources = next.map(s => typeof s === 'string' ? { name: s } : s)
       if (!providers.includes(provider)) provider = providers[0] ?? ''
       phase = 'ready'
-    } catch { phase = 'error' }
+    } catch { if (version === providerVersion) phase = 'error' }
   }
   // Add source: import one (checked before it's added), or the guide to build one (issue 225).
   const GUIDE_URL = 'https://github.com/gitwide-cloud/amp-verse-v2/blob/main/docs/DOWNLOADER_SOURCES.md'
@@ -197,12 +216,13 @@
     checking = false
   }
   async function addSource() {
-    if (!review || (android && review.runtime !== "direct")) return
+    if (android || !review) return
     try {
       await call('downloader', 'add_source', { path: srcPath.trim() })
       const name = review?.name ?? ''
       say(`${name} added.`); review = null; adding = null; srcPath = ''
-      providers = await call<string[]>('downloader', 'providers'); provider = providers.includes(name) ? name : providers[0] ?? provider
+      await load()
+      if (providers.includes(name)) provider = name
     } catch (e) { say((e as Error).message || 'Couldn\'t add that source.') }
   }
   async function copyGuide() { try { await navigator.clipboard.writeText(GUIDE_MD); say('Guide copied. Paste it into an AI chat and ask it to write a source for your site.') } catch { say('Couldn\'t copy. Use Save instead.') } }
@@ -220,9 +240,9 @@
   }
   onMount(() => {
     load(); poll(); loadWanted()
-    // The Downloader has no announcements yet; check the queue every 1.5 s while this screen is open.
+    const stop = listen(['downloader.providers'], () => void load())
     const t = setInterval(poll, 1500)
-    return () => clearInterval(t)
+    return () => { clearInterval(t); stop(); clearTimeout(noteTimer) }
   })
   $effect(() => { keep(FORMAT, format) })
   $effect(() => { keep(STREAM, stream) })
@@ -249,15 +269,41 @@
   async function paste(set: (v: string) => void) {
     try { set((await navigator.clipboard.readText()).trim()) } catch { say('Couldn\'t read the clipboard. Paste with Ctrl+V or long-press instead.') }
   }
-  // A link: try to open it as a playlist; else search the source with the link or the words.
+  let request = 0
+  function changeInput(value: string) {
+    ++request
+    input = value
+    looking = false
+    results = []
+    searched = ''
+    playlist = null
+    detected = undefined
+    filter = 'all'
+  }
+  $effect(() => {
+    if (!sharedLink) return
+    tab = 'link'
+    changeInput(sharedLink)
+    sharedLink = null
+  })
+
+  // Resolve the link only after its source is known, even when Paste beats the debounce.
   async function look() {
     const q = input.trim()
-    if (!q || !provider) return
+    if (!q || !provider || looking) return
+    const token = ++request
     looking = true; playlist = null; results = []
     try {
       if (isLink(q)) {
+        const source = await sourceForLink(q, providers)
+        if (token !== request) return
+        detected = source
+        if (!source) return
+        provider = source
         try {
-          playlist = await call<Playlist>('downloader', 'resolve', { provider, url: q })
+          const resolved = await call<Playlist>('downloader', 'resolve', { provider, url: q })
+          if (token !== request) return
+          playlist = resolved
           { const have = new Set(playlist.tracks.filter(t => t.library.status !== 'missing').map(t => t.item)); started = Object.fromEntries(Object.entries(started).filter(([item]) => !have.has(item))) }
           const missing = playlist.tracks.filter(t => t.library.status === 'missing').length
           recent = [{ url: q, title: playlist.title, missing, total: playlist.tracks.length }, ...recent.filter(r => r.url !== q)].slice(0, 6)
@@ -265,18 +311,22 @@
           return
         } catch (e) { if (!notYet(e)) throw e }
       }
-      results = await call<Result[]>('downloader', 'search', { provider, query: q }); searched = q
-    } catch { results = []; searched = q; say(`${provider} couldn't open that right now. Check the link, or try again.`) }
-    finally { looking = false }
+      if (token !== request) return
+      const rows = await call<Result[]>('downloader', 'search', { provider, query: q })
+      if (token === request) { results = rows; searched = q }
+    } catch { if (token === request) { results = []; searched = q; say('Could not open that link or search. Check the source and try again.') } }
+    finally { if (token === request) looking = false }
   }
-  async function download(item: string, name: string) {
+  async function download(item: string, name: string, providerName = playlist?.provider ?? provider) {
     try {
-      const { job } = await call<{ job: number }>('downloader', 'download', { provider, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format, ...(stream !== 'best' ? { stream } : {}) })
+      const supported = sources.find(s => s.name === providerName)?.audio_streams
+      const selected = stream !== 'best' && (!supported || supported.includes(stream === 'm4a' ? 'aac' : stream))
+      const { job } = await call<{ job: number }>('downloader', 'download', { provider: providerName, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format, ...(selected ? { stream } : {}) })
       started[item] = job
       poll()
     } catch (e) {
       const m = (e as Error).message
-      say(/converter/i.test(m) ? 'MP3 and M4A need the converter, which isn\'t installed. Choose Original, or add the converter.' : m || `Couldn't start downloading ${name}.`)
+      say(/converter/i.test(m) ? 'This format needs a converter. Choose Original or install the converter.' : m || `Couldn't start downloading ${name}.`)
     }
   }
   async function downloadMissing() {
@@ -284,7 +334,7 @@
   }
   async function importPlaylist() {
     if (!playlist) return
-    try { await call('downloader', 'import_playlist', { provider, url: input.trim() }); say(`“${playlist.title}” is in your playlists. Missing songs fill in as they download.`) }
+    try { await call('downloader', 'import_playlist', { provider: playlist.provider, url: input.trim() }); say(`“${playlist.title}” is in your playlists. Missing songs fill in as they download.`) }
     catch (e) { say(notYet(e) ? 'Importing playlists arrives with the next Downloader update.' : (e as Error).message) }
   }
   async function same(t: Track) {
@@ -300,8 +350,10 @@
   async function wantedDownload(w: Wanted) {
     const link = (pasted[w.id] ?? '').trim()
     if (!isLink(link)) { say('Paste the link you found first.'); return }
-    try { await call('library', 'wanted_link', { id: w.id, provider, url: link, format: format === 'Original' ? null : format }); loadWanted() }
-    catch (e) { if (notYet(e)) await download(link, w.title); else say((e as Error).message) }
+    const source = await sourceForLink(link, providers).catch(() => null)
+    if (!source) { say('No source handles this link.'); return }
+    try { await call('library', 'wanted_link', { id: w.id, provider: source, url: link, format: format === 'Original' ? null : format }); loadWanted() }
+    catch (e) { if (notYet(e)) await download(link, w.title, source); else say((e as Error).message) }
   }
   async function dropWanted(w: Wanted) {
     try { await call('library', 'wanted_remove', { id: w.id }); loadWanted() } catch (e) { say((e as Error).message) }
@@ -318,19 +370,73 @@
   const PHASES: Record<string, string> = { Queued: 'Waiting', Downloading: 'Downloading', Converting: 'Converting', Canceling: 'Canceling', Finished: 'Done', Failed: 'Failed', Canceled: 'Canceled', Interrupted: 'Stopped when the app closed' }
   const running = $derived(jobs.filter(j => ACTIVE.has(j.phase)))
   const stepIndex = (w: Wanted) => STEPS.findIndex(([s]) => s === w.step)
+  // Issue 360: the source is picked from the pasted link; summary of the queue; finished downloads
+  // get Preview and temporary tags that help Genius identify the song.
+  const rain = rainColumns()
+  let detected: string | null | undefined = $state(undefined)
+  $effect(() => {
+    const v = input.trim()
+    const sources = providers
+    if (!isLink(v) || !sources.length) { detected = undefined; return }
+    let live = true
+    const t = setTimeout(() => {
+      sourceForLink(v, sources)
+        .then(source => { if (!live) return; detected = source; if (source) provider = source })
+        .catch(() => { if (live) detected = undefined })
+    }, 150)
+    return () => { live = false; clearTimeout(t) }
+  })
+  const finished = $derived(jobs.filter(j => j.phase === 'Finished').length)
+  const overall = $derived.by(() => {
+    if (!jobs.length) return 0
+    const part = (j: Job) => j.phase === 'Finished' ? 1 : ACTIVE.has(j.phase) && j.total ? j.done / j.total : 0
+    return Math.round((jobs.reduce((n, j) => n + part(j), 0) / jobs.length) * 100)
+  })
+  const waitingJobs = $derived(jobs.filter(j => j.phase === 'Queued').length)
+  let tagsOpen: number | null = $state(null)
+  let tagTitle = $state('')
+  let tagArtist = $state('')
+  let tagNote = $state('')
+  async function songFor(j: Job): Promise<string | null> {
+    if (!j.title) return null
+    const page = await call<{ songs: { id: string, title: string }[] }>('library', 'songs', { query: j.title, offset: 0, limit: 5 }).catch(() => ({ songs: [] }))
+    return page.songs[0]?.id ?? null
+  }
+  async function previewJob(j: Job) {
+    const id = await songFor(j)
+    if (!id) { say('That song isn\'t in the library yet. It shows up once it\'s saved.'); return }
+    try { await call('player', 'set_queue', { ids: [id], start: 0 }); await call('player', 'play', { queue_index: 0 }) } catch (e) { say((e as Error).message) }
+  }
+  function openTags(j: Job) {
+    if (tagsOpen === j.job) { tagsOpen = null; return }
+    tagsOpen = j.job; tagNote = ''
+    const [a, ...t] = (j.title ?? '').split(' - ')
+    tagTitle = t.length ? t.join(' - ') : (j.title ?? ''); tagArtist = t.length ? a : ''
+  }
+  async function matchOnGenius(j: Job) {
+    const id = await songFor(j)
+    if (!id) { tagNote = 'Not in the library yet.'; return }
+    try {
+      await call('genius', 'set_tags', { id, tags: { title: tagTitle.trim(), artist: tagArtist.trim() } })
+      await call('genius', 'analyze', { ids: [id], priority: 'recent' })
+      tagNote = 'Sent to Genius. These tags are replaced when it finds the song.'
+    } catch (e) { tagNote = (e as Error).message }
+  }
 </script>
 
-<div class="dl">
+<div class="dl" style={DOWNLOADER_THEME}>
+  <div class="rain" aria-hidden="true">{#each rain as col, i}<span style:left="{(i / rain.length) * 100 + 2}%" style:animation-delay="{(i % 5) * -1.7}s">{col}</span>{/each}</div>
   <header class="head">
     <div class="titles">
-      <h1>Downloader</h1>
-      <p class="sub">Paste a playlist link. See what you already have, import the playlist, and download what's missing.</p>
+      <div class="brand"><h1>Downloader</h1><span class="pix" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="sys">&gt; SYS.ONLINE · QUEUE {finished} OF {jobs.length} DONE<span class="cur">_</span></span></div>
     </div>
+    <MeBadge size={30} />
   </header>
 
   <div class="tabs" role="tablist" aria-label="Downloader">
-    <button role="tab" aria-selected={tab === 'link'} class:on={tab === 'link'} onclick={() => (tab = 'link')}>Playlist link</button>
-    <button role="tab" aria-selected={tab === 'wanted'} class:on={tab === 'wanted'} onclick={() => (tab = 'wanted')}>Wanted from Library{wanted?.length ? ` · ${wanted.length}` : ''}</button>
+    <button role="tab" aria-selected={tab === 'link'} class:on={tab === 'link'} onclick={() => (tab = 'link')}><span aria-hidden="true">⛓</span> Playlist link</button>
+    <button role="tab" aria-selected={tab === 'wanted'} class:on={tab === 'wanted'} onclick={() => (tab = 'wanted')}><span aria-hidden="true">≡</span> Wanted from Library{#if wanted?.length}<em class="cnt">{wanted.length}</em>{/if}</button>
   </div>
 
   {#if note && missingPermission}
@@ -347,19 +453,26 @@
       <form class="linkrow" onsubmit={e => { e.preventDefault(); look() }}>
         <label class="linkbox" class:has={!!input.trim()}>
           <Icon name="search" size={16} />
-          <input bind:value={input} placeholder={providers.length ? 'Paste a playlist link, or type a song to search' : 'Add a source first'} aria-label="Playlist link or search" disabled={!providers.length} />
+          <input value={input} oninput={e => changeInput(e.currentTarget.value)} placeholder={providers.length ? 'Paste a playlist link, or type a song to search' : android ? 'Sync sources first' : 'Add a source first'} aria-label="Playlist link or search" disabled={!providers.length} />
           {#if playlist}<span class="srctag">{playlist.provider} · {playlist.kind}</span>{/if}
         </label>
-        <button type="button" class="amp-btn" disabled={!providers.length} onclick={() => paste(v => { input = v; look() })}>Paste</button>
-        <button class="amp-btn primary" disabled={!input.trim() || !provider || looking}>{looking ? 'Opening…' : 'Open'}</button>
+        <button type="button" class="amp-btn" disabled={!providers.length} onclick={() => paste(v => { changeInput(sharedAudioLink(v) ?? v); look() })}>Paste</button>
+        <button class="amp-btn primary" aria-label={looking ? 'Opening' : 'Open'} disabled={!input.trim() || !provider || looking || detected === null}>{looking ? 'Opening…' : '▶ Open'}</button>
       </form>
     {/if}
 
     <div class="sources">
-      <span class="amp-label">Sources</span>
-      {#each providers as p}<Chip selected={provider === p} onclick={() => { provider = p; playlist = null; results = [] }}>{p}</Chip>{/each}
-      <button type="button" class="addsrc" onclick={() => (adding = 'menu')}>+ Add source</button>
-      <span class="meta">{android ? 'Choose a direct audio ZIP' : 'Add sources you trust'}</span>
+      <span class="amp-label">Source:</span>
+      {#if detected === null}<span class="srcpill none">NONE</span><span class="meta bad">// no source handles this link</span>
+      {:else if provider}<span class="srcpill">♪ {provider}{#if detected}<em>AUTO</em>{/if}</span><span class="meta">{detected ? '// detected from the link' : isLink(input) ? '// checking the link…' : '// paste a link and the source is picked for you'}</span>
+      {:else}<span class="meta">// no sources yet</span>{/if}
+      <span class="grow"></span>
+      {#if android}
+        {#if source?.synced}<span class="meta">Synced</span>{/if}
+        <button type="button" class="addsrc" onclick={load}>Refresh sources</button>
+      {:else}
+        <button type="button" class="addsrc" onclick={() => (adding = 'menu')}>Manage sources ›</button>
+      {/if}
     </div>
 
     <div class="split">
@@ -367,8 +480,13 @@
         {#if !providers.length}
           <section class="panel empty">
             <b>No download sources yet</b>
-            <span>Downloader gets music through sources: small programs you choose and trust. AMP Verse doesn't include any. Import one someone gave you, or build your own with the guide.</span>
-            <button type="button" class="amp-btn" onclick={() => (adding = 'menu')}>Add a source</button>
+            {#if android}
+              <span>Install a mobile-compatible source on your server or hosting desktop. Open Remote and tap Sync. Downloads run on this phone.</span>
+              <a class="amp-btn" href="#/remote">Open Remote</a>
+            {:else}
+              <span>Downloader gets music through sources: small programs you choose and trust. AMP Verse doesn't include any. Import one someone gave you, or build your own with the guide.</span>
+              <button type="button" class="amp-btn" onclick={() => (adding = 'menu')}>Add a source</button>
+            {/if}
           </section>
 
         {:else if tab === 'link'}
@@ -376,27 +494,21 @@
             {@const p = playlist}
             <section class="panel pl" aria-label="Playlist {p.title}">
               <div class="plhead">
-                {#if p.art}<img class="plart" src={p.art} alt="" />{:else}<span class="plart grad" aria-hidden="true"></span>{/if}
+                {#if p.art}<img class="plart" src={p.art} alt="" />{:else}<span class="plart wire" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
                 <div class="titles">
-                  <span class="amp-label">Playlist from {p.provider}</span>
+                  <span class="pltag">// Playlist from {p.provider}</span>
                   <h2>{p.title}</h2>
-                  <span class="meta">{counts.all} songs · {total}</span>
-                  <div class="stack" aria-hidden="true">
-                    <span class="have" style:flex={counts.have}></span><span class="check" style:flex={counts.check}></span><span class="miss" style:flex={counts.missing}></span>
-                  </div>
-                  <span class="meta"><b class="okt">{counts.have}</b> in your library · <b class="warnt">{counts.check}</b> to check · <b class="badt">{counts.missing}</b> missing</span>
+                  <span class="plmeta">{counts.all} songs · {total} · {counts.have + counts.check} found · {counts.missing} missing</span>
                 </div>
                 <div class="placts">
-                  <button class="amp-btn" onclick={importPlaylist}>Import playlist</button>
-                  <button class="amp-btn get" disabled={!counts.missing} onclick={downloadMissing}>Download {counts.missing} missing</button>
+                  <button class="dbtn" onclick={importPlaylist} title="Makes this playlist in AMP Verse with the songs you have. Missing songs fill in as they download.">↓ Import playlist</button>
+                  <button class="dbtn go" disabled={!counts.missing} onclick={downloadMissing}>↓ Download {counts.missing} missing</button>
                 </div>
               </div>
-              <p class="fine">Import makes this playlist in AMP Verse with the songs you have. Missing songs stay in it as red slots and fill in as they download.</p>
-              <div class="filters">
-                <Chip selected={filter === 'all'} onclick={() => (filter = 'all')}>All · {counts.all}</Chip>
-                <Chip selected={filter === 'missing'} onclick={() => (filter = 'missing')}>Missing · {counts.missing}</Chip>
-                <Chip selected={filter === 'check'} onclick={() => (filter = 'check')}>To check · {counts.check}</Chip>
-                <Chip selected={filter === 'have'} onclick={() => (filter = 'have')}>In library · {counts.have}</Chip>
+              <div class="ftabs" role="tablist" aria-label="Show">
+                {#each [['all', 'All', counts.all], ['missing', 'Missing', counts.missing], ['check', 'To check', counts.check], ['have', 'In library', counts.have]] as const as [id, name, n]}
+                  <button role="tab" aria-selected={filter === id} class:on={filter === id} onclick={() => (filter = id)}>{name} {n}</button>
+                {/each}
               </div>
               <ol class="tracks">
                 {#each shown as t, i (t.item)}
@@ -405,11 +517,11 @@
                     <span class="tile" style:background={tileColor(t.item)} aria-hidden="true"></span>
                     <div class="txt"><b>{t.title}</b><span class="meta">{t.artist}</span></div>
                     <span class="len">{length(t.seconds)}</span>
-                    <span class="st">{trackState(t)?.tone === 'done' && t.library.status === 'missing' ? 'Downloaded · analysing' : t.library.status === 'have' ? 'In your library' : t.library.status === 'check' ? `You have “${t.library.title ?? 'a version'}”` : 'Missing from your library'}</span>
+                    <span class="st" title={t.library.status === 'check' ? `You have “${t.library.title ?? 'a version'}”` : undefined}><i aria-hidden="true">●</i> {trackState(t)?.tone === 'done' && t.library.status === 'missing' ? 'Downloaded' : t.library.status === 'have' ? 'In library' : t.library.status === 'check' ? 'To check' : 'Missing'}</span>
                     <span class="acts">
                       {#if trackState(t)}{@const st = trackState(t)!}<span class="meta tstate {st.tone}">{st.text}</span>{#if st.tone === 'fail'}<button class="amp-btn small" onclick={() => retry(t)}>Retry</button>{/if}
-                      {:else if t.library.status === 'missing'}<button class="amp-btn small get" onclick={() => download(t.item, t.title)}>Download</button>
-                      {:else if t.library.status === 'check'}<button class="amp-btn small same" onclick={() => same(t)}>Same</button><button class="amp-btn small" onclick={() => download(t.item, t.title)}>Get</button>{/if}
+                      {:else if t.library.status === 'missing'}<button class="rbtn miss" onclick={() => download(t.item, t.title)}>↓ Download</button>
+                      {:else if t.library.status === 'check'}<button class="rbtn ok" onclick={() => same(t)} title="It's the same song as the one you have">Same</button><button class="rbtn chk" onclick={() => download(t.item, t.title)}>⟳ Get</button>{:else}<span class="dash">—</span>{/if}
                     </span>
                   </li>
                 {/each}
@@ -468,9 +580,9 @@
 
       <aside class="side">
         <section class="panel" aria-labelledby="dls">
-          <h2 id="dls">Downloads</h2>
-          <div class="kv"><span title="The audio the source fetches. The saved file can still be another format.">Stream</span><span class="fmts" role="group" aria-label="Audio stream to fetch">{#each STREAMS as [id, name]}<Chip selected={stream === id} onclick={() => (stream = id)}>{name}</Chip>{/each}</span></div>
-          <div class="kv"><span title="The file type saved to your library.">Save as</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
+          <h2 id="dls">&gt; Downloads</h2>
+          <div class="kv"><span title="The audio the source fetches. The saved file can still be another format.">Stream</span><span class="fmts" role="group" aria-label="Audio stream to fetch">{#each streams as [id, name]}<Chip selected={stream === id || (id === 'best' && !streams.some(([value]) => value === stream))} onclick={() => (stream = id)}>{name}</Chip>{/each}</span></div>
+          <div class="kv"><span title="The file type saved to your library.">Save as</span><span class="fmts">{#each outputs as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
           {#if inApp()}
             <div class="kv"><span>Save to</span><span class="fmts">
               {#each Object.keys(destinations).filter(k => k !== 'lab' || installed.engines.has('lab')) as key}
@@ -485,40 +597,59 @@
         </section>
 
         <section class="panel" aria-labelledby="q">
-          <div class="qhead"><h2 id="q">Queue</h2><span class="meta">{running.length ? `${running.length} running` : ''}</span></div>
+          <div class="qhead"><h2 id="q">&gt; Queue</h2><span class="meta">{jobs.length ? `${finished} of ${jobs.length}` : ''}</span></div>
           {#if jobs.length}
             <ul class="queue">
-              {#each [...jobs].reverse() as j (j.job)}
-                <li>
-                  <div class="txt"><b>{j.title || `Download ${j.job}`}</b><span class="meta {tone(j.phase)}">{PHASES[j.phase] ?? j.phase}{j.total ? ` · ${j.done} of ${j.total}` : ''}{j.failed ? ` · ${j.failed} failed` : ''}</span>
+              {#each [...jobs].reverse() as j, qi (j.job)}
+                <li class:done={j.phase === 'Finished'}>
+                  <div class="txt"><b>{j.title || `Download ${j.job}`} <span class="pos">{jobs.length - qi}/{jobs.length}</span></b><span class="meta {tone(j.phase)}">{PHASES[j.phase] ?? j.phase}{j.total ? ` · ${j.done} of ${j.total}` : ''}{j.failed ? ` · ${j.failed} failed` : ''}</span>
                     {#if j.transfer_id && delivery[j.transfer_id]}
                       {#if delivery[j.transfer_id].startsWith('Retry')}<button class="amp-btn small" onclick={() => deliver(j,true)}>{delivery[j.transfer_id]}</button>
                       {:else}<span class="meta">{delivery[j.transfer_id]}</span>{/if}
                     {/if}
                     {#if ACTIVE.has(j.phase)}<span class="bar"><span style:width="{j.total ? (j.done / j.total) * 100 : 8}%"></span></span>{/if}</div>
                   {#if ACTIVE.has(j.phase) && j.phase !== 'Canceling'}<button class="amp-btn small" onclick={() => cancel(j.job)}>Cancel</button>{/if}
+                  {#if j.phase === 'Finished'}
+                    <span class="fin"><button class="sq" aria-label="Preview {j.title ?? 'download'}" onclick={() => previewJob(j)}>▶</button>
+                      <button class="tg" aria-expanded={tagsOpen === j.job} onclick={() => openTags(j)}>Tags</button></span>
+                  {/if}
                 </li>
+                {#if tagsOpen === j.job}
+                  <li class="tags">
+                    <span class="thead"><Icon name="genius" size={16} /> // Temp tags · for Genius</span>
+                    <label>Title<input bind:value={tagTitle} /></label>
+                    <label>Artist<input bind:value={tagArtist} /></label>
+                    <span class="trow"><span class="meta">Replaced by Genius once matched.</span>
+                      <button class="amp-btn small primary" onclick={() => matchOnGenius(j)}><Icon name="genius" size={14} /> Match on Genius</button></span>
+                    {#if tagNote}<span class="meta" role="status">{tagNote}</span>{/if}
+                  </li>
+                {/if}
               {/each}
             </ul>
           {:else}<p class="dim">Nothing downloaded yet.</p>{/if}
+          {#if jobs.length}
+            <div class="summary"><span>{finished} of {jobs.length} done</span><span>{overall}% overall</span>
+              <span class="sbar" aria-hidden="true"><span style:width="{overall}%"></span></span>
+              <span class="meta">{running.length} running · {waitingJobs} waiting</span></div>
+          {/if}
         </section>
 
-        {#if recent.length}
+        {#if recent.length && false}
           <section class="panel" aria-labelledby="rl">
             <span class="amp-label" id="rl">Recent links</span>
             <ul class="recent">
               {#each recent as r (r.url)}
-                <li><button class="link plain" onclick={() => { tab = 'link'; input = r.url; look() }}>{r.title}</button><span class={r.missing ? 'badt' : 'okt'}>{r.missing ? `${r.missing} still missing` : `all ${r.total}`}</span></li>
+                <li><button class="link plain" onclick={() => { tab = 'link'; changeInput(r.url); look() }}>{r.title}</button><span class={r.missing ? 'badt' : 'okt'}>{r.missing ? `${r.missing} still missing` : `all ${r.total}`}</span></li>
               {/each}
             </ul>
           </section>
         {/if}
-        <p class="fine">Only download music you have the right to. Source add-ons aren't made or reviewed by AMP Verse.</p>
       </aside>
     </div>
   {/if}
 </div>
 
+{#if !android}
 <Dialog open={adding === 'menu'} title="Add a source" onclose={() => (adding = null)} width={520}>
   <div class="choices">
     <button type="button" class="choice" onclick={() => { srcPath = ''; sourceError = ''; adding = 'import' }}>
@@ -546,18 +677,14 @@
       onkeydown={e => e.key === 'Enter' && !checking && srcPath.trim() && checkSource()} />
   {/if}
   {#if sourceError}<p role="alert">{sourceError}</p>{/if}
-  {#if android}
-    <p class="fine">Choose a direct audio ZIP. Android can check desktop sources but cannot run their programs.</p>
-  {:else}
-    <p class="fine">A source is a program. It runs with your permissions on this computer. Add sources only from people you trust, or read the code first.</p>
-  {/if}
+  <p class="fine">A source is a program. It runs with your permissions on this computer. Add sources only from people you trust, or read the code first.</p>
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (adding = 'menu')}>Back</button>
     <button class="amp-btn primary" disabled={!srcPath.trim() || picking || checking} onclick={checkSource}>{checking ? 'Checking…' : 'Check source'}</button>
   {/snippet}
 </Dialog>
 
-<Dialog open={!!review} title={android && review?.runtime !== 'direct' ? review?.name ?? 'Source details' : review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
+<Dialog open={!!review} title={review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
   {#if review}
     {@const r = review}
     {#if r.description}<p>{r.description}</p>{/if}
@@ -566,8 +693,6 @@
       <dt>Runs as</dt>
       {#if r.runtime === 'direct'}
         <dd>Direct audio · Downloader handles the transfer</dd>
-      {:else if android}
-        <dd>{r.runtime === 'python' ? 'Python script' : 'Desktop program'}</dd>
       {:else}
         <dd>{r.runtime === 'python' ? "A Python script, with AMP Verse's own Python" : 'A program on this computer'}</dd>
       {/if}
@@ -575,19 +700,13 @@
     </dl>
     {#if r.runtime === 'direct'}
       <p>Downloader can fetch audio from the sites listed above. This source contains no program.</p>
-    {:else if android}
-      <p role="status">This source passed inspection. {r.runtime === 'python' ? 'It needs a Python runtime, which this Android app does not include.' : 'It needs a compatible desktop runtime. Android cannot run this program.'} Import it in Downloader on a compatible computer.</p>
     {:else}
       <p class="fine">It can do anything you can on this computer. Only add it if you trust where it came from.</p>
     {/if}
   {/if}
   {#snippet actions()}
-    {#if android && review?.runtime !== 'direct'}
-      <button class="amp-btn" onclick={() => { review = null; adding = null; srcPath = '' }}>Close</button>
-    {:else}
-      <button class="amp-btn" onclick={() => (review = null)}>Cancel</button>
-      <button class="amp-btn primary" onclick={addSource}>Add source</button>
-    {/if}
+    <button class="amp-btn" onclick={() => (review = null)}>Cancel</button>
+    <button class="amp-btn primary" onclick={addSource}>Add source</button>
   {/snippet}
 </Dialog>
 
@@ -602,8 +721,52 @@
     <button class="amp-btn primary" onclick={copyGuide}>Copy guide</button>
   {/snippet}
 </Dialog>
+{/if}
 
 <style>
+  /* Issue 360 Downloader mockup: body. */
+  .plart.wire { position: relative; width: 96px; height: 96px; border: 1px solid var(--dl-green, var(--amp-ok)); background: color-mix(in srgb, var(--amp-deck-b) 10%, transparent); display: block; box-shadow: inset 0 0 18px color-mix(in srgb, var(--amp-deck-b) 30%, transparent); }
+  .plart.wire i { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--amp-deck-b) 60%, transparent); }
+  .plart.wire i:nth-child(1) { left: 33%; } .plart.wire i:nth-child(2) { left: 50%; } .plart.wire i:nth-child(3) { left: 66%; }
+  .pltag { font-family: var(--dl-mono, ui-monospace, monospace); font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--dl-green, var(--amp-ok)); }
+  .plmeta { font-family: var(--dl-mono, ui-monospace, monospace); font-size: 12px; letter-spacing: .5px; text-transform: uppercase; color: var(--amp-text-soft); }
+  .placts { display: flex; flex-direction: column; gap: 8px; min-width: 220px; }
+  .dbtn { height: 36px; border-radius: 6px; border: 1px solid var(--amp-deck-b); background: transparent; color: var(--amp-deck-b); font-family: var(--dl-mono, ui-monospace, monospace); font-size: 12px; letter-spacing: 1px; text-transform: uppercase; cursor: pointer; }
+  .dbtn.go { border: 0; height: 40px; background: var(--dl-green, var(--amp-ok)); color: var(--amp-on-accent); font-weight: 800; }
+  .dbtn:disabled { opacity: .5; cursor: default; }
+  .ftabs { display: flex; gap: 0; border-bottom: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 25%, transparent); margin-top: 6px; }
+  .ftabs button { height: 32px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--amp-text-soft); font-family: var(--dl-mono, ui-monospace, monospace); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; cursor: pointer; }
+  .ftabs button.on { color: var(--dl-green, var(--amp-ok)); border-bottom-color: currentColor; }
+  .tracks { border: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 20%, transparent); border-radius: 8px; overflow: hidden; }
+  .tracks li { background: transparent !important; border-left: 0 !important; border-radius: 0 !important; border-bottom: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 12%, transparent); }
+  .tracks li b { color: var(--amp-text) !important; }
+  .st { font-family: var(--dl-mono, ui-monospace, monospace); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--amp-text-soft); }
+  .st i { font-style: normal; }
+  .have .st i, .have .st { color: var(--dl-green, var(--amp-ok)); }
+  .missing .st i, .missing .st { color: var(--amp-danger); }
+  .check .st i, .check .st { color: var(--amp-warn); }
+  .rbtn { height: 28px; padding: 0 12px; border-radius: 5px; background: transparent; font-family: var(--dl-mono, ui-monospace, monospace); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; cursor: pointer; }
+  .rbtn.miss { border: 1px solid var(--amp-danger); color: var(--amp-danger); }
+  .rbtn.chk { border: 1px solid var(--amp-warn); color: var(--amp-warn); }
+  .rbtn.ok { border: 1px solid var(--dl-green, var(--amp-ok)); color: var(--dl-green, var(--amp-ok)); }
+  .dash { color: var(--amp-text-3); padding: 0 24px; }
+  .side { border-left: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 25%, transparent); padding-left: 14px; }
+  .side > .panel { background: transparent !important; border: 0 !important; padding: 4px 0 !important; }
+  .queue li:not(.tags) { border: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 30%, transparent); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+  .queue li.tags { border: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 30%, transparent); border-top: 0; border-radius: 0 0 8px 8px; margin: -9px 0 8px; padding: 8px 10px; }
+  .qhead h2 { font-family: var(--dl-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 1px; font-size: 14px; color: var(--dl-green, var(--amp-ok)); }
+  /* Issue 360 Downloader mockup, second pass: smaller title line, underline mono tabs, segmented options in a side column. */
+  .head { align-items: center; }
+  .head h1 { font-size: 40px !important; }
+  .tabs { gap: 0 !important; border-bottom: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 25%, transparent); }
+  .tabs button { border: 0 !important; border-radius: 0 !important; background: transparent !important; border-bottom: 2px solid transparent !important; height: 34px; padding: 0 14px !important; font-size: 12px !important; }
+  .tabs button.on { border-bottom-color: currentColor !important; color: var(--dl-green, var(--amp-ok)) !important; }
+  .tabs button { color: var(--amp-text-soft) !important; }
+  .cnt { font-style: normal; margin-left: 6px; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font-size: 11px; }
+  .side h2 { font-family: var(--dl-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 1px; font-size: 14px !important; }
+  .fmts { display: inline-flex !important; flex-wrap: nowrap !important; gap: 0 !important; border: 1px solid currentColor; border-radius: 6px; overflow: hidden; }
+  .fmts :global(button) { border-radius: 0 !important; border: 0 !important; height: 28px !important; padding: 0 10px !important; text-transform: uppercase; font-size: 11px !important; letter-spacing: .5px; }
+  .kv { text-transform: uppercase; font-size: 11px; letter-spacing: .5px; }
   .choices { display: flex; flex-direction: column; gap: 8px; }
   .choice { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; text-align: left; border-radius: var(--amp-radius); border: 1px solid var(--amp-border); background: var(--amp-raised); color: var(--amp-text); font: inherit; cursor: pointer; }
   .choice:hover { border-color: var(--amp-accent); }
@@ -614,9 +777,44 @@
   .facts dt { color: var(--amp-text-dim); }
   .facts dd { margin: 0; }
   .guide { max-height: 40vh; overflow: auto; white-space: pre-wrap; font: 12px/1.5 var(--amp-mono, ui-monospace, monospace); background: var(--amp-field); padding: 12px; border-radius: var(--amp-radius); }
-  .dl { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
+  .dl { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; position: relative; isolation: isolate; color: var(--amp-text);
+    background: linear-gradient(var(--amp-line) 1px, transparent 1px) 0 0 / 44px 44px, linear-gradient(90deg, var(--amp-line) 1px, transparent 1px) 0 0 / 44px 44px, var(--amp-bg); }
+  .dl > :not(.rain) { position: relative; z-index: 1; }
+  .rain { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+  .rain span { position: absolute; top: -40%; writing-mode: vertical-rl; font: 14px/1.1 var(--dl-mono); letter-spacing: 4px; color: var(--amp-accent); opacity: .07; animation: rain 14s linear infinite; }
+  @keyframes rain { to { transform: translateY(140%) } }
+  @media (prefers-reduced-motion: reduce) { .rain span { animation: none; top: 0; } }
+  .brand { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+  .dl h1 { font: 900 46px/1 Orbitron, var(--dl-mono); letter-spacing: 3px; text-transform: uppercase; background: var(--dl-title); -webkit-background-clip: text; background-clip: text; color: transparent; filter: var(--dl-glow); }
+  @media (max-width: 720px) { .dl h1 { font-size: 28px; letter-spacing: 1.5px; } .sys { font-size: 11px; } }
+  .pix { display: grid; grid-template-columns: repeat(3, 5px); gap: 3px; margin-top: 2px; }
+  .pix i { width: 5px; height: 5px; background: var(--amp-accent); box-shadow: 0 0 6px var(--amp-accent); }
+  .pix i:nth-child(2) { grid-column: 3; } .pix i:nth-child(4) { opacity: .5; } .pix i:nth-child(5) { grid-column: 2; opacity: .3; }
+  .sys { align-self: center; font: 14px var(--dl-mono); letter-spacing: 1.5px; color: var(--dl-cyan); }
+  .cur { animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0 } }
+  .dl :global(.amp-btn), .dl .tabs button, .dl .amp-label, .dl :global(.chip) { font-family: var(--dl-mono); text-transform: uppercase; letter-spacing: 1px; }
+  .srcpill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--amp-accent); border-radius: 6px; font: 13px var(--dl-mono); color: var(--amp-accent); text-transform: uppercase; }
+  .srcpill em { font-style: normal; font-size: 10px; padding: 0 5px; border-radius: 3px; background: var(--amp-accent); color: var(--amp-on-accent); }
+  .srcpill.none { border-color: var(--amp-danger); color: var(--amp-danger); }
+  .meta.bad { color: var(--amp-danger); }
+  .sources .grow { flex: 1; }
+  .sources .meta, .sys, .dl .fine { font-family: var(--dl-mono); }
+  .pos { font: 11px var(--dl-mono); color: var(--amp-text-muted); margin-left: 4px; }
+  .fin { display: inline-flex; gap: 6px; }
+  .sq { width: 32px; height: 32px; border-radius: 6px; border: 1px solid var(--amp-accent); background: none; color: var(--amp-accent); cursor: pointer; }
+  .tg { height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--dl-cyan); background: color-mix(in srgb, var(--dl-cyan) 12%, transparent); color: var(--dl-cyan); font: 12px var(--dl-mono); text-transform: uppercase; cursor: pointer; }
+  .queue li.tags { flex-direction: column; align-items: stretch; gap: 8px; border: 1px solid color-mix(in srgb, var(--dl-cyan) 45%, transparent); font: 12px var(--dl-mono); }
+  .thead { display: flex; align-items: center; gap: 6px; color: var(--dl-cyan); }
+  .tags label { display: grid; grid-template-columns: 54px 1fr; align-items: center; gap: 8px; color: var(--amp-text-soft); text-transform: uppercase; }
+  .tags input { height: 30px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); font: 13px var(--dl-mono); }
+  .trow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .summary { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--amp-border); border-radius: 8px; font: 13px var(--dl-mono); text-transform: uppercase; }
+  .sbar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--amp-raised); overflow: hidden; }
+  .sbar span { display: block; height: 100%; background: var(--dl-bar); }
+  .summary .meta { grid-column: 1 / -1; }
   @media (max-width: 720px) { .dl { padding: 12px 12px 24px; } }
-  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .sub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
   h2 { margin: 0; font: 700 18px var(--amp-font-display); }
   .tabs { display: flex; gap: 8px; flex-wrap: wrap; }

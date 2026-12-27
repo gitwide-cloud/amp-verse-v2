@@ -225,6 +225,21 @@ async fn v1_smart_reads_and_preview() {
     }
     let p = call(&c, "smart_preview", json!({"filters":[],"limit":1})).await;
     assert_eq!(p["song_ids"].as_array().unwrap().len(), 1);
+    let config = json!({"kind":"genre","sources":[{"type":"All"}],"terms":"Dance"});
+    let station = call(
+        &c,
+        "create_smart",
+        json!({"name":"Night","filters":[],"station":config}),
+    )
+    .await;
+    let detail = call(&c, "get", station.clone()).await;
+    assert_eq!(detail["station"], config);
+    call(&c,"update_smart",json!({"id":station["id"],"name":"Night","filters":[],"station":{"kind":"mood","mood":"calm","sources":[{"type":"All"}]}})).await;
+    assert_eq!(
+        call(&c, "get", station.clone()).await["station"]["kind"],
+        "mood"
+    );
+    call(&c, "delete", station).await;
     let key = call(&c, "create_smart", json!({"name":"Second","filters":[]})).await;
     assert_eq!(Settings::load(root).unwrap().playlists.len(), 2);
     call(&c, "delete", key).await;

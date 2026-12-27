@@ -9,6 +9,26 @@ pub struct Parts {
     pub three: bool,
     pub gains: [f32; 4],
 }
+/// Peak of each of `buckets` equal parts of interleaved stereo samples.
+pub fn overview(samples: &[f32], buckets: usize) -> (Vec<f32>, Vec<f32>) {
+    let per = samples.len().div_ceil(buckets).max(2);
+    samples
+        .chunks(per)
+        .map(|chunk| {
+            let mut peak = 0f32;
+            let mut power = 0f32;
+            for sample in chunk {
+                let level = sample.abs().min(1.);
+                peak = peak.max(level);
+                power += level * level;
+            }
+            (
+                (peak * 100.).round() / 100.,
+                (power / chunk.len() as f32).sqrt(),
+            )
+        })
+        .unzip()
+}
 #[derive(Clone)]
 pub struct Audio {
     pub parts: Option<Parts>,
@@ -234,6 +254,11 @@ impl Default for Voice {
     }
 }
 impl Voice {
+    /// A loop or jump length in frames for `beats` at this deck's song tempo.
+    pub fn beat_frames(&self, beats: f64) -> Option<f64> {
+        let bpm = self.audio.as_ref()?.bpm?;
+        Some(beats * 60. / bpm * RATE)
+    }
     pub fn load(&mut self, audio: Audio) {
         *self = Self {
             audio: Some(audio),
@@ -316,7 +341,20 @@ impl Voice {
             lofi_bits: fx.lofi_bits,
             lofi_hold_frames: fx.lofi_hold_frames,
             lofi_mix: fx.lofi_mix,
+            level: self.level(),
         }
+    }
+    /// Loudness just ahead of the playhead after the channel fader, 0 to 1, for the meters.
+    pub fn level(&self) -> f32 {
+        let Some(audio) = self.audio.as_ref().filter(|_| self.playing) else {
+            return 0.;
+        };
+        let start = (self.pos as usize).min(audio.frames()) * 2;
+        let end = (start + 4096).min(audio.samples.len());
+        let peak = audio.samples[start..end]
+            .iter()
+            .fold(0f32, |m, x| m.max(x.abs()));
+        (peak * self.fader).min(1.)
     }
     fn frame(&mut self) -> [f32; 2] {
         if !self.playing {
@@ -408,6 +446,7 @@ impl Voice {
 }
 struct Fade {
     incoming: usize,
+    filter: crate::wire::TransitionFilter,
     at: f64,
     cue: f64,
     frames: usize,
@@ -418,6 +457,13 @@ pub struct Mixer {
     pub cross: f32,
     pub manual: bool,
     pub pads: [Voice; 9],
+    /// Pro decks 3 to 6, mixed after the crossfader.
+    pub side: [Voice; 4],
+    /// Each side deck's loop: (start, end) in frames, and its length in beats.
+    pub side_loop: [Option<(f64, f64, u8)>; 4],
+    pub deck_loop: [Option<(f64, f64, u8)>; 2],
+    /// Sampler level, 0 to 1 (`sample_volume`). Applied on top of the pads' fixed 0.7 headroom.
+    pub pad_gain: f32,
     fade: Option<Fade>,
 }
 impl Default for Mixer {
@@ -425,6 +471,10 @@ impl Default for Mixer {
         Self {
             decks: Default::default(),
             pads: Default::default(),
+            side: Default::default(),
+            side_loop: [None; 4],
+            deck_loop: [None; 2],
+            pad_gain: 1.,
             manual: true,
             cross: 0.,
             fade: None,
@@ -436,6 +486,14 @@ impl Mixer {
         State {
             a: self.decks[0].state(),
             b: self.decks[1].state(),
+            side: (0..4)
+                .map(|i| crate::wire::SideState {
+                    slot: i as u8 + 3,
+                    deck: self.side[i].state(),
+                    loop_beats: self.side_loop[i].map_or(0, |l| l.2),
+                })
+                .collect(),
+            loops: self.deck_loop.map(|l| l.map_or(0, |l| l.2)),
             manual: self.manual,
             crossfader: self.cross,
             scheduled: self.fade.as_ref().is_some_and(|f| f.elapsed == 0),
@@ -472,6 +530,7 @@ impl Mixer {
         let frames = frames.min(incoming_frames / 2);
         self.fade = Some(Fade {
             incoming,
+            filter: t.filter,
             at: at.round(),
             cue,
             frames: frames.min(remaining).max(1),
@@ -492,10 +551,51 @@ impl Mixer {
         }
         f.elapsed += 1;
         let sign = if incoming == 1 { 1. } else { -1. };
-        self.cross = sign * (2. * f.elapsed as f32 / f.frames as f32 - 1.);
-        if f.elapsed == f.frames {
+        let p = f.elapsed as f32 / f.frames as f32;
+        self.cross = sign * (2. * p - 1.);
+        let (filter, first, done) = (f.filter, f.elapsed == 1, f.elapsed == f.frames);
+        if done {
             self.decks[from].pause();
             self.fade = None;
+        }
+        self.shape(filter, from, incoming, p, first, done);
+    }
+    /// The transition filter at progress `p` (0 to 1); everything is put back when the blend ends.
+    fn shape(
+        &mut self,
+        filter: crate::wire::TransitionFilter,
+        from: usize,
+        to: usize,
+        p: f32,
+        first: bool,
+        done: bool,
+    ) {
+        use crate::wire::TransitionFilter::*;
+        let set = |v: &mut Voice, knob: f32| {
+            v.hz = amp_pcm::filter_hz(knob);
+            v.high_pass = knob > 0.;
+        };
+        match filter {
+            Off => return,
+            LowPass => set(&mut self.decks[from], -0.85 * p),
+            HighPass => set(&mut self.decks[from], 0.8 * p),
+            Sweep => {
+                set(&mut self.decks[from], 0.8 * p);
+                set(&mut self.decks[to], -0.8 * (1. - p));
+            }
+            EchoOut => {
+                if first {
+                    let _ = self.decks[from].echo.configure(375, 0.55, 0.45);
+                }
+            }
+        }
+        if done {
+            for v in &mut self.decks {
+                set(v, 0.);
+            }
+            if filter == EchoOut {
+                let _ = self.decks[from].echo.configure(375, 0., 0.);
+            }
         }
     }
     pub fn render(&mut self, buf: &mut [f32]) {
@@ -503,15 +603,38 @@ impl Mixer {
         for pair in buf.as_chunks_mut::<2>().0 {
             self.advance();
             let phase = (self.cross + 1.) * 0.5 * FRAC_PI_2;
+            for (d, l) in self.decks.iter_mut().zip(self.deck_loop) {
+                if let Some((start, end, _)) = l
+                    && d.playing
+                    && d.pos >= end
+                {
+                    d.seek(start);
+                }
+            }
             let a = self.decks[0].filtered(gains[0]);
             let b = self.decks[1].filtered(gains[1]);
             let mut mixed =
                 std::array::from_fn::<_, 2, _>(|i| a[i] * phase.cos() + b[i] * phase.sin());
+            for (i, v) in self.side.iter_mut().enumerate() {
+                if !v.playing {
+                    continue;
+                }
+                if let Some((start, end, _)) = self.side_loop[i]
+                    && v.pos >= end
+                {
+                    v.seek(start);
+                }
+                let g = v.gains();
+                let s = v.filtered(g);
+                for c in 0..2 {
+                    mixed[c] += s[c];
+                }
+            }
             for pad in &mut self.pads {
                 if pad.playing {
                     let sample = pad.frame();
                     for i in 0..2 {
-                        mixed[i] += sample[i] * 0.7;
+                        mixed[i] += sample[i] * 0.7 * self.pad_gain;
                     }
                 }
             }
@@ -519,11 +642,25 @@ impl Mixer {
         }
     }
     pub fn live(&self) -> bool {
-        self.decks.iter().any(|d| d.playing)
+        self.decks.iter().chain(&self.side).any(|d| d.playing)
     }
 }
 pub fn preview_block(voice: &mut Voice, buf: &mut [f32]) {
     for pair in buf.as_chunks_mut::<2>().0 {
         *pair = voice.frame();
+    }
+}
+
+#[cfg(test)]
+mod peak_tests {
+    #[test]
+    fn peaks_split_the_song_into_buckets() {
+        let s: Vec<f32> = (0..800).map(|i| if i < 400 { 0.5 } else { -1. }).collect();
+        assert_eq!(super::overview(&s, 4).0, vec![0.5, 0.5, 1., 1.]);
+        assert_eq!(super::overview(&[-1.5, 2.], 16).0, vec![1.]);
+        assert_eq!(
+            super::overview(&[1., 0., 0., 0., 1., 1., 1., 1.], 2).1,
+            vec![0.5, 1.]
+        );
     }
 }

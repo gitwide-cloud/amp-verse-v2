@@ -4,12 +4,12 @@
 
   // Column headers explain themselves: hover on desktop, the ? button everywhere.
   const COLS = [
-    { name: 'Skip', short: 'Skip', about: 'On = left out of Play all and Shuffle. It still plays when you pick it.' },
-    { name: 'Location', short: 'On', about: 'Which devices have the file: PC, phone, your server.' },
+    { name: '♥', short: '♥', about: 'Songs you like. Skipping a song is in its ☰ menu.' },
+    { name: 'On', short: 'On', about: 'Which devices have the file: PC, phone, your server.' },
     { name: 'BPM', short: 'BPM', about: 'Beats per minute, from analysis.' },
     { name: 'Key', short: 'Key', about: 'Musical key in Camelot notation (like 8A), for mixing songs that sound good together.' },
     { name: 'Energy', short: 'Energy', about: 'How intense the song feels, 1 to 10, from analysis.' },
-    { name: 'Cues', short: 'Cues', about: 'How many cue points it has; "yours" means you set some.' },
+    { name: 'Rating', short: 'Rating', about: 'Who it suits: All ages, Teen, Explicit or Adult. Unrated until someone sets it.' },
     { name: 'Analysis', short: 'Done', about: 'Empty box: waiting. Filling box: analysing now. Ticked box: analysed. Warning: failed.' },
   ]
   let colsHelp = $state(false)
@@ -17,9 +17,9 @@
 
 <script lang="ts">
   import AnalysisMark from '../components/AnalysisMark.svelte'
-  import SkipSwitch from '../components/SkipSwitch.svelte'
   import { onMount, untrack } from 'svelte'
-  import { Chip, EnergyBars, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
+  import { libSearch } from '../lib/lib-search.svelte'
+  import { Chip, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
   import { hostCommand, inApp } from '@amp/api'
   import { Dialog, HoldButton, FIRST_ROWS, afterStage } from '@amp/kit'
@@ -27,7 +27,12 @@
   import { call, listen, EngineError } from '../lib/engine'
   import { player } from '../lib/player.svelte'
   import { skips } from '../lib/skips.svelte'
+  import { likes } from '../lib/likes.svelte'
   import PlayAllBar from '../components/PlayAllBar.svelte'
+  import MiniEditor from '../components/library/MiniEditor.svelte'
+  import Energy5 from '../components/library/Energy5.svelte'
+  import RatingChip from '../components/library/RatingChip.svelte'
+  import { target } from '../lib/target.svelte'
   import AddFolderDialog from '../components/AddFolderDialog.svelte'
   import {
     analysisLabel, analysisTone, deviceShort, tileColor, toRow, toStats,
@@ -49,7 +54,6 @@
   let { source = engine, onstats }: Props = $props()
 
   const PAGE = 150
-  let query = $state('')
   let device = $state('All devices')
   let songs: SongRow[] = $state((remembered?.songs as SongRow[]) ?? [])
   let total = $state(remembered?.total ?? 0)
@@ -116,11 +120,11 @@
     const mine = ++ticket
     replacing = true
     try {
-      const page = await source.songs({ query, offset: 0, limit: PAGE, ...filterParams() })
+      const page = await source.songs({ query: libSearch.q, offset: 0, limit: PAGE, ...filterParams() })
       if (mine !== ticket) return
       songs = page.songs; nextOffset = songs.length; total = songs.length ? page.total : 0
       didYouMean = page.did_you_mean ?? null; status = 'ready'
-      if (!query && !filtersOn) remembered = { songs: page.songs, total, stats }
+      if (!libSearch.q && !filtersOn) remembered = { songs: page.songs, total, stats }
     } catch (e) {
       if (mine !== ticket) return
       if (e instanceof EngineError && e.missing) status = 'missing'
@@ -132,7 +136,7 @@
     if (replacing || loadingMore || status !== 'ready' || nextOffset >= total) return
     const mine = ticket; loadingMore = true
     try {
-      const page = await source.songs({ query, offset: nextOffset, limit: PAGE, ...filterParams() })
+      const page = await source.songs({ query: libSearch.q, offset: nextOffset, limit: PAGE, ...filterParams() })
       if (mine !== ticket) return
       const have = new Set(songs.map(x => x.id))
       songs = [...songs, ...page.songs.filter(x => !have.has(x.id))]
@@ -148,11 +152,11 @@
   }
   // Bulk actions need every matching ID, but only scrolling should add rows to the DOM.
   async function matchingIds() {
-    const params = { query, ...filterParams() }
+    const params = { query: libSearch.q, ...filterParams() }
     const ids = new Set<string>()
     for (let offset = 0; ; ) {
       const page = await source.songs({ ...params, offset, limit: 1000 })
-      if (JSON.stringify(params) !== JSON.stringify({ query, ...filterParams() })) throw new Error('The filters changed. Try again.')
+      if (JSON.stringify(params) !== JSON.stringify({ query: libSearch.q, ...filterParams() })) throw new Error('The filters changed. Try again.')
       for (const song of page.songs) if (matchesFilters(song)) ids.add(song.id)
       offset += page.songs.length
       if (!page.songs.length || offset >= page.total) return [...ids]
@@ -174,7 +178,7 @@
 
   let first = true
   $effect(() => {
-    query
+    libSearch.q
     if (first) { first = false; untrack(() => void load()); return }
     const typing = setTimeout(load, 180)
     return () => clearTimeout(typing)
@@ -205,10 +209,10 @@
           pendingReload = true; reset ||= replace; return
         }
         // A changed song can enter or leave a filtered result, shifting every offset.
-        if (replace || nextOffset <= PAGE || (changed.size && (query || filtersOn))) await load()
+        if (replace || nextOffset <= PAGE || (changed.size && (libSearch.q || filtersOn))) await load()
         else {
           const mine = ticket
-          const page = await source.songs({ query, offset: 0, limit: 1, ...filterParams() })
+          const page = await source.songs({ query: libSearch.q, offset: 0, limit: 1, ...filterParams() })
           if (mine !== ticket) return
           total = page.total
           const ids = songs.filter(s => changed.has(s.id)).map(s => s.id)
@@ -221,7 +225,7 @@
             const patch = new Map(rows.songs.map(toRow).map(row => [row.id, row] as const))
             songs = songs.map(row => patch.get(row.id) ?? row)
           }
-          if (!query && !filtersOn && ids.length) remembered = { songs: songs.slice(0, PAGE), total, stats }
+          if (!libSearch.q && !filtersOn && ids.length) remembered = { songs: songs.slice(0, PAGE), total, stats }
         }
       } catch {
         // Preserve invalidations for the next event without polling a disconnected server.
@@ -396,7 +400,17 @@
   function rowUp() { clearTimeout(press) }
   function rowClick(s: SongRow) {
     if (pressed) { pressed = false; return }
-    if (picking) togglePick(s.id); else { selectedId = s.id; sheet = true }
+    if (picking) togglePick(s.id); else { selectedId = s.id; sheet = true; pane = 'song' }
+  }
+  // Right side (issue 360): the playlist you're adding to, or the song you clicked.
+  let pane: 'target' | 'song' = $state('target')
+  async function addToTarget(s: SongRow) {
+    try { await target.add([s.id]); say(`Added ${s.title}`) } catch (e) { say((e as Error).message) }
+  }
+  function dragSong(e: DragEvent, s: SongRow) {
+    const ids = picking && picked.has(s.id) ? [...picked] : [s.id]
+    e.dataTransfer?.setData('application/x-amp-songs', JSON.stringify(ids))
+    e.dataTransfer?.setData('text/plain', s.title)
   }
   async function analysePicked() {
     const ids = [...picked]
@@ -463,13 +477,12 @@
 
 <main>
   <div class="bar">
-    <SearchField bind:value={query} placeholder="Search songs, artists, playlists" label="Search the library" />
     <span class="filter-btn"><IconButton icon="filter" label={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'} tone={filtersOn ? 'accent' : 'raised'} onclick={() => (filterOpen = true)} />{#if filtersOn}<span class="fcount" aria-hidden="true">{filtersOn}</span>{/if}</span>
     <MenuButton label="Add music and import" title="Add music" subtitle="To the library on every device"
       swatch="var(--amp-accent)" items={addItems} />
   </div>
 
-  {#if devices.length > 2 || device !== 'All devices'}
+  {#if devices.length > 1 || device !== 'All devices'}
     <div class="chips" role="group" aria-label="Song location">
       {#each devices as d (d)}
         <Chip selected={device === d} onclick={() => setFilter({ device: d })}>{d}</Chip>
@@ -498,13 +511,13 @@
     {#if android && kept.size}
       <button class="amp-btn" style="min-height:48px" onclick={() => previewFiles([...kept], 'Offline music')}>Free up space…</button>
     {/if}
-    {#if stats.songs}<PlayAllBar {query} getIds={matchingIds} onerror={say} />
+    {#if stats.songs}<PlayAllBar query={libSearch.q} getIds={matchingIds} onerror={say} />
       {#if !picking}<div class="bulk"><button class="amp-btn small" onclick={() => startPicking()}>Select songs…</button>
         <span class="dim">Skip, add to a playlist or analyse many songs at once. Tip: right-click or long-press a song.</span></div>{/if}
     {/if}
   {/if}
 
-  {#if didYouMean && query}
+  {#if didYouMean && libSearch.q}
     <div class="summary">Showing results for <b class="accent">{didYouMean}</b></div>
   {/if}
 
@@ -513,9 +526,9 @@
   {:else if status === 'error'}
     <div class="empty error"><b>Couldn't load the library.</b><span>{problem}</span><button onclick={load}>Try again</button></div>
   {:else if status === 'ready' && !shown.length && nextOffset >= total}
-    <div class="empty"><b>{query ? `Nothing matches “${query}”.` : 'No music yet.'}</b>
-      <span>{query ? 'Try a shorter search.' : setupShown ? 'Use Add a music folder above to start.' : 'Point AMP Verse at the folder where your music lives.'}</span>
-      {#if !query && !setupShown}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
+    <div class="empty"><b>{libSearch.q ? `Nothing matches “${libSearch.q}”.` : 'No music yet.'}</b>
+      <span>{libSearch.q ? 'Try a shorter search.' : setupShown ? 'Use Add a music folder above to start.' : 'Point AMP Verse at the folder where your music lives.'}</span>
+      {#if !libSearch.q && !setupShown}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
   {:else}
     <div class="table-wrap" aria-busy={status === 'loading'}>
       <table data-part="song-table">
@@ -526,7 +539,7 @@
         </tr></thead>
         <tbody>
           {#each opened ? shown : shown.slice(0, FIRST_ROWS) as s (s.id)}
-            <tr class={{ selected: s.id === selected?.id && !picking, picked: picked.has(s.id) }} aria-selected={picking ? picked.has(s.id) : undefined}
+            <tr class={{ selected: s.id === selected?.id && !picking && pane === 'song', picked: picked.has(s.id) }} draggable="true" ondragstart={e => dragSong(e, s)} aria-selected={picking ? picked.has(s.id) : undefined}
               onclick={() => rowClick(s)} onpointerdown={() => rowDown(s.id)} onpointerup={rowUp} onpointerleave={rowUp} onpointercancel={rowUp}
               oncontextmenu={e => { if (!picking) { e.preventDefault(); startPicking(s.id) } }}>
               <td class="first">
@@ -536,18 +549,19 @@
                   <div><div class="title">{s.title}</div><div class="artist">{s.artist}{#if badges.has(s.id)}<span class="xfer"> · Backed up</span>{/if}{#if getting[s.id]}<span class="xfer"> · Saving {pctOf(s.id)}%</span>{:else if kept.has(s.id)}<span class="xfer"> · On this device</span>{:else if s.id in sending}<span class="xfer"> · Sending {sending[s.id]}%</span>{/if}</div></div>
                 </div>
               </td>
-              <td class="skipcol">
-                <SkipSwitch id={s.id} title={s.title} />
+              <td class="likecol" onclick={e => e.stopPropagation()}>
+                <button class="like" class:on={likes.has(s.id)} aria-pressed={likes.has(s.id)} aria-label="{likes.has(s.id) ? 'Unlike' : 'Like'} {s.title}" onclick={() => likes.toggle(s.id)}>♥</button>
               </td>
               <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
               <td class="soft">{s.bpm ? Math.round(s.bpm) : '—'}</td>
               <td class="soft">{s.key ?? '—'}</td>
-              <td>{#if s.energy == null}<span class="dim">—</span>{:else}<EnergyBars value={s.energy} />{/if}</td>
-              <td class="soft">{s.cues ? `${s.cues}${s.cues_yours ? ' · yours' : ''}` : '—'}</td>
+              <td>{#if s.energy == null}<span class="dim">—</span>{:else}<Energy5 value={s.energy} />{/if}</td>
+              <td><RatingChip rating={s.rating} /></td>
               <td class="an"><AnalysisMark state={s.analysis} label /></td>
               <td class="menu-col" onclick={e => e.stopPropagation()}>
+                <span class="rowacts">{#if target.id}<button class="add" aria-label="Add {s.title} to the playlist" title="Add to the playlist" onclick={() => addToTarget(s)}>+</button>{/if}
                 <MenuButton label="Options for {s.title}" title={s.title} subtitle={subtitle(s)}
-                  swatch={art(s)} items={() => songItems(s)} size={36} tone="ghost" />
+                  swatch={art(s)} items={() => songItems(s)} size={36} tone="ghost" /></span>
               </td>
             </tr>
           {/each}
@@ -603,9 +617,15 @@
 </Dialog>
 
 
-{#if selected && status === 'ready'}
+{#if status === 'ready' && (pane === 'target' || !selected)}
+  <aside class="target" aria-label="Adding to">
+    {#if selected}<div class="panes" role="tablist"><button role="tab" aria-selected="true" class="on">Adding to</button><button role="tab" aria-selected="false" onclick={() => (pane = 'song')}>Song</button></div>{/if}
+    <MiniEditor />
+  </aside>
+{:else if selected && status === 'ready'}
   {#if sheet}<button class="scrim" aria-label="Close song details" onclick={() => (sheet = false)}></button>{/if}
   <aside data-part="detail" aria-label="Selected song" class:open={sheet}>
+    <div class="panes" role="tablist"><button role="tab" aria-selected="false" onclick={() => (pane = 'target')}>Adding to</button><button role="tab" aria-selected="true" class="on">Song</button></div>
     <button class="amp-btn small closer" onclick={() => (sheet = false)}>Close</button>
     <div class="head">
       <span class="big-art" style:background={art(selected)}></span>
@@ -678,6 +698,8 @@
 </Dialog>
 
 <style>
+  .like { width: 28px; height: 28px; border: 0; background: none; color: var(--amp-edge-strong); font-size: 16px; cursor: pointer; padding: 0; }
+  .like.on { color: var(--amp-accent-pink); }
   main { flex: 999 1 560px; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; }
   .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   .filter-btn { position: relative; display: inline-flex; }
@@ -725,6 +747,13 @@
   .empty button { margin-top: 8px; border: 0; border-radius: var(--amp-radius); background: var(--amp-raised); color: var(--amp-text); padding: 8px 14px; font: 600 14px var(--amp-font); cursor: pointer; }
   .sr { position: absolute; left: -9999px; }
 
+  aside.target { flex: 1 1 320px; max-width: 380px; background: var(--amp-panel); padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+  .panes { display: flex; gap: 4px; border-bottom: 1px solid var(--amp-line); }
+  .panes button { padding: 8px 12px; border: 0; background: none; color: var(--amp-text-muted); font: 600 14px var(--amp-font); cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -1px; }
+  .panes button.on { color: var(--amp-accent); border-bottom-color: var(--amp-accent); }
+  .rowacts { display: inline-flex; align-items: center; gap: 4px; }
+  .add { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--amp-border); background: none; color: var(--amp-text); font-size: 17px; line-height: 1; cursor: pointer; }
+  .add:hover { border-color: var(--amp-accent); color: var(--amp-accent); }
   aside { flex: 1 1 320px; max-width: 380px; background: var(--amp-panel); padding: 22px; display: flex; flex-direction: column; gap: 16px; }
   .head { display: flex; gap: 14px; align-items: center; }
   .big-art { width: 64px; height: 64px; border-radius: var(--amp-radius-md); flex: none; }
@@ -781,7 +810,7 @@
   @media (max-width: 720px) {
     :global(.app) { --amp-phone-bar: calc(clamp(76px, 11vh, 120px) + var(--amp-safe-bottom, 0px)); }
     main { flex: 1 1 100%; padding: 12px; }
-    aside { display: none; }
+    aside, aside.target { display: none; }
     /* The sheet stops above the player bar, so nothing in it is hidden behind the bar. */
     aside.open {
       display: flex; position: fixed; left: 0; right: 0; bottom: var(--amp-phone-bar); z-index: 60; max-width: none;

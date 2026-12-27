@@ -4,7 +4,7 @@
   "name": "Podcasts",
   "title": "PODCASTS",
   "icon_letter": "P",
-  "version": "2.0.0-alpha.57",
+  "version": "2.0.0-alpha.58",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -107,6 +107,18 @@
       "params": {
         "type": "object"
       },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "set_note",
+      "params": { "type": "object" },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "set_saved",
+      "params": { "type": "object" },
       "reply": {},
       "callers": []
     },

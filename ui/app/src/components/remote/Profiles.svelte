@@ -138,7 +138,9 @@
     const p = { ...p0, ...(p0.pending ?? {}) }
     return { visibility: p.visibility, child: !!p.child, parents: [...(p.parents ?? [])], max_rating: p.max_rating ?? 'adult', allow_unrated: !!p.allow_unrated, role: p.role ?? 'user' }
   }
-  function toggleOpen(p: Profile) { open = open === p.id ? null : p.id; draft = open ? draftOf(p) : null; savedNote = '' }
+  function toggleOpen(p: Profile) { open = p.id; draft = draftOf(p); savedNote = '' }
+  // Issue 360: the detail panel always shows someone; this device's profile first.
+  $effect(() => { if (!open && profiles.length) toggleOpen(profiles.find(p => p.this_device || p.me) ?? profiles[0]) })
   const same = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x))
   function changes(p: Profile, d: Draft) {
     const was = draftOf(p)
@@ -193,23 +195,28 @@
     </section>
   {/if}
 
-  <section class="panel" aria-labelledby="profiles-h">
+  <section class="panel ptable" aria-labelledby="profiles-h">
     <div class="rhead">
       <h2 id="profiles-h">Profiles</h2><span class="meta">one per person</span>
       <span class="grow"></span>
-      <button class="amp-btn small primary" onclick={() => { nameField = ''; note = ''; dialog = 'new' }}>+ New</button>
+      <button class="amp-btn small primary" onclick={() => { nameField = ''; note = ''; dialog = 'new' }}>+ New profile</button>
     </div>
+    {#if profiles.some(t => t.link_requests?.length)}<div class="requests" role="region" aria-label="Requests"><div class="reqhead"><b>Requests</b><span class="count">{profiles.reduce((n, t) => n + (t.link_requests?.length ?? 0), 0)}</span></div>
     {#each profiles as target (target.id)}
       {#each target.link_requests ?? [] as request (request.request)}
-        <div class="block">
-          <p><b>{request.name}</b> wants to link to <b>{target.name}</b>.</p>
+        <div class="req">
+          <span class="ava sm" style:background={target.color}>{initial(target)}</span>
+          <p><b>{request.name}</b> wants to link to <b>{target.name}</b>'s profile.</p>
           {#if target.role === 'admin'}<p class="amp-help">Approving gives this device server admin access.</p>{/if}
           <div class="dev">
-            <button class="amp-btn small" disabled={busy} onclick={() => answerLink(target, request.request, false)}>Deny link</button>
-            <button class="amp-btn small primary" disabled={busy} onclick={() => answerLink(target, request.request, true)}>Approve link</button>
+            <button class="amp-btn small primary" disabled={busy} onclick={() => answerLink(target, request.request, true)}>Allow</button>
+            <button class="amp-btn small" disabled={busy} onclick={() => answerLink(target, request.request, false)}>Deny</button>
           </div>
         </div>
       {/each}
+    {/each}
+    </div>{/if}
+    {#each profiles as target (target.id)}
       {#if target.link_status}
         <p class="amp-help" role="status">{target.name} · {target.link_status === 'approved' ? 'Approved. Tap Sync on the server card to finish linking.' : 'Waiting for approval on a linked device or from an admin. Requests expire in 10 minutes.'}</p>
       {/if}
@@ -240,8 +247,13 @@
             <button class="amp-btn small view" class:parent={p.why === 'parent' || p.why === 'server_admin'} onclick={() => view(p)}>{p.why === 'parent' ? 'View (parent)' : 'View'}</button>
           {/if}
 
-          {#if open === p.id}
+        </li>
+      {/each}
+    </ul>
+    {#each profiles as p (p.id)}{#if open === p.id}<aside class="pdetail" aria-label="{p.name}">
             <div class="more">
+              <div class="dhead" style:--pc={p.color}><span class="bigava" style:border-color={p.color} style:background={p.color}>{initial(p)}</span>
+                <div><h3 class="dname">{p.name}</h3><span class="meta">{p.child ? 'Child' : p.role === 'admin' ? 'Admin' : 'Profile'}{#if p.child && p.parents?.length} · {p.parents.map(nameOf).join(' & ')}{/if} · {p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}</span></div></div>
               <div class="block">
                 <h3>Linked devices</h3>
                 {#each p.devices as d (d.id)}
@@ -311,10 +323,7 @@
                 </div>
               {/if}
             </div>
-          {/if}
-        </li>
-      {/each}
-    </ul>
+    </aside>{/if}{/each}
     {#if note && !dialog}<p class="amp-error" role="alert">{note}</p>{/if}
   </section>
 {/if}
@@ -371,6 +380,29 @@
 </Dialog>
 
 <style>
+  .pdetail .ratings { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; border: 1px solid var(--amp-border); border-radius: var(--amp-radius-pill); overflow: hidden; }
+  .pdetail .ratings label { position: relative; flex-direction: row; justify-content: center; padding: 9px 6px; border: 0; border-radius: 0; background: none; text-align: center; cursor: pointer; }
+  .pdetail .ratings label + label { border-left: 1px solid var(--amp-border); }
+  .pdetail .ratings label .meta { display: none; }
+  .pdetail .ratings input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .pdetail .ratings label b { font-size: 13px; white-space: nowrap; }
+  .pdetail .ratings label.on { background: color-mix(in srgb, var(--amp-warn) 16%, var(--amp-bg)); color: var(--amp-warn); }
+  .pdetail .ratings label:has(input:disabled) { cursor: default; opacity: .6; }
+  .ptable { display: grid !important; grid-template-columns: minmax(0, 1fr) minmax(320px, 400px); column-gap: 20px; align-items: start; }
+  .ptable > :not(.pdetail) { grid-column: 1; }
+  .pdetail { grid-column: 2; grid-row: 1 / span 30; display: flex; flex-direction: column; gap: 12px; padding: 0; border-left: 1px solid var(--amp-line); padding-left: 20px; min-width: 0; }
+  @media (max-width: 1100px) { .ptable { grid-template-columns: minmax(0, 1fr); } .pdetail { grid-column: 1; grid-row: auto; border-left: 0; padding-left: 0; border-top: 1px solid var(--amp-line); padding-top: 14px; } }
+  .pdetail .more { padding: 0; }
+  .dhead { display: flex; align-items: center; gap: 16px; padding: 16px; border-radius: var(--amp-radius-lg); background: linear-gradient(120deg, color-mix(in srgb, var(--pc) 40%, var(--amp-panel)), var(--amp-panel)); }
+  .bigava { width: 76px; height: 76px; flex: none; border-radius: 50%; display: grid; place-items: center; font: 800 30px var(--amp-font); color: var(--amp-text); border: 3px solid; box-shadow: 0 0 0 3px var(--amp-panel); }
+  .dname { margin: 0; font: 800 28px/1.1 var(--amp-font); }
+  .people > li.open { background: color-mix(in srgb, var(--amp-accent) 9%, transparent); box-shadow: inset 3px 0 0 var(--amp-accent); }
+  .requests { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: var(--amp-radius-md); border: 1px solid var(--amp-accent); background: color-mix(in srgb, var(--amp-accent) 7%, var(--amp-bg)); }
+  .reqhead { display: flex; align-items: center; gap: 8px; }
+  .reqhead .count { padding: 1px 8px; border-radius: var(--amp-radius-pill); background: var(--amp-accent); color: var(--amp-on-accent); font: 800 12px var(--amp-font); }
+  .req { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .req p { flex: 1 1 200px; margin: 0; }
+  .ava.sm { width: 30px; height: 30px; font-size: 13px; }
   .panel { background: var(--amp-panel); border: 1px solid var(--amp-line); border-radius: var(--amp-radius-md); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .requests { border-color: var(--amp-warn); }
   .rhead { display: flex; align-items: baseline; gap: 8px; }

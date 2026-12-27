@@ -25,6 +25,7 @@ fn full_delta_pages_use_bounded_fast_catchup() {
 }
 enum Probe {
     Reset,
+    Current,
     Wait,
     Update(String, Value),
 }
@@ -37,7 +38,7 @@ async fn probe(ctx: &Ctx, source: &str, revision: &str, total: u64) -> Probe {
         )
         .await
     {
-        Outcome::Ok(page) if page["revision"] == revision => Probe::Wait,
+        Outcome::Ok(page) if page["revision"] == revision => Probe::Current,
         Outcome::Ok(mut page) => {
             let Some(next) = page["revision"].as_str() else { return Probe::Reset };
             let cursor = |s: &str| s.rsplit_once("-m").and_then(|(base, n)| n.parse::<u64>().ok().map(|n| (base.to_owned(), n)));
@@ -116,8 +117,10 @@ fn patches_reject_unknown_ids_before_mutating_rows() {
     // A grid-only edit must invalidate the DJ cache even at the same file size and BPM.
     let mut updated = row("x", "new");
     updated.analysis_revision = Some("7".into());
+    updated.dj_pads.push((3, 42., "drop".into(), "Drop".into()));
     paired.patch(vec![updated]).unwrap();
     assert_eq!(paired.song(id).unwrap()["analysis_revision"], "7");
+    assert_eq!(paired.song(id).unwrap()["dj_pads"][0][1], 42.);
 }
 
 #[derive(Default)]
@@ -129,16 +132,17 @@ pub(super) struct Paired {
     docs: Vec<Doc>,
     ids: HashMap<String, usize>,
     copies: HashMap<String, String>,
+    deferred: HashMap<String, CatalogTrack>,
 }
 impl Paired {
     pub fn load(dir: PathBuf, source: String, name: String) -> Result<Self, ApiError> {
-        Self::load_selected(dir, source, name, None)
+        Self::load_snapshot(dir, source, name, None)
     }
-    fn load_selected(
+    fn load_snapshot(
         dir: PathBuf,
         source: String,
         name: String,
-        selected: Option<&offline::Offline>,
+        expected: Option<(&str, usize)>,
     ) -> Result<Self, ApiError> {
         if dir
             .join(format!("catalog-{source}.blocked"))
@@ -158,8 +162,20 @@ impl Paired {
         for line in BufReader::new(file).lines() {
             let mut page: CatalogPage =
                 serde_json::from_str(&line.map_err(|_| failed())?).map_err(|_| failed())?;
+            if let Some((base, total)) = expected
+                && (page.revision != base
+                    || page.total != total
+                    || out.len() + page.songs.len() > total)
+            {
+                return Err(failed());
+            }
             catalog::apply_patch(overlay.as_ref(), &mut page)?;
-            out.append(page.songs, selected)?;
+            out.append(page.songs)?;
+        }
+        if let Some((_, total)) = expected
+            && (out.len() != total || out.ids.len() != total)
+        {
+            return Err(failed());
         }
         Ok(out)
     }
@@ -173,22 +189,15 @@ impl Paired {
             name,
             ..Default::default()
         };
-        out.append(tracks, None)?;
+        out.append(tracks)?;
         Ok(out)
     }
-    pub(super) fn append(
-        &mut self,
-        tracks: Vec<CatalogTrack>,
-        selected: Option<&offline::Offline>,
-    ) -> Result<(), ApiError> {
+    pub(super) fn append(&mut self, tracks: Vec<CatalogTrack>) -> Result<(), ApiError> {
         for mut track in tracks {
             if track.id.len() > 256 || track.id.is_empty() {
                 return Err(failed());
             }
             track.id = format!("server:{}:{}", self.source, track.id);
-            if selected.is_some_and(|s| !s.saved.contains_key(&track.id)) {
-                continue;
-            }
             self.docs.push(Self::document(&track));
             self.ids.insert(track.id.clone(), self.tracks.len());
             self.tracks.push(track);
@@ -206,26 +215,55 @@ impl Paired {
             track.key.as_deref(),
         )
     }
-    pub(super) fn patch(&mut self, mut rows: Vec<CatalogTrack>) -> Result<Vec<String>, ApiError> {
+    #[cfg(test)]
+    fn patch(&mut self, rows: Vec<CatalogTrack>) -> Result<Vec<String>, ApiError> {
+        self.update(rows, &[])
+    }
+
+    pub(super) fn update(
+        &mut self,
+        mut rows: Vec<CatalogTrack>,
+        active: &[String],
+    ) -> Result<Vec<String>, ApiError> {
         let mut ids = Vec::new();
         for track in &mut rows {
             track.id = format!("server:{}:{}", self.source, track.id);
             if !self.ids.contains_key(&track.id) {
                 return Err(failed());
             }
-            ids.push(track.id.clone());
         }
         for track in rows {
-            let i = self.ids[&track.id];
-            if self.tracks[i].size != track.size
-                && let Some(local) = self.copies.remove(&track.id)
-            {
-                ids.push(local);
+            if active.contains(&track.id) {
+                self.deferred.insert(track.id.clone(), track);
+            } else {
+                self.install(track, &mut ids);
             }
-            self.docs[i] = Self::document(&track);
-            self.tracks[i] = track;
         }
         Ok(ids)
+    }
+
+    pub(super) fn release(&mut self, active: &[String]) -> Vec<String> {
+        let mut ids = Vec::new();
+        for (id, track) in std::mem::take(&mut self.deferred) {
+            if active.contains(&id) {
+                self.deferred.insert(id, track);
+            } else {
+                self.install(track, &mut ids);
+            }
+        }
+        ids
+    }
+
+    fn install(&mut self, track: CatalogTrack, ids: &mut Vec<String>) {
+        ids.push(track.id.clone());
+        let i = self.ids[&track.id];
+        if self.tracks[i].size != track.size
+            && let Some(local) = self.copies.remove(&track.id)
+        {
+            ids.push(local);
+        }
+        self.docs[i] = Self::document(&track);
+        self.tracks[i] = track;
     }
     pub(super) fn len(&self) -> usize {
         self.tracks.len()
@@ -250,7 +288,7 @@ impl Paired {
             bpm: t.bpm,
             key: t.key.clone(),
             energy: t.energy,
-            cues: 0,
+            cues: t.dj_pads.len(),
             cues_yours: false,
             analysis_error: None,
             analysis_error_code: None,
@@ -285,9 +323,14 @@ impl Paired {
             "rating":track.rating.as_deref().unwrap_or("unrated"),"rating_source":track.rating_source.as_deref().unwrap_or("default"),"id": track.id, "title": track.title, "path": "", "size": track.size,
             "analysis_revision":track.analysis_revision,
             "tags": { "title": track.title, "artist": track.artist },
-            "cues": [], "analysis_error": null, "analysis_error_code": null,
+            "cues": [], "dj_pads":track.dj_pads, "analysis_error": null, "analysis_error_code": null,
             "preparation": { "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }
         }))
+    }
+    pub(super) fn station_tracks(&self) -> impl Iterator<Item = (&CatalogTrack, Option<&str>)> {
+        self.tracks
+            .iter()
+            .map(|t| (t, self.copies.get(&t.id).map(String::as_str)))
     }
     fn unique(&self, index: &Index, i: usize) -> bool {
         !self
@@ -460,7 +503,134 @@ impl Paired {
 }
 
 impl LibraryEngine {
-    pub(super) fn replace_catalog(&mut self, ctx: &Ctx, remote: Paired) {
+    pub(super) async fn sync_now(&mut self, ctx: &Ctx) -> Result<(String, Value), ApiError> {
+        // A manual sync can arrive before the server's startup attach retry.
+        let (source, scope) = catalog::source_scope(ctx).await?;
+        if let Some(scope) = scope
+            && scope != self.catalog_scope
+        {
+            self.attach(ctx, json!({"scope":scope}))?;
+        }
+        let path = ctx.data_dir().join(format!("catalog-{source}.json"));
+        if source == self.paired.source
+            && !self.catalog_denied
+            && self.catalog_preview.is_none()
+            && let Some((base, cursor, total)) = catalog::resume(&path, &self.catalog_scope)
+            && total == self.paired.len()
+            && cursor.contains("-m")
+        {
+            let next = match probe(ctx, &source, &cursor, total as u64).await {
+                Probe::Current => Some(cursor),
+                Probe::Update(next, rows) => {
+                    self.paired
+                        .update(parse(rows.clone())?, &self.active_tracks)?;
+                    catalog::save_patch(&path, &base, &next, &rows)?;
+                    Some(next)
+                }
+                Probe::Wait => {
+                    return Err(ApiError::new(
+                        ErrorCode::Timeout,
+                        "Server unavailable. The saved catalog is still available.",
+                    ));
+                }
+                Probe::Reset => {
+                    std::fs::write(path.with_extension("blocked"), [])
+                        .map_err(|_| ratings::denied())?;
+                    self.catalog_denied = true;
+                    self.replace_catalog(ctx, Default::default());
+                    None
+                }
+            };
+            if let Some(revision) = next {
+                return Ok((
+                    source,
+                    json!({"revision":revision,"total":total,"base":base}),
+                ));
+            }
+        }
+        catalog::sync_from(ctx, source, None, &self.catalog_scope).await
+    }
+    pub(super) fn listen_checkouts(&mut self, ctx: &Ctx) {
+        let Some(mut events) = self.events.as_ref().map(|rx| rx.resubscribe()) else {
+            return;
+        };
+        let ctx = ctx.clone();
+        self.book_listener.spawn(async move {
+            let mut slots: [Option<String>; 3] = Default::default();
+            loop {
+                let a = match events.recv().await {
+                    Ok(a) => a,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                };
+                let song = |row: &Value| {
+                    row["song"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned)
+                };
+                let mut next = slots.clone();
+                match (a.engine.as_str(), a.topic.as_str()) {
+                    ("player", "player.state") => {
+                        next[0] = if a.data["state"] == "stopped" {
+                            None
+                        } else {
+                            song(&a.data)
+                        }
+                    }
+                    ("dj", "dj.decks") => {
+                        next[1] = song(&a.data["a"]);
+                        next[2] = song(&a.data["b"]);
+                    }
+                    ("core", "core.engines")
+                        if a.data["id"] == "dj" && a.data["state"] != "running" =>
+                    {
+                        next[1] = None;
+                        next[2] = None;
+                    }
+                    _ => continue,
+                }
+                if next != slots {
+                    let active: Vec<_> = next
+                        .iter()
+                        .flatten()
+                        .filter(|id| id.starts_with("server:"))
+                        .collect();
+                    let played = if next[0] != slots[0] {
+                        next[0].as_deref()
+                    } else {
+                        None
+                    };
+                    if let Outcome::Ok(_) = ctx
+                        .ask(
+                            "library",
+                            "publish_catalog",
+                            json!({"active":active,"played":played}),
+                        )
+                        .await
+                    {
+                        slots = next;
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) fn replace_catalog(&mut self, ctx: &Ctx, mut remote: Paired) {
+        // Only defer edits to records still present in the authorized view.
+        for id in &self.active_tracks {
+            if !remote.deferred.contains_key(id)
+                && let Some(&new) = remote.ids.get(id)
+                && let Some(&old) = self.paired.ids.get(id)
+            {
+                let current = self.paired.tracks[old].clone();
+                remote.docs[new] = Paired::document(&current);
+                remote.deferred.insert(
+                    id.clone(),
+                    std::mem::replace(&mut remote.tracks[new], current),
+                );
+            }
+        }
         self.catalog_preview = None;
         if !remote.source.is_empty() {
             self.catalog_denied = false;
@@ -576,6 +746,11 @@ impl LibraryEngine {
         self.cached_pages = Default::default();
         self.catalog_preview = None;
         self.paired = Default::default();
+        let next_scope = p["scope"].as_str().unwrap_or_default();
+        if self.catalog_scope != next_scope {
+            self.station_history.clear();
+        }
+        self.catalog_scope = next_scope.to_owned();
         ctx.announce(
             "library.changed",
             json!({"added":[],"removed":[],"changed":[]}),
@@ -587,7 +762,7 @@ impl LibraryEngine {
         let Some(name) = p["name"].as_str().map(str::to_owned) else {
             return Ok(Value::Null);
         };
-        self.watch_catalog(ctx, name, None);
+        self.watch_catalog(ctx, name, None, p["resume"] == true);
         Ok(Value::Null)
     }
     pub(super) fn watch_catalog(
@@ -595,23 +770,52 @@ impl LibraryEngine {
         ctx: &Ctx,
         name: String,
         mut completed: Option<(String, Value)>,
+        mut resume: bool,
     ) {
         let generation = self.generation;
         let ctx = ctx.clone();
+        let scope = self.catalog_scope.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         self.pending = Some(rx);
         self.refresh = Some(tokio::spawn(async move {
             let mut delays = [0, 2, 5, 15, 30].into_iter();
-            let mut offline_published = false;
+
             loop {
                 let delay = delays.next().unwrap_or(30);
                 tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
                 let Ok(source) = catalog::source(&ctx).await else {
                     continue;
                 };
+                let mut restored = None;
+                if std::mem::take(&mut resume) {
+                    let dir = ctx.data_dir();
+                    let server = source.clone();
+                    let label = name.clone();
+                    let viewer = scope.clone();
+                    if let Ok(Some((shelf, base, cursor, total))) =
+                        tokio::task::spawn_blocking(move || {
+                            let path = dir.join(format!("catalog-{server}.json"));
+                            let (base, cursor, total) = catalog::resume(&path, &viewer)?;
+                            let shelf =
+                                Paired::load_snapshot(dir, server, label, Some((&base, total)))
+                                    .ok()?;
+                            Some((shelf, base, cursor, total))
+                        })
+                        .await
+                    {
+                        completed = Some((
+                            source.clone(),
+                            json!({"revision":cursor,"total":total,"base":base}),
+                        ));
+                        restored = Some(shelf);
+                    }
+                }
                 let sync = match completed.take() {
                     Some((id, info)) if id == source => Ok((id, info)),
-                    _ => catalog::sync_from(&ctx, source.clone(), Some((generation, &name))).await,
+                    _ => {
+                        catalog::sync_from(&ctx, source.clone(), Some((generation, &name)), &scope)
+                            .await
+                    }
                 };
                 if let Err(error) = &sync {
                     // Older servers invalidate every page revision during analysis.
@@ -627,10 +831,9 @@ impl LibraryEngine {
                     let denied = matches!(error.code, ErrorCode::Denied | ErrorCode::Busy);
                     let failure = json!({"generation":generation,"source":source,"failed":true,"denied":denied});
                     ctx.ask("library", "publish_catalog", failure).await;
-                    if denied {
-                        // A parent can link this device while Library is open.
-                        continue;
-                    }
+                    // Preserve the last authorized view during network loss. No live
+                    // server is required to browse, even with no audio downloaded.
+                    continue;
                 }
                 let scanning = sync.as_ref().is_ok_and(|(_, info)| {
                     info["revision"]
@@ -640,38 +843,27 @@ impl LibraryEngine {
                 // The host may be paired before the very first scan is scheduled.
                 // Publish an empty generation, but keep checking with backoff.
                 let empty = sync.as_ref().is_ok_and(|(_, info)| info["total"] == 0);
-                let offline = sync.is_err();
-                if offline && offline_published {
-                    continue;
-                }
-                let saved = if offline {
-                    Some(offline::Offline::load(&ctx))
+                let remote = if let Some(remote) = restored {
+                    remote
                 } else {
-                    None
-                };
-                if saved.as_ref().is_some_and(|s| s.saved.is_empty()) {
-                    continue;
-                }
-                let dir = ctx.data_dir();
-                let label = name.clone();
-                let Ok(Ok(remote)) = tokio::task::spawn_blocking(move || match saved.as_ref() {
-                    Some(s) => Paired::load_selected(dir, source, label, Some(s)),
-                    None => Paired::load(dir, source, label),
-                })
-                .await
-                else {
-                    continue;
+                    let dir = ctx.data_dir();
+                    let label = name.clone();
+                    let Ok(Ok(remote)) =
+                        tokio::task::spawn_blocking(move || Paired::load(dir, source, label)).await
+                    else {
+                        continue;
+                    };
+                    remote
                 };
                 if tx.send(remote).await.is_ok() {
                     ctx.ask(
                         "library",
                         "publish_catalog",
-                        json!({"generation":generation,"offline":offline}),
+                        json!({"generation":generation}),
                     )
                     .await;
                 }
-                offline_published = offline;
-                if !scanning && !offline && !empty {
+                if !scanning && !empty {
                     let Ok((remote_source, info)) = &sync else {
                         continue;
                     };
@@ -684,13 +876,16 @@ impl LibraryEngine {
                     let Some(total) = info["total"].as_u64() else {
                         break;
                     };
-                    let base = revision.to_owned();
-                    let mut revision = base.clone();
+                    let base = info["base"].as_str().unwrap_or(revision).to_owned();
+                    let mut revision = revision.to_owned();
                     let mut burst = 0;
+                    let mut first = info.get("base").is_some();
                     loop {
-                        tokio::time::sleep(probe_delay(burst)).await;
+                        if !std::mem::take(&mut first) {
+                            tokio::time::sleep(probe_delay(burst)).await;
+                        }
                         match probe(&ctx, remote_source, &revision, total).await {
-                            Probe::Wait => {
+                            Probe::Wait | Probe::Current => {
                                 burst = 0;
                                 continue;
                             }
@@ -698,10 +893,11 @@ impl LibraryEngine {
                                 match ctx.ask("library","publish_catalog",json!({"generation":generation,"source":remote_source,"patch":rows})).await {
                                     Outcome::Ok(Value::Bool(true)) => {
                                         let len=rows.as_array().map_or(0,Vec::len);
-                                        if len>0 {
+                                        {
                                             let path=ctx.data_dir().join(format!("catalog-{remote_source}.json"));
                                             let snapshot=base.clone();
-                                            if !matches!(tokio::task::spawn_blocking(move||catalog::save_patch(&path,&snapshot,&rows)).await,Ok(Ok(()))) {
+                                            let cursor=next.clone();
+                                            if !matches!(tokio::task::spawn_blocking(move||catalog::save_patch(&path,&snapshot,&cursor,&rows)).await,Ok(Ok(()))) {
                                                 // Rebuild the snapshot after a storage failure without marking access revoked.
                                                 break;
                                             }

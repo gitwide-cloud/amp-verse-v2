@@ -37,7 +37,7 @@ mod storage;
 pub use storage::set_book_tree;
 mod silence;
 mod transcript;
-const METHODS: &str = "organize_transfer organize_sources server_list download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "organize_transfer organize_sources server_list sync_catalog invalidate_catalog download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     paired: paired::Client,
@@ -146,7 +146,12 @@ impl Engine for Bookshelf {
                     }
                     if matches!(
                         name,
-                        "folders" | "share" | "read_track" | "organize_sources"
+                        "folders"
+                            | "share"
+                            | "read_track"
+                            | "organize_sources"
+                            | "sync_catalog"
+                            | "invalidate_catalog"
                     ) {
                         spec.allowed.push(OriginKind::Engine);
                     }
@@ -243,14 +248,20 @@ impl Engine for Bookshelf {
         }
         if matches!(
             r.method.as_str(),
-            "server_list" | "download" | "download_series"
+            "server_list" | "sync_catalog" | "invalidate_catalog" | "download" | "download_series"
         ) {
-            let out = if r.method == "server_list" {
-                self.paired.list(c).await
-            } else {
-                self.paired
-                    .enqueue(c, &r.params, r.method == "download_series")
-                    .await
+            let Some(db) = self.db.as_ref() else {
+                return Outcome::Error(bad());
+            };
+            let out = match r.method.as_str() {
+                "server_list" => self.paired.cached(db, c, &r.params),
+                "sync_catalog" => self.paired.sync(db, c, &r.params),
+                "invalidate_catalog" => self.paired.invalidate(db),
+                _ => {
+                    self.paired
+                        .enqueue(c, &r.params, r.method == "download_series")
+                        .await
+                }
             };
             return match out {
                 Ok(v) => Outcome::Ok(v),
@@ -290,7 +301,34 @@ impl Engine for Bookshelf {
             #[cfg(not(target_os = "android"))]
             return c.ask("player", "play", params).await;
         }
-        match self.call(&r.method, r.params, c) {
+        let mut params = r.params;
+        if r.method == "set_position" && params.is_object() {
+            params["_device_name"] = match r.origin {
+                Origin::LocalUi => json!(
+                    c.settings().get()["name"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| std::env::var("COMPUTERNAME")
+                            .or_else(|_| std::env::var("HOSTNAME"))
+                            .ok())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "AMP Verse".into())
+                ),
+                Origin::PairedDevice { device } => match c
+                    .ask(
+                        "server",
+                        "bookshelf",
+                        json!({"op":"device_name","device":device}),
+                    )
+                    .await
+                {
+                    Outcome::Ok(v) => v["name"].clone(),
+                    _ => V::Null,
+                },
+                _ => V::Null,
+            };
+        }
+        match self.call(&r.method, params, c) {
             Ok(v) => Outcome::Ok(v),
             Err(e) => Outcome::Error(e),
         }
@@ -341,6 +379,14 @@ impl Bookshelf {
     }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
         let db = self.db.as_ref().ok_or_else(|| fail(()))?;
+        if let Some(id) = p["id"].as_str()
+            && paired::mirror::revoked(db, id)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "This book is not available to this profile.",
+            ));
+        }
         if m == "organize_transfer" {
             if self.scan.as_ref().is_some_and(|t| !t.is_finished()) {
                 return Ok(json!({"skipped":true}));
@@ -423,7 +469,15 @@ impl Bookshelf {
             return Ok(result);
         }
         if m == "search" {
-            return search::search(db, &p);
+            let mut result = search::search(db, &p)?;
+            if let Some(rows) = result.as_array_mut() {
+                rows.retain(|row| {
+                    row["book"]
+                        .as_str()
+                        .is_some_and(|id| !paired::mirror::revoked(db, id))
+                });
+            }
+            return Ok(result);
         }
         if matches!(m, "list" | "issues") {
             return shelf::read(db, c, &p, m == "issues");
@@ -433,7 +487,7 @@ impl Bookshelf {
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(bad)?;
         if m == "set_position"
-            && self.paired.catalog.iter().any(|v| v["id"] == id)
+            && paired::mirror::contains(db, id)
             && !db
                 .query_row("SELECT EXISTS(SELECT 1 FROM books WHERE id=?)", [id], |r| {
                     r.get::<_, bool>(0)
@@ -474,6 +528,7 @@ impl Bookshelf {
                     .optional()
                     .map_err(fail)?;
                 paired::local_status(book, bytes);
+                cover::ensure(book);
                 return Ok(data);
             }
             "transcript" => {
@@ -531,6 +586,7 @@ impl Bookshelf {
                 let t = time(&p["position"])?;
                 book["position"] = json!(t);
                 book["last_played"] = json!(now());
+                book["last_device"] = p["_device_name"].clone();
                 book["finished"] = json!(t >= duration * 0.98 || (t > 0. && duration - t <= 60.));
             }
             "bookmark" => {
@@ -977,5 +1033,66 @@ mod tests {
         shelf.call("remove", json!({"id":id}), &ctx).unwrap();
         assert!(!path.exists());
         assert!(dir.join("Part 1.wav").exists());
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+    #[tokio::test]
+    async fn device_names_locality_and_safe_generated_cover() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("bookshelf".parse().unwrap(), tmp.path().join("test"));
+        let mut shelf = Bookshelf::default();
+        shelf.start(ctx.clone()).await.unwrap();
+        let id = "c".repeat(64);
+        let data = json!({"book":{"id":id,"title":"Focus Hours","duration":500,"position":0,"rating":"all","locked":false,"author":"A & B <bad>"},"chapters":[]});
+        shelf
+            .db
+            .as_ref()
+            .unwrap()
+            .execute(
+                "INSERT INTO books VALUES(?,?,'[]')",
+                (&id, data.to_string()),
+            )
+            .unwrap();
+        fake.replies.lock().unwrap().insert(
+            "server.bookshelf".into(),
+            Outcome::Ok(json!({"name":"Pixel"})),
+        );
+        let result = shelf
+            .handle(
+                Request {
+                    id: 1,
+                    engine: "bookshelf".parse().unwrap(),
+                    method: "set_position".into(),
+                    params: json!({"id":id,"position":30}),
+                    origin: Origin::PairedDevice {
+                        device: "phone".into(),
+                    },
+                },
+                &ctx,
+            )
+            .await;
+        assert!(matches!(result, Outcome::Ok(_)));
+        let books = shelf.call("list", json!({}), &ctx).unwrap();
+        assert_eq!(books[0]["here"], !cfg!(target_os = "android"));
+        assert_eq!(books[0]["last_device"], "Pixel");
+        let cover = books[0]["cover"].as_str().unwrap();
+        assert!(
+            cover.starts_with("data:image/")
+                && cover.contains("Focus Hours")
+                && !cover.contains("<BAD>")
+        );
+        let get = shelf.call("get", json!({"id":id}), &ctx).unwrap();
+        assert_eq!(get["book"]["cover"], cover);
+        assert_eq!(get["book"]["last_device"], "Pixel");
+        shelf.call("share",json!({"op":"progress","id":id,"device":"tester","_device_name":"Laptop","position":55,"updated":now()}),&ctx).unwrap();
+        let res = shelf
+            .call("share", json!({"op":"list","device":"tester"}), &ctx)
+            .unwrap();
+        assert_eq!(res["books"][0]["last_device"], "Laptop");
+        shelf.stop().await;
     }
 }

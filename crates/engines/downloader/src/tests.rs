@@ -95,6 +95,22 @@ async fn fake_fetch_and_search() {
             .unwrap(),
         json!([{"name":"fixture","audio_streams":["auto"]}])
     );
+    assert_eq!(
+        dl.run(
+            "detect",
+            json!({"url":"https://audio.invalid/list/1"}),
+            &ctx
+        )
+        .await
+        .unwrap(),
+        json!({"provider":"fixture"})
+    );
+    assert_eq!(
+        dl.run("detect", json!({"url":"https://elsewhere.invalid/x"}), &ctx)
+            .await
+            .unwrap(),
+        json!({"provider":null})
+    );
     let url = "https://audio.invalid/opus";
     let req = json!({"provider":"fixture","item":url,"audio_stream":"opus"});
     assert_eq!(
@@ -719,4 +735,128 @@ async fn cached_import_is_immediate_and_never_rereads_provider() {
             .collect::<Vec<_>>(),
         ["reading", "matching", "saving", "done"]
     );
+}
+#[tokio::test]
+async fn portable_provider_catalog_mirrors_only_explicit_rules_and_survives_restart() {
+    let server = tempfile::tempdir().unwrap();
+    let client = tempfile::tempdir().unwrap();
+    let origin = context(server.path());
+    let ctx = context(client.path());
+    let local = origin.data_dir().join("providers/fixture");
+    std::fs::create_dir_all(&local).unwrap();
+    let package = json!({"name":"fixture","hosts":["media.example"],"run":["python","fixture.py"],"amp_runtime":"python"});
+    std::fs::write(local.join("provider.json"), package.to_string()).unwrap();
+    let mut dl = Downloader::default();
+    assert_eq!(
+        dl.run("export_sources", json!({}), &origin).await.unwrap(),
+        json!({"sources":[]})
+    );
+    let rules = json!({"name":"fixture","hosts":["media.example"],"path_prefixes":["/audio/"],"amp_runtime":"direct"});
+    std::fs::write(local.join("fixture.py"), "import yt_dlp").unwrap();
+    let legacy = dl.run("export_sources", json!({}), &origin).await.unwrap();
+    assert_eq!(legacy["sources"][0]["amp_runtime"], "extractor");
+    assert!(!legacy.to_string().contains("fixture.py"));
+    std::fs::write(local.join("mobile.json"), rules.to_string()).unwrap();
+    let export = dl.run("export_sources", json!({}), &origin).await.unwrap();
+    assert_eq!(export, json!({"sources":[rules]}));
+    let req = |origin| Request {
+        id: 1,
+        engine: "downloader".parse().unwrap(),
+        method: "sync_sources".into(),
+        origin,
+        params: export.clone(),
+    };
+    assert!(matches!(
+        dl.handle(req(Origin::LocalUi), &ctx).await,
+        Outcome::Error(ApiError {
+            code: ErrorCode::Denied,
+            ..
+        })
+    ));
+    assert!(matches!(
+        dl.handle(
+            req(Origin::Engine {
+                engine: "server".parse().unwrap()
+            }),
+            &ctx
+        )
+        .await,
+        Outcome::Ok(_)
+    ));
+    let mut dl = Downloader::default();
+    let link = json!({"url":"https://media.example/audio/song.mp3"});
+    assert_eq!(
+        dl.run("detect", link.clone(), &ctx).await.unwrap()["provider"],
+        "fixture"
+    );
+    assert_eq!(
+        dl.run("providers", json!({"details":true}), &ctx)
+            .await
+            .unwrap()[0]["synced"],
+        true
+    );
+    assert_eq!(
+        dl.run("export_sources", json!({}), &ctx).await.unwrap(),
+        json!({"sources":[]})
+    );
+    assert!(
+        dl.run("sync_sources", json!({"sources":[package]}), &ctx)
+            .await
+            .is_err()
+    );
+    assert!(
+        dl.run("sync_sources", json!({"sources":[rules,rules]}), &ctx)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        dl.run("detect", link.clone(), &ctx).await.unwrap()["provider"],
+        "fixture"
+    );
+    let mut update = rules.clone();
+    update["hosts"] = json!(["new.example"]);
+    dl.run("sync_sources", json!({"sources":[update]}), &ctx)
+        .await
+        .unwrap();
+    assert!(dl.run("detect", link, &ctx).await.unwrap()["provider"].is_null());
+    assert_eq!(
+        dl.run(
+            "detect",
+            json!({"url":"https://new.example/audio/song.mp3"}),
+            &ctx
+        )
+        .await
+        .unwrap()["provider"],
+        "fixture"
+    );
+    dl.run("sync_sources", json!({"sources":[]}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        dl.run("providers", json!({}), &ctx).await.unwrap(),
+        json!([])
+    );
+}
+
+#[test]
+fn portable_extractor_matches_only_approved_pages() {
+    let mut row = json!({"name":"music","hosts":["media.example"],"path_prefixes":["/play"],"amp_runtime":"extractor"});
+    let manifest = source::validate_mobile(&json!([row])).unwrap().remove(0);
+    assert!(manifest.run.is_empty());
+    let p = provider::Provider {
+        dir: PathBuf::new(),
+        manifest,
+    };
+    assert_eq!(p.streams(), [AudioStream::Auto, AudioStream::Opus]);
+    for (url, accepted) in [
+        ("https://media.example/play?id=42", true),
+        ("https://media.example/admin", false),
+        ("http://media.example/play", false),
+        ("https://media.example.other/play", false),
+        ("https://user@media.example/play", false),
+    ] {
+        assert_eq!(p.accepts(&url::Url::parse(url).unwrap()), accepted);
+    }
+    row["run"] = json!(["python", "fixture.py"]);
+    assert!(source::validate_mobile(&json!([row])).is_err());
 }

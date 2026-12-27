@@ -11,7 +11,7 @@
 
 <style>
   label {
-    flex: 1 1 260px; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px;
+    flex: 1 1 260px; min-height: 40px; max-height: 40px; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px;
     background: var(--amp-field); border-radius: var(--amp-radius);
   }
   label:focus-within { outline: 2px solid var(--amp-accent); outline-offset: 0; }

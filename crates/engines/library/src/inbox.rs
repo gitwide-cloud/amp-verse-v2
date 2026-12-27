@@ -229,7 +229,8 @@ impl LibraryEngine {
         let id = p["id"].as_str().ok_or_else(bad)?;
         let mut settings = ctx.settings().get();
         let item = &mut settings["download_inbox"][id];
-        if !valid_hash(&item["sha256"]) {
+        if !valid_hash(&item["sha256"]) && (cfg!(target_os = "android") || item["watched"] != true)
+        {
             return Err(bad());
         }
         if cfg!(target_os = "android") {

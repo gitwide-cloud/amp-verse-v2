@@ -14,7 +14,7 @@ test('resolved colours are scoped to the requested device', async ({ page, reque
   const other = await request.get(url + 'other')
   expect(other.headers()['cache-control']).toBe('no-cache')
   expect(other.headers()['content-type']).toContain('text/css')
-  expect(await other.text()).toContain('--amp-bg: #0b0e13')
+  expect(await other.text()).toContain('--amp-bg: #0b0c10')
   const kit = await (await request.get(host + '/_amp/kit.css')).text()
   expect(kit).toContain('.amp-btn')
   expect(kit).not.toContain('@import')

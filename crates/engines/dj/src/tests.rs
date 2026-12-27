@@ -18,6 +18,67 @@ fn tone(channel: usize) -> Audio {
     }
 }
 #[test]
+fn side_decks_mix_after_the_crossfader_and_loop() {
+    let mut m = Mixer::default();
+    m.side[0].load(tone(0));
+    m.side[0].playing = true;
+    m.cross = 1.; // all the way to B: side decks still play
+    let mut out = vec![0.; 2 * 4800];
+    m.render(&mut out);
+    assert!(out.as_chunks::<2>().0.iter().any(|p| p[0].abs() > 1e-3));
+    assert!(m.live());
+    // A one-beat loop at 120 BPM is 24000 frames; the deck stays inside it.
+    let start = m.side[0].pos;
+    m.side_loop[0] = Some((start, start + 24000., 1));
+    let mut more = vec![0.; 2 * 60000];
+    m.render(&mut more);
+    assert!(m.side[0].pos >= start && m.side[0].pos < start + 24000.);
+    assert_eq!(m.state().side[0].loop_beats, 1);
+    assert_eq!(m.state().side.len(), 4);
+}
+#[test]
+fn deck_loops_hold_the_playhead_and_show_in_state() {
+    let mut m = Mixer::default();
+    m.decks[0].load(tone(0));
+    m.decks[0].playing = true;
+    let len = m.decks[0].beat_frames(1.).unwrap();
+    let start = m.decks[0].pos;
+    m.deck_loop[0] = Some((start, start + len, 1));
+    let mut out = vec![0.; 2 * 60000];
+    m.render(&mut out);
+    assert!(m.decks[0].pos >= start && m.decks[0].pos < start + len);
+    assert_eq!(m.state().loops, [1, 0]);
+    assert!(m.state().a.level > 0.);
+}
+#[test]
+fn transition_filter_closes_the_outgoing_deck_and_resets_after_the_blend() {
+    let mut m = Mixer::default();
+    m.decks[0].load(tone(0));
+    m.decks[1].load(tone(1));
+    m.decks[0].playing = true;
+    m.cross = -1.;
+    m.schedule(Transition {
+        deck: Deck::B,
+        at_seconds: 0.,
+        duration: 0.5,
+        cue_seconds: 0.,
+        filter: wire::TransitionFilter::Sweep,
+    })
+    .unwrap();
+    let mut out = vec![0.; 2 * 12000];
+    m.render(&mut out);
+    // Halfway: the outgoing deck is high-passed, the incoming one still low-passed.
+    assert!(m.decks[0].high_pass && m.decks[0].hz > 200.);
+    assert!(!m.decks[1].high_pass && m.decks[1].hz < 20000.);
+    let mut rest = vec![0.; 2 * 24000];
+    m.render(&mut rest);
+    assert!(!m.state().transitioning);
+    for d in &m.decks {
+        assert!(!d.high_pass);
+        assert_eq!(d.hz, amp_pcm::filter_hz(0.));
+    }
+}
+#[test]
 fn transition_hits_planned_downbeat_even_across_callback_boundaries() {
     let mut m = Mixer::default();
     m.decks[0].load(tone(0));
@@ -29,6 +90,7 @@ fn transition_hits_planned_downbeat_even_across_callback_boundaries() {
         at_seconds: 1.,
         duration: 0.25,
         cue_seconds: 0.5,
+        filter: Default::default(),
     })
     .unwrap();
     assert!(m.state().scheduled);
@@ -62,6 +124,7 @@ fn short_incoming_track_survives_an_overlong_fade_at_double_speed() {
         at_seconds: 0.,
         duration: 2.,
         cue_seconds: 1.,
+        filter: Default::default(),
     })
     .unwrap();
     let mut out = vec![0.; 2 * 12000];
@@ -158,6 +221,8 @@ async fn controls_takeover_preview_sampler_and_live_notifications() {
             "transition",
             json!({"deck":"b","at_seconds":0.9,"duration":0.1,"cue_seconds":0.}),
         ),
+        (false, "listen", json!({"deck":"b"})),
+        (false, "listen", json!({"deck":null})),
         (false, "set_crossfader", json!({"value":0.})),
         (
             false,
@@ -178,6 +243,11 @@ async fn controls_takeover_preview_sampler_and_live_notifications() {
             ),
             "{method}"
         );
+        if method == "listen" {
+            let m = dj.mixer.lock().unwrap();
+            assert!(!m.manual);
+            assert!(m.state().scheduled);
+        }
     }
     let view = dj
         .run(request(true, "state", json!({})), &ctx)
@@ -202,6 +272,15 @@ async fn controls_takeover_preview_sampler_and_live_notifications() {
     );
     assert!(
         dj.run(request(false, "set_crossfader", json!({"value":1.5})), &ctx)
+            .await
+            .is_err()
+    );
+    dj.run(request(false, "sample_volume", json!({"value":0.25})), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(dj.mixer.lock().unwrap().pad_gain, 0.25);
+    assert!(
+        dj.run(request(false, "sample_volume", json!({"value":1.5})), &ctx)
             .await
             .is_err()
     );

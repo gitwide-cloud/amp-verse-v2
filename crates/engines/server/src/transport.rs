@@ -1,5 +1,46 @@
 //! TLS 1.3 JSON Lines and Companion WebSockets. Device authentication belongs to server.incoming.
+pub(crate) mod iroh_link;
 pub(crate) mod media;
+
+async fn dispatch_iroh(ctx: &Ctx, packet: Value) -> Outcome {
+    ctx.ask(
+        "server",
+        "incoming",
+        json!({"peer":super::IROH_PEER,"iroh":true,"packet":packet}),
+    )
+    .await
+}
+
+#[cfg(not(test))]
+pub(super) fn endpoint_secret(dir: &std::path::Path) -> Result<[u8; 32], ApiError> {
+    // The endpoint has its own seed, kept under the same protections as the server certificate.
+    let _ = storage::identity(dir)?;
+    let folder = dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .ok_or_else(failed)?
+        .join("secrets/server-tls");
+    let path = folder.join("iroh.seed");
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() && m.len() == 32 => {
+            storage::protect(&path, false)?;
+            std::fs::read(path)
+                .map_err(|_| failed())?
+                .try_into()
+                .map_err(|_| failed())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let file = tempfile::NamedTempFile::new_in(folder).map_err(|_| failed())?;
+            storage::protect(file.path(), false)?;
+            let seed = rand::random::<[u8; 32]>();
+            std::io::Write::write_all(&mut file.as_file(), &seed).map_err(|_| failed())?;
+            file.as_file().sync_all().map_err(|_| failed())?;
+            file.persist_noclobber(path).map_err(|_| failed())?;
+            Ok(seed)
+        }
+        _ => Err(failed()),
+    }
+}
 use amp_engine_sdk::{ApiError, Ctx, ErrorCode, Outcome};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
@@ -55,6 +96,10 @@ const ROUNDTRIP: Duration = Duration::from_secs(125);
 
 fn failed() -> ApiError {
     ApiError::new(ErrorCode::Failed, "The secure server connection failed.")
+}
+pub(super) fn disconnected(e: &ApiError) -> bool {
+    (e.code == ErrorCode::Failed && e.message == failed().message)
+        || (e.code == ErrorCode::Timeout && e.message == expired().message)
 }
 fn expired() -> ApiError {
     ApiError::new(
@@ -469,7 +514,14 @@ pub(super) async fn send_paired(
     packet: Value,
 ) -> Result<Value, ApiError> {
     let alternate = fallback(&ctx.settings().get()["remote"]).filter(|a| *a != peer.address);
-    send_routed(peer.address, &peer.certificate, alternate, packet).await
+    let cfg = ctx.settings().get();
+    let remote = &cfg["remote"];
+    let endpoint = if remote["mode"] == "iroh" && super::away_method(&packet) {
+        remote["iroh_id"].as_str()
+    } else {
+        None
+    };
+    send_with_iroh(peer.address, &peer.certificate, alternate, packet, endpoint).await
 }
 
 pub(super) async fn send_routed(
@@ -478,15 +530,34 @@ pub(super) async fn send_routed(
     alternate: Option<SocketAddr>,
     packet: Value,
 ) -> Result<Value, ApiError> {
+    send_with_iroh(addr, certificate, alternate, packet, None).await
+}
+
+pub(super) async fn send_with_iroh(
+    addr: SocketAddr,
+    certificate: &str,
+    alternate: Option<SocketAddr>,
+    packet: Value,
+    endpoint: Option<&str>,
+) -> Result<Value, ApiError> {
     timeout(ROUNDTRIP, async {
-        // A signed command is transmitted only once, never retried on an ambiguous reply.
-        let mut tls = if let Some(other) = alternate {
-            match timeout(Duration::from_secs(2), connect(addr, certificate)).await {
-                Ok(Ok(tls)) => tls,
-                _ => connect(other, certificate).await?,
-            }
+        // Choose a route before sending the signed packet, never after an ambiguous reply.
+        let direct = if alternate.is_some() || endpoint.is_some() {
+            timeout(Duration::from_secs(2), connect(addr, certificate))
+                .await
+                .unwrap_or_else(|_| Err(expired()))
         } else {
-            connect(addr, certificate).await?
+            connect(addr, certificate).await
+        };
+        let route = match (direct, alternate) {
+            (Err(e), Some(other)) if disconnected(&e) => connect(other, certificate).await,
+            (result, _) => result,
+        };
+        let mut tls = match route {
+            Err(e) if disconnected(&e) && endpoint.is_some() => {
+                return iroh_link::send(endpoint.ok_or_else(invalid)?, packet).await;
+            }
+            other => other?,
         };
         transmit(&mut tls, &packet).await?;
         match receive::<Outcome>(&mut tls).await? {

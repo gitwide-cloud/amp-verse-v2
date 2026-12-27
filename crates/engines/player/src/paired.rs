@@ -79,7 +79,7 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
     let hit = cache.read(&mut reader);
     let offset = if hit { reader.length } else { reader.offset };
     let query = json!({"source":reader.source,"id":reader.id,"offset":offset,"bytes":CHUNK,
-        "variant":reader.variant,"playback":true,"low_bandwidth":ctx.settings().get()["low_bandwidth"]!=false});
+        "variant":reader.variant,"playback":true,"accept_opus":true,"low_bandwidth":ctx.settings().get()["low_bandwidth"]!=false});
     let mut reply = match ctx.ask("server", "stream_read", query).await {
         Outcome::Ok(v) => v,
         Outcome::Error(e) => {
@@ -269,7 +269,7 @@ impl Reader {
             (
                 "server",
                 "stream_read",
-                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"prefetch":self.background,"low_bandwidth":self.ctx.settings().get()["low_bandwidth"]!=false}),
+                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"accept_opus":true,"prefetch":self.background,"low_bandwidth":self.ctx.settings().get()["low_bandwidth"]!=false}),
             )
         };
         let start = std::time::Instant::now();

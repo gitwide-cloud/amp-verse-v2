@@ -2,6 +2,18 @@
 
 Read this with [ENGINE_API.md](ENGINE_API.md) and the linked issues. The decisions below reflect Pedro's latest instructions. Treat prospective features as design guidance. Check the active build's manifest before showing an action.
 
+## Local metadata and issue 360 integration (PR #363, issue #344)
+
+Status is **in development and release blocked**. Preserve the new look. The standalone SQLite experiment did not verify production clients.
+
+- Read authorized song, book, profile, list and podcast metadata from local storage. Sync on pairing and subsequent authenticated handshakes. Opening a screen must not require another download. Show the last successful catalog during temporary outages. A denied or revoked pairing must remove access, including after restart.
+- Fetch media only for playback, explicit offline use or the approved player buffer. Heavy DJ analysis belongs to the selected playlist, smart list or crate. Retain that scope only when pinned offline. Apply ordinary edits after active playback releases a record. Revocation takes priority.
+- Bookshelf keeps local books distinct from server-only results. Use `server_list {offset,limit,query}`, the returned `total`, `next`, and `syncing`, and `bookshelf.changed`. A loading first sync is different from an empty shelf. Use `here` for location and `last_device` plus `last_played` for progress. Preserve the stream and download actions in the server strip.
+- Test the real engine paths with 50,000 physical generated WAV files and 50,000 book records in temporary profiles. Verify offline restart, search under 200 ms, ordered lists including repeats, changed records only, checked-out edits, interruption recovery, revocation, no unauthorized profile data, paired streaming and downloads. Validate on desktop and Android before signing. Browser mocks do not certify this.
+- Two UI items for Claude before release. The playlist Save button calls an empty action in Playlists.svelte. Make its effect verifiable or show that edits save automatically. SyncLine.svelte counts linked devices. Label that count “linked” until the engine confirms a successful sync for each device.
+- Keep the catalog database in the app profile on local storage. In the Windows 50,000-book test the same offline lookup took 20.46 ms locally and 20.55 seconds on the shared development drive. Media can stay on the NAS.
+- Still require proof of cross-engine delta delivery, add-on permissions, device timing and the complete issue 360 audit. Keep the previous release available until acceptance passes.
+
 ## Household profiles in development (#301 and #303)
 
 These controls are being tested before signing. Refresh the profile list after each change. Never ask the phone to assert its device ID, role or admin status.
@@ -142,3 +154,12 @@ Android should accept a shared or pasted link and start a local download after m
 - Scope the client DJ cache to the authorized profile, server, source type and source ID. Within that source, match tracks by ID and revision and preserve repeated positions, order, selected versions and mix decisions. Keep detailed Genius data temporary and release it after the last active deck or session finishes. Persist it only when that playlist, crate or smart playlist is explicitly marked offline. An offline song alone does not pin the source. Removing offline status releases the stored analysis after active use without affecting other offline sources or the server’s original analysis. Do not mirror all heavy analysis during ordinary sync or automatically prepare stems.
 - Test the same track in an online crate and an offline smart playlist. After restart only the offline source should retain DJ details. Unmark it during playback and verify cleanup after deck release.
 - Verify with a restricted profile, missed and live updates, competing offline edits and a generated playlist whose later analysis is deliberately delayed. Playback must begin before that delayed data arrives, and a live edit must not shift an active deck's grid.
+
+## Shared catalog, transfer and playback decisions
+
+- AMP is the catalog and permissions authority. Clients keep local text records, receive changes on handshake, and fetch audio on demand. Keep the active song and queue stable during refresh. Genius owns analysis, cues and station rules.
+- Jellyfin delivery is optional for a shared library. Map the AMP root to the Jellyfin root and match the relative path. Respect both accounts. Prefer direct original audio with a verified size and requested range. Use native AMP if unavailable. Never put credentials in a handoff or sync them.
+- Prefer original audio, Opus for efficient streaming, MP3 for compatibility and FLAC for lossless. Preserve existing AAC playback. No new AAC encoder. QUIC transports bytes. iroh provides an opt-in remote connection. Partner piece exchange is private, not a public torrent client.
+- Server scans should run daily at a configurable off-hours time. Ingest new files individually and follow the user's analysis and sorting choices. Restarts must not force a whole NAS scan.
+- Install provider programs on hosts. At authenticated sync, share validated direct or extractor rules only. Mobile downloads locally. See DOWNLOADER_SOURCES.md. No Metrolist dependency.
+- The draft includes Stations, native Sonic descriptors, provider sync, scheduled scans and Jellyfin original-file handoff. See [the integration checklist](INTEGRATION_BATCH.md). Multiroom clock synchronization and third-party radio protocols remain design references.

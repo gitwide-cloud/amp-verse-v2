@@ -1,4 +1,4 @@
-use crate::{ApiError, failed};
+use crate::{ApiError, failed, sonic::Sonic};
 fn unreadable() -> ApiError {
     ApiError::new(
         amp_engine_sdk::ErrorCode::NotFound,
@@ -186,8 +186,9 @@ pub fn scan_file(path: &Path, prior: Option<f64>) -> Result<Value, ApiError> {
         let n = active.len().min(60 * rate);
         let start = (active.len() - n) / 2;
         let middle = &active[start..start + n];
-        let (bpm, bpm_confidence) = tempo(middle, rate, prior);
-        let (key, key_confidence) = tonality(middle, rate)?;
+        let mut sonic = Sonic::default();
+        let (bpm, bpm_confidence) = tempo(middle, rate, prior, &mut sonic);
+        let (key, key_confidence) = tonality(middle, rate, &mut sonic)?;
         let duration = samples.len() as f64 / rate as f64;
         let silence_in = leading as f64 / rate as f64;
         let silence_out = trailing as f64 / rate as f64;
@@ -197,7 +198,7 @@ pub fn scan_file(path: &Path, prior: Option<f64>) -> Result<Value, ApiError> {
         let mut out = json!({ "duration":duration,"bpm":(bpm>0.).then_some(bpm),"key":(!key.is_empty()).then_some(key),"bpm_confidence":bpm_confidence,
                 "key_confidence":key_confidence,"confidence":(bpm_confidence+key_confidence)/2.,
                 "lufs":lufs,"true_peak":true_peak,"energy":energy,"silence_in":silence_in,"silence_out":silence_out,
-                "fingerprint":fingerprint,"content_hash":content_hash });
+                "sonic":sonic.finish(),"fingerprint":fingerprint,"content_hash":content_hash });
         if !fingerprint.is_empty() {
             out["audio_id"] = json!({"fp":fingerprint,"duration_ms":(duration*1000.).round() as u64,"algo":2, "leading_ms":(silence_in*1000.).round() as u64});
             out["audio_hash"] = json!(audio_hash);
@@ -206,7 +207,7 @@ pub fn scan_file(path: &Path, prior: Option<f64>) -> Result<Value, ApiError> {
     })
 }
 // Positive RMS changes, smoothed across one frame to tolerate quantization jitter.
-fn tempo(x: &[f32], rate: usize, prior: Option<f64>) -> (f64, f64) {
+fn tempo(x: &[f32], rate: usize, prior: Option<f64>, sonic: &mut Sonic) -> (f64, f64) {
     let hop = rate / 200;
     let hz = rate as f64 / hop as f64;
     let mut prev = 0.;
@@ -214,6 +215,7 @@ fn tempo(x: &[f32], rate: usize, prior: Option<f64>) -> (f64, f64) {
         .chunks_exact(hop)
         .map(|block| {
             let rms = (block.iter().map(|v| v * v).sum::<f32>() / hop as f32).sqrt() as f64;
+            sonic.level(rms);
             let rise = (rms - prev).max(0.);
             prev = rms;
             rise
@@ -245,6 +247,7 @@ fn tempo(x: &[f32], rate: usize, prior: Option<f64>) -> (f64, f64) {
             confidence = center.clamp(0., 1.);
         }
     }
+    sonic.rhythm(&env, hz, confidence);
     (bpm, confidence)
 }
 
@@ -267,7 +270,11 @@ const CAMELOT: [[&str; 12]; 2] = [
         "5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A",
     ],
 ];
-fn tonality(samples: &[f32], rate: usize) -> Result<(&'static str, f64), ApiError> {
+fn tonality(
+    samples: &[f32],
+    rate: usize,
+    sonic: &mut Sonic,
+) -> Result<(&'static str, f64), ApiError> {
     let size = (rate / 4).next_power_of_two();
     let fft = realfft::RealFftPlanner::<f32>::new().plan_fft_forward(size);
     let mut input = fft.make_input_vec();
@@ -283,6 +290,10 @@ fn tonality(samples: &[f32], rate: usize) -> Result<(&'static str, f64), ApiErro
         }
         fft.process_with_scratch(&mut input, &mut spectrum, &mut scratch)
             .map_err(|_| failed())?;
+        sonic.frame(
+            rate as f64 / size as f64,
+            spectrum.iter().map(|c| c.norm_sqr()),
+        );
         for i in 2..(2000 * size / rate) {
             let power = spectrum[i].norm_sqr();
             if power <= spectrum[i - 1].norm_sqr() || power < spectrum[i + 1].norm_sqr() {
@@ -340,7 +351,7 @@ mod tests {
                 let i = (beat as f64 * rate as f64 * 60. / expected).round() as usize;
                 samples[i..i + 32].fill(if beat % 4 == 0 { 1. } else { 0.6 });
             }
-            let (bpm, confidence) = tempo(&samples, rate, None);
+            let (bpm, confidence) = tempo(&samples, rate, None, &mut Sonic::default());
             assert!((bpm - expected).abs() <= 0.5, "{expected} measured {bpm}");
             assert!(confidence > 0.5);
         }
@@ -378,12 +389,41 @@ mod tests {
                     );
                 }
             }
-            let (key, _) = tonality(&samples, rate).unwrap();
+            let (key, _) = tonality(&samples, rate, &mut Sonic::default()).unwrap();
             if key == expected {
                 correct += 1;
             }
         }
         assert!(correct >= 9, "{correct}/10 keys");
+    }
+
+    #[test]
+    fn sonic_separates_frequency_and_pulses_without_tracking_gain() {
+        let descriptor = |hz: f32, gain: f32, pulsed: bool| {
+            let rate = 16_000;
+            let samples: Vec<_> = (0..rate * 5)
+                .map(|i| {
+                    if pulsed && i % (rate / 2) > rate / 8 {
+                        0.
+                    } else {
+                        gain * (std::f32::consts::TAU * hz * i as f32 / rate as f32).sin()
+                    }
+                })
+                .collect();
+            let mut sonic = Sonic::default();
+            tempo(&samples, rate, None, &mut sonic);
+            tonality(&samples, rate, &mut sonic).unwrap();
+            let out = sonic.finish();
+            assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+            out
+        };
+        let bass = descriptor(100., 0.5, false);
+        let treble = descriptor(5200., 0.5, false);
+        let drums = descriptor(100., 0.5, true);
+        assert_eq!(descriptor(100., 0., false), [0.; 12]);
+        assert_eq!(bass, descriptor(100., 0.25, false));
+        assert!(bass[0] > 0.8 && treble[5] > 0.8 && treble[6] > bass[6]);
+        assert!(drums[9] > bass[9] && drums[10] > bass[10] && drums[11] > 0.5);
     }
 
     #[test]
@@ -434,6 +474,8 @@ mod tests {
         assert_eq!(out["audio_id"]["fp"], out["fingerprint"]);
         assert_eq!(out["audio_id"]["leading_ms"], 1000);
         assert!(out["audio_hash"].is_u64());
+        assert_eq!(out["sonic"].as_array().unwrap().len(), 12);
+        assert!(out["sonic"][3].as_f64().unwrap() > 0.9);
         assert!(compressed.len() > 4);
         assert_eq!(compressed[0], Configuration::preset_test2().id());
     }

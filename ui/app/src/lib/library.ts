@@ -19,6 +19,8 @@ export interface SongRow {
   art?: string | null         // artwork URL, or null for a color tile
   /** Who can see it (issue 139); null = follows the library default. */
   visibility?: 'public' | 'unlisted' | 'private' | null
+  /** Content rating (issue 303): all, teen, explicit, adult or unrated. */
+  rating?: string
 }
 
 export interface SongPage { songs: SongRow[], total: number, did_you_mean?: string | null }
@@ -44,6 +46,7 @@ export function toRow(r: Record<string, unknown>): SongRow {
     analysis: (str(r.analysis) as Analysis | null) ?? 'waiting',
     on: Array.isArray(r.on) ? r.on.map(String) : [],
     art: str(r.art),
+    ...(typeof r.rating === 'string' ? { rating: r.rating } : {}),
     visibility: r.visibility === 'public' || r.visibility === 'unlisted' || r.visibility === 'private' ? r.visibility : null,
   }
 }

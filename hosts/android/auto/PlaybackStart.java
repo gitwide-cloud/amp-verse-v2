@@ -10,8 +10,15 @@ final class PlaybackStart {
     }
 
     // Android can refuse a foreground service restart between tracks while locked.
-    static long idleDelayMs(String state) {
-        return "stopped".equals(state) ? 5000L : 600000L;
+    static long idleDelayMs(String state, boolean advancingStream) {
+        if (!"stopped".equals(state)) return 600000L;
+        // Player allows advance_stream 60 seconds to resolve and open a remote track.
+        // Keep five seconds for delivery of the resulting playback event.
+        return advancingStream ? 65000L : 5000L;
+    }
+
+    static String sessionState(String state, boolean advancingStream) {
+        return "stopped".equals(state) && advancingStream ? "buffering" : state;
     }
 
     void begin() { preparing = true; }

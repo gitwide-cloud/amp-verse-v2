@@ -345,25 +345,33 @@ fn drives() -> Vec<(String, PathBuf, PlaceKind)> {
         })
         .collect()
 }
-#[cfg(target_os = "android")]
-fn drives() -> Vec<(String, PathBuf, PlaceKind)> {
-    let mut roots = vec![
-        (
-            "Music".into(),
-            PathBuf::from("/storage/emulated/0/Music"),
-            PlaceKind::Music,
-        ),
+#[cfg(any(target_os = "android", test))]
+fn phone_roots(primary: PathBuf) -> Vec<(String, PathBuf, PlaceKind)> {
+    vec![
+        ("Music".into(), primary.join("Music"), PlaceKind::Music),
         (
             "Downloads".into(),
-            PathBuf::from("/storage/emulated/0/Download"),
+            primary.join("Download"),
             PlaceKind::Downloads,
         ),
-        (
-            "Phone storage".into(),
-            PathBuf::from("/storage/emulated/0"),
-            PlaceKind::Drive,
-        ),
-    ];
+        ("Phone storage".into(), primary, PlaceKind::Drive),
+    ]
+}
+
+#[test]
+fn phone_folders_follow_the_active_user() {
+    let primary = PathBuf::from("/storage/emulated/11");
+    let roots = phone_roots(primary.clone());
+    assert_eq!(roots[0].1, primary.join("Music"));
+    assert_eq!(roots[1].1, primary.join("Download"));
+    assert_eq!(roots[2].1, primary);
+}
+
+#[cfg(target_os = "android")]
+fn drives() -> Vec<(String, PathBuf, PlaceKind)> {
+    let primary = fs::canonicalize("/storage/self/primary")
+        .unwrap_or_else(|_| PathBuf::from("/storage/self/primary"));
+    let mut roots = phone_roots(primary);
     for e in fs::read_dir("/storage").into_iter().flatten().flatten() {
         if !matches!(e.file_name().to_str(), Some("self" | "emulated"))
             && e.file_type().is_ok_and(|t| t.is_dir())

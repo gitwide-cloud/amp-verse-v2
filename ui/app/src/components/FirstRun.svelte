@@ -127,7 +127,7 @@
         </div>
         <p class="amp-help">Keep it somewhere safe. Pairing your own phone on the same Wi-Fi doesn't need it; it's for control and admin.</p>
       {:else}
-        <p>All set. Your music is being listed in the background. Analysing measures tempo, key and energy for DJ⚡Ai and smart playlists; it runs in the background too.</p>
+        <p>All set. Your music is being listed in the background. Analysing measures tempo, key and energy for DJ⚡Ai and stations; it runs in the background too.</p>
         <div class="acts">
           <button class="amp-btn" onclick={finish}>Later</button>
           <button class="amp-btn primary" onclick={analyseNow}>Analyse my music now</button>

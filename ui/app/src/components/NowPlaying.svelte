@@ -16,7 +16,7 @@
 <section class="np" data-part="now-playing" aria-label="Now playing">
   <div class="art" data-part="art">{#if player.now?.art}<img src={player.now.art} alt="" />{:else}<span aria-hidden="true">♪</span>{/if}</div>
   <div class="side">
-    <div class="amp-label">{idle ? 'NOTHING PLAYING' : player.now?.kind === 'episode' ? 'PODCAST' : 'NOW PLAYING'}</div>
+    <div class="amp-label np-label">{idle ? 'NOTHING PLAYING' : player.now?.kind === 'episode' ? 'PODCAST' : 'NOW PLAYING'}</div>
     <h1 class="amp-display" data-testid="now-title" data-amp-bind="title">{#if player.now}{player.now.title}{:else}<span class="welcome" role="img" aria-label="Welcome to the AMP Universe">Welcome to the AMP<svg class="bolt" viewBox="0 0 60 100" aria-hidden="true"><path d="M44 0 L10 56 H30 L16 100 L52 40 H32 Z" /></svg> Universe</span>{/if}</h1>
     <div class="artist">{player.now ? player.now.artist : 'Choose a song, playlist or podcast below.'}</div>
     {#if player.now && player.now.kind === 'song'}<div class="songacts"><SongActions id={player.now.id} title={player.now.title} artist={player.now.artist} size={40} /></div>{/if}
@@ -31,9 +31,12 @@
     </div>
 
     <div class="controls" data-part="transport">
+      <button class="side-btn" class:lit={player.shuffle} aria-label="Shuffle" aria-pressed={player.shuffle} disabled={idle} onclick={() => player.setShuffle(!player.shuffle).catch(() => {})}><Icon name="shuffle" size={18} /></button>
       <button aria-label="Previous" disabled={idle} onclick={() => player.previous().catch(() => {})}><Icon name="previous" size={22} /></button>
       <button class="main" aria-label={playing ? 'Pause' : 'Play'} disabled={idle} onclick={() => player.toggle().catch(() => {})}><Icon name={playing ? 'pause' : 'play'} size={28} /></button>
       <button aria-label="Next" disabled={idle} onclick={() => player.next().catch(() => {})}><Icon name="next" size={22} /></button>
+      <button class="side-btn" class:lit={player.repeat !== 'off'} aria-label="Repeat: {player.repeat}" disabled={idle} onclick={() => player.cycleRepeat().catch(() => {})}><Icon name="repeat" size={18} /></button>
+      <span class="vsep" aria-hidden="true"></span>
       <label class="volume" data-part="volume"><span class="sr">Volume</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z" /></svg>
         <input type="range" min="0" max="1" step="0.01" value={player.volume} style:--pct="{player.volume * 100}%" oninput={e => player.setVolume(+e.currentTarget.value).catch(() => {})} />
@@ -43,12 +46,20 @@
 </section>
 
 <style>
+  /* Issue 360 Music mockup: violet card with the song's colours, orange label, centred transport. */
+  .np { border: 1px solid var(--amp-line); background: radial-gradient(120% 140% at 85% 20%, color-mix(in srgb, var(--amp-accent-violet) 30%, transparent), transparent 60%), linear-gradient(120deg, color-mix(in srgb, var(--amp-accent-violet) 22%, var(--amp-panel)), color-mix(in srgb, var(--amp-accent-violet) 10%, var(--amp-bg))) !important; border-radius: 16px !important; padding: 20px !important; }
+  .np-label { color: var(--amp-accent) !important; }
+  .controls { justify-content: center; }
+  .side-btn { width: 36px !important; height: 36px !important; color: var(--amp-text-soft) !important; }
+  .side-btn.lit { color: var(--amp-accent) !important; }
+  .vsep { width: 1px; height: 26px; background: var(--amp-edge); margin: 0 8px; }
+  .volume { margin-left: 0 !important; width: 130px !important; }
   .bolt { width: .62em; height: 1.04em; margin: 0 .05em -.12em .04em; fill: var(--amp-gold); }
   .np { display: flex; gap: 24px; align-items: center; padding: 24px; border-radius: var(--amp-radius-xl); background: linear-gradient(135deg, var(--amp-panel), var(--amp-bg)); flex-wrap: wrap; }
   .art { width: 200px; height: 200px; flex: none; border-radius: 18px; overflow: hidden; background: var(--amp-raised); display: grid; place-items: center; font-size: 56px; color: var(--amp-text-dim); box-shadow: var(--amp-shadow-art); }
   .art img { width: 100%; height: 100%; object-fit: cover; }
   .side { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  h1 { margin: 0; font-size: 34px; line-height: 1.1; overflow-wrap: anywhere; }
+  h1 { margin: 0; font-size: 44px; font-weight: 800; line-height: 1.1; overflow-wrap: anywhere; }
   .artist { color: var(--amp-text-soft); font-size: 16px; }
   .songacts { display: flex; margin-top: 4px; }
   .seek { display: flex; align-items: center; gap: 10px; margin-top: 14px; }

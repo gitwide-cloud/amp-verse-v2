@@ -58,6 +58,50 @@ fn address(value: &Value) -> Result<SocketAddr> {
     }
     Ok(a)
 }
+fn endpoint(row: &Value) -> Result<Option<&str>> {
+    if row["iroh_id"].is_null() {
+        return Ok(None);
+    }
+    let id = row["iroh_id"].as_str().ok_or_else(bad)?;
+    if id.len() != 64
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        || id.parse::<iroh::EndpointId>().is_err()
+    {
+        return Err(bad());
+    }
+    Ok(Some(id))
+}
+
+fn local_endpoint(ctx: &Ctx) -> Option<String> {
+    if ctx.settings().get()["remote"]["mode"] == "iroh" {
+        transport::iroh_link::local_id(ctx)
+    } else {
+        None
+    }
+}
+
+fn route<'a>(cfg: &Value, row: &'a Value) -> Result<Option<&'a str>> {
+    if cfg["remote"]["mode"] == "iroh" {
+        endpoint(row)
+    } else {
+        Ok(None)
+    }
+}
+
+fn accepts_peer(cfg: &Value, peer: SocketAddr) -> bool {
+    // The reserved transport marker is never a LAN address or a trusted VPN.
+    if peer == IROH_PEER {
+        return cfg["remote"]["mode"] == "iroh";
+    }
+    peer.ip().is_loopback()
+        || discovery::same_lan(peer.ip())
+        || discovery::trusted_vpn(cfg, peer.ip())
+        || matches!(
+            cfg["remote"]["mode"].as_str(),
+            Some("direct" | "manual" | "tailscale")
+        )
+}
+
 fn name(value: &Value) -> Result<&str> {
     value
         .as_str()
@@ -86,7 +130,7 @@ fn capacity(ctx: &Ctx, cert: Option<&str>) -> Result<()> {
 fn persist(ctx: &Ctx, id: &str, remote: &Value, key: &SigningKey) -> Result<()> {
     let mut cfg = ctx.settings().get();
     cfg["partners"][id] = json!({"id":id,"role":"partner","name":name(&remote["name"])?,"address":address(&remote["address"])?,
-        "certificate":remote["certificate"],"local_id":key_id(key),"mode":"direct","sharing":"on",
+        "certificate":remote["certificate"],"iroh_id":endpoint(remote)?,"local_id":key_id(key),"mode":"direct","sharing":"on",
         "sync":{"mode":"off","playlists":[],"folders":[],"every_days":7,"window":{"start":"01:00","end":"06:00"},"max_mbps":null,"disk_limit_gb":10},
         "stats":{"songs_copied":0,"bytes_copied":0,"last_run":null,"next_run":null}});
     ctx.settings().set(cfg)?;
@@ -99,6 +143,7 @@ fn allowed(m: &str) -> bool {
         "catalog"
             | "song_meta"
             | "fetch_file"
+            | "public_piece"
             | "folder_list"
             | "folder_get"
             | "playlist_list"
@@ -136,11 +181,12 @@ pub(super) async fn request(ctx: &Ctx, id: &str, method: &str, params: Value) ->
         .filter(|v| !v.is_null())
         .map(address)
         .transpose()?;
-    let reply = transport::send_routed(
+    let reply = transport::send_with_iroh(
         address(&row["address"])?,
         row["certificate"].as_str().ok_or_else(denied)?,
         alternate,
         packet,
+        route(&cfg, row)?,
     )
     .await;
     // A pinned peer that was offline during unpair may report the revocation later.
@@ -206,15 +252,7 @@ impl Server {
         packet: &Value,
     ) -> Result<Value> {
         let cfg = ctx.settings().get();
-        let trusted = peer.ip().is_loopback()
-            || discovery::same_lan(peer.ip())
-            || discovery::trusted_vpn(&cfg, peer.ip());
-        if !trusted
-            && !matches!(
-                cfg["remote"]["mode"].as_str(),
-                Some("direct" | "manual" | "tailscale")
-            )
-        {
+        if !accepts_peer(&cfg, peer) {
             return Err(denied());
         }
         let p = &packet["params"];
@@ -224,7 +262,18 @@ impl Server {
             capacity(ctx, Some(cert))?;
             name(&p["name"])?;
             address(&p["address"])?;
-            if self.listener.as_ref().is_none_or(|l| l.certificate == cert) {
+            endpoint(p)?;
+            let local_iroh = local_endpoint(ctx);
+            let listener = self.listener.as_ref().ok_or_else(denied)?;
+            let fingerprint = transport::fingerprint(&listener.certificate)?;
+            if listener.certificate == cert
+                || (peer == IROH_PEER
+                    && (local_iroh.is_none()
+                        || p["target_fingerprint"].is_null()
+                        || p["target_iroh_id"].is_null()))
+                || (!p["target_iroh_id"].is_null() && p["target_iroh_id"] != json!(local_iroh))
+                || (!p["target_fingerprint"].is_null() && p["target_fingerprint"] != fingerprint)
+            {
                 return Err(denied());
             }
             let id = self.partners_db(ctx)?.pair_finish(
@@ -242,7 +291,7 @@ impl Server {
                 return Err(e);
             }
             return Ok(
-                json!({"device":id,"device_key":STANDARD.encode(key.verifying_key().to_bytes()),"name":discovery::name(ctx)}),
+                json!({"device":id,"device_key":STANDARD.encode(key.verifying_key().to_bytes()),"name":discovery::name(ctx),"iroh_id":local_iroh,"fingerprint":fingerprint}),
             );
         }
         if !allowed(method) && method != "unpair" {
@@ -321,14 +370,15 @@ impl Server {
                 let fingerprint = transport::fingerprint(&certificate)?;
                 let issued = now();
                 let code = format!("P-{}", self.partners_db(ctx)?.partner_invite(issued)?);
-                let payload = json!({"address":address,"certificate":certificate,"code":code});
+                let iroh_id = local_endpoint(ctx);
+                let payload = json!({"address":address,"certificate":certificate,"code":code,"iroh_id":iroh_id});
                 let text = format!("AMP-PARTNER.{}", STANDARD.encode(payload.to_string()));
                 let qr = qrcode::QrCode::new(&text)
                     .map_err(|_| failed())?
                     .render::<qrcode::render::svg::Color>()
                     .build();
                 Ok(
-                    json!({"role":"partner","address":address,"certificate":certificate,"code":code,"fingerprint":fingerprint,"qr_svg":qr,"text":text,"expires_at":(issued+auth::PARTNER_INVITE_SECONDS)*1000}),
+                    json!({"role":"partner","address":address,"certificate":certificate,"iroh_id":iroh_id,"code":code,"fingerprint":fingerprint,"qr_svg":qr,"text":text,"expires_at":(issued+auth::PARTNER_INVITE_SECONDS)*1000}),
                 )
             }
             "partner_connect" => {
@@ -353,17 +403,31 @@ impl Server {
                 }
                 let addr = address(&p["address"])?;
                 let cert = p["certificate"].as_str().ok_or_else(bad)?.to_owned();
+                let fingerprint = transport::fingerprint(&cert)?;
+                let invited_endpoint = endpoint(&p)?.map(str::to_owned);
                 capacity(ctx, Some(&cert))?;
                 let listener = self.listen(ctx).await?;
                 if listener.certificate == cert {
                     return Err(denied());
                 }
                 let key = auth::device_key()?;
-                let packet = json!({"method":"partner_join","params":{"address":listener.address,"certificate":listener.certificate,"device_key":STANDARD.encode(key.verifying_key().to_bytes()),"name":discovery::name(ctx),"code":p["code"]}});
+                let packet = json!({"method":"partner_join","params":{"address":listener.address,"certificate":listener.certificate,"device_key":STANDARD.encode(key.verifying_key().to_bytes()),"name":discovery::name(ctx),"code":p["code"],"iroh_id":local_endpoint(ctx),"target_fingerprint":fingerprint,"target_iroh_id":invited_endpoint}});
                 let local = key_id(&key);
                 save_key(ctx, &key)?;
                 let result = async {
-                    let reply = transport::send(addr, &cert, packet).await?;
+                    let reply =
+                        transport::send_with_iroh(addr, &cert, None, packet, route(&cfg, &p)?)
+                            .await?;
+                    // A legacy link can learn an endpoint only via the pinned direct transport.
+                    let confirmed = endpoint(&reply)?;
+                    if invited_endpoint
+                        .as_deref()
+                        .is_some_and(|id| Some(id) != confirmed)
+                        || (confirmed.is_some() && reply["fingerprint"] != fingerprint)
+                    {
+                        return Err(denied());
+                    }
+                    p["iroh_id"] = json!(confirmed);
                     if reply["device"] != local {
                         return Err(denied());
                     }
@@ -471,6 +535,31 @@ impl Server {
 mod tests {
     use super::*;
     use amp_core::Core;
+    #[test]
+    fn partner_iroh_route_requires_valid_pinned_identity_and_explicit_mode() {
+        let id = iroh::SecretKey::from_bytes(&[7; 32]).public().to_string();
+        let pinned = json!({"iroh_id":id});
+        let enabled = json!({"remote":{"mode":"iroh"}});
+        assert!(accepts_peer(&enabled, IROH_PEER));
+        assert_eq!(route(&enabled, &pinned).unwrap(), Some(id.as_str()));
+        assert_eq!(route(&enabled, &json!({})).unwrap(), None);
+        for mode in ["off", "direct", "manual", "tailscale"] {
+            let disabled = json!({"remote":{"mode":mode}});
+            assert!(!accepts_peer(&disabled, IROH_PEER));
+            assert_eq!(route(&disabled, &pinned).unwrap(), None);
+        }
+        for invalid in [
+            json!(true),
+            json!(""),
+            json!("not-an-endpoint"),
+            json!("x".repeat(64)),
+        ] {
+            assert!(route(&enabled, &json!({"iroh_id":invalid})).is_err());
+        }
+        assert!(allowed("public_piece"));
+        assert!(!allowed("pair_finish"));
+    }
+
     async fn call(core: &Core, m: &str, params: Value) -> Result<Value> {
         ok(core
             .request(
@@ -527,6 +616,13 @@ mod tests {
             ErrorCode::NotImplemented
         );
         let ordinary = call(&a, "pair_start", json!({})).await.unwrap();
+        let mut malformed = invite.clone();
+        malformed["iroh_id"] = json!("not-an-endpoint");
+        assert!(call(&b, "partner_connect", malformed).await.is_err());
+        // A valid but unrelated endpoint cannot consume the real invitation.
+        let mut mismatched = invite.clone();
+        mismatched["iroh_id"] = json!(iroh::SecretKey::from_bytes(&[9; 32]).public().to_string());
+        assert!(call(&b, "partner_connect", mismatched).await.is_err());
         let mut wrong = invite.clone();
         let third = tempfile::tempdir().unwrap();
         let other = host(third.path()).await;

@@ -42,6 +42,18 @@ pub struct Cue {
     pub deck: Deck,
     pub index: u16,
 }
+/// Issue 360 Loops tab: loop 1, 2, 4, 8 or 16 beats from where deck A or B is now; 0 ends it.
+#[derive(Deserialize, TS)]
+pub struct DeckLoop {
+    pub deck: Deck,
+    pub beats: u8,
+}
+/// Issue 360 Jump tab: move deck A or B by this many beats, back when negative (at most 64).
+#[derive(Deserialize, TS)]
+pub struct DeckJump {
+    pub deck: Deck,
+    pub beats: i8,
+}
 #[derive(Deserialize, TS)]
 pub struct Brake {
     pub deck: Deck,
@@ -91,6 +103,23 @@ pub struct Transition {
     pub at_seconds: f64,
     pub duration: f64,
     pub cue_seconds: f64,
+    /// Filter shape over the blend (issue 360 Filter block). Off by default.
+    #[serde(default)]
+    pub filter: TransitionFilter,
+}
+#[derive(Deserialize, TS, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionFilter {
+    #[default]
+    Off,
+    /// The outgoing deck closes to a low-pass.
+    LowPass,
+    /// The outgoing deck thins out to a high-pass.
+    HighPass,
+    /// Outgoing high-pass rises while the incoming low-pass opens.
+    Sweep,
+    /// The outgoing deck leaves on an echo.
+    EchoOut,
 }
 #[derive(Deserialize, TS)]
 pub struct Pad {
@@ -188,11 +217,55 @@ pub struct DeckState {
     pub lofi_bits: u8,
     pub lofi_hold_frames: u8,
     pub lofi_mix: f32,
+    /// Issue 360 meters: loudness after the channel fader, 0 to 1.
+    pub level: f32,
+}
+/// Pro decks 3 to 6 (issue 360). They play into the mix after the crossfader, each with its own
+/// fader; DJ⚡Ai never touches them. Move one into deck A or B to have it mixed.
+#[derive(Deserialize, TS)]
+pub struct SideSlot {
+    pub slot: u8,
+}
+#[derive(Deserialize, TS)]
+pub struct SideLoad {
+    pub slot: u8,
+    pub song: String,
+}
+#[derive(Deserialize, TS)]
+pub struct SideCue {
+    pub slot: u8,
+    pub index: u16,
+}
+#[derive(Deserialize, TS)]
+pub struct SideFader {
+    pub slot: u8,
+    pub value: f32,
+}
+#[derive(Deserialize, TS)]
+pub struct SideLoop {
+    pub slot: u8,
+    /// 0 clears the loop; otherwise 1, 2, 4, 8 or 16 beats from where the deck is now.
+    pub beats: u8,
+}
+#[derive(Deserialize, TS)]
+pub struct SideMove {
+    pub slot: u8,
+    pub to: Deck,
+}
+#[derive(Serialize, TS)]
+pub struct SideState {
+    pub slot: u8,
+    pub deck: DeckState,
+    /// Loop length in beats, or 0 when not looping.
+    pub loop_beats: u8,
 }
 #[derive(Serialize, TS)]
 pub struct State {
     pub a: DeckState,
     pub b: DeckState,
+    pub side: Vec<SideState>,
+    /// Loop length on decks A and B in beats, 0 when not looping.
+    pub loops: [u8; 2],
     pub manual: bool,
     pub crossfader: f32,
     pub scheduled: bool,

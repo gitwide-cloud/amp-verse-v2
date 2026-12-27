@@ -2,10 +2,10 @@ name: Unsigned Android
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['hosts/android/**', 'addons/**', 'crates/amp-standalone/**', 'tools/*android*', '.github/workflows/android.yml']
+    paths: ['Cargo.lock', 'crates/engines/server/**', 'hosts/android/**', 'addons/**', 'crates/amp-standalone/**', 'tools/*android*', '.github/workflows/android.yml']
   push:
     branches: [main]
-    paths: ['hosts/android/**', 'addons/**', 'crates/amp-standalone/**', 'tools/*android*', '.github/workflows/android.yml']
+    paths: ['Cargo.lock', 'crates/engines/server/**', 'hosts/android/**', 'addons/**', 'crates/amp-standalone/**', 'tools/*android*', '.github/workflows/android.yml']
 permissions:
   contents: read
 jobs:

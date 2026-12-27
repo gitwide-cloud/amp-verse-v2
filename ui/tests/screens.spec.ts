@@ -25,6 +25,8 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByLabel('Output').selectOption('null')
   await page.goto('http://127.0.0.1:18790/#/library/songs')
 
+  await expect(page.getByRole('searchbox', { name: 'Search songs and artists' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Crates' })).toBeVisible()
   // Works whether or not the library is empty: the ☰ next to search always has "Add music folder".
   await page.getByRole('button', { name: 'Add music and import' }).click()
   await page.getByRole('menuitem', { name: 'Add music folder' }).click()
@@ -45,6 +47,8 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByRole('link', { name: 'Music' }).click()
   await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
   const music = page.getByRole('region', { name: 'Your music' })
+  await expect(page.getByText('Playing on:', { exact: false }).first()).toBeVisible()
+  await expect(music.getByRole('navigation', { name: 'Library sections' }).getByRole('link').last()).toHaveText('Up next')
   await expect(music.getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Analysis' })).toBeVisible()
   await music.getByRole('button', { name: /Options for Test Artist - First Tone/ }).first().click()
   await page.getByRole('menuitem', { name: 'Play now' }).click()
@@ -61,17 +65,27 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByRole('button', { name: 'Create and add' }).click()
   await expect(page.getByText('Added to Screen test')).toBeVisible()
 
-  await page.getByRole('link', { name: 'Playlists' }).click()
-  for (const choice of ['Playlist', 'Smart playlist', 'Crate']) {
-    await page.getByRole('button', { name: '+ New', exact: true }).click()
+  await page.getByRole('link', { name: 'Playlists', exact: true }).click()
+  for (const choice of ['Playlist', 'Station', 'Crate']) {
+    await page.getByRole('button', { name: 'New playlist', exact: true }).click()
     await page.getByRole('button', { name: choice, exact: true }).click()
     await expect(page.getByRole('heading', { name: 'New ' + choice.toLowerCase(), exact: true })).toBeVisible()
+    if (choice === 'Station') {
+      const type = page.getByRole('combobox', { name: 'Station type' })
+      await expect(type.locator('option')).toHaveText(['Genre', 'Artist', 'Mood', 'Energy', 'Similar-sounding music', 'Personal discovery', 'Custom rules'])
+      await type.selectOption('energy')
+      await expect(page.getByLabel('Energy from')).toHaveValue('1')
+      await expect(page.getByLabel('Energy to')).toHaveValue('10')
+    }
     await page.keyboard.press('Escape')
   }
   await page.getByRole('complementary', { name: 'Playlists' }).getByRole('button', { name: 'Screen test' }).click()
   await expect(page.getByRole('heading', { name: 'Screen test' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Make station', exact: true })).toBeVisible()
+  await expect(page.getByText('Edits save automatically.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
   await expect(page.getByText('1 song', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Play', exact: true }).first().click()
+  await page.getByRole('button', { name: 'Play Screen test', exact: true }).click()
   await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
 
   // Library → Folders lists the folder; Settings saves the theme.
@@ -98,7 +112,9 @@ test('podcasts: its own screen over the shared player, and a bad feed address is
   await page.getByRole('menuitem', { name: 'Settings…' }).click()
   await expect(page.getByRole('checkbox', { name: 'Skip ads' })).not.toBeChecked()
   await page.getByRole('button', { name: 'Done' }).click()
-  await page.getByRole('button', { name: '+ Add by RSS link' }).click()
+  await expect(page.getByRole('searchbox', { name: 'Search podcasts' }).first()).toBeVisible()
+  await page.getByRole('button', { name: 'Podcast options' }).click()
+  await page.getByRole('menuitem', { name: 'Add by RSS link…' }).click()
   await page.getByLabel("The show's RSS feed address").fill('http://127.0.0.1/private-feed.xml')
   await page.getByRole('button', { name: 'Subscribe', exact: true }).click()
   await expect(page.locator('.amp-error')).toBeVisible()

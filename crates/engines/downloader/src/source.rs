@@ -99,7 +99,11 @@ impl Files {
             .checked_add(len)
             .filter(|n| *n <= MAX_PACKAGE)
             .ok_or(LARGE)?;
-        if name.rsplit('/').next() == Some("provider.json") && len > 65536 {
+        if matches!(
+            name.rsplit('/').next(),
+            Some("provider.json" | "mobile.json")
+        ) && len > 65536
+        {
             return Err(MANIFEST);
         }
         let mut data = Vec::with_capacity(len as usize);
@@ -273,6 +277,12 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
             entry: String::new(),
         });
     }
+    if let Some(bytes) = items.get("mobile.json") {
+        let mobile = portable(bytes)?;
+        if mobile.name != m.name {
+            return Err("Use the same source name in mobile.json and provider.json.");
+        }
+    }
     let python = m.amp_runtime.is_some();
     let run = m.run.get(usize::from(python)).ok_or(MANIFEST)?;
     let mut entry = run.strip_prefix("./").unwrap_or(run).to_string();
@@ -405,6 +415,130 @@ impl Snapshot {
         .await
         .map_err(|_| WRITE)?
     }
+}
+
+fn portable(bytes: &[u8]) -> Check<provider::Manifest> {
+    const ERR: &str =
+        "Use a direct or extractor mobile source with exact HTTPS hosts and no program.";
+    if bytes.len() > 65536 {
+        return Err(ERR);
+    }
+    let mut m: provider::Manifest = serde_json::from_slice(bytes).map_err(|_| ERR)?;
+    if !matches!(m.amp_runtime.as_deref(), Some("direct" | "extractor"))
+        || !m.valid_fields()
+        || m.name.len() > 40
+        || !safe(&m.name)
+        || !provider::direct::valid(bytes, &m)
+    {
+        return Err(ERR);
+    }
+    m.run.clear();
+    Ok(m)
+}
+
+pub(super) fn validate_mobile(sources: &Value) -> Result<Vec<provider::Manifest>, ApiError> {
+    let rows = sources.as_array().ok_or_else(bad)?;
+    if rows.len() > 128 || serde_json::to_vec(sources).map_err(|_| bad())?.len() > 128 * 1024 {
+        return Err(error("The source catalog exceeds 128 entries or 128 KiB."));
+    }
+    let mut names = HashSet::new();
+    rows.iter()
+        .map(|row| {
+            let m = portable(&serde_json::to_vec(row).map_err(|_| bad())?).map_err(error)?;
+            if !names.insert(m.name.to_ascii_lowercase()) {
+                return Err(error("Duplicate mobile source name."));
+            }
+            Ok(m)
+        })
+        .collect()
+}
+
+// Legacy yt-dlp wrappers can supply routing rules without redistributing their Python code.
+fn legacy_extractor(p: &provider::Provider) -> Option<Value> {
+    let m = &p.manifest;
+    if m.amp_runtime.as_deref() != Some("python") || p.dir.as_os_str().is_empty() {
+        return None;
+    }
+    let name = m.run.get(1)?;
+    if !name.ends_with(".py") || name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let script = p.dir.join(name);
+    if !metadata(&script).ok()?.is_file() {
+        return None;
+    }
+    let mut source = String::new();
+    File::open(script)
+        .ok()?
+        .take(262144)
+        .read_to_string(&mut source)
+        .ok()?;
+    if !source.contains("yt_dlp") && !source.contains("yt-dlp") {
+        return None;
+    }
+    let mut hosts = std::collections::BTreeSet::new();
+    for h in &m.hosts {
+        if let Some(domain) = h.strip_prefix("*.") {
+            for sub in ["www", "m", "music"] {
+                hosts.insert(format!("{sub}.{domain}"));
+            }
+        } else if !h.contains('*') {
+            hosts.insert(h.clone());
+        }
+    }
+    let row = json!({"name":m.name,"hosts":hosts,"path_prefixes":m.path_prefixes,"amp_runtime":"extractor"});
+    portable(&serde_json::to_vec(&row).ok()?).ok()?;
+    Some(row)
+}
+pub(super) fn export(registry: &provider::Registry) -> Result<Value, ApiError> {
+    let mut rows = Vec::new();
+    for p in registry.all() {
+        let path = p.dir.join(if p.direct() {
+            "provider.json"
+        } else {
+            "mobile.json"
+        });
+        if !path.try_exists().map_err(|_| failed())? {
+            if let Some(row) = legacy_extractor(p) {
+                rows.push(row);
+            }
+            continue;
+        }
+        if !metadata(&path).map_err(error)?.is_file() {
+            return Err(error(UNSAFE));
+        }
+        let mut bytes = Vec::new();
+        File::open(path)
+            .and_then(|f| f.take(65537).read_to_end(&mut bytes))
+            .map_err(|_| failed())?;
+        let m = portable(&bytes).map_err(error)?;
+        if m.name != p.name() {
+            return Err(error(MANIFEST));
+        }
+        // Only link matching fields cross devices. Never copy launch commands or descriptions.
+        rows.push(json!({"name":m.name,"hosts":m.hosts,"path_prefixes":m.path_prefixes,"amp_runtime":m.amp_runtime}));
+    }
+    let snapshot = json!({"sources":rows});
+    validate_mobile(&snapshot["sources"])?;
+    Ok(snapshot)
+}
+
+pub(super) fn apply(ctx: &Ctx, p: Value) -> Result<Value, ApiError> {
+    let count = validate_mobile(&p["sources"])?.len();
+    let mut settings = ctx.settings().get();
+    if settings["synced_sources"] != p["sources"] || settings["source_scope"] != p["scope"] {
+        if !p["scope"].is_null() && p["scope"].as_str().is_none_or(|v| v.len() > 256) {
+            return Err(bad());
+        }
+        settings["synced_sources"] = p["sources"].clone();
+        settings["source_scope"] = p["scope"].clone();
+        ctx.settings().set(settings)?;
+        ctx.announce(
+            "downloader.providers",
+            json!({"action":"synced","count":count}),
+        );
+    }
+    Ok(json!({"count":count}))
 }
 
 // Remove only a managed copy. Never follow links, recurse through unknown files,

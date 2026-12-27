@@ -455,8 +455,10 @@ impl LibraryEngine {
         let stop = Arc::new(AtomicBool::new(false));
         self.scans.active = Some(Active {
             auto: (!cfg!(target_os = "android")
-                && ctx.settings().get()["analyse_new_songs"] == "auto")
-                .then(Vec::new),
+                && ctx.settings().get()["analyse_new_songs"]
+                    .as_str()
+                    .is_none_or(|m| m == "auto"))
+            .then(Vec::new),
             folder: folder.clone(),
             progress,
             events,
@@ -528,6 +530,7 @@ impl LibraryEngine {
                 Event::Batch(done, tracks) => {
                     p.files_done = done;
                     if self.folders.contains_key(&active.folder) {
+                        let mut cached = Vec::with_capacity(tracks.len());
                         for (mut track, loc, complete) in tracks {
                             if !self.overrides.originals.is_empty()
                                 && self
@@ -539,6 +542,7 @@ impl LibraryEngine {
                                 continue;
                             }
                             self.overrides.overlay(&loc.id, &mut track);
+                            cached.push(loc.id.clone());
                             if self.book_roots.covers(&loc) {
                                 self.books.insert(loc.id.clone(), (track, loc));
                                 continue;
@@ -567,6 +571,18 @@ impl LibraryEngine {
                                 change.added.push(loc.id.clone());
                                 self.index.insert(track, loc);
                             }
+                        }
+                        if !cached.is_empty() {
+                            let rows = cached.iter().filter_map(|id| {
+                                self.index
+                                    .ids
+                                    .get(id)
+                                    .map(|&i| {
+                                        (&self.index.library.tracks[i], &self.index.locations[i])
+                                    })
+                                    .or_else(|| self.books.get(id).map(|(track, loc)| (track, loc)))
+                            });
+                            self.scan_cache.update(rows, &[], None);
                         }
                         p.added += change.added.len();
                         p.updated += change.changed.len();
@@ -629,8 +645,13 @@ impl LibraryEngine {
                             self.shared_order = None;
                         }
                         p.removed = change.removed.len();
-                        self.last_scan =
-                            Some(UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64);
+                        let stamp = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+                        self.last_scan = Some(stamp);
+                        self.scan_cache.update(
+                            std::iter::empty(),
+                            &missing.into_iter().collect::<Vec<_>>(),
+                            Some((&active.folder, stamp)),
+                        );
                     } else if let Err(failure) = result {
                         let error = failure.describe(&p.folder);
                         p.state = "failed".into();

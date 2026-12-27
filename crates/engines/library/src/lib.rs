@@ -10,6 +10,7 @@ fn same_drive(a: &Path, b: &Path) -> bool {
     }
 }
 mod analysis;
+mod basic_cues;
 mod books;
 mod browse;
 mod catalog;
@@ -28,7 +29,10 @@ mod offline;
 mod organize;
 mod paired;
 mod ratings;
+mod scan_cache;
 mod scans;
+mod schedule;
+mod stations;
 mod tag_policy;
 pub use scans::set_scan_logger;
 mod inbox;
@@ -78,6 +82,7 @@ fn parse<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
     serde_json::from_value(value).map_err(|_| bad())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Location {
     art: Option<std::sync::Arc<str>>,
     folder: PathBuf,
@@ -225,7 +230,16 @@ impl Index {
             bpm: p.bpm,
             key: camelot(p),
             energy: data::show::energy(p),
-            cues: p.cues.len() + p.manual_cues.len(),
+            cues: if p.extensions.contains_key("genius") || p.analysis.is_some() {
+                basic_cues::pads(p).len()
+                    + p.manual_cues
+                        .iter()
+                        .chain(&p.cues)
+                        .filter(|c| !matches!(c.number, Some(1..=7)))
+                        .count()
+            } else {
+                p.cues.len() + p.manual_cues.len()
+            },
             cues_yours: !p.manual_cues.is_empty()
                 || p.cues
                     .iter()
@@ -321,6 +335,9 @@ pub struct LibraryEngine {
     paired: paired::Paired,
     catalog_preview: Option<String>,
     catalog_denied: bool,
+    catalog_scope: String,
+    active_tracks: Vec<String>,
+    station_history: std::collections::VecDeque<String>,
     generation: u64,
     copy_generation: u64,
     pending: Option<tokio::sync::mpsc::Receiver<paired::Paired>>,
@@ -332,6 +349,7 @@ pub struct LibraryEngine {
     books: HashMap<String, (data::Track, Location)>,
     analysis_locks: HashMap<String, data::coordination::Lock>,
     scans: scans::Queue,
+    scan_cache: scan_cache::Cache,
     cached_pages: catalog::PageIndex,
     shared_order: Option<ratings::Order>,
     folders: BTreeMap<PathBuf, String>,
@@ -340,6 +358,7 @@ pub struct LibraryEngine {
 }
 impl LibraryEngine {
     fn record_metadata(&mut self, i: usize, previous_rating: &str) {
+        self.cache_track(i);
         if previous_rating != self.index.rating(i).0 {
             // An edit can change visibility through album, artist or explicit tags.
             self.shared_order = None;
@@ -646,7 +665,7 @@ impl LibraryEngine {
             "cue_share" | "cue_receive" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
                 self.review(ctx, &req.method, p)
             }
-            "set_cues" if !matches!(req.origin, Origin::LocalUi) => Err(ApiError::new(
+            "set_cues" | "add_cue" if !matches!(req.origin, Origin::LocalUi) => Err(ApiError::new(
                 ErrorCode::Denied,
                 "Only the local editor can change saved cues.",
             )),
@@ -694,6 +713,25 @@ impl LibraryEngine {
             }
             "publish_catalog" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library") =>
             {
+                if let Some(active) = p.get("active") {
+                    self.active_tracks = parse(active.clone())?;
+                    if let Some(song) = p["played"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 512)
+                    {
+                        self.station_history.retain(|id| id != song);
+                        self.station_history.push_front(song.to_owned());
+                        self.station_history.truncate(128);
+                    }
+                    let changed = self.paired.release(&self.active_tracks);
+                    if !changed.is_empty() {
+                        ctx.announce(
+                            "library.changed",
+                            json!({"changed":changed,"added":[],"removed":[]}),
+                        );
+                    }
+                    return Ok(Value::Null);
+                }
                 if p["generation"] != self.generation {
                     return Ok(Value::Null);
                 }
@@ -711,7 +749,9 @@ impl LibraryEngine {
                     {
                         return Err(ratings::denied());
                     }
-                    let ids = self.paired.patch(parse(rows.clone())?)?;
+                    let ids = self
+                        .paired
+                        .update(parse(rows.clone())?, &self.active_tracks)?;
                     if !ids.is_empty() {
                         ctx.announce(
                             "library.changed",
@@ -739,7 +779,7 @@ impl LibraryEngine {
                             && self.paired.source == source
                             && self.paired.len() == offset
                         {
-                            self.paired.append(parse(rows.clone())?, None)?;
+                            self.paired.append(parse(rows.clone())?)?;
                             // Refresh on page two, then coalesce notifications for large libraries.
                             if offset <= 100 || offset / 1000 != self.paired.len() / 1000 {
                                 ctx.announce(
@@ -777,6 +817,9 @@ impl LibraryEngine {
                         ErrorCode::Denied,
                         "Only Playlists and DJ AI may use this lookup.",
                     ));
+                }
+                if req.method == "match" && !p["rule"]["station"].is_null() {
+                    return self.station_matches(&p, limits);
                 }
                 self.index.lookup_members(&req.method, p)
             }
@@ -841,7 +884,7 @@ impl LibraryEngine {
                 Ok(stats)
             }
             "sync_catalog" => {
-                let (source, result) = match catalog::sync(ctx).await {
+                let (source, result) = match self.sync_now(ctx).await {
                     Err(e) if e.code == ErrorCode::Denied => {
                         // Clear the old view immediately, but retain the watcher when
                         // this device is still paired. A parent may restore its access.
@@ -853,7 +896,7 @@ impl LibraryEngine {
                         self.attach(ctx, json!({}))?;
                         self.catalog_denied = true;
                         if catalog::source(ctx).await.is_ok() {
-                            self.watch_catalog(ctx, name, None);
+                            self.watch_catalog(ctx, name, None, false);
                         }
                         return Err(e);
                     }
@@ -893,17 +936,24 @@ impl LibraryEngine {
                             ctx,
                             remote.name.clone(),
                             Some((remote.source.clone(), result.clone())),
+                            false,
                         );
                     }
                     self.replace_catalog(ctx, remote);
                 }
+                let mut result = result;
+                result.as_object_mut().unwrap().remove("base");
                 Ok(result)
             }
             "cached_catalog" if self.catalog_denied => Err(ApiError::new(
                 ErrorCode::Denied,
                 "Catalog access was denied.",
             )),
-            "cached_catalog" => self.cached_pages.read(ctx, parse(p)?).await,
+            "cached_catalog" => {
+                self.cached_pages
+                    .read(ctx, parse(p)?, &self.catalog_scope)
+                    .await
+            }
             "add_folder" => {
                 let AddFolder { path, scan } = parse(p)?;
                 if !Path::new(&path).is_absolute() {
@@ -962,8 +1012,15 @@ impl LibraryEngine {
                 self.shared_order = None;
                 self.books.retain(|_, (_, loc)| loc.folder != folder);
                 self.cancel_scan(None, Some(&folder));
+                self.scan_cache.forget(&folder);
                 ctx.announce("library.changed", self.index.replace(&folder, vec![]));
                 Ok(Value::Null)
+            }
+            "scheduled_scan" if matches!(&req.origin, Origin::Engine { engine } if engine.as_str()=="library") => {
+                self.scheduled_scan(ctx, jiff::Zoned::now().datetime())
+            }
+            "scan_schedule" | "set_scan_schedule" if matches!(req.origin, Origin::LocalUi) => {
+                Self::scan_schedule(ctx, (req.method == "set_scan_schedule").then_some(p)).await
             }
             "rescan" => {
                 let Rescan { folder } = parse(p)?;
@@ -1113,6 +1170,7 @@ impl LibraryEngine {
                 for &i in selected.iter().skip(start).take(100) {
                     let row = self.index.row(i);
                     let track = CatalogTrack {
+                        dj_pads: basic_cues::pads(&self.index.library.tracks[i].preparation),
                         // Use the sidecar generation already in memory. No file reads or beat grids on the wire.
                         analysis_revision: self.index.library.tracks[i]
                             .preparation
@@ -1337,6 +1395,9 @@ impl LibraryEngine {
                         "Only Server can request a partner song.",
                     ));
                 }
+                let stream = !partner
+                    && p["_stream"] == true
+                    && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server");
                 let controller = p["controller"] == true
                     && matches!(&req.origin,Origin::Engine{engine}|Origin::Addon{id:engine} if engine.as_str()=="remote");
                 let SongParams { id } = parse(p)?;
@@ -1378,6 +1439,10 @@ impl LibraryEngine {
                     && !self.index.privacy.shared(l)
                 {
                     return Err(missing());
+                }
+                if stream {
+                    return Ok(json!({"id":l.id,"title":self.index.library.tracks[i].title,
+                        "path":l.root.join(&l.relative),"size":l.size}));
                 }
                 let mut result = if matches!(req.origin, Origin::LocalUi) {
                     metadata::indexed(&self.index.library.tracks[i].preparation)
@@ -1426,7 +1491,7 @@ impl LibraryEngine {
                     .ok_or_else(missing)?;
                 thumbnail(bytes, size)
             }
-            "set_tags" | "set_cues" => {
+            "set_tags" | "set_cues" | "add_cue" => {
                 let (id, value, write) = if req.method == "set_tags" {
                     let SetTags { id, tags } = parse(p)?;
                     (
@@ -1439,7 +1504,11 @@ impl LibraryEngine {
                     (
                         id,
                         cues,
-                        metadata::set_cues as fn(&Path, &Path, Value) -> Result<(), String>,
+                        (if req.method == "add_cue" {
+                            metadata::add_cue
+                        } else {
+                            metadata::set_cues
+                        }) as fn(&Path, &Path, Value) -> Result<(), String>,
                     )
                 };
                 let i = self.index.lookup(&id)?;
@@ -1579,6 +1648,9 @@ impl Engine for LibraryEngine {
                 "ids_for_paths",
                 "rescan",
                 "scan_cancel",
+                "scheduled_scan",
+                "scan_schedule",
+                "set_scan_schedule",
                 "scans",
                 "book_roots",
                 "scan_apply",
@@ -1605,6 +1677,7 @@ impl Engine for LibraryEngine {
                 "set_visibility_default",
                 "set_tags",
                 "set_cues",
+                "add_cue",
                 "artwork",
                 "stats",
                 "download_playlist",
@@ -1703,6 +1776,7 @@ impl Engine for LibraryEngine {
                 if matches!(
                     name,
                     "inbox_update"
+                        | "scheduled_scan"
                         | "backup_item"
                         | "backup_match"
                         | "backup_apply"
@@ -1756,6 +1830,7 @@ impl Engine for LibraryEngine {
         #[cfg(not(test))]
         data::coordination::set_profile(ctx.data_dir()).map_err(|_| failed())?;
         self.offline = offline::Offline::load(&ctx);
+        self.listen_checkouts(&ctx);
         self.start_books(&ctx).await?;
         self.overrides = tag_policy::Tags::load(&ctx)?;
         self.index.privacy = visibility::Policy::load(&ctx)?;
@@ -1780,8 +1855,9 @@ impl Engine for LibraryEngine {
             if changed {
                 self.save(&ctx)?;
             }
-            self.enqueue(self.folders.keys().cloned().collect(), &ctx);
         }
+        self.restore_scan(&ctx).await;
+        self.start_schedule(&ctx);
         self.start_inbox(&ctx);
         self.backup.start(ctx);
         Ok(())

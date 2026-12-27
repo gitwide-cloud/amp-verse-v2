@@ -283,6 +283,9 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | set_reverb | deck, decay_ms (whole 100–5000), mix (0–1). Uses the Lab stereo reverb after echo and before the fader. Mix 0 clears and bypasses the effect. A seek clears its tail. |
 | set_echo | deck, delay_ms (whole 1–2000), feedback (0–0.95), mix (0–1). Adds delayed stereo after flanger and before the fader. Mix 0 clears and bypasses echo. |
 | set_fader | deck, value from 0 to 1 |
+| sample_volume | value from 0 to 1. Sampler level for every pad; default 1. |
+| side_load, side_play, side_pause, side_cue, side_fader, side_sync, side_loop, side_move, side_eject | Pro decks 3–6: `slot` 3 to 6, plus `song` (load), `index` (cue, 0 = first cue), `value` 0–1 (fader), `beats` 0/1/2/4/8/16 (loop from the current place; 0 clears) or `to` a/b (move the song, place and tempo into a stopped main deck). They mix after the crossfader and never take over from DJ⚡Ai. `state.side` lists each with `slot`, `deck` and `loop_beats`. |
+| transition (filter) | Optional `filter` on `transition`: off (default), low_pass, high_pass, sweep or echo_out. The mixer shapes the blend with it and resets both decks' filters and the echo when the blend ends. |
 | set_crossfader | value from −1 to 1 |
 | outputs | {} returns output names |
 | set_output, set_preview_output | device_id |
@@ -300,6 +303,8 @@ Android calls player.refresh_outputs {} and dj.refresh_outputs {} on device chan
 dj.decks carries both decks at 10 Hz during playback. Each deck reports brake_remaining_ms rounded up to whole milliseconds (0 when inactive). Each deck reports robot_hz and robot_mix. Loading a track resets these to 100 Hz and zero mix. Seeking restarts oscillator phase. Tempo changes leave the modulation frequency unchanged. The deck fields lofi_bits, lofi_hold_frames and lofi_mix default to 8, 3 and 0 on load. A seek or a new lo-fi setting releases any held sample. The deck reports flanger_rate_hz, flanger_depth_ms and flanger_mix (defaults 0.5, 4 and 0). Seeking clears its history and resets the sweep. The deck reports reverb_decay_ms and reverb_mix (defaults 1000 and 0). The deck reports echo_delay_ms, echo_feedback and echo_mix (defaults 250, 0 and 0). Echo keeps the dry signal and adds the delayed signal at the selected mix. Each repeat is multiplied by feedback. Timing follows output frames regardless of tempo. Seeking, changing delay or loading a new track clears delay history. Pausing freezes the buffer and playback ending silences it. dj.ai may call load, play, pause and state. Only dj.ai can call set_auto {on}, transition {deck, at_seconds, duration, cue_seconds} and cancel_transition {}. Transition timing uses the outgoing track position and the incoming cue in seconds.
 
 dj.ai methods allow LocalUi and authorized engine callers, with a 120 s timeout. External guest sessions require Remote. Actions return null unless noted.
+
+`dj.ai.set_filter {filter}` sets the filter shape DJ⚡Ai passes with each mix (off, low_pass, high_pass, sweep or echo_out) and re-plans the next mix; it returns `{filter}`. `dj.ai.filter {}` returns the current `{filter}`. The setting lasts until the engine restarts.
 
 | Automatic DJ method | Input and result |
 | --- | --- |
@@ -418,6 +423,7 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | Method | Input | Result |
 | --- | --- | --- |
 | providers | {details?} | Available provider names by default. With details set to true, returns objects with name and audio_streams. |
+| detect | {url} | {provider}: the name of the first source whose hosts and path prefixes accept the link, or null. The screen uses it to pick the source for a pasted link. |
 | upload_source | {name,size,offset,data,done,upload?} | Local UI or authenticated server admin. Send contiguous base64 chunks of up to 1 MiB decoded, at most 50 MiB total. Reuse the returned upload ID. The final reply includes path for inspection. |
 | inspect_source | {path} | LocalUi, 30 s. Check one absolute folder or ZIP, returning name, description, hosts, runtime, files and size. Never executes the source. |
 | add_source | {path} | LocalUi, 30 s. After LocalUi approval, repeat validation and require unchanged package contents. Ping the staged program once with an eight-second deadline, require a successful response, verify contents again and publish atomically. Return the source review. Android refuses this call until a compatible runtime is available. |

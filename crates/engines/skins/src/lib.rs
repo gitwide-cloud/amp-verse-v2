@@ -165,6 +165,6 @@ mod tests {
             ":root{--amp-bg:#123;}"
         );
         let fallback = run("css", json!({"device":"tv"})).unwrap();
-        assert!(fallback.as_str().unwrap().contains("--amp-bg: #0b0e13"));
+        assert!(fallback.as_str().unwrap().contains("--amp-bg: #0b0c10"));
     }
 }

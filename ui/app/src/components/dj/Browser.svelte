@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Energy5 from '../library/Energy5.svelte'
+  import SongArt from '../library/SongArt.svelte'
   // The song browser under the decks, laid out like the DJ mockup: sources on the left
   // (Fits next, Requests, the whole library, then your smart playlists, playlists or crates),
   // and the chosen source's songs on the right as a compact table with Preview and load to A or B.
@@ -10,7 +12,8 @@
   type Kind = 'smart' | 'playlist' | 'crate'
   interface ListSummary { id: string, name: string, smart: boolean, kind?: Kind }
   const kindOf = (l: ListSummary): Kind => l.kind ?? (l.smart ? 'smart' : 'playlist')
-  const KINDS: [Kind, string][] = [['smart', 'Smart'], ['playlist', 'Playlists'], ['crate', 'Crates']]
+  // compact: the phone list under the mix (issue 360 phone mockup): Fits next or Requests.
+  let { compact = false }: { compact?: boolean } = $props()
   const PAGE = 100
   const SAVED = 'amp.dj.source'
 
@@ -47,7 +50,9 @@
     try { lists = await call<ListSummary[]>('playlists', 'list', {}); listsState = 'ready' } catch { lists = []; listsState = 'failed' }
   }
   $effect(() => { void loadLists() })
-  const shownLists = $derived(lists.filter(l => kindOf(l) === kind))
+  // Issue 360 mockup: Playlists holds smart and ordinary playlists; Crates its own.
+  const shownLists = $derived(lists.filter(l => kind === 'crate' ? kindOf(l) === 'crate' : kindOf(l) !== 'crate'))
+  let openKind = $state(false)
   const chosen = $derived(lists.find(l => l.id === source))
 
   // The chosen list's songs.
@@ -137,10 +142,20 @@
   const total = $derived(source === 'lib' ? (query.trim() ? found.length : poolTotal) : source === 'fits' ? fits.length : source === 'req' ? dj.requests.length : listIds.length)
   const heading = $derived(source === 'fits' ? 'Fits next' : source === 'req' ? 'Requests' : source === 'lib' ? 'Whole library' : chosen?.name ?? 'List')
 
+  // Row preview (issue 360): one at a time, on the headphones output, with its own little timer.
+  let since = $state(0)
+  let tick = $state(0)
+  let pvTimer: ReturnType<typeof setInterval> | undefined
   async function preview(id: string) {
+    clearInterval(pvTimer)
     if (listening === id) { await call('dj', 'stop_preview').catch(() => {}); listening = null; return }
-    if (await dj.act('dj', 'preview', { song: id }, 'Couldn\'t play that on the headphones.')) listening = id
+    if (await dj.act('dj', 'preview', { song: id }, 'Couldn\'t play that on the headphones.')) {
+      listening = id; since = Date.now(); tick = 0
+      pvTimer = setInterval(() => { tick = Math.floor((Date.now() - since) / 1000) }, 500)
+    }
   }
+  $effect(() => () => clearInterval(pvTimer))
+  const mmss = (n: number) => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`
   const aiOn = $derived(dj.prefs.playlist === source)
   async function useForAi() {
     if (!chosen) return
@@ -152,153 +167,192 @@
   const title = (id: string) => dj.songs[id]?.title ?? pool.find(s => s.id === id)?.title ?? '…'
   const artist = (id: string) => dj.songs[id]?.artist ?? pool.find(s => s.id === id)?.artist ?? ''
   const bpm = (s: SongRow) => (s.bpm ? Math.round(s.bpm) : '–')
+  // Fit with the song playing now, 0 to 100 (same scoring as Fits next).
+  function fitPct(s: SongRow): number | null {
+    if (!now || !s.bpm || !nowBpm) return null
+    const tempo = ((s.bpm - nowBpm) / nowBpm) * 100
+    const k = keyFit(now.key, s.key)
+    const e = now.energy != null && s.energy != null ? s.energy - now.energy : null
+    const score = Math.abs(tempo) * 2 + (k === 'yes' ? 0 : k === 'near' ? 3 : k === 'no' ? 8 : 4) + (e == null ? 2 : Math.abs(e) > 2 ? 4 : 0)
+    return Math.max(0, Math.min(100, Math.round(100 - score * 2.5)))
+  }
+  const fitTone = (n: number) => n >= 80 ? 'var(--amp-ok)' : n >= 55 ? 'var(--amp-warn)' : 'var(--amp-danger)'
 </script>
 
-<section class="browser" aria-label="Songs">
+{#if compact}
+<section class="upnext" aria-label="Up next">
+  <div class="uhead"><b>{source === 'req' ? 'REQUESTS' : 'FITS NEXT'}</b>
+    <button class="ulink" onclick={() => pick(source === 'req' ? 'fits' : 'req')}>{source === 'req' ? 'Fits next ›' : `Requests · ${requests.length} ›`}</button></div>
+  {#if source === 'req'}
+    {#each requests as r (r.id)}
+      <div class="urow"><span class="ut"><b>{title(r.song)}</b><small>{artist(r.song)} · {r.from}</small></span>
+        <button class="lb" onclick={() => dj.request('play_next', r.id)}>Next</button><button class="lb" onclick={() => dj.request('mix_now', r.id)}>Mix</button></div>
+    {:else}<p class="empty">No requests. Guests send them from Remote.</p>{/each}
+  {:else if !now}<p class="empty">Play a song on a deck to see what mixes well after it.</p>
+  {:else}
+    {#each fits.slice(0, 8) as f (f.s.id)}
+      {@const fit = fitPct(f.s)}
+      <div class="urow">
+        <SongArt id={f.s.id} title={f.s.title} art={f.s.art} size={38} />
+        <span class="ut"><b>{f.s.title}</b><small>{f.s.artist || 'Unknown artist'} · {bpm(f.s)} · {f.s.key ?? '–'}{#if fit != null} · <em style:color={fitTone(fit)}>{fit}%</em>{/if}</small></span>
+        <button class="upp" class:on={listening === f.s.id} onclick={() => preview(f.s.id)} aria-label={listening === f.s.id ? 'Pause preview' : 'Play preview'}>{listening === f.s.id ? '❚❚' : '▶'}</button>
+        <button class="ld big a" onclick={() => dj.load_('a', f.s.id)} aria-label="Load on deck A">A</button>
+        <button class="ld big b" onclick={() => dj.load_('b', f.s.id)} aria-label="Load on deck B">B</button>
+      </div>
+    {:else}<p class="empty">Nothing in your library is close in tempo yet.</p>{/each}
+  {/if}
+</section>
+{:else}
+<section class="browser" aria-label="Song browser">
   <nav class="src" aria-label="Song sources">
     <button class="item" class:on={source === 'fits'} aria-current={source === 'fits' || undefined} onclick={() => pick('fits')}><span>Fits next</span></button>
     <button class="item" class:on={source === 'req'} aria-current={source === 'req' || undefined} onclick={() => pick('req')}><span>Requests</span>{#if requests.length}<em>{requests.length}</em>{/if}</button>
-    <button class="item" class:on={source === 'lib'} aria-current={source === 'lib' || undefined} onclick={() => pick('lib')}><span>Whole library</span>{#if poolTotal}<em>{poolTotal}</em>{/if}</button>
-    <div class="kinds" role="radiogroup" aria-label="Kind of list">
-      {#each KINDS as [k, label]}<button role="radio" aria-checked={kind === k} class:on={kind === k} onclick={() => (kind = k)}>{label}</button>{/each}
-    </div>
-    <div class="lists">
-      {#if listsState === 'loading'}<p class="dim">Loading…</p>
-      {:else if listsState === 'failed'}<p class="dim">Couldn't load your lists. <button class="link" onclick={loadLists}>Try again</button></p>
-      {:else if !shownLists.length}<p class="dim">No {kind === 'smart' ? 'smart playlists' : kind === 'crate' ? 'crates' : 'playlists'} yet.</p>
-      {:else}
-        {#each shownLists as l (l.id)}
-          <button class="item" class:on={source === l.id} aria-current={source === l.id || undefined} onclick={() => pick(l.id)}>
-            <span title={l.name}>{l.name}</span>{#if dj.prefs.playlist === l.id}<em class="ai" title="DJ⚡Ai mixes from this">AI</em>{/if}
-          </button>
-        {/each}
+    <button class="item" class:on={source === 'lib'} aria-current={source === 'lib' || undefined} onclick={() => pick('lib')}><span>Whole library</span></button>
+    {#each [['playlist', 'Playlists'], ['crate', 'Crates']] as const as [k, label]}
+      <button class="item" aria-expanded={openKind && (kind === k || (k === 'playlist' && kind === 'smart'))} onclick={() => { const same = kind === k || (k === 'playlist' && kind === 'smart'); kind = k; openKind = !(same && openKind) }}><span>{label}</span></button>
+      {#if openKind && (kind === k || (k === 'playlist' && kind === 'smart'))}
+        <div class="lists">
+          {#if listsState === 'loading'}<p class="dim">Loading…</p>
+          {:else if listsState === 'failed'}<p class="dim">Couldn't load. <button class="link" onclick={loadLists}>Try again</button></p>
+          {:else if !shownLists.length}<p class="dim">No {k === 'crate' ? 'crates' : 'playlists'} yet.</p>
+          {:else}
+            {#each shownLists as l (l.id)}
+              <button class="item sub" class:on={source === l.id} aria-current={source === l.id || undefined} onclick={() => pick(l.id)}>
+                <span title={l.name}>{l.name}</span>{#if dj.prefs.playlist === l.id}<em class="ai" title="DJ⚡Ai mixes from this">AI</em>{/if}
+              </button>
+            {/each}
+          {/if}
+        </div>
       {/if}
-    </div>
+    {/each}
   </nav>
 
   <div class="pane">
-    <div class="bar">
-      <div class="find"><SearchField bind:value={query} placeholder={source === 'lib' || source === 'fits' || source === 'req' ? 'Search your library…' : `Search ${heading}…`} label="Find a song" /></div>
-      <span class="count">{heading} · {total} song{total === 1 ? '' : 's'}</span>
-      {#if chosen}
-        <button class="amp-btn small" class:primary={!aiOn} disabled={aiOn} onclick={useForAi}>{aiOn ? 'DJ⚡Ai mixes from this' : 'Use for DJ⚡Ai'}</button>
-        <a class="amp-btn small" href="#/library/playlists">Edit list</a>
-      {/if}
-    </div>
-
+    {#if source !== 'fits' && source !== 'req'}
+      <div class="bar">
+        <div class="find"><SearchField bind:value={query} placeholder={source === 'lib' ? 'Search your library…' : `Search ${heading}…`} label="Find a song" /></div>
+        <span class="count">{heading} · {total} song{total === 1 ? '' : 's'}</span>
+        {#if chosen}
+          <button class="amp-btn small" class:primary={!aiOn} disabled={aiOn} onclick={useForAi}>{aiOn ? 'DJ⚡Ai mixes from this' : 'Use for DJ⚡Ai'}</button>
+        {/if}
+      </div>
+    {/if}
     {#if source === 'req'}
       {#if !requests.length}<p class="empty">No requests. Guests send them from Remote.</p>
       {:else}
-        <div class="table">
-          <div class="row head req"><span>Title</span><span>Artist</span><span>From</span><span></span></div>
-          <ul>
-            {#each requests as r (r.id)}
-              <li class="row req">
-                <b title={title(r.song)}>{title(r.song)}</b><span class="soft">{artist(r.song)}</span><span class="soft">{r.from}</span>
-                <span class="acts">
-                  <button class="txt" onclick={() => dj.request('play_next', r.id)}>Play next</button>
-                  <button class="txt" onclick={() => dj.request('mix_now', r.id)}>Mix now</button>
-                  <button class="ld x" onclick={() => dj.request('remove_request', r.id)} aria-label="Remove request">✕</button>
-                </span>
-              </li>
-            {/each}
-          </ul>
-        </div>
+        <div class="row head req"><span>Title</span><span>Artist</span><span>From</span><span></span></div>
+        {#each requests as r (r.id)}
+          <div class="row req">
+            <b title={title(r.song)}>{title(r.song)}</b><span class="soft">{artist(r.song)}</span><span class="soft">{r.from}</span>
+            <span class="acts">
+              <button class="lb" onclick={() => dj.request('play_next', r.id)}>Play next</button>
+              <button class="lb" onclick={() => dj.request('mix_now', r.id)}>Mix now</button>
+              <button class="lb" onclick={() => dj.request('remove_request', r.id)} aria-label="Remove request">✕</button>
+            </span>
+          </div>
+        {/each}
       {/if}
-    {:else if source === 'fits'}
-      {#if !now}<p class="empty">Play a song on a deck to see what mixes well after it.</p>
-      {:else if !fits.length}<p class="empty">Nothing in your library is close in tempo yet. Analysed songs show up here.</p>
-      {:else}
-        <div class="table">
-          <div class="row head"><span>Title</span><span>Artist</span><span>BPM</span><span>Key</span><span>Energy</span><span>Fit</span><span>Load</span></div>
-          <ul>{#each fits as f (f.s.id)}{@render line(f.s, fitNote(f), f.k === 'no' || Math.abs(f.tempo) >= 3)}{/each}</ul>
-        </div>
-      {/if}
-    {:else if source !== 'lib' && listState === 'loading'}<p class="empty">Opening {heading}…</p>
-    {:else if source !== 'lib' && listState === 'failed'}<p class="empty">{listNote} <button class="link" onclick={() => openList(source)}>Try again</button></p>
-    {:else if source !== 'lib' && !chosen && listsState === 'ready'}<p class="empty">That list isn't here any more. Pick another on the left.</p>
-    {:else if !rows.length}
+    {:else if source === 'fits' && !now}<p class="empty">Play a song on a deck to see what mixes well after it.</p>
+    {:else if source === 'fits' && !fits.length}<p class="empty">Nothing in your library is close in tempo yet. Analysed songs show up here.</p>
+    {:else if source !== 'lib' && source !== 'fits' && listState === 'loading'}<p class="empty">Opening {heading}…</p>
+    {:else if source !== 'lib' && source !== 'fits' && listState === 'failed'}<p class="empty">{listNote} <button class="link" onclick={() => openList(source)}>Try again</button></p>
+    {:else if source !== 'lib' && source !== 'fits' && !chosen && listsState === 'ready'}<p class="empty">That list isn't here any more. Pick another on the left.</p>
+    {:else if source !== 'fits' && !rows.length}
       <p class="empty">{query.trim() ? `No songs match “${query}”.` : source === 'lib' ? 'Your library is empty. Add music in Library first.' : 'This list is empty.'}</p>
     {:else}
-      <div class="table">
-        <div class="row head"><span>Title</span><span>Artist</span><span>BPM</span><span>Key</span><span>Energy</span><span>Status</span><span>Load</span></div>
-        <ul>{#each rows as s (s.id)}{@render line(s, s.analysis === 'waiting' || s.analysis === 'running' ? 'Analysing' : s.bpm ? 'Ready' : '', false)}{/each}</ul>
-        {#if source === 'lib' && !query.trim() && pool.length < poolTotal}<button class="amp-btn small more" onclick={() => loadPool(true)}>Show more ({poolTotal - pool.length} left)</button>
-        {:else if source !== 'lib' && !query.trim() && listSongs.length < listIds.length}<button class="amp-btn small more" onclick={moreList}>Show more ({listIds.length - listSongs.length} left)</button>{/if}
-      </div>
+      <div class="row head" class:pro={dj.prefs.view === 'pro'}><span></span><span>Title</span><span>Artist</span><span>BPM</span><span>Key</span><span>Energy</span><span>Fit</span><span>{dj.prefs.view === 'pro' ? 'Load to deck' : 'Load'}</span><span>Preview</span><span></span></div>
+      {#if source === 'fits'}{#each fits as f (f.s.id)}{@render line(f.s, fitNote(f))}{/each}
+      {:else}{#each rows as s (s.id)}{@render line(s, '')}{/each}{/if}
+      {#if source === 'lib' && !query.trim() && pool.length < poolTotal}<button class="amp-btn small more" onclick={() => loadPool(true)}>Show more ({poolTotal - pool.length} left)</button>
+      {:else if source !== 'lib' && source !== 'fits' && !query.trim() && listSongs.length < listIds.length}<button class="amp-btn small more" onclick={moreList}>Show more ({listIds.length - listSongs.length} left)</button>{/if}
     {/if}
   </div>
 </section>
 
-{#snippet line(s: SongRow, status: string, warn: boolean)}
-  <li class="row" class:cued={dj.state?.a.song === s.id || dj.state?.b.song === s.id}>
+{/if}
+
+{#snippet line(s: SongRow, note: string)}
+  {@const fit = fitPct(s)}
+  <div class="row" class:pro={dj.prefs.view === 'pro'} class:cued={dj.state?.a.song === s.id || dj.state?.b.song === s.id}>
+    <SongArt id={s.id} title={s.title} art={s.art} size={28} />
     <b title={s.title}>{s.title}</b>
     <span class="soft" title={s.artist}>{s.artist || 'Unknown artist'}</span>
-    <span class="num">{bpm(s)}</span>
-    <span class="num">{s.key ?? '–'}</span>
-    <span class="num">{s.energy ?? '–'}</span>
-    <span class="status" class:warn>{status}</span>
+    <span>{bpm(s)}</span>
+    <span>{s.key ?? '–'}</span>
+    <span><Energy5 value={s.energy} /></span>
+    <span class="fit" title={note || undefined} style:color={fit == null ? 'var(--amp-text-3)' : fitTone(fit)}>{fit == null ? '–' : `${fit}%`}</span>
     <span class="acts">
-      <button class="pv" class:on={listening === s.id} onclick={() => preview(s.id)} aria-label="{listening === s.id ? 'Stop preview of' : 'Preview'} {s.title} on headphones" title="Preview on headphones">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3z"/><path d="M3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>
-      </button>
       <button class="ld a" onclick={() => dj.load_('a', s.id)} aria-label="Load {s.title} on deck A">A</button>
       <button class="ld b" onclick={() => dj.load_('b', s.id)} aria-label="Load {s.title} on deck B">B</button>
+      {#if dj.prefs.view === 'pro'}<label class="lb36"><select aria-label="Load on deck 3, 4, 5 or 6" onchange={e => { const n = +e.currentTarget.value; e.currentTarget.value = ''; if (n) void dj.loadSide(n, s.id) }}>
+        <option value="">3–6 ▾</option>{#each [3, 4, 5, 6] as n}<option value={n}>Deck {n}</option>{/each}</select></label>{/if}
     </span>
-  </li>
+    <span class="pv" class:on={listening === s.id}>
+      <button class="pp" onclick={() => preview(s.id)} aria-label={listening === s.id ? 'Pause preview' : 'Play preview'}>{listening === s.id ? '❚❚' : '▶'}</button>
+      <span class="mbar" aria-hidden="true"><span style:width="{listening === s.id ? Math.min(100, (tick / 30) * 100) : 0}%"></span></span>
+      <span class="mt">{listening === s.id ? mmss(tick) : '0:30'}</span>
+    </span>
+    <span class="hp" class:on={listening === s.id} title="Previews play on your headphones output" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M4 15v-3a8 8 0 0 1 16 0v3M4 15h3v5H5a1 1 0 0 1-1-1zM20 15h-3v5h2a1 1 0 0 0 1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
+    </span>
+  </div>
 {/snippet}
 
 <style>
-  .browser { display: flex; gap: 14px; padding: 14px 24px 20px; background: color-mix(in srgb, var(--amp-panel) 70%, transparent); border-top: 1px solid var(--amp-line); min-height: 280px; max-height: 46vh; box-sizing: border-box; }
-  .src { flex: 0 0 230px; display: flex; flex-direction: column; gap: 4px; min-height: 0; }
-  .item { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--amp-text-soft); font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
+  /* Issue 360 DJ mockup: the song browser card under the decks. */
+  .upnext { display: flex; flex-direction: column; gap: 4px; }
+  .uhead { display: flex; align-items: center; gap: 8px; }
+  .uhead b { font-size: 12px; letter-spacing: 1.2px; color: var(--amp-text-muted); margin-right: auto; }
+  .ulink { border: 0; background: none; padding: 0; font: inherit; font-size: 13px; color: var(--amp-accent-soft, var(--amp-accent)); cursor: pointer; }
+  .urow { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--amp-raised-low); }
+  .ut { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .ut b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ut small { font-size: 12px; color: var(--amp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ut em { font-style: normal; font-weight: 700; }
+  .upp { width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--amp-raised); color: var(--amp-text); font-size: 11px; font-weight: 800; flex: none; cursor: pointer; padding: 0; }
+  .upp.on { background: var(--amp-accent); color: var(--amp-on-accent); }
+  .ld.big { width: 32px; height: 32px; border-radius: 7px; flex: none; }
+  .browser { display: flex; border-radius: 16px; border: 1px solid var(--amp-line); background: var(--amp-panel); overflow: hidden; min-height: 180px; max-height: 46vh; }
+  .src { flex: 0 0 160px; padding: 8px; display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--amp-line); overflow: auto; box-sizing: border-box; }
+  .item { display: flex; align-items: center; padding: 7px 10px; border-radius: 8px; border: 0; background: transparent; color: var(--amp-text-soft); font: inherit; font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
   .item span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .item em { font-style: normal; font-size: 12px; color: var(--amp-text-dim); }
-  .item em.ai { color: var(--amp-accent); font-weight: 800; }
-  .item:hover { background: var(--amp-raised-low); color: var(--amp-text); }
-  .item.on { background: var(--amp-selected); color: var(--amp-text); border-color: var(--amp-accent); }
-  .kinds { display: flex; gap: 4px; margin: 8px 0 4px; }
-  .kinds button { flex: 1; height: 28px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text-soft); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
-  .kinds button.on { background: var(--amp-text); color: var(--amp-bg-deep, var(--amp-bg)); border-color: var(--amp-text); }
-  .lists { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; }
-  .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-  .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .find { flex: 1 1 260px; max-width: 420px; }
-  .count { font-size: 13px; color: var(--amp-text-dim); margin-right: auto; }
-  .table { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-  .table ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; flex: 1; }
-  .row { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) 52px 44px 56px minmax(70px, .9fr) 118px; gap: 10px; align-items: center; height: 36px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
-  .row.req { grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) minmax(0, 1fr) 220px; }
-  .row:not(.head):hover { background: var(--amp-raised-low); }
-  .row.cued { background: color-mix(in srgb, var(--amp-accent) 10%, transparent); }
-  .head { height: 26px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--amp-text-dim); }
-  .row b, .row .soft { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .soft { color: var(--amp-text-soft); }
-  .num { font-variant-numeric: tabular-nums; color: var(--amp-text-soft); }
-  .status { font-size: 12px; color: var(--amp-ok, var(--amp-accent-green)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .status.warn { color: var(--amp-warn-soft); }
-  .acts { display: flex; gap: 4px; justify-content: flex-end; }
-  .acts button { height: 26px; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; }
-  .pv { width: 30px; padding: 0; border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text-soft); display: grid; place-items: center; }
-  .pv svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  .pv.on { border-color: var(--amp-accent); color: var(--amp-accent); }
-  .ld { width: 36px; border: 1px solid; background: transparent; }
-  .ld.a { border-color: var(--amp-deck-a); color: var(--amp-deck-a); }
-  .ld.a:hover { background: var(--amp-deck-a); color: var(--amp-on-deck-a); }
-  .ld.b { border-color: var(--amp-deck-b); color: var(--amp-deck-b); }
-  .ld.b:hover { background: var(--amp-deck-b); color: var(--amp-on-deck-b); }
-  .ld.x { border-color: var(--amp-border); color: var(--amp-text-soft); width: 30px; }
-  .txt { padding: 0 10px; border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text); }
-  .more { align-self: flex-start; margin-top: 6px; }
-  .empty, .dim { margin: 6px 2px; font-size: 13px; color: var(--amp-text-dim); }
-  .link { border: 0; background: none; padding: 0; color: var(--amp-accent); font: inherit; text-decoration: underline; cursor: pointer; }
-  @media (max-width: 900px) {
-    .browser { flex-direction: column; max-height: none; }
-    .src { flex: none; }
-    .lists { max-height: 160px; }
-    .row { grid-template-columns: minmax(0, 1fr) 44px 40px 118px; }
-    .row > :nth-child(2), .row > :nth-child(5), .row > :nth-child(6) { display: none; }
-    .row.req { grid-template-columns: minmax(0, 1fr) 200px; }
-    .row.req > :nth-child(2), .row.req > :nth-child(3) { display: none; }
-  }
+  .item em { font-style: normal; font-weight: 800; color: var(--amp-accent); }
+  .item.on { background: var(--amp-selected); color: var(--amp-accent); }
+  .item:not(.on):hover { background: var(--amp-raised-low); }
+  .item.sub { padding-left: 18px; font-size: 12px; }
+  .lists { display: flex; flex-direction: column; gap: 2px; }
+  .dim { margin: 4px 10px; font-size: 12px; color: var(--amp-text-3); }
+  .pane { flex: 1; min-width: 0; overflow: auto; }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--amp-line); }
+  .find { flex: 0 1 320px; }
+  .count { font-size: 12px; color: var(--amp-text-muted); }
+  .row { display: grid; grid-template-columns: 30px minmax(150px, 2fr) minmax(100px, 1.2fr) 44px 40px 80px 50px 70px 150px 30px; gap: 10px; align-items: center; padding: 6px 14px; font-size: 13px; border-bottom: 1px solid var(--amp-raised-low); min-width: 820px; }
+  .row.pro { grid-template-columns: 30px minmax(150px, 2fr) minmax(100px, 1.2fr) 44px 40px 80px 50px 130px 150px 30px; min-width: 880px; }
+  .row.req { grid-template-columns: minmax(150px, 2fr) minmax(100px, 1.2fr) minmax(80px, 1fr) auto; min-width: 0; }
+  .row.head { padding: 8px 14px; font-size: 12px; color: var(--amp-text-muted); border-bottom: 1px solid var(--amp-line); }
+  .row b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.cued b { color: var(--amp-accent); }
+  .soft { color: var(--amp-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fit { font-weight: 700; }
+  .acts { display: flex; gap: 4px; }
+  .ld { width: 28px; height: 26px; border-radius: 6px; border: 0; color: var(--amp-on-accent); font: inherit; font-weight: 800; cursor: pointer; padding: 0; }
+  .ld.a { background: var(--amp-deck-a); }
+  .ld.b { background: var(--amp-deck-b); }
+  .lb, .lb36 select { height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--amp-edge); background: transparent; color: var(--amp-text); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+  .lb36 select { appearance: none; }
+  .lb36 select option { background: var(--amp-panel); }
+  .pv { display: flex; align-items: center; gap: 6px; }
+  .pp { width: 26px; height: 26px; border-radius: 50%; border: 0; background: var(--amp-raised); color: var(--amp-text); font-size: 10px; font-weight: 800; flex: none; cursor: pointer; padding: 0; }
+  .pv.on .pp { background: var(--amp-accent); color: var(--amp-on-accent); }
+  .mbar { flex: 1; height: 4px; border-radius: 2px; background: var(--amp-raised); overflow: hidden; }
+  .mbar span { display: block; height: 4px; border-radius: 2px; background: var(--amp-accent); transition: width .5s linear; }
+  .mt { font-size: 11px; color: var(--amp-text-3); width: 30px; font-variant-numeric: tabular-nums; }
+  .pv.on .mt { color: var(--amp-accent); }
+  .hp { width: 28px; height: 28px; display: grid; place-items: center; color: var(--amp-text-soft); }
+  .hp.on { color: var(--amp-accent); }
+  .hp svg { width: 16px; height: 16px; }
+  .empty { margin: 0; padding: 18px 14px; font-size: 13px; color: var(--amp-text-muted); }
+  .more { margin: 10px 14px; }
+  .link { background: none; border: 0; padding: 0; color: var(--amp-accent); text-decoration: underline; font: inherit; cursor: pointer; }
+  @media (max-width: 720px) { .browser { flex-direction: column; max-height: none; } .src { flex: none; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--amp-line); } }
 </style>

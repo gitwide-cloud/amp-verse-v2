@@ -9,6 +9,8 @@
   let nav: NavMode = $state(navMode())
   function pickNav(m: NavMode) { nav = m; setNavMode(m) }
   import { skin, SYSTEM, type SkinInfo } from '../lib/skin.svelte'
+  import { desktopApp, setToastOn, toastOn } from '../lib/desktop-player.svelte'
+  let toast = $state(toastOn())
 
   const looks = [{ id: SYSTEM, name: 'Follow the system', about: 'Modern black at night, Light by day.' }, ...BUILT_IN]
   let importing = $state(false)
@@ -22,13 +24,68 @@
   let lufs = $state(-14)
   let note = $state('')
 
+  interface Jellyfin {
+    host: boolean, paired: boolean, connected: boolean, url: string, amp_root: string, jellyfin_root: string
+  }
+  type Schedule = { enabled: boolean, analyze_new: boolean, time: string, last_day?: string | null }
+  let schedule = $state<Schedule | null>(null)
+  let scanMessage = $state('')
+  let savingScan = $state(false)
+  async function saveSchedule() {
+    if (!schedule || savingScan) return
+    savingScan = true
+    scanMessage = ''
+    try {
+      schedule = await call<Schedule>('library', 'set_scan_schedule', { enabled: schedule.enabled, time: schedule.time, analyze_new: schedule.analyze_new })
+      scanMessage = schedule.enabled ? 'Daily scan saved.' : 'Daily scans off.'
+    } catch { scanMessage = 'The schedule could not be saved. Check the time and try again.' }
+    finally { savingScan = false }
+  }
+
+  let jellyfin = $state<Jellyfin | null>(null)
+  let ampRoot = $state('')
+  let jellyfinRoot = $state('')
+  let jellyfinUrl = $state('')
+  let username = $state('')
+  let password = $state('')
+  let busy = $state(false)
+  let message = $state('')
+
+  async function configure(method: 'status' | 'mapping' | 'login' | 'logout', disable = false) {
+    if (busy) return
+    busy = true
+    message = ''
+    try {
+      const params = method === 'mapping'
+        ? { amp_root: disable ? '' : ampRoot.trim(), jellyfin_root: disable ? '' : jellyfinRoot.trim() }
+        : method === 'login' ? { url: jellyfinUrl.trim(), username: username.trim(), password } : {}
+      const result = await call<Jellyfin>('server', 'jellyfin_' + method, params)
+      jellyfin = result
+      ampRoot = result.amp_root || ''
+      jellyfinRoot = result.jellyfin_root || ''
+      jellyfinUrl = result.url || ''
+      if (method === 'mapping') message = disable ? 'Folder mapping removed.' : 'Folder mapping saved.'
+    } catch {
+      if (method === 'login') message = 'Could not sign in. Check the HTTPS address and Jellyfin account.'
+      if (method === 'mapping') message = 'Could not save these folders. Check both paths and try again.'
+      if (method === 'logout') message = 'Could not disconnect. Try again.'
+    } finally {
+      password = ''
+      busy = false
+    }
+  }
+
   async function safe<T>(p: Promise<T>, fallback: T): Promise<T> { try { return await p } catch { return fallback } }
   async function load() {
     outputs = await safe(call<string[]>('player', 'outputs'), [])
     const s = await safe(call<{ device_id: string, crossfade: number, on: boolean, target_lufs: number }>('player', 'settings'), null)
     if (s) { device = s.device_id; crossfade = s.crossfade; loudOn = s.on; lufs = s.target_lufs }
   }
-  onMount(() => { void load() })
+  onMount(() => {
+    void load()
+    void configure('status')
+    void call<Schedule>('library', 'scan_schedule').then(value => { schedule = value }).catch(() => {})
+  })
   async function importSkin() {
     importReport = []
     try {
@@ -92,8 +149,55 @@
 
   <section aria-labelledby="s-music">
     <h2 id="s-music">Music folders</h2>
+    {#if schedule}
+      <label class="check"><input type="checkbox" bind:checked={schedule.enabled} disabled={savingScan} /> Scan server folders once a day</label>
+      <label class="field">Server local time
+        <input class="amp-field" type="time" bind:value={schedule.time} disabled={savingScan || !schedule.enabled} />
+      </label>
+      <label class="check"><input type="checkbox" bind:checked={schedule.analyze_new} disabled={savingScan} /> Analyse new songs and downloads in watched folders</label>
+      {#if schedule.last_day}<span class="amp-help">Last scheduled scan started {schedule.last_day}</span>{/if}
+      <button class="amp-btn" disabled={savingScan || !schedule.time} onclick={saveSchedule}>Save schedule</button>
+      {#if scanMessage}<p class="amp-help" role="status">{scanMessage}</p>{/if}
+    {/if}
     <p class="amp-help">Folders, scanning and song analysis are in <a href="#/library/folders">Library → Folders</a> and <a href="#/library/analysis">Analysis</a>.</p>
   </section>
+
+  {#if jellyfin && (jellyfin.host || jellyfin.paired)}
+    <section aria-labelledby="s-jellyfin">
+      <h2 id="s-jellyfin">Jellyfin playback</h2>
+      {#if jellyfin.host}
+        <p class="amp-help">Map the same music folder on both servers. Enter each path as that server sees it. Use the same network path twice if both read the same NAS share.</p>
+        <label class="field">AMP Verse music folder
+          <input class="amp-field" bind:value={ampRoot} placeholder="\\NAS\Public\Plex\Music" disabled={busy} />
+        </label>
+        <label class="field">Corresponding Jellyfin folder
+          <input class="amp-field" bind:value={jellyfinRoot} placeholder="/media/music" disabled={busy} />
+        </label>
+        <div class="row">
+          <button class="amp-btn primary" disabled={busy || !ampRoot.trim() || !jellyfinRoot.trim()} onclick={() => configure('mapping')}>Save mapping</button>
+          {#if jellyfin.amp_root}
+            <button class="amp-btn" disabled={busy} onclick={() => configure('mapping', true)}>Remove mapping</button>
+          {/if}
+        </div>
+      {:else if jellyfin.connected}
+        <p class="amp-help">Connected to {jellyfin.url} for this session. AMP Verse can stream when Jellyfin is unavailable.</p>
+        <button class="amp-btn" disabled={busy} onclick={() => configure('logout')}>Disconnect Jellyfin</button>
+      {:else}
+        <p class="amp-help">Sign in to your own Jellyfin server for this session. AMP Verse can stream when Jellyfin is unavailable.</p>
+        <label class="field">Jellyfin HTTPS address
+          <input class="amp-field" type="url" bind:value={jellyfinUrl} placeholder="https://music.example.org" disabled={busy} />
+        </label>
+        <label class="field">Jellyfin username
+          <input class="amp-field" bind:value={username} autocomplete="username" disabled={busy} />
+        </label>
+        <label class="field">Jellyfin password
+          <input class="amp-field" type="password" bind:value={password} autocomplete="current-password" disabled={busy} />
+        </label>
+        <button class="amp-btn primary" disabled={busy || !jellyfinUrl.trim() || !username.trim()} onclick={() => configure('login')}>Connect Jellyfin</button>
+      {/if}
+      {#if message}<p class="amp-help" role="status">{message}</p>{/if}
+    </section>
+  {/if}
 
   <PartnersPanel />
 
@@ -114,6 +218,10 @@
       <label class="field"><span>Target <b>{lufs} LUFS</b></span>
         <input type="range" min="-24" max="-9" step="1" bind:value={lufs} onchange={() => act(() => call('player', 'set_loudness', { on: true, target_lufs: lufs }))} />
       </label>
+    {/if}
+    {#if desktopApp()}
+      <label class="check"><input type="checkbox" bind:checked={toast} onchange={() => setToastOn(toast)} />
+        Show a pop-up when the song changes</label>
     {/if}
   </section>
 </main>
@@ -138,7 +246,7 @@
   .navpick { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--amp-line); }
   .navl { font-weight: 700; font-size: 14px; }
   .screen { flex: 1 1 600px; min-width: 0; max-width: 760px; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
-  h1 { margin: 0; font-size: 28px; }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   section { background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
   h2 { margin: 0; font-size: 13px; letter-spacing: var(--amp-label-spacing); text-transform: uppercase; color: var(--amp-text-muted); }
   .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
@@ -151,7 +259,7 @@
   .swatch { width: 22px; height: 22px; border-radius: 6px; flex: none; border: 1px solid var(--amp-border); }
   /* Swatches preview each skin's own colours, so they're fixed on purpose. */
   .swatch.system { background: linear-gradient(135deg, #0b0e13 50%, #f4f5f7 50%); }
-  .swatch.modern-black { background: linear-gradient(135deg, #0b0e13 60%, #22d3ee 60%); }
+  .swatch.modern-black { background: linear-gradient(135deg, #0b0c10 60%, #ff8a1f 60%); }
   .swatch.light { background: linear-gradient(135deg, #f4f5f7 60%, #0784a3 60%); }
   .swatch.classic { background: linear-gradient(#3a3a52, #1b1b25); box-shadow: inset 0 -6px 0 #000, inset 0 -7px 0 #00e000; }
   .swatch.material-dark { background: linear-gradient(135deg, #141218 60%, #d0bcff 60%); }

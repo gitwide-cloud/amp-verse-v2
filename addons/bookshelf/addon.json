@@ -4,7 +4,7 @@
   "name": "Bookshelf",
   "title": "BOOKSHELF",
   "icon_letter": "B",
-  "version": "2.0.0-alpha.57",
+  "version": "2.0.0-alpha.58",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -22,6 +22,8 @@
     {"name":"add_made","params":{"type":"object","required":["path"]},"reply":{"type":"object","required":["id"]},"callers":["lab"]},
     {"name":"organize_transfer","params":{"type":"object"},"reply":{},"callers":["library"]},
     {"name":"organize_sources","params":{"type":"object"},"reply":{},"callers":["library"]},
+    {"name":"sync_catalog","params":{"type":"object"},"reply":{},"callers":["server"]},
+    {"name":"invalidate_catalog","params":{"type":"object"},"reply":{},"callers":["server"]},
     {"name":"server_list","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"download","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"download_series","params":{"type":"object"},"reply":{},"callers":[]},

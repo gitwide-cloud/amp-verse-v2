@@ -47,6 +47,46 @@ fn setup() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
     let ctx = core.ctx("dj.ai".parse().unwrap(), dir.path().into());
     (dir, core, ctx)
 }
+#[tokio::test]
+async fn busy_hold_preserves_plan_and_skip_follows_the_planned_song() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    let planned = ai.next[0].song.clone();
+    ai.remaining.push_front("other".to_string());
+    let prior = ai.remaining.clone();
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"transitioning":true}),
+    );
+    assert!(
+        ai.run(&ctx, request("hold", json!({"on":true})))
+            .await
+            .is_err()
+    );
+    assert!(!ai.hold);
+    assert!(ai.run(&ctx, request("skip_next", json!({}))).await.is_err());
+    assert_eq!(ai.remaining, prior);
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"a":{"song":"a1","duration":120.0,"playing":true,"seconds":1.0},"b":{"playing":false}}),
+    );
+    ai.run(&ctx, request("skip_next", json!({}))).await.unwrap();
+    assert!(!ai.remaining.contains(&planned));
+    assert_eq!(ai.remaining.front().unwrap(), "other");
+    let before_request = ai.remaining.clone();
+    let entry = ai.run(&ctx, add()).await.unwrap();
+    ai.run(&ctx, request("play_next", json!({"request":entry["id"]})))
+        .await
+        .unwrap();
+    assert_eq!(ai.next[0].song, "hit");
+    ai.run(&ctx, request("skip_next", json!({}))).await.unwrap();
+    assert_eq!(ai.remaining, before_request);
+    assert!(ai.queue.pending.is_empty());
+}
+
 fn start() -> Request {
     request(
         "start",
@@ -246,12 +286,55 @@ async fn resume_keeps_the_playlist_and_does_not_restart_audio() {
     assert_eq!(ai.remaining, remaining);
     assert!(ai.on_b && !ai.manual);
     assert_eq!(ai.current.as_deref(), Some("a1"));
-    let calls = core.calls.lock().unwrap();
-    assert!(calls.iter().any(|r| r.method == "transition"));
+    {
+        let calls = core.calls.lock().unwrap();
+        let t = calls.iter().find(|r| r.method == "transition").unwrap();
+        assert_eq!(t.params["filter"], "off");
+    }
     assert!(
-        !calls
+        ai.run(&ctx, request("set_filter", json!({"filter":"wobble"})))
+            .await
+            .is_err()
+    );
+    ai.run(&ctx, request("set_filter", json!({"filter":"sweep"})))
+        .await
+        .unwrap();
+    assert_eq!(
+        ai.run(&ctx, request("filter", json!({}))).await.unwrap(),
+        json!({"filter":"sweep"})
+    );
+    {
+        let calls = core.calls.lock().unwrap();
+        assert!(calls.iter().any(|r| r.method == "transition"));
+        assert!(
+            !calls
+                .iter()
+                .any(|r| matches!(r.method.as_str(), "get" | "play"))
+        );
+    }
+    // Hold (issue 360): no mix is planned while held; releasing plans one again.
+    core.calls.lock().unwrap().clear();
+    ai.run(&ctx, request("hold", json!({"on":true})))
+        .await
+        .unwrap();
+    assert!(ai.plan()["hold"] == true && ai.plan()["next"] == json!([]));
+    assert!(
+        !core
+            .calls
+            .lock()
+            .unwrap()
             .iter()
-            .any(|r| matches!(r.method.as_str(), "get" | "play"))
+            .any(|r| r.method == "transition")
+    );
+    ai.run(&ctx, request("hold", json!({"on":false})))
+        .await
+        .unwrap();
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "transition")
     );
 }
 

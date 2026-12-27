@@ -54,6 +54,15 @@ fn public(raw: &[u8]) -> Result<VerifyingKey> {
     Ok(key)
 }
 
+pub(super) fn public_id(device_key: &str) -> Result<String> {
+    if device_key.len() != 44 {
+        return Err(bad());
+    }
+    let raw = STANDARD.decode(device_key).map_err(|_| bad())?;
+    let key = public(&raw)?;
+    Ok(format!("{:x}", Sha256::digest(key.as_bytes())))
+}
+
 fn message(device: &str, method: &str, params: &Value, time: u64, nonce: &str) -> Vec<u8> {
     // Domain-separated array with fixed field order. Sort nested maps as well,
     // since serde_json's preserve_order feature can differ by host.
@@ -259,12 +268,8 @@ impl Auth {
         name: Option<&str>,
         now: u64,
     ) -> Result<String> {
-        if device_key.len() != 44 {
-            return Err(bad());
-        }
+        let id = public_id(device_key)?;
         let raw = STANDARD.decode(device_key).map_err(|_| bad())?;
-        let key = public(&raw)?;
-        let id = format!("{:x}", Sha256::digest(key.as_bytes()));
         // Retain revoked rows so a new invitation cannot resurrect a lost device.
         let mut db = self.connect()?;
         let tx = db.transaction().map_err(unavailable)?;

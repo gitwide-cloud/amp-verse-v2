@@ -17,8 +17,14 @@
       "capabilities": [
         {
           "identifier": "launcher",
-          "windows": ["desktop-server-launcher"],
-          "permissions": ["allow-launcher-api", "core:event:allow-listen", "core:event:allow-unlisten"]
+          "windows": [
+            "desktop-server-launcher"
+          ],
+          "permissions": [
+            "allow-launcher-api",
+            "core:event:allow-listen",
+            "core:event:allow-unlisten"
+          ]
         },
         {
           "identifier": "console",
@@ -30,6 +36,20 @@
             "core:event:allow-listen",
             "core:event:allow-unlisten"
           ]
+        },
+        {
+          "identifier": "player",
+          "windows": [
+            "player-mini",
+            "player-micro",
+            "player-toast"
+          ],
+          "permissions": [
+            "allow-player-api",
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+            "core:window:allow-start-dragging"
+          ]
         }
       ],
       "csp": "default-src 'self'; img-src 'self' https: data:; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"
@@ -37,8 +57,17 @@
   },
   "bundle": {
     "active": true,
-    "windows": { "nsis": { "installerHooks": "open.nsh", "installerIcon": "icons/icon.ico" } },
-    "linux": { "deb": { "desktopTemplate": "open.desktop" } },
+    "windows": {
+      "nsis": {
+        "installerHooks": "open.nsh",
+        "installerIcon": "icons/icon.ico"
+      }
+    },
+    "linux": {
+      "deb": {
+        "desktopTemplate": "open.desktop"
+      }
+    },
     "targets": [
       "nsis"
     ],

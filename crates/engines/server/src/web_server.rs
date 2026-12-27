@@ -581,6 +581,7 @@ pub(super) fn admin_profile(method: &str) -> bool {
             | "profile_link"
             | "profile_answer_link"
             | "profile_unlink"
+            | "device_rename"
             | "profile_rename"
             | "profile_set_parents"
             | "profile_set_child"

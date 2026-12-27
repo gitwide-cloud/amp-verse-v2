@@ -50,29 +50,48 @@ test('DJ screen loads songs onto decks, plays, and moves the mixer', async ({ pa
   await page.keyboard.press('0')
   await expect.poll(async () => (await api(page, 'dj', 'state')).crossfader).toBe(0)
 
+  await page.getByRole('radio', { name: 'Pro', exact: true }).click()
+  await page.getByRole('combobox', { name: /^Decks\b/ }).selectOption('6')
+  for (const n of [3, 5, 4, 6]) {
+    await expect(page.getByRole('slider', { name: 'Deck ' + n + ' volume', exact: true })).toBeVisible()
+  }
+  await expect(page.getByRole('combobox', { name: 'Filter type, deck A' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Headphones cue deck A' })).toBeEnabled()
+  await deckA.getByRole('tab', { name: 'Loops' }).click()
+  await expect(deckA.getByRole('button', { name: '4 beats', exact: true })).toBeEnabled()
+  await deckA.getByRole('tab', { name: 'Jump' }).click()
+  await expect(deckA.getByRole('button', { name: '+4 beats', exact: true })).toBeEnabled()
   const volume = page.getByRole('slider', { name: 'Deck A volume' })
   await volume.focus()
   for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowDown')
   await expect.poll(async () => (await api(page, 'dj', 'state')).a.fader).toBeCloseTo(0.9, 2)
 
   // Pro shows the full EQ as knobs; a knob changes the engine's EQ.
-  await page.getByRole('button', { name: 'Pro', exact: true }).click()
-  const low = page.getByRole('slider', { name: 'Low, deck A' })
+  const low = page.getByRole('slider', { name: 'Low deck A' })
   await low.focus()
   for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowDown')
   await expect.poll(async () => (await api(page, 'dj', 'state')).a.eq[0]).toBeCloseTo(-2, 1)
   await page.keyboard.press('0')
-  await page.getByRole('button', { name: 'Simple', exact: true }).click()
+  await page.getByRole('radio', { name: 'Simple', exact: true }).click()
 
   await deckA.getByRole('button', { name: 'Pause deck A' }).first().click()
   await expect.poll(async () => (await api(page, 'dj', 'state')).a.playing).toBe(false)
 })
 
-test('DJ screen on a phone swipes between Deck A, Mixer and Deck B', async ({ page }) => {
+test('DJ screen on a phone switches between Deck A, Mixer and Deck B', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('http://127.0.0.1:18790/#/dj')
   const modules: { id: string }[] = await api(page, 'core', 'modules', null)
   test.skip(!modules.some(m => m.id === 'dj'), 'This build has no DJ')
-  await page.getByRole('tab', { name: 'Mix', exact: true }).click()
+  await page.getByRole('radio', { name: 'I mix', exact: true }).click()
+  const pages = page.getByRole('navigation', { name: 'Swipe pages' })
+  const mixer = pages.getByRole('button', { name: 'Mixer' })
+  await expect(mixer).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('slider', { name: 'Crossfader' })).toBeInViewport()
+  for (const name of ['Deck A', 'Deck B']) {
+    await pages.getByRole('button', { name }).click()
+    await expect(page.getByText(name.toUpperCase(), { exact: true })).toBeInViewport()
+  }
+  await mixer.click()
   await expect(page.getByRole('slider', { name: 'Crossfader' })).toBeInViewport()
 })

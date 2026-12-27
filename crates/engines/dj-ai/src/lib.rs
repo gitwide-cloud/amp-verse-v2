@@ -91,6 +91,7 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
         row["modified"],
         row["revision"],
         row["analysis_revision"],
+        row["dj_pads"],
         row["preparation"]
     ])
     .to_string();
@@ -100,7 +101,7 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
     {
         return Ok(hit);
     }
-    let mut t = json!({"id":song,"cue_in":row["preparation"]["cue_in"],"cue_out":row["preparation"]["cue_out"],"key":row["preparation"]["key"],"bpm":row["preparation"]["bpm"]});
+    let mut t = json!({"id":song,"dj_pads":row["dj_pads"],"cue_in":row["preparation"]["cue_in"],"cue_out":row["preparation"]["cue_out"],"key":row["preparation"]["key"],"bpm":row["preparation"]["bpm"]});
     if let Ok(fields) = ask(ctx, "genius", "result", json!({"id":song,"ephemeral":true})).await {
         t["confidence"] = fields["bpm"]["confidence"].clone();
         t["manual_override"] = json!(fields["grid"]["source"] == "manual");
@@ -172,6 +173,10 @@ pub struct DjAi {
     requested: std::collections::HashSet<String>,
     check_deep: Option<tokio::time::Instant>,
     retry_at: Option<tokio::time::Instant>,
+    /// Filter shape for each mix (issue 360 Filter block): off, low_pass, high_pass, sweep or echo_out.
+    filter: Option<String>,
+    /// Hold (issue 360): stay on the song that's playing; no mix is planned until released.
+    hold: bool,
 }
 impl Drop for DjAi {
     fn drop(&mut self) {
@@ -257,7 +262,8 @@ impl DjAi {
             manual: self.manual,
             safe_mode: self.next.first().is_some_and(|t| t.safe_mode),
             current: self.current.clone(),
-            next: self.next.clone()
+            next: if self.hold { vec![] } else { self.next.clone() },
+            hold: self.hold
         })
     }
     fn announce(&self, ctx: &Ctx) {
@@ -269,6 +275,7 @@ impl DjAi {
         }
     }
     fn halt(&mut self, ctx: &Ctx, manual: bool) {
+        self.hold = false;
         self.cancel_timer();
         self.cancel_ahead();
         self.incoming_data = None;
@@ -436,6 +443,12 @@ impl DjAi {
             return Err(busy());
         }
         self.cancel_ahead();
+        if self.hold && !immediate {
+            if state["scheduled"] == true {
+                dj(ctx, "cancel_transition", json!({})).await?;
+            }
+            return Ok(());
+        }
         let current = self.current.as_deref().ok_or_else(bad)?;
         let mut track_now = match self.active.as_ref().filter(|v| v["id"] == current) {
             Some(snapshot) => snapshot.clone(),
@@ -487,7 +500,8 @@ impl DjAi {
                 ctx,
                 "transition",
                 json!({"deck":self.incoming(),"at_seconds":t.at_seconds,
-                "duration":t.duration,"cue_seconds":t.cue_seconds}),
+                "duration":t.duration,"cue_seconds":t.cue_seconds,
+                "filter":self.filter.as_deref().unwrap_or("off")}),
             )
             .await?;
         } else if state["scheduled"] == true {
@@ -705,6 +719,69 @@ impl DjAi {
                 Ok(self.plan())
             }
             "requests" => Ok(json!(self.queue.pending)),
+            "set_filter" => {
+                let f = req.params["filter"].as_str().ok_or_else(bad)?;
+                if !matches!(f, "off" | "low_pass" | "high_pass" | "sweep" | "echo_out") {
+                    return Err(bad());
+                }
+                self.filter = (f != "off").then(|| f.to_string());
+                // The next planned mix picks it up.
+                if self.current.is_some() && !self.manual {
+                    self.schedule(ctx, false).await?;
+                }
+                Ok(json!({"filter":f}))
+            }
+            "filter" => Ok(json!({"filter":self.filter.as_deref().unwrap_or("off")})),
+            "hold" => {
+                let on = req.params["on"].as_bool().ok_or_else(bad)?;
+                let previous = self.hold;
+                self.hold = on;
+                if self.current.is_some()
+                    && !self.manual
+                    && let Err(error) = self.schedule(ctx, false).await
+                {
+                    if self.current.is_some() {
+                        self.hold = previous;
+                    }
+                    return Err(error);
+                }
+                self.announce(ctx);
+                Ok(json!({"hold":on}))
+            }
+            "skip_next" => {
+                // Drop the song lined up next and plan the one after it.
+                self.check_session(ctx).await?;
+                if self.current.is_none() || self.manual || self.hold {
+                    return Err(bad());
+                }
+                let lined_up = self.next.first().ok_or_else(bad)?;
+                if let Some(id) = &lined_up.request {
+                    let mut queue = self.queue.clone();
+                    queue.remove(id);
+                    queue.save(ctx)?;
+                    let previous = std::mem::replace(&mut self.queue, queue);
+                    if let Err(error) = self.schedule(ctx, false).await {
+                        self.queue = previous;
+                        self.queue.save(ctx)?;
+                        return Err(error);
+                    }
+                    return Ok(Value::Null);
+                }
+                let pos = self
+                    .remaining
+                    .iter()
+                    .position(|song| *song == lined_up.song)
+                    .ok_or_else(bad)?;
+                let skipped = self.remaining.remove(pos).ok_or_else(bad)?;
+                if let Err(error) = self.schedule(ctx, false).await {
+                    if self.current.is_some() || self.suspended.is_some() {
+                        self.remaining.insert(pos, skipped);
+                    }
+                    return Err(error);
+                }
+                self.announce(ctx);
+                Ok(Value::Null)
+            }
             m => self.queue_action(ctx, m, req.params).await,
         }
     }
@@ -729,6 +806,10 @@ impl Engine for DjAi {
                 "mix_now",
                 "remove_request",
                 "block",
+                "set_filter",
+                "filter",
+                "hold",
+                "skip_next",
                 "tick",
             ]
             .into_iter()

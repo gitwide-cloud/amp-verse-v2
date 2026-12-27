@@ -1,6 +1,10 @@
 # AMP Verse for Bitfocus Companion
 
-This optional connection module runs in Companion. AMP Verse installers do not include it. It targets the Node 22 Companion runtime with module API 2.0.4. Use Node 22.20 or newer in the 22.x series for local setup.
+This optional connection module runs in Companion. AMP Verse installers do not include it. It targets the Node 22 Companion runtime with module API 2.0.4. Use Node 22.22.x for local packaging.
+
+## Install the module from Remote
+
+On the host, open **Remote → Bitfocus Companion**. Download the AMP Verse .tgz and import it in Companion under **Modules → Import module package**. Enter the displayed URL, certificate and the path to a dedicated private key on the controller. Copy the connection variable **amp_pairing_key** into Remote and select **Pair and allow control**. Only the public key goes to the host.
 
 ## Install from source
 

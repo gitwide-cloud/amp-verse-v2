@@ -77,6 +77,17 @@ async fn edit_mix_and_split_without_modifying_original() {
         data["samples"],
         json!([0, 0, 0, 0, 3500, 3500, 5000, 5000, 0, 0])
     );
+    let region = |start, end| json!({"project":p["project"], "start_frame":start, "end_frame":end});
+    for (start, end) in [(0u32, 6u32), (2, 2), (4, 1), (0, u32::MAX)] {
+        assert!(
+            lab.run("project_render", region(start, end), &ctx)
+                .await
+                .is_err()
+        );
+    }
+    let clip = lab.run("project_render", region(2, 4), &ctx).await.unwrap();
+    let read = lab.run("read_audio", clip, &ctx).await.unwrap();
+    assert_eq!(read["total"], 2);
     p["clips"][0]["frames"] = json!(1000);
     assert!(lab.run("project_save", p.clone(), &ctx).await.is_err());
     assert_eq!(lab.run("project_get", p, &ctx).await.unwrap(), split);

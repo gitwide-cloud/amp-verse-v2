@@ -47,4 +47,6 @@ pub struct Plan {
     pub safe_mode: bool,
     pub current: Option<String>,
     pub next: Vec<Transition>,
+    /// Issue 360 Hold: DJ⚡Ai stays on this song until released.
+    pub hold: bool,
 }

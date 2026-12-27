@@ -98,7 +98,7 @@ impl Server {
             self.sessions.clear();
             self.admin_status = None;
             self.poll(ctx)?;
-            self.attach_catalog(ctx);
+            self.attach_catalog(ctx, false);
         }
         Ok(json!({"needs":[]}))
     }

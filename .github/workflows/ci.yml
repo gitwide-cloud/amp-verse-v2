@@ -68,6 +68,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Verify the offline mirror with 50,000 generated audio files
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release -p amp-library --lib mirror_50k -- --ignored --nocapture
       - name: Check generated WAV and MP3 analysis
         if: runner.os == 'Linux'
         run: cargo test --locked -p amp-genius --test exports -- --ignored --nocapture

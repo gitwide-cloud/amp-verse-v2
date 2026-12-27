@@ -1,10 +1,13 @@
 <script lang="ts">
+  import MeBadge from '../components/MeBadge.svelte'
   // Guest session starts folded; tapping its title opens the join link and what guests can do.
   let guestOpen = $state(false)
   // Remote, laid out like the "Remote" mockup: the guest session (QR, way in, what guests can do) on the
   // left; requests and control from your own devices on the right.
   import { onMount } from 'svelte'
   import { MenuButton, type MenuItem } from '@amp/kit'
+  import Companion from '../components/remote/Companion.svelte'
+  let companion = $state('')
   import ServerControl from '../components/remote/ServerControl.svelte'
   import Profiles from '../components/remote/Profiles.svelte'
   import type { Link, Switches, Waiting } from '@amp/api/remote'
@@ -140,12 +143,13 @@
       <h1>Remote</h1>
       <p class="sub">Let guests request songs, and control this device from your phone.</p>
     </div>
+    <MeBadge size={30} withName />
   </header>
   {#if note}<p class="note" role="status">{note}</p>{/if}
 
   <Profiles {say} />
 
-  <ServerControl {say} />
+  <ServerControl {say} bind:companion />
 
   <div class="split">
     <div class="col">
@@ -230,6 +234,7 @@
           <button class="link" onclick={() => (controlForm = true)}>Change the password</button>
         {/if}
         {#if controlNote}<p class="fine" role="status">{controlNote}</p>{/if}
+        {#if companion}{#key companion}<Companion />{/key}{/if}
       </section>
     </div>
   </div>
@@ -246,7 +251,7 @@
   .remote { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .remote { padding: 12px 12px 24px; } }
   .head { display: flex; align-items: flex-start; gap: 12px; }
-  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .sub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
   .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
   @media (max-width: 1000px) { .split { grid-template-columns: minmax(0, 1fr); } }

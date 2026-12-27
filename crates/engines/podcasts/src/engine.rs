@@ -17,8 +17,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "profile.rs"]
+mod profile;
+use profile::Extras;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
+    #[serde(default)]
+    extras: Extras,
+    #[serde(default)]
+    deferred_extras: BTreeMap<String, Extras>,
     feeds: BTreeMap<String, Feed>,
     progress: BTreeMap<String, f64>,
     #[serde(default)]
@@ -41,6 +49,7 @@ struct State {
 #[derive(Default)]
 pub struct Podcasts {
     playing: Option<String>,
+    last_replay: Option<std::time::Instant>,
     analysis_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
     data: State,
     pub(crate) suggestions: Option<(std::time::Instant, Vec<Found>)>,
@@ -138,6 +147,14 @@ impl Podcasts {
     }
     fn item(&self, ctx: &Ctx, e: &Episode) -> Item {
         Item {
+            saved: self.data.extras.saves.contains(&e.id),
+            note: self
+                .data
+                .extras
+                .notes
+                .get(&e.id)
+                .cloned()
+                .unwrap_or_default(),
             seconds: self.data.progress.get(&e.id).copied().unwrap_or_default(),
             downloaded: self
                 .data
@@ -282,8 +299,32 @@ impl Podcasts {
         ctx: &Ctx,
         view: &Value,
     ) -> Result<BTreeMap<String, f64>, ApiError> {
+        self.sync_profile(ctx, view, false).await
+    }
+    async fn sync_profile(
+        &mut self,
+        ctx: &Ctx,
+        view: &Value,
+        local: bool,
+    ) -> Result<BTreeMap<String, f64>, ApiError> {
         let mut args = json!({"as_profile":view});
-        if view.is_null() && !self.data.pending_positions.is_empty() && self.data.owner.is_some() {
+        if local {
+            args["local_only"] = json!(true);
+        }
+        if !local
+            && view.is_null()
+            && self.data.owner.is_some()
+            && !self.data.extras.pending.is_empty()
+        {
+            args["expected_owner"] = json!(self.data.owner);
+            args["edits"] = json!(self.data.extras.pending);
+            args["changes"] = json!({});
+        }
+        if !local
+            && view.is_null()
+            && !self.data.pending_positions.is_empty()
+            && self.data.owner.is_some()
+        {
             args["changes"] = json!(
                 self.data
                     .pending_positions
@@ -301,7 +342,7 @@ impl Podcasts {
             if args.get("changes").is_some()
                 && matches!(&result, Outcome::Error(e) if e.code == ErrorCode::Denied)
             {
-                args = json!({"as_profile":null});
+                args = json!({"as_profile":null,"local_only":true});
                 return ctx.ask("server", "podcast_state", &args).await;
             }
             result
@@ -328,6 +369,13 @@ impl Podcasts {
             }
             return Ok(positions);
         }
+        if self.data.owner.as_deref() == Some(owner)
+            && response["revision"]
+                .as_u64()
+                .is_some_and(|v| v < self.data.extras.revision)
+        {
+            return Ok(self.data.progress.clone());
+        }
         let mut state = self.data.clone();
         if let Some(previous) = self.data.owner.as_deref().filter(|old| *old != owner) {
             if !state.pending_positions.is_empty() {
@@ -337,6 +385,27 @@ impl Podcasts {
                 );
             }
             state.pending_positions = state.deferred_positions.remove(owner).unwrap_or_default();
+            state
+                .deferred_extras
+                .insert(previous.to_owned(), std::mem::take(&mut state.extras));
+            state.extras = state.deferred_extras.remove(owner).unwrap_or_default();
+            state.feeds.clear();
+        }
+        if self.data.owner.is_none() {
+            for (id, feed) in &state.feeds {
+                if response["feeds"].get(id).is_none() {
+                    state.extras.follow(id, Some(feed), 1);
+                }
+            }
+        }
+        if args["expected_owner"] == owner
+            && args.get("edits").is_some()
+            && response.get("feeds").is_some()
+        {
+            state.extras.pending.clear();
+        }
+        if response.get("feeds").is_some() {
+            state.extras.apply(&mut state.feeds, &response)?;
         }
         state.owner = Some(owner.to_string());
         // Preserve existing local progress when a device first links to an empty profile.
@@ -358,16 +427,34 @@ impl Podcasts {
                 .pending_positions
                 .retain(|id, _| !sent.contains_key(id));
         }
+        state.pending_positions.retain(|id, row| {
+            response["progress"][id]["updated"].as_u64() < row["updated"].as_u64()
+        });
         for (id, row) in &state.pending_positions {
             state
                 .progress
                 .insert(id.clone(), row["seconds"].as_f64().ok_or_else(bad)?);
         }
         if state.progress != self.data.progress
+            || state.extras != self.data.extras
             || state.owner != self.data.owner
             || state.pending_positions != self.data.pending_positions
         {
             self.commit(ctx, state, vec![]).await?;
+        }
+        if local
+            && (!self.data.pending_positions.is_empty() || !self.data.extras.pending.is_empty())
+            && self
+                .last_replay
+                .is_none_or(|last| last.elapsed().as_secs() >= 15)
+        {
+            self.last_replay = Some(std::time::Instant::now());
+            let ctx = ctx.clone();
+            let replay = json!({"expected_owner":owner,"changes":self.data.pending_positions.iter().take(1024).collect::<BTreeMap<_,_>>(),"edits":self.data.extras.pending});
+            tokio::spawn(async move {
+                // The next mirror read acknowledges each edit by timestamp.
+                let _ = ctx.ask("server", "podcast_state", &replay).await;
+            });
         }
         Ok(self.data.progress.clone())
     }
@@ -381,11 +468,26 @@ impl Podcasts {
             ));
         }
         let mut borrowed = None;
-        if matches!(req.method.as_str(), "episodes" | "downloads" | "play") {
+        if matches!(
+            req.method.as_str(),
+            "list"
+                | "episodes"
+                | "downloads"
+                | "play"
+                | "subscribe"
+                | "unsubscribe"
+                | "refresh"
+                | "set_note"
+                | "set_saved"
+                | "download"
+                | "set_progress"
+        ) {
             if !view.is_null() && req.method != "play" {
-                borrowed = Some(self.profile_positions(ctx, view).await?);
-            } else {
-                let _ = self.profile_positions(ctx, &Value::Null).await;
+                borrowed = Some(self.sync_profile(ctx, view, true).await?);
+            } else if let Err(error) = self.sync_profile(ctx, &Value::Null, true).await
+                && self.data.owner.is_some()
+            {
+                return Err(error);
             }
         }
         match req.method.as_str() {
@@ -578,14 +680,17 @@ impl Podcasts {
                 let feed = self.feed(&url).await?;
                 let result = summary(&id, &feed);
                 let mut state = self.data.clone();
+                state.extras.follow(&id, Some(&feed), profile::now()?);
                 state.feeds.insert(id.clone(), feed);
                 self.commit(ctx, state, vec![id]).await?;
+                self.flush_profile(ctx).await;
                 return Ok(json!(result));
             }
             "unsubscribe" => {
                 let Channel { id } = parse(p)?;
                 let mut state = self.data.clone();
                 state.feeds.remove(&id).ok_or_else(missing)?;
+                state.extras.follow(&id, None, profile::now()?);
                 self.commit(ctx, state, vec![id]).await?;
             }
             "refresh" => {
@@ -595,6 +700,7 @@ impl Podcasts {
                 for (key, f) in &mut state.feeds {
                     if id.as_ref().is_none_or(|i| i == key) {
                         *f = self.feed(&f.url).await?;
+                        state.extras.follow(key, Some(f), profile::now()?);
                         ids.push(key.clone())
                     }
                 }
@@ -602,6 +708,29 @@ impl Podcasts {
                     return Err(missing());
                 }
                 self.commit(ctx, state, ids).await?;
+            }
+            "set_note" | "set_saved" => {
+                let id = p["episode"].as_str().ok_or_else(bad)?;
+                self.episode(id)?;
+                let mut state = self.data.clone();
+                let (key, value) = if req.method == "set_note" {
+                    let note = p["note"]
+                        .as_str()
+                        .filter(|n| n.len() <= 4096)
+                        .ok_or_else(bad)?;
+                    (
+                        "notes",
+                        if note.is_empty() {
+                            Value::Null
+                        } else {
+                            json!(note)
+                        },
+                    )
+                } else {
+                    ("saves", json!(p["saved"].as_bool().ok_or_else(bad)?))
+                };
+                state.extras.edit(key, id, value, profile::now()?);
+                self.commit(ctx, state, vec![id.to_owned()]).await?;
             }
             "set_progress" => {
                 let Progress { episode, seconds } = parse(p)?;
@@ -690,7 +819,18 @@ impl Podcasts {
             }
             _ => return Err(missing()),
         }
+        if matches!(
+            req.method.as_str(),
+            "unsubscribe" | "refresh" | "set_note" | "set_saved"
+        ) {
+            self.flush_profile(ctx).await;
+        }
         Ok(Value::Null)
+    }
+    async fn flush_profile(&mut self, ctx: &Ctx) {
+        if self.data.owner.is_some() {
+            let _ = self.profile_positions(ctx, &Value::Null).await;
+        }
     }
 }
 #[async_trait]
@@ -712,6 +852,8 @@ impl Engine for Podcasts {
                 "delete_download",
                 "play",
                 "set_progress",
+                "set_note",
+                "set_saved",
                 "settings",
                 "set_settings",
                 "show_settings",
@@ -877,7 +1019,7 @@ async fn profile_positions_do_not_overwrite_the_viewer() {
     assert!(pod.profile_positions(&ctx, &Value::Null).await.is_err());
     assert_eq!(
         core.calls.lock().unwrap().last().unwrap().params,
-        json!({"as_profile":null})
+        json!({"as_profile":null,"local_only":true})
     );
     assert_eq!(pod.data.pending_positions.len(), 1);
     reply("child", 30.);

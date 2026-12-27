@@ -22,7 +22,7 @@ test('Import a source uploads a ZIP in pieces and shows what it is before adding
     server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/downloader')
-  const add = page.getByRole('button', { name: '+ Add source' })
+  const add = page.getByRole('button', { name: /Manage sources/ })
   test.skip(!(await add.waitFor({ timeout: 8000 }).then(() => true, () => false)), 'This build has no Downloader')
   await add.click()
   await page.getByRole('button', { name: /Import a source/ }).click()

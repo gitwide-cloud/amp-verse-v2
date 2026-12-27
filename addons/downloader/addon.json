@@ -4,7 +4,7 @@
   "name": "Downloader",
   "title": "DOWNLOADER",
   "icon_letter": "D",
-  "version": "2.0.0-alpha.57",
+  "version": "2.0.0-alpha.58",
   "publisher": {
     "name": "AMP Verse"
   },
@@ -18,6 +18,18 @@
   },
   "uses": {"playlists":">=1"},
   "exports": [
+    {
+      "name": "export_sources",
+      "params": {"type":"object"},
+      "reply": {"type":"object"},
+      "callers": ["server"]
+    },
+    {
+      "name": "sync_sources",
+      "params": {"type":"object","required":["sources"],"properties":{"sources":{"type":"array","maxItems":128,"items":{"type":"object"}}}},
+      "reply": {"type":"object"},
+      "callers": ["server"]
+    },
     {
       "name": "inspect_source",
       "params": {
@@ -132,7 +144,7 @@
           "item": { "type": "string" },
           "audio_stream": {"enum":["auto","aac","opus","mp3"]},
           "stream": {"enum":["opus","m4a","mp3"]},
-          "format": { "type": ["string", "null"] },
+          "format": { "enum": ["Original", "MP3", "Opus", "FLAC", "M4A", null] },
           "destination": { "enum": ["downloads", "folder", "library", "lab"] },
           "folder": { "type": "string", "maxLength": 4096 }
         }

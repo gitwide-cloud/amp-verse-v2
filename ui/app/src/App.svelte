@@ -8,15 +8,22 @@
   import Bookshelf from './screens/Bookshelf.svelte'
   import Settings from './screens/Settings.svelte'
   import Dj from './screens/Dj.svelte'
+  import SyncLine from './components/SyncLine.svelte'
+  import MeBadge from './components/MeBadge.svelte'
+  import { dj } from './lib/dj.svelte'
   import Addons from './screens/Addons.svelte'
   import Cast from './screens/Cast.svelte'
   import Remote from './screens/Remote.svelte'
   import Downloader from './screens/Downloader.svelte'
+  import { sharedAudioLink } from './lib/downloader-link'
+  import { inApp } from '@amp/api'
   import Lab from './screens/Lab.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
   import { onMount } from 'svelte'
-  import { Logo, Stage, focusStage } from '@amp/kit'
+  import { Logo, Stage, focusStage, Icon, GeniusWorking, type IconName } from '@amp/kit'
+  import { geniusBusy } from './lib/genius-busy.svelte'
+  import { startDesktopPlayer } from './lib/desktop-player.svelte'
   import { installed } from './lib/modules.svelte'
   import { skin } from './lib/skin.svelte'
   import { scans } from './lib/scans.svelte'
@@ -29,22 +36,22 @@
   // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
   // them, then add-ons the user installed. Nothing that isn't installed shows up.
   type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'bookshelf' | 'lab' | 'downloader' | 'addons' | 'settings' | 'addon'
-  interface Item { id: Route, name: string, title: string, waiting?: string, href?: string, key?: string }
+  interface Item { id: Route, name: string, title: string, icon?: IconName, waiting?: string, href?: string, key?: string }
   const catalog: Record<Route, Item> = {
-    music: { id: 'music', name: 'Music', title: 'PLAYER' },
-    library: { id: 'library', name: 'Library', title: 'LIBRARY' },
-    dj: { id: 'dj', name: 'DJ', title: 'DJ' },
-    cast: { id: 'cast', name: 'Cast', title: 'CAST' },
-    remote: { id: 'remote', name: 'Remote', title: 'REMOTE' },
-    podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS' },
-    bookshelf: { id: 'bookshelf', name: 'Bookshelf', title: 'BOOKSHELF' },
-    lab: { id: 'lab', name: 'Lab', title: 'LAB' },
-    downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER' },
-    addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS' },
-    settings: { id: 'settings', name: 'Settings', title: 'SETTINGS' },
-    addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON' },
+    music: { id: 'music', name: 'Music', title: 'PLAYER', icon: 'music' },
+    library: { id: 'library', name: 'Library', title: 'LIBRARY', icon: 'library' },
+    dj: { id: 'dj', name: 'DJ', title: 'DJ', icon: 'dj' },
+    cast: { id: 'cast', name: 'Cast', title: 'CAST', icon: 'mic' },
+    remote: { id: 'remote', name: 'Remote', title: 'REMOTE', icon: 'remote' },
+    podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS', icon: 'podcast' },
+    bookshelf: { id: 'bookshelf', name: 'Bookshelf', title: 'BOOKSHELF', icon: 'book' },
+    lab: { id: 'lab', name: 'Lab', title: 'LAB', icon: 'lab' },
+    downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER', icon: 'download' },
+    addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS', icon: 'puzzle' },
+    settings: { id: 'settings', name: 'Settings', title: 'SETTINGS', icon: 'settings' },
+    addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON', icon: 'puzzle' },
   }
-  onMount(() => { installed.start(); skin.start(); scans.start(); taskbarIcon.start() })
+  onMount(() => { installed.start(); skin.start(); scans.start(); taskbarIcon.start(); geniusBusy.start(); void startDesktopPlayer() })
   const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
   // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
   const others: Item[] = $derived(installed.others.map(m => ({
@@ -67,13 +74,31 @@
   let addon = $state(parse().addon)
   let waiting: number | null = $state(null)
   let menuOpen = $state(false)
-  // Desktop: the menu folds to a slim strip. DJ starts folded (it needs the width); each choice is remembered.
-  const foldKey = (r: Route) => `amp.nav.folded.${r === 'dj' ? 'dj' : 'other'}`
+  let sharedLink = $state<string | null>(null)
+  onMount(() => {
+    if (!inApp() || !/Android/i.test(navigator.userAgent)) return
+    const host = window as Window & { __AMP_DOWNLOADER_LINK__?: string }
+    function receive(event?: Event) {
+      const link = sharedAudioLink((event as CustomEvent | undefined)?.detail ?? host.__AMP_DOWNLOADER_LINK__)
+      delete host.__AMP_DOWNLOADER_LINK__
+      if (!link) return
+      sharedLink = link
+      menuOpen = false
+      location.hash = '#/downloader'
+    }
+    window.addEventListener('amp-downloader-link', receive)
+    receive()
+    return () => window.removeEventListener('amp-downloader-link', receive)
+  })
+  // Desktop: the menu folds to a slim strip. Issue 360 mockups: DJ Simple has the full menu and
+  // DJ Pro the icon strip; each choice is remembered (DJ separately for Simple and Pro).
+  const foldKey = (r: Route) => `amp.nav.folded.${r === 'dj' ? `dj.${dj.prefs.view}` : 'other'}`
   function readFold(r: Route): boolean {
-    try { const v = localStorage.getItem(foldKey(r)); return v == null ? r === 'dj' : v === '1' } catch { return r === 'dj' }
+    const dflt = r === 'dj' && dj.prefs.view === 'pro'
+    try { const v = localStorage.getItem(foldKey(r)); return v == null ? dflt : v === '1' } catch { return dflt }
   }
   let folded = $state(readFold(parse().route))
-  $effect(() => { folded = readFold(route) })
+  $effect(() => { void dj.prefs.view; folded = readFold(route) })
   function toggleFold() {
     folded = !folded
     try { localStorage.setItem(foldKey(route), folded ? '1' : '0') } catch { /* private mode */ }
@@ -97,20 +122,24 @@
 />
 
 {#snippet link(item: Item, small = false)}
-  <a data-part="nav-link" href={item.href ?? `#/${item.id}`} class:current={current(item)} class:small aria-current={current(item) ? 'page' : undefined}>
-    <span>{item.name}</span>
-    {#if item.id === 'library' && waiting}<span class="badge" title="Songs waiting for analysis">{waiting}</span>{/if}
+  {@const working = item.id === 'library' && geniusBusy.busy}
+  <a data-part="nav-link" href={item.href ?? `#/${item.id}`} class:current={current(item)} class:small aria-current={current(item) ? 'page' : undefined}
+    aria-label={working ? 'Library, Genius is working' : undefined} title={folded ? item.name : undefined}>
+    <span class="ico">{#if working}<GeniusWorking size={22} />{:else}<Icon name={item.icon ?? 'puzzle'} size={22} stroke={1.8} />{/if}</span>
+    <span class="name">{item.name}</span>
+    {#if working}<span class="genius-tag" aria-hidden="true">GENIUS…</span>
+    {:else if item.id === 'library' && waiting}<span class="badge" title="Songs waiting for analysis">{waiting}</span>{/if}
   </a>
 {/snippet}
 
-<div class="app" data-part="app" class:no-bar={route === 'music'}>
+<div class="app" data-part="app" class:no-bar={route === 'music' || route === 'dj'}>
   <div class="shell">
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
-        <Logo title={here.title} size={22} />
+        <Logo size={22} />
         <svg class="chevron" class:open={menuOpen} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
-      <span class="here">{here.name}</span>
+      <span class="here"><MeBadge size={34} /></span>
       <CastButton />
     </header>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
@@ -120,10 +149,13 @@
         <button class="unfold" aria-controls="main-nav" aria-expanded="false" aria-label="Show menu" title="Show menu" onclick={toggleFold}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         </button>
+        {#each [...main, ...addons] as item (item.key ?? item.id)}{@render link(item)}{/each}
+        <span class="spacer"></span>
+        {@render link(catalog.settings)}
       </div>
     {/if}
     <nav id="main-nav" data-part="nav" aria-label="AMP Verse" class:open={menuOpen} class:folded>
-      <div class="brand" data-part="logo"><Logo title={here.title} />
+      <div class="brand" data-part="logo"><Logo />
         <button class="fold" aria-controls="main-nav" aria-expanded="true" aria-label="Hide menu" title="Hide menu" onclick={toggleFold}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
         </button>
@@ -133,6 +165,8 @@
       {#each addons as item (item.key ?? item.id)}{@render link(item)}{/each}
       {@render link(catalog.addons, true)}
       <span class="spacer"></span>
+      <span class="navline"></span>
+      <SyncLine />
       {@render link(catalog.settings)}
     </nav>
 
@@ -153,7 +187,7 @@
       {:else if route === 'lab'}
         <Lab />
       {:else if route === 'downloader'}
-        <Downloader />
+        <Downloader bind:sharedLink />
       {:else if route === 'remote'}
         <Remote />
       {:else if route === 'cast'}
@@ -168,7 +202,7 @@
     </Stage>
     </div>
   </div>
-  {#if route !== 'music'}<PlayerBar />{/if}
+  {#if route !== 'music' && route !== 'dj'}<PlayerBar />{/if}
 <ScanChip />
 <OpenedFile />
 <FirstRun />
@@ -181,6 +215,7 @@
   /* Room for the phone's status bar: the app draws edge to edge on Android (see lib/safe-area.ts). */
   .app { --amp-safe-top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); --amp-safe-bottom: var(--amp-user-safe-bottom, max(env(safe-area-inset-bottom, 0px), var(--amp-host-safe-bottom, 0px))); min-height: 100vh; display: flex; flex-direction: column; background: var(--amp-bg); }
   .shell { flex: 1; display: flex; flex-wrap: wrap; align-items: stretch; }
+  .navline { height: 1px; background: var(--amp-line); margin: 8px 6px; }
   nav {
     flex: 0 0 220px; background: var(--amp-panel); padding: calc(20px + var(--amp-safe-top)) 14px 20px;
     display: flex; flex-direction: column; gap: 3px; position: sticky; top: 0; align-self: flex-start;
@@ -192,16 +227,21 @@
   .fold:hover, .unfold:hover { background: var(--amp-raised-low); color: var(--amp-text); }
   .fold svg, .unfold svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
   nav.folded { display: none; }
-  .rail { flex: 0 0 48px; display: flex; justify-content: center; padding-top: calc(14px + var(--amp-safe-top)); background: var(--amp-panel); position: sticky; top: 0; align-self: flex-start; min-height: calc(100vh - 74px); box-sizing: border-box; }
+  .rail { flex: 0 0 64px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: calc(14px + var(--amp-safe-top)); background: var(--amp-panel); position: sticky; top: 0; align-self: flex-start; min-height: calc(100vh - 74px); box-sizing: border-box; }
   .no-bar .rail { min-height: 100vh; }
-  nav a {
-    display: flex; justify-content: space-between; align-items: center; padding: 10px 12px;
-    border-radius: var(--amp-radius); text-decoration: none; font-weight: 600; font-size: 15px; color: var(--amp-text-soft);
+  nav a, .rail a {
+    display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+    border-radius: var(--amp-radius); text-decoration: none; font-weight: 600; font-size: 15px; color: var(--amp-text);
   }
-  nav a:hover { color: var(--amp-text); background: var(--amp-raised-low); }
-  nav a.current { background: var(--amp-selected); color: var(--amp-text); }
+  .ico { display: grid; place-items: center; flex: none; width: 22px; height: 22px; }
+  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  nav a:hover, .rail a:hover { background: var(--amp-raised-low); }
+  nav a.current, .rail a.current { background: color-mix(in srgb, var(--amp-accent) 14%, transparent); color: var(--amp-accent); }
   nav a.small { padding: 8px 12px; font-size: 13px; color: var(--amp-text-muted); }
-  .group { padding: 18px 12px 6px; }
+  .rail a { padding: 10px; }
+  .rail a .name, .rail a .badge, .rail a .genius-tag { display: none; }
+  .genius-tag { font: 400 10px/1 ui-monospace, 'Share Tech Mono', Consolas, monospace; letter-spacing: .5px; color: var(--amp-accent); }
+  .group { padding: 18px 12px 6px; border-top: 1px solid var(--amp-line); margin-top: 12px; }
   .spacer { flex: 1; min-height: 18px; }
   .badge { font-size: 12px; color: var(--amp-accent); }
   .shell > :global(.stage) { flex: 1 1 0; }
@@ -218,6 +258,7 @@
     .brand { display: none; }
     .rail { display: none; }
     nav.folded { display: flex; }
+    .rail a { display: none; }
     .topbar {
       display: flex; align-items: center; gap: 12px; position: sticky; top: 0; z-index: 31; height: calc(var(--amp-topbar-h) + var(--amp-safe-top));
       box-sizing: border-box; padding: calc(10px + var(--amp-safe-top)) 14px 10px; background: var(--amp-panel); border-bottom: 1px solid var(--amp-line);

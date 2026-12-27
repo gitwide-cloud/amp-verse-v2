@@ -151,7 +151,7 @@ fn filters_before_paging_across_devices() {
                 track["energy"]=json!(7);
             }
             serde_json::from_value(track).unwrap()
-        }).collect(),None).unwrap();
+        }).collect()).unwrap();
     }
     let page = |mut p: Value, offset| {
         p["offset"] = json!(offset);

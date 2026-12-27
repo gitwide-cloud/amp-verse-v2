@@ -209,7 +209,27 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
     }
+    private var shareView: WebView? = null
+    private var sharedLink: String? = null
+    private fun deliverSharedLink(view: WebView) {
+        val link = sharedLink ?: return
+        if (android.net.Uri.parse(view.url ?: return).host != "tauri.localhost") return
+        val quoted = org.json.JSONObject.quote(link)
+        view.evaluateJavascript("window.__AMP_DOWNLOADER_LINK__=$quoted;window.dispatchEvent(new CustomEvent('amp-downloader-link',{detail:$quoted}));true") {
+            if (it == "true" && sharedLink == link) sharedLink = null
+        }
+    }
+
     private fun deliver(intent:Intent) {
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.take(8192)?.toString() ?: return
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            val link = Regex("""https://[^\s<>"']+""").find(text)?.value ?: return
+            if (link.length > 4096 || android.net.Uri.parse(link).host.isNullOrBlank()) return
+            sharedLink = link
+            shareView?.post { shareView?.let { deliverSharedLink(it) } }
+            return
+        }
         if(intent.action!=Intent.ACTION_VIEW) return
         if (intent.data?.scheme == "ampverse") {
             intent.dataString?.takeIf { it.length <= 350 }?.let {
@@ -248,6 +268,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             activity, packageEvents, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
         )
         pairingShortcut()
+        shareView = webView
         deliver(activity.intent)
         webView.post {
             ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
@@ -259,6 +280,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun onWebViewHistoryChanged(webView: WebView) {
+        webView.post { deliverSharedLink(webView) }
         webView.post {
             ViewCompat.getRootWindowInsets(webView)?.let { publishInsets(webView, it) }
         }
@@ -636,8 +658,9 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         val start = invoke.getArgs().optString("start", "")
-        if (android.os.Build.VERSION.SDK_INT >= 26 && start.startsWith("/storage/emulated/0/")) {
-            val id = "primary:" + start.removePrefix("/storage/emulated/0/")
+        val primary = android.os.Environment.getExternalStorageDirectory().absolutePath + "/"
+        if (android.os.Build.VERSION.SDK_INT >= 26 && start.startsWith(primary)) {
+            val id = "primary:" + start.removePrefix(primary)
             intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
                 DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", id))
         }
@@ -662,7 +685,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             val id = DocumentsContract.getTreeDocumentId(uri)
             require(':' in id)
             val volume = id.substringBefore(':')
-            val base = if (volume == "primary") "/storage/emulated/0" else {
+            val base = if (volume == "primary") android.os.Environment.getExternalStorageDirectory().absolutePath else {
                 require(volume.matches(Regex("[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*")))
                 "/storage/$volume"
             }

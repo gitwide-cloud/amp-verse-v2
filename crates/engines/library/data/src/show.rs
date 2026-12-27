@@ -105,6 +105,8 @@ pub struct PlaylistSource {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartPlaylist {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub station: Option<serde_json::Value>,
     #[serde(default)]
     pub companion_available: bool,
     pub id: String,
@@ -230,6 +232,7 @@ impl Default for Settings {
             playlists: [("demo", "Demo", Style::Steady)]
                 .into_iter()
                 .map(|(id, name, style)| SmartPlaylist {
+                    station: None,
                     companion_available: false,
                     id: id.into(),
                     name: name.into(),

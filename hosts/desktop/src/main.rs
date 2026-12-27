@@ -1,7 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop_host;
+mod player_windows;
 mod taskbar;
+#[cfg(windows)]
+mod thumbbar;
+/// Taskbar thumbnail buttons exist only on Windows; elsewhere the command does nothing.
+#[cfg(not(windows))]
+mod thumbbar {
+    #[tauri::command]
+    pub(crate) fn set_thumb_playing(_playing: bool) {}
+}
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod updates;
 

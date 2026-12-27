@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MeBadge from '../components/MeBadge.svelte'
   // Cast, laid out like the "Cast" mockup: what's casting now, then a card per output (speakers, TVs,
   // other AMP Verse devices, OBS) with an on/off switch and its own sync delay so rooms line up.
   import { onMount } from 'svelte'
@@ -95,11 +96,11 @@
   <header class="head">
     <div class="titles">
       <h1>Cast</h1>
-      <p class="sub">Receive music from your other devices, or send what's playing to speakers, TVs, other AMP Verse devices and OBS.</p>
     </div>
     <div class="acts">
       <a class="amp-btn dashed" href="#/addons">+ Add service</a>
       <button class="amp-btn primary" disabled={finding} onclick={find}>{finding ? 'Looking…' : 'Find devices'}</button>
+      <MeBadge size={30} withName />
     </div>
   </header>
 
@@ -180,7 +181,7 @@
   @media (max-width: 720px) { .cast { padding: 12px 12px 24px; } }
   .head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
   .head > .titles { flex: 1 1 320px; }
-  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .sub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
   .acts { display: flex; gap: 8px; flex-wrap: wrap; }
   .acts a { text-decoration: none; }

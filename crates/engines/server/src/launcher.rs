@@ -60,8 +60,33 @@ struct Patch {
     require_lan_code: Option<bool>,
     trusted_vpn: Option<String>,
     away_days: Option<u64>,
+    internet_enabled: Option<bool>,
     port: Option<u16>,
     name: Option<String>,
+}
+
+// An existing manual endpoint must be disabled explicitly in its own settings.
+fn internet_enabled(cfg: &Value) -> Option<bool> {
+    match &cfg["remote"]["mode"] {
+        Value::Null => Some(false),
+        mode if mode == "off" => Some(false),
+        mode if mode == "iroh" => Some(true),
+        _ => None,
+    }
+}
+
+fn set_internet(cfg: &mut Value, on: bool) -> Result<bool> {
+    let current = internet_enabled(cfg).ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::BadParams,
+            "Turn off the other remote connection in Settings first.",
+        )
+    })?;
+    if current == on {
+        return Ok(false);
+    }
+    cfg["remote"] = json!({"mode":if on{"iroh"}else{"off"},"address":""});
+    Ok(true)
 }
 
 fn port(settings: &Value) -> u16 {
@@ -125,6 +150,7 @@ impl Server {
         let count = active(&devices, now());
         let mut status = json!({
           "state":"running","message":null,"version":snapshot["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")),
+          "internet_enabled":internet_enabled(&cfg),
           "songs":songs.unwrap_or_default(),"devices":count,"addresses":addresses,
           "server_name":server_name,"lan_enabled":enabled,"away_days":auth::away_days(&cfg),"trusted_vpn":cfg["trusted_vpn"].as_str().unwrap_or(""),"require_lan_code":cfg["require_lan_code"]==true,"port":port,"start_with_os":startup,
           "update":{"available":snapshot["update"].is_string(),"version":snapshot["update"]},
@@ -140,6 +166,11 @@ impl Server {
         let change: Patch = parse(p)?;
         let before = ctx.settings().get();
         let mut cfg = before.clone();
+        let restart_internet = match change.internet_enabled {
+            Some(_) if !self.host || cfg!(target_os = "android") => return Err(denied()),
+            Some(on) => set_internet(&mut cfg, on)?,
+            None => false,
+        };
         if let Some(days) = change.away_days {
             if days > 365 {
                 return Err(ApiError::new(
@@ -238,6 +269,12 @@ impl Server {
         if let Some((host, listener)) = pending {
             host.replace(listener)
         }
+        #[cfg(not(target_os = "android"))]
+        if restart_internet {
+            self.restart_iroh(ctx);
+        }
+        #[cfg(target_os = "android")]
+        let _ = restart_internet;
         self.launcher_status(ctx).await
     }
 }
@@ -254,6 +291,34 @@ fn active(devices: &Value, now: u64) -> usize {
                     .is_some_and(|seen| now.saturating_sub(seen) < 60)
         })
         .count()
+}
+
+#[test]
+fn internet_is_opt_in_and_never_overwrites_other_modes() {
+    let mut cfg = json!({"away_days":7,"lan":false});
+    assert_eq!(internet_enabled(&cfg), Some(false));
+    assert!(set_internet(&mut cfg, true).unwrap());
+    assert_eq!(cfg["remote"], json!({"mode":"iroh","address":""}));
+    assert_eq!(internet_enabled(&cfg), Some(true));
+    assert!(!set_internet(&mut cfg, true).unwrap());
+    assert!(set_internet(&mut cfg, false).unwrap());
+    assert_eq!(
+        cfg,
+        json!({"away_days":7,"lan":false,"remote":{"mode":"off","address":""}})
+    );
+    for mode in ["direct", "manual", "tailscale", "tunnel", "unknown"] {
+        let mut cfg = json!({"remote":{"mode":mode,"address":"example.invalid"}});
+        let old = cfg.clone();
+        assert_eq!(internet_enabled(&cfg), None);
+        assert!(set_internet(&mut cfg, true).is_err());
+        assert!(set_internet(&mut cfg, false).is_err());
+        assert_eq!(cfg, old);
+    }
+    assert!(web_server::host_only(
+        "server",
+        "set_launcher",
+        &json!({"internet_enabled":true})
+    ));
 }
 
 #[test]

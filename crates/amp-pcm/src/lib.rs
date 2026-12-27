@@ -1,4 +1,6 @@
 pub mod live;
+mod opus_encode;
+pub use opus_encode::write_opus;
 use std::{fs::File, io::ErrorKind, path::Path};
 use symphonia::core::codecs::CodecRegistry;
 pub use symphonia::core::io::MediaSource;
@@ -7,6 +9,29 @@ use symphonia::core::{
     io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
 };
 use symphonia::default::get_probe;
+
+// One packet per Ogg page. Include a terminal zero lace for exact multiples of 255.
+pub fn ogg_page(out: &mut Vec<u8>, sequence: u32, flags: u8, granule: u64, body: &[u8]) {
+    let at = out.len();
+    out.extend(b"OggS");
+    out.extend([0, flags]);
+    out.extend(granule.to_le_bytes());
+    out.extend(1u32.to_le_bytes());
+    out.extend(sequence.to_le_bytes());
+    out.extend([0; 4]);
+    out.push((body.len() / 255 + 1) as u8);
+    out.extend(std::iter::repeat_n(255, body.len() / 255));
+    out.push((body.len() % 255) as u8);
+    out.extend(body);
+    let mut crc = 0u32;
+    for byte in &out[at..] {
+        crc ^= u32::from(*byte) << 24;
+        for _ in 0..8 {
+            crc = (crc << 1) ^ if crc >> 31 != 0 { 0x04c11db7 } else { 0 };
+        }
+    }
+    out[at + 22..at + 26].copy_from_slice(&crc.to_le_bytes());
+}
 
 /// Register additional built-in Symphonia decoders here for playback, conversion and analysis.
 pub fn codecs() -> &'static CodecRegistry {

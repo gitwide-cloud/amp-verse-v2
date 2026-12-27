@@ -1,4 +1,6 @@
 <script lang="ts">
+  import MeBadge from '../components/MeBadge.svelte'
+  import OutputPicker from '../components/OutputPicker.svelte'
   import ResumePlayback from '../components/ResumePlayback.svelte'
   // Podcasts, laid out like the "Podcasts" mockup: Continue cards on top, your shows as tiles on the left,
   // the chosen show's episodes on the right (Discover and Downloads open there too, from the ☰ menu).
@@ -72,7 +74,7 @@
     all = lists.flat()
     fresh = all.filter(isNew).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)).slice(0, 60)
     if (!show && subs.length && view === 'show') void openShow(subs[0])
-    if (!subs.length) view = 'discover'
+    if (!subs.length) { view = 'discover'; tab = 'discover' }
   }
   async function loadDownloads() { downloads = await call<Item[]>('podcasts', 'downloads').catch(() => []) }
   async function openShow(s: Sub) { show = s; view = 'show'; void loadShowSkip(s.id); showItems = await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => []) }
@@ -147,6 +149,21 @@
     { label: 'Check all for new episodes', divider: true, onselect: () => act(() => call('podcasts', 'refresh', {}).then(refreshAll), 'Up to date.') },
     { label: 'Settings…', onselect: () => { void loadSettings(); dialog = 'settings' } },
   ]
+  // Issue 360 layout: Overview (hero, Continue row, New | Downloaded) plus a tab per list.
+  type Tab = 'overview' | 'new' | 'downloads' | 'shows' | 'discover'
+  let tab: Tab = $state('overview')
+  const TABS: { id: Tab, name: string }[] = [
+    { id: 'overview', name: 'Overview' }, { id: 'new', name: 'New episodes' }, { id: 'downloads', name: 'Downloads' },
+    { id: 'shows', name: 'Shows' }, { id: 'discover', name: 'Discover' },
+  ]
+  function goTab(t: Tab) { tab = t; if (t === 'discover') { view = 'discover'; show = null } else if (t === 'downloads') { view = 'downloads' } else if (t === 'shows') { if (!show && subs[0]) void openShow(subs[0]); view = 'show' } }
+  const continuing = $derived(all.filter(it => it.seconds >= 5 && !played(it)).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)))
+  const hero = $derived(continuing[0] ?? null)
+  let rowStart = $state(0)
+  const ROW = 5
+  const expires = (it: Item) => { const v = (it as Item & { expires_at?: string | number | null }).expires_at; const t = v == null ? NaN : typeof v === 'number' ? v * (v < 1e12 ? 1000 : 1) : Date.parse(v); return Number.isNaN(t) ? null : t }
+  const expiryText = (t: number) => { const days = Math.ceil((t - Date.now()) / 864e5); return days <= 1 ? 'Tomorrow' : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }
+  const expiring = $derived(downloads.map(it => ({ it, t: expires(it) })).filter(x => x.t !== null).sort((a, b) => a.t! - b.t!).map(x => x.it))
   const date = (d: string) => { const t = Date.parse(d); return Number.isNaN(t) ? d : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }
 </script>
 
@@ -170,7 +187,7 @@
       <div class="sub">{withShow && it.show ? `${it.show.title} · ` : ''}{date(it.episode.date)}{it.episode.duration ? ` · ${minutes(it.episode.duration)}` : ''}</div>
       <div class="bar" aria-hidden="true"><span style:width="{part(it) * 100}%"></span></div>
     </div>
-    {#if st}<span class="pill {st.tone}">{st.text}</span>{/if}
+    {#if expires(it) !== null}<span class="pill warn">{expiryText(expires(it)!)}</span>{:else if st}<span class="pill {st.tone}">{st.text}</span>{/if}
     <MenuButton label="Options for {it.episode.title}" title={it.episode.title} items={itemMenu(it)} size={36} tone="ghost" />
   </li>
 {/snippet}
@@ -185,34 +202,77 @@
 
 <main class="pod">
   <header class="head">
-    <div class="titles">
-      <h1>Podcasts</h1>
-      <p class="hsub">{subs.length} {subs.length === 1 ? 'show' : 'shows'}{fresh.length ? ` · ${fresh.length} new ${fresh.length === 1 ? 'episode' : 'episodes'}` : ''}</p>
-    </div>
-    <button class="amp-btn" onclick={() => { url = ''; dialog = 'url' }}>+ Add by RSS link</button>
+    <div class="titles"><h1>Podcasts</h1></div>
+    <label class="psearch"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
+      <input type="search" bind:value={query} placeholder="Search podcasts" aria-label="Search podcasts" onkeydown={e => { if (e.key === 'Enter') { goTab('discover'); void search() } }} /></label>
     <MenuButton label="Podcast options" title="Podcasts" items={topMenu} />
+    <MeBadge size={30} withName />
   </header>
+  <nav class="tabs" aria-label="Podcast sections">
+    {#each TABS as t}<button class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined} onclick={() => goTab(t.id)}>{t.name}{#if t.id === 'new' && fresh.length} <span class="count">{fresh.length}</span>{/if}</button>{/each}
+  </nav>
   {#if phase === 'ready'}<ResumePlayback owner="podcasts" title={id => all.find(it => it.episode.id === id)?.episode.title} />{/if}
   {#if note}<p class="amp-help" role="status">{note}</p>{/if}
   {#if phase === 'missing'}<p class="calm">The Podcasts add-on isn't installed.</p>{/if}
 
-  {#if going.length}
-    <div class="continue">
-      {#each going as it (it.episode.id)}
-        <section class="panel cont" aria-label="Continue {it.episode.title}">
-          {@render art(it.show, 'cart')}
-          <div class="t">
-            <span class="amp-label">Continue</span>
-            <div class="title">{it.episode.title}</div>
-            <div class="sub">{it.show?.title ?? 'Podcast'} · {left(it)}</div>
-            <div class="bar"><span style:width="{part(it) * 100}%"></span></div>
-          </div>
-          <button class="big" aria-label="Continue {it.episode.title}" onclick={() => play(it)}><Icon name="play" size={18} /></button>
-        </section>
-      {/each}
+  {#if tab === 'overview'}
+    {#if hero}
+      {@const src = cover(hero.show?.artwork)}
+      <section class="hero" aria-label="Continue listening" style:--tint={tileColor(hero.show?.url ?? '?')}>
+        <svg class="waves" viewBox="0 0 400 200" preserveAspectRatio="none" aria-hidden="true">
+          {#each [0, 1, 2, 3, 4] as i}<path d="M0 {120 + i * 8} C 80 {60 + i * 14}, 160 {180 - i * 10}, 240 {110 + i * 6} S 360 {70 + i * 12}, 400 {120 + i * 4}" />{/each}
+        </svg>
+        {#if src}<img class="hart-big" {src} alt="" referrerpolicy="no-referrer" />{:else}{@render art(hero.show, 'hart-big')}{/if}
+        <div class="ht">
+          <span class="kicker">Continue listening</span>
+          <h2 class="htitle">{hero.episode.title}</h2>
+          <div class="sub">{hero.show?.title ?? 'Podcast'} · {date(hero.episode.date)}</div>
+          <div class="hbar"><div class="bar"><span style:width="{part(hero) * 100}%"></span></div><span class="sub">{left(hero)}</span></div>
+          <div class="hact"><button class="amp-btn primary" disabled={busy} onclick={() => play(hero)}>▶ Resume</button>
+            <span class="pon">Play on <OutputPicker /></span>
+            <span class="where">{hero.downloaded ? 'Same spot on all your devices · downloaded on this device' : 'Same spot on all your devices'}</span></div>
+        </div>
+      </section>
+    {/if}
+    {#if continuing.length > 1 || (!hero && fresh.length)}
+      {@const row = (continuing.length > 1 ? continuing.slice(1) : fresh)}
+      <section aria-label="Continue">
+        <div class="rowhead"><h3>{continuing.length > 1 ? 'Continue listening' : 'New for you'}</h3>
+          <span class="pager"><button aria-label="Back" disabled={rowStart === 0} onclick={() => (rowStart = Math.max(0, rowStart - ROW))}>‹</button>
+            <button aria-label="More" disabled={rowStart + ROW >= row.length} onclick={() => (rowStart += ROW)}>›</button></span></div>
+        <ul class="covers">
+          {#each row.slice(rowStart, rowStart + ROW) as it (it.episode.id)}
+            {@const t = expires(it)}
+            <li><button class="cv" onclick={() => play(it)} aria-label="Play {it.episode.title}">
+              <span class="cvart">{@render art(it.show, 'timg')}<span class="cvbadge" class:exp={t !== null}>{t !== null ? `Expires ${expiryText(t)}` : it.seconds >= 5 ? left(it).replace(' min left', 'm left') : 'New'}</span></span>
+              <span class="bar"><span style:width="{part(it) * 100}%"></span></span>
+              <b class="cvt">{it.episode.title}</b><small>{it.show?.title ?? 'Podcast'}</small>
+            </button></li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+    <div class="cols">
+      <section class="panel col" aria-label="New episodes">
+        <div class="rowhead"><h3>New episodes</h3><button class="link" onclick={() => goTab('new')}>View all ›</button></div>
+        {#if !fresh.length}<p class="calm">Nothing new. {subs.length ? 'Shows are checked for new episodes on their own.' : 'Follow some shows in Discover.'}</p>{/if}
+        <ul class="list">{#each fresh.slice(0, 6) as it (it.episode.id)}{@render episode(it, true)}{/each}</ul>
+      </section>
+      <section class="panel col" aria-label={expiring.length ? 'Expiring soon' : 'Downloads'}>
+        <div class="rowhead"><h3>{expiring.length ? 'Expiring soon' : 'Downloads'}</h3><button class="link" onclick={() => goTab('downloads')}>View all ›</button></div>
+        {#if !downloads.length}<p class="calm">Nothing downloaded. Choose Download from an episode's ☰ menu.</p>{/if}
+        <ul class="list">{#each (expiring.length ? expiring : downloads).slice(0, 6) as it (it.episode.id)}{@render episode({ ...it, show: it.show ?? subById((it as Item & { show_id?: string }).show_id ?? '') }, true)}{/each}</ul>
+      </section>
     </div>
-  {/if}
-
+    {#if phase === 'ready' && !subs.length}
+      <div class="calm"><b>No shows yet.</b><p>Find some in <button class="link" onclick={() => goTab('discover')}>Discover</button>, or add one by its RSS link.</p></div>
+    {/if}
+  {:else if tab === 'new'}
+    <section class="panel right" aria-label="New episodes">
+      {#if !fresh.length}<p class="calm">No new episodes.</p>{/if}
+      <ul class="list" data-part="list">{#each fresh as it (it.episode.id)}{@render episode(it, true)}{/each}</ul>
+    </section>
+  {:else}
   <div class="split">
     <aside class="shows" aria-label="Your shows">
       {#if phase === 'ready' && !subs.length}
@@ -260,6 +320,7 @@
       {/if}
     </section>
   </div>
+  {/if}
 </main>
 
 <Dialog open={dialog === 'url'} title="Add a podcast by RSS link" onclose={() => (dialog = null)}>
@@ -284,12 +345,54 @@
 </Dialog>
 
 <style>
+  /* Issue 360 Podcasts mockup: title, search and profile in one row. */
+  .head { align-items: center !important; }
+  .psearch { margin-left: auto; height: 38px; width: 300px; max-width: 40vw; border-radius: 10px; border: 1px solid var(--amp-border); display: flex; align-items: center; gap: 8px; padding: 0 12px; box-sizing: border-box; color: var(--amp-text-dim); }
+  .psearch svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  .psearch input { flex: 1; min-width: 0; border: 0; background: none; color: var(--amp-text); font: inherit; font-size: 14px; outline: none; }
+  .pon { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--amp-text-soft); }
+  @media (max-width: 720px) { .psearch { display: none; } }
   .pod { flex: 1 1 600px; min-width: 0; box-sizing: border-box; padding: 24px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
   .pod > :global(*) { flex: none; }
   .head { display: flex; align-items: flex-start; gap: 10px; }
   .head .titles { flex: 1; min-width: 0; }
-  h1 { margin: 0; font: 700 30px/1.15 var(--amp-font-display); }
+  h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .hsub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
+  .tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--amp-line); overflow-x: auto; scrollbar-width: none; }
+  .tabs button { padding: 10px 0; border: 0; border-bottom: 3px solid transparent; margin-bottom: -1px; background: none; color: var(--amp-text-soft); font: 600 15px var(--amp-font); cursor: pointer; white-space: nowrap; }
+  .tabs button.on { color: var(--amp-accent); border-bottom-color: var(--amp-accent); }
+  .count { margin-left: 4px; font-size: 12px; color: var(--amp-text-muted); }
+  .hero { position: relative; overflow: hidden; display: flex; gap: 24px; align-items: center; padding: 22px; border-radius: 16px;
+    background: linear-gradient(110deg, color-mix(in srgb, var(--tint) 45%, var(--amp-bg)) 0%, var(--amp-panel) 70%); }
+  .waves { position: absolute; right: 0; top: 0; width: 45%; height: 100%; opacity: .25; }
+  .waves path { fill: none; stroke: var(--amp-text); stroke-width: 1.2; }
+  .hart-big { position: relative; width: 184px; height: 184px; flex: none; border-radius: 14px; object-fit: cover; box-shadow: var(--amp-shadow-art); font-size: 56px; }
+  .ht { position: relative; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .kicker { color: var(--amp-accent); font: 800 12px var(--amp-font); letter-spacing: 1.4px; text-transform: uppercase; }
+  .htitle { font: 800 30px/1.15 var(--amp-font); margin: 0; }
+  .hbar { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+  .hbar .bar { width: min(420px, 50vw); margin: 0; height: 5px; }
+  .hact { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+  .where { font-size: 13px; color: var(--amp-text-muted); }
+  .rowhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+  .rowhead h3 { margin: 0; font-size: 18px; color: var(--amp-text); }
+  .pager { display: inline-flex; gap: 6px; }
+  .pager button { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--amp-border); background: none; color: var(--amp-text); cursor: pointer; font-size: 16px; }
+  .pager button:disabled { opacity: .35; cursor: default; }
+  .covers { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
+  .cv { width: 100%; display: flex; flex-direction: column; gap: 6px; padding: 0; border: 0; background: none; color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
+  .cvart { position: relative; display: block; }
+  .cvbadge { position: absolute; right: 8px; bottom: 8px; padding: 3px 8px; border-radius: var(--amp-radius-pill); background: color-mix(in srgb, var(--amp-bg-deep) 85%, transparent); font: 700 11px var(--amp-font); }
+  .cvbadge.exp { background: color-mix(in srgb, var(--amp-warn) 16%, var(--amp-bg)); color: var(--amp-warn); }
+  .cv .bar { margin: 0; height: 4px; max-width: none; }
+  .cvt { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cv small { color: var(--amp-text-muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .col { padding: 16px; }
+  .pill.warn { background: color-mix(in srgb, var(--amp-warn) 16%, var(--amp-bg)); color: var(--amp-warn); }
+  .link { background: none; border: 0; padding: 0; color: var(--amp-accent); font: 600 13px var(--amp-font); cursor: pointer; }
+  @media (max-width: 1000px) { .covers { grid-template-columns: repeat(3, minmax(0, 1fr)); } .cols { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 720px) { .hero { gap: 14px; padding: 14px; } .hart-big { width: 88px; height: 88px; } .htitle { font-size: 20px; } .covers { display: flex; overflow-x: auto; } .covers li { flex: 0 0 132px; width: 132px; min-width: 0; } }
   .panel { background: var(--amp-panel); border: 1px solid var(--amp-line); border-radius: var(--amp-radius-lg); }
   .continue { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
   .cont { display: flex; align-items: center; gap: 14px; padding: 14px 16px; min-width: 0; }

@@ -9,6 +9,7 @@
   import { Icon } from '@amp/kit'
   import { call, EngineError } from '../../lib/engine'
   import { hostCommand, inApp } from '@amp/api'
+  import { isAndroidApp } from '../../lib/safe-area'
 
   interface Status { host: boolean, paired: boolean, address: string | null, name?: string, admin_set?: boolean, admin?: boolean }
   interface Found { name: string, address: string, fingerprint: string, version: string }
@@ -16,9 +17,12 @@
   interface Pos { seconds: number, duration: number }
   interface Req { id: string, song: string, from?: string }
   interface List { id: string, name: string }
-  let { say }: { say: (t: string) => void } = $props()
+  let { say, companion = $bindable('') }: { say: (t: string) => void, companion?: string } = $props()
 
   let status = $state<Status | null>(null)
+  $effect(() => {
+    companion = status && status.host !== status.paired && !isAndroidApp() ? (status.host ? 'host' : status.address || 'paired') : ''
+  })
   let found: Found[] = $state([])
   let looking = $state(false)
   let discoverMissing = $state(false)

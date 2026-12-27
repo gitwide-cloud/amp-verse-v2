@@ -2,7 +2,7 @@
 // DJ⚡Ai's plan and requests (dj.ai.plan, dj.ai.requests), and song details for what's on the decks.
 // Faders send at most every 40 ms; while a control is being moved, its value isn't overwritten by
 // announcements for half a second, so it doesn't jump back under the finger.
-import type { Deck, DeckState, State } from '@amp/api/dj'
+import type { Deck, DeckState, SideState, State } from '@amp/api/dj'
 import type { Plan, SongRequest } from '@amp/api/dj-ai'
 import type { Song } from '@amp/api/library'
 import { call, listen, EngineError } from './engine'
@@ -13,8 +13,10 @@ export type SourceKind = 'playlist' | 'smart' | 'crate'
 export interface Prefs { view: View, six: boolean, style: Style, playlist: string, sourceType?: SourceKind }
 const PREFS = 'amp.dj.prefs'
 const PADS = 'amp.dj.samplerPads'
+const VOLUME = 'amp.dj.samplerVolume'
+function readVolume(): number { try { const v = Number(localStorage.getItem(VOLUME)); return Number.isFinite(v) && localStorage.getItem(VOLUME) !== null ? Math.min(1, Math.max(0, v)) : 1 } catch { return 1 } }
 function readPrefs(): Prefs {
-  const base: Prefs = { view: 'simple', six: false, style: 'steady', playlist: '' }
+  const base: Prefs = { view: 'simple', six: true, style: 'steady', playlist: '' }
   try { return { ...base, ...JSON.parse(localStorage.getItem(PREFS) ?? '{}') } } catch { return base }
 }
 export type Fx = 'echo' | 'filter' | 'robot' | 'auto_tune' | 'reverb' | 'flanger' | 'lofi' | 'brake'
@@ -26,17 +28,23 @@ export const FX: { id: Fx, label: string, method: string }[] = [
   { id: 'lofi', label: 'Lo-fi', method: 'set_lofi' }, { id: 'brake', label: 'Brake', method: 'brake' },
 ]
 
-export interface SongInfo { id: string, title: string, artist: string, bpm: number | null, key: string | null, cueIn: number, cues: { number: number, label: string, kind: string, seconds: number }[] }
+export interface SongInfo { id: string, title: string, artist: string, bpm: number | null, key: string | null, cueIn: number, sections?: Song['cues'], cues: { number: number, label: string, kind: string, seconds: number }[] }
 export type Status = 'loading' | 'ready' | 'missing' | 'error'
 
 const HOLD_MS = 500
 const SEND_MS = 40
 
 function songInfo(s: Song): SongInfo {
+  const pads = [...s.cues]
+  let cueIn = s.preparation.cue_in
+  for (const [number, seconds, kind, label] of s.dj_pads ?? []) {
+    if (!number) cueIn = seconds
+    else if (!pads.some(c => c.number === number)) pads.push({ id: 'pad-' + number, number, seconds, kind, label })
+  }
   return {
     id: s.id, title: s.tags.title || s.title, artist: s.tags.artist ?? '', bpm: s.preparation.bpm, key: s.preparation.key,
-    cueIn: s.preparation.cue_in,
-    cues: s.cues.filter(c => c.number != null && c.number > 0 && c.number < 8)
+    cueIn, sections: pads,
+    cues: pads.filter(c => c.number != null && c.number > 0 && c.number < 8)
       .map(c => ({ number: c.number as number, label: c.label, kind: c.kind, seconds: c.seconds }))
       .sort((x, y) => x.number - y.number),
   }
@@ -89,6 +97,7 @@ class DjStore {
   start(): () => void {
     if (this.users++ === 0) {
       this.load()
+      if (this.sampleVolume !== 1) void call("dj", "sample_volume", { value: this.sampleVolume }).catch(() => {})
       this.stops.push(listen(['dj.decks'], a => this.apply(a.data as State)))
       this.stops.push(listen(['dj.ai.plan'], a => { this.plan = a.data as Plan; this.fetchSongs() }))
       this.stops.push(listen(['dj.ai.requests'], () => this.loadRequests()))
@@ -136,6 +145,7 @@ class DjStore {
   private wanted(): string[] {
     const ids = new Set<string>()
     for (const d of ['a', 'b'] as const) { const s = this.state?.[d].song; if (s) ids.add(s) }
+    for (const x of this.state?.side ?? []) if (x.deck.song) ids.add(x.deck.song)
     if (this.plan?.current) ids.add(this.plan.current)
     for (const t of this.plan?.next ?? []) ids.add(t.song)
     for (const r of this.requests) ids.add(r.song)
@@ -187,8 +197,52 @@ class DjStore {
 
   // Decks
   load_(deck: Deck, song: string) { return this.act('dj', 'load', { deck, song }) }
+  // Pro decks 3–6 (issue 360): played by hand next to DJ⚡Ai; Move hands one to deck A or B.
+  side(slot: number): SideState | null { return this.state?.side?.find(x => x.slot === slot) ?? null }
+  loadSide(slot: number, song: string) { return this.act('dj', 'side_load', { slot, song }, 'Couldn\'t load that on deck ' + slot + '.') }
+  sidePlayPause(slot: number) { return this.act('dj', this.side(slot)?.deck.playing ? 'side_pause' : 'side_play', { slot }) }
+  sideCue(slot: number) { return this.act('dj', 'side_cue', { slot, index: 0 }) }
+  sideFader(slot: number, value: number) { return this.act('dj', 'side_fader', { slot, value }) }
+  sideSync(slot: number) { return this.act('dj', 'side_sync', { slot }, 'Sync needs a song with a BPM here and on the playing deck.') }
+  sideLoop(slot: number, beats: number) { return this.act('dj', 'side_loop', { slot, beats }, 'That loop doesn\'t fit before the end of the song.') }
+  sideMove(slot: number, to: Deck) { return this.act('dj', 'side_move', { slot, to }, `Deck ${to.toUpperCase()} is playing. Move it when that deck stops.`) }
   playPause(deck: Deck) { const s = this.deck(deck); return this.act('dj', s?.playing ? 'pause' : 'play', { deck }) }
-  cue(deck: Deck, index: number) { return this.act('dj', 'cue', { deck, index }) }
+  cue(deck: Deck, index: number) {
+    const song = this.deck(deck)?.song
+    const seconds = song && index ? this.songs[song]?.cues.find(c => c.number === index)?.seconds : undefined
+    return this.act('dj', 'cue', { deck, index, song, seconds })
+  }
+  async addCue(id: string, number: number, seconds: number, label: string) {
+    await call('library', 'add_cue', { id, cues: { id: 'pad-' + number + '-' + Date.now(), number, seconds, label, kind: 'hot_cue' } })
+    this.songs[id] = songInfo(await call<Song>('library', 'song', { id }))
+  }
+  // Issue 360: loops and beat jumps on decks A and B, and the overview waveforms.
+  listening: Deck | null = $state(null)
+  async listen(deck: Deck | null) {
+    const next = this.listening === deck ? null : deck
+    if (await this.act('dj', 'listen', { deck: next }, 'Couldn\'t send that deck to the headphones.')) this.listening = next
+  }
+  loopOf(deck: Deck) { return this.state?.loops?.[deck === 'a' ? 0 : 1] ?? 0 }
+  loop(deck: Deck, beats: number) { return this.act('dj', 'loop', { deck, beats }, 'That loop doesn\'t fit before the end of the song, or the song has no BPM yet.') }
+  jump(deck: Deck, beats: number) { return this.act('dj', 'jump', { deck, beats }, 'Beat jumps need a song with a BPM.') }
+  energy: Record<string, number[]> = $state({})
+  waves: Record<string, number[]> = $state({})
+  private waveAsked = new Set<string>()
+  waveFor(deck: Deck | '3' | '4' | '5' | '6', song: string | null | undefined) {
+    if (!song) return null
+    // Read inside $derived: fetch outside it (a derived can't change state).
+    if (!this.waves[song] && !this.waveAsked.has(song)) {
+      this.waveAsked.add(song)
+      queueMicrotask(() => {
+        call<number[] | { peaks: number[], energy: number[] }>('dj', 'waveform', { deck, buckets: 200, with_energy: true }).then(w => {
+          const peaks = Array.isArray(w) ? w : w.peaks
+          this.energy[song] = Array.isArray(w) ? peaks : w.energy
+          this.waves[song] = peaks
+        }).catch(() => { this.waveAsked.delete(song) })
+      })
+    }
+    return this.waves[song]?.length ? this.waves[song] : null
+  }
   sync(deck: Deck) { return this.act('dj', 'sync', { deck }, 'Sync needs a song with a BPM on both decks.') }
   brake(deck: Deck) { return this.act('dj', 'brake', { deck, duration_ms: 1500 }) }
   keyLock(deck: Deck, on: boolean) { return this.act('dj', 'set_key_lock', { deck, on }) }
@@ -261,19 +315,32 @@ class DjStore {
     }
   }
 
-  // Sampler (8 pads, shared by both decks; sounds up to 30 s)
+  // Sampler: 3 banks of 8 pads, shared by both decks; sounds up to 30 s. The engine holds 8 sounds,
+  // one per slot, so a pad in another bank is loaded into its slot when it's hit.
+  bank = $state(0)
+  readonly BANKS = 3
+  private slots: (number | null)[] = Array(8).fill(null)
+  sampleVolume = $state(readVolume())
   async loadPad(pad: number, song: string, name: string) {
-    if (!(await this.act('dj', 'sample_load', { pad, song }, 'That sound is longer than 30 seconds, or couldn\'t be read.'))) return false
+    if (!(await this.act('dj', 'sample_load', { pad: pad % 8, song }, 'That sound is longer than 30 seconds, or couldn\'t be read.'))) return false
+    this.slots[pad % 8] = pad
+    while (this.pads.length <= pad) this.pads.push(null)
     this.pads[pad] = { song, name }
     try { localStorage.setItem(PADS, JSON.stringify(this.pads)) } catch { /* private mode */ }
     return true
   }
   async hitPad(pad: number) {
     const p = this.pads[pad]; if (!p) return
-    // After a restart the engine has forgotten the sound; load it again, then play.
-    if (!(await call('dj', 'sample_trigger', { pad }).then(() => true, () => false))) {
-      if (await this.loadPad(pad, p.song, p.name)) await this.act('dj', 'sample_trigger', { pad })
+    const slot = pad % 8
+    // Another bank's sound, or the engine forgot it after a restart: load it again, then play.
+    if (this.slots[slot] !== pad || !(await call('dj', 'sample_trigger', { pad: slot }).then(() => true, () => false))) {
+      if (await this.loadPad(pad, p.song, p.name)) await this.act('dj', 'sample_trigger', { pad: slot })
     }
+  }
+  async setSampleVolume(value: number) {
+    this.sampleVolume = Math.min(1, Math.max(0, value))
+    try { localStorage.setItem(VOLUME, String(this.sampleVolume)) } catch { /* private mode */ }
+    await call('dj', 'sample_volume', { value: this.sampleVolume }).catch(() => { /* older DJ engine: no sampler level */ })
   }
 
   /** "Mix now" while you mix: start the other deck and move the crossfader over 8 seconds. */
@@ -305,6 +372,9 @@ class DjStore {
   }
   stopAi() { return this.act('dj.ai', 'stop') }
   skip() { return this.act('dj.ai', 'skip', {}, 'Couldn\'t skip: DJ⚡Ai has nothing ready to mix in yet.') }
+  // Issue 360 Hold and Skip: stay on this song, or drop the song lined up next.
+  hold(on: boolean) { return this.act('dj.ai', 'hold', { on }) }
+  skipNext() { return this.act('dj.ai', 'skip_next', {}, 'There\'s no other song lined up to skip to.') }
   request(method: 'play_next' | 'mix_now' | 'remove_request', request: string) {
     return this.act('dj.ai', method, { request }).then(ok => { if (ok) this.loadRequests(); return ok })
   }
@@ -313,7 +383,7 @@ class DjStore {
 
 /** Put one held value back into a state from the engine. Keys: cross, a.fader, a.rate, a.eq.0, a.sweep. */
 function readPads(): ({ song: string, name: string } | null)[] {
-  try { const v = JSON.parse(localStorage.getItem(PADS) ?? '[]'); return Array.from({ length: 8 }, (_, i) => v[i] ?? null) } catch { return Array(8).fill(null) }
+  try { const v = JSON.parse(localStorage.getItem(PADS) ?? "[]"); return Array.from({ length: 24 }, (_, i) => v[i] ?? null) } catch { return Array(24).fill(null) }
 }
 
 /** Where a deck is in its song, from its cues: the section it's in and how long until the next. */

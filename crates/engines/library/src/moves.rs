@@ -721,6 +721,7 @@ impl LibraryEngine {
         loc.relative = e.to;
         loc.modified = path.metadata().ok().and_then(|m| m.modified().ok());
         self.index.docs[i] = search::document(track);
+        self.cache_track(i);
         self.shared_order = None;
         c.announce(
             "library.changed",

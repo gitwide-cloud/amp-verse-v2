@@ -117,8 +117,19 @@ async fn api_send(
     if window.label()==desktop_host::LAUNCHER {
         return desktop_host::launcher_api(&window,&core,envelope).await;
     }
-    if window.label() != "main" { return Err("Local API access denied.") }
+    // Mini, micro and toast player windows (issue 360) use the API too. They may add topics but
+    // never remove them, so closing one can't cut off the main window's announcements.
+    #[cfg(not(target_os="android"))]
+    let player = player_windows::KINDS.contains(&window.label());
+    #[cfg(target_os="android")]
+    let player = false;
+    if window.label() != "main" && !player { return Err("Local API access denied.") }
+    if player && matches!(envelope, Envelope::Unsubscribe { .. }) { return Ok(()) }
+    let reply_to = window.label().to_string();
     if let Some(req) = topics.receive(envelope)? {
+        if player && !amp_common::player_window_request(req.engine.as_str(), req.method.as_str()) {
+            return Err("This command is unavailable in the player window.");
+        }
         #[cfg(target_os="android")]
         if matches!((req.engine.as_str(),req.method.as_str()),
             ("player","set_queue"|"play"|"play_episode"|"play_file"|"next"|"previous")
@@ -135,10 +146,29 @@ async fn api_send(
             return window.emit("api",Envelope::Reply(reply)).map_err(|_| "Failed to deliver reply");
         }
         window
-            .emit_to("main","api", local_request(&core, req).await)
+            .emit_to(reply_to.as_str(),"api", local_request(&core, req).await)
             .map_err(|_| "Failed to deliver reply")?;
     }
     Ok(())
+}
+
+/// Keyboard media keys (play/pause, next, previous) go to the main window as `amp-thumb`,
+/// the same as the taskbar buttons.
+#[cfg(not(target_os = "android"))]
+fn media_keys() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    use tauri_plugin_global_shortcut::{Code, Shortcut, ShortcutState};
+    let keys = [Code::MediaPlayPause, Code::MediaTrackNext, Code::MediaTrackPrevious].map(|c| Shortcut::new(None, c));
+    let builder = tauri_plugin_global_shortcut::Builder::new().with_handler(|app, shortcut, event| {
+        if event.state != ShortcutState::Pressed { return }
+        let action = match shortcut.key {
+            Code::MediaTrackNext => "next",
+            Code::MediaTrackPrevious => "previous",
+            _ => "toggle",
+        };
+        let _ = app.emit_to("main", "amp-thumb", action);
+    });
+    // Another app may own the media keys; then they keep working there and we carry on without them.
+    builder.with_shortcuts(keys).unwrap_or_else(|_| tauri_plugin_global_shortcut::Builder::new()).build()
 }
 
 #[cfg_attr(target_os = "android", tauri::mobile_entry_point)]
@@ -148,16 +178,21 @@ pub fn run() {
     let builder =
         builder
             .plugin(tauri_plugin_dialog::init())
+            .plugin(media_keys())
             .manage(taskbar::Frames::default())
             .invoke_handler({
             let main: fn(tauri::ipc::Invoke<tauri::Wry>)->bool=tauri::generate_handler![
                 api_send, deliver_download, open_server_ui, opened::take_opened_file,
                 pick_folder, pick_source,
-                taskbar::set_taskbar_icon
+                taskbar::set_taskbar_icon,
+                player_windows::open_player_window, player_windows::close_player_window,
+                player_windows::show_song_toast, thumbbar::set_thumb_playing
             ];
             move |invoke:tauri::ipc::Invoke<tauri::Wry>| {
                 let label=invoke.message.webview_ref().label();
-                if label!="main" && !(label==desktop_host::LAUNCHER && invoke.message.command()=="api_send") {
+                let player_ok = player_windows::KINDS.contains(&label)
+                    && matches!(invoke.message.command(), "api_send" | "open_player_window" | "close_player_window");
+                if label!="main" && !player_ok && !(label==desktop_host::LAUNCHER && invoke.message.command()=="api_send") {
                     invoke.resolver.reject("Host commands are unavailable here.");
                     return true;
                 }
@@ -184,6 +219,8 @@ pub fn run() {
             tauri::async_runtime::block_on(mobile::register(app.handle(), &core))?;
             #[cfg(all(windows, target_arch = "x86_64"))]
             tauri::async_runtime::block_on(updates::register(app.handle(), &core))?;
+            #[cfg(windows)]
+            thumbbar::install(app.handle());
             let mut events = core.subscribe();
             app.manage(core);
             let handle = app.handle().clone();
@@ -196,6 +233,12 @@ pub fn run() {
                                 let _=handle.emit_to(desktop_host::LAUNCHER,"api",Envelope::Announcement(event.clone()));
                             }
                             if !handle.state::<Topics>().accepts(&event.topic){continue;}
+                            #[cfg(not(target_os="android"))]
+                            for label in player_windows::KINDS {
+                                if handle.get_webview_window(label).is_some() {
+                                    let _ = handle.emit_to(label, "api", Envelope::Announcement(event.clone()));
+                                }
+                            }
                             if handle.emit_to("main","api", Envelope::Announcement(event)).is_err() {
                                 break;
                             }

@@ -16,7 +16,12 @@ export type Crossfader = { value: number, };
 export type Preview = { song: string, };
 export type Device = { device_id: string, };
 export type Auto = { on: boolean, };
-export type Transition = { deck: Deck, at_seconds: number, duration: number, cue_seconds: number, };
+export type Transition = { deck: Deck, at_seconds: number, duration: number, cue_seconds: number, 
+/**
+ * Filter shape over the blend (issue 360 Filter block). Off by default.
+ */
+filter: TransitionFilter, };
+export type TransitionFilter = "off" | "low_pass" | "high_pass" | "sweep" | "echo_out";
 export type Pad = { pad: number, };
 export type Sample = { pad: number, song: string, };
 export type Filter = { deck: Deck, hz: number, } | { deck: Deck, filter: number, };
@@ -26,5 +31,30 @@ export type LoFi = { deck: Deck, bits: number, hold_frames: number, mix: number,
 export type Flanger = { deck: Deck, rate_hz: number, depth_ms: number, mix: number, };
 export type Reverb = { deck: Deck, decay_ms: number, mix: number, };
 export type Echo = { deck: Deck, delay_ms: number, feedback: number, mix: number, };
-export type DeckState = { song: string | null, stem_gains: Array<number>, playing: boolean, brake_remaining_ms: number, seconds: number, duration: number, bpm: number | null, rate: number, key_lock: boolean, eq: [number, number, number], fader: number, filter_hz: number, filter_high_pass: boolean, auto_tune_strength: number, auto_tune_key: string | null, robot_hz: number, robot_mix: number, flanger_rate_hz: number, flanger_depth_ms: number, flanger_mix: number, reverb_decay_ms: number, reverb_mix: number, echo_delay_ms: number, echo_feedback: number, echo_mix: number, lofi_bits: number, lofi_hold_frames: number, lofi_mix: number, };
-export type State = { a: DeckState, b: DeckState, manual: boolean, crossfader: number, scheduled: boolean, transitioning: boolean, };
+export type DeckState = { song: string | null, stem_gains: Array<number>, playing: boolean, brake_remaining_ms: number, seconds: number, duration: number, bpm: number | null, rate: number, key_lock: boolean, eq: [number, number, number], fader: number, filter_hz: number, filter_high_pass: boolean, auto_tune_strength: number, auto_tune_key: string | null, robot_hz: number, robot_mix: number, flanger_rate_hz: number, flanger_depth_ms: number, flanger_mix: number, reverb_decay_ms: number, reverb_mix: number, echo_delay_ms: number, echo_feedback: number, echo_mix: number, lofi_bits: number, lofi_hold_frames: number, lofi_mix: number, 
+/**
+ * Issue 360 meters: loudness after the channel fader, 0 to 1.
+ */
+level: number, };
+export type SideSlot = { slot: number, };
+export type SideLoad = { slot: number, song: string, };
+export type SideCue = { slot: number, index: number, };
+export type SideFader = { slot: number, value: number, };
+export type SideLoop = { slot: number, 
+/**
+ * 0 clears the loop; otherwise 1, 2, 4, 8 or 16 beats from where the deck is now.
+ */
+beats: number, };
+export type DeckLoop = { deck: Deck, beats: number, };
+export type DeckJump = { deck: Deck, beats: number, };
+export type SideMove = { slot: number, to: Deck, };
+export type SideState = { slot: number, deck: DeckState, 
+/**
+ * Loop length in beats, or 0 when not looping.
+ */
+loop_beats: number, };
+export type State = { a: DeckState, b: DeckState, side: Array<SideState>, 
+/**
+ * Loop length on decks A and B in beats, 0 when not looping.
+ */
+loops: [number, number], manual: boolean, crossfader: number, scheduled: boolean, transitioning: boolean, };

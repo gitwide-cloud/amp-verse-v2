@@ -114,6 +114,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             val code = when(status) {
                 "playing" -> State.STATE_PLAYING
                 "paused" -> State.STATE_PAUSED
+                "buffering" -> State.STATE_BUFFERING
                 else -> State.STATE_STOPPED
             }
             val steps = if(book) State.ACTION_REWIND or State.ACTION_FAST_FORWARD else State.ACTION_SKIP_TO_PREVIOUS or State.ACTION_SKIP_TO_NEXT
@@ -240,8 +241,8 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             "player.preparing" -> {
                 startup.begin()
                 handler.removeCallbacks(expire)
-                handler.postDelayed(expire, 60000L)
-                if (!wake.isHeld) wake.acquire()
+                handler.postDelayed(expire, PlaybackStart.idleDelayMs("stopped", true))
+                holdLocks()
                 return
             }
             "remote.state" -> return remote(this,data)
@@ -262,7 +263,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     position=(millis(chapter,"position")-chapterStart).coerceIn(0L,duration)
                 }
                 val previous=status
-                status=data.optString("state")
+                status=PlaybackStart.sessionState(data.optString("state"), data.optBoolean("advancing_stream"))
                 if (startup.awaitPlayback(status)) return
                 handler.removeCallbacks(expire)
                 if(status=="playing"){
@@ -271,8 +272,10 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                         transport(2,0,false)
                         return
                     }
-                    if(!wake.isHeld) wake.acquire()
-                    wifi?.let { if(!it.isHeld) it.acquire() }
+                    holdLocks()
+                } else if(status=="buffering") {
+                    holdLocks()
+                    handler.postDelayed(expire, PlaybackStart.idleDelayMs("stopped", true))
                 } else {
                     if (status != "stopped") releaseLocks()
                     if(status!="paused") interruption.cancel()
@@ -281,7 +284,10 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                     } else if(!interruption.pending()) {
                         abandon()
                     }
-                    if(!interruption.pending()) handler.postDelayed(expire, PlaybackStart.idleDelayMs(status))
+                    if(!interruption.pending()) {
+                        val delay = PlaybackStart.idleDelayMs(status, data.optBoolean("advancing_stream"))
+                        handler.postDelayed(expire, delay)
+                    }
                 }
             }
             "player.position" -> {
@@ -377,6 +383,10 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 if(status=="playing") transport(2,0,false)
             }
         }
+    }
+    private fun holdLocks(){
+        if(!wake.isHeld) wake.acquire()
+        wifi?.let { if(!it.isHeld) it.acquire() }
     }
     private fun releaseLocks(){
         if(wake.isHeld) wake.release()

@@ -168,7 +168,16 @@ fn merge(p: &mut Preparation, request: &Apply) -> Result<(), ApiError> {
                         return Err(bad());
                     }
                 }
-                "audio_id" | "audio_hash" => {
+                "sonic"
+                    if !value.as_array().is_some_and(|v| {
+                        v.len() == 12
+                            && v.iter()
+                                .all(|x| x.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n)))
+                    }) =>
+                {
+                    continue;
+                }
+                "audio_id" | "audio_hash" | "sonic" => {
                     p.extensions.insert(name.clone(), value.clone());
                 }
                 "energy" => {
@@ -508,6 +517,7 @@ impl LibraryEngine {
         let id = loc.id.clone();
         let state = state(&track.preparation);
         if moved {
+            self.cache_track(i);
             self.shared_order = None;
         } else {
             self.record_metadata(i, &previous_rating);
@@ -545,4 +555,33 @@ fn dj_preview_imported_fields_survive_genius_updates() {
     assert_eq!(p.bpm, Some(120.));
     assert_eq!(p.harmonic_key.as_deref(), Some("8A"));
     assert_eq!(p.manual_cues, original);
+}
+
+#[test]
+fn sonic_is_preserved_across_deep_and_invalid_updates() {
+    let mut p = Preparation::default();
+    let descriptor = [0.25; 12];
+    let update = |fields: Value| {
+        serde_json::from_value::<Apply>(json!({"id":"song","state":"done","fields":fields}))
+            .unwrap()
+    };
+    merge(
+        &mut p,
+        &update(json!({"sonic":{"source":"quick","value":descriptor}})),
+    )
+    .unwrap();
+    for value in [
+        json!([0.1]),
+        json!([-1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]),
+        Value::Null,
+    ] {
+        merge(
+            &mut p,
+            &update(json!({"sonic":{"value":value},"energy":{"value":5.5}})),
+        )
+        .unwrap();
+        assert_eq!(p.extensions["sonic"], json!(descriptor));
+        assert_eq!(p.extensions["genius"]["sonic"]["value"], json!(descriptor));
+        assert_eq!(p.extensions["energy"], json!(0.5));
+    }
 }

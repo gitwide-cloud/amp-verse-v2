@@ -176,3 +176,9 @@ export function hostCommand<T = unknown>(name: string, args: Record<string, unkn
   if (!nativeTransport()) return Promise.reject(new Error('Not in the desktop app'))
   return invoke<T>(name, args)
 }
+
+/** Listens for an event the desktop host sends (e.g. `amp-thumb` from taskbar buttons and media keys). No-op in a browser. */
+export async function hostEvent<T = unknown>(name: string, handler: (payload: T) => void): Promise<() => void> {
+  if (!nativeTransport()) return () => {}
+  return listen<T>(name, e => handler(e.payload))
+}

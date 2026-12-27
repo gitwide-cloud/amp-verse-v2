@@ -1,3 +1,4 @@
+use crate::engine::Format;
 use crate::provider::{Error, Result};
 use std::path::Path;
 mod local;
@@ -11,15 +12,15 @@ pub async fn convert(
     src: &Path,
     dst: &Path,
     bitrate: &str,
-    mp3: bool,
+    format: Format,
 ) -> Result<()> {
     #[cfg(not(target_os = "android"))]
-    if !program.as_os_str().is_empty() {
-        return external(program, src, dst, bitrate, mp3).await;
+    if !program.as_os_str().is_empty() && matches!(format, Format::Mp3 | Format::M4a) {
+        return external(program, src, dst, bitrate, matches!(format, Format::Mp3)).await;
     }
     #[cfg(target_os = "android")]
     let _ = program;
-    local::convert(src, dst, bitrate, mp3).await
+    local::convert(src, dst, bitrate, format).await
 }
 
 #[cfg(not(target_os = "android"))]

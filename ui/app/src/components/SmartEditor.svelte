@@ -6,18 +6,37 @@
     | { type: 'Number', field: string, min: number, max: number }
     | { type: 'Text', field: string, terms: string, exact: boolean }
     | { type: 'Flag', field: string, value: boolean }
-  export interface Smart { name: string, source: Source, filters: Filter[], sort: Sort, start: Start }
+  type StationKind = 'genre' | 'artist' | 'mood' | 'energy' | 'similar' | 'discovery' | 'custom'
+  type Mood = 'calm' | 'upbeat' | 'intense' | 'mellow'
+  interface Station { kind: StationKind, sources: Source[], seed?: string, terms?: string, mood?: Mood, sort: Sort, start: Start }
+  export interface Smart { name: string, source: Source, filters: Filter[], sort: Sort, start: Start, station?: Station }
 </script>
 
 <script lang="ts">
-  // Smart playlist editor: source → filters → sort → first song (issue 128). Picking each next song
-  // by energy is what makes it smart; it follows whichever vibe is playing, so it has none of its own.
+  import { untrack } from 'svelte'
   import { Dialog } from '@amp/kit'
   import { call } from '../lib/engine'
+  import { songInfos, type SongLabel } from '../lib/songs'
+
+  const presets: [StationKind, string][] = [
+    ['genre', 'Genre'], ['artist', 'Artist'], ['mood', 'Mood'], ['energy', 'Energy'],
+    ['similar', 'Similar-sounding music'], ['discovery', 'Personal discovery'], ['custom', 'Custom rules'],
+  ]
+  type List = { id: string, name: string, smart: boolean, kind?: string }
+  let options = $state<List[]>([])
+  let sources = $state<Source[]>([])
+  let kind = $state<StationKind>('custom')
+  let terms = $state('')
+  let mood = $state<Mood>('calm')
+  let seed = $state('')
+  let seedQuery = $state('')
+  let seedLabel = $state('')
+  let matches = $state<SongLabel[]>([])
+  let previewError = $state('')
 
   let { open, initial, editId = null, lists, onclose, onsaved }: {
     open: boolean, initial: Smart | null, editId?: string | null,
-    lists: { id: string, name: string, smart: boolean }[],
+    lists: List[],
     onclose: () => void, onsaved: (id: string) => void,
   } = $props()
 
@@ -56,22 +75,74 @@
 
   $effect(() => {
     if (!open) return
-    s = initial ? structuredClone($state.snapshot(initial)) as Smart : blank()
+    const value = initial ? structuredClone($state.snapshot(initial)) as Smart : blank()
+    const preset = value.station
+    if (preset) { value.sort = preset.sort; value.start = preset.start }
+    s = value
+    kind = preset?.kind ?? 'custom'
+    sources = preset?.sources.length ? preset.sources : [value.source]
+    terms = preset?.terms ?? ''
+    mood = preset?.mood ?? 'calm'
+    seed = preset?.seed ?? ''
+    seedQuery = ''
+    seedLabel = ''
     problem = ''
-    call<string[]>('library', 'folders', {}).then(f => (folders = f)).catch(() => (folders = []))
+    let active = true
+    options = untrack(() => lists)
+    call<List[]>('playlists', 'list').then(rows => { if (active) options = rows }).catch(() => {})
+    call<string[]>('library', 'folders', {}).then(f => { if (active) folders = f }).catch(() => { if (active) folders = [] })
+    return () => { active = false }
   })
+
+  $effect(() => {
+    const id = seed
+    if (!open || !id) return
+    let live = true
+    songInfos([id]).then(([song]) => { if (live) seedLabel = song?.title ?? 'Selected song' }).catch(() => {})
+    return () => { live = false }
+  })
+
+  $effect(() => {
+    const query = seedQuery.trim()
+    matches = []
+    if (!open || kind !== 'similar' || !query) return
+    let active = true
+    const timer = setTimeout(async () => {
+      try {
+        const page = await call<{ songs: SongLabel[] }>('library', 'songs', { query, offset: 0, limit: 12 })
+        if (active) matches = page.songs
+      } catch { if (active) problem = 'Could not look up songs. Try again.' }
+    }, 250)
+    return () => { active = false; clearTimeout(timer) }
+  })
+
+  const needsTerms = $derived(kind === 'genre' || kind === 'artist')
+  const valid = $derived((!needsTerms || terms.split(',').some(t => t.trim())) && (kind !== 'similar' || !!seed)
+    && (kind !== 'energy' || s.filters.some(f => f.field === 'Energy' && f.type === 'Number')))
+  function settings() {
+    const station: Station = {
+      kind, sources: $state.snapshot(sources), sort: s.sort, start: $state.snapshot(s.start),
+      ...(needsTerms ? { terms: terms.trim() } : {}),
+      ...(kind === 'mood' ? { mood } : {}),
+      ...(kind === 'similar' ? { seed } : {}),
+    }
+    return { source: station.sources[0], filters: $state.snapshot(s.filters), sort: s.sort, start: station.start, station }
+  }
 
   // Live count while editing.
   $effect(() => {
-    if (!open) return
-    const body = { source: $state.snapshot(s.source), filters: $state.snapshot(s.filters), sort: s.sort, limit: 50 }
+    previewError = ''
+    if (!open || !valid) { count = null; firstSongs = []; return }
+    const body = { ...settings(), limit: 50 }
+    let active = true
     const t = setTimeout(async () => {
       try {
         const r = await call<string[] | { total: number, song_ids: string[] }>('playlists', 'smart_preview', body)
+        if (!active) return
         if (Array.isArray(r)) { count = r.length; firstSongs = r } else { count = r.total; firstSongs = r.song_ids }
-      } catch { count = null; firstSongs = [] }
+      } catch { if (active) { count = null; firstSongs = []; previewError = 'Could not preview this station.' } }
     }, 300)
-    return () => clearTimeout(t)
+    return () => { active = false; clearTimeout(t) }
   })
 
   function addFilter(id: string) {
@@ -79,41 +150,83 @@
     s.filters.push(f.kind === 'number' ? { type: 'Number', field: id, min: f.min!, max: f.max! }
       : f.kind === 'text' ? { type: 'Text', field: id, terms: '', exact: false } : { type: 'Flag', field: id, value: true })
   }
-  const sourceKey = $derived(s.source.type === 'Playlist' ? 'p:' + s.source.id : s.source.type === 'Folder' ? 'f:' + s.source.path : 'all')
-  function setSource(k: string) {
-    s.source = k.startsWith('p:') ? { type: 'Playlist', id: k.slice(2) } : k.startsWith('f:') ? { type: 'Folder', path: k.slice(2) } : { type: 'All' }
+  function setKind(next: StationKind) {
+    kind = next
+    if (kind === 'energy' && !s.filters.some(f => f.field === 'Energy')) addFilter('Energy')
+  }
+  const sourceKey = (v: Source) => v.type === 'All' ? 'all' : v.type === 'Folder' ? 'f:' + v.path : (v.type === 'Crate' ? 'c:' : 'p:') + v.id
+  const sourceName = (v: Source) => v.type === 'All' ? 'Whole library' : v.type === 'Folder' ? v.path : v.type + ' · ' + (options.find(o => o.id === v.id)?.name ?? 'Unavailable')
+  function addSource(k: string) {
+    const v: Source = k === 'all' ? { type: 'All' } : k.startsWith('f:') ? { type: 'Folder', path: k.slice(2) }
+      : k.startsWith('c:') ? { type: 'Crate', id: k.slice(2) } : { type: 'Playlist', id: k.slice(2) }
+    sources = v.type === 'All' ? [v] : [...sources.filter(x => x.type !== 'All' && sourceKey(x) !== k), v]
+  }
+  function removeSource(index: number) {
+    sources.splice(index, 1)
+    if (!sources.length) sources = [{ type: 'All' }]
   }
   const startSong = $derived(s.start.type === 'Song' ? s.start.id : '')
 
   async function save() {
-    const name = s.name.trim(); if (!name) return
+    const name = s.name.trim(); if (!name || !valid) return
     busy = true; problem = ''
-    const body = { name, source: $state.snapshot(s.source), filters: $state.snapshot(s.filters), sort: s.sort, start: $state.snapshot(s.start) }
+    const body = { name, ...settings() }
     try {
       if (editId) {
-        try { await call('playlists', 'update_smart', { id: editId, ...body }); onsaved(editId) }
-        catch (e) { if (/unknown|not found|method/i.test((e as Error).message)) problem = 'Editing a smart playlist comes with the next Playlists update. You can make a new one for now.'; else throw e }
+        await call('playlists', 'update_smart', { id: editId, ...body }); onsaved(editId)
       } else {
         const r = await call<{ id: string }>('playlists', 'create_smart', body); onsaved(r.id)
       }
     } catch (e) {
       const m = (e as Error).message
-      problem = /not found/i.test(m) && !folders.length ? 'Add a music folder in Library first, then make a smart playlist.' : m
+      problem = /not found/i.test(m) && !folders.length ? 'Add a music folder in Library first, then make a station.' : m
     } finally { busy = false }
   }
 </script>
 
-<Dialog {open} title={editId ? 'Edit smart playlist' : 'New smart playlist'} {onclose}>
+<Dialog {open} title={editId ? 'Edit station' : 'New station'} {onclose}>
   <div class="ed">
     <label class="amp-help" for="sm-name">Name</label>
     <input id="sm-name" class="amp-field" bind:value={s.name} maxlength="120" placeholder="Friday night" />
 
+    <span class="amp-label">Station type</span>
+    <select class="amp-field" aria-label="Station type" value={kind} onchange={e => setKind(e.currentTarget.value as StationKind)}>
+      {#each presets as [id, label]}<option value={id}>{label}</option>{/each}
+    </select>
+    {#if needsTerms}
+      <label class="amp-help" for="station-terms">{kind === 'genre' ? 'Genres' : 'Artists'} separated by commas</label>
+      <input id="station-terms" class="amp-field" bind:value={terms} />
+    {:else if kind === 'mood'}
+      <select class="amp-field" aria-label="Mood" bind:value={mood}>
+        <option value="calm">Calm</option><option value="upbeat">Upbeat</option>
+        <option value="intense">Intense</option><option value="mellow">Mellow</option>
+      </select>
+    {:else if kind === 'similar'}
+      <label class="amp-help" for="station-song">{seed ? 'Similar to ' + (seedLabel || 'selected song') : 'Choose a song from your library'}</label>
+      <input id="station-song" class="amp-field" placeholder="Search titles and artists" bind:value={seedQuery} />
+      {#each matches as song (song.id)}
+        <button class="amp-btn small" onclick={() => { seed = song.id; seedLabel = song.title; seedQuery = '' }}>{song.title} · {song.artist ?? 'Unknown artist'}</button>
+      {/each}
+    {:else if kind === 'discovery'}
+      <p class="amp-help">Discover songs from the sources below.</p>
+    {/if}
+
     <span class="amp-label">1 · Take songs from</span>
-    <select class="amp-field" aria-label="Source" value={sourceKey} onchange={e => setSource(e.currentTarget.value)}>
-      <option value="all">All my music</option>
-      {#if lists.some(l => !l.smart && l.id !== editId)}<optgroup label="A playlist">
-        {#each lists.filter(l => !l.smart && l.id !== editId) as l (l.id)}<option value={'p:' + l.id}>{l.name}</option>{/each}
-      </optgroup>{/if}
+    {#each sources as item, i}
+      <div class="chosen"><span>{sourceName(item)}</span>
+        {#if item.type !== 'All'}<button class="amp-btn x" aria-label={'Remove ' + sourceName(item)} onclick={() => removeSource(i)}>×</button>{/if}
+      </div>
+    {/each}
+    <select class="amp-field" aria-label="Add source" value="" onchange={e => { addSource(e.currentTarget.value); e.currentTarget.value = '' }}>
+      <option value="" disabled>+ Add a source…</option>
+      <option value="all">Whole library</option>
+      {#each ['Playlist', 'Crate'] as group}
+        <optgroup label={group}>
+          {#each options.filter(l => !l.smart && l.id !== editId && (l.kind === 'crate') === (group === 'Crate')) as l (l.id)}
+            <option value={(group === 'Crate' ? 'c:' : 'p:') + l.id}>{l.name}</option>
+          {/each}
+        </optgroup>
+      {/each}
       {#if folders.length}<optgroup label="A folder">
         {#each folders as f (f)}<option value={'f:' + f}>{f}</option>{/each}
       </optgroup>{/if}
@@ -136,10 +249,10 @@
           </select>
         {/if}
         </div>
-        <button class="amp-btn x" aria-label="Remove {f.field} rule" onclick={() => s.filters.splice(i, 1)}>×</button>
+        <button class="amp-btn x" disabled={kind === 'energy' && f.field === 'Energy'} aria-label="Remove {f.field} rule" onclick={() => s.filters.splice(i, 1)}>×</button>
       </div>
     {:else}
-      <p class="amp-help">No rules: every song from the source.</p>
+      <p class="amp-help">No additional filters.</p>
     {/each}
     <select class="amp-field" aria-label="Add a rule" value="" onchange={e => { addFilter(e.currentTarget.value); e.currentTarget.value = '' }}>
       <option value="" disabled>+ Add a rule…</option>
@@ -158,14 +271,14 @@
       {#if startSong && !firstSongs.includes(startSong)}<option value={startSong}>The song you picked</option>{/if}
       {#each firstSongs as id, i (id)}<option value={id}>Song {i + 1} in the sorted list</option>{/each}
     </select>
-    <p class="amp-help">After the first song, each next song is picked by energy to fit the vibe that's on (Mix in Music, or DJ⚡Ai's Vibe), so changing the vibe steers it while it plays. Requests from Remote play first.</p>
+    <p class="amp-help">Choose a first song or let the station start at random.</p>
 
     <p class="count" role="status">{count === null ? '' : `${count.toLocaleString()} ${count === 1 ? 'song matches' : 'songs match'}`}</p>
-    {#if problem}<p class="amp-error">{problem}</p>{/if}
+    {#if problem || previewError}<p class="amp-error">{problem || previewError}</p>{/if}
   </div>
   {#snippet actions()}
     <button class="amp-btn" onclick={onclose}>Cancel</button>
-    <button class="amp-btn primary" disabled={busy || !s.name.trim()} onclick={save}>{editId ? 'Save' : 'Create'}</button>
+    <button class="amp-btn primary" disabled={busy || !valid || !s.name.trim()} onclick={save}>{editId ? 'Save' : 'Create'}</button>
   {/snippet}
 </Dialog>
 
@@ -174,6 +287,7 @@
   .amp-label { margin-top: 8px; }
   .amp-label small { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--amp-text-dim); margin-left: 6px; }
   .rule { display: grid; grid-template-columns: 1fr auto; grid-template-areas: 'name name' 'ctl x'; align-items: center; gap: 4px 6px; padding: 8px; border-radius: var(--amp-radius); background: var(--amp-raised-low); }
+  .chosen { display: flex; gap: 8px; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
   .fname { grid-area: name; font-size: 13px; color: var(--amp-text-soft); }
   .ctl { grid-area: ctl; display: flex; align-items: center; gap: 6px; min-width: 0; }
   .ctl > .amp-field:not(.num) { flex: 1; min-width: 0; }

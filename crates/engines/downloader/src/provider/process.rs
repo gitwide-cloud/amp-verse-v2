@@ -60,8 +60,22 @@ pub(crate) async fn call(provider: &Provider, request: Value) -> Result<Value> {
     if provider.direct() {
         return super::direct::describe(provider, &request);
     }
-    if cfg!(target_os = "android") {
-        return Err(fail(provider, "Android supports direct sources only."));
+    if provider.extractor() {
+        if !cfg!(target_os = "android")
+            || !provider.dir.as_os_str().is_empty()
+            || !matches!(
+                request["verb"].as_str(),
+                Some("inspect" | "resolve" | "fetch")
+            )
+            || !request["url"]
+                .as_str()
+                .and_then(|s| url::Url::parse(s).ok())
+                .is_some_and(|u| provider.accepts(&u))
+        {
+            return Err(fail(provider, "This link is outside the synced source."));
+        }
+    } else if cfg!(target_os = "android") || provider.dir.as_os_str().is_empty() {
+        return Err(fail(provider, "This source needs a mobile definition."));
     }
     #[cfg(test)]
     if request["verb"] == "ping" {
@@ -103,24 +117,45 @@ pub(crate) async fn call(provider: &Provider, request: Value) -> Result<Value> {
             _ => Err(fail(provider, "unknown fixture request")),
         };
     }
-    let (prog, args) = split(provider)?;
-
-    let mut command = Command::from(amp_process::command(&prog));
-    command.env_clear();
+    let mut command = if provider.extractor() {
+        let folder = |name| {
+            std::env::var_os(name)
+                .map(std::path::PathBuf::from)
+                .filter(|v| v.is_absolute())
+                .ok_or_else(|| fail(provider, "Update Android Downloader to use this source."))
+        };
+        let bin = folder("AMP_EXTRACTOR_BIN")?;
+        let home = folder("AMP_EXTRACTOR_HOME")?;
+        let mut process = Command::from(amp_process::command(bin.join("libpython.so")));
+        process
+            .env_clear()
+            .current_dir(&home)
+            .env("AMP_QJS", bin.join("libqjs.so"))
+            .env("LD_LIBRARY_PATH", home.join("usr/lib"))
+            .env("PYTHONHOME", home.join("usr"))
+            .env("SSL_CERT_FILE", home.join("usr/etc/tls/cert.pem"))
+            .env("TMPDIR", &home)
+            .env("HOME", &home)
+            .args(["-s", "-B", "extract.py"]);
+        process
+    } else {
+        let (prog, args) = split(provider)?;
+        let mut process = Command::from(amp_process::command(&prog));
+        process.env_clear().args(args).current_dir(&provider.dir);
+        process
+    };
     for name in ["SystemRoot", "TEMP", "TMP", "LANG", "SSL_CERT_FILE"] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
     }
     let mut child = command
-        .args(&args)
-        .current_dir(&provider.dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| fail(provider, format!("spawn {prog}: {e}")))?;
+        .map_err(|e| fail(provider, format!("Cannot start source: {e}")))?;
 
     let mut stdin = child
         .stdin
