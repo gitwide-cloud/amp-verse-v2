@@ -1,5 +1,16 @@
 import { test, expect } from '@playwright/test'
 
+test('phone can scroll Add-ons in both directions', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 420 })
+  await page.goto('http://127.0.0.1:18790/#/addons')
+  await expect(page.getByRole('tab', { name: /^Installed/ })).toBeVisible()
+  await page.mouse.move(180, 200)
+  await page.mouse.wheel(0, 600)
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+  await page.mouse.wheel(0, -600)
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+})
+
 // The add-on manager screen against a fresh profile. Changes nothing on disk.
 test('Manage add-ons: installed list with details, Browse, Updates, and a file is checked before installing', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/#/addons')
