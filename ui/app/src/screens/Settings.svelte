@@ -151,7 +151,7 @@
   .swatch { width: 22px; height: 22px; border-radius: 6px; flex: none; border: 1px solid var(--amp-border); }
   /* Swatches preview each skin's own colours, so they're fixed on purpose. */
   .swatch.system { background: linear-gradient(135deg, #0b0e13 50%, #f4f5f7 50%); }
-  .swatch.modern-black { background: linear-gradient(135deg, #0b0e13 60%, #22d3ee 60%); }
+  .swatch.modern-black { background: linear-gradient(135deg, #0b0c10 60%, #ff8a1f 60%); }
   .swatch.light { background: linear-gradient(135deg, #f4f5f7 60%, #0784a3 60%); }
   .swatch.classic { background: linear-gradient(#3a3a52, #1b1b25); box-shadow: inset 0 -6px 0 #000, inset 0 -7px 0 #00e000; }
   .swatch.material-dark { background: linear-gradient(135deg, #141218 60%, #d0bcff 60%); }
