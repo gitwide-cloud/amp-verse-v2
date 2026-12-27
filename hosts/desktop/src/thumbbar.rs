@@ -33,7 +33,7 @@ fn icon(on: impl Fn(i32, i32) -> bool) -> Option<HICON> {
             }
         }
     }
-    let mask = vec![0u8; 16 * 16 / 8];
+    let mask = [0u8; 16 * 16 / 8];
     unsafe {
         let hbm_color = CreateBitmap(16, 16, 1, 32, Some(color.as_ptr().cast()));
         let hbm_mask = CreateBitmap(16, 16, 1, 1, Some(mask.as_ptr().cast()));
@@ -57,11 +57,13 @@ fn tri_left(x: i32, y: i32, x1: i32) -> bool {
 }
 fn glyph(id: u32, playing: bool) -> Option<HICON> {
     match id {
-        PREV => icon(|x, y| (x >= 2 && x <= 3 && (3..=13).contains(&y)) || tri_left(x, y, 12)),
-        NEXT => icon(|x, y| (x >= 12 && x <= 13 && (3..=13).contains(&y)) || tri_right(x, y, 3)),
-        _ if playing => {
-            icon(|x, y| y >= 3 && y <= 12 && ((x >= 4 && x <= 6) || (x >= 9 && x <= 11)))
+        PREV => icon(|x, y| ((2..=3).contains(&x) && (3..=13).contains(&y)) || tri_left(x, y, 12)),
+        NEXT => {
+            icon(|x, y| ((12..=13).contains(&x) && (3..=13).contains(&y)) || tri_right(x, y, 3))
         }
+        _ if playing => icon(|x, y| {
+            (3..=12).contains(&y) && (((4..=6).contains(&x)) || ((9..=11).contains(&x)))
+        }),
         _ => icon(|x, y| tri_right(x, y, 4)),
     }
 }
