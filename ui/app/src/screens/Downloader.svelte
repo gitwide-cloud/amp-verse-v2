@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MeBadge from '../components/MeBadge.svelte'
   import '@fontsource/share-tech-mono/400.css'
   import '@fontsource/orbitron/900.css'
   import { DOWNLOADER_THEME, rainColumns } from '../lib/downloader-theme'
@@ -380,13 +381,13 @@
     <div class="titles">
       <div class="brand"><h1>Downloader</h1><span class="pix" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
         <span class="sys">&gt; SYS.ONLINE · QUEUE {finished} OF {jobs.length} DONE<span class="cur">_</span></span></div>
-      <p class="sub">Paste a playlist link. See what you already have, import the playlist, and download what's missing.</p>
     </div>
+    <MeBadge size={30} />
   </header>
 
   <div class="tabs" role="tablist" aria-label="Downloader">
-    <button role="tab" aria-selected={tab === 'link'} class:on={tab === 'link'} onclick={() => (tab = 'link')}>Playlist link</button>
-    <button role="tab" aria-selected={tab === 'wanted'} class:on={tab === 'wanted'} onclick={() => (tab = 'wanted')}>Wanted from Library{wanted?.length ? ` · ${wanted.length}` : ''}</button>
+    <button role="tab" aria-selected={tab === 'link'} class:on={tab === 'link'} onclick={() => (tab = 'link')}><span aria-hidden="true">⛓</span> Playlist link</button>
+    <button role="tab" aria-selected={tab === 'wanted'} class:on={tab === 'wanted'} onclick={() => (tab = 'wanted')}><span aria-hidden="true">≡</span> Wanted from Library{#if wanted?.length}<em class="cnt">{wanted.length}</em>{/if}</button>
   </div>
 
   {#if note && missingPermission}
@@ -526,7 +527,7 @@
 
       <aside class="side">
         <section class="panel" aria-labelledby="dls">
-          <h2 id="dls">Downloads</h2>
+          <h2 id="dls">&gt; Downloads</h2>
           <div class="kv"><span title="The audio the source fetches. The saved file can still be another format.">Stream</span><span class="fmts" role="group" aria-label="Audio stream to fetch">{#each STREAMS as [id, name]}<Chip selected={stream === id} onclick={() => (stream = id)}>{name}</Chip>{/each}</span></div>
           <div class="kv"><span title="The file type saved to your library.">Save as</span><span class="fmts">{#each FORMATS as [id, name]}<Chip selected={format === id} onclick={() => (format = id)}>{name}</Chip>{/each}</span></div>
           {#if inApp()}
@@ -680,6 +681,17 @@
 </Dialog>
 
 <style>
+  /* Issue 360 Downloader mockup, second pass: smaller title line, underline mono tabs, segmented options in a side column. */
+  .head { align-items: center; }
+  .head h1 { font-size: 40px !important; }
+  .tabs { gap: 0 !important; border-bottom: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 25%, transparent); }
+  .tabs button { border: 0 !important; border-radius: 0 !important; background: transparent !important; border-bottom: 2px solid transparent !important; height: 34px; padding: 0 14px !important; font-size: 12px !important; }
+  .tabs button.on { border-bottom-color: currentColor !important; }
+  .cnt { font-style: normal; margin-left: 6px; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font-size: 11px; }
+  .side h2 { font-family: var(--dl-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 1px; font-size: 14px !important; }
+  .fmts { display: inline-flex !important; flex-wrap: nowrap !important; gap: 0 !important; border: 1px solid currentColor; border-radius: 6px; overflow: hidden; }
+  .fmts :global(button) { border-radius: 0 !important; border: 0 !important; height: 28px !important; padding: 0 10px !important; text-transform: uppercase; font-size: 11px !important; letter-spacing: .5px; }
+  .kv { text-transform: uppercase; font-size: 11px; letter-spacing: .5px; }
   .choices { display: flex; flex-direction: column; gap: 8px; }
   .choice { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; text-align: left; border-radius: var(--amp-radius); border: 1px solid var(--amp-border); background: var(--amp-raised); color: var(--amp-text); font: inherit; cursor: pointer; }
   .choice:hover { border-color: var(--amp-accent); }

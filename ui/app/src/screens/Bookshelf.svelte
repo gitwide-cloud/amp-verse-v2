@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MeBadge from '../components/MeBadge.svelte'
   import '@fontsource/libre-baskerville/400.css'
   import '@fontsource/libre-baskerville/700.css'
   import Shelf from '../components/bookshelf/Shelf.svelte'
@@ -429,6 +430,7 @@
       <h1 class="lib">Bookshelf</h1>
       <SearchField bind:value={query} placeholder="Search books and spoken word" label="Search Bookshelf" />
       <button class="amp-btn primary" onclick={() => (adding = true)}>+ Add books</button>
+      <MeBadge size={30} withName />
     </header>
     {#if status === 'ready'}<ResumePlayback owner="bookshelf" title={id => books.find(b => b.id === id)?.title} />{/if}
     <div class="chips" role="tablist" aria-label="Show">
@@ -760,6 +762,7 @@
 </Dialog>
 
 <style>
+  .top :global(.search), .top > :global(label) { max-width: 360px; }
   .lib { font-family: 'Libre Baskerville', Georgia, serif; font-weight: 700; margin: 0; }
   h1.lib { font-size: 38px; margin-right: auto; }
   h2.lib { font-size: 20px; }
