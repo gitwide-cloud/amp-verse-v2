@@ -7,6 +7,86 @@ use std::sync::Mutex;
 pub(super) struct Cache(Option<Mutex<Connection>>);
 type Row = (data::Track, Location);
 
+// Sidecar edits do not change the audio timestamp. Inspect directory entries once
+// per changed metadata directory, never open the whole collection of audio files.
+fn refresh_edits(folder: &Path, stamp: u64, rows: &mut [Row]) {
+    use std::collections::HashMap;
+    use std::time::UNIX_EPOCH;
+    let tracks = folder.join("ampdj/tracks");
+    let mut by_path = HashMap::new();
+    let mut dirs = std::collections::HashSet::new();
+    for (i, (_, loc)) in rows.iter().enumerate() {
+        if loc.root != folder {
+            continue;
+        }
+        let mut name = loc.relative.as_os_str().to_owned();
+        name.push(".json");
+        let path = tracks.join(name);
+        if let Some(dir) = path.parent() {
+            dirs.insert(dir.to_owned());
+        }
+        by_path.insert(path, i);
+        if !loc.id.contains(['/', '\\']) {
+            by_path.insert(tracks.join("song-id").join(format!("{}.json", loc.id)), i);
+        }
+    }
+    dirs.insert(tracks.join("song-id"));
+    let recent = |metadata: &std::fs::Metadata| {
+        metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .is_some_and(|t| t.as_millis() >= u128::from(stamp))
+    };
+    for dir in dirs {
+        if !dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && recent(&m))
+        {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Some(&idx) = by_path.get(&entry.path()) else {
+                continue;
+            };
+            if !entry.metadata().is_ok_and(|m| m.is_file() && recent(&m)) {
+                continue;
+            }
+            let (track, loc) = &mut rows[idx];
+            let Ok(audio) = data::resolve(folder, &loc.relative) else {
+                continue;
+            };
+            let Ok(p) = data::preparation::load(&audio) else {
+                continue;
+            };
+            if data::song_registry::registered_id(&p).is_some_and(|id| id != loc.id) {
+                continue;
+            }
+            if let Some(title) = p
+                .extensions
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                track.title = title.to_owned();
+            }
+            loc.art = p
+                .extensions
+                .get("artwork_id")
+                .and_then(Value::as_str)
+                .and_then(|key| {
+                    let bytes = data::artwork::read(folder, key).ok()??;
+                    let url = thumbnail(bytes, 48).ok()?;
+                    Some(std::sync::Arc::from(url.as_str()?))
+                });
+            track.preparation = p;
+        }
+    }
+}
+
 impl Cache {
     fn open(dir: PathBuf) -> rusqlite::Result<Self> {
         let db = Connection::open(dir.join("music-index.sqlite"))?;
@@ -134,6 +214,26 @@ impl LibraryEngine {
                     missing.retain(|f| f != &folder);
                     self.last_scan = Some(self.last_scan.unwrap_or_default().max(stamp));
                     data::storage::register(&folder);
+                    let root = folder.clone();
+                    let refresh = tokio::task::spawn_blocking(move || {
+                        let mut rows = rows;
+                        refresh_edits(&root, stamp, &mut rows);
+                        rows
+                    });
+                    // A sleeping share must not hold up offline startup.
+                    let rows =
+                        match tokio::time::timeout(std::time::Duration::from_millis(200), refresh)
+                            .await
+                        {
+                            Ok(Ok(rows)) => rows,
+                            _ => match self.scan_cache.read(&folder) {
+                                Some((_, rows)) => rows,
+                                None => {
+                                    missing.push(folder);
+                                    continue;
+                                }
+                            },
+                        };
                     for (mut track, loc) in rows {
                         analysis::reconcile_loaded(&mut track.preparation);
                         self.overrides.overlay(&loc.id, &mut track);
