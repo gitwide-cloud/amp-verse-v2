@@ -127,6 +127,9 @@ async fn api_send(
     if player && matches!(envelope, Envelope::Unsubscribe { .. }) { return Ok(()) }
     let reply_to = window.label().to_string();
     if let Some(req) = topics.receive(envelope)? {
+        if player && !amp_common::player_window_request(req.engine.as_str(), req.method.as_str()) {
+            return Err("This command is unavailable in the player window.");
+        }
         #[cfg(target_os="android")]
         if matches!((req.engine.as_str(),req.method.as_str()),
             ("player","set_queue"|"play"|"play_episode"|"play_file"|"next"|"previous")

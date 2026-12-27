@@ -688,6 +688,7 @@ impl Client {
     async fn list(&mut self, c: &Ctx) -> R<V> {
         Self::pull(c).await?;
         let db = open(c)?;
+        mirror::install(&db)?;
         self.source = mirror::source(&db)?.unwrap_or_default();
         mirror::read(&db, &json!({}))
     }

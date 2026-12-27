@@ -221,6 +221,8 @@ async fn controls_takeover_preview_sampler_and_live_notifications() {
             "transition",
             json!({"deck":"b","at_seconds":0.9,"duration":0.1,"cue_seconds":0.}),
         ),
+        (false, "listen", json!({"deck":"b"})),
+        (false, "listen", json!({"deck":null})),
         (false, "set_crossfader", json!({"value":0.})),
         (
             false,
@@ -241,6 +243,11 @@ async fn controls_takeover_preview_sampler_and_live_notifications() {
             ),
             "{method}"
         );
+        if method == "listen" {
+            let m = dj.mixer.lock().unwrap();
+            assert!(!m.manual);
+            assert!(m.state().scheduled);
+        }
     }
     let view = dj
         .run(request(true, "state", json!({})), &ctx)

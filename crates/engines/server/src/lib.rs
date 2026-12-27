@@ -207,13 +207,17 @@ impl Server {
     }
     fn attach_catalog(&mut self, ctx: &Ctx, resume: bool) {
         let settings = ctx.settings().get();
-        let scope = self.peer.as_ref().filter(|_| !self.host).map(|peer| {
-            let pair = dj_identity(&peer.certificate, &peer.device);
-            dj_identity(
-                &pair,
-                settings["catalog_epoch"].as_str().unwrap_or_default(),
-            )
-        });
+        let scope = self
+            .peer
+            .as_ref()
+            .filter(|_| !self.host && settings["metadata_revoked"] != true)
+            .map(|peer| {
+                let pair = dj_identity(&peer.certificate, &peer.device);
+                dj_identity(
+                    &pair,
+                    settings["catalog_epoch"].as_str().unwrap_or_default(),
+                )
+            });
         // Invalidate startup retries on a new pairing, disconnect or role change.
         self.catalog_generation = std::sync::Arc::new(());
         self.mirror.scope = scope.clone();
@@ -223,7 +227,7 @@ impl Server {
         let generation = std::sync::Arc::downgrade(&self.catalog_generation);
         let params = if self.host {
             json!({"host":discovery::name(ctx)})
-        } else if self.peer.is_some() {
+        } else if scope.is_some() {
             json!({"name":settings["server_name"].as_str().unwrap_or("Server"),"scope":scope,"resume":resume})
         } else {
             json!({})
@@ -437,6 +441,7 @@ impl Server {
         mobile_key(&peer, Some(&key))?;
         s["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
         s["metadata_policy"] = Value::Null;
+        s["metadata_revoked"] = json!(false);
         s["peer"] = json!(peer);
         s["server_name"] = v["name"].clone();
         s["admin_set"] = v["admin_set"].clone();
@@ -1628,6 +1633,9 @@ impl Server {
                     return Err(denied());
                 }
                 self.admin_status = None;
+                let mut cfg = ctx.settings().get();
+                cfg["metadata_revoked"] = json!(false);
+                ctx.settings().set(cfg)?;
                 self.attach_catalog(ctx, false);
                 Ok(result)
             }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 
 #[derive(Default)]
 pub(super) struct Mirror {
-    scope: Option<String>,
+    pub(super) scope: Option<String>,
     job: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -288,9 +288,9 @@ impl Server {
             Err(e) if e.code == ErrorCode::Denied => {
                 let mut cfg = ctx.settings().get();
                 cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
-                self.mirror.scope = None;
-                self.refresh_metadata(ctx, true);
+                cfg["metadata_revoked"] = json!(true);
                 ctx.settings().set(cfg)?;
+                self.attach_catalog(ctx, false);
                 return Err(e);
             }
             other => other?,
@@ -300,6 +300,7 @@ impl Server {
         let changed = cfg["metadata_policy"].is_string() && cfg["metadata_policy"] != *policy;
         if cfg["metadata_policy"] != *policy || self.mirror.scope.is_none() {
             cfg["metadata_policy"] = policy.clone();
+            cfg["metadata_revoked"] = json!(false);
             if changed {
                 cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
             }

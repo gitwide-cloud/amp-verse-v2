@@ -47,6 +47,46 @@ fn setup() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
     let ctx = core.ctx("dj.ai".parse().unwrap(), dir.path().into());
     (dir, core, ctx)
 }
+#[tokio::test]
+async fn busy_hold_preserves_plan_and_skip_follows_the_planned_song() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    let planned = ai.next[0].song.clone();
+    ai.remaining.push_front("other".to_string());
+    let prior = ai.remaining.clone();
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"transitioning":true}),
+    );
+    assert!(
+        ai.run(&ctx, request("hold", json!({"on":true})))
+            .await
+            .is_err()
+    );
+    assert!(!ai.hold);
+    assert!(ai.run(&ctx, request("skip_next", json!({}))).await.is_err());
+    assert_eq!(ai.remaining, prior);
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"a":{"song":"a1","duration":120.0,"playing":true,"seconds":1.0},"b":{"playing":false}}),
+    );
+    ai.run(&ctx, request("skip_next", json!({}))).await.unwrap();
+    assert!(!ai.remaining.contains(&planned));
+    assert_eq!(ai.remaining.front().unwrap(), "other");
+    let before_request = ai.remaining.clone();
+    let entry = ai.run(&ctx, add()).await.unwrap();
+    ai.run(&ctx, request("play_next", json!({"request":entry["id"]})))
+        .await
+        .unwrap();
+    assert_eq!(ai.next[0].song, "hit");
+    ai.run(&ctx, request("skip_next", json!({}))).await.unwrap();
+    assert_eq!(ai.remaining, before_request);
+    assert!(ai.queue.pending.is_empty());
+}
+
 fn start() -> Request {
     request(
         "start",

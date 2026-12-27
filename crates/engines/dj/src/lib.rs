@@ -284,6 +284,8 @@ impl Dj {
         }
         self.headphones = None;
         self.preview_id = Some("default".into());
+        // A disconnected headphone route must never spill a private cue into the room.
+        *self.preview.lock().unwrap() = Voice::default();
         self.bus.shared.store(true, Ordering::Release);
     }
     fn refresh_outputs(&mut self, ctx: &Ctx) -> Result<Value, ApiError> {
@@ -519,6 +521,39 @@ impl Dj {
                 let Device { device_id } = parse(p)?;
                 self.open(device_id, method == "set_preview_output")?;
                 self.watch_routes(ctx);
+                return Ok(Value::Null);
+            }
+            "listen" => {
+                // Preview is independent of automation and never uses a shared master bus.
+                let i = match p.get("deck") {
+                    Some(Value::Null) => {
+                        *self.preview.lock().unwrap() = Voice::default();
+                        return Ok(Value::Null);
+                    }
+                    Some(deck) if deck == "a" => 0,
+                    Some(deck) if deck == "b" => 1,
+                    _ => return Err(bad()),
+                };
+                if self.headphones.as_ref().is_none_or(output::Output::failed) {
+                    self.open(
+                        self.phone_pin.clone().unwrap_or_else(|| "default".into()),
+                        true,
+                    )?;
+                    self.watch_routes(ctx);
+                }
+                if self.bus.shared.load(Ordering::Acquire) || self.headphones.is_none() {
+                    return Err(ApiError::new(
+                        ErrorCode::Failed,
+                        "Select a separate headphones output before listening to a deck.",
+                    ));
+                }
+                let m = self.mixer.lock().unwrap();
+                let v = &m.decks[i];
+                let mut cue = self.preview.lock().unwrap();
+                cue.load(v.audio.as_ref().ok_or_else(bad)?.clone());
+                cue.seek(v.pos.round());
+                cue.rate = v.rate;
+                cue.playing = true;
                 return Ok(Value::Null);
             }
             "preview" => {
@@ -768,26 +803,7 @@ impl Dj {
                     cue.playing = true;
                 }
             }
-            "listen" => {
-                // Issue 360 headphones CUE: hear deck A or B on the headphones output from where it is
-                // now, at its tempo, without the room hearing it. Null turns it off.
-                let mut cue = self.preview.lock().unwrap();
-                match p["deck"].as_str() {
-                    None => cue.playing = false,
-                    Some(d) => {
-                        let i = match d {
-                            "a" => 0,
-                            "b" => 1,
-                            _ => return Err(bad()),
-                        };
-                        let v = &m.decks[i];
-                        cue.load(v.audio.as_ref().ok_or_else(bad)?.clone());
-                        cue.seek(v.pos.round());
-                        cue.rate = v.rate;
-                        cue.playing = true;
-                    }
-                }
-            }
+
             "sync" => {
                 let i = parse::<SelectDeck>(p)?.deck as usize;
                 let reference = &m.decks[1 - i];

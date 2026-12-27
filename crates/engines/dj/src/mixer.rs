@@ -14,7 +14,7 @@ pub fn peaks(samples: &[f32], buckets: usize) -> Vec<f32> {
     let per = samples.len().div_ceil(buckets).max(2);
     samples
         .chunks(per)
-        .map(|c| (c.iter().fold(0f32, |m, x| m.max(x.abs())) * 100.).round() / 100.)
+        .map(|c| (c.iter().fold(0f32, |m, x| m.max(x.abs().min(1.))) * 100.).round() / 100.)
         .collect()
 }
 #[derive(Clone)]
@@ -645,5 +645,6 @@ mod peak_tests {
     fn peaks_split_the_song_into_buckets() {
         let s: Vec<f32> = (0..800).map(|i| if i < 400 { 0.5 } else { -1. }).collect();
         assert_eq!(super::peaks(&s, 4), vec![0.5, 0.5, 1., 1.]);
+        assert_eq!(super::peaks(&[-1.5, 2.], 16), vec![1.]);
     }
 }

@@ -365,6 +365,7 @@ impl PageIndex {
         &mut self,
         ctx: &Ctx,
         params: ShareCatalog,
+        scope: &str,
     ) -> Result<Value, ApiError> {
         let source = source(ctx).await?;
         if ctx
@@ -375,14 +376,22 @@ impl PageIndex {
         {
             return Err(ratings::denied());
         }
+        let path = ctx.data_dir().join(format!("catalog-{source}.json"));
+        // A profile can change without changing the paired server or the filename.
+        if path.try_exists().map_err(|_| failed())? {
+            let matches = overlay(&path).and_then(|db| {
+                db.query_row("SELECT 1 FROM mirror WHERE scope=?1", [scope], |_| Ok(()))
+                    .ok()
+            });
+            if matches.is_none() {
+                return Err(ratings::denied());
+            }
+        }
         if self.source != source {
             self.positions.clear();
             self.source = source;
         }
-        self.page(
-            &ctx.data_dir().join(format!("catalog-{}.json", self.source)),
-            params,
-        )
+        self.page(&path, params)
     }
 
     fn page(&mut self, path: &Path, params: ShareCatalog) -> Result<Value, ApiError> {

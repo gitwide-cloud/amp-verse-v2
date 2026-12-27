@@ -983,6 +983,19 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
     assert_eq!(e.stats()["devices"], 2);
     assert_eq!(e.stats()["songs"], 1);
     let cached = call(&mut e, &c, "cached_catalog", json!({"offset":0})).await;
+    let wrong_profile = e
+        .cached_pages
+        .read(
+            &c,
+            ShareCatalog {
+                digest: None,
+                offset: 0,
+                revision: None,
+            },
+            "different-viewer",
+        )
+        .await;
+    assert_eq!(wrong_profile.unwrap_err().code, ErrorCode::Denied);
     let tracks: Vec<CatalogTrack> = parse(cached["songs"].clone()).unwrap();
     let digest = catalog::digest(&tracks).unwrap();
     let reuse = |tag: &str| {
@@ -1027,7 +1040,8 @@ async fn cached_catalog_survives_restart_and_incomplete_sync() {
                     digest: None,
                     offset: 0,
                     revision: None
-                }
+                },
+                "",
             )
             .await
             .unwrap_err()

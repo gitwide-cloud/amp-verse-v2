@@ -921,7 +921,11 @@ impl LibraryEngine {
                 ErrorCode::Denied,
                 "Catalog access was denied.",
             )),
-            "cached_catalog" => self.cached_pages.read(ctx, parse(p)?).await,
+            "cached_catalog" => {
+                self.cached_pages
+                    .read(ctx, parse(p)?, &self.catalog_scope)
+                    .await
+            }
             "add_folder" => {
                 let AddFolder { path, scan } = parse(p)?;
                 if !Path::new(&path).is_absolute() {

@@ -269,6 +269,31 @@ impl Topics {
     }
 }
 
+/// Secondary player windows only need transport, metadata, and their Likes playlist.
+pub fn player_window_request(engine: &str, method: &str) -> bool {
+    matches!(
+        (engine, method),
+        (
+            "player",
+            "state"
+                | "position"
+                | "queue"
+                | "settings"
+                | "play"
+                | "pause"
+                | "next"
+                | "previous"
+                | "seek"
+                | "set_volume"
+                | "set_repeat"
+                | "set_shuffle"
+        ) | (
+            "library",
+            "song" | "artwork" | "songs_by_ids" | "likes" | "set_like"
+        ) | ("playlists", "list" | "get" | "create" | "add" | "remove")
+    )
+}
+
 pub async fn local_request(core: &Core, req: amp_api::Request) -> Envelope {
     Envelope::Reply(core.request(req, Origin::LocalUi).await)
 }
@@ -276,6 +301,20 @@ pub async fn local_request(core: &Core, req: amp_api::Request) -> Envelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn secondary_player_windows_cannot_manage_hosts_or_open_files() {
+        assert!(player_window_request("player", "play"));
+        assert!(player_window_request("library", "artwork"));
+        for (engine, method) in [
+            ("server", "set_role"),
+            ("addons", "install"),
+            ("player", "play_file"),
+            ("library", "add_folder"),
+            ("playlists", "delete"),
+        ] {
+            assert!(!player_window_request(engine, method));
+        }
+    }
     #[test]
     fn subscriptions_are_per_connection() {
         let topics = Topics::default();

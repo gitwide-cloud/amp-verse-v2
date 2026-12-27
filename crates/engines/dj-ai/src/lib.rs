@@ -733,21 +733,50 @@ impl DjAi {
             "filter" => Ok(json!({"filter":self.filter.as_deref().unwrap_or("off")})),
             "hold" => {
                 let on = req.params["on"].as_bool().ok_or_else(bad)?;
+                let previous = self.hold;
                 self.hold = on;
-                if self.current.is_some() && !self.manual {
-                    self.schedule(ctx, false).await?;
+                if self.current.is_some()
+                    && !self.manual
+                    && let Err(error) = self.schedule(ctx, false).await
+                {
+                    if self.current.is_some() {
+                        self.hold = previous;
+                    }
+                    return Err(error);
                 }
                 self.announce(ctx);
                 Ok(json!({"hold":on}))
             }
             "skip_next" => {
                 // Drop the song lined up next and plan the one after it.
-                if self.current.is_none() || self.remaining.is_empty() {
+                self.check_session(ctx).await?;
+                if self.current.is_none() || self.manual || self.hold {
                     return Err(bad());
                 }
-                self.remaining.pop_front();
-                if !self.manual {
-                    self.schedule(ctx, false).await?;
+                let lined_up = self.next.first().ok_or_else(bad)?;
+                if let Some(id) = &lined_up.request {
+                    let mut queue = self.queue.clone();
+                    queue.remove(id);
+                    queue.save(ctx)?;
+                    let previous = std::mem::replace(&mut self.queue, queue);
+                    if let Err(error) = self.schedule(ctx, false).await {
+                        self.queue = previous;
+                        self.queue.save(ctx)?;
+                        return Err(error);
+                    }
+                    return Ok(Value::Null);
+                }
+                let pos = self
+                    .remaining
+                    .iter()
+                    .position(|song| *song == lined_up.song)
+                    .ok_or_else(bad)?;
+                let skipped = self.remaining.remove(pos).ok_or_else(bad)?;
+                if let Err(error) = self.schedule(ctx, false).await {
+                    if self.current.is_some() || self.suspended.is_some() {
+                        self.remaining.insert(pos, skipped);
+                    }
+                    return Err(error);
                 }
                 self.announce(ctx);
                 Ok(Value::Null)

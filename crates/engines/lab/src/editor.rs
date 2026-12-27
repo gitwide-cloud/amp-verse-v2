@@ -329,16 +329,19 @@ fn preview(dir: &Path, params: ProjectRead) -> Result<Value, ApiError> {
 }
 fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
     let mut edit = open(dir, params.project)?;
-    match (params.start_frame, params.end_frame) {
-        (None, None) => {}
-        (Some(from), Some(to)) if to > from => {
+    // Validate before window arithmetic, including clips restored from disk.
+    let total = validate(dir, &edit.clips)?;
+    let end = match (params.start_frame, params.end_frame) {
+        (None, None) => total,
+        (Some(from), Some(to)) if to > from && to <= total => {
             edit.clips = window(&edit.clips, from, to);
             if edit.clips.is_empty() {
                 return Err(bad());
             }
+            to - from
         }
         _ => return Err(bad()),
-    }
+    };
     let clips = &edit.clips;
     let mut process = processor(params.fx.unwrap_or_default())?;
     let mut tune = amp_lab_dsp::AutoTune::default();
@@ -356,7 +359,6 @@ fn render(dir: &Path, params: Render) -> Result<Value, ApiError> {
             .set_lofi(l.bits, l.hold_frames.try_into().map_err(|_| bad())?, 1.)
             .map_err(|_| bad())?;
     }
-    let end = validate(dir, clips)?;
     if end == 0 {
         return Err(bad());
     }
