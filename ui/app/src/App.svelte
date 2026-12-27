@@ -8,6 +8,8 @@
   import Bookshelf from './screens/Bookshelf.svelte'
   import Settings from './screens/Settings.svelte'
   import Dj from './screens/Dj.svelte'
+  import SyncLine from './components/SyncLine.svelte'
+  import MeBadge from './components/MeBadge.svelte'
   import { dj } from './lib/dj.svelte'
   import Addons from './screens/Addons.svelte'
   import Cast from './screens/Cast.svelte'
@@ -116,10 +118,10 @@
   <div class="shell">
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
-        <Logo title={here.title} size={22} />
+        <Logo size={22} />
         <svg class="chevron" class:open={menuOpen} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
-      <span class="here">{here.name}</span>
+      <span class="here"><MeBadge size={34} /></span>
       <CastButton />
     </header>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
@@ -135,7 +137,7 @@
       </div>
     {/if}
     <nav id="main-nav" data-part="nav" aria-label="AMP Verse" class:open={menuOpen} class:folded>
-      <div class="brand" data-part="logo"><Logo title={here.title} />
+      <div class="brand" data-part="logo"><Logo />
         <button class="fold" aria-controls="main-nav" aria-expanded="true" aria-label="Hide menu" title="Hide menu" onclick={toggleFold}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
         </button>
@@ -145,6 +147,8 @@
       {#each addons as item (item.key ?? item.id)}{@render link(item)}{/each}
       {@render link(catalog.addons, true)}
       <span class="spacer"></span>
+      <span class="navline"></span>
+      <SyncLine />
       {@render link(catalog.settings)}
     </nav>
 
@@ -193,6 +197,7 @@
   /* Room for the phone's status bar: the app draws edge to edge on Android (see lib/safe-area.ts). */
   .app { --amp-safe-top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); --amp-safe-bottom: var(--amp-user-safe-bottom, max(env(safe-area-inset-bottom, 0px), var(--amp-host-safe-bottom, 0px))); min-height: 100vh; display: flex; flex-direction: column; background: var(--amp-bg); }
   .shell { flex: 1; display: flex; flex-wrap: wrap; align-items: stretch; }
+  .navline { height: 1px; background: var(--amp-line); margin: 8px 6px; }
   nav {
     flex: 0 0 220px; background: var(--amp-panel); padding: calc(20px + var(--amp-safe-top)) 14px 20px;
     display: flex; flex-direction: column; gap: 3px; position: sticky; top: 0; align-self: flex-start;

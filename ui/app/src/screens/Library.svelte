@@ -4,8 +4,8 @@
 
   // Column headers explain themselves: hover on desktop, the ? button everywhere.
   const COLS = [
-    { name: 'Skip', short: 'Skip', about: 'On = left out of Play all and Shuffle. It still plays when you pick it.' },
-    { name: 'Location', short: 'On', about: 'Which devices have the file: PC, phone, your server.' },
+    { name: '♥', short: '♥', about: 'Songs you like. Skipping a song is in its ☰ menu.' },
+    { name: 'On', short: 'On', about: 'Which devices have the file: PC, phone, your server.' },
     { name: 'BPM', short: 'BPM', about: 'Beats per minute, from analysis.' },
     { name: 'Key', short: 'Key', about: 'Musical key in Camelot notation (like 8A), for mixing songs that sound good together.' },
     { name: 'Energy', short: 'Energy', about: 'How intense the song feels, 1 to 10, from analysis.' },
@@ -17,8 +17,8 @@
 
 <script lang="ts">
   import AnalysisMark from '../components/AnalysisMark.svelte'
-  import SkipSwitch from '../components/SkipSwitch.svelte'
   import { onMount, untrack } from 'svelte'
+  import { libSearch } from '../lib/lib-search.svelte'
   import { Chip, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
   import { hostCommand, inApp } from '@amp/api'
@@ -27,6 +27,7 @@
   import { call, listen, EngineError } from '../lib/engine'
   import { player } from '../lib/player.svelte'
   import { skips } from '../lib/skips.svelte'
+  import { likes } from '../lib/likes.svelte'
   import PlayAllBar from '../components/PlayAllBar.svelte'
   import MiniEditor from '../components/library/MiniEditor.svelte'
   import Energy5 from '../components/library/Energy5.svelte'
@@ -53,7 +54,6 @@
   let { source = engine, onstats }: Props = $props()
 
   const PAGE = 150
-  let query = $state('')
   let device = $state('All devices')
   let songs: SongRow[] = $state((remembered?.songs as SongRow[]) ?? [])
   let total = $state(remembered?.total ?? 0)
@@ -120,11 +120,11 @@
     const mine = ++ticket
     replacing = true
     try {
-      const page = await source.songs({ query, offset: 0, limit: PAGE, ...filterParams() })
+      const page = await source.songs({ query: libSearch.q, offset: 0, limit: PAGE, ...filterParams() })
       if (mine !== ticket) return
       songs = page.songs; nextOffset = songs.length; total = songs.length ? page.total : 0
       didYouMean = page.did_you_mean ?? null; status = 'ready'
-      if (!query && !filtersOn) remembered = { songs: page.songs, total, stats }
+      if (!libSearch.q && !filtersOn) remembered = { songs: page.songs, total, stats }
     } catch (e) {
       if (mine !== ticket) return
       if (e instanceof EngineError && e.missing) status = 'missing'
@@ -136,7 +136,7 @@
     if (replacing || loadingMore || status !== 'ready' || nextOffset >= total) return
     const mine = ticket; loadingMore = true
     try {
-      const page = await source.songs({ query, offset: nextOffset, limit: PAGE, ...filterParams() })
+      const page = await source.songs({ query: libSearch.q, offset: nextOffset, limit: PAGE, ...filterParams() })
       if (mine !== ticket) return
       const have = new Set(songs.map(x => x.id))
       songs = [...songs, ...page.songs.filter(x => !have.has(x.id))]
@@ -152,11 +152,11 @@
   }
   // Bulk actions need every matching ID, but only scrolling should add rows to the DOM.
   async function matchingIds() {
-    const params = { query, ...filterParams() }
+    const params = { query: libSearch.q, ...filterParams() }
     const ids = new Set<string>()
     for (let offset = 0; ; ) {
       const page = await source.songs({ ...params, offset, limit: 1000 })
-      if (JSON.stringify(params) !== JSON.stringify({ query, ...filterParams() })) throw new Error('The filters changed. Try again.')
+      if (JSON.stringify(params) !== JSON.stringify({ query: libSearch.q, ...filterParams() })) throw new Error('The filters changed. Try again.')
       for (const song of page.songs) if (matchesFilters(song)) ids.add(song.id)
       offset += page.songs.length
       if (!page.songs.length || offset >= page.total) return [...ids]
@@ -178,7 +178,7 @@
 
   let first = true
   $effect(() => {
-    query
+    libSearch.q
     if (first) { first = false; untrack(() => void load()); return }
     const typing = setTimeout(load, 180)
     return () => clearTimeout(typing)
@@ -209,10 +209,10 @@
           pendingReload = true; reset ||= replace; return
         }
         // A changed song can enter or leave a filtered result, shifting every offset.
-        if (replace || nextOffset <= PAGE || (changed.size && (query || filtersOn))) await load()
+        if (replace || nextOffset <= PAGE || (changed.size && (libSearch.q || filtersOn))) await load()
         else {
           const mine = ticket
-          const page = await source.songs({ query, offset: 0, limit: 1, ...filterParams() })
+          const page = await source.songs({ query: libSearch.q, offset: 0, limit: 1, ...filterParams() })
           if (mine !== ticket) return
           total = page.total
           const ids = songs.filter(s => changed.has(s.id)).map(s => s.id)
@@ -225,7 +225,7 @@
             const patch = new Map(rows.songs.map(toRow).map(row => [row.id, row] as const))
             songs = songs.map(row => patch.get(row.id) ?? row)
           }
-          if (!query && !filtersOn && ids.length) remembered = { songs: songs.slice(0, PAGE), total, stats }
+          if (!libSearch.q && !filtersOn && ids.length) remembered = { songs: songs.slice(0, PAGE), total, stats }
         }
       } catch {
         // Preserve invalidations for the next event without polling a disconnected server.
@@ -477,13 +477,12 @@
 
 <main>
   <div class="bar">
-    <SearchField bind:value={query} placeholder="Search songs, artists, playlists" label="Search the library" />
     <span class="filter-btn"><IconButton icon="filter" label={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'} tone={filtersOn ? 'accent' : 'raised'} onclick={() => (filterOpen = true)} />{#if filtersOn}<span class="fcount" aria-hidden="true">{filtersOn}</span>{/if}</span>
     <MenuButton label="Add music and import" title="Add music" subtitle="To the library on every device"
       swatch="var(--amp-accent)" items={addItems} />
   </div>
 
-  {#if devices.length > 2 || device !== 'All devices'}
+  {#if devices.length > 1 || device !== 'All devices'}
     <div class="chips" role="group" aria-label="Song location">
       {#each devices as d (d)}
         <Chip selected={device === d} onclick={() => setFilter({ device: d })}>{d}</Chip>
@@ -512,13 +511,13 @@
     {#if android && kept.size}
       <button class="amp-btn" style="min-height:48px" onclick={() => previewFiles([...kept], 'Offline music')}>Free up space…</button>
     {/if}
-    {#if stats.songs}<PlayAllBar {query} getIds={matchingIds} onerror={say} />
+    {#if stats.songs}<PlayAllBar query={libSearch.q} getIds={matchingIds} onerror={say} />
       {#if !picking}<div class="bulk"><button class="amp-btn small" onclick={() => startPicking()}>Select songs…</button>
         <span class="dim">Skip, add to a playlist or analyse many songs at once. Tip: right-click or long-press a song.</span></div>{/if}
     {/if}
   {/if}
 
-  {#if didYouMean && query}
+  {#if didYouMean && libSearch.q}
     <div class="summary">Showing results for <b class="accent">{didYouMean}</b></div>
   {/if}
 
@@ -527,9 +526,9 @@
   {:else if status === 'error'}
     <div class="empty error"><b>Couldn't load the library.</b><span>{problem}</span><button onclick={load}>Try again</button></div>
   {:else if status === 'ready' && !shown.length && nextOffset >= total}
-    <div class="empty"><b>{query ? `Nothing matches “${query}”.` : 'No music yet.'}</b>
-      <span>{query ? 'Try a shorter search.' : setupShown ? 'Use Add a music folder above to start.' : 'Point AMP Verse at the folder where your music lives.'}</span>
-      {#if !query && !setupShown}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
+    <div class="empty"><b>{libSearch.q ? `Nothing matches “${libSearch.q}”.` : 'No music yet.'}</b>
+      <span>{libSearch.q ? 'Try a shorter search.' : setupShown ? 'Use Add a music folder above to start.' : 'Point AMP Verse at the folder where your music lives.'}</span>
+      {#if !libSearch.q && !setupShown}<button class="amp-btn primary" onclick={() => (addingFolder = true)}>+ Add music folder</button>{/if}</div>
   {:else}
     <div class="table-wrap" aria-busy={status === 'loading'}>
       <table data-part="song-table">
@@ -550,8 +549,8 @@
                   <div><div class="title">{s.title}</div><div class="artist">{s.artist}{#if badges.has(s.id)}<span class="xfer"> · Backed up</span>{/if}{#if getting[s.id]}<span class="xfer"> · Saving {pctOf(s.id)}%</span>{:else if kept.has(s.id)}<span class="xfer"> · On this device</span>{:else if s.id in sending}<span class="xfer"> · Sending {sending[s.id]}%</span>{/if}</div></div>
                 </div>
               </td>
-              <td class="skipcol">
-                <SkipSwitch id={s.id} title={s.title} />
+              <td class="likecol" onclick={e => e.stopPropagation()}>
+                <button class="like" class:on={likes.has(s.id)} aria-pressed={likes.has(s.id)} aria-label="{likes.has(s.id) ? 'Unlike' : 'Like'} {s.title}" onclick={() => likes.toggle(s.id)}>♥</button>
               </td>
               <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
               <td class="soft">{s.bpm ? Math.round(s.bpm) : '—'}</td>
@@ -699,6 +698,8 @@
 </Dialog>
 
 <style>
+  .like { width: 28px; height: 28px; border: 0; background: none; color: var(--amp-edge-strong); font-size: 16px; cursor: pointer; padding: 0; }
+  .like.on { color: var(--amp-accent-pink); }
   main { flex: 999 1 560px; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; }
   .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   .filter-btn { position: relative; display: inline-flex; }

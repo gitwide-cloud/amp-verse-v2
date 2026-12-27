@@ -1339,6 +1339,7 @@
     "--amp-accent",
     "--amp-accent-cyan",
     "--amp-accent-green",
+    "--amp-accent-pink",
     "--amp-accent-violet",
     "--amp-accent-yellow",
     "--amp-bg",
@@ -1354,10 +1355,13 @@
     "--amp-ease-in",
     "--amp-ease-in-out",
     "--amp-ease-out",
+    "--amp-edge",
+    "--amp-edge-strong",
     "--amp-field",
     "--amp-font",
     "--amp-font-display",
     "--amp-font-logo",
+    "--amp-font-time",
     "--amp-gold",
     "--amp-hold-ms",
     "--amp-info",
@@ -1387,12 +1391,15 @@
     "--amp-shadow-art",
     "--amp-shadow-menu",
     "--amp-text",
+    "--amp-text-2",
+    "--amp-text-3",
     "--amp-text-dim",
     "--amp-text-muted",
     "--amp-text-soft",
     "--amp-warn",
     "--amp-warn-soft",
-    "--amp-wave"
+    "--amp-wave",
+    "--amp-well"
   ],
   "trust": "An add-on is a program that runs on your computer with your account. These permissions limit what it can ask AMP Verse to do. They don't limit what the program itself can do on your computer. Install add-ons only from people you trust."
 }

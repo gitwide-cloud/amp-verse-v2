@@ -22,6 +22,7 @@
   let playlistLocation = $state('all')
   const showLocal = $derived(playlistLocation === 'all' || playlistLocation === 'local')
   let lists: Summary[] = $state([])
+  let { crates = false }: { crates?: boolean } = $props()
   let query = $state('')
   let selectedId: string | null = $state(null)
   let details: Details | null = $state(null)
@@ -384,9 +385,8 @@
 
 <main class="screen">
   <aside class="lists" aria-label="Playlists">
-    <div class="side-head"><span class="amp-label">Your playlists</span>
+    <div class="side-head"><span class="amp-label">{crates ? 'Your crates' : 'Your playlists'}</span>
       <button class="plus" aria-label="New playlist" aria-haspopup="dialog" onclick={() => { if (!showLocal) playlistLocation = 'local'; nameField = ''; dialog = 'choose' }}>+</button></div>
-    <SearchField bind:value={query} placeholder="Find a playlist" label="Find a playlist" />
     {#if showLocal}
     {#if status === 'missing'}
       <p class="calm">The Playlists engine isn't in this build.</p>
@@ -398,10 +398,10 @@
       <div class="calm"><b>No playlists yet.</b><p>Press + to make one.</p></div>
     {/if}
     <ul data-part="list">
-      {#each lists as l (l.id)}
+      {#each lists.filter(l => crates ? kindOf(l) === 'crate' : kindOf(l) !== 'crate') as l (l.id)}
         <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => pick(l)}>
           <SongArt id={l.id} title={l.name} size={44} />
-          <span class="name">{l.name}</span>{#if kindOf(l) === 'smart'}<Pill tone="info">Smart</Pill>{:else if kindOf(l) === 'crate'}<Pill tone="accent">Crate</Pill>{/if}
+          <span class="name">{l.name}</span>{#if kindOf(l) === 'smart'}<span class="tag smart">Smart</span>{:else if /^likes?$/i.test(l.name)}<span class="tag like">♥</span>{/if}
         </button></li>
       {/each}
     </ul>
@@ -428,20 +428,17 @@
       <header class="hero" style:--tile={`var(--amp-raised)`}>
         <div class="hero-art" aria-hidden="true"><SongArt id={selected.id} title={selected.name} size={300} /></div>
         <div class="head">
-          <div class="amp-label">{kind === 'smart' ? 'SMART PLAYLIST' : kind === 'crate' ? 'CRATE' : 'PLAYLIST'}</div>
           <h1>{selected.name}</h1>
-          <div class="meta">{details?.crate ? `${details.crate.remaining.toLocaleString()} of ${details.crate.total.toLocaleString()} left to play` : details ? `${details.song_ids.length.toLocaleString()} ${details.song_ids.length === 1 ? 'song' : 'songs'}` : note ? '' : 'Loading…'}</div>
-          {#if kind === 'crate'}<div class="smart-how">Plays in order and marks each song played. Stops when every song has played.</div>{/if}
-          {#if kind === 'smart'}<div class="smart-how">Picks each next song by energy to fit the vibe that's on.</div>{/if}
         </div>
       </header>
+      <div class="meta">{details?.crate ? `${details.crate.remaining.toLocaleString()} of ${details.crate.total.toLocaleString()} left to play` : details ? `${details.song_ids.length.toLocaleString()} ${details.song_ids.length === 1 ? 'song' : 'songs'}` : note ? '' : 'Loading…'}</div>
+      {#if kind === 'crate'}<div class="smart-how">Plays in order and marks each song played. Stops when every song has played.</div>{/if}
       <div class="actions">
-        <button class="amp-btn primary" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()}>▶ Play</button>
-        {#if visibility}<button class="amp-btn" onclick={() => (dialog = 'visibility')}>{VIS[visibility] ?? visibility} ▾</button>{/if}
-        <button class="amp-btn opt" class:on={opts.shuffle} aria-pressed={opts.shuffle} onclick={() => setOpts({ shuffle: !opts.shuffle })}
-          title={kind === 'smart' ? 'Start from a random song' : 'Play in random order'}>Shuffle</button>
-        <button class="amp-btn opt" class:on={opts.repeat !== 'off'} onclick={cycleRepeat} aria-label="{REPEAT_NAME[opts.repeat]}. Change">{REPEAT_NAME[opts.repeat]}</button>
-        <MenuButton label="Playlist options" title={selected.name} items={listMenu()} />
+        {#if visibility}<button class="ob" onclick={() => (dialog = 'visibility')}>{VIS[visibility] ?? visibility} ▾</button>{/if}
+        {#if kind !== 'smart' && kind !== 'crate'}<button class="ob" onclick={() => { dialog = null; smartEdit = null; smartOpen = true }}>Make smart</button>{/if}
+        <button class="ob" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()} aria-label="Play {selected.name}">▶</button>
+        <MenuButton label="Playlist options" title={selected.name} items={listMenu()} size={36} tone="ghost" />
+        <button class="save" disabled={busy} onclick={() => act(async () => {})}>Save</button>
       </div>
       {#if note}<p class="amp-help" role="status">{note}{#if !details} <button class="link" onclick={() => loadDetails(selectedId)}>Try again</button>{/if}</p>{/if}
       {#if kind === 'smart' && details?.update_available}
@@ -584,6 +581,19 @@
 </Dialog>
 
 <style>
+  /* Issue 360 Library mockup, Playlists tab. */
+  .tag { font-size: 12px; font-weight: 700; }
+  .tag.smart { color: var(--amp-info-soft, var(--amp-info)); }
+  .tag.like { color: var(--amp-danger); }
+  .hero { height: 170px; border-radius: 14px; background: linear-gradient(0deg, var(--amp-bg) 0%, color-mix(in srgb, var(--amp-bg) 20%, transparent) 55%), linear-gradient(135deg, var(--amp-accent), color-mix(in srgb, var(--amp-danger) 70%, var(--amp-accent-pink)) 70%, var(--amp-bg-deep)) !important; display: flex !important; align-items: flex-end; padding: 16px !important; box-sizing: border-box; overflow: hidden; position: relative; }
+  .hero .hero-art { position: absolute; inset: 0; opacity: .35; }
+  .hero .hero-art :global(img) { width: 100% !important; height: 100% !important; }
+  .hero .head { position: relative; }
+  .hero h1 { margin: 0; font-size: 36px !important; font-weight: 800; line-height: 1; }
+  .meta { font-size: 15px; color: var(--amp-text-2); }
+  .ob { height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--amp-text-2); background: transparent; color: var(--amp-text); font: inherit; font-weight: 600; cursor: pointer; }
+  .save { margin-left: auto; height: 36px; padding: 0 18px; border-radius: 8px; border: 0; background: var(--amp-accent); color: var(--amp-on-accent); font: inherit; font-weight: 800; cursor: pointer; }
+  .foot :global(.amp-btn) { flex: 1; height: 44px; }
   .screen { flex: 1 1 600px; min-width: 0; display: grid; grid-template-columns: 260px minmax(0, 1.25fr) minmax(320px, 1fr); align-items: start; gap: 20px; padding: 20px; }
   @media (max-width: 1280px) { .screen { grid-template-columns: 240px minmax(0, 1fr); } .detail { grid-column: 1 / -1; } }
   @media (max-width: 720px) { .screen { grid-template-columns: minmax(0, 1fr); padding: 12px; } }
