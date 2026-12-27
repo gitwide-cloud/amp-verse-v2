@@ -6,6 +6,8 @@
   // left; requests and control from your own devices on the right.
   import { onMount } from 'svelte'
   import { MenuButton, type MenuItem } from '@amp/kit'
+  import Companion from '../components/remote/Companion.svelte'
+  let companion = $state('')
   import ServerControl from '../components/remote/ServerControl.svelte'
   import Profiles from '../components/remote/Profiles.svelte'
   import type { Link, Switches, Waiting } from '@amp/api/remote'
@@ -147,7 +149,7 @@
 
   <Profiles {say} />
 
-  <ServerControl {say} />
+  <ServerControl {say} bind:companion />
 
   <div class="split">
     <div class="col">
@@ -232,6 +234,7 @@
           <button class="link" onclick={() => (controlForm = true)}>Change the password</button>
         {/if}
         {#if controlNote}<p class="fine" role="status">{controlNote}</p>{/if}
+        {#if companion}{#key companion}<Companion />{/key}{/if}
       </section>
     </div>
   </div>

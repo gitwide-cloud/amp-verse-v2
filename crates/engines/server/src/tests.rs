@@ -334,6 +334,10 @@ async fn remote_companion_setup_keeps_grants_and_rejects_duplicate_keys() {
             .await
             .is_err()
     );
+    assert!(call(&c, "pair_companion", params.clone()).await.is_err());
+    call(&c, "enable_companion", json!({"on":true}))
+        .await
+        .unwrap();
     let paired = call(&c, "pair_companion", params.clone()).await.unwrap();
     let device = &paired["device"];
     let state = call(&c, "companion_status", json!({})).await.unwrap();
@@ -389,6 +393,16 @@ async fn companion_requires_grant_and_cannot_elevate() {
         ErrorCode::Denied
     );
     call(&c, "allow_companion", json!({"device":id,"on":true}))
+        .await
+        .unwrap();
+    call(&c, "enable_companion", json!({"on":false}))
+        .await
+        .unwrap();
+    assert_eq!(
+        send(action("player", "pause")).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    call(&c, "enable_companion", json!({"on":true}))
         .await
         .unwrap();
     assert_eq!(

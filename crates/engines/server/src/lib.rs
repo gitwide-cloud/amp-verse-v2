@@ -695,7 +695,7 @@ impl Server {
         }
         let grant = config["companion"].get(&device);
         if method == "companion" {
-            if !local || grant != Some(&Value::Bool(true)) {
+            if !local || config["companion_enabled"] == false || grant != Some(&Value::Bool(true)) {
                 return Err(denied());
             }
             return self.action(ctx, p).await;
@@ -1752,6 +1752,16 @@ impl Server {
             "delete_upload" if self.host => music_upload::delete(ctx, parse(p)?).await,
             "upload_song" | "uploads" | "delete_upload" => Err(denied()),
             "companion_status" if !cfg!(target_os = "android") => self.companion_status(ctx).await,
+            "enable_companion" if self.host => {
+                let on = p["on"].as_bool().ok_or_else(bad)?;
+                let mut settings = ctx.settings().get();
+                settings["companion_enabled"] = json!(on);
+                ctx.settings().set(settings)?;
+                if !on {
+                    self.commands = Default::default();
+                }
+                Ok(Value::Null)
+            }
             "pair_companion" if self.host => self.pair_companion(ctx, p),
             "allow_companion" if self.host => self.allow(ctx, p),
             "sync" if !self.host => {
@@ -2111,6 +2121,7 @@ impl Engine for Server {
                 "set_admin",
                 "set_lan",
                 "companion_status",
+                "enable_companion",
                 "pair_companion",
                 "allow_companion",
                 "accept_commands",

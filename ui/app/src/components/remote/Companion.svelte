@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import { call } from '../../lib/engine'
   import Toggle from '../Toggle.svelte'
 
-  type Setup = { host: true, endpoint: string, certificate: string, local: boolean, controllers: { device: string, on: boolean }[] }
+  type Setup = { host: true, enabled: boolean, endpoint: string, certificate: string, local: boolean, controllers: { device: string, on: boolean }[] }
     | { host: false, device: string, accept: boolean }
   const download = 'https://github.com/gitwide-cloud/amp-verse-v2/releases/download/v2.0.0-alpha.58/ampverse-core-2.0.0-alpha.58.tgz'
   let setup = $state<Setup>()
@@ -24,14 +25,20 @@
       note = error instanceof Error ? error.message : 'Could not confirm Companion settings. Refresh to try again.'
     } finally { busy = false }
   }
+  onMount(() => { void update() })
+  const enabled = $derived(setup?.host ? setup.enabled : setup?.accept ?? false)
 </script>
 
-<details ontoggle={event => { if (event.currentTarget.open) void update() }}>
-  <summary>Bitfocus Companion</summary>
   <div class="body">
+    <div class="row">
+      <strong>Bitfocus Companion</strong>
+      <div class="companion-switch"><Toggle label="Bitfocus Companion" on={enabled} disabled={busy || !setup} onchange={on => update(setup?.host ? 'enable_companion' : 'accept_commands', {on})} /></div>
+    </div>
     <p>Control playback, DJ decks and guest sessions from Companion buttons.</p>
-    <a class="amp-btn" href={download} target="_blank" rel="noreferrer noopener">Download AMP Verse module (.tgz)</a>
-    {#if setup?.host}
+    {#if enabled}
+      <a class="amp-btn" href={download} target="_blank" rel="noreferrer noopener">Download AMP Verse module (.tgz)</a>
+    {/if}
+    {#if setup?.host && enabled}
       {#each setup.controllers as controller (controller.device)}
         <div class="row">
           <span>Controller {controller.device.slice(0, 12)}</span>
@@ -46,22 +53,21 @@
         <input class="amp-field" autocomplete="off" spellcheck="false" maxlength="44" placeholder="Paste the public key only" bind:value={key} />
       </label>
       <button class="amp-btn primary" disabled={busy || !/^[A-Za-z0-9+/]{43}=$/.test(key.trim())} onclick={() => update('pair_companion', {device_key:key.trim()})}>Pair and allow control</button>
-    {:else if setup}
+    {:else if setup && !setup.host}
       <p>Pair the module on your server in Remote. Turn this on to let its authorized controllers send commands to this desktop.</p>
-      <div class="row">Accept Companion commands<Toggle label="Accept Companion commands" on={setup.accept} disabled={busy} onchange={on => update('accept_commands', {on})} /></div>
       {#if setup.accept}<label>Target device ID<input class="amp-field" readonly value={setup.device} onclick={e => e.currentTarget.select()} /></label>{/if}
     {/if}
     {#if busy}<p role="status">Checking Companion settings…</p>{/if}
     {#if note}<p role="alert">{note}</p>{/if}
-    <button class="amp-btn small" disabled={busy} onclick={() => update()}>Refresh</button>
+    {#if note || enabled}<button class="amp-btn small" disabled={busy} onclick={() => update()}>Refresh</button>{/if}
   </div>
-</details>
-
 <style>
-  details { border: 1px solid var(--amp-line); background: var(--amp-raised-low); border-radius: var(--amp-radius-md); padding: 14px; }
-  summary { cursor: pointer; font-weight: 700; }
+  .companion-switch { display: flex; }
+  .companion-switch :global(.toggle) { width: 70px; height: 40px; border-radius: 20px; }
+  .companion-switch :global(.toggle .knob) { width: 34px; height: 34px; background: url('/bitfocus-companion.png') left center / auto 100% no-repeat; }
+  .companion-switch :global(.on .knob) { translate: 30px 0; }
   .body, label { display: grid; gap: 10px; min-width: 0; }
-  .body { margin-top: 12px; grid-template-columns: minmax(0, 1fr); }
+  .body { border-top: 1px solid var(--amp-line); padding-top: 14px; margin-top: 12px; grid-template-columns: minmax(0, 1fr); }
   .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
   .amp-field { min-width: 0; width: 100%; }
   p { margin: 0; color: var(--amp-text-soft); }

@@ -4,7 +4,7 @@ Companion support is part of Remote. Install the AMP Verse connection module ins
 
 ## Connect a controller
 
-1. On the host itself open **Remote → Bitfocus Companion**. For a controller on a separate computer, enable LAN access first. Check that the displayed server address points at this host.
+1. On the host itself open **Remote → Control this device from another device**. Turn on **Bitfocus Companion** below the password fields. Turning it off stops Companion commands and clears queued commands while preserving paired controllers. For a controller on a separate computer, enable LAN access first. Check that the displayed server address points at this host.
 2. Click **Download AMP Verse module (.tgz)**. In Bitfocus Companion open **Modules → Import module package**, select the downloaded file without unpacking it and add an AMP Verse connection. Choose a Companion build with the Node 22 module runtime and API 2.0.4 support.
 3. Copy the displayed Server URL and pinned server certificate directly from the trusted host into the connection. Set the absolute path of a dedicated Ed25519 PKCS#8 PEM private key accessible only to the Companion account. Keep that file on the controller and outside this repository.
 4. In Companion copy the **amp_pairing_key** variable for the AMP Verse connection. Paste only that public value into Remote and choose **Pair and allow control**. The host checks the key and registers it for Companion only. Already paired or revoked keys cannot be registered again.

@@ -9,7 +9,6 @@
   import { Icon } from '@amp/kit'
   import { call, EngineError } from '../../lib/engine'
   import { hostCommand, inApp } from '@amp/api'
-  import Companion from './Companion.svelte'
   import { isAndroidApp } from '../../lib/safe-area'
 
   interface Status { host: boolean, paired: boolean, address: string | null, name?: string, admin_set?: boolean, admin?: boolean }
@@ -18,9 +17,12 @@
   interface Pos { seconds: number, duration: number }
   interface Req { id: string, song: string, from?: string }
   interface List { id: string, name: string }
-  let { say }: { say: (t: string) => void } = $props()
+  let { say, companion = $bindable('') }: { say: (t: string) => void, companion?: string } = $props()
 
   let status = $state<Status | null>(null)
+  $effect(() => {
+    companion = status && status.host !== status.paired && !isAndroidApp() ? (status.host ? 'host' : status.address || 'paired') : ''
+  })
   let found: Found[] = $state([])
   let looking = $state(false)
   let discoverMissing = $state(false)
@@ -170,11 +172,6 @@
   const notYet = (e: unknown) => e instanceof EngineError && ['not_implemented', 'not_found'].includes(e.code)
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 </script>
-
-<!-- A remote web session reports both flags. Companion grants belong to the local host. -->
-{#if status && status.host !== status.paired && !isAndroidApp()}
-  {#key status.address}<Companion />{/key}
-{/if}
 
 {#if status && !status.host}
   <section class="panel ctl" aria-labelledby="srv">

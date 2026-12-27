@@ -6,6 +6,13 @@ impl Drop for Poll {
         self.0.abort()
     }
 }
+fn enabled(settings: &Value) -> bool {
+    settings["companion_enabled"].as_bool().unwrap_or_else(|| {
+        settings["companion"]
+            .as_object()
+            .is_some_and(|grants| grants.values().any(|on| on == true))
+    })
+}
 impl Server {
     pub(super) async fn companion_status(&mut self, ctx: &Ctx) -> Result<Value> {
         let settings = ctx.settings().get();
@@ -24,13 +31,19 @@ impl Server {
                 controllers.push(json!({"device":device,"on":on}));
             }
         }
+        if !enabled(&settings) {
+            return Ok(json!({"host":true,"enabled":false,"controllers":controllers}));
+        }
         let listener = self.listen(ctx).await?;
-        Ok(json!({"host":true,"controllers":controllers,
+        Ok(json!({"host":true,"enabled":true,"controllers":controllers,
             "endpoint":format!("wss://{}/api",listener.address),
             "certificate":listener.certificate,"local":listener.address.ip().is_loopback()}))
     }
 
     pub(super) fn pair_companion(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
+        if !enabled(&ctx.settings().get()) {
+            return Err(denied());
+        }
         let key = p["device_key"].as_str().ok_or_else(bad)?;
         let id = auth::public_id(key)?;
         if self
