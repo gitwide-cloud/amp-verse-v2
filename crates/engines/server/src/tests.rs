@@ -809,6 +809,10 @@ async fn routed_app_pairing_requires_opt_in_and_respects_revocation() {
     let key = auth::device_key().unwrap();
     let addr = "172.30.217.8:18791".parse::<SocketAddr>().unwrap();
     let pair = json!({"method":"pair_lan","params":{"name":"Fixture","device_key":STANDARD.encode(key.verifying_key().to_bytes())}});
+    ctx.settings().set(json!({"lan":true})).unwrap();
+    assert!(host.incoming(&ctx, addr, &pair).await.is_err());
+    assert_eq!(host.vpn_candidate.unwrap().1.to_string(), "172.30.217.8");
+    assert!(ctx.settings().get()["trusted_vpn"].is_null());
     let cfg = json!({"lan":true,"trusted_vpn":"172.30.217.0/24"});
     assert!(discovery::trusted_vpn(&cfg, addr.ip()));
     assert!(!discovery::trusted_vpn(
