@@ -231,7 +231,6 @@ pub(super) async fn source_scope(ctx: &Ctx) -> Result<(String, Option<String>), 
             ),
         ),
         Outcome::Error(e) => return Err(e),
-        _ => return Err(failed()),
     };
     if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok((id, scope))
