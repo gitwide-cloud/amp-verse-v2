@@ -5,7 +5,7 @@
   import Knob from './Knob.svelte'
   import { dj, section, time } from '../../lib/dj.svelte'
   import { call } from '../../lib/engine'
-  import { sectionTone } from '../../lib/sections'
+  import { spectrum } from '../../lib/sections'
   interface Props { outputs: string[], phone?: boolean }
   // phone: the issue 360 phone layouts (DJ⚡Ai mixes: lanes and buttons; I mix: the full mixer page).
   let { outputs, phone = false }: Props = $props()
@@ -27,14 +27,15 @@
     const cues = [{ label: 'Intro', seconds: info?.cueIn ?? 0, kind: 'intro' }, ...(info?.cues ?? [])]
       .map(c => ({ ...c, x: x(c.seconds) })).filter(c => c.x >= 0 && c.x <= 100)
     // Lanes coloured by section, like the cue pads (issue 360): each cue starts a section.
-    const marks = [{ seconds: info?.cueIn ?? 0, kind: 'intro' }, ...(info?.cues ?? [])].sort((p, q) => p.seconds - q.seconds)
+    const peaks = dj.waveFor(deck, s.song)
+    const marks = spectrum(info?.sections ?? [], s.duration, dj.energy[s.song])
     const segs = marks.map((m, i) => {
       const a = Math.max(0, x(m.seconds)), b = Math.min(100, x(marks[i + 1]?.seconds ?? s.duration))
-      return { left: a, width: Math.max(0, b - a), tone: sectionTone(m.kind) ?? `var(--amp-deck-${deck})` }
+      return { left: a, width: Math.max(0, b - a), tone: m.tone }
     }).filter(g => g.width > 0)
     // Pro waveform: 110 bars across the window, peak height, section colour, played part dimmed.
-    const peaks = pro ? dj.waveFor(deck, s.song) : null
-    const toneAt = (sec: number) => { let t = 'var(--amp-info)'; for (const m of marks) if (m.seconds <= sec) t = sectionTone(m.kind) ?? t; return t }
+
+    const toneAt = (sec: number) => { let t = 'var(--amp-info)'; for (const m of marks) if (m.seconds <= sec) t = m.tone; return t }
     const N = phone ? 60 : 110
     const bars = Array.from({ length: N }, (_, i) => {
       const sec = from + ((i + 0.5) / N) * WINDOW

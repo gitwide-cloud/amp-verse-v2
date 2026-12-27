@@ -2,7 +2,7 @@
   // The mockup's big deck ring: played part in the deck colour, the rest split into the song's
   // sections (from its cues), the time left in the middle and where you are in the song.
   import { dj, section, time } from '../../lib/dj.svelte'
-  import { sectionTone } from '../../lib/sections'
+  import { spectrum } from '../../lib/sections'
   import { call } from '../../lib/engine'
   interface Props { deck: 'a' | 'b', badge: string, size?: number }
   let { deck, badge, size = 250 }: Props = $props()
@@ -10,8 +10,6 @@
   const info = $derived(s?.song ? dj.songs[s.song] : undefined)
   const dur = $derived(s?.duration ?? 0)
   const at = $derived(dur ? Math.min(1, (s?.seconds ?? 0) / dur) : 0)
-  // Section colours by cue kind, at low strength for the part still to come.
-  const kindTone = (k: string) => sectionTone(k) ?? 'var(--amp-border)'
   // The song's cover in the middle of the ring (issue 360), under a dark fade.
   let art: string | null = $state(null)
   $effect(() => {
@@ -21,25 +19,16 @@
     call<string>('library', 'artwork', { id, size: 256 }).then(a => { if (live) art = a }).catch(() => {})
     return () => { live = false }
   })
-  // The section the playhead is in, to colour the rest of it.
-  const sectionAt = (f: number) => {
-    let tone = 'var(--amp-info)'
-    for (const q of [...(info?.cues ?? [])].sort((x, y) => x.seconds - y.seconds)) if (dur && q.seconds / dur <= f) tone = kindTone(q.kind)
-    return tone
-  }
+  const marks = $derived(spectrum(info?.sections ?? [], dur, s?.song ? dj.energy[s.song] : []))
   const ring = $derived.by(() => {
-    const c = `var(--amp-deck-${deck})`
-    if (!dur) return `conic-gradient(var(--amp-raised) 0 100%)`
-    const stops = [`${c} 0 ${at * 100}%`]
-    const cues = (info?.cues ?? []).filter(q => q.seconds / dur > at).sort((x, y) => x.seconds - y.seconds)
-    let from = at
-    let tone = sectionAt(at)
-    for (const q of cues) {
-      const to = q.seconds / dur
-      stops.push(`color-mix(in srgb, ${tone} 75%, var(--amp-raised-low)) ${from * 100}% ${to * 100}%`)
-      from = to; tone = kindTone(q.kind)
-    }
-    stops.push(`color-mix(in srgb, ${tone} 75%, var(--amp-raised-low)) ${from * 100}% 100%`)
+    if (!dur) return 'var(--amp-raised)'
+    const stops = marks.map((m, i) => {
+      const start = m.seconds / dur * 100
+      const end = (marks[i + 1]?.seconds ?? dur) / dur * 100
+      const dim = `color-mix(in srgb, ${m.tone} 40%, var(--amp-raised))`
+      const head = Math.max(start, Math.min(end, at * 100))
+      return `${dim} ${start}% ${head}%, ${m.tone} ${head}% ${end}%`
+    })
     return `conic-gradient(${stops.join(', ')})`
   })
   const left = $derived(dur ? `−${time(Math.max(0, dur - (s?.seconds ?? 0)))}` : '–:––')

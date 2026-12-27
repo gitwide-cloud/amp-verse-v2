@@ -3,7 +3,7 @@
   // section with a playhead, CUE / play / volume / SYNC / LOOP, and Move to deck A or B.
   import { dj, time } from '../../lib/dj.svelte'
   import { call } from '../../lib/engine'
-  import { sectionTone } from '../../lib/sections'
+  import { spectrum } from '../../lib/sections'
   let { slot }: { slot: 3 | 4 | 5 | 6 } = $props()
   const TONE: Record<number, string> = { 3: 'var(--amp-accent-violet)', 4: 'var(--amp-accent-green)', 5: 'var(--amp-danger)', 6: 'var(--amp-warn)' }
   const x = $derived(dj.side(slot))
@@ -18,11 +18,6 @@
     call<string>('library', 'artwork', { id, size: 128 }).then(a => { if (live) art = a }).catch(() => {})
     return () => { live = false }
   })
-  const segs = $derived.by(() => {
-    const d = s?.duration ?? 0; if (!d || !info) return []
-    const marks = [{ seconds: info.cueIn ?? 0, kind: 'intro' }, ...info.cues].sort((p, q) => p.seconds - q.seconds)
-    return marks.map((m, i) => ({ left: (m.seconds / d) * 100, width: (((marks[i + 1]?.seconds ?? d) - m.seconds) / d) * 100, tone: sectionTone(m.kind) ?? TONE[slot] }))
-  })
   const at = $derived(s?.duration ? ((s.seconds ?? 0) / s.duration) * 100 : 0)
   const status = $derived(!s?.song ? 'EMPTY' : s.playing ? 'PLAYING' : 'LOADED')
   // Mini waveform, 44 bars, section colours, played part dimmed (issue 360 mockup).
@@ -30,10 +25,10 @@
     const d = s?.duration ?? 0
     if (!d || !s?.song) return Array.from({ length: 44 }, () => ({ h: 20, c: 'var(--amp-raised)' }))
     const peaks = dj.waveFor(String(slot) as '3' | '4' | '5' | '6', s.song)
-    const marks = [{ seconds: info?.cueIn ?? 0, kind: 'intro' }, ...(info?.cues ?? [])].sort((p, q) => p.seconds - q.seconds)
+    const marks = spectrum(info?.sections ?? [], d, dj.energy[s.song])
     return Array.from({ length: 44 }, (_, i) => {
       const sec = ((i + 0.5) / 44) * d
-      let tone = 'var(--amp-info)'; for (const m of marks) if (m.seconds <= sec) tone = sectionTone(m.kind) ?? tone
+      let tone = 'var(--amp-info)'; for (const m of marks) if (m.seconds <= sec) tone = m.tone
       const p = peaks?.length ? peaks[Math.min(peaks.length - 1, Math.floor((sec / d) * peaks.length))] : 0.6
       return { h: Math.round(25 + p * 75), c: sec < (s.seconds ?? 0) ? `color-mix(in srgb, ${tone} 40%, var(--amp-raised))` : tone }
     })

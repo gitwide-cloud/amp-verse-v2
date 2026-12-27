@@ -457,11 +457,14 @@ impl Dj {
                 };
                 let samples = voice.audio.as_ref().map(|a| a.samples.clone());
                 drop(m);
-                return Ok(json!(
-                    samples
-                        .map(|s| mixer::peaks(&s, buckets))
-                        .unwrap_or_default()
-                ));
+                let (peaks, energy) = samples
+                    .map(|s| mixer::overview(&s, buckets))
+                    .unwrap_or_default();
+                return Ok(if p["with_energy"] == true {
+                    json!({"peaks":peaks,"energy":energy})
+                } else {
+                    json!(peaks)
+                });
             }
             "media_transport" => {
                 let action = p["action"].as_str().ok_or_else(bad)?;

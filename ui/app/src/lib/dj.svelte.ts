@@ -28,7 +28,7 @@ export const FX: { id: Fx, label: string, method: string }[] = [
   { id: 'lofi', label: 'Lo-fi', method: 'set_lofi' }, { id: 'brake', label: 'Brake', method: 'brake' },
 ]
 
-export interface SongInfo { id: string, title: string, artist: string, bpm: number | null, key: string | null, cueIn: number, cues: { number: number, label: string, kind: string, seconds: number }[] }
+export interface SongInfo { id: string, title: string, artist: string, bpm: number | null, key: string | null, cueIn: number, sections?: Song['cues'], cues: { number: number, label: string, kind: string, seconds: number }[] }
 export type Status = 'loading' | 'ready' | 'missing' | 'error'
 
 const HOLD_MS = 500
@@ -37,7 +37,7 @@ const SEND_MS = 40
 function songInfo(s: Song): SongInfo {
   return {
     id: s.id, title: s.tags.title || s.title, artist: s.tags.artist ?? '', bpm: s.preparation.bpm, key: s.preparation.key,
-    cueIn: s.preparation.cue_in,
+    cueIn: s.preparation.cue_in, sections: s.cues,
     cues: s.cues.filter(c => c.number != null && c.number > 0 && c.number < 8)
       .map(c => ({ number: c.number as number, label: c.label, kind: c.kind, seconds: c.seconds }))
       .sort((x, y) => x.number - y.number),
@@ -211,6 +211,7 @@ class DjStore {
   loopOf(deck: Deck) { return this.state?.loops?.[deck === 'a' ? 0 : 1] ?? 0 }
   loop(deck: Deck, beats: number) { return this.act('dj', 'loop', { deck, beats }, 'That loop doesn\'t fit before the end of the song, or the song has no BPM yet.') }
   jump(deck: Deck, beats: number) { return this.act('dj', 'jump', { deck, beats }, 'Beat jumps need a song with a BPM.') }
+  energy: Record<string, number[]> = $state({})
   waves: Record<string, number[]> = $state({})
   private waveAsked = new Set<string>()
   waveFor(deck: Deck | '3' | '4' | '5' | '6', song: string | null | undefined) {
@@ -219,7 +220,11 @@ class DjStore {
     if (!this.waves[song] && !this.waveAsked.has(song)) {
       this.waveAsked.add(song)
       queueMicrotask(() => {
-        call<number[]>('dj', 'waveform', { deck, buckets: 200 }).then(w => { this.waves[song] = w }).catch(() => { this.waveAsked.delete(song) })
+        call<number[] | { peaks: number[], energy: number[] }>('dj', 'waveform', { deck, buckets: 200, with_energy: true }).then(w => {
+          const peaks = Array.isArray(w) ? w : w.peaks
+          this.energy[song] = Array.isArray(w) ? peaks : w.energy
+          this.waves[song] = peaks
+        }).catch(() => { this.waveAsked.delete(song) })
       })
     }
     return this.waves[song]?.length ? this.waves[song] : null
