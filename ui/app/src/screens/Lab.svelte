@@ -338,8 +338,11 @@
       ...(range ?? {}),
     }
     try {
-      await call('lab', 'project_save', $state.snapshot(project))
-      const r = await call<{ recording: string } | string>('lab', 'project_render', params)
+      // Muted or not-soloed tracks are left out of this render, then the full project is saved back.
+      const full = $state.snapshot(project)
+      const held = muted.size || soloed.size
+      await call('lab', 'project_save', held ? { ...full, clips: full.clips.filter(c => audible(c.track)) } : full)
+      const r = await call<{ recording: string } | string>('lab', 'project_render', params).finally(() => { if (held) void call('lab', 'project_save', full).catch(() => {}) })
       const id = typeof r === 'string' ? r : r.recording
       rename(id, `${nameOf(project.project, 'Project')} ${range ? `clip ${clock(range.start_frame)}–${clock(range.end_frame)}` : 'mix'}`)
       await load(); say(`Rendered “${nameOf(id)}”. It's in your recordings.`)
@@ -348,6 +351,11 @@
   }
   const KEYS = ['', 'C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', 'Cm', 'C#m', 'Dm', 'D#m', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'A#m', 'Bm']
 
+  // Track M / S (issue 360 Lab mockup): muted and soloed tracks are left out of the render.
+  let muted = $state(new Set<number>())
+  let soloed = $state(new Set<number>())
+  const toggleSet = (set: Set<number>, t: number) => { const n = new Set(set); if (n.has(t)) n.delete(t); else n.add(t); return n }
+  const audible = (t: number) => !muted.has(t) && (!soloed.size || soloed.has(t))
   let playlist = $state<{ name:string, ids:string[] } | null>(null)
   let playlistPage = $state<SongInfo[]>([])
   let offset = $state(0)
@@ -409,16 +417,15 @@
 
   {#if project}
     <div class="tools" role="toolbar" aria-label="Tools">
-      <button class="tool on" aria-pressed="true">Select</button>
-      <button class="tool" aria-label="Split at playhead" onclick={split}>Split</button>
-      <button class="tool" onclick={trim} title="Keep only the part between IN and OUT">Trim</button>
-      <button class="tool" onclick={fade} title="Fade the selected clip in and out over a second">Fade</button>
-      <button class="tool" onclick={crossfade} title="Overlap the selected clip with the one before it and fade between them">Crossfade</button>
-      <button class="tool" disabled title="Comes with a later Lab update">Blend 2 songs</button>
-      <button class="tool" onclick={copy}>Copy</button>
+      <button class="tool on" aria-pressed="true"><span aria-hidden="true">➤</span> Select</button>
+      <button class="tool" aria-label="Split at playhead" onclick={split}><span aria-hidden="true">✂</span> Split</button>
+      <button class="tool" onclick={trim} title="Keep only the part between IN and OUT"><span aria-hidden="true">[ ]</span> Trim</button>
+      <button class="tool" onclick={fade} title="Fade the selected clip in and out over a second"><span aria-hidden="true">◿</span> Fade</button>
+      <button class="tool" onclick={crossfade} title="Overlap the selected clip with the one before it and fade between them"><span aria-hidden="true">✕</span> Crossfade</button>
+      <button class="tool" disabled title="Comes with a later Lab update"><span aria-hidden="true">◎</span> Blend 2 songs</button>
+      <button class="tool" onclick={copy}><span aria-hidden="true">⧉</span> Copy</button>
+      <button class="tool" disabled={!history.length} onclick={undo}><span aria-hidden="true">↶</span> Undo</button>
       <button class="tool add" onclick={() => (picking = true)}>+ Add a song</button>
-      <button class="tool" onclick={toggleMic}>{recording ? 'Stop mic' : 'Mic record'}</button>
-      <button class="tool" disabled={!history.length} onclick={undo}>Undo</button>
     </div>
   {/if}
 
@@ -441,14 +448,19 @@
             <div class="timeline" role="presentation" bind:this={timeline} onclick={seek}>
               <div class="lanes" style:width="{px(end) + LANE + 120}px">
                 <div class="ruler" aria-hidden="true">
-                  {#each ruler as s}<span style:left="{px(s * RATE) + LANE}px">{s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : s}</span>{/each}
+                  {#each ruler as s}<span style:left="{px(s * RATE) + LANE}px">{`${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`}</span>{/each}
                 </div>
                 {#each Array(tracks) as _, t}
                   <div class="lane">
                     <div class="lhead" style:--tone={tone(t)}>
-                      <span class="tnum">{t + 1}</span>
-                      <input class="tname" value={trackName(t)} aria-label="Track {t + 1} name" onclick={e => e.stopPropagation()} onchange={e => rename(`${project!.project}:t${t}`, e.currentTarget.value)} />
-                      <span class="tsrc">{trackSource(t)}</span>
+                      <div class="trow"><span class="tnum">{t + 1}</span>
+                        <input class="tname" value={trackName(t)} aria-label="Track {t + 1} name" title={trackSource(t)} onclick={e => e.stopPropagation()} onchange={e => rename(`${project!.project}:t${t}`, e.currentTarget.value)} /></div>
+                      <div class="trow msh" role="group" aria-label="Track {t + 1}">
+                        <button class:on={muted.has(t)} aria-pressed={muted.has(t)} aria-label="Mute track {t + 1}" onclick={e => { e.stopPropagation(); muted = toggleSet(muted, t) }}>M</button>
+                        <button class:on={soloed.has(t)} aria-pressed={soloed.has(t)} aria-label="Solo track {t + 1}" onclick={e => { e.stopPropagation(); soloed = toggleSet(soloed, t) }}>S</button>
+                        <button aria-label="Listen to track {t + 1} on headphones" title="Plays the first clip on this track" onclick={e => { e.stopPropagation(); const c = project?.clips.find(x => x.track === t); if (c) listen(c.recording, c.offset) }}>🎧</button>
+                      </div>
+                      <span class="tmeter" aria-hidden="true" style:--lv="{playing?.id === 'mix' && audible(t) ? 70 : 0}%"></span>
                     </div>
                   </div>
                 {/each}
@@ -476,7 +488,7 @@
           </section>
 
           <section class="panel whole" aria-label="Whole mix">
-            <div class="whead"><span class="amp-label">Whole mix</span><span class="meta">all tracks together · colours show which track is loudest</span>
+            <div class="whead"><b class="wtitle">Whole mix</b>
               <span class="grow"></span>{#if inAt != null && outAt != null}<span class="meta">Selection: {clock(inAt)}–{clock(outAt)}</span>{/if}</div>
             <div class="mixwave" role="presentation" onclick={e => { const b = (e.currentTarget as HTMLElement).getBoundingClientRect(); playhead = ((e.clientX - b.left) / b.width) * length }}>
               {#each mix as m}<span style:height="{m.h * 100}%" style:background={tone(m.t)}></span>{/each}
@@ -487,19 +499,18 @@
             </div>
             <div class="transport">
               <button class="tbtn" aria-label="Back to the start" onclick={() => { playhead = 0; if (playing?.id === 'mix') playAll(0) }}>⏮</button>
-              <button class="tbtn" aria-label="Back 5 seconds" onclick={() => nudge(-5)}>⏪</button>
+              <button class="tbtn" aria-label="Back 5 seconds" onclick={() => nudge(-5)}>−5</button>
               <button class="tplay" aria-label={playing?.id === 'mix' ? 'Pause the mix' : 'Play the mix'} onclick={toggleMix}>{playing?.id === 'mix' ? '❚❚' : '▶'}</button>
-              <button class="tbtn" aria-label="Forward 5 seconds" onclick={() => nudge(5)}>⏩</button>
+              <button class="tbtn" aria-label="Forward 5 seconds" onclick={() => nudge(5)}>+5</button>
               <button class="tbtn" aria-label="Stop" onclick={stopAll}>■</button>
               <span class="time"><b>{clock(playhead)}</b> / {clock(length)}</span>
               <span class="grow"></span>
-              <button class="amp-btn small" aria-pressed={onlySelection} class:onbtn={onlySelection} onclick={() => (onlySelection = !onlySelection)}>Play selection only</button>
+              {#if inAt != null && outAt != null}<button class="amp-btn small" aria-pressed={onlySelection} class:onbtn={onlySelection} onclick={() => (onlySelection = !onlySelection)}>Selection only</button>{/if}
+              <button class="amp-btn small" onclick={() => { inAt = Math.round(playhead); if (outAt != null && outAt <= inAt) outAt = null }}>[ Set IN</button>
+              <button class="amp-btn small" onclick={() => { outAt = Math.round(playhead); if (inAt != null && inAt >= outAt) inAt = null }}>] Set OUT</button>
+              <button class="amp-btn small" disabled={inAt == null && outAt == null} onclick={() => (inAt = outAt = null)}>✕ Clear</button>
             </div>
-            <div class="fades">
-              <button class="amp-btn small inb" onclick={() => { inAt = Math.round(playhead); if (outAt != null && outAt <= inAt) outAt = null }}>⇤ Set IN</button>
-              <button class="amp-btn small outb" onclick={() => { outAt = Math.round(playhead); if (inAt != null && inAt >= outAt) inAt = null }}>Set OUT ⇥</button>
-              {#if inAt != null || outAt != null}<button class="amp-btn small" onclick={() => (inAt = outAt = null)}>Clear</button>{/if}
-              <span class="sep"></span>
+            <div class="fades" hidden={!clip}>
               <span class="meta">Fade in</span>
               {#each FADES as [l, s]}<button class="chip" class:on={clip && Math.abs(clip.fade_in - s * RATE) < 10} disabled={!clip} onclick={() => edit({ fade_in: Math.min(clip!.frames, Math.round(s * RATE)) })}>{l}{s ? ' s' : ''}</button>{/each}
               <span class="meta">Fade out</span>
@@ -507,7 +518,7 @@
             </div>
             <div class="bigs">
               <button class="amp-btn" onclick={saveNow}>Save</button>
-              <button class="amp-btn" disabled={rendering} onclick={exportMix} title="Renders the whole mix and saves it as a WAV file">Export WAV</button>
+              <button class="amp-btn" disabled={rendering} onclick={exportMix} title="Renders the whole mix and saves it as a WAV file (MP3 and FLAC come later)">Export ▾</button>
               <button class="amp-btn primary" disabled={rendering || inAt == null || outAt == null} title={inAt == null || outAt == null ? 'Set IN and OUT first' : 'Saves the IN–OUT part as a new recording'}
                 onclick={() => render({ start_frame: Math.round(inAt!), end_frame: Math.round(outAt!) })}>✂ Clip IN–OUT</button>
             </div>
@@ -559,7 +570,7 @@
           </section>
 
           <section class="panel" aria-labelledby="fxh">
-            <div class="whead"><span class="amp-label" id="fxh">Effects on the mix</span><span class="grow"></span><button class="amp-btn small" aria-expanded={more} onclick={() => (more = !more)}>{more ? 'Less' : 'EQ and stems'}</button></div>
+            <div class="whead"><span class="amp-label" id="fxh">Effects on the mix</span></div>
             <div class="fxrow"><Toggle on={tune.on} label="Auto-Tune" onchange={v => (tune.on = v)} /><div class="fxt"><b>Auto-Tune</b><span>Key {tune.key || 'detected'} · the robot-pop sound</span></div>
               <input type="range" min="0" max="1" step="0.01" bind:value={tune.strength} aria-label="Auto-Tune strength" /></div>
             {#if tune.on}<label class="sub2">Key <select bind:value={tune.key}>{#each KEYS as k}<option value={k}>{k || 'Detect'}</option>{/each}</select></label>{/if}
@@ -575,6 +586,8 @@
               <input type="range" min="0" max="1" step="0.01" bind:value={robot.mix} aria-label="Robot mix" /></div>
             <div class="fxrow"><Toggle on={lofi.on} label="Lo-fi" onchange={v => (lofi.on = v)} /><div class="fxt"><b>Lo-fi</b><span>Bit crush · {lofi.bits} bits</span></div>
               <input type="range" min="2" max="16" step="1" bind:value={lofi.bits} aria-label="Lo-fi bits" /></div>
+            <button class="drop" aria-expanded={more} onclick={() => (more = !more)}><span>EQ</span><span aria-hidden="true">▾</span></button>
+            <button class="drop" aria-expanded={more} onclick={() => (more = !more)}><span>Stems (vocals · drums · bass · other)</span><span aria-hidden="true">▾</span></button>
             {#if more}
               <div class="sub2">
                 <Fader label="Low" min={-24} max={12} step={0.5} home={0} value={fx.low} show={v => `${v} dB`} oninput={v => (fx.low = v)} />
@@ -627,6 +640,34 @@
 </Dialog>
 
 <style>
+  .fxrow { display: flex !important; align-items: center; gap: 10px; }
+  .fxrow > :global(:first-child) { order: 3; margin-left: auto; }
+  .fxrow .fxt { order: 1; }
+  .fxrow .fxt span { display: none; }
+  .fxrow .fxt b { font-weight: 600; font-size: 14px; }
+  .fxrow input[type=range] { display: none; order: 2; width: 90px; }
+  .fxrow:has([aria-checked="true"]) input[type=range] { display: block; }
+  .drop { display: flex; justify-content: space-between; align-items: center; width: 100%; height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--amp-edge); background: var(--amp-well); color: var(--amp-text); font: 600 13px var(--amp-font); cursor: pointer; }
+  /* Issue 360 Lab mockup, second pass: one-line header, plain tools, slim track heads, effects list. */
+  .head { align-items: center !important; }
+  .head .titles { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .tline .lname { font-size: 32px !important; }
+  .tline .bar { font-size: 26px !important; }
+  .tline .title { font-size: 20px !important; }
+  .head .sub { margin: 0; font-size: 13px; }
+  .tools { gap: 4px !important; align-items: center; }
+  .tool { border: 0 !important; height: 34px !important; padding: 0 10px !important; border-radius: 8px !important; font-size: 13px !important; color: var(--amp-text-soft) !important; }
+  .tool span { margin-right: 4px; }
+  .tool.on { background: var(--amp-accent) !important; color: var(--amp-on-accent) !important; }
+  .lhead { flex-direction: column !important; justify-content: center; gap: 6px !important; padding: 6px 8px !important; border-left: 0 !important; background: transparent !important; position: sticky; }
+  .trow { display: flex; align-items: center; gap: 6px; padding-right: 14px; }
+  .tname { font-size: 13px !important; }
+  .msh button { width: 22px; height: 20px; border-radius: 4px; border: 1px solid var(--amp-edge); background: var(--amp-well); color: var(--amp-text-soft); font: 800 10px var(--amp-font); padding: 0; cursor: pointer; }
+  .msh button.on { background: var(--amp-accent); border-color: var(--amp-accent); color: var(--amp-on-accent); }
+  .tmeter { position: absolute; right: 4px; top: 10px; bottom: 10px; width: 4px; border-radius: 2px; background: linear-gradient(to top, var(--tone) var(--lv), var(--amp-raised) var(--lv)); }
+  .wtitle { font-size: 15px; }
+  .bin .list { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)) !important; }
+  .bin li { flex-direction: row !important; align-items: center; }
   .tline { display: flex; align-items: center; gap: 10px; }
   .tline .lname { font: 800 40px/1.1 var(--amp-font); }
   .tline .bar { font: 300 34px var(--amp-font); color: var(--amp-text-dim); }
@@ -683,7 +724,7 @@
   .ruler { position: absolute; top: 0; left: 0; right: 0; height: 22px; }
   .ruler span { position: absolute; top: 4px; font-size: 11px; color: var(--amp-text-dim); transform: translateX(-50%); }
   .lane { height: 88px; display: flex; align-items: stretch; border-top: 1px solid var(--amp-line); }
-  .lhead { position: sticky; left: 0; z-index: 2; width: 162px; margin: 4px 8px 4px 0; padding: 8px 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; border-radius: var(--amp-radius); border-left: 3px solid var(--tone); background: var(--amp-raised-low); }
+  .lhead { left: 0; z-index: 2; width: 170px; margin: 4px 8px 4px 0; padding: 8px 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; border-radius: var(--amp-radius); border-left: 3px solid var(--tone); background: var(--amp-raised-low); }
   .tname { width: 100%; font: 700 14px var(--amp-font); color: var(--amp-text); background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0 2px; }
   .tname:hover, .tname:focus { border-color: var(--amp-border); outline: none; }
   .tsrc { font-size: 12px; color: var(--amp-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
