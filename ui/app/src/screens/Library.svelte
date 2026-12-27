@@ -809,7 +809,7 @@
   @media (max-width: 720px) {
     :global(.app) { --amp-phone-bar: calc(clamp(76px, 11vh, 120px) + var(--amp-safe-bottom, 0px)); }
     main { flex: 1 1 100%; padding: 12px; }
-    aside { display: none; }
+    aside, aside.target { display: none; }
     /* The sheet stops above the player bar, so nothing in it is hidden behind the bar. */
     aside.open {
       display: flex; position: fixed; left: 0; right: 0; bottom: var(--amp-phone-bar); z-index: 60; max-width: none;

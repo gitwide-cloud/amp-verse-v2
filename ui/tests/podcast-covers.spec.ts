@@ -34,6 +34,8 @@ test('Android podcast covers render in subscriptions and Discover with an initia
     })
   })
   await page.goto('http://127.0.0.1:18790/#/podcasts')
+  // Issue 360: your shows are on the Shows tab; the Overview opens first.
+  await page.getByRole('button', { name: 'Shows', exact: true }).click()
   await expect(page.locator('.tart img')).toHaveJSProperty('naturalWidth', 40)
   await page.getByRole('button', { name: 'Discover more' }).click()
   await expect(page.locator('.card img').first()).toHaveJSProperty('naturalWidth', 40)

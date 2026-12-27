@@ -406,7 +406,6 @@
       {/each}
     </ul>
     {/if}
-    <div class="amp-label people">People</div>
     <PeopleLists bind:location={playlistLocation} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')} />
     {#if backup?.state}
       {@const good = backup.state === 'up_to_date' || backup.state === 'done' || backup.state === 'ok'}

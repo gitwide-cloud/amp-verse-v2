@@ -96,9 +96,13 @@ async fn fake_fetch_and_search() {
         json!([{"name":"fixture","audio_streams":["auto"]}])
     );
     assert_eq!(
-        dl.run("detect", json!({"url":"https://audio.invalid/list/1"}), &ctx)
-            .await
-            .unwrap(),
+        dl.run(
+            "detect",
+            json!({"url":"https://audio.invalid/list/1"}),
+            &ctx
+        )
+        .await
+        .unwrap(),
         json!({"provider":"fixture"})
     );
     assert_eq!(

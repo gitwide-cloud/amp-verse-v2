@@ -19,6 +19,8 @@ test('Bookshelf pages the local and paired grids and searches beyond the first p
     server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/bookshelf')
+  // Issue 360: the grid opens from the shelf's Show all books button.
+  await page.getByRole('button', { name: /Show all books/ }).click()
   const books = page.getByRole('list', { name: 'Books', exact: true }).locator('li')
   const remote = page.getByRole('list', { name: 'Books on Home' }).locator('li')
   await expect(books).toHaveCount(80)

@@ -407,7 +407,7 @@
           {#if playlist}<span class="srctag">{playlist.provider} · {playlist.kind}</span>{/if}
         </label>
         <button type="button" class="amp-btn" disabled={!providers.length} onclick={() => paste(v => { input = v; look() })}>Paste</button>
-        <button class="amp-btn primary" disabled={!input.trim() || !provider || looking || detected === null}>{looking ? 'Opening…' : '▶ Open'}</button>
+        <button class="amp-btn primary" aria-label={looking ? 'Opening' : 'Open'} disabled={!input.trim() || !provider || looking || detected === null}>{looking ? 'Opening…' : '▶ Open'}</button>
       </form>
     {/if}
 
@@ -699,6 +699,7 @@
   @media (prefers-reduced-motion: reduce) { .rain span { animation: none; top: 0; } }
   .brand { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
   .dl h1 { font: 900 46px/1 Orbitron, var(--dl-mono); letter-spacing: 3px; text-transform: uppercase; background: var(--dl-title); -webkit-background-clip: text; background-clip: text; color: transparent; filter: var(--dl-glow); }
+  @media (max-width: 720px) { .dl h1 { font-size: 28px; letter-spacing: 1.5px; } .sys { font-size: 11px; } }
   .pix { display: grid; grid-template-columns: repeat(3, 5px); gap: 3px; margin-top: 2px; }
   .pix i { width: 5px; height: 5px; background: var(--amp-accent); box-shadow: 0 0 6px var(--amp-accent); }
   .pix i:nth-child(2) { grid-column: 3; } .pix i:nth-child(4) { opacity: .5; } .pix i:nth-child(5) { grid-column: 2; opacity: .3; }

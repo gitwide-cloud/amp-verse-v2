@@ -72,7 +72,7 @@
     all = lists.flat()
     fresh = all.filter(isNew).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)).slice(0, 60)
     if (!show && subs.length && view === 'show') void openShow(subs[0])
-    if (!subs.length) view = 'discover'
+    if (!subs.length) { view = 'discover'; tab = 'discover' }
   }
   async function loadDownloads() { downloads = await call<Item[]>('podcasts', 'downloads').catch(() => []) }
   async function openShow(s: Sub) { show = s; view = 'show'; void loadShowSkip(s.id); showItems = await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => []) }
@@ -383,7 +383,7 @@
   .pill.warn { background: color-mix(in srgb, var(--amp-warn) 16%, var(--amp-bg)); color: var(--amp-warn); }
   .link { background: none; border: 0; padding: 0; color: var(--amp-accent); font: 600 13px var(--amp-font); cursor: pointer; }
   @media (max-width: 1000px) { .covers { grid-template-columns: repeat(3, minmax(0, 1fr)); } .cols { grid-template-columns: minmax(0, 1fr); } }
-  @media (max-width: 720px) { .hero { gap: 14px; padding: 14px; } .hart-big { width: 88px; height: 88px; } .htitle { font-size: 20px; } .covers { display: flex; overflow-x: auto; } .covers li { flex: 0 0 132px; } }
+  @media (max-width: 720px) { .hero { gap: 14px; padding: 14px; } .hart-big { width: 88px; height: 88px; } .htitle { font-size: 20px; } .covers { display: flex; overflow-x: auto; } .covers li { flex: 0 0 132px; width: 132px; min-width: 0; } }
   .panel { background: var(--amp-panel); border: 1px solid var(--amp-line); border-radius: var(--amp-radius-lg); }
   .continue { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
   .cont { display: flex; align-items: center; gap: 14px; padding: 14px 16px; min-width: 0; }

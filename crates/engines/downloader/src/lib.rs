@@ -284,7 +284,13 @@ impl Downloader {
             let found = p["url"]
                 .as_str()
                 .and_then(|u| url::Url::parse(u.trim()).ok())
-                .and_then(|u| registry.all().iter().find(|v| v.accepts(&u)).map(|v| v.name().to_string()));
+                .and_then(|u| {
+                    registry
+                        .all()
+                        .iter()
+                        .find(|v| v.accepts(&u))
+                        .map(|v| v.name().to_string())
+                });
             return Ok(json!({"provider":found}));
         }
         if m == "providers" {

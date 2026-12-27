@@ -10,6 +10,7 @@ test('Downloader offers Allow when it lacks playlists.write', async ({ page }) =
       if (r.kind === 'request' && r.engine === 'addons' && r.method === 'grant') { granted = r.params; return ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: { granted: true } })) }
       const ok = (v: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: v }))
       if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'providers') return ok(['youtube'])
+      if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'detect') return ok({ provider: 'youtube' })
       if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'resolve') return ok({ title: 'Mix', provider: 'youtube', kind: 'playlist', art: null, tracks: [] })
       if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'import_playlist')
         return ws.send(JSON.stringify({ kind: 'reply', id: r.id, error: { code: 'denied', message: "This add-on doesn't have permission: playlists.write" } }))

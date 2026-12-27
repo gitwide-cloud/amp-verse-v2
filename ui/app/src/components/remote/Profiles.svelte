@@ -381,9 +381,10 @@
 
 <style>
   .pdetail .ratings { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; border: 1px solid var(--amp-border); border-radius: var(--amp-radius-pill); overflow: hidden; }
-  .pdetail .ratings label { flex-direction: row; justify-content: center; padding: 9px 6px; border: 0; border-radius: 0; background: none; text-align: center; cursor: pointer; }
+  .pdetail .ratings label { position: relative; flex-direction: row; justify-content: center; padding: 9px 6px; border: 0; border-radius: 0; background: none; text-align: center; cursor: pointer; }
   .pdetail .ratings label + label { border-left: 1px solid var(--amp-border); }
-  .pdetail .ratings label .meta, .pdetail .ratings input { display: none; }
+  .pdetail .ratings label .meta { display: none; }
+  .pdetail .ratings input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
   .pdetail .ratings label b { font-size: 13px; white-space: nowrap; }
   .pdetail .ratings label.on { background: color-mix(in srgb, var(--amp-warn) 16%, var(--amp-bg)); color: var(--amp-warn); }
   .pdetail .ratings label:has(input:disabled) { cursor: default; opacity: .6; }

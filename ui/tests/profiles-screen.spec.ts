@@ -34,7 +34,7 @@ test('Remote lists profiles, answers a request, and shows parental controls only
 
   const list = page.getByRole('region', { name: 'Profiles' })
   await expect(list.getByText('THIS DEVICE', { exact: true })).toBeVisible()
-  await list.getByRole('button', { name: 'Approve link' }).click()
+  await list.getByRole('button', { name: 'Allow' }).click()
   expect(asked.link).toEqual({ profile: 'p', request: 'link1', allow: true })
   await expect(list.getByText('New tablet')).toHaveCount(0)
   await expect(list.getByRole('button', { name: 'View (parent)' })).toBeVisible()

@@ -10,6 +10,7 @@ test('Downloaded tracks move from Missing to Analysing to In your library, and d
       const ok = (v: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: v }))
       if (r.kind !== 'request' || r.engine !== 'downloader') return server.send(m)
       if (r.method === 'providers') return ok(['youtube'])
+      if (r.method === 'detect') return ok({ provider: 'youtube' })
       if (r.method === 'resolve') return ok({ title: 'Mix', provider: 'youtube', kind: 'playlist', art: null,
         tracks: [{ item: 'a1', title: 'Tone', artist: 'Fixture', seconds: 3, library: { status: inLibrary ? 'have' : 'missing' } }] })
       if (r.method === 'download') { downloads++; return ok({ job: 7 }) }
