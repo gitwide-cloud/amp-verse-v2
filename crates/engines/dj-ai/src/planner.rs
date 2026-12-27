@@ -84,8 +84,18 @@ fn transition(from: &Value, to: &Value) -> Value {
     } else {
         candidate(to, "mix_in", 0., in_end - requested).unwrap_or(cue)
     };
+    // Finish the incoming fade before the next vocal, build or drop when possible.
+    let room = to["dj_pads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|pad| matches!(pad[2].as_str(), Some("verse" | "build" | "drop")))
+        .filter_map(|pad| pad[1].as_f64())
+        .map(|at| at - entry)
+        .filter(|seconds| *seconds >= 0.5)
+        .fold(requested, f64::min);
     // Reserve the second half of a short clip for its own outgoing fade.
-    let fade = requested
+    let fade = room
         .min((in_end - entry).max(0.) * 0.5)
         .min(exit - position);
     // v1 launch_before_exit leaves 150 ms of decoder tail, and avoids late launches.
@@ -219,6 +229,13 @@ mod tests {
         assert_eq!(result[0]["safe_mode"], true);
         assert_eq!(result[0]["duration"], 2.);
         assert_eq!(result[0]["decision"]["handoff"], "Fade");
+    }
+
+    #[test]
+    fn pad_limits_incoming_fade() {
+        let mut incoming = song("incoming");
+        incoming["dj_pads"] = json!([[1, 1.5, "verse", "Verse"], [2, 9.0, "build", "Build"]]);
+        assert_eq!(transition(&song("out"), &incoming)["duration"], 1.5);
     }
 
     #[test]

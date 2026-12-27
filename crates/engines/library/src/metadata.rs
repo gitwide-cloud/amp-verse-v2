@@ -50,6 +50,25 @@ pub(crate) fn set_tags(root: &Path, relative: &Path, tags: Value) -> Result<(), 
     })
 }
 
+pub(crate) fn add_cue(root: &Path, relative: &Path, value: Value) -> Result<(), String> {
+    let mut cue: preparation::Cue = serde_json::from_value(value).map_err(|_| "Invalid cue.")?;
+    edit(root, relative, |p| {
+        if p.manual_cues.len() >= 128
+            || !matches!(cue.number, Some(1..=7))
+            || cue.label.trim().is_empty()
+            || cue.label.chars().count() > 48
+            || cue.label.chars().any(char::is_control)
+        {
+            return Err("Invalid pad or label.".into());
+        }
+        cue.extensions.clear();
+        cue.extensions.insert("set_by".into(), json!("user"));
+        cue.extensions.insert("locked".into(), json!(true));
+        p.manual_cues.push(cue);
+        Ok(())
+    })
+}
+
 pub(crate) fn set_cues(root: &Path, relative: &Path, cues: Value) -> Result<(), String> {
     if !cues.as_array().is_some_and(|a| a.len() <= 128) {
         return Err("Expected up to 128 cues.".into());
@@ -116,7 +135,7 @@ pub(crate) fn indexed(p: &Preparation) -> Value {
     if tags["genre"].is_null() && p.extensions.contains_key("embedded_genres") {
         tags["genre"] = json!(genres::values(p).join("; "));
     }
-    json!({"tags":tags,"cues":p.manual_cues,"preparation":{"bpm":p.bpm,"key":p.harmonic_key.as_ref().or(p.key.as_ref()),"cue_in":p.cue_in,"cue_out":p.cue_out}})
+    json!({"tags":tags,"cues":p.manual_cues,"dj_pads":super::basic_cues::pads(p),"preparation":{"bpm":p.bpm,"key":p.harmonic_key.as_ref().or(p.key.as_ref()),"cue_in":p.cue_in,"cue_out":p.cue_out}})
 }
 
 #[test]
@@ -145,5 +164,22 @@ fn edits_round_trip_through_legacy_reader() {
     assert!(!after.extensions.contains_key("artist"));
     assert_eq!(after.extensions["rating"], 4);
     assert_eq!(p.manual_cues, after.manual_cues);
+    assert!(
+        add_cue(
+            &root,
+            path,
+            json!({"id":"clash","number":1,"label":"New","kind":"hot_cue","seconds":2.})
+        )
+        .is_err()
+    );
+    add_cue(
+        &root,
+        path,
+        json!({"id":"extra","number":5,"label":"My build","kind":"hot_cue","seconds":2.}),
+    )
+    .unwrap();
+    let saved = preparation::load(&audio).unwrap();
+    assert_eq!(saved.manual_cues[0], p.manual_cues[0]);
+    assert_eq!(saved.manual_cues[1].label, "My build");
     assert_eq!(std::fs::read(audio).unwrap(), b"fixture");
 }

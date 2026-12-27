@@ -1751,6 +1751,8 @@ impl Server {
             "uploads" if self.host => music_upload::list(ctx, parse(p)?),
             "delete_upload" if self.host => music_upload::delete(ctx, parse(p)?).await,
             "upload_song" | "uploads" | "delete_upload" => Err(denied()),
+            "companion_status" if !cfg!(target_os = "android") => self.companion_status(ctx).await,
+            "pair_companion" if self.host => self.pair_companion(ctx, p),
             "allow_companion" if self.host => self.allow(ctx, p),
             "sync" if !self.host => {
                 let result = self.metadata_handshake(ctx, p).await?;
@@ -2108,6 +2110,8 @@ impl Engine for Server {
                 "connection_log",
                 "set_admin",
                 "set_lan",
+                "companion_status",
+                "pair_companion",
                 "allow_companion",
                 "accept_commands",
                 "profile_call",

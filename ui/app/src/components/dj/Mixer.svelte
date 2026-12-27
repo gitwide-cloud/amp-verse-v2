@@ -5,7 +5,7 @@
   import Knob from './Knob.svelte'
   import { dj, section, time } from '../../lib/dj.svelte'
   import { call } from '../../lib/engine'
-  import { spectrum } from '../../lib/sections'
+  import { spectrum, neon } from '../../lib/sections'
   interface Props { outputs: string[], phone?: boolean }
   // phone: the issue 360 phone layouts (DJ⚡Ai mixes: lanes and buttons; I mix: the full mixer page).
   let { outputs, phone = false }: Props = $props()
@@ -39,10 +39,10 @@
     const N = phone ? 60 : 110
     const bars = Array.from({ length: N }, (_, i) => {
       const sec = from + ((i + 0.5) / N) * WINDOW
-      if (sec < 0 || sec > s.duration) return { h: 0, c: 'transparent' }
+      if (sec < 0 || sec > s.duration) return { h: 0, c: 'transparent', light: 1, glow: 0 }
       const p = peaks?.length ? peaks[Math.min(peaks.length - 1, Math.floor((sec / s.duration) * peaks.length))] : 0.5
       const c = toneAt(sec)
-      return { h: Math.round(12 + p * 88), c: sec < s.seconds ? `color-mix(in srgb, ${c} 40%, var(--amp-raised))` : c }
+      return { ...neon(dj.energy[s.song!], sec / s.duration), h: Math.round(12 + p * 88), c: sec < s.seconds ? `color-mix(in srgb, ${c} 40%, var(--amp-raised))` : c }
     })
     const flags = cues.map(c => ({ x: c.x, label: c.kind === 'intro' && c.label === 'Intro' ? deck.toUpperCase() : String((info?.cues ?? []).find(q => q.seconds === c.seconds)?.number ?? '') }))
     return { start: Math.max(0, x(0)), end: Math.min(100, x(s.duration)), cues, segs, bars, flags, played: Math.max(0, HEAD * 100 - Math.max(0, x(0))) }
@@ -194,7 +194,7 @@
       {#each [['a', la], ['b', lb]] as const as [deck, l]}
         <div class="wave" style:--c="var(--amp-deck-{deck})" aria-label="Deck {deck.toUpperCase()} waveform">
           {#if l}
-            {#each l.bars as b}<span style:height="{b.h}%" style:background={b.c}></span>{/each}
+            {#each l.bars as b}<span style:height="{b.h}%" style:background={b.c} style:color={b.c} style:filter="saturate(1.45) brightness({b.light ?? 1})" style:box-shadow="0 0 {b.glow ?? 0}px currentColor"></span>{/each}
             {#each l.flags as f}{#if f.label}<em class="flag" style:left="{f.x}%">{f.label}</em>{/if}{/each}
           {:else}<i>Deck {deck.toUpperCase()} is empty</i>{/if}
         </div>

@@ -105,6 +105,15 @@ async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, Api
             }
         }
     }
+    for pad in data["dj_pads"].as_array().into_iter().flatten() {
+        if let (Some(n @ 0..=7), Some(at)) = (pad[0].as_u64(), pad[1].as_f64()) {
+            if n == 0 {
+                cues[0].1 = at;
+            } else if !cues.iter().any(|c| c.0 == n as u16) {
+                cues.push((n as u16, at));
+            }
+        }
+    }
     Ok(Audio {
         parts,
         song,
@@ -785,10 +794,17 @@ impl Dj {
                 m.deck_loop[i] = None;
             }
             "cue" => {
+                let live_pad = p["seconds"]
+                    .as_f64()
+                    .zip(p["song"].as_str().map(str::to_owned));
                 let Cue { deck, index } = parse(p)?;
                 let d = &mut m.decks[deck as usize];
                 let a = d.audio.as_ref().ok_or_else(bad)?;
-                let pos = a.cues.iter().find(|(n, _)| *n == index).ok_or_else(bad)?.1 * RATE;
+                let pos = match live_pad {
+                    Some((at, id)) if id == a.song => at,
+                    Some(_) => return Err(bad()),
+                    None => a.cues.iter().find(|(n, _)| *n == index).ok_or_else(bad)?.1,
+                } * RATE;
                 if !(0.0..a.frames() as f64).contains(&pos) {
                     return Err(bad());
                 }

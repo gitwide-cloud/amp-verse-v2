@@ -9,6 +9,8 @@
   import { Icon } from '@amp/kit'
   import { call, EngineError } from '../../lib/engine'
   import { hostCommand, inApp } from '@amp/api'
+  import Companion from './Companion.svelte'
+  import { isAndroidApp } from '../../lib/safe-area'
 
   interface Status { host: boolean, paired: boolean, address: string | null, name?: string, admin_set?: boolean, admin?: boolean }
   interface Found { name: string, address: string, fingerprint: string, version: string }
@@ -168,6 +170,11 @@
   const notYet = (e: unknown) => e instanceof EngineError && ['not_implemented', 'not_found'].includes(e.code)
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 </script>
+
+<!-- A remote web session reports both flags. Companion grants belong to the local host. -->
+{#if status && status.host !== status.paired && !isAndroidApp()}
+  {#key status.address}<Companion />{/key}
+{/if}
 
 {#if status && !status.host}
   <section class="panel ctl" aria-labelledby="srv">

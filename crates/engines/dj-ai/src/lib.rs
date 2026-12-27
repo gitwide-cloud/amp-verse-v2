@@ -91,6 +91,7 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
         row["modified"],
         row["revision"],
         row["analysis_revision"],
+        row["dj_pads"],
         row["preparation"]
     ])
     .to_string();
@@ -100,7 +101,7 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
     {
         return Ok(hit);
     }
-    let mut t = json!({"id":song,"cue_in":row["preparation"]["cue_in"],"cue_out":row["preparation"]["cue_out"],"key":row["preparation"]["key"],"bpm":row["preparation"]["bpm"]});
+    let mut t = json!({"id":song,"dj_pads":row["dj_pads"],"cue_in":row["preparation"]["cue_in"],"cue_out":row["preparation"]["cue_out"],"key":row["preparation"]["key"],"bpm":row["preparation"]["bpm"]});
     if let Ok(fields) = ask(ctx, "genius", "result", json!({"id":song,"ephemeral":true})).await {
         t["confidence"] = fields["bpm"]["confidence"].clone();
         t["manual_override"] = json!(fields["grid"]["source"] == "manual");

@@ -32,3 +32,10 @@ This is a release checklist, not a report that the features passed. Keep one can
 - [ ] Sync, revoke and re-enable Downloader. Test Android cold and warm shares, correct host selection, playlist preview, local file bytes, conversions and destination routing. Confirm no provider code or credentials cross sync.
 - [ ] Verify Bookshelf, Podcasts, server administration, Cast and installed add-ons. Use temporary profiles only.
 - [ ] Verify release signatures, checksums, catalog and updater from the accepted revision before delivery.
+
+### Alpha 58 DJ cues and Remote setup
+
+- Library reads the saved Genius duration, grid and sections and projects the DJ pads for existing and new songs. With no detected boundaries, Verse, Build and Drop use estimates at 1/8, 3/8 and 1/2 of the playable span, snapped to bars where possible. An unavailable duration leaves only existing cues. The original preparation and audio stay untouched.
+- `dj_pads` contains [pad index, seconds, kind, label]. Zero is intro. Keep saved manual and imported positions. Put displaced defaults on spare pads when available. Clients get these markers with the authorized catalog. The larger DJ analysis remains scoped to the active source. Waveform height uses peaks, glow uses RMS and section hue follows cues.
+- An empty local pad captures the playhead before opening the label dialog. Saving appends one cue with a revision check. A conflicting pad fails without overwriting the earlier edit.
+- Remote offers Bitfocus Companion on the host and linked desktops. Stage `ampverse-core-2.0.0-alpha.58.tgz` from the matching commit's bitfocus-companion artifact as a GitHub release asset. Confirm the Remote download opens the exact published module and verify it in Bitfocus before declaring setup complete. See COMPANION.md.

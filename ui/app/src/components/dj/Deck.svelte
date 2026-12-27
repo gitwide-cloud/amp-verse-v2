@@ -1,6 +1,7 @@
 <script lang="ts">
   // One deck, as in the mockup: the ring, song, CUE / play / SYNC / LOOP, and a pad panel with
   // Cues, Sampler and FX (Pro adds Loops and Jump), plus pitch and KEY LOCK in Pro.
+  import { Dialog } from '@amp/kit'
   import DeckRing from './DeckRing.svelte'
   import { dj, FX } from '../../lib/dj.svelte'
   import { sectionTone } from '../../lib/sections'
@@ -38,6 +39,26 @@
   const name = $derived(deck.toUpperCase())
   const pct = $derived(s ? (s.rate - 1) * 100 : 0)
   const bpm = $derived(s?.bpm ? (s.bpm * s.rate).toFixed(0) : song?.bpm ? Math.round(song.bpm) : '–')
+  let draft = $state<{id: string, number: number, seconds: number, label: string} | null>(null)
+  let saving = $state(false)
+  let error = $state('')
+  function mark(number: number) {
+    if (!s?.song || !song) return
+    const seconds = s.seconds
+    const last = song.cues.filter(c => c.seconds <= seconds && sectionTone(c.kind))
+      .sort((a, b) => b.seconds - a.seconds)[0]
+    draft = { id: s.song, number, seconds, label: last?.label || (seconds < song.cueIn + 8 ? 'Intro' : 'Cue ' + (number + 1)) }
+    error = ''
+  }
+  async function save() {
+    if (!draft || saving || !draft.label.trim()) return
+    saving = true
+    try {
+      await dj.addCue(draft.id, draft.number, draft.seconds, draft.label.trim())
+      draft = null
+    } catch { error = 'Couldn’t save this cue. Check that this song is local and the pad is still free.' }
+    finally { saving = false }
+  }
   const padCount = 8
   const pitchY = $derived(Math.min(100, Math.max(0, 50 + pct / 0.16)))
   // Cue pads: the cue-in point, then the song's numbered cues; colour by kind.
@@ -106,7 +127,7 @@
     {#if tab === 'cues'}
       {#each cuePads as p, i}
         {#if p}<button class="pad" style:--p={tone(p.kind)} disabled={empty} onclick={() => dj.cue(deck, p.index)}>{p.label}</button>
-        {:else}<button class="pad unset" disabled title="DJ marks cues when it prepares a song">{i + 1}</button>{/if}
+        {:else}<button class="pad unset" disabled={empty || !song || !!s?.song?.startsWith('server:')} onclick={() => mark(i)} aria-label="Add cue on pad {i + 1}">+ {i + 1}</button>{/if}
       {/each}
     {:else if tab === 'loops'}
       {#each LOOPS as n, i}<button class="pad" class:lit={loopLen === n} style:--p={PAD_TONES[i]} disabled={empty} aria-pressed={loopLen === n} onclick={() => dj.loop(deck, loopLen === n ? 0 : n)}>{n} {n === 1 ? 'beat' : 'beats'}</button>{/each}
@@ -138,6 +159,16 @@
     <span>{Math.round(dj.sampleVolume * 100)}%</span></label>
   {/if}
 </section>
+
+<Dialog open={!!draft} title="Add cue" onclose={() => { if (!saving) draft = null }}>
+  {#if draft}
+    <label>Cue label · {draft.seconds.toFixed(2)} s
+      <input class="amp-field" maxlength="48" disabled={saving} bind:value={draft.label} onkeydown={e => { if (e.key === 'Enter') save() }} />
+    </label>
+    {#if error}<p role="alert">{error}</p>{/if}
+    <button class="amp-btn primary" disabled={saving || !draft.label.trim()} onclick={save}>Save cue</button>
+  {/if}
+</Dialog>
 
 <style>
   /* Issue 360 DJ mockup, Simple (padding 22/16/14, ring 250) and Pro (18/12/12, ring 200, tempo column). */

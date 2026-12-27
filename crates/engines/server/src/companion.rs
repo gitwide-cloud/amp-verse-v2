@@ -7,6 +7,53 @@ impl Drop for Poll {
     }
 }
 impl Server {
+    pub(super) async fn companion_status(&mut self, ctx: &Ctx) -> Result<Value> {
+        let settings = ctx.settings().get();
+        if !self.host {
+            let peer = self.peer.as_ref().ok_or_else(denied)?;
+            return Ok(json!({"host":false, "device":peer.device,
+                "accept":settings["accept_commands"] == true}));
+        }
+        let devices = self.registry()?.devices();
+        let mut controllers = Vec::new();
+        for row in devices.as_array().ok_or_else(failed)? {
+            let device = row["id"].as_str().ok_or_else(failed)?;
+            if row["revoked"] == false
+                && let Some(on) = settings["companion"].get(device).and_then(Value::as_bool)
+            {
+                controllers.push(json!({"device":device,"on":on}));
+            }
+        }
+        let listener = self.listen(ctx).await?;
+        Ok(json!({"host":true,"controllers":controllers,
+            "endpoint":format!("wss://{}/api",listener.address),
+            "certificate":listener.certificate,"local":listener.address.ip().is_loopback()}))
+    }
+
+    pub(super) fn pair_companion(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
+        let key = p["device_key"].as_str().ok_or_else(bad)?;
+        let id = auth::public_id(key)?;
+        if self
+            .registry()?
+            .devices()
+            .as_array()
+            .ok_or_else(failed)?
+            .iter()
+            .any(|row| row["id"] == id)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "This key was already paired or revoked. Use a dedicated Companion key.",
+            ));
+        }
+        // Persist the restriction before registration so even a crash cannot create a regular client.
+        let mut settings = ctx.settings().get();
+        settings["companion"][&id] = json!(true);
+        ctx.settings().set(settings)?;
+        self.registry()?.register(key, None, now())?;
+        Ok(json!({"device":id}))
+    }
+
     pub(super) fn allow(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
         let Grant { device, on } = parse(p)?;
         self.active(&device)?;

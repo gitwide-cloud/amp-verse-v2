@@ -28,3 +28,10 @@ export function spectrum(cues: {seconds: number, kind: string, label: string}[],
   }
   return bands
 }
+
+// Keep cue hue readable while the audio's RMS drives the glow.
+export function neon(energy: number[] | undefined, fraction: number) {
+  const rms = energy?.[Math.min(energy.length - 1, Math.floor(fraction * energy.length))] ?? 0
+  const strength = Math.min(1, Math.sqrt(Math.max(0, rms)) * 1.5)
+  return { light: 0.9 + strength * 0.55, glow: Math.round(5 * strength) }
+}

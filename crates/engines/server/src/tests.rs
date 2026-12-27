@@ -321,6 +321,42 @@ async fn two_process_sync_and_revocation() {
     core.stop().await;
 }
 
+#[cfg(not(target_os = "android"))]
+#[tokio::test]
+async fn remote_companion_setup_keeps_grants_and_rejects_duplicate_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let c = Core::new(root.path().into()).unwrap();
+    c.install(|| Server::new(true)).await.unwrap();
+    let key = auth::device_key().unwrap();
+    let params = json!({"device_key": STANDARD.encode(key.verifying_key().to_bytes())});
+    assert!(
+        call(&c, "pair_companion", json!({"device_key":"bad"}))
+            .await
+            .is_err()
+    );
+    let paired = call(&c, "pair_companion", params.clone()).await.unwrap();
+    let device = &paired["device"];
+    let state = call(&c, "companion_status", json!({})).await.unwrap();
+    assert_eq!(state["host"], true);
+    assert!(state["endpoint"].as_str().unwrap().starts_with("wss://"));
+    assert_eq!(state["controllers"], json!([{"device":device,"on":true}]));
+    call(&c, "allow_companion", json!({"device":device,"on":false}))
+        .await
+        .unwrap();
+    assert!(call(&c, "pair_companion", params.clone()).await.is_err());
+    assert_eq!(
+        call(&c, "companion_status", json!({})).await.unwrap()["controllers"][0]["on"],
+        false
+    );
+    call(&c, "revoke", paired.clone()).await.unwrap();
+    assert!(call(&c, "pair_companion", params).await.is_err());
+    assert_eq!(
+        call(&c, "companion_status", json!({})).await.unwrap()["controllers"],
+        json!([])
+    );
+    c.stop().await;
+}
+
 #[tokio::test]
 async fn companion_requires_grant_and_cannot_elevate() {
     let root = tempfile::tempdir().unwrap();

@@ -35,10 +35,16 @@ const HOLD_MS = 500
 const SEND_MS = 40
 
 function songInfo(s: Song): SongInfo {
+  const pads = [...s.cues]
+  let cueIn = s.preparation.cue_in
+  for (const [number, seconds, kind, label] of s.dj_pads ?? []) {
+    if (!number) cueIn = seconds
+    else if (!pads.some(c => c.number === number)) pads.push({ id: 'pad-' + number, number, seconds, kind, label })
+  }
   return {
     id: s.id, title: s.tags.title || s.title, artist: s.tags.artist ?? '', bpm: s.preparation.bpm, key: s.preparation.key,
-    cueIn: s.preparation.cue_in, sections: s.cues,
-    cues: s.cues.filter(c => c.number != null && c.number > 0 && c.number < 8)
+    cueIn, sections: pads,
+    cues: pads.filter(c => c.number != null && c.number > 0 && c.number < 8)
       .map(c => ({ number: c.number as number, label: c.label, kind: c.kind, seconds: c.seconds }))
       .sort((x, y) => x.number - y.number),
   }
@@ -201,7 +207,15 @@ class DjStore {
   sideLoop(slot: number, beats: number) { return this.act('dj', 'side_loop', { slot, beats }, 'That loop doesn\'t fit before the end of the song.') }
   sideMove(slot: number, to: Deck) { return this.act('dj', 'side_move', { slot, to }, `Deck ${to.toUpperCase()} is playing. Move it when that deck stops.`) }
   playPause(deck: Deck) { const s = this.deck(deck); return this.act('dj', s?.playing ? 'pause' : 'play', { deck }) }
-  cue(deck: Deck, index: number) { return this.act('dj', 'cue', { deck, index }) }
+  cue(deck: Deck, index: number) {
+    const song = this.deck(deck)?.song
+    const seconds = song && index ? this.songs[song]?.cues.find(c => c.number === index)?.seconds : undefined
+    return this.act('dj', 'cue', { deck, index, song, seconds })
+  }
+  async addCue(id: string, number: number, seconds: number, label: string) {
+    await call('library', 'add_cue', { id, cues: { id: 'pad-' + number + '-' + Date.now(), number, seconds, label, kind: 'hot_cue' } })
+    this.songs[id] = songInfo(await call<Song>('library', 'song', { id }))
+  }
   // Issue 360: loops and beat jumps on decks A and B, and the overview waveforms.
   listening: Deck | null = $state(null)
   async listen(deck: Deck | null) {

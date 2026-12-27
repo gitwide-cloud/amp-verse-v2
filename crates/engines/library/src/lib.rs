@@ -10,6 +10,7 @@ fn same_drive(a: &Path, b: &Path) -> bool {
     }
 }
 mod analysis;
+mod basic_cues;
 mod books;
 mod browse;
 mod catalog;
@@ -229,7 +230,16 @@ impl Index {
             bpm: p.bpm,
             key: camelot(p),
             energy: data::show::energy(p),
-            cues: p.cues.len() + p.manual_cues.len(),
+            cues: if p.extensions.contains_key("genius") || p.analysis.is_some() {
+                basic_cues::pads(p).len()
+                    + p.manual_cues
+                        .iter()
+                        .chain(&p.cues)
+                        .filter(|c| !matches!(c.number, Some(1..=7)))
+                        .count()
+            } else {
+                p.cues.len() + p.manual_cues.len()
+            },
             cues_yours: !p.manual_cues.is_empty()
                 || p.cues
                     .iter()
@@ -655,7 +665,7 @@ impl LibraryEngine {
             "cue_share" | "cue_receive" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") => {
                 self.review(ctx, &req.method, p)
             }
-            "set_cues" if !matches!(req.origin, Origin::LocalUi) => Err(ApiError::new(
+            "set_cues" | "add_cue" if !matches!(req.origin, Origin::LocalUi) => Err(ApiError::new(
                 ErrorCode::Denied,
                 "Only the local editor can change saved cues.",
             )),
@@ -1160,6 +1170,7 @@ impl LibraryEngine {
                 for &i in selected.iter().skip(start).take(100) {
                     let row = self.index.row(i);
                     let track = CatalogTrack {
+                        dj_pads: basic_cues::pads(&self.index.library.tracks[i].preparation),
                         // Use the sidecar generation already in memory. No file reads or beat grids on the wire.
                         analysis_revision: self.index.library.tracks[i]
                             .preparation
@@ -1480,7 +1491,7 @@ impl LibraryEngine {
                     .ok_or_else(missing)?;
                 thumbnail(bytes, size)
             }
-            "set_tags" | "set_cues" => {
+            "set_tags" | "set_cues" | "add_cue" => {
                 let (id, value, write) = if req.method == "set_tags" {
                     let SetTags { id, tags } = parse(p)?;
                     (
@@ -1493,7 +1504,11 @@ impl LibraryEngine {
                     (
                         id,
                         cues,
-                        metadata::set_cues as fn(&Path, &Path, Value) -> Result<(), String>,
+                        (if req.method == "add_cue" {
+                            metadata::add_cue
+                        } else {
+                            metadata::set_cues
+                        }) as fn(&Path, &Path, Value) -> Result<(), String>,
                     )
                 };
                 let i = self.index.lookup(&id)?;
@@ -1662,6 +1677,7 @@ impl Engine for LibraryEngine {
                 "set_visibility_default",
                 "set_tags",
                 "set_cues",
+                "add_cue",
                 "artwork",
                 "stats",
                 "download_playlist",

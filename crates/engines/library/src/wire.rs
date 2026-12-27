@@ -213,6 +213,8 @@ pub struct Song {
     pub size: u64,
     pub tags: Tags,
     pub cues: Vec<Cue>,
+    #[ts(type = "[number, number, string, string][]")]
+    pub dj_pads: Vec<(u16, f64, String, String)>,
     pub preparation: Preparation,
 }
 #[derive(schemars::JsonSchema, Serialize, TS)]
@@ -279,6 +281,9 @@ pub struct ShareCatalog {
 }
 #[derive(Clone, Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(type = "[number, number, string, string][]")]
+    pub dj_pads: Vec<(u16, f64, String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub analysis_revision: Option<String>,

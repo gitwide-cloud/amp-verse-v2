@@ -117,8 +117,10 @@ fn patches_reject_unknown_ids_before_mutating_rows() {
     // A grid-only edit must invalidate the DJ cache even at the same file size and BPM.
     let mut updated = row("x", "new");
     updated.analysis_revision = Some("7".into());
+    updated.dj_pads.push((3, 42., "drop".into(), "Drop".into()));
     paired.patch(vec![updated]).unwrap();
     assert_eq!(paired.song(id).unwrap()["analysis_revision"], "7");
+    assert_eq!(paired.song(id).unwrap()["dj_pads"][0][1], 42.);
 }
 
 #[derive(Default)]
@@ -286,7 +288,7 @@ impl Paired {
             bpm: t.bpm,
             key: t.key.clone(),
             energy: t.energy,
-            cues: 0,
+            cues: t.dj_pads.len(),
             cues_yours: false,
             analysis_error: None,
             analysis_error_code: None,
@@ -321,7 +323,7 @@ impl Paired {
             "rating":track.rating.as_deref().unwrap_or("unrated"),"rating_source":track.rating_source.as_deref().unwrap_or("default"),"id": track.id, "title": track.title, "path": "", "size": track.size,
             "analysis_revision":track.analysis_revision,
             "tags": { "title": track.title, "artist": track.artist },
-            "cues": [], "analysis_error": null, "analysis_error_code": null,
+            "cues": [], "dj_pads":track.dj_pads, "analysis_error": null, "analysis_error_code": null,
             "preparation": { "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }
         }))
     }
