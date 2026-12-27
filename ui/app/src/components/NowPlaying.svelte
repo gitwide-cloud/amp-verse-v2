@@ -14,9 +14,9 @@
 </script>
 
 <section class="np" data-part="now-playing" aria-label="Now playing">
-  <div class="art" data-part="art">{#if player.now?.art}<img src={player.now.art} alt="" />{:else}<span aria-hidden="true">♪</span>{/if}</div>
+  <div class="art" data-part="art">{#if player.now?.art}<img style:object-fit={player.now.kind === 'book' ? 'contain' : undefined} src={player.now.art} alt="" />{:else}<span aria-hidden="true">{player.now?.kind === 'book' ? '📖' : '♪'}</span>{/if}</div>
   <div class="side">
-    <div class="amp-label np-label">{idle ? 'NOTHING PLAYING' : player.now?.kind === 'episode' ? 'PODCAST' : 'NOW PLAYING'}</div>
+    <div class="amp-label np-label">{idle ? 'NOTHING PLAYING' : player.now?.kind === 'book' ? 'BOOKSHELF' : player.now?.kind === 'episode' ? 'PODCAST' : 'NOW PLAYING'}</div>
     <h1 class="amp-display" data-testid="now-title" data-amp-bind="title">{#if player.now}{player.now.title}{:else}<span class="welcome" role="img" aria-label="Welcome to the AMP Universe">Welcome to the AMP<svg class="bolt" viewBox="0 0 60 100" aria-hidden="true"><path d="M44 0 L10 56 H30 L16 100 L52 40 H32 Z" /></svg> Universe</span>{/if}</h1>
     <div class="artist">{player.now ? player.now.artist : 'Choose a song, playlist or podcast below.'}</div>
     {#if player.now && player.now.kind === 'song'}<div class="songacts"><SongActions id={player.now.id} title={player.now.title} artist={player.now.artist} size={40} /></div>{/if}

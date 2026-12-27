@@ -1,4 +1,4 @@
-<script lang="ts" generics="B extends { id: string, title: string, author: string | null, cover: string | null, duration: number, position: number, finished: boolean, locked: boolean, series?: string | null, series_index?: number | null }">
+<script lang="ts" generics="B extends { id: string, title: string, author: string | null, cover: string | null, duration: number, position: number, finished: boolean, locked: boolean, series?: string | null, series_index?: number | null, volumes?: number, hasNew?: boolean }">
   // Issue 360 "My shelf": every book is a closed spine; the selected book and its two neighbours
   // show their covers (just the selected one on a phone). Tap a spine to bring it to the centre;
   // the edges fade out and scroll with ‹ ›.
@@ -54,9 +54,11 @@
           <span class="ttl">{b.title}</span>
           <span class="au" class:raised={i === center && !b.finished && !b.locked}>{b.author ?? ''}</span>
         {/if}
-        {#if b.finished}<span class="done">DONE</span>{/if}
+        {#if b.hasNew}<span class="done">NEW</span>{:else if b.finished}<span class="done">DONE</span>{/if}
       </button>
-      {#if i === center && !b.finished && !b.locked}
+      {#if i === center && b.volumes}
+        <button class="resume" onclick={() => onopen(b)}>{b.volumes} volumes</button>
+      {:else if i === center && !b.finished && !b.locked}
         <button class="resume" onclick={() => onresume(b)} aria-label="{b.position > 30 ? 'Resume' : 'Play'} {b.title}, {left(b)}">
           <span aria-hidden="true">▶</span>{!b.duration ? 'Play' : phone ? left(b) : `${b.position > 30 ? 'Resume' : 'Play'} · ${left(b)}`}
         </button>

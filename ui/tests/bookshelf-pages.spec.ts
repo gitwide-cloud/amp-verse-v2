@@ -203,3 +203,62 @@ test('Bookshelf distinguishes a missing reply from an empty profile and retries 
   await page.getByRole('button', { name: 'See all 1 ›' }).click()
   await expect(page.getByRole('list', { name: 'Books on Home' })).toContainText('Test Story')
 })
+test('Library Books stays text-only and filters by title and status', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      if (r.kind !== 'request') return server.send(m)
+      const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.engine === 'core' && r.method === 'modules') return reply([{ id: 'bookshelf', kind: 'addon', state: 'running' }])
+      if (r.engine !== 'bookshelf') return server.send(m)
+      if (r.method === 'list') return reply(['Zulu', 'Alpha'].map(title => ({
+        id: title, title, kind: 'audiobook', author: 'Fixture', here: true, position: 0, duration: 120, finished: title === 'Zulu',
+      })))
+      if (r.method === 'server_list') return reply({ books: [], total: 0, next: null })
+      reply([])
+    })
+    server.onMessage(m => ws.send(m))
+  })
+  await page.goto('http://127.0.0.1:18790/#/library/songs')
+  await page.getByRole('link', { name: 'Books', exact: true }).click()
+  await expect(page).toHaveURL(/#\/library\/books$/)
+  const list = page.getByRole('region', { name: 'Books', exact: true })
+  await expect(list.locator('li strong')).toHaveText(['Alpha', 'Zulu'])
+  await expect(list.locator('img, .cover, .spine')).toHaveCount(0)
+  await list.getByLabel('Status', { exact: true }).selectOption('done')
+  await expect(list.locator('li strong')).toHaveText(['Zulu'])
+  await list.getByLabel('Status', { exact: true }).selectOption('any')
+  await list.getByLabel('Filter books').fill('alp')
+  await expect(list.locator('li strong')).toHaveText(['Alpha'])
+})
+
+test('one shelf card opens ordered volumes and the player recognizes a book', async ({ page }) => {
+  const books = [2, 1].map(n => ({
+    id: String(n), title: 'Journey Volume ' + n, kind: 'audiobook', author: 'Fixture', here: true,
+    position: n === 1 ? 60 : 0, duration: 120, finished: false, cover: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg"/%3E',
+  }))
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.kind !== 'request') return server.send(m)
+      if (r.engine === 'player' && r.method === 'state') return reply({ state: 'paused', song: 'book:2', queue_index: null })
+      if (r.engine !== 'bookshelf') return server.send(m)
+      if (r.method === 'get') return reply({ book: books[0], chapters: [], bookmarks: [] })
+      if (r.method === 'server_list') return reply({ books: [], total: 0, next: null })
+      reply(r.method === 'list' ? books : [])
+    })
+    server.onMessage(m => ws.send(m))
+  })
+  await page.goto('http://127.0.0.1:18790/#/bookshelf')
+  await page.getByRole('button', { name: '2 volumes' }).click()
+  const volumes = page.getByRole('region', { name: 'Volumes' })
+  await expect(volumes.locator('.cont b')).toHaveText(['Journey Volume 1', 'Journey Volume 2'])
+  await expect(volumes.getByText('NEW', { exact: true })).toHaveCount(1)
+  await page.goto('http://127.0.0.1:18790/#/music')
+  await expect(page.getByTestId('now-title')).toHaveText('Journey Volume 2')
+  await expect(page.locator('[data-part="now-playing"] img')).toHaveAttribute('src', books[0].cover)
+})

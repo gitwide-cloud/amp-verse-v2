@@ -723,13 +723,26 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
     }
     let SetOptions {
         id,
+        energy_style,
         shuffle,
         repeat,
     } = parse(req.params)?;
-    if shuffle.is_none() && repeat.is_none() {
+    if energy_style.is_some()
+        && (from_player || !matches!(energy_style.as_deref(), Some("hype" | "steady" | "chill")))
+    {
         return Err(bad());
     }
-    if !from_player {
+    if shuffle.is_none() && repeat.is_none() && energy_style.is_none() {
+        return Err(bad());
+    }
+    if id.starts_with("crate:") {
+        if !crates::summaries(ctx, &json!({}))?
+            .iter()
+            .any(|c| c["id"] == id)
+        {
+            return Err(missing());
+        }
+    } else if !from_player {
         let context = ctx.clone();
         let roots: Vec<PathBuf> =
             parse(ask(ctx, "library", "folders", json!({"canonical":true})).await?)?;
@@ -751,6 +764,9 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
         }
     }
     let mut saved = options(ctx, &id)?;
+    if energy_style.is_some() {
+        saved.energy_style = energy_style;
+    }
     if let Some(on) = shuffle {
         saved.shuffle = on
     }

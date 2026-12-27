@@ -60,12 +60,6 @@
   })
   function pick(deck: 'a' | 'b') { target = deck; picking = true }
   const outputName = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : o
-  async function mixer(auto: boolean) {
-    if (auto === dj.auto) return
-    if (!auto) { await dj.takeOver(); return }
-    if (!dj.prefs.playlist) { vibe = true; return }
-    await dj.handBack()
-  }
   async function setVibe(patch: { style?: Style, playlist?: string }) {
     if (patch.playlist) {
       const source = lists.find(x => x.id === patch.playlist)
@@ -93,8 +87,8 @@
       <h1>DJ</h1>
       {#if dj.aiInstalled}
         <div class="seg" role="radiogroup" aria-label="Who mixes">
-          <button role="radio" aria-checked={dj.auto} class:on={dj.auto} onclick={() => mixer(true)}>DJ⚡Ai mixes</button>
-          <button role="radio" aria-checked={!dj.auto} class:on={!dj.auto} onclick={() => mixer(false)}>I mix</button>
+          <button role="radio" aria-checked={dj.auto} class:on={dj.auto} aria-haspopup="dialog" onclick={() => (vibe = true)}>DJ⚡Ai mixes</button>
+          <button role="radio" aria-checked={!dj.auto} class:on={!dj.auto} onclick={() => dj.takeOver()}>I mix</button>
         </div>
         {#if !narrow}<button class="pill" onclick={() => (vibe = true)} aria-haspopup="dialog">Vibe · {styleName} ▾</button>{/if}
       {/if}
@@ -171,12 +165,12 @@
   {#snippet actions()}<button class="amp-btn primary" onclick={() => (outsOpen = false)}>Done</button>{/snippet}
 </Dialog>
 
-<Dialog open={vibe} title="Vibe" onclose={() => (vibe = false)} width={520}>
-  <label class="field"><span>Playlist DJ⚡Ai mixes</span>
+<Dialog open={vibe} title="DJ⚡Ai mixing" onclose={() => (vibe = false)} width={520}>
+  <label class="field"><span>Station, playlist or crate</span>
     <select value={dj.prefs.playlist} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
       {#if dj.backup}<option value={dj.prefs.playlist}>{dj.backup.name}</option>
-      {:else if !lists.length}<option value="">No playlists yet</option>{/if}
-      {#each lists as l}<option value={l.id}>{l.name}{l.smart ? ' (station)' : ''}</option>{/each}
+      {:else if !lists.length}<option value="">No stations, playlists or crates yet</option>{/if}
+      {#each lists as l}<option value={l.id}>{l.name} · {l.kind === 'crate' ? 'Crate' : l.smart || l.kind === 'smart' ? 'Station' : 'Playlist'}</option>{/each}
     </select>
   </label>
   <div class="styles" role="radiogroup" aria-label="Mixing mode">

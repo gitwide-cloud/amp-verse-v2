@@ -7,7 +7,7 @@ export type Repeat = 'off' | 'all' | 'one'
 interface State { state: Status, song: string | null, queue_index: number | null, shuffle?: boolean, repeat?: Repeat, repeat_all_available?: boolean }
 interface Position { seconds: number, duration: number }
 interface Queue { ids: string[], start: number | null }
-export interface NowPlaying { id: string, title: string, artist: string, art: string | null, kind: 'song' | 'episode' }
+export interface NowPlaying { id: string, title: string, artist: string, art: string | null, kind: 'song' | 'episode' | 'book' }
 
 class PlayerStore {
   status: Status = $state('stopped')
@@ -97,12 +97,21 @@ class PlayerStore {
     this.repeatAll = s.repeat_all_available ?? true
     if (s.song === this.song) return
     this.song = s.song
-    this.now = s.song ? await this.describe(s.song, s.queue_index === null) : null
+    const item = s.song ? await this.describe(s.song, s.queue_index === null) : null
+    if (this.song === s.song) this.now = item
   }
 
   private async describe(id: string, maybeEpisode: boolean): Promise<NowPlaying> {
     const known = this.titles.get(id)
     if (known) return known
+    if (id.startsWith('book:')) {
+      try {
+        const { book } = await call<{ book: { title: string, author?: string, cover?: string } }>('bookshelf', 'get', { id: id.slice(5) })
+        return { id, kind: 'book', title: book.title, artist: book.author ?? '', art: book.cover ?? null }
+      } catch {
+        return { id, kind: 'book', title: 'Audiobook', artist: '', art: null }
+      }
+    }
     try {
       const song = await call<{ title: string, tags: { artist?: string | null } }>('library', 'song', { id })
       let art: string | null = null

@@ -1,4 +1,6 @@
 <script lang="ts">
+  let { textOnly = false }: { textOnly?: boolean } = $props()
+  import BookNotes from '../components/BookNotes.svelte'
   import MeBadge from '../components/MeBadge.svelte'
   import '@fontsource/libre-baskerville/400.css'
   import '@fontsource/libre-baskerville/700.css'
@@ -74,7 +76,7 @@
   let serverRequest = 0
   let loadingMore = $state(false)
   let pollShelf: ReturnType<typeof setTimeout> | undefined
-  function serverPage(offset: number, search = query.trim() || (showAll ? bq.trim() : ''), kind: string = filter) {
+  function serverPage(offset: number, search = query.trim() || ((textOnly || showAll) ? bq.trim() : ''), kind: string = filter) {
     return call<ShelfPage | null>('bookshelf', 'server_list', { offset, limit: PAGE, query: search, kind, exclude_local: true })
   }
   let serverState: 'none' | 'loading' | 'ready' | 'unpaired' | 'soon' | 'lost' = $state('none')
@@ -152,6 +154,7 @@
     } catch (e) { note = (e as Error).message }
   }
   async function streamBook(b: ServerBook) {
+    if (b.cover) player.remember({ id: 'book:' + b.id, kind: 'book', title: b.title, artist: b.author ?? '', art: b.cover })
     try { await call('bookshelf', 'play', { id: b.id, from_server: true }) }
     catch (e) { note = notYet(e) ? soon('Playing books from your server') : (e as Error).message }
   }
@@ -314,7 +317,7 @@
   type Card = { kind: 'book', book: Book } | { kind: 'series', name: string, books: Book[] }
   const cards = $derived.by((): Card[] => {
     const list = ordered(filtered)
-    if (!grouped || query.trim() || openSeries) return list.map(b => ({ kind: 'book', book: b }))
+    if (!grouped || textOnly) return list.map(b => ({ kind: 'book', book: b }))
     const groups = new Map<string, Book[]>()
     for (const b of list) { const k = seriesOf(b); if (k) groups.set(k.toLowerCase(), [...(groups.get(k.toLowerCase()) ?? []), b]) }
     const out: Card[] = []; const seen = new Set<string>()
@@ -327,14 +330,14 @@
     }
     return out
   })
-  const seriesBooks = $derived(openSeries ? ordered(filtered).filter(b => seriesOf(b)?.toLowerCase() === openSeries!.toLowerCase()).sort(inSeries) : [])
+  const seriesBooks = $derived(openSeries ? ordered(catalog).filter(b => seriesOf(b)?.toLowerCase() === openSeries!.toLowerCase()).sort(inSeries) : [])
   // Filter, sort and group the complete catalog before mounting a window of cards.
   const PAGE = 80
   let visible = $state(PAGE)
   let serverVisible = $state(PAGE)
   let previousSearch = 'all:'
   $effect(() => {
-    const search = filter + ':' + (query.trim() || (showAll ? bq.trim() : ''))
+    const search = filter + ':' + (query.trim() || ((textOnly || showAll) ? bq.trim() : ''))
     if (previousSearch === search) return
     previousSearch = search
     ++serverRequest
@@ -350,7 +353,8 @@
     query; filter; sort
     serverVisible = PAGE
   })
-  const shown = $derived(openSeries ? seriesBooks.map(b => ({ kind: 'book' as const, book: b })) : cards)
+  const isNewVolume = (b: Book) => !b.finished && !b.last_played && !b.position
+  const seriesCards = $derived(new Map(cards.flatMap(c => c.kind === 'series' ? [[c.books[0].id, c] as const] : [])))
   const serverShown = $derived(ordered(serverNew.filter(b => filter === 'all' || (filter === 'finished' ? b.finished : b.kind === filter))
     .filter(b => !query.trim() || [b.title, b.author, b.narrator, b.series].some(v => v?.toLowerCase().includes(query.trim().toLowerCase())))))
   const reading = $derived(catalog.filter(b => !b.finished && b.position > 30 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
@@ -362,7 +366,10 @@
   })
 
   // Issue 360 shelf: the filtered books in order, series spines kept together; the grid opens below it.
-  const shelfBooks = $derived(shown.flatMap(c => c.kind === 'book' ? [c.book] : c.books))
+  const shelfBooks = $derived(cards.map(c => c.kind === 'book' ? c.book : {
+    ...c.books[0], title: c.name, series: c.name, locked: false, finished: c.books.every(b => b.finished),
+    volumes: c.books.length, hasNew: c.books.some(isNewVolume)
+  }))
   const ago = (t: number) => { const s = t > 1e12 ? t / 1000 : t; const m = Math.max(0, Math.round((Date.now() / 1000 - s) / 60)); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : m < 2880 ? 'yesterday' : `${Math.round(m / 1440)} days ago` }
   let showAll = $state(false)
   // All-books grid filters (issue 360 Bookshelf mockup).
@@ -373,7 +380,7 @@
   let gridSort: Sort = $state('title')
   const gridShown = $derived(ordered(shelfBooks.filter(b => {
     const q = bq.trim().toLowerCase()
-    if (q && !`${b.title} ${b.author ?? ''} ${b.narrator ?? ''}`.toLowerCase().includes(q)) return false
+    if (q && !`${b.title} ${b.author ?? ''} ${b.narrator ?? ''}`.toLowerCase().includes(q) && !seriesCards.get(b.id)?.books.some(v => v.title.toLowerCase().includes(q))) return false
     if (bstatus === 'done' && !b.finished) return false
     if (bstatus === 'going' && (b.finished || b.position <= 30)) return false
     if (bstatus === 'new' && (b.finished || b.position > 30)) return false
@@ -390,9 +397,10 @@
   }
   function openFromShelf(b: Book) {
     const series = seriesOf(b)
-    if (grouped && series && cards.some(c => c.kind === 'series' && c.name === series)) {
+    if (series && seriesCards.has(b.id)) {
       openSeries = series
-      showAll = true
+      showAll = false
+      requestAnimationFrame(() => document.getElementById('volume-shelf')?.scrollIntoView({block: 'nearest'}))
       return
     }
     void selectBook(b)
@@ -427,13 +435,6 @@
   }
 
   // Bookmarks and notes.
-  let marking: { at: number, text: string } | null = $state(null)
-  function startMark() { if (book) marking = { at: Math.max(0, live[book.id] ?? book.position), text: '' } }
-  async function saveMark() {
-    if (!book || !marking) return
-    try { const m = await call<Bookmark>('bookshelf', 'bookmark', { id: book.id, at: marking.at, note: marking.text.trim() }); marks = [...marks, m].sort((a, b) => a.at - b.at); marking = null; tab = 'notes' }
-    catch (e) { note = notYet(e) ? soon('Bookmarks') : (e as Error).message; marking = null }
-  }
   async function removeMark(m: Bookmark) {
     if (!book) return
     try { await call('bookshelf', 'remove_bookmark', { id: book.id, bookmark: m.id }); marks = marks.filter(x => x.id !== m.id) } catch (e) { note = (e as Error).message }
@@ -531,6 +532,37 @@
   const titleOf = (id: string) => catalog.find(b => b.id === id)?.title ?? 'A book'
 </script>
 
+{#snippet bookFilters()}
+      <div class="gfilters">
+        <label class="gsearch"><span aria-hidden="true">⌕</span><input bind:value={bq} aria-label="Filter books" placeholder="Filter by title, author or narrator" /></label>
+        <div class="gkinds">{#each KINDS as k (k.id)}<button class="gchip" aria-pressed={filter === k.id} class:on={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</button>{/each}</div>
+        <select aria-label="Status" bind:value={bstatus}><option value="any">Any status</option><option value="new">Not started</option><option value="going">In progress</option><option value="done">Finished</option></select>
+        <select aria-label="Where" bind:value={bwhere}><option value="any">On any device</option><option value="here">On this device</option>{#if server}<option value="server">On {server.name}</option>{/if}</select>
+        <select aria-label="Sort books in the grid" bind:value={gridSort}>{#each SORTS as o (o.id)}<option value={o.id}>{o.id === 'title' ? 'Title A–Z' : o.name}</option>{/each}</select>
+      </div>
+{/snippet}
+{#snippet bookPager()}
+      <span class="showing">Showing {Math.min(visible, gridShown.length).toLocaleString()} of {gridShown.length.toLocaleString()}{gridShown.length > visible ? ' · ' : ''}{#if gridShown.length > visible || server?.next != null}<button class="link" disabled={loadingMore} onclick={moreGrid}>show more</button>{/if}</span>
+{/snippet}
+{#if textOnly}
+  <section class="text-books" aria-label="Books">
+    {@render bookFilters()}
+    {#if note}<p role="status">{note}</p>{/if}
+    {#if status === 'error'}<p role="alert">{problem} <button class="link" onclick={load}>Try again</button></p>{/if}
+    {#if serverState === 'lost'}<p role="alert">{serverWhy || "Couldn't load server books."} <button class="link" onclick={loadServer}>Try again</button></p>{/if}
+    <ul>
+      {#each gridShown.slice(0, visible) as b (b.id)}
+        <li>
+          <span><strong>{b.title}</strong><br />{[b.author, b.narrator, KIND_NAME[b.kind], b.finished ? 'Finished' : ''].filter(Boolean).join(' · ')}</span>
+          <button class="amp-btn small" disabled={b.locked} onclick={() => resumeFromShelf(b)}>{b.locked ? 'Locked' : b.position > 30 && !b.finished ? 'Resume' : 'Play'}</button>
+        </li>
+      {/each}
+    </ul>
+    {#if !gridShown.length && (status === 'loading' || serverState === 'loading')}<p>Loading books…</p>
+    {:else if !gridShown.length && status === 'ready' && serverState !== 'lost'}<p>No matching books.</p>{/if}
+    {@render bookPager()}
+  </section>
+{:else}
 <main class="shelf">
   {#if !book}
     <header class="top">
@@ -562,7 +594,7 @@
     {/if}
 
     {#if openSeries}
-      <div class="series-head"><button class="amp-btn small" onclick={() => (openSeries = null)}>‹ All books</button><b>{openSeries}</b><span class="dim">{seriesBooks.length} books</span></div>
+      <div class="series-head"><button class="amp-btn small" onclick={() => (openSeries = null)}>‹ All books</button><b>{openSeries}</b><span class="dim">{seriesBooks.length} volumes</span></div>
     {/if}
 
     {#if status === 'loading'}
@@ -598,7 +630,7 @@
       <div class="tools in">
         <label class="sort"><span class="amp-label">Sort</span>
           <select class="amp-field" bind:value={sort} aria-label="Sort books">{#each SORTS as o (o.id)}<option value={o.id}>{o.name}</option>{/each}</select></label>
-        <Chip selected={grouped} onclick={() => (grouped = !grouped)}>Group series</Chip>
+        <Chip selected={grouped} onclick={() => { grouped = !grouped; openSeries = null }}>Group series</Chip>
         <span class="grow"></span>
         <span class="dim count">{books.length.toLocaleString()} {books.length === 1 ? 'book' : 'books'}{searchable ? ` · ${searchable.toLocaleString()} searchable` : ''}</span>
         {#if untranscribed.length}<button class="amp-btn small" onclick={() => (dialog = 'transcribe-all')}>Transcribe all…</button>{/if}
@@ -613,18 +645,12 @@
         {:else}<p class="dim">No books match these filters.</p>{/if}
         <div class="lip" aria-hidden="true"></div>
         <button class="allbtn" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>{showAll ? '▴' : '▾'} {showAll ? 'Hide' : 'Show'} all books · {shelfCount.toLocaleString()}</button>
-    {#if showAll || openSeries}
+    {#if showAll}
       <div class="allhead"><button aria-label="Back to my shelf" onclick={() => { openSeries = null; showAll = false }}>‹</button><h2 class="lib">All books</h2><span>{shelfCount.toLocaleString()}</span><button class="amp-btn primary" onclick={() => (adding = true)}>+ Add</button></div>
-      <div class="gfilters">
-        <label class="gsearch"><span aria-hidden="true">⌕</span><input bind:value={bq} aria-label="Filter books" placeholder="Filter by title, author or narrator" /></label>
-        <div class="gkinds">{#each KINDS as k (k.id)}<button class="gchip" aria-pressed={filter === k.id} class:on={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</button>{/each}</div>
-        <select aria-label="Status" bind:value={bstatus}><option value="any">Any status</option><option value="new">Not started</option><option value="going">In progress</option><option value="done">Finished</option></select>
-        <select aria-label="Where" bind:value={bwhere}><option value="any">On any device</option><option value="here">On this device</option>{#if server}<option value="server">On {server.name}</option>{/if}</select>
-        <select aria-label="Sort books in the grid" bind:value={gridSort}>{#each SORTS as o (o.id)}<option value={o.id}>{o.id === 'title' ? 'Title A–Z' : o.name}</option>{/each}</select>
-      </div>
+      {@render bookFilters()}
       <ul class="grid all" aria-label="Books">
         {#each gridShown.slice(0, visible) as b (b.id)}
-          <li><button class="book" onclick={() => selectBook(b)} disabled={b.locked} title={b.locked ? 'Locked by Audible. Only Audible\'s apps can play it.' : b.title}>
+          <li><button class="book" onclick={() => openFromShelf(b)} disabled={b.locked} title={b.locked ? 'Locked by Audible. Only Audible\'s apps can play it.' : b.title}>
             <span class="cover" style:background={coverBackground(b)}>{b.cover ? '' : b.title}
               {#if b.finished}<span class="done" aria-label="Finished">DONE</span>{/if}</span>
             <b class="name">{b.title}</b>
@@ -635,19 +661,20 @@
           </button></li>
         {/each}
       </ul>
-      <span class="showing">Showing {Math.min(visible, gridShown.length).toLocaleString()} of {gridShown.length.toLocaleString()}{gridShown.length > visible ? ' · ' : ''}{#if gridShown.length > visible || server?.next != null}<button class="link" disabled={loadingMore} onclick={moreGrid}>show more</button>{/if}</span>
+      {@render bookPager()}
       {/if}
 
       </section>
     {/if}
-    {#if reading.length && !query && filter === 'all' && !openSeries}
-      <section class="wood" aria-label="Continue listening">
-        <h2 class="lib">Continue listening</h2>
+    {#if openSeries || (reading.length && !query && filter === 'all')}
+      <section class="wood" id="volume-shelf" aria-label={openSeries ? 'Volumes' : 'Continue listening'}>
+        <h2 class="lib">{openSeries ? openSeries + ' · Volumes' : 'Continue listening'}</h2>
+        {#if openSeries}<button class="amp-btn small" onclick={() => openSeries = null}>Back to Continue listening</button>{/if}
         <div class="row">
-          {#each reading as b (b.id)}
-            <button class="cont" onclick={() => resumeFromShelf(b)}>
+          {#each (openSeries ? seriesBooks : reading) as b (b.id)}
+            <button class="cont" disabled={b.locked} onclick={() => openSeries ? selectBook(b) : resumeFromShelf(b)}>
               <span class="cover sm" style:background={coverBackground(b)}>{b.cover ? '' : b.title}</span>
-              <span class="t"><b>{b.title}</b><span>{b.author ?? ''}</span><span class="bar"><span style:width="{pct(b)}%"></span></span>{#if b.duration}<span>{hours(left(b))} left</span>{/if}{#if b.last_device}<span class="where">Last played on {b.last_device}{b.last_played ? ` · ${ago(b.last_played)}` : ''}</span>{/if}</span>
+              <span class="t"><b>{b.title}</b>{#if openSeries && isNewVolume(b)}<strong class="amp-label">NEW</strong>{/if}<span>{b.author ?? ''}</span><span class="bar"><span style:width="{pct(b)}%"></span></span>{#if b.duration}<span>{hours(left(b))} left</span>{/if}{#if b.last_device}<span class="where">Last played on {b.last_device}{b.last_played ? ` · ${ago(b.last_played)}` : ''}</span>{/if}</span>
               <span class="cplay" aria-hidden="true">▶</span>
             </button>
           {/each}
@@ -747,7 +774,7 @@
         {playingThis ? 'Pause' : at(book) > 30 && !book.finished ? `Resume${chapterAt(at(book)) ? ` · ${chapterAt(at(book))!.title}` : ''}` : 'Play'}
       </button>
       <button class="amp-btn small" onclick={() => jump(30)} aria-label="Forward 30 seconds">+30</button>
-      <button class="amp-btn small" onclick={startMark}>Bookmark</button>
+      <BookNotes bookId={book.id} seconds={live[book.id] ?? book.position} onsave={m => { marks = [...marks, m].sort((a,b) => a.at - b.at); tab = 'notes' }} />
     </div>
     <div class="controls">
       <label class="sel">Speed
@@ -807,20 +834,12 @@
     {/if}
   {/if}
 </main>
+{/if}
 
 <AddFolderDialog open={adding} title="Add books" label="Folder with audiobooks or trainings" confirm="Add to Bookshelf"
   note="Each M4B file, or each folder of MP3s, becomes one book. Nothing is copied or moved."
   onclose={() => (adding = false)}
   onpick={async p => { try { await call('bookshelf', 'add_folder', { path: p }); note = 'Looking for books in the background.' } catch (e) { note = notYet(e) ? soon('Adding books') : (e as Error).message } }} />
-
-<Dialog open={marking !== null} title="Bookmark at {clock(marking?.at ?? 0)}" onclose={() => (marking = null)}>
-  <label class="amp-help" for="bm-note">Note (optional)</label>
-  <textarea id="bm-note" class="amp-field" rows="3" bind:value={marking!.text} placeholder="What stood out?"></textarea>
-  {#snippet actions()}
-    <button class="amp-btn" onclick={() => (marking = null)}>Cancel</button>
-    <button class="amp-btn primary" onclick={saveMark}>Save</button>
-  {/snippet}
-</Dialog>
 
 <Dialog open={dialog === 'align'} title="Match with a text file" onclose={() => (dialog = null)}>
   <p class="amp-help">For a book read by a computer voice, or one you have as an e-book: AMP Verse lines the text up with the audio instead of transcribing it. It's faster and exact.</p>
@@ -880,6 +899,12 @@
 </Dialog>
 
 <style>
+  .text-books { min-width: 0; width: 100%; box-sizing: border-box; padding: 12px; }
+  .text-books ul { list-style: none; padding: 0; margin: 0; }
+  .text-books li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--amp-line); }
+  .text-books li span { overflow-wrap: anywhere; color: var(--amp-text-soft); }
+  .text-books strong { color: var(--amp-text); }
+
   /* Issue 360 Bookshelf mockup: all-books grid inside the shelf panel, server strip. */
   .gfilters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
   .gsearch { flex: 1 1 240px; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--amp-border); background: color-mix(in srgb, var(--amp-bg) 50%, transparent); color: var(--amp-text-dim); }

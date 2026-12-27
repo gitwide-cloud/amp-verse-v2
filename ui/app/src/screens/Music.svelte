@@ -1,6 +1,7 @@
 <script lang="ts">
   // Music: the player on top, the whole Library underneath (same tabs and screens as Library), plus the
   // player's own tab, Up next, and its Mix setting. One library everywhere.
+  import BookNotes from '../components/BookNotes.svelte'
   import ResumePlayback from '../components/ResumePlayback.svelte'
   import OutputPicker from '../components/OutputPicker.svelte'
   import MeBadge from '../components/MeBadge.svelte'
@@ -41,6 +42,7 @@
   <header class="mhead"><h1>Music</h1><span class="grow"></span>
     <span class="on">Playing on: <OutputPicker /></span><MeBadge size={30} withName /></header>
   <NowPlaying />
+  <BookNotes />
   <ResumePlayback owner="music" />
   <div class="opts">
     <label class="mix" title="How songs flow into each other">Mix

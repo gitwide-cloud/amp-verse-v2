@@ -14,7 +14,8 @@
   type Kind = 'playlist' | 'smart' | 'crate'
   interface Summary { station?: Smart['station'], id: string, name: string, smart: boolean, folder: string, kind?: Kind }
   type Repeat = 'off' | 'all' | 'one'
-  interface Options { shuffle: boolean, repeat: Repeat }
+  type Energy = 'steady' | 'chill' | 'hype'
+  interface Options { shuffle: boolean, repeat: Repeat, energy_style?: Energy }
   interface CrateInfo { entries: { type: 'Song' | 'Playlist', id: string, name?: string }[], played: Record<string, number>, play_limit: number, auto_reset: AutoReset, remaining: number, total: number }
   const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
   interface Details { station?: Smart['station'], songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
@@ -203,8 +204,10 @@
     if (!selected) return
     const playlist = selected.id
     dj.selectSource(selected)
+    const style = opts.energy_style ?? 'steady'
+    dj.setPrefs({ style })
     location.hash = '/dj'
-    await dj.startAi(playlist, dj.prefs.style)
+    await dj.startAi(playlist, style)
   })
   const VIS: Record<string, string> = { private: '🔒 Private', unlisted: 'Unlisted', public: 'Public' }
 
@@ -353,14 +356,7 @@
       onselect: () => act(toggleOfflineDj)
     }] : []),
     ...(available.has('dj.load') && available.has('dj.ai.start') && details?.song_ids.length ? [{
-      label: 'Send to DJ', onselect: () => act(async () => {
-        if (!selected) return
-        const playlist = selected.id
-        dj.selectSource(selected)
-        // Open DJ first so a refusal shows there, then start DJ⚡Ai mixing this list.
-        location.hash = '/dj'
-        await dj.startAi(playlist, dj.prefs.style)
-      })
+      label: 'Send to DJ', onselect: sendToDj
     }] : []),
     ...(available.has('lab.import_song') && details?.song_ids.length ? [{
       label: 'Send to Lab', onselect: () => { if (selected) location.hash = '/lab/playlist/' + encodeURIComponent(selected.id) }
@@ -408,7 +404,15 @@
         <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => pick(l)}>
           <SongArt id={l.id} title={l.name} size={44} />
           <span class="name">{l.name}</span>{#if kindOf(l) === 'smart'}<span class="tag smart">Station</span>{:else if /^likes?$/i.test(l.name)}<span class="tag like">♥</span>{/if}
-        </button></li>
+        </button>
+        {#if l.id === selectedId}
+          <div class="phone-actions">
+            {#if canDj}{@render energyPicker()}{/if}
+            <button class="amp-btn" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()}>Play</button>
+            {#if canDj}<button class="amp-btn primary" disabled={busy} onclick={sendToDj}>Send to DJ</button>{/if}
+          </div>
+        {/if}
+        </li>
       {/each}
     </ul>
     {/if}
@@ -443,6 +447,7 @@
         {#if visibility}<button class="ob" onclick={() => (dialog = 'visibility')}>{VIS[visibility] ?? visibility} ▾</button>{/if}
         {#if kind !== 'smart'}<button class="ob" onclick={stationFromList}>Make station</button>{/if}
         <button class="ob" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()} aria-label="Play {selected.name}">▶</button>
+        {#if canDj}<div class="wide-energy">{@render energyPicker()}</div>{/if}
         <MenuButton label="Playlist options" title={selected.name} items={listMenu()} size={36} tone="ghost" />
         {#if details && editable}<span class="autosave">Edits save automatically.</span>{/if}
       </div>
@@ -586,7 +591,26 @@
   {/snippet}
 </Dialog>
 
+{#snippet energyPicker()}
+  <label class="energy">DJ energy
+    <select class="ob" disabled={busy} value={opts.energy_style ?? 'steady'} onchange={e => {
+      const energy_style = e.currentTarget.value as Energy
+      const id = selectedId
+      void act(async () => {
+        const saved = await call<Options>('playlists', 'set_options', { id, energy_style })
+        if (selectedId === id) opts = saved
+      })
+    }}>
+      <option value="chill">Chill</option>
+      <option value="steady">Steady</option>
+      <option value="hype">Hype</option>
+    </select>
+  </label>
+{/snippet}
+
 <style>
+  .energy { display: flex; align-items: center; gap: 8px; }
+  @media (max-width: 720px) { .wide-energy { display: none; } .energy { flex-basis: 100%; } }
   /* Issue 360 Library mockup, Playlists tab. */
   .tag { font-size: 12px; font-weight: 700; }
   .tag.smart { color: var(--amp-info-soft, var(--amp-info)); }
@@ -604,6 +628,11 @@
   @media (max-width: 1280px) { .screen { grid-template-columns: 240px minmax(0, 1fr); } .detail { grid-column: 1 / -1; } }
   @media (max-width: 720px) { .screen { grid-template-columns: minmax(0, 1fr); padding: 12px; } }
   .side-head { display: flex; align-items: center; justify-content: space-between; }
+  .phone-actions { display: none; }
+  @media (max-width: 720px) {
+    .phone-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 6px 0; }
+    .phone-actions button { flex: 1; white-space: nowrap; }
+  }
   .plus { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--amp-border); background: none; color: var(--amp-text); font-size: 18px; cursor: pointer; }
   .plus:hover { border-color: var(--amp-accent); color: var(--amp-accent); }
   .people { margin-top: 10px; }
@@ -626,12 +655,12 @@
   .tools { display: flex; flex-wrap: wrap; gap: 8px; }
   .tools :global(label) { flex: 1 1 180px; min-width: 0; }
   ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  .lists ul button {
+  .lists ul > li > button {
     width: 100%; display: flex; align-items: center; gap: 8px; padding: 11px 12px; border: 0; border-radius: var(--amp-radius);
     background: none; color: var(--amp-text-soft); font: 600 15px var(--amp-font); text-align: left; cursor: pointer;
   }
-  .lists ul button:hover { background: var(--amp-raised-low); color: var(--amp-text); }
-  .lists ul button.current { background: var(--amp-selected); color: var(--amp-text); }
+  .lists ul > li > button:hover { background: var(--amp-raised-low); color: var(--amp-text); }
+  .lists ul > li > button.current { background: var(--amp-selected); color: var(--amp-text); }
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail { min-width: 0; background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 20px; display: flex; flex-direction: column; gap: 14px; }
   header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }

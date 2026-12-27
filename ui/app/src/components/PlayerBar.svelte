@@ -1,6 +1,7 @@
 <script lang="ts">
   // The player bar along the bottom of every screen. Drag the seek bar; it commits on release.
   import { onMount } from 'svelte'
+  import BookNotes from './BookNotes.svelte'
   import { Icon } from '@amp/kit'
   import { clock, player } from '../lib/player.svelte'
   import { listen } from '../lib/engine'
@@ -35,7 +36,7 @@
 {#if skipped}<div class="skipped" data-part="toast" role="status">Skipped ad · {clock(skipped.end - skipped.start)} <button onclick={undoSkip}>Undo</button></div>{/if}
 <section class="bar" data-part="player-bar" aria-label="Player" class:idle>
   <div class="now">
-    <span class="art-slot" data-part="art">{#if player.now?.art}<img src={player.now.art} alt="" data-amp-bind="art" />{:else}<span class="tile" aria-hidden="true">♪</span>{/if}</span>
+    <span class="art-slot" data-part="art">{#if player.now?.art}<img style:object-fit={player.now.kind === 'book' ? 'contain' : undefined} src={player.now.art} alt="" data-amp-bind="art" />{:else}<span class="tile" aria-hidden="true">{player.now?.kind === 'book' ? '📖' : '♪'}</span>{/if}</span>
     <div class="text">
       <div class="title" data-testid="now-title" data-amp-bind="title">{#if player.now}{player.now.title}{:else}<span class="welcome" role="img" aria-label="Welcome to the AMP Universe">Welcome to the AMP<svg class="bolt" viewBox="0 0 60 100" aria-hidden="true"><path d="M44 0 L10 56 H30 L16 100 L52 40 H32 Z" /></svg> Universe</span>{/if}</div>
       <div class="artist" class:hint={!player.now}>{player.now ? player.now.artist : 'Pick a song or playlist to start'}</div>
@@ -77,9 +78,11 @@
   {#if desktopApp()}<button class="popout" aria-label="Open the mini player" title="Mini player" onclick={() => openPlayerWindow('mini').catch(() => {})}>⧉</button>{/if}
   </div>
   <div class="thin" style:width="{pct}%" aria-hidden="true"></div>
+  {#if player.song?.startsWith('book:')}<div class="book-row"><BookNotes /></div>{/if}
 </section>
 
 <style>
+  .book-row { grid-column: 1 / -1; order: 5; }
   .transport .mode { color: var(--amp-text-dim); }
   /* The welcome line may wrap rather than cut off on a phone; the hint under it steps aside. */
   .title:has(.welcome) { white-space: normal; }
