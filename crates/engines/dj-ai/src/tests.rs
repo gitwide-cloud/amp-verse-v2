@@ -246,6 +246,23 @@ async fn resume_keeps_the_playlist_and_does_not_restart_audio() {
     assert_eq!(ai.remaining, remaining);
     assert!(ai.on_b && !ai.manual);
     assert_eq!(ai.current.as_deref(), Some("a1"));
+    {
+        let calls = core.calls.lock().unwrap();
+        let t = calls.iter().find(|r| r.method == "transition").unwrap();
+        assert_eq!(t.params["filter"], "off");
+    }
+    assert!(
+        ai.run(&ctx, request("set_filter", json!({"filter":"wobble"})))
+            .await
+            .is_err()
+    );
+    ai.run(&ctx, request("set_filter", json!({"filter":"sweep"})))
+        .await
+        .unwrap();
+    assert_eq!(
+        ai.run(&ctx, request("filter", json!({}))).await.unwrap(),
+        json!({"filter":"sweep"})
+    );
     let calls = core.calls.lock().unwrap();
     assert!(calls.iter().any(|r| r.method == "transition"));
     assert!(

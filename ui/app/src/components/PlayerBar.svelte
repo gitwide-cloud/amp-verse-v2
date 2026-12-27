@@ -4,12 +4,15 @@
   import { Icon } from '@amp/kit'
   import { clock, player } from '../lib/player.svelte'
   import { listen } from '../lib/engine'
+  import { likes } from '../lib/likes.svelte'
+  import OutputPicker from './OutputPicker.svelte'
 
   // "Skipped ad · 0:45 · Undo" when the Player jumps over an ad (Podcasts, off by default).
   let skipped: { start: number, end: number } | null = $state(null)
   let skipTimer: ReturnType<typeof setTimeout>
   onMount(() => {
     player.start()
+    void likes.load()
     return listen(['player.skipped'], ev => {
       const d = ev.data as { start: number, end: number, reason: string }
       if (d.reason !== 'ad') return
@@ -22,6 +25,10 @@
   const pct = $derived(player.duration > 0 ? Math.min(100, (shown / player.duration) * 100) : 0)
   const playing = $derived(player.status === 'playing')
   const idle = $derived(!player.now)
+  // ♡ for songs (issue 353); episodes and books don't have likes.
+  const likable = $derived(player.now?.kind === 'song')
+  const liked = $derived(!!player.now && likes.has(player.now.id))
+  const heart = () => player.now && likes.toggle(player.now.id).catch(() => {})
 </script>
 
 {#if skipped}<div class="skipped" data-part="toast" role="status">Skipped ad · {clock(skipped.end - skipped.start)} <button onclick={undoSkip}>Undo</button></div>{/if}
@@ -32,6 +39,7 @@
       <div class="title" data-testid="now-title" data-amp-bind="title">{#if player.now}{player.now.title}{:else}<span class="welcome" role="img" aria-label="Welcome to the AMP Universe">Welcome to the AMP<svg class="bolt" viewBox="0 0 60 100" aria-hidden="true"><path d="M44 0 L10 56 H30 L16 100 L52 40 H32 Z" /></svg> Universe</span>{/if}</div>
       <div class="artist" class:hint={!player.now}>{player.now ? player.now.artist : 'Pick a song or playlist to start'}</div>
     </div>
+    {#if likable}<button class="like" class:on={liked} aria-pressed={liked} aria-label={liked ? `Unlike ${player.now?.title}` : `Like ${player.now?.title}`} onclick={heart}>{liked ? '♥' : '♡'}</button>{/if}
   </div>
 
   <div class="middle">
@@ -57,12 +65,15 @@
     </div>
   </div>
 
+  <div class="right">
   <label class="volume" data-part="volume">
     <span class="sr">Volume</span>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z" /><path class="wave" d="M16 8.5a5 5 0 0 1 0 7" /></svg>
     <input type="range" min="0" max="1" step="0.01" value={player.volume} style:--pct="{player.volume * 100}%"
       oninput={e => player.setVolume(+e.currentTarget.value).catch(() => {})} />
   </label>
+  <OutputPicker />
+  </div>
   <div class="thin" style:width="{pct}%" aria-hidden="true"></div>
 </section>
 
@@ -87,7 +98,7 @@
   }
   .now { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .art-slot { display: flex; flex: none; }
-  img, .tile { width: 48px; height: 48px; border-radius: 8px; flex: none; object-fit: cover; }
+  img, .tile { width: 68px; height: 68px; border-radius: 8px; flex: none; object-fit: cover; }
   .tile { display: grid; place-items: center; background: var(--amp-raised); color: var(--amp-text-dim); font-size: 20px; }
   .text { min-width: 0; }
   .title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -98,7 +109,11 @@
     width: 36px; height: 36px; border: 0; border-radius: 18px; background: none; color: var(--amp-text);
     display: grid; place-items: center; cursor: pointer;
   }
-  .transport button.main { width: 44px; height: 44px; border-radius: 22px; background: var(--amp-text); color: var(--amp-on-text); }
+  .transport button.main { width: 56px; height: 56px; border-radius: 28px; background: var(--amp-text); color: var(--amp-on-text); }
+  .transport button.main:disabled { opacity: .6; }
+  .like { flex: none; width: 34px; height: 34px; border: 0; border-radius: 50%; background: none; color: var(--amp-text-muted); font-size: 20px; cursor: pointer; }
+  .like.on { color: var(--amp-danger); }
+  .right { display: flex; align-items: center; gap: 14px; justify-self: end; }
   .transport button:disabled { opacity: .35; cursor: default; }
   .seek { display: flex; align-items: center; gap: 10px; width: 100%; }
   .time { font-size: 12px; color: var(--amp-text-muted); width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -109,7 +124,7 @@
   input[type=range]::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border-radius: 6px; background: var(--amp-text); }
   input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 6px; background: var(--amp-text); }
   input[type=range]:disabled { cursor: default; opacity: .5; }
-  .volume { display: flex; align-items: center; gap: 8px; justify-self: end; width: 150px; }
+  .volume { display: flex; align-items: center; gap: 8px; width: 130px; }
   .volume svg { width: 18px; height: 18px; fill: var(--amp-text-soft); flex: none; }
   .volume .wave { fill: none; stroke: var(--amp-text-soft); stroke-width: 2; stroke-linecap: round; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -122,7 +137,7 @@
     .transport button.main { width: clamp(48px, 6.5vh, 64px); height: clamp(48px, 6.5vh, 64px); border-radius: 50%; }
     .title { font-size: 16px; }
     .artist { font-size: 14px; }
-    .seek, .volume, .transport button:not(.main) { display: none; }
+    .seek, .volume, .transport button:not(.main), .right :global(.out) { display: none; }
     .middle { order: 2; }
     .thin { display: block; position: absolute; left: 0; top: 0; height: 3px; background: var(--amp-accent); }
   }

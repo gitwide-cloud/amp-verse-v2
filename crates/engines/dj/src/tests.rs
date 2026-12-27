@@ -18,6 +18,34 @@ fn tone(channel: usize) -> Audio {
     }
 }
 #[test]
+fn transition_filter_closes_the_outgoing_deck_and_resets_after_the_blend() {
+    let mut m = Mixer::default();
+    m.decks[0].load(tone(0));
+    m.decks[1].load(tone(1));
+    m.decks[0].playing = true;
+    m.cross = -1.;
+    m.schedule(Transition {
+        deck: Deck::B,
+        at_seconds: 0.,
+        duration: 0.5,
+        cue_seconds: 0.,
+        filter: wire::TransitionFilter::Sweep,
+    })
+    .unwrap();
+    let mut out = vec![0.; 2 * 12000];
+    m.render(&mut out);
+    // Halfway: the outgoing deck is high-passed, the incoming one still low-passed.
+    assert!(m.decks[0].high_pass && m.decks[0].hz > 200.);
+    assert!(!m.decks[1].high_pass && m.decks[1].hz < 20000.);
+    let mut rest = vec![0.; 2 * 24000];
+    m.render(&mut rest);
+    assert!(!m.state().transitioning);
+    for d in &m.decks {
+        assert!(!d.high_pass);
+        assert_eq!(d.hz, amp_pcm::filter_hz(0.));
+    }
+}
+#[test]
 fn transition_hits_planned_downbeat_even_across_callback_boundaries() {
     let mut m = Mixer::default();
     m.decks[0].load(tone(0));
@@ -29,6 +57,7 @@ fn transition_hits_planned_downbeat_even_across_callback_boundaries() {
         at_seconds: 1.,
         duration: 0.25,
         cue_seconds: 0.5,
+        filter: Default::default(),
     })
     .unwrap();
     assert!(m.state().scheduled);
@@ -62,6 +91,7 @@ fn short_incoming_track_survives_an_overlong_fade_at_double_speed() {
         at_seconds: 0.,
         duration: 2.,
         cue_seconds: 1.,
+        filter: Default::default(),
     })
     .unwrap();
     let mut out = vec![0.; 2 * 12000];

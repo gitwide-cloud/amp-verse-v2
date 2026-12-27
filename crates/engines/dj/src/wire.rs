@@ -91,6 +91,23 @@ pub struct Transition {
     pub at_seconds: f64,
     pub duration: f64,
     pub cue_seconds: f64,
+    /// Filter shape over the blend (issue 360 Filter block). Off by default.
+    #[serde(default)]
+    pub filter: TransitionFilter,
+}
+#[derive(Deserialize, TS, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionFilter {
+    #[default]
+    Off,
+    /// The outgoing deck closes to a low-pass.
+    LowPass,
+    /// The outgoing deck thins out to a high-pass.
+    HighPass,
+    /// Outgoing high-pass rises while the incoming low-pass opens.
+    Sweep,
+    /// The outgoing deck leaves on an echo.
+    EchoOut,
 }
 #[derive(Deserialize, TS)]
 pub struct Pad {

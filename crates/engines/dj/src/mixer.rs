@@ -408,6 +408,7 @@ impl Voice {
 }
 struct Fade {
     incoming: usize,
+    filter: crate::wire::TransitionFilter,
     at: f64,
     cue: f64,
     frames: usize,
@@ -475,6 +476,7 @@ impl Mixer {
         let frames = frames.min(incoming_frames / 2);
         self.fade = Some(Fade {
             incoming,
+            filter: t.filter,
             at: at.round(),
             cue,
             frames: frames.min(remaining).max(1),
@@ -495,10 +497,43 @@ impl Mixer {
         }
         f.elapsed += 1;
         let sign = if incoming == 1 { 1. } else { -1. };
-        self.cross = sign * (2. * f.elapsed as f32 / f.frames as f32 - 1.);
-        if f.elapsed == f.frames {
+        let p = f.elapsed as f32 / f.frames as f32;
+        self.cross = sign * (2. * p - 1.);
+        let (filter, first, done) = (f.filter, f.elapsed == 1, f.elapsed == f.frames);
+        if done {
             self.decks[from].pause();
             self.fade = None;
+        }
+        self.shape(filter, from, incoming, p, first, done);
+    }
+    /// The transition filter at progress `p` (0 to 1); everything is put back when the blend ends.
+    fn shape(&mut self, filter: crate::wire::TransitionFilter, from: usize, to: usize, p: f32, first: bool, done: bool) {
+        use crate::wire::TransitionFilter::*;
+        let set = |v: &mut Voice, knob: f32| {
+            v.hz = amp_pcm::filter_hz(knob);
+            v.high_pass = knob > 0.;
+        };
+        match filter {
+            Off => return,
+            LowPass => set(&mut self.decks[from], -0.85 * p),
+            HighPass => set(&mut self.decks[from], 0.8 * p),
+            Sweep => {
+                set(&mut self.decks[from], 0.8 * p);
+                set(&mut self.decks[to], -0.8 * (1. - p));
+            }
+            EchoOut => {
+                if first {
+                    let _ = self.decks[from].echo.configure(375, 0.55, 0.45);
+                }
+            }
+        }
+        if done {
+            for v in &mut self.decks {
+                set(v, 0.);
+            }
+            if filter == EchoOut {
+                let _ = self.decks[from].echo.configure(375, 0., 0.);
+            }
         }
     }
     pub fn render(&mut self, buf: &mut [f32]) {

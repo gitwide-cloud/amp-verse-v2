@@ -56,12 +56,22 @@
   const filt = (v: number) => Math.abs(v) < 0.02 ? 'Off' : v < 0 ? `Low-pass ${Math.round(-v * 100)}%` : `High-pass ${Math.round(v * 100)}%`
   const name = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : o
 
-  // Filter block under Mix now (issue 360): a quick filter for one or both decks.
-  type FType = 'off' | 'low' | 'high' | 'echo'
-  const FILTERS: { id: FType, name: string }[] = [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low pass' }, { id: 'high', name: 'High pass' }, { id: 'echo', name: 'Echo out' }]
+  // Filter block under Mix now (issue 360). DJ⚡Ai shapes its next mixes with it (dj.ai.set_filter);
+  // while you mix, it's applied to the decks straight away.
+  type FType = 'off' | 'low' | 'high' | 'sweep' | 'echo'
+  const FILTERS: { id: FType, name: string }[] = [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low pass' }, { id: 'high', name: 'High pass' }, { id: 'sweep', name: 'Sweep' }, { id: 'echo', name: 'Echo out' }]
+  const AI_NAME: Record<FType, string> = { off: 'off', low: 'low_pass', high: 'high_pass', sweep: 'sweep', echo: 'echo_out' }
   let fdeck: 'both' | 'a' | 'b' = $state('both')
   let ftype: FType = $state('off')
+  $effect(() => {
+    call<{ filter: string }>('dj.ai', 'filter', {}).then(r => {
+      const t = (Object.keys(AI_NAME) as FType[]).find(k => AI_NAME[k] === r.filter); if (t) ftype = t
+    }).catch(() => { /* older DJ⚡Ai */ })
+  })
   async function setFilter(t: FType) {
+    ftype = t
+    await call('dj.ai', 'set_filter', { filter: AI_NAME[t] }).catch(() => { /* older DJ⚡Ai: by hand only */ })
+    if (dj.auto || t === 'sweep') return
     const decks = fdeck === 'both' ? (['a', 'b'] as const) : [fdeck]
     for (const d of decks) {
       if (t === 'echo') { if (!dj.fxOn(d, 'echo')) await dj.fx(d, 'echo') }
@@ -70,7 +80,6 @@
         await dj.filter(d, t === 'low' ? -0.6 : t === 'high' ? 0.6 : 0)
       }
     }
-    ftype = t
   }
   async function mixNow() {
     if (dj.auto) await dj.skip()
@@ -179,7 +188,7 @@
     <div class="fopts" role="radiogroup" aria-label="Filter type">
       {#each FILTERS as f}<button role="radio" aria-checked={ftype === f.id} class:on={ftype === f.id} onclick={() => setFilter(f.id)}>{f.name}</button>{/each}
     </div>
-    <p class="fnote">Sets the filter on {fdeck === 'both' ? 'both decks' : `deck ${fdeck.toUpperCase()}`}. Turn the Filter knobs to fine-tune it by hand.</p>
+    <p class="fnote">DJ⚡Ai uses this filter in its next mix.{#if !dj.auto} While you mix it's set on {fdeck === 'both' ? 'both decks' : `deck ${fdeck.toUpperCase()}`} now (Sweep is for DJ⚡Ai's blends).{/if} Turn the Filter knobs to set it by hand.</p>
   </div>
 
   <div data-part="mixer" class="mixer" aria-label="Mixer">
@@ -231,7 +240,7 @@
   .filterbox { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 16px; border: 1px solid var(--amp-line); background: color-mix(in srgb, var(--amp-panel) 85%, transparent); }
   .fhead { display: flex; align-items: center; justify-content: space-between; }
   .fhead select { height: 30px; border-radius: 8px; border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); font: 600 13px var(--amp-font); padding: 0 8px; }
-  .fopts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .fopts { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
   .fopts button { height: 34px; border-radius: 9px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text-soft); font: 700 12px var(--amp-font); cursor: pointer; }
   .fopts button.on { border-color: var(--amp-accent); color: var(--amp-accent); background: color-mix(in srgb, var(--amp-accent) 12%, transparent); }
   .fnote { margin: 0; font-size: 12px; color: var(--amp-text-dim); }

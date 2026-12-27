@@ -172,6 +172,8 @@ pub struct DjAi {
     requested: std::collections::HashSet<String>,
     check_deep: Option<tokio::time::Instant>,
     retry_at: Option<tokio::time::Instant>,
+    /// Filter shape for each mix (issue 360 Filter block): off, low_pass, high_pass, sweep or echo_out.
+    filter: Option<String>,
 }
 impl Drop for DjAi {
     fn drop(&mut self) {
@@ -487,7 +489,8 @@ impl DjAi {
                 ctx,
                 "transition",
                 json!({"deck":self.incoming(),"at_seconds":t.at_seconds,
-                "duration":t.duration,"cue_seconds":t.cue_seconds}),
+                "duration":t.duration,"cue_seconds":t.cue_seconds,
+                "filter":self.filter.as_deref().unwrap_or("off")}),
             )
             .await?;
         } else if state["scheduled"] == true {
@@ -705,6 +708,19 @@ impl DjAi {
                 Ok(self.plan())
             }
             "requests" => Ok(json!(self.queue.pending)),
+            "set_filter" => {
+                let f = req.params["filter"].as_str().ok_or_else(bad)?;
+                if !matches!(f, "off" | "low_pass" | "high_pass" | "sweep" | "echo_out") {
+                    return Err(bad());
+                }
+                self.filter = (f != "off").then(|| f.to_string());
+                // The next planned mix picks it up.
+                if self.current.is_some() && !self.manual {
+                    self.schedule(ctx, false).await?;
+                }
+                Ok(json!({"filter":f}))
+            }
+            "filter" => Ok(json!({"filter":self.filter.as_deref().unwrap_or("off")})),
             m => self.queue_action(ctx, m, req.params).await,
         }
     }
@@ -729,6 +745,8 @@ impl Engine for DjAi {
                 "mix_now",
                 "remove_request",
                 "block",
+                "set_filter",
+                "filter",
                 "tick",
             ]
             .into_iter()
