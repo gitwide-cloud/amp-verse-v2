@@ -18,6 +18,8 @@
   type Script = 'none' | 'queued' | 'running' | 'done' | 'aligned' | 'failed'
   interface Book {
     offline?: 'none' | 'downloading' | 'done' | 'failed', size?: number
+    /** Issue 360: where and when it was last played, e.g. "Pixel" and a Unix time (Bookshelf engine, see the Codex spec). */
+    last_device?: string | null,
     id: string, title: string, author: string | null, narrator: string | null, series: string | null, series_index: number | null,
     kind: Kind, cover: string | null, duration: number, position: number, finished: boolean, last_played: number | null,
     chapters: number, transcript: Script, files: number, locked: boolean, speed?: number
@@ -30,7 +32,7 @@
 
   const KINDS: { id: Kind | 'all' | 'finished', name: string }[] = [
     { id: 'all', name: 'All' }, { id: 'audiobook', name: 'Audiobooks' }, { id: 'training', name: 'Trainings' },
-    { id: 'speech', name: 'Speeches' }, { id: 'tts', name: 'Read by a computer voice' }, { id: 'finished', name: 'Finished' },
+    { id: 'speech', name: 'Speeches' }, { id: 'tts', name: 'Computer voice' }, { id: 'finished', name: 'Finished' },
   ]
   const KIND_NAME: Record<Kind, string> = { audiobook: 'Audiobook', training: 'Training', speech: 'Speech', tts: 'Computer voice' }
 
@@ -294,7 +296,23 @@
 
   // Issue 360 shelf: the filtered books in order, series spines kept together; the grid opens below it.
   const shelfBooks = $derived(shown.flatMap(c => c.kind === 'book' ? [c.book] : c.books))
+  const ago = (t: number) => { const s = t > 1e12 ? t / 1000 : t; const m = Math.max(0, Math.round((Date.now() / 1000 - s) / 60)); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : m < 2880 ? 'yesterday' : `${Math.round(m / 1440)} days ago` }
   let showAll = $state(false)
+  // All-books grid filters (issue 360 Bookshelf mockup).
+  let bq = $state('')
+  let bstatus: 'any' | 'new' | 'going' | 'done' = $state('any')
+  let bwhere: 'any' | 'here' = $state('any')
+  const gridShown = $derived(shown.filter(c => {
+    if (c.kind !== 'book') return !bq.trim() && bstatus === 'any'
+    const b = c.book, q = bq.trim().toLowerCase()
+    if (q && !`${b.title} ${b.author ?? ''} ${b.narrator ?? ''}`.toLowerCase().includes(q)) return false
+    if (bstatus === 'done' && !b.finished) return false
+    if (bstatus === 'going' && (b.finished || b.position <= 30)) return false
+    if (bstatus === 'new' && (b.finished || b.position > 30)) return false
+    if (bwhere === 'here' && android && b.offline !== 'done') return false
+    return true
+  }))
+  let serverOpen = $state(false)
   const resumeFromShelf = (b: Book) => call('bookshelf', 'play', { id: b.id }).catch(e => { note = (e as Error).message })
   // Playing.
   async function play(from?: number) {
@@ -505,7 +523,41 @@
 
         <Shelf books={shelfBooks} onopen={b => openBook(b.id)} onresume={resumeFromShelf} left={b => `${hours(left(b))} left`} />
         <div class="lip" aria-hidden="true"></div>
-        <button class="allbtn" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>{showAll ? '▴' : '▾'} Show all books · {shelfBooks.length.toLocaleString()}</button>
+        <button class="allbtn" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>{showAll ? '▴' : '▾'} {showAll ? 'Hide' : 'Show'} all books · {shelfBooks.length.toLocaleString()}</button>
+    {#if showAll || openSeries || !shelfBooks.length}
+      <div class="gfilters">
+        <label class="gsearch"><span aria-hidden="true">⌕</span><input bind:value={bq} aria-label="Filter books" placeholder="Filter by title, author or narrator" /></label>
+        {#each KINDS as k (k.id)}<button class="gchip" aria-pressed={filter === k.id} class:on={filter === k.id} onclick={() => (filter = k.id)}>{k.name}</button>{/each}
+        <select aria-label="Status" bind:value={bstatus}><option value="any">Any status</option><option value="new">Not started</option><option value="going">In progress</option><option value="done">Finished</option></select>
+        <select aria-label="Where" bind:value={bwhere}><option value="any">On any device</option><option value="here">On this device</option></select>
+        <select aria-label="Sort books in the grid" bind:value={sort}>{#each SORTS as o (o.id)}<option value={o.id}>{o.name}</option>{/each}</select>
+      </div>
+      <ul class="grid all" aria-label="Books">
+        {#each gridShown.slice(0, visible) as c (c.kind === 'book' ? c.book.id : `s:${c.name}`)}
+          {#if c.kind === 'series'}
+            <li><button class="book" onclick={() => (openSeries = c.name)} title="{c.name}: {c.books.length} books">
+              <span class="cover stack" style:background={c.books[0].cover ? `center/cover url("${c.books[0].cover}")` : undefined}>{c.books[0].cover ? '' : c.name.slice(0, 1)}
+                <span class="vols">{c.books.length}</span></span>
+              <b class="name">{c.name}</b>
+              <span class="by">{c.books.length} books{c.books.filter(b => b.finished).length ? ` · ${c.books.filter(b => b.finished).length} finished` : ''}</span>
+            </button></li>
+          {:else}
+          {@const b = c.book}
+          <li><button class="book" onclick={() => openBook(b.id)} disabled={b.locked} title={b.locked ? 'Locked by Audible. Only Audible\'s apps can play it.' : b.title}>
+            <span class="cover" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}
+              {#if b.finished}<span class="done" aria-label="Finished">✓</span>{/if}</span>
+            <b class="name">{b.title}</b>
+            <span class="by">{b.locked ? 'Locked by Audible' : b.author ?? KIND_NAME[b.kind]}</span>
+            {#if android && b.offline === 'done'}<span class="by">Saved offline</span>{/if}
+            {#if b.transcript === 'queued' || b.transcript === 'running' || b.transcript === 'failed'}<span class="tx {b.transcript}">{b.transcript === 'running' ? 'Transcribing…' : b.transcript === 'queued' ? 'Waiting to transcribe' : 'Transcribing failed'}</span>{/if}
+            {#if b.position > 30 && !b.finished}<span class="bar"><span style:width="{pct(b)}%"></span></span>{/if}
+          </button></li>
+          {/if}
+        {/each}
+      </ul>
+      <span class="showing">Showing {Math.min(visible, gridShown.length).toLocaleString()} of {gridShown.length.toLocaleString()}{gridShown.length > visible ? ' · ' : ''}{#if gridShown.length > visible}<button class="link" onclick={() => visible += PAGE}>show more</button>{/if}</span>
+      {/if}
+
       </section>
     {/if}
     {#if reading.length && !query && filter === 'all' && !openSeries}
@@ -515,45 +567,30 @@
           {#each reading as b (b.id)}
             <button class="cont" onclick={() => openBook(b.id)}>
               <span class="cover sm" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}</span>
-              <span class="t"><b>{b.title}</b><span>{b.author ?? ''}</span><span class="bar"><span style:width="{pct(b)}%"></span></span><span>{hours(left(b))} left</span></span>
+              <span class="t"><b>{b.title}</b><span>{b.author ?? ''}</span><span class="bar"><span style:width="{pct(b)}%"></span></span><span>{hours(left(b))} left</span>{#if b.last_device}<span class="where">Last played on {b.last_device}{b.last_played ? ` · ${ago(b.last_played)}` : ''}</span>{/if}</span>
               <span class="cplay" aria-hidden="true">▶</span>
             </button>
           {/each}
         </div>
       </section>
     {/if}
-    {#if showAll || openSeries || !shelfBooks.length}
-    <ul class="grid" aria-label="Books">
-      {#each shown.slice(0, visible) as c (c.kind === 'book' ? c.book.id : `s:${c.name}`)}
-        {#if c.kind === 'series'}
-          <li><button class="book" onclick={() => (openSeries = c.name)} title="{c.name}: {c.books.length} books">
-            <span class="cover stack" style:background={c.books[0].cover ? `center/cover url("${c.books[0].cover}")` : undefined}>{c.books[0].cover ? '' : c.name.slice(0, 1)}
-              <span class="vols">{c.books.length}</span></span>
-            <b class="name">{c.name}</b>
-            <span class="by">{c.books.length} books{c.books.filter(b => b.finished).length ? ` · ${c.books.filter(b => b.finished).length} finished` : ''}</span>
-          </button></li>
-        {:else}
-        {@const b = c.book}
-        <li><button class="book" onclick={() => openBook(b.id)} disabled={b.locked} title={b.locked ? 'Locked by Audible. Only Audible\'s apps can play it.' : b.title}>
-          <span class="cover" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}>{b.cover ? '' : b.title.slice(0, 1)}
-            {#if b.finished}<span class="done" aria-label="Finished">✓</span>{/if}</span>
-          <b class="name">{b.title}</b>
-          <span class="by">{b.locked ? 'Locked by Audible' : b.author ?? KIND_NAME[b.kind]}</span>
-          {#if android && b.offline === 'done'}<span class="by">Saved offline</span>{/if}
-          {#if b.transcript === 'queued' || b.transcript === 'running' || b.transcript === 'failed'}<span class="tx {b.transcript}">{b.transcript === 'running' ? 'Transcribing…' : b.transcript === 'queued' ? 'Waiting to transcribe' : 'Transcribing failed'}</span>{/if}
-          {#if b.position > 30 && !b.finished}<span class="bar"><span style:width="{pct(b)}%"></span></span>{/if}
-        </button></li>
-        {/if}
-      {/each}
-    </ul>
-    {#if shown.length > visible}
-      <button class="amp-btn small" onclick={() => visible += PAGE}>Show more books</button>
-    {/if}
-    {/if}
     {#if serverState === 'ready' && server && serverNew.length && !openSeries}
       <section class="srv" aria-labelledby="srv-h">
-        <div class="srv-head"><div><h2 id="srv-h" class="amp-label">On {server.name}</h2><span class="dim">{serverNew.length.toLocaleString()} {serverNew.length === 1 ? 'book' : 'books'} you can stream or download</span></div>
-          {#if serverNew.some(b => b.offline === 'none' || b.offline === 'failed')}<button class="amp-btn small" onclick={downloadAll}>Download all</button>{/if}</div>
+        <div class="strip">
+          <span class="sname"><b id="srv-h">On {server.name}</b><span>Not on this device yet · stream or download</span></span>
+          <span class="ssep" aria-hidden="true"></span>
+          {#each serverNew.slice(0, 2) as b (b.id)}
+            <div class="sitem">
+              <span class="scov" style:background={b.cover ? `center/cover url("${b.cover}")` : undefined}></span>
+              <span class="st"><b>{b.title}</b><span>{b.author ?? KIND_NAME[b.kind]}{b.size ? ` · ${mb(b.size)}` : ''}</span></span>
+              <button class="sbtn" aria-label="Stream {b.title}" onclick={() => streamBook(b)}>▶</button>
+              <button class="sbtn" aria-label="Download {b.title}" disabled={b.offline === 'downloading' || b.offline === 'done'} onclick={() => download(b)}>{b.offline === 'done' ? '✓' : '↓'}</button>
+            </div>
+          {/each}
+          <button class="link sall" aria-expanded={serverOpen} onclick={() => (serverOpen = !serverOpen)}>{serverOpen ? 'Hide' : `See all ${serverNew.length.toLocaleString()} ›`}</button>
+          {#if serverNew.some(b => b.offline === 'none' || b.offline === 'failed') && serverOpen}<button class="amp-btn small" onclick={downloadAll}>Download all</button>{/if}
+        </div>
+        {#if serverOpen}
         <ul class="grid" aria-label="Books on {server.name}">
           {#each serverShown.slice(0, serverVisible) as b (b.id)}
             <li class="sb">
@@ -573,6 +610,7 @@
             </li>
           {/each}
         </ul>
+        {/if}
         {#if serverShown.length > serverVisible}
           <button class="amp-btn small" onclick={() => serverVisible += PAGE}>Show more server books</button>
         {/if}
@@ -762,6 +800,28 @@
 </Dialog>
 
 <style>
+  /* Issue 360 Bookshelf mockup: all-books grid inside the shelf panel, server strip. */
+  .gfilters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+  .gsearch { flex: 1 1 240px; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--amp-border); background: color-mix(in srgb, var(--amp-bg) 50%, transparent); color: var(--amp-text-dim); }
+  .gsearch input { flex: 1; min-width: 0; border: 0; background: none; color: var(--amp-text); font: inherit; font-size: 13px; outline: none; }
+  .gchip { height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text-soft); font: 700 12px var(--amp-font); cursor: pointer; }
+  .gchip.on { background: var(--amp-accent); border-color: var(--amp-accent); color: var(--amp-on-accent); }
+  .gfilters select { height: 32px; border-radius: 8px; border: 1px solid var(--amp-border); background: var(--amp-panel); color: var(--amp-text); font: 600 12px var(--amp-font); padding: 0 8px; }
+  .grid.all { grid-template-columns: repeat(8, minmax(0, 1fr)) !important; }
+  @media (max-width: 1100px) { .grid.all { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; } }
+  .grid.all .cover { aspect-ratio: 2 / 3 !important; border-radius: 4px !important; }
+  .showing { display: block; text-align: center; font-size: 12px; color: var(--amp-text-muted); margin: 8px 0; }
+  .strip { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--amp-line); background: var(--amp-panel); flex-wrap: wrap; }
+  .sname { display: flex; flex-direction: column; }
+  .sname span, .st span { font-size: 12px; color: var(--amp-text-muted); }
+  .ssep { width: 1px; height: 36px; background: var(--amp-line); }
+  .sitem { display: flex; align-items: center; gap: 10px; }
+  .scov { width: 32px; height: 46px; border-radius: 3px; background: linear-gradient(135deg, var(--amp-accent), var(--amp-accent-violet)); flex: none; }
+  .st { display: flex; flex-direction: column; min-width: 0; max-width: 180px; }
+  .st b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sbtn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text); cursor: pointer; }
+  .cont .where { font-size: 11px; color: var(--amp-text-dim); }
+  .sall { margin-left: auto; color: var(--amp-accent); font-weight: 700; }
   .cont { display: flex !important; align-items: center; gap: 12px; padding: 10px !important; min-width: 300px; }
   .cont .cover.sm { width: 64px !important; height: 92px !important; border-radius: 4px !important; flex: none; font-size: 22px; }
   .cont .t { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; text-align: left; }

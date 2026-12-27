@@ -4,7 +4,9 @@
   // the edges fade out and scroll with ‹ ›.
   import { tileColor } from '../../lib/library'
   let { books, onopen, onresume, left }: { books: B[], onopen: (b: B) => void, onresume: (b: B) => void, left: (b: B) => string } = $props()
-  let center = $state(1)
+  // Issue 360 mockup: spines on both sides, so the shelf opens on the middle book.
+  let center = $state(-1)
+  $effect(() => { if (center < 0 && books.length) center = Math.floor(books.length / 2) })
   $effect(() => { if (center >= books.length) center = Math.max(0, books.length - 1) })
   let phone = $state(typeof matchMedia === 'function' && matchMedia('(max-width: 720px)').matches)
   $effect(() => {
