@@ -834,7 +834,10 @@ async fn cache_folder_is_local_persistent_and_resettable() {
     let default = call(&mut player, &ctx, "cache_folder", json!({})).await;
     assert_eq!(default["custom"], false);
     let named = call(&mut player, &ctx, "cache_folder", json!({"path":"Audio"})).await;
-    assert_eq!(named["path"], json!(ctx.data_dir().join("cache/Audio")));
+    assert_eq!(
+        named["path"],
+        json!(ctx.data_dir().join("cache").join("Audio"))
+    );
     let custom = call(
         &mut player,
         &ctx,
