@@ -92,7 +92,7 @@ pub(super) struct Stream {
     pub duration: f64,
     pub rate: f64,
     rx: Receiver<(Vec<f32>, f64, usize)>,
-    _lease: Option<tokio::sync::oneshot::Sender<()>>,
+    _lease: Option<tokio::sync::watch::Sender<()>>,
     interrupted: Arc<AtomicBool>,
     start: usize,
     end: usize,
@@ -186,7 +186,11 @@ impl Stream {
         // Five minutes of source audio at 4096 frames per block. Music uses rolling.rs.
         let (tx, mut rx) = channel(8);
         let (advance, boundary) = std::sync::mpsc::channel();
-        let lease = remote.as_mut().map(paired::Reader::playback_lease);
+        let (book_lease, book_stop) = tokio::sync::watch::channel(());
+        let lease = remote
+            .as_mut()
+            .map(paired::Reader::playback_lease)
+            .or_else(|| book.as_ref().map(|_| book_lease));
         let interrupted = Arc::new(AtomicBool::new(false));
         let decode_failed = interrupted.clone();
         let start = request.seconds;
@@ -258,12 +262,15 @@ impl Stream {
                     if let Some(stream) = path.to_str().and_then(|s| s.strip_prefix("bookstream:"))
                     {
                         let Some(ctx) = ctx.as_ref() else { break };
-                        let Ok(reader) = runtime.block_on(paired::Reader::book(ctx, stream)) else {
+                        let Ok(reader) =
+                            runtime.block_on(paired::Reader::book(ctx, stream, book_stop.clone()))
+                        else {
                             break;
                         };
                         if decode::source_blocks(Box::new(reader), None, seconds, &mut output)
                             .is_err()
                         {
+                            decode_failed.store(true, Ordering::Release);
                             break;
                         }
                         continue;

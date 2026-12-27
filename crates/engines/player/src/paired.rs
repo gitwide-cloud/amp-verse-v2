@@ -23,7 +23,7 @@ pub(super) struct Reader {
     track: Option<u64>,
     cache: Cache,
     background: bool,
-    cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
+    cancelled: Option<tokio::sync::watch::Receiver<()>>,
     source: String,
     id: String,
     length: u64,
@@ -193,7 +193,11 @@ impl Reader {
         })
     }
 
-    pub async fn book(ctx: &Ctx, stream: &str) -> Result<Self, ApiError> {
+    pub async fn book(
+        ctx: &Ctx,
+        stream: &str,
+        stop: tokio::sync::watch::Receiver<()>,
+    ) -> Result<Self, ApiError> {
         let mut parts = stream.split(':');
         let source = parts.next().ok_or_else(bad)?;
         let id = parts.next().ok_or_else(bad)?;
@@ -223,10 +227,13 @@ impl Reader {
             window: CHUNK,
         };
         reader.fetch().await.map_err(|_| failed())?;
+        if source != "local" {
+            reader.cancelled = Some(stop);
+        }
         Ok(reader)
     }
-    pub(super) fn playback_lease(&mut self) -> tokio::sync::oneshot::Sender<()> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
+    pub(super) fn playback_lease(&mut self) -> tokio::sync::watch::Sender<()> {
+        let (tx, rx) = tokio::sync::watch::channel(());
         self.cancelled = Some(rx);
         tx
     }
@@ -240,7 +247,7 @@ impl Reader {
         // or a queue replacement to cancel even an in-flight range.
         let result = tokio::select! {
             biased;
-            _=&mut cancelled=>return Err(io::Error::new(io::ErrorKind::ConnectionAborted,"Playback cancelled")),
+            _=cancelled.changed()=>return Err(io::Error::new(io::ErrorKind::ConnectionAborted,"Playback cancelled")),
             r=tokio::time::timeout(Duration::from_secs(75),self.range(true))=>r
                 .map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"Playback connection interrupted"))?,
         };
@@ -278,7 +285,7 @@ impl Reader {
             match self.ctx.ask(engine, method, params.clone()).await {
                 Outcome::Ok(v) => break v,
                 Outcome::Error(e)
-                    if self.track.is_none()
+                    if (self.track.is_none() || self.source != "local")
                         && matches!(
                             e.code,
                             ErrorCode::Timeout | ErrorCode::Busy | ErrorCode::Failed
@@ -287,12 +294,12 @@ impl Reader {
                     if foreground && cache.read(self) {
                         return Ok(());
                     }
-                    if foreground
+                    if (foreground || self.track.is_some())
                         && (established || start.elapsed() < Duration::from_secs(4))
                         && let Some(ms) = delays.next().or_else(|| established.then_some(2000))
                     {
                         tokio::time::sleep(Duration::from_millis(ms)).await;
-                        if cache.read(self) {
+                        if foreground && cache.read(self) {
                             return Ok(());
                         }
                         continue;
@@ -386,6 +393,37 @@ impl decode::MediaSource for Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn book_retries_same_offset_after_network_change() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let mut r = Reader::new(
+            &ctx,
+            &format!("server:{}:book", "a".repeat(64)),
+            Cache::default(),
+        )
+        .unwrap();
+        r.track = Some(1);
+        r.offset = 42;
+        r.length = 45;
+        let _lease = r.playback_lease();
+        let key = "server.bookshelf".to_string();
+        core.replies.lock().unwrap().insert(
+            key.clone(),
+            Outcome::Error(ApiError::new(ErrorCode::Timeout, "Handoff")),
+        );
+        let (result, ()) = tokio::join!(r.fetch(), async {
+            tokio::time::sleep(Duration::from_millis(70)).await;
+            core.replies.lock().unwrap().insert(
+                key,
+                Outcome::Ok(json!({"offset":42,"length":45,"data":STANDARD.encode([1,2,3])})),
+            );
+        });
+        result.unwrap();
+        assert_eq!(r.chunk, [1, 2, 3]);
+        assert!(core.calls.lock().unwrap().len() >= 2);
+    }
     #[tokio::test]
     async fn android_deck_ranges_read_only_library_paths_and_reauthorize_eof() {
         let dir = tempfile::tempdir().unwrap();
