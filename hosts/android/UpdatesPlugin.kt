@@ -658,8 +658,9 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         val start = invoke.getArgs().optString("start", "")
-        if (android.os.Build.VERSION.SDK_INT >= 26 && start.startsWith("/storage/emulated/0/")) {
-            val id = "primary:" + start.removePrefix("/storage/emulated/0/")
+        val primary = android.os.Environment.getExternalStorageDirectory().absolutePath + "/"
+        if (android.os.Build.VERSION.SDK_INT >= 26 && start.startsWith(primary)) {
+            val id = "primary:" + start.removePrefix(primary)
             intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
                 DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", id))
         }
@@ -684,7 +685,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             val id = DocumentsContract.getTreeDocumentId(uri)
             require(':' in id)
             val volume = id.substringBefore(':')
-            val base = if (volume == "primary") "/storage/emulated/0" else {
+            val base = if (volume == "primary") android.os.Environment.getExternalStorageDirectory().absolutePath else {
                 require(volume.matches(Regex("[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*")))
                 "/storage/$volume"
             }

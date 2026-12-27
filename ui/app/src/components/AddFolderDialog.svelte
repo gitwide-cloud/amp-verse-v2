@@ -19,7 +19,7 @@
   }
   // On the Android app the folders are the phone's own storage, not drives like D:\.
   const android = inApp() && /Android/i.test(navigator.userAgent)
-  const PHONE = '/storage/emulated/0'
+  const PHONE = '/storage/self/primary'
   let { open, onclose, onadded, onpick, title = 'Add a music folder', label = android ? 'Folder on this phone' : 'Folder on this computer or server', confirm, note }: Props = $props()
   let path = $state('')
   let busy = $state(false)
