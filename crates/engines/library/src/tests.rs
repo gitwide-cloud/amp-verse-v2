@@ -1535,6 +1535,34 @@ async fn inaccessible_child_keeps_existing_rows() {
 }
 
 #[tokio::test]
+async fn music_scan_excludes_spoken_audio_without_removing_the_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("Media");
+    for folder in ["Albums", "Audio Books", "Speeches", "Podcasts", "Training"] {
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("fixture.wav"), tone(200.)).unwrap();
+    }
+    let c =
+        Arc::new(FakeCore::default()).ctx("library".parse().unwrap(), temp.path().join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    call(&mut e, &c, "rescan", json!({"folder":root})).await;
+    finish_scan(&mut e, &c).await;
+    assert_eq!(e.stats()["songs"], 1);
+    assert_eq!(
+        e.index.locations[0].relative,
+        PathBuf::from("Albums/fixture.wav")
+    );
+    assert!(root.join("Audio Books/fixture.wav").is_file());
+    assert!(!data::media_kind::is_music(
+        Path::new("Volume 2.M4B"),
+        &Default::default()
+    ));
+}
+
+#[tokio::test]
 async fn book_roots_filter_library_and_phone_catalog_until_removed() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap().join("M");

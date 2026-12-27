@@ -203,6 +203,16 @@ impl Index {
         Ok(json!({"song_ids":song_ids,"total":total}))
     }
 
+    fn remove_at(&mut self, i: usize) -> (data::Track, Location) {
+        let loc = self.locations.swap_remove(i);
+        let track = self.library.tracks.swap_remove(i);
+        self.docs.swap_remove(i);
+        self.ids.remove(&loc.id);
+        if let Some(other) = self.locations.get(i) {
+            self.ids.insert(other.id.clone(), i);
+        }
+        (track, loc)
+    }
     fn insert(&mut self, track: data::Track, location: Location) {
         if self.ids.contains_key(&location.id) {
             return;

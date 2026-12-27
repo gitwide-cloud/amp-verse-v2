@@ -251,7 +251,7 @@ async fn file(State(view): State<Arc<View>>, h: HeaderMap, uri: Uri) -> Response
             safe.insert(key, v.clone());
         }
     }
-    safe.insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'self'; connect-src 'self' https://raw.githubusercontent.com/gitwide-cloud/amp-verse-v2/main/skins/ ws://{}/api; img-src 'self' https: data: blob:; media-src 'self' blob:; script-src 'self'; style-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'",view.local).parse().unwrap());
+    safe.insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'self'; connect-src 'self' https://raw.githubusercontent.com/gitwide-cloud/amp-verse-v2/main/skins/ https://api.github.com/repos/gitwide-cloud/amp-verse-v2/contents/skins/ ws://{}/api; img-src 'self' https: data: blob:; media-src 'self' blob:; script-src 'self'; style-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'",view.local).parse().unwrap());
     let mut response = Response::new(Body::new(data.into_body()));
     *response.status_mut() = status;
     *response.headers_mut() = safe;

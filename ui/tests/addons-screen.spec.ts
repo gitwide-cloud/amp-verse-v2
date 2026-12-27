@@ -97,7 +97,7 @@ test('Browse checks the selected add-on in chunks before offering to install it'
     name: 'example.ampaddon', mimeType: 'application/zip', buffer: Buffer.alloc(262145),
   })
   await page.getByRole('button', { name: 'Check package' }).click()
-  await expect(page.getByRole('dialog')).toContainText('Install Sample?')
+  await expect(page.getByRole('dialog', { name: 'Install Sample?' })).toBeVisible()
   expect(offsets).toEqual([0, 262144])
   expect(actions).toEqual(['upload_package', 'upload_package', 'inspect'])
 })

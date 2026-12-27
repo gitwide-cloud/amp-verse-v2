@@ -241,6 +241,11 @@ async fn v1_smart_reads_and_preview() {
         "mood"
     );
     call(&c, "delete", station).await;
+    let similar = json!({"name":"Song Station","filters":[],"reuse":true,
+        "station":{"kind":"similar","sources":[{"type":"All"}],"seed":"track-a"}});
+    let saved = call(&c, "create_smart", similar.clone()).await;
+    assert_eq!(saved["id"], call(&c, "create_smart", similar).await["id"]);
+    call(&c, "delete", saved).await;
     let key = call(&c, "create_smart", json!({"name":"Second","filters":[]})).await;
     assert_eq!(Settings::load(root).unwrap().playlists.len(), 2);
     call(&c, "delete", key).await;

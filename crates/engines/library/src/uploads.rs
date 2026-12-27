@@ -77,6 +77,12 @@ impl LibraryEngine {
         data::storage::register(&canonical);
         let mut preparation = data::preparation::load(&path).map_err(|_| failed())?;
         data::genres::read_embedded(&path, &mut preparation);
+        if !data::media_kind::is_music(&path, &preparation) {
+            return Err(ApiError::new(
+                ErrorCode::BadParams,
+                "Spoken audio belongs in Bookshelf or Podcasts.",
+            ));
+        }
         let id = data::song_registry::registered_id(&preparation)
             .map(str::to_owned)
             .or_else(|| analysis::moved_id(&preparation))

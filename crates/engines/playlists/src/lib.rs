@@ -537,9 +537,19 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
         }
         "create_smart" => {
             let config = station::validate(&params["station"])?;
+            let reuse = params["reuse"] == true && params["station"]["kind"] == "similar";
             let args: CreateSmart = parse(params)?;
             root.prepare()?;
             let mut s = settings(root)?;
+            if reuse
+                && args.filters.is_empty()
+                && let Some(saved) = s
+                    .playlists
+                    .iter()
+                    .find(|p| p.station == config && p.filters.is_empty() && p.name == args.name)
+            {
+                return Ok(Action::Changed(prefix(root, true) + &saved.id));
+            }
             let mut p = rule(name(args.name)?, args.filters)?;
             p.station = config;
             let id = prefix(root, true) + &p.id;

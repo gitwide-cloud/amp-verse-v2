@@ -7,7 +7,13 @@ export type Entry = Pick<SkinInfo, 'id' | 'name' | 'description' | 'author' | 'v
 type Result = { skin: SkinInfo, report: { file: string, line?: number, level: string, message: string }[] }
 
 async function download(path: string, limit: number) {
-  const res = await fetch(root + path, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(30000) })
+  const options = { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(30000) } as const
+  let res = await fetch(root + path, options).catch(() => null)
+  if (!res?.ok) {
+    res = await fetch('https://api.github.com/repos/gitwide-cloud/amp-verse-v2/contents/skins/' + path + '?ref=main', {
+      ...options, headers: { Accept: 'application/vnd.github.raw+json' }
+    })
+  }
   if (!res.ok || !res.body) throw new Error('Could not reach the GitHub skin library. Check your connection and try again.')
   const reader = res.body.getReader()
   const chunks: BlobPart[] = []

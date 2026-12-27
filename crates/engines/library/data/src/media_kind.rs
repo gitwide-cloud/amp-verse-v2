@@ -26,12 +26,19 @@ fn named(value: &str) -> Option<Kind> {
     match text.as_str() {
         "music" => Some(Kind::Music),
         "audiobook" | "audiobooks" => Some(Kind::Audiobook),
-        "speech" | "speeches" | "spokenword" | "lecture" | "lectures" => Some(Kind::Speech),
+        "speech" | "speeches" | "spokenword" | "lecture" | "lectures" | "training"
+        | "trainings" | "tts" => Some(Kind::Speech),
         "podcast" | "podcasts" => Some(Kind::Podcast),
         _ => None,
     }
 }
 pub fn kind(path: &Path, p: &crate::Preparation) -> Kind {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("m4b"))
+    {
+        return Kind::Audiobook;
+    }
     if let Some(kind) = p
         .extensions
         .get("media_kind")
@@ -63,10 +70,8 @@ pub fn kind(path: &Path, p: &crate::Preparation) -> Kind {
         {
             return Kind::Audiobook;
         }
-        if matches!(
-            folder.as_str(),
-            "audiobooks" | "audio books" | "spoken word" | "speeches" | "lectures" | "podcasts"
-        ) && let Some(k) = named(&folder)
+        if let Some(k) = named(&folder)
+            && k != Kind::Music
         {
             return k;
         }

@@ -36,6 +36,10 @@ impl Roots {
         // Scan roots are canonical, relative paths come from a walk that rejects links.
         !self.0.is_empty() && self.contains(&loc.root.join(&loc.relative))
     }
+    pub(super) fn excludes(&self, loc: &Location, track: &data::Track) -> bool {
+        self.covers(loc)
+            || !data::media_kind::is_music(&loc.root.join(&loc.relative), &track.preparation)
+    }
     fn load(ctx: &Ctx) -> Result<Self, ApiError> {
         match std::fs::read(ctx.data_dir().join("book_roots.json")) {
             Ok(raw) => Self::new(serde_json::from_slice(&raw).map_err(|_| failed())?),
@@ -138,16 +142,13 @@ impl LibraryEngine {
         };
         let index = &mut self.index;
         for i in (0..index.locations.len()).rev() {
-            if !self.book_roots.covers(&index.locations[i]) {
+            if !self
+                .book_roots
+                .excludes(&index.locations[i], &index.library.tracks[i])
+            {
                 continue;
             }
-            let loc = index.locations.swap_remove(i);
-            let track = index.library.tracks.swap_remove(i);
-            index.docs.swap_remove(i);
-            index.ids.remove(&loc.id);
-            if let Some(other) = index.locations.get(i) {
-                index.ids.insert(other.id.clone(), i);
-            }
+            let (track, loc) = index.remove_at(i);
             change.removed.push(loc.id.clone());
             self.books.insert(loc.id.clone(), (track, loc));
         }
@@ -155,7 +156,7 @@ impl LibraryEngine {
             if !self.folders.contains_key(&loc.folder) {
                 continue;
             }
-            if self.book_roots.covers(&loc) {
+            if self.book_roots.excludes(&loc, &track) {
                 self.books.insert(id, (track, loc));
             } else if !index.ids.contains_key(&id) {
                 change.added.push(id);
