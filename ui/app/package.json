@@ -10,6 +10,8 @@
   "dependencies": {
     "@amp/api": "workspace:*",
     "@amp/kit": "workspace:*",
+    "@fontsource/orbitron": "^5.3.1",
+    "@fontsource/share-tech-mono": "^5.3.1",
     "qrcode-generator": "^1.5.2",
     "svelte": "^5.0.0"
   },

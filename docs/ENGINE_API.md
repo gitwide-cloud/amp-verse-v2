@@ -419,6 +419,7 @@ See [all Lab methods, inputs, outputs, permissions and timeouts](LAB_PROGRESS.md
 | Method | Input | Result |
 | --- | --- | --- |
 | providers | {details?} | Available provider names by default. With details set to true, returns objects with name and audio_streams. |
+| detect | {url} | {provider}: the name of the first source whose hosts and path prefixes accept the link, or null. The screen uses it to pick the source for a pasted link. |
 | upload_source | {name,size,offset,data,done,upload?} | Local UI or authenticated server admin. Send contiguous base64 chunks of up to 1 MiB decoded, at most 50 MiB total. Reuse the returned upload ID. The final reply includes path for inspection. |
 | inspect_source | {path} | LocalUi, 30 s. Check one absolute folder or ZIP, returning name, description, hosts, runtime, files and size. Never executes the source. |
 | add_source | {path} | LocalUi, 30 s. After LocalUi approval, repeat validation and require unchanged package contents. Ping the staged program once with an eight-second deadline, require a successful response, verify contents again and publish atomically. Return the source review. Android refuses this call until a compatible runtime is available. |

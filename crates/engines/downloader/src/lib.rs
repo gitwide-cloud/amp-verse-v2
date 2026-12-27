@@ -269,6 +269,9 @@ impl Downloader {
             if m == "providers" {
                 return Ok(json!([]));
             }
+            if m == "detect" {
+                return Ok(json!({"provider":null}));
+            }
             return Err(ApiError::new(
                 ErrorCode::NotInstalled,
                 "Install a download provider first.",
@@ -276,6 +279,14 @@ impl Downloader {
         };
         let registry = provider::Registry::sources(&managed, self.providers.as_deref())
             .map_err(|_| failed())?;
+        // Which source handles a pasted link (issue 360: the screen picks the source for you).
+        if m == "detect" {
+            let found = p["url"]
+                .as_str()
+                .and_then(|u| url::Url::parse(u.trim()).ok())
+                .and_then(|u| registry.all().iter().find(|v| v.accepts(&u)).map(|v| v.name().to_string()));
+            return Ok(json!({"provider":found}));
+        }
         if m == "providers" {
             if p["details"] == true {
                 return Ok(json!(
@@ -471,6 +482,7 @@ impl Engine for Downloader {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: vec![
                 MethodSpec::local("providers"),
+                MethodSpec::local("detect"),
                 MethodSpec::local("upload_source"),
                 MethodSpec::local("remove_source"),
                 MethodSpec {

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import '@fontsource/share-tech-mono/400.css'
+  import '@fontsource/orbitron/900.css'
+  import { DOWNLOADER_THEME, rainColumns } from '../lib/downloader-theme'
   // Downloader, laid out like the "Downloader" mockups. Playlist link: paste or share a playlist link, see
   // which songs you already have, import the playlist and download what's missing. Wanted from Library:
   // versions you picked in a playlist that you don't have yet. Sources are provider add-ons; AMP Verse
@@ -318,12 +321,65 @@
   const PHASES: Record<string, string> = { Queued: 'Waiting', Downloading: 'Downloading', Converting: 'Converting', Canceling: 'Canceling', Finished: 'Done', Failed: 'Failed', Canceled: 'Canceled', Interrupted: 'Stopped when the app closed' }
   const running = $derived(jobs.filter(j => ACTIVE.has(j.phase)))
   const stepIndex = (w: Wanted) => STEPS.findIndex(([s]) => s === w.step)
+  // Issue 360: the source is picked from the pasted link; summary of the queue; finished downloads
+  // get Preview and temporary tags that help Genius identify the song.
+  const rain = rainColumns()
+  let detected: string | null | undefined = $state(undefined)
+  $effect(() => {
+    const v = input.trim()
+    if (!isLink(v)) { detected = undefined; return }
+    let live = true
+    const t = setTimeout(() => {
+      call<{ provider: string | null }>('downloader', 'detect', { url: v })
+        .then(r => { if (!live) return; detected = r.provider; if (r.provider) provider = r.provider })
+        .catch(() => { if (live) detected = undefined })
+    }, 150)
+    return () => { live = false; clearTimeout(t) }
+  })
+  const finished = $derived(jobs.filter(j => j.phase === 'Finished').length)
+  const overall = $derived.by(() => {
+    if (!jobs.length) return 0
+    const part = (j: Job) => j.phase === 'Finished' ? 1 : ACTIVE.has(j.phase) && j.total ? j.done / j.total : 0
+    return Math.round((jobs.reduce((n, j) => n + part(j), 0) / jobs.length) * 100)
+  })
+  const waitingJobs = $derived(jobs.filter(j => j.phase === 'Queued').length)
+  let tagsOpen: number | null = $state(null)
+  let tagTitle = $state('')
+  let tagArtist = $state('')
+  let tagNote = $state('')
+  async function songFor(j: Job): Promise<string | null> {
+    if (!j.title) return null
+    const page = await call<{ songs: { id: string, title: string }[] }>('library', 'songs', { query: j.title, offset: 0, limit: 5 }).catch(() => ({ songs: [] }))
+    return page.songs[0]?.id ?? null
+  }
+  async function previewJob(j: Job) {
+    const id = await songFor(j)
+    if (!id) { say('That song isn\'t in the library yet. It shows up once it\'s saved.'); return }
+    try { await call('player', 'set_queue', { ids: [id], start: 0 }); await call('player', 'play', { queue_index: 0 }) } catch (e) { say((e as Error).message) }
+  }
+  function openTags(j: Job) {
+    if (tagsOpen === j.job) { tagsOpen = null; return }
+    tagsOpen = j.job; tagNote = ''
+    const [a, ...t] = (j.title ?? '').split(' - ')
+    tagTitle = t.length ? t.join(' - ') : (j.title ?? ''); tagArtist = t.length ? a : ''
+  }
+  async function matchOnGenius(j: Job) {
+    const id = await songFor(j)
+    if (!id) { tagNote = 'Not in the library yet.'; return }
+    try {
+      await call('genius', 'set_tags', { id, tags: { title: tagTitle.trim(), artist: tagArtist.trim() } })
+      await call('genius', 'analyze', { ids: [id], priority: 'recent' })
+      tagNote = 'Sent to Genius. These tags are replaced when it finds the song.'
+    } catch (e) { tagNote = (e as Error).message }
+  }
 </script>
 
-<div class="dl">
+<div class="dl" style={DOWNLOADER_THEME}>
+  <div class="rain" aria-hidden="true">{#each rain as col, i}<span style:left="{(i / rain.length) * 100 + 2}%" style:animation-delay="{(i % 5) * -1.7}s">{col}</span>{/each}</div>
   <header class="head">
     <div class="titles">
-      <h1>Downloader</h1>
+      <div class="brand"><h1>Downloader</h1><span class="pix" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="sys">&gt; SYS.ONLINE · QUEUE {finished} OF {jobs.length} DONE<span class="cur">_</span></span></div>
       <p class="sub">Paste a playlist link. See what you already have, import the playlist, and download what's missing.</p>
     </div>
   </header>
@@ -351,15 +407,17 @@
           {#if playlist}<span class="srctag">{playlist.provider} · {playlist.kind}</span>{/if}
         </label>
         <button type="button" class="amp-btn" disabled={!providers.length} onclick={() => paste(v => { input = v; look() })}>Paste</button>
-        <button class="amp-btn primary" disabled={!input.trim() || !provider || looking}>{looking ? 'Opening…' : 'Open'}</button>
+        <button class="amp-btn primary" disabled={!input.trim() || !provider || looking || detected === null}>{looking ? 'Opening…' : '▶ Open'}</button>
       </form>
     {/if}
 
     <div class="sources">
-      <span class="amp-label">Sources</span>
-      {#each providers as p}<Chip selected={provider === p} onclick={() => { provider = p; playlist = null; results = [] }}>{p}</Chip>{/each}
-      <button type="button" class="addsrc" onclick={() => (adding = 'menu')}>+ Add source</button>
-      <span class="meta">{android ? 'Choose a direct audio ZIP' : 'Add sources you trust'}</span>
+      <span class="amp-label">Source:</span>
+      {#if detected === null}<span class="srcpill none">NONE</span><span class="meta bad">// no source handles this link</span>
+      {:else if provider}<span class="srcpill">♪ {provider}{#if detected}<em>AUTO</em>{/if}</span><span class="meta">{detected ? '// detected from the link' : isLink(input) ? '// checking the link…' : '// paste a link and the source is picked for you'}</span>
+      {:else}<span class="meta">// no sources yet</span>{/if}
+      <span class="grow"></span>
+      <button type="button" class="addsrc" onclick={() => (adding = 'menu')}>Manage sources ›</button>
     </div>
 
     <div class="split">
@@ -485,22 +543,41 @@
         </section>
 
         <section class="panel" aria-labelledby="q">
-          <div class="qhead"><h2 id="q">Queue</h2><span class="meta">{running.length ? `${running.length} running` : ''}</span></div>
+          <div class="qhead"><h2 id="q">&gt; Queue</h2><span class="meta">{jobs.length ? `${finished} of ${jobs.length}` : ''}</span></div>
           {#if jobs.length}
             <ul class="queue">
-              {#each [...jobs].reverse() as j (j.job)}
-                <li>
-                  <div class="txt"><b>{j.title || `Download ${j.job}`}</b><span class="meta {tone(j.phase)}">{PHASES[j.phase] ?? j.phase}{j.total ? ` · ${j.done} of ${j.total}` : ''}{j.failed ? ` · ${j.failed} failed` : ''}</span>
+              {#each [...jobs].reverse() as j, qi (j.job)}
+                <li class:done={j.phase === 'Finished'}>
+                  <div class="txt"><b>{j.title || `Download ${j.job}`} <span class="pos">{jobs.length - qi}/{jobs.length}</span></b><span class="meta {tone(j.phase)}">{PHASES[j.phase] ?? j.phase}{j.total ? ` · ${j.done} of ${j.total}` : ''}{j.failed ? ` · ${j.failed} failed` : ''}</span>
                     {#if j.transfer_id && delivery[j.transfer_id]}
                       {#if delivery[j.transfer_id].startsWith('Retry')}<button class="amp-btn small" onclick={() => deliver(j,true)}>{delivery[j.transfer_id]}</button>
                       {:else}<span class="meta">{delivery[j.transfer_id]}</span>{/if}
                     {/if}
                     {#if ACTIVE.has(j.phase)}<span class="bar"><span style:width="{j.total ? (j.done / j.total) * 100 : 8}%"></span></span>{/if}</div>
                   {#if ACTIVE.has(j.phase) && j.phase !== 'Canceling'}<button class="amp-btn small" onclick={() => cancel(j.job)}>Cancel</button>{/if}
+                  {#if j.phase === 'Finished'}
+                    <span class="fin"><button class="sq" aria-label="Preview {j.title ?? 'download'}" onclick={() => previewJob(j)}>▶</button>
+                      <button class="tg" aria-expanded={tagsOpen === j.job} onclick={() => openTags(j)}>Tags</button></span>
+                  {/if}
                 </li>
+                {#if tagsOpen === j.job}
+                  <li class="tags">
+                    <span class="thead"><Icon name="genius" size={16} /> // Temp tags · for Genius</span>
+                    <label>Title<input bind:value={tagTitle} /></label>
+                    <label>Artist<input bind:value={tagArtist} /></label>
+                    <span class="trow"><span class="meta">Replaced by Genius once matched.</span>
+                      <button class="amp-btn small primary" onclick={() => matchOnGenius(j)}><Icon name="genius" size={14} /> Match on Genius</button></span>
+                    {#if tagNote}<span class="meta" role="status">{tagNote}</span>{/if}
+                  </li>
+                {/if}
               {/each}
             </ul>
           {:else}<p class="dim">Nothing downloaded yet.</p>{/if}
+          {#if jobs.length}
+            <div class="summary"><span>{finished} of {jobs.length} done</span><span>{overall}% overall</span>
+              <span class="sbar" aria-hidden="true"><span style:width="{overall}%"></span></span>
+              <span class="meta">{running.length} running · {waitingJobs} waiting</span></div>
+          {/if}
         </section>
 
         {#if recent.length}
@@ -513,7 +590,6 @@
             </ul>
           </section>
         {/if}
-        <p class="fine">Only download music you have the right to. Source add-ons aren't made or reviewed by AMP Verse.</p>
       </aside>
     </div>
   {/if}
@@ -614,7 +690,41 @@
   .facts dt { color: var(--amp-text-dim); }
   .facts dd { margin: 0; }
   .guide { max-height: 40vh; overflow: auto; white-space: pre-wrap; font: 12px/1.5 var(--amp-mono, ui-monospace, monospace); background: var(--amp-field); padding: 12px; border-radius: var(--amp-radius); }
-  .dl { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
+  .dl { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; position: relative; isolation: isolate; color: var(--amp-text);
+    background: linear-gradient(var(--amp-line) 1px, transparent 1px) 0 0 / 44px 44px, linear-gradient(90deg, var(--amp-line) 1px, transparent 1px) 0 0 / 44px 44px, var(--amp-bg); }
+  .dl > :not(.rain) { position: relative; z-index: 1; }
+  .rain { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+  .rain span { position: absolute; top: -40%; writing-mode: vertical-rl; font: 14px/1.1 var(--dl-mono); letter-spacing: 4px; color: var(--amp-accent); opacity: .07; animation: rain 14s linear infinite; }
+  @keyframes rain { to { transform: translateY(140%) } }
+  @media (prefers-reduced-motion: reduce) { .rain span { animation: none; top: 0; } }
+  .brand { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+  .dl h1 { font: 900 46px/1 Orbitron, var(--dl-mono); letter-spacing: 3px; text-transform: uppercase; background: var(--dl-title); -webkit-background-clip: text; background-clip: text; color: transparent; filter: var(--dl-glow); }
+  .pix { display: grid; grid-template-columns: repeat(3, 5px); gap: 3px; margin-top: 2px; }
+  .pix i { width: 5px; height: 5px; background: var(--amp-accent); box-shadow: 0 0 6px var(--amp-accent); }
+  .pix i:nth-child(2) { grid-column: 3; } .pix i:nth-child(4) { opacity: .5; } .pix i:nth-child(5) { grid-column: 2; opacity: .3; }
+  .sys { align-self: center; font: 14px var(--dl-mono); letter-spacing: 1.5px; color: var(--dl-cyan); }
+  .cur { animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0 } }
+  .dl :global(.amp-btn), .dl .tabs button, .dl .amp-label, .dl :global(.chip) { font-family: var(--dl-mono); text-transform: uppercase; letter-spacing: 1px; }
+  .srcpill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--amp-accent); border-radius: 6px; font: 13px var(--dl-mono); color: var(--amp-accent); text-transform: uppercase; }
+  .srcpill em { font-style: normal; font-size: 10px; padding: 0 5px; border-radius: 3px; background: var(--amp-accent); color: var(--amp-on-accent); }
+  .srcpill.none { border-color: var(--amp-danger); color: var(--amp-danger); }
+  .meta.bad { color: var(--amp-danger); }
+  .sources .grow { flex: 1; }
+  .sources .meta, .sys, .dl .fine { font-family: var(--dl-mono); }
+  .pos { font: 11px var(--dl-mono); color: var(--amp-text-muted); margin-left: 4px; }
+  .fin { display: inline-flex; gap: 6px; }
+  .sq { width: 32px; height: 32px; border-radius: 6px; border: 1px solid var(--amp-accent); background: none; color: var(--amp-accent); cursor: pointer; }
+  .tg { height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--dl-cyan); background: color-mix(in srgb, var(--dl-cyan) 12%, transparent); color: var(--dl-cyan); font: 12px var(--dl-mono); text-transform: uppercase; cursor: pointer; }
+  .queue li.tags { flex-direction: column; align-items: stretch; gap: 8px; border: 1px solid color-mix(in srgb, var(--dl-cyan) 45%, transparent); font: 12px var(--dl-mono); }
+  .thead { display: flex; align-items: center; gap: 6px; color: var(--dl-cyan); }
+  .tags label { display: grid; grid-template-columns: 54px 1fr; align-items: center; gap: 8px; color: var(--amp-text-soft); text-transform: uppercase; }
+  .tags input { height: 30px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); font: 13px var(--dl-mono); }
+  .trow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .summary { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--amp-border); border-radius: 8px; font: 13px var(--dl-mono); text-transform: uppercase; }
+  .sbar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--amp-raised); overflow: hidden; }
+  .sbar span { display: block; height: 100%; background: var(--dl-bar); }
+  .summary .meta { grid-column: 1 / -1; }
   @media (max-width: 720px) { .dl { padding: 12px 12px 24px; } }
   h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .sub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
