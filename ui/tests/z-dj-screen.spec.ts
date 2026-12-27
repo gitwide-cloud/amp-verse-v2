@@ -51,7 +51,7 @@ test('DJ screen loads songs onto decks, plays, and moves the mixer', async ({ pa
   await expect.poll(async () => (await api(page, 'dj', 'state')).crossfader).toBe(0)
 
   await page.getByRole('radio', { name: 'Pro', exact: true }).click()
-  await page.getByRole('combobox', { name: 'Decks', exact: true }).selectOption('6')
+  await page.getByRole('combobox', { name: /^Decks\b/ }).selectOption('6')
   for (const n of [3, 5, 4, 6]) {
     await expect(page.getByRole('slider', { name: 'Deck ' + n + ' volume', exact: true })).toBeVisible()
   }
