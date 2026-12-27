@@ -738,7 +738,7 @@ impl Server {
             }
             let name = self.registry()?.device_name(&device)?;
             let method = p["method"].as_str().ok_or_else(bad)?;
-            if !(method == "profiles"
+            if !(matches!(method, "profiles" | "device_rename")
                 || method.starts_with("profile_")
                 || matches!(
                     method,
