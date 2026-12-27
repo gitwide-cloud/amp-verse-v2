@@ -53,7 +53,7 @@ pub fn write_opus(
         total += (samples.len() / 2) as u64;
         pending.extend_from_slice(samples);
         let len = pending.len() / (2 * FRAME) * (2 * FRAME);
-        for frame in pending[..len].chunks_exact(2 * FRAME) {
+        for frame in pending[..len].as_chunks::<{ 2 * FRAME }>().0 {
             emit(frame, None)?;
         }
         pending.drain(..len);
@@ -65,7 +65,7 @@ pub fn write_opus(
     // Flush encoder lookahead and trim the final page to the input's actual duration.
     let packets = (pending.len() / 2 + delay as usize).div_ceil(FRAME).max(1);
     pending.resize(packets * 2 * FRAME, 0.);
-    for (i, frame) in pending.chunks_exact(2 * FRAME).enumerate() {
+    for (i, frame) in pending.as_chunks::<{ 2 * FRAME }>().0.iter().enumerate() {
         emit(frame, (i + 1 == packets).then_some(total))?;
     }
     Ok(())

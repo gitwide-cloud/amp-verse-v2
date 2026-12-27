@@ -816,7 +816,7 @@ async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Valu
     Ok(result)
 }
 
-async fn dispatch_inner(engine: Playlists, req: Request, ctx: &Ctx) -> Result<Value> {
+async fn dispatch_inner(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Value> {
     if req.method == "copy" || (req.method == "play" && !req.params["as_profile"].is_null()) {
         return people::use_shared(ctx, &req).await;
     }
