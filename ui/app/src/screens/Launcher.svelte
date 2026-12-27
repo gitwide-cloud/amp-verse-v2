@@ -11,7 +11,7 @@
 
   interface Status {
     state: 'running' | 'starting' | 'error', message: string | null, version: string, uptime_s: number, songs: number, devices: number,
-    addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, trusted_vpn?: string, away_days?: number, port: number, start_with_os: boolean,
+    addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, trusted_vpn?: string, away_days?: number, internet_enabled?: boolean | null, port: number, start_with_os: boolean,
     update: { available: boolean, version: string | null }
   }
   let scanning = $state(false)
@@ -90,7 +90,7 @@
     return () => { clearInterval(t); stop() }
   })
 
-  async function set(patch: Partial<{ start_with_os: boolean, lan_enabled: boolean, require_lan_code: boolean, trusted_vpn: string, away_days: number, port: number }>) {
+  async function set(patch: Partial<{ start_with_os: boolean, lan_enabled: boolean, require_lan_code: boolean, trusted_vpn: string, away_days: number, internet_enabled: boolean, port: number }>) {
     note = ''
     try { await call('server', 'set_launcher', patch); await load() } catch (e) { note = (e as Error).message }
   }
@@ -213,6 +213,12 @@
               if (s?.trusted_vpn === range) vpn = undefined
             }}>Save</button>
         </div>
+      {/if}
+      {#if typeof s.internet_enabled === 'boolean'}
+        <div class="row"><span><b>Internet access</b><small>Let paired devices and approved partner servers connect away from home. The web player and admin page stay off the internet.</small></span>
+          <Toggle on={s.internet_enabled} label="Internet access" onchange={v => set({ internet_enabled: v })} /></div>
+      {:else if s.internet_enabled === null}
+        <div class="row"><span><b>Internet access</b><small>Another remote connection is set up. Turn it off in Settings before switching.</small></span></div>
       {/if}
       {#if typeof s.away_days === 'number'}
         <label for="away-days"><b>Require a handshake</b><small>Renew through Remote → Sync or by syncing at home. Off removes the deadline. Revoked devices stay blocked.</small></label>

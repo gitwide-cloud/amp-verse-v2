@@ -100,7 +100,7 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result
             }
             Ok(page)
         }
-        "fetch_file" => {
+        "fetch_file" | "public_piece" => {
             let song_id = p["song_id"].as_str().ok_or_else(bad)?;
             let offset = p
                 .get("offset")
@@ -121,7 +121,7 @@ pub(super) async fn serve(ctx: &Ctx, id: &str, method: &str, p: Value) -> Result
                 .await
             {
                 Outcome::Ok(v) => (v, false),
-                Outcome::Error(e) if e.code == ErrorCode::NotFound => {
+                Outcome::Error(e) if method == "fetch_file" && e.code == ErrorCode::NotFound => {
                     let once = partner_screen::grant(ctx, id, song_id, offset)?;
                     let song = ok(ctx.ask("library", "song", json!({"id":song_id})).await)?;
                     (song, once)
@@ -227,7 +227,28 @@ mod tests {
             .lock()
             .unwrap()
             .insert("library.partner_song".into(), Outcome::Error(denied()));
-        assert!(serve(&ctx, "peer", "fetch_file", args).await.is_err());
+        assert!(
+            serve(&ctx, "peer", "fetch_file", args.clone())
+                .await
+                .is_err()
+        );
+        // Even an explicit one-time grant must never be spent on a background helper.
+        fake.replies.lock().unwrap().insert(
+            "library.partner_song".into(),
+            Outcome::error(ErrorCode::NotFound, "Not public"),
+        );
+        fake.replies.lock().unwrap().insert(
+            "library.song".into(),
+            Outcome::Ok(json!({"path":tone.path()})),
+        );
+        ctx.settings()
+            .set(json!({"partner_grants":{"peer":{"tone":{"offset":7}}}}))
+            .unwrap();
+        assert!(serve(&ctx, "peer", "public_piece", args).await.is_err());
+        assert_eq!(
+            ctx.settings().get()["partner_grants"]["peer"]["tone"]["offset"],
+            7
+        );
         assert!(
             serve(
                 &ctx,

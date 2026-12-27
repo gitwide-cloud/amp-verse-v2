@@ -163,7 +163,7 @@ impl Fetch {
             }
         }
         let packet = auth::sign(&self.key, &self.peer.device, method, p, now());
-        let value = transport::send(self.peer.address, &self.peer.certificate, packet).await?;
+        let value = transport::send_paired(&self.ctx, &self.peer, packet).await?;
         let value = if method == "podcast_state" && value["delta"] == true {
             merge_progress(old.ok_or_else(failed)?, value)?
         } else if let Some(patch) = value.get("_rows") {
@@ -296,6 +296,12 @@ impl Server {
             other => other?,
         };
         let mut cfg = ctx.settings().get();
+        if let Some(remote) = result.get("remote")
+            && cfg["remote"] != *remote
+        {
+            cfg["remote"] = remote.clone();
+            ctx.settings().set(cfg.clone())?;
+        }
         let policy = result.get("metadata_policy").unwrap_or(&result["dj_owner"]);
         let changed = cfg["metadata_policy"].is_string() && cfg["metadata_policy"] != *policy;
         if cfg["metadata_policy"] != *policy || self.mirror.scope.is_none() {

@@ -1822,6 +1822,55 @@ fn vpn_link_requires_private_socket_full_pin_and_eight_digits() {
 }
 
 #[tokio::test]
+async fn internet_route_never_grants_lan_or_admin_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = std::sync::Arc::new(FakeCore::default());
+    let ctx = fake.ctx("server".parse().unwrap(), dir.path().to_owned());
+    let mut server = Server::new(true);
+    let sync = json!({"method":"sync"});
+    assert_eq!(
+        server
+            .incoming(&ctx, IROH_PEER, &sync)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    ctx.settings()
+        .set(json!({"remote":{"mode":"iroh"},"lan":true}))
+        .unwrap();
+    for method in [
+        "pair_lan",
+        "pair_controller",
+        "pair_finish",
+        "admin",
+        "admin_unlock",
+        "ui_session",
+        "control",
+        "companion",
+        "playlist_backup",
+        "music_chunk",
+        "profile_call",
+    ] {
+        let packet = json!({"method":method,"params":{"method":"profile_link"}});
+        assert!(!away_method(&packet));
+        assert_eq!(
+            server
+                .incoming(&ctx, IROH_PEER, &packet)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Denied
+        );
+    }
+    assert!(away_method(&sync));
+    assert!(away_method(
+        &json!({"method":"profile_call","params":{"method":"share_items"}})
+    ));
+    assert!(!lan(IROH_PEER.ip()));
+}
+
+#[tokio::test]
 async fn catalog_attach_retries_startup_and_cancels_stale_generation() {
     let temp = tempfile::tempdir().unwrap();
     let fake = std::sync::Arc::new(FakeCore::default());

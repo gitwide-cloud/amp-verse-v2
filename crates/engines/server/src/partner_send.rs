@@ -232,7 +232,7 @@ pub(super) async fn send(ctx: &Ctx, p: Value) -> Result<Value> {
     Ok(out)
 }
 
-pub(super) async fn serve(ctx: &Ctx, id: &str, p: Value) -> Result<Value> {
+pub(super) async fn serve(ctx: Ctx, id: String, p: Value) -> Result<Value> {
     if p["receive"] == true {
         receiving(ctx, id)?;
         return Ok(json!({"receive":true}));
@@ -293,6 +293,109 @@ pub(super) async fn fetch(
     .await
 }
 
+const PIECE: u64 = 262144;
+
+fn verified_piece(chunk: &Value, offset: u64, size: u64) -> Result<Vec<u8>> {
+    let encoded = chunk["data"]
+        .as_str()
+        .filter(|s| s.len() <= (PIECE as usize).div_ceil(3) * 4)
+        .ok_or_else(bad)?;
+    let data = STANDARD.decode(encoded).map_err(|_| bad())?;
+    if data.len() as u64 != size.saturating_sub(offset).min(PIECE)
+        || data.is_empty()
+        || chunk["offset"] != offset
+        || chunk["length"] != size
+        || chunk["sha256"] != format!("{:x}", Sha256::digest(&data))
+    {
+        return Err(bad());
+    }
+    Ok(data)
+}
+
+// Only explicit public copy/mirror jobs have checkpoints. Offers and one-time
+// grants must never disclose a file ID to another partner or advance its grant.
+#[derive(Default)]
+struct Helpers {
+    peers: std::collections::VecDeque<(String, String, bool)>,
+    next: Option<(String, String, u64, Value)>,
+}
+impl Helpers {
+    fn new(ctx: &Ctx, primary: &str, public: bool, size: u64) -> Self {
+        let mut result = Self::default();
+        if public
+            && size > 2 * PIECE
+            && let Some(peers) = ctx.settings().get()["partners"].as_object()
+        {
+            for (key, row) in peers {
+                if key != primary
+                    && row["sharing"] == "on"
+                    && let Some(pin) = row["certificate"].as_str().filter(|s| !s.is_empty())
+                {
+                    result.peers.push_back((key.clone(), pin.to_owned(), false));
+                }
+            }
+        }
+        result
+    }
+    fn take(&mut self, ctx: &Ctx, offset: u64) -> Option<(String, String, Value)> {
+        let (key, pin, pos, chunk) = self.next.take()?;
+        let cfg = ctx.settings().get();
+        let row = &cfg["partners"][&key];
+        if pos != offset || row["sharing"] != "on" || row["certificate"] != pin {
+            return None;
+        }
+        Some((key, row["name"].as_str()?.into(), chunk))
+    }
+    // One additional bounded read overlaps a primary read. Rotate helpers,
+    // reserving the final range for a fresh authorization by the original peer.
+    async fn ahead<Fut: std::future::Future<Output = Result<Value>>>(
+        &mut self,
+        ctx: &Ctx,
+        t: &Track,
+        pos: u64,
+        request_piece: impl Fn(Ctx, String, Value) -> Fut,
+    ) {
+        if self.next.is_some() || pos + PIECE >= t.size {
+            return;
+        }
+        let Some((key, pin, checked)) = self.peers.pop_front() else {
+            return;
+        };
+        if ctx.settings().get()["partners"][&key]["certificate"] != pin {
+            return;
+        }
+        let request = async {
+            if !checked
+                && request_piece(
+                    ctx.clone(),
+                    key.clone(),
+                    json!({"song_id":t.song,"sha256":true}),
+                )
+                .await?
+                    != t.hash
+            {
+                return Err(bad());
+            }
+            request_piece(
+                ctx.clone(),
+                key.clone(),
+                json!({"song_id":t.song,"offset":pos}),
+            )
+            .await
+        };
+        if let Ok(Ok(chunk)) = tokio::time::timeout(Duration::from_millis(750), request).await
+            && verified_piece(&chunk, pos, t.size).is_ok()
+        {
+            self.next = Some((key.clone(), pin.clone(), pos, chunk));
+            self.peers.push_back((key, pin, true));
+        }
+    }
+}
+
+async fn public_piece(ctx: Ctx, id: String, params: Value) -> Result<Value> {
+    partner::request(&ctx, &id, "public_piece", params).await
+}
+
 async fn fetch_ranges<F, Fut>(
     ctx: &Ctx,
     id: &str,
@@ -304,6 +407,12 @@ where
     F: FnMut(u64) -> Fut,
     Fut: std::future::Future<Output = Result<Value>>,
 {
+    let mut helpers = Helpers::new(
+        ctx,
+        id,
+        worker.as_ref().is_some_and(|w| w.checkpoint.is_some()),
+        t.size,
+    );
     let mut retries = 0;
     let mut prefix = None;
     let mut replay = true;
@@ -337,7 +446,21 @@ where
         }
         // Re-enter the permission, pause and schedule checks before every retry.
         // Never retry denied access or invalid data and never append twice.
-        let chunk = match read(offset).await {
+        let (source, name, answer) = match helpers.take(ctx, offset) {
+            Some((key, name, chunk)) => (key, name, Ok(chunk)),
+            None => {
+                let (primary, ()) = tokio::join!(
+                    read(offset),
+                    helpers.ahead(ctx, t, offset + PIECE, public_piece)
+                );
+                (
+                    id.to_owned(),
+                    row["name"].as_str().ok_or_else(bad)?.to_owned(),
+                    primary,
+                )
+            }
+        };
+        let chunk = match answer {
             Ok(value) => value,
             Err(e)
                 if retries < 3
@@ -353,23 +476,7 @@ where
             Err(e) => return Err(e),
         };
         retries = 0;
-        if chunk["data"]
-            .as_str()
-            .is_none_or(|s| s.len() > 262144usize.div_ceil(3) * 4)
-        {
-            return Err(bad());
-        }
-        let data = STANDARD
-            .decode(chunk["data"].as_str().ok_or_else(bad)?)
-            .map_err(|_| bad())?;
-        if data.len() as u64 != t.size.saturating_sub(offset).min(262144)
-            || data.is_empty()
-            || chunk["offset"] != offset
-            || chunk["length"] != t.size
-            || chunk["sha256"] != format!("{:x}", Sha256::digest(&data))
-        {
-            return Err(bad());
-        }
+        let data = verified_piece(&chunk, offset, t.size)?;
         let end = offset + data.len() as u64;
         let hash = (end == t.size).then_some(&t.hash);
         if let Some(w) = worker.as_deref_mut() {
@@ -388,7 +495,7 @@ where
                 saved.save(offset, &data)?;
                 prefix = Some(saved);
                 if let Some(w) = worker.as_deref_mut() {
-                    w.progress(id, row["name"].as_str().ok_or_else(bad)?, data.len() as u64)?;
+                    w.progress(&source, &name, data.len() as u64)?;
                 }
                 offset = end;
                 continue;
@@ -528,6 +635,59 @@ mod tests {
         let data = &wav[offset as usize..wav.len().min(offset as usize + 262144)];
         json!({"data":STANDARD.encode(data),"length":wav.len(),"sha256":format!("{:x}",Sha256::digest(data)),"offset":offset})
     }
+    #[tokio::test]
+    async fn only_identical_public_files_supply_middle_pieces_while_authorized() {
+        async fn serve(ctx: &Ctx, id: &str, p: Value) -> Result<Value> {
+            assert_eq!(id, "second");
+            partner_copy::serve(&ctx, &id, "public_piece", p).await
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), tmp.path().into());
+        let mut cfg = json!({"partners":{
+            "primary":{"sharing":"on","certificate":"a"},
+            "second":{"sharing":"on","name":"Other","certificate":"b"},
+            "paused":{"sharing":"paused","certificate":"c"}
+        }});
+        ctx.settings().set(cfg.clone()).unwrap();
+        let (mut wav, mut t) = bytes_fixture();
+        wav.resize(3 * PIECE as usize + 100, 123);
+        t.size = wav.len() as u64;
+        let path = tmp.path().join("source.wav");
+        std::fs::write(&path, &wav).unwrap();
+        fake.replies.lock().unwrap().insert(
+            "library.partner_song".into(),
+            Outcome::Ok(json!({"path":path})),
+        );
+        assert!(
+            Helpers::new(&ctx, "primary", false, t.size)
+                .peers
+                .is_empty()
+        );
+        let mut wrong = Helpers::new(&ctx, "primary", true, t.size);
+        assert_eq!(wrong.peers.len(), 1);
+        wrong.ahead(&ctx, &t, PIECE, serve).await;
+        assert!(wrong.take(&ctx, PIECE).is_none());
+        t.hash = format!("{:x}", Sha256::digest(&wav));
+        let mut helpers = Helpers::new(&ctx, "primary", true, t.size);
+        helpers.ahead(&ctx, &t, 3 * PIECE, serve).await;
+        assert!(helpers.next.is_none());
+        helpers.ahead(&ctx, &t, PIECE, serve).await;
+        let (source, _, mut chunk) = helpers.take(&ctx, PIECE).unwrap();
+        assert_eq!(source, "second");
+        assert_eq!(
+            verified_piece(&chunk, PIECE, t.size).unwrap(),
+            wav[PIECE as usize..2 * PIECE as usize]
+        );
+        chunk["sha256"] = json!("bad");
+        assert!(verified_piece(&chunk, PIECE, t.size).is_err());
+        helpers.ahead(&ctx, &t, 2 * PIECE, serve).await;
+        assert!(helpers.next.is_some());
+        cfg["partners"]["second"]["sharing"] = json!("paused");
+        ctx.settings().set(cfg).unwrap();
+        assert!(helpers.take(&ctx, 2 * PIECE).is_none());
+    }
+
     #[tokio::test]
     async fn partner_resume_retries_only_the_missing_range_and_verifies_before_registration() {
         let tmp = tempfile::tempdir().unwrap();

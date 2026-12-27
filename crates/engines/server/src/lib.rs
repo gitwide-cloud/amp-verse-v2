@@ -97,6 +97,27 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+// A transport marker, never an address supplied by a peer.
+const IROH_PEER: SocketAddr = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
+fn away_method(packet: &Value) -> bool {
+    match packet["method"].as_str() {
+        Some(
+            "sync" | "stream" | "bookshelf" | "podcast_state" | "device_playlists" | "renew_start"
+            | "renew_finish",
+        ) => true,
+        Some("profile_call") => matches!(
+            packet["params"]["method"].as_str(),
+            Some("profiles" | "share_items")
+        ),
+        _ => false,
+    }
+}
+struct InternetTask(tokio::task::JoinHandle<()>);
+impl Drop for InternetTask {
+    fn drop(&mut self) {
+        self.0.abort()
+    }
+}
 fn lan(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(a) => a.is_loopback() || a.is_private(),
@@ -146,6 +167,7 @@ pub struct Server {
     partner_jobs: partner_jobs::Jobs,
     #[cfg(not(target_os = "android"))]
     partner_timer: Option<partner_mirror::Timer>,
+    internet: Option<InternetTask>,
     listener: Option<Listener>,
     advertisement: Option<discovery::Mdns>,
     cache: discovery::Cache,
@@ -265,6 +287,28 @@ impl Server {
             && settings["lan"] == true
             && settings["web"]["lan_enabled"] != false
             && launcher::has_web_assets()
+    }
+    fn restart_iroh(&mut self, ctx: &Ctx) {
+        self.internet = None;
+        if self.host && ctx.settings().get()["remote"]["mode"] == "iroh" && !cfg!(test) {
+            let ctx = ctx.clone();
+            self.internet = Some(InternetTask(tokio::spawn(async move {
+                #[cfg(not(test))]
+                let Ok(Ok(seed)) = tokio::task::spawn_blocking({
+                    let dir = ctx.data_dir();
+                    move || transport::endpoint_secret(&dir)
+                })
+                .await
+                else {
+                    return;
+                };
+                #[cfg(test)]
+                let seed = [0; 32];
+                if transport::iroh_link::listen(ctx, seed).await.is_err() {
+                    eprintln!("AMP internet connection unavailable");
+                }
+            })));
+        }
     }
     async fn listen(&mut self, ctx: &Ctx) -> Result<&Listener> {
         if !self.host {
@@ -444,6 +488,7 @@ impl Server {
         #[cfg(target_os = "android")]
         mobile_key(&peer, Some(&key))?;
         s["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
+        s["remote"] = Value::Null;
         s["metadata_policy"] = Value::Null;
         s["metadata_revoked"] = json!(false);
         s["peer"] = json!(peer);
@@ -527,11 +572,18 @@ impl Server {
     }
 
     async fn incoming(&mut self, ctx: &Ctx, peer: SocketAddr, packet: &Value) -> Result<Value> {
-        let local = lan(peer.ip());
+        let internet = peer == IROH_PEER;
+        if internet && ctx.settings().get()["remote"]["mode"] != "iroh" {
+            return Err(denied());
+        }
+        let local = !internet && lan(peer.ip());
         let method = packet["method"].as_str().ok_or_else(bad)?;
         #[cfg(not(target_os = "android"))]
         if let Some(operation) = method.strip_prefix("partner_") {
             return self.partner_packet(ctx, peer, operation, packet).await;
+        }
+        if internet && !away_method(packet) {
+            return Err(denied());
         }
         let p = packet["params"].clone();
         if matches!(method, "pair_lan" | "pair_controller") {
@@ -586,11 +638,13 @@ impl Server {
             return Ok(response);
         }
         let config = ctx.settings().get();
-        let local = peer.ip().is_loopback()
-            || discovery::trusted_vpn(&config, peer.ip())
-            || discovery::same_lan(peer.ip());
+        let local = !internet
+            && (peer.ip().is_loopback()
+                || discovery::trusted_vpn(&config, peer.ip())
+                || discovery::same_lan(peer.ip()));
         let renewing = matches!(method, "renew_start" | "renew_finish");
         if !local
+            && !internet
             && (!matches!(
                 config["remote"]["mode"].as_str(),
                 Some("manual" | "direct" | "tailscale" | "tunnel")
@@ -669,7 +723,10 @@ impl Server {
             return self.uploads.receive(ctx, &device, &name, p).await;
         }
         if method == "profile_call" {
-            if !local || self.registry()?.controller(&device)?.is_none() {
+            if (!local && !internet)
+                || self.registry()?.controller(&device)?.is_none()
+                || (internet && !self.registry()?.controller_media(&device)?)
+            {
                 return Err(denied());
             }
             let name = self.registry()?.device_name(&device)?;
@@ -691,7 +748,7 @@ impl Server {
             {
                 return Err(denied());
             }
-            let reply=ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"params":p["params"],"device":device,"name":name,"ip":peer.ip(),"admin":self.sessions.contains(&device)})).await)?;
+            let reply=ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"params":p["params"],"device":device,"name":name,"ip":peer.ip(),"admin":!internet && self.sessions.contains(&device)})).await)?;
             return Ok(metadata::conditional(&p, reply));
         }
         if method == "admin_status" {
@@ -710,7 +767,7 @@ impl Server {
         }
         let role = self.registry()?.controller(&device)?;
         if matches!(method, "playlist_backup" | "device_playlists") {
-            if !local
+            if (!local && !internet)
                 || !self.host
                 || role.is_none()
                 || !self.registry()?.controller_media(&device)?
@@ -1299,7 +1356,11 @@ impl Server {
                 p,
                 now(),
             );
-            let reply = transport::send(peer.address, &peer.certificate, packet).await?;
+            let reply = if away_method(&packet) {
+                transport::send_paired(ctx, peer, packet).await?
+            } else {
+                transport::send(peer.address, &peer.certificate, packet).await?
+            };
             if relink && reply["pending"] != true && reply["linked"] != false {
                 let mut cfg = ctx.settings().get();
                 cfg["dj_source"] = Value::Null;
@@ -1313,6 +1374,9 @@ impl Server {
         }
         if m == "incoming" && caller == "server" && self.host {
             let addr: SocketAddr = parse(p["peer"].clone())?;
+            if (addr == IROH_PEER) != (p["iroh"] == true) {
+                return Err(denied());
+            }
             let reply = self.incoming(ctx, addr, &p["packet"]).await;
             let operation = p["packet"]["method"]
                 .as_str()
@@ -1764,7 +1828,7 @@ impl Server {
                 let mode = parse::<Remote>(p)?;
                 if !matches!(
                     mode.mode.as_str(),
-                    "off" | "direct" | "manual" | "tailscale" | "tunnel"
+                    "off" | "direct" | "manual" | "tailscale" | "tunnel" | "iroh"
                 ) {
                     return Err(bad());
                 }
@@ -1779,6 +1843,7 @@ impl Server {
                 let mut config = ctx.settings().get();
                 config["remote"] = json!({"mode":mode.mode,"address":address});
                 ctx.settings().set(config)?;
+                self.restart_iroh(ctx);
                 Ok(Value::Null)
             }
             "sync" => sync_page(ctx, parse(p)?).await,
@@ -1816,6 +1881,9 @@ async fn sync_device(ctx: &Ctx, params: Sync, device: &str) -> Result<Value> {
 async fn sync_for(ctx: &Ctx, params: Sync, limits: Value) -> Result<Value> {
     let mut result =
         json!({"since":params.since,"time":now(),"remote":ctx.settings().get()["remote"]});
+    if result["remote"]["mode"] == "iroh" {
+        result["remote"]["iroh_id"] = json!(transport::iroh_link::local_id(ctx));
+    }
     if let Some(offset) = params.catalog_offset {
         // Keep a typed allowlist at the network boundary too.
         let mut query = json!({"offset":offset,"revision":params.catalog_revision,"digest":params.catalog_digest});
@@ -2084,6 +2152,7 @@ impl Engine for Server {
     }
     async fn start(&mut self, ctx: Ctx) -> Result<()> {
         self.boot = Some(std::time::Instant::now());
+        self.restart_iroh(&ctx);
         let dir = ctx.data_dir();
         std::fs::create_dir_all(&dir).map_err(|_| failed())?;
         self.profile = dir
@@ -2147,6 +2216,7 @@ impl Engine for Server {
     }
     async fn stop(&mut self) {
         self.catalog_generation = std::sync::Arc::new(());
+        self.internet = None;
         self.mirror = Default::default();
         self.media = Default::default();
         #[cfg(not(target_os = "android"))]
