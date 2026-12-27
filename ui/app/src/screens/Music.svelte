@@ -2,6 +2,8 @@
   // Music: the player on top, the whole Library underneath (same tabs and screens as Library), plus the
   // player's own tab, Up next, and its Mix setting. One library everywhere.
   import ResumePlayback from '../components/ResumePlayback.svelte'
+  import OutputPicker from '../components/OutputPicker.svelte'
+  import MeBadge from '../components/MeBadge.svelte'
   import NowPlaying from '../components/NowPlaying.svelte'
   import LibraryHub from './LibraryHub.svelte'
   import { call } from '../lib/engine'
@@ -36,6 +38,8 @@
 </script>
 
 <main class="music">
+  <header class="mhead"><h1>Music</h1><span class="grow"></span>
+    <span class="on">Playing on: <OutputPicker /></span><MeBadge size={30} withName /></header>
   <NowPlaying />
   <ResumePlayback owner="music" />
   <div class="opts">
@@ -44,11 +48,12 @@
         {#each MIXES as m}<option value={m.id}>{m.name}</option>{/each}
       </select>
     </label>
+    <span class="mixnote">{mix === 'off' ? 'Songs play one after another.' : `DJ⚡Ai blends songs in ${MIXES.find(x => x.id === mix)?.name} mode.`}</span>
     {#if note}<span class="amp-error" role="status">{note}</span>{/if}
   </div>
 
   <section class="lib" aria-label="Your music">
-    <LibraryHub {tab} {onstats} base="#/music/" extra={[{ id: 'queue', name: 'Up next' }]}>
+    <LibraryHub {tab} {onstats} base="#/music/" extra={[{ id: 'queue', name: 'Up next' }]} hide={['crates', 'books', 'backups']}>
       {#snippet children(t)}
         {#if t === 'queue'}
           <div class="queue">
@@ -70,7 +75,12 @@
 </main>
 
 <style>
-  .music { flex: 1 1 600px; min-width: 0; padding: 20px 20px 0; display: flex; flex-direction: column; gap: 12px; }
+  .mhead { display: flex; align-items: center; gap: 12px; }
+  .mhead h1 { margin: 0; font-size: 40px; font-weight: 800; letter-spacing: -.5px; }
+  .grow { flex: 1; }
+  .on { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--amp-text-soft); }
+  .mixnote { font-size: 13px; color: var(--amp-text-muted); }
+  .music { flex: 1 1 600px; min-width: 0; padding: 14px 24px 0; display: flex; flex-direction: column; gap: 12px; }
   .opts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .mix { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--amp-text-muted); }
   .mix select { font-size: 13px; padding: 6px 8px; }

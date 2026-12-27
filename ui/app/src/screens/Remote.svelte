@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MeBadge from '../components/MeBadge.svelte'
   // Guest session starts folded; tapping its title opens the join link and what guests can do.
   let guestOpen = $state(false)
   // Remote, laid out like the "Remote" mockup: the guest session (QR, way in, what guests can do) on the
@@ -140,6 +141,7 @@
       <h1>Remote</h1>
       <p class="sub">Let guests request songs, and control this device from your phone.</p>
     </div>
+    <MeBadge size={30} withName />
   </header>
   {#if note}<p class="note" role="status">{note}</p>{/if}
 

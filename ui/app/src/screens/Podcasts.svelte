@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MeBadge from '../components/MeBadge.svelte'
   import ResumePlayback from '../components/ResumePlayback.svelte'
   // Podcasts, laid out like the "Podcasts" mockup: Continue cards on top, your shows as tiles on the left,
   // the chosen show's episodes on the right (Discover and Downloads open there too, from the ☰ menu).
@@ -206,6 +207,7 @@
     </div>
     <button class="amp-btn" onclick={() => { url = ''; dialog = 'url' }}>+ Add by RSS link</button>
     <MenuButton label="Podcast options" title="Podcasts" items={topMenu} />
+    <MeBadge size={30} withName />
   </header>
   <nav class="tabs" aria-label="Podcast sections">
     {#each TABS as t}<button class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined} onclick={() => goTab(t.id)}>{t.name}{#if t.id === 'new' && fresh.length} <span class="count">{fresh.length}</span>{/if}</button>{/each}

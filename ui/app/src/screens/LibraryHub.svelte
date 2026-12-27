@@ -24,12 +24,13 @@
   import type { Snippet } from 'svelte'
   // The same Library everywhere (Pedro's rule): the Player shows this hub under Now Playing, with its
   // own tabs (Up next) added in front via `extra` and drawn by `children`.
-  let { tab, onstats, base = '#/library/', extra = [], children }: {
+  let { tab, onstats, base = '#/library/', extra = [], children, hide = [] }: {
     tab: string, onstats?: (s: { waiting: number }) => void, base?: string,
-    extra?: { id: string, name: string }[], children?: Snippet<[string]>,
+    extra?: { id: string, name: string }[], children?: Snippet<[string]>, hide?: string[],
   } = $props()
   // Books is the Bookshelf add-on's library (issue 360): shown when it's installed.
-  const shown = $derived([...extra, ...tabs.filter(t => t.id !== 'books' || installed.has('bookshelf'))])
+  // Music puts Up next last (issue 360 Music mockup).
+  const shown = $derived([...tabs.filter(t => !hide.includes(t.id) && (t.id !== 'books' || installed.has('bookshelf'))), ...extra])
   let searchEl: HTMLInputElement | undefined = $state()
   function search(e: Event) {
     libSearch.q = (e.currentTarget as HTMLInputElement).value
@@ -50,7 +51,7 @@
       {#each shown as t}<a href={t.id === 'books' ? '#/bookshelf' : `${base}${t.id}`} class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
     </nav>
   </header>
-  {#if tab === 'songs' || tab === 'playlists'}<ResumePlayback owner="music" />{/if}
+  {#if !extra.length && (tab === 'songs' || tab === 'playlists')}<ResumePlayback owner="music" />{/if}
   <div class="body">
     {#if isExtra}{@render children?.(tab)}
     {:else if tab === 'songs'}<LibrarySetup /><Library {onstats} />
