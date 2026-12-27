@@ -2,7 +2,7 @@
 // DJ⚡Ai's plan and requests (dj.ai.plan, dj.ai.requests), and song details for what's on the decks.
 // Faders send at most every 40 ms; while a control is being moved, its value isn't overwritten by
 // announcements for half a second, so it doesn't jump back under the finger.
-import type { Deck, DeckState, State } from '@amp/api/dj'
+import type { Deck, DeckState, SideState, State } from '@amp/api/dj'
 import type { Plan, SongRequest } from '@amp/api/dj-ai'
 import type { Song } from '@amp/api/library'
 import { call, listen, EngineError } from './engine'
@@ -139,6 +139,7 @@ class DjStore {
   private wanted(): string[] {
     const ids = new Set<string>()
     for (const d of ['a', 'b'] as const) { const s = this.state?.[d].song; if (s) ids.add(s) }
+    for (const x of this.state?.side ?? []) if (x.deck.song) ids.add(x.deck.song)
     if (this.plan?.current) ids.add(this.plan.current)
     for (const t of this.plan?.next ?? []) ids.add(t.song)
     for (const r of this.requests) ids.add(r.song)
@@ -190,6 +191,15 @@ class DjStore {
 
   // Decks
   load_(deck: Deck, song: string) { return this.act('dj', 'load', { deck, song }) }
+  // Pro decks 3–6 (issue 360): played by hand next to DJ⚡Ai; Move hands one to deck A or B.
+  side(slot: number): SideState | null { return this.state?.side?.find(x => x.slot === slot) ?? null }
+  loadSide(slot: number, song: string) { return this.act('dj', 'side_load', { slot, song }, 'Couldn\'t load that on deck ' + slot + '.') }
+  sidePlayPause(slot: number) { return this.act('dj', this.side(slot)?.deck.playing ? 'side_pause' : 'side_play', { slot }) }
+  sideCue(slot: number) { return this.act('dj', 'side_cue', { slot, index: 0 }) }
+  sideFader(slot: number, value: number) { return this.act('dj', 'side_fader', { slot, value }) }
+  sideSync(slot: number) { return this.act('dj', 'side_sync', { slot }, 'Sync needs a song with a BPM here and on the playing deck.') }
+  sideLoop(slot: number, beats: number) { return this.act('dj', 'side_loop', { slot, beats }, 'That loop doesn\'t fit before the end of the song.') }
+  sideMove(slot: number, to: Deck) { return this.act('dj', 'side_move', { slot, to }, `Deck ${to.toUpperCase()} is playing. Move it when that deck stops.`) }
   playPause(deck: Deck) { const s = this.deck(deck); return this.act('dj', s?.playing ? 'pause' : 'play', { deck }) }
   cue(deck: Deck, index: number) { return this.act('dj', 'cue', { deck, index }) }
   sync(deck: Deck) { return this.act('dj', 'sync', { deck }, 'Sync needs a song with a BPM on both decks.') }

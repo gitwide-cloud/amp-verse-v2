@@ -188,8 +188,21 @@
     <div class="fopts" role="radiogroup" aria-label="Filter type">
       {#each FILTERS as f}<button role="radio" aria-checked={ftype === f.id} class:on={ftype === f.id} onclick={() => setFilter(f.id)}>{f.name}</button>{/each}
     </div>
-    <p class="fnote">DJ⚡Ai uses this filter in its next mix.{#if !dj.auto} While you mix it's set on {fdeck === 'both' ? 'both decks' : `deck ${fdeck.toUpperCase()}`} now (Sweep is for DJ⚡Ai's blends).{/if} Turn the Filter knobs to set it by hand.</p>
+    <p class="fnote">DJ⚡Ai uses this filter in its next mix.{#if !dj.auto}{' '}While you mix it's set on {fdeck === 'both' ? 'both decks' : `deck ${fdeck.toUpperCase()}`} now (Sweep is for DJ⚡Ai's blends).{/if} Turn the Filter knobs to set it by hand.</p>
   </div>
+
+  {#if pro}
+    <div class="sidefaders" aria-label="Decks 3 to 6">
+      {#each [3, 5, 4, 6] as n}
+        {@const x = dj.side(n)}
+        <div class="sf" style:--c={n === 3 ? 'var(--amp-accent-violet)' : n === 4 ? 'var(--amp-accent-green)' : n === 5 ? 'var(--amp-danger)' : 'var(--amp-info)'}>
+          <span class="sn">{n}</span>
+          <input type="range" min="0" max="1" step="0.01" value={x?.deck.fader ?? 1} disabled={!x?.deck.song} aria-label="Deck {n} volume" style:--pct="{(x?.deck.fader ?? 1) * 100}%" oninput={e => dj.sideFader(n, +e.currentTarget.value)} />
+          <button disabled={!x?.deck.song} aria-label="Cue deck {n}" onclick={() => dj.sideCue(n)}>CUE</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
 
   <div data-part="mixer" class="mixer" aria-label="Mixer">
     {#each ['a', 'b'] as const as deck, i}
@@ -244,6 +257,13 @@
   .fopts button { height: 34px; border-radius: 9px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text-soft); font: 700 12px var(--amp-font); cursor: pointer; }
   .fopts button.on { border-color: var(--amp-accent); color: var(--amp-accent); background: color-mix(in srgb, var(--amp-accent) 12%, transparent); }
   .fnote { margin: 0; font-size: 12px; color: var(--amp-text-dim); }
+  .sidefaders { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 10px; border-radius: 16px; border: 1px solid var(--amp-line); background: color-mix(in srgb, var(--amp-panel) 85%, transparent); }
+  .sf { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .sn { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; background: var(--c); color: var(--amp-bg-deep); font: 800 12px var(--amp-font); }
+  .sf input { writing-mode: vertical-lr; direction: rtl; width: 8px; height: 80px; appearance: none; border-radius: 4px; background: linear-gradient(to top, var(--c) var(--pct), var(--amp-raised) var(--pct)); }
+  .sf input::-webkit-slider-thumb { appearance: none; width: 26px; height: 10px; border-radius: 3px; background: var(--amp-text); }
+  .sf button { height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font: 800 10px var(--amp-font); cursor: pointer; }
+  .sf button:disabled, .sf input:disabled { opacity: .45; }
   .knobs { display: flex; justify-content: center; gap: 0; flex-wrap: wrap; }
   .actions { display: flex; gap: 8px; }
   .actions button { flex: 1; height: 48px; border-radius: 14px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font: inherit; font-weight: 700; cursor: pointer; }

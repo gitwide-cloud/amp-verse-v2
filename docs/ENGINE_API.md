@@ -284,6 +284,7 @@ Full desktop, server and Android register dj and dj.ai separately. The deck ID i
 | set_echo | deck, delay_ms (whole 1–2000), feedback (0–0.95), mix (0–1). Adds delayed stereo after flanger and before the fader. Mix 0 clears and bypasses echo. |
 | set_fader | deck, value from 0 to 1 |
 | sample_volume | value from 0 to 1. Sampler level for every pad; default 1. |
+| side_load, side_play, side_pause, side_cue, side_fader, side_sync, side_loop, side_move, side_eject | Pro decks 3–6: `slot` 3 to 6, plus `song` (load), `index` (cue, 0 = first cue), `value` 0–1 (fader), `beats` 0/1/2/4/8/16 (loop from the current place; 0 clears) or `to` a/b (move the song, place and tempo into a stopped main deck). They mix after the crossfader and never take over from DJ⚡Ai. `state.side` lists each with `slot`, `deck` and `loop_beats`. |
 | transition (filter) | Optional `filter` on `transition`: off (default), low_pass, high_pass, sweep or echo_out. The mixer shapes the blend with it and resets both decks' filters and the echo when the blend ends. |
 | set_crossfader | value from −1 to 1 |
 | outputs | {} returns output names |

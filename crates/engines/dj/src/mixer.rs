@@ -419,6 +419,10 @@ pub struct Mixer {
     pub cross: f32,
     pub manual: bool,
     pub pads: [Voice; 9],
+    /// Pro decks 3 to 6, mixed after the crossfader.
+    pub side: [Voice; 4],
+    /// Each side deck's loop: (start, end) in frames, and its length in beats.
+    pub side_loop: [Option<(f64, f64, u8)>; 4],
     /// Sampler level, 0 to 1 (`sample_volume`). Applied on top of the pads' fixed 0.7 headroom.
     pub pad_gain: f32,
     fade: Option<Fade>,
@@ -428,6 +432,8 @@ impl Default for Mixer {
         Self {
             decks: Default::default(),
             pads: Default::default(),
+            side: Default::default(),
+            side_loop: [None; 4],
             pad_gain: 1.,
             manual: true,
             cross: 0.,
@@ -440,6 +446,13 @@ impl Mixer {
         State {
             a: self.decks[0].state(),
             b: self.decks[1].state(),
+            side: (0..4)
+                .map(|i| crate::wire::SideState {
+                    slot: i as u8 + 3,
+                    deck: self.side[i].state(),
+                    loop_beats: self.side_loop[i].map_or(0, |l| l.2),
+                })
+                .collect(),
             manual: self.manual,
             crossfader: self.cross,
             scheduled: self.fade.as_ref().is_some_and(|f| f.elapsed == 0),
@@ -507,7 +520,15 @@ impl Mixer {
         self.shape(filter, from, incoming, p, first, done);
     }
     /// The transition filter at progress `p` (0 to 1); everything is put back when the blend ends.
-    fn shape(&mut self, filter: crate::wire::TransitionFilter, from: usize, to: usize, p: f32, first: bool, done: bool) {
+    fn shape(
+        &mut self,
+        filter: crate::wire::TransitionFilter,
+        from: usize,
+        to: usize,
+        p: f32,
+        first: bool,
+        done: bool,
+    ) {
         use crate::wire::TransitionFilter::*;
         let set = |v: &mut Voice, knob: f32| {
             v.hz = amp_pcm::filter_hz(knob);
@@ -545,6 +566,21 @@ impl Mixer {
             let b = self.decks[1].filtered(gains[1]);
             let mut mixed =
                 std::array::from_fn::<_, 2, _>(|i| a[i] * phase.cos() + b[i] * phase.sin());
+            for (i, v) in self.side.iter_mut().enumerate() {
+                if !v.playing {
+                    continue;
+                }
+                if let Some((start, end, _)) = self.side_loop[i] {
+                    if v.pos >= end {
+                        v.seek(start);
+                    }
+                }
+                let g = v.gains();
+                let s = v.filtered(g);
+                for c in 0..2 {
+                    mixed[c] += s[c];
+                }
+            }
             for pad in &mut self.pads {
                 if pad.playing {
                     let sample = pad.frame();
@@ -557,7 +593,7 @@ impl Mixer {
         }
     }
     pub fn live(&self) -> bool {
-        self.decks.iter().any(|d| d.playing)
+        self.decks.iter().chain(&self.side).any(|d| d.playing)
     }
 }
 pub fn preview_block(voice: &mut Voice, buf: &mut [f32]) {

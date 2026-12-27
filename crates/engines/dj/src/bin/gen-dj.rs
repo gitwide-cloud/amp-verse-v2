@@ -22,6 +22,7 @@ fn main() {
         Device::decl(&cfg),
         Auto::decl(&cfg),
         Transition::decl(&cfg),
+        TransitionFilter::decl(&cfg),
         Pad::decl(&cfg),
         Sample::decl(&cfg),
         Filter::decl(&cfg),
@@ -32,6 +33,13 @@ fn main() {
         Reverb::decl(&cfg),
         Echo::decl(&cfg),
         DeckState::decl(&cfg),
+        SideSlot::decl(&cfg),
+        SideLoad::decl(&cfg),
+        SideCue::decl(&cfg),
+        SideFader::decl(&cfg),
+        SideLoop::decl(&cfg),
+        SideMove::decl(&cfg),
+        SideState::decl(&cfg),
         State::decl(&cfg),
     ] {
         println!("export {ty}");

@@ -18,6 +18,25 @@ fn tone(channel: usize) -> Audio {
     }
 }
 #[test]
+fn side_decks_mix_after_the_crossfader_and_loop() {
+    let mut m = Mixer::default();
+    m.side[0].load(tone(0));
+    m.side[0].playing = true;
+    m.cross = 1.; // all the way to B: side decks still play
+    let mut out = vec![0.; 2 * 4800];
+    m.render(&mut out);
+    assert!(out.as_chunks::<2>().0.iter().any(|p| p[0].abs() > 1e-3));
+    assert!(m.live());
+    // A one-beat loop at 120 BPM is 24000 frames; the deck stays inside it.
+    let start = m.side[0].pos;
+    m.side_loop[0] = Some((start, start + 24000., 1));
+    let mut more = vec![0.; 2 * 60000];
+    m.render(&mut more);
+    assert!(m.side[0].pos >= start && m.side[0].pos < start + 24000.);
+    assert_eq!(m.state().side[0].loop_beats, 1);
+    assert_eq!(m.state().side.len(), 4);
+}
+#[test]
 fn transition_filter_closes_the_outgoing_deck_and_resets_after_the_blend() {
     let mut m = Mixer::default();
     m.decks[0].load(tone(0));

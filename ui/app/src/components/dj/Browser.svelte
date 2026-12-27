@@ -257,11 +257,14 @@
       </span>
       <button class="ld a" onclick={() => dj.load_('a', s.id)} aria-label="Load {s.title} on deck A">A</button>
       <button class="ld b" onclick={() => dj.load_('b', s.id)} aria-label="Load {s.title} on deck B">B</button>
+      {#if dj.prefs.view === 'pro'}<select class="ld36" aria-label="Load {s.title} on deck 3 to 6" onchange={e => { const n = +e.currentTarget.value; e.currentTarget.value = ''; if (n) void dj.loadSide(n, s.id) }}>
+        <option value="">3–6 ▾</option>{#each [3, 4, 5, 6] as n}<option value={n}>Deck {n}</option>{/each}</select>{/if}
     </span>
   </li>
 {/snippet}
 
 <style>
+  .ld36 { height: 28px; border-radius: 7px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font: 700 11px var(--amp-font); padding: 0 4px; }
   .mini { display: inline-flex; align-items: center; gap: 6px; width: 132px; height: 30px; padding: 0 8px 0 3px; border-radius: 999px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); }
   .mini.on { border-color: var(--amp-accent); }
   .pp { width: 24px; height: 24px; border-radius: 50%; border: 0; background: var(--amp-text); color: var(--amp-on-text); font-size: 10px; cursor: pointer; flex: none; }
@@ -287,7 +290,7 @@
   .count { font-size: 13px; color: var(--amp-text-dim); margin-right: auto; }
   .table { display: flex; flex-direction: column; min-height: 0; flex: 1; }
   .table ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; flex: 1; }
-  .row { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) 52px 44px 56px minmax(60px, .7fr) 210px; gap: 10px; align-items: center; height: 36px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
+  .row { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) 52px 44px 56px minmax(60px, .7fr) 270px; gap: 10px; align-items: center; height: 36px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
   .row.req { grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) minmax(0, 1fr) 220px; }
   .row:not(.head):hover { background: var(--amp-raised-low); }
   .row.cued { background: color-mix(in srgb, var(--amp-accent) 10%, transparent); }

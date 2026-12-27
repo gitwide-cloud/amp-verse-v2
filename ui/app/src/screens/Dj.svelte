@@ -7,7 +7,7 @@
   import Deck from '../components/dj/Deck.svelte'
   import Mixer from '../components/dj/Mixer.svelte'
   import Browser from '../components/dj/Browser.svelte'
-  import DeckStrips from '../components/dj/DeckStrips.svelte'
+  import SideDeck from '../components/dj/SideDeck.svelte'
   import SongPicker from '../components/dj/SongPicker.svelte'
   import { dj, outName as djOutName, sortOutputs, type SourceKind, type Style } from '../lib/dj.svelte'
   import { call } from '../lib/engine'
@@ -38,7 +38,8 @@
   let vibe = $state(false)
   const narrow = $derived(width < 1000)
   const pro = $derived(dj.prefs.view === 'pro')
-  const six = $derived(pro && dj.prefs.six)
+  // Issue 360: Pro always has decks 3–6 beside A and B (desktop only).
+  const six = $derived(pro && !narrow)
   const master = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) : undefined)
   const bpm = $derived(master && dj.state![master].bpm ? (dj.state![master].bpm! * dj.state![master].rate).toFixed(1) : '–')
   const styleName = $derived([...STYLES, ...AMPED].find(s => s.id === dj.prefs.style)?.name ?? 'Steady')
@@ -97,12 +98,7 @@
         <button aria-pressed={!pro} class:on={!pro} onclick={() => dj.setPrefs({ view: 'simple' })}>Simple</button>
         <button aria-pressed={pro} class:on={pro} onclick={() => dj.setPrefs({ view: 'pro' })}>Pro</button>
       </div>
-      {#if pro && !narrow}
-        <div class="seg" role="group" aria-label="Decks">
-          <button aria-pressed={!six} class:on={!six} onclick={() => dj.setPrefs({ six: false })}>2 decks</button>
-          <button aria-pressed={six} class:on={six} onclick={() => dj.setPrefs({ six: true })}>6 decks</button>
-        </div>
-      {/if}
+
       <button class="pill outs" onclick={() => { outsOpen = true; call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {}) }} title="Where the mix and your headphones play">
         <span aria-hidden="true">🔊</span> Outputs</button>
       <button class="pill rec" disabled title="Recording the mix comes with the DJ engine update">● Rec</button>
@@ -122,15 +118,16 @@
         {/snippet}
       </Pager>
     {:else}
-      <section class="decks" aria-label="Decks">
-        <Deck deck="a" badge={six ? 'A · deck 1' : 'A'} onload={() => pick('a')} onpad={p => (padFor = p)} />
+      <section class="decks" class:six aria-label="Decks">
+        {#if six}<div class="sidecol"><SideDeck slot={3} /><SideDeck slot={5} /></div>{/if}
+        <Deck deck="a" badge="A" onload={() => pick('a')} onpad={p => (padFor = p)} />
         <Mixer {outputs} />
-        <Deck deck="b" badge={six ? 'B · deck 2' : 'B'} onload={() => pick('b')} onpad={p => (padFor = p)} />
+        <Deck deck="b" badge="B" onload={() => pick('b')} onpad={p => (padFor = p)} />
+        {#if six}<div class="sidecol"><SideDeck slot={4} /><SideDeck slot={6} /></div>{/if}
       </section>
     {/if}
 
     {#if dj.note}<p class="note" role="status">{dj.note}</p>{/if}
-    {#if six}<DeckStrips />{/if}
     <Browser />
   {/if}
 </div>
@@ -181,6 +178,8 @@
 </Dialog>
 
 <style>
+  .sidecol { display: flex; flex-direction: column; gap: 12px; padding-top: 40px; flex: none; }
+  .decks.six { gap: 14px; }
   .dj { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px;
     background: radial-gradient(1200px 500px at 50% 30%, color-mix(in srgb, var(--amp-panel) 70%, var(--amp-bg)) 0%, var(--amp-bg-deep, var(--amp-bg)) 70%); }
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 24px; }

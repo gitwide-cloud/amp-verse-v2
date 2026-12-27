@@ -206,10 +206,50 @@ pub struct DeckState {
     pub lofi_hold_frames: u8,
     pub lofi_mix: f32,
 }
+/// Pro decks 3 to 6 (issue 360). They play into the mix after the crossfader, each with its own
+/// fader; DJ⚡Ai never touches them. Move one into deck A or B to have it mixed.
+#[derive(Deserialize, TS)]
+pub struct SideSlot {
+    pub slot: u8,
+}
+#[derive(Deserialize, TS)]
+pub struct SideLoad {
+    pub slot: u8,
+    pub song: String,
+}
+#[derive(Deserialize, TS)]
+pub struct SideCue {
+    pub slot: u8,
+    pub index: u16,
+}
+#[derive(Deserialize, TS)]
+pub struct SideFader {
+    pub slot: u8,
+    pub value: f32,
+}
+#[derive(Deserialize, TS)]
+pub struct SideLoop {
+    pub slot: u8,
+    /// 0 clears the loop; otherwise 1, 2, 4, 8 or 16 beats from where the deck is now.
+    pub beats: u8,
+}
+#[derive(Deserialize, TS)]
+pub struct SideMove {
+    pub slot: u8,
+    pub to: Deck,
+}
+#[derive(Serialize, TS)]
+pub struct SideState {
+    pub slot: u8,
+    pub deck: DeckState,
+    /// Loop length in beats, or 0 when not looping.
+    pub loop_beats: u8,
+}
 #[derive(Serialize, TS)]
 pub struct State {
     pub a: DeckState,
     pub b: DeckState,
+    pub side: Vec<SideState>,
     pub manual: bool,
     pub crossfader: f32,
     pub scheduled: bool,

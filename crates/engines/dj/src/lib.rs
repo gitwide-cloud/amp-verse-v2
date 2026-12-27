@@ -433,6 +433,8 @@ impl Dj {
                 | "sample_load"
                 | "sample_trigger"
                 | "sample_stop"
+                | "side_load"
+                | "side_play"
                 | "preview"
                 | "stop_preview"
                 | "set_auto"
@@ -578,9 +580,10 @@ impl Dj {
             }
             "load" => Some(load(ctx, parse::<Load>(p.clone())?.song).await?),
             "sample_load" => Some(load(ctx, parse::<Sample>(p.clone())?.song).await?),
+            "side_load" => Some(load(ctx, parse::<SideLoad>(p.clone())?.song).await?),
             _ => None,
         };
-        if matches!(method, "play" | "sample_trigger")
+        if matches!(method, "play" | "sample_trigger" | "side_play")
             && self.main.as_ref().is_none_or(output::Output::failed)
         {
             self.open(
@@ -851,6 +854,111 @@ impl Dj {
                 }
                 m.cross = value;
             }
+            "side_load" | "side_play" | "side_pause" | "side_cue" | "side_fader" | "side_sync"
+            | "side_loop" | "side_move" | "side_eject" => {
+                let slot = parse::<SideSlot>(p.clone())?.slot;
+                if !(3..=6).contains(&slot) {
+                    return Err(bad());
+                }
+                let i = slot as usize - 3;
+                match method {
+                    "side_load" => {
+                        m.side[i].load(audio.ok_or_else(bad)?);
+                        m.side_loop[i] = None;
+                    }
+                    "side_eject" => {
+                        m.side[i] = Voice::default();
+                        m.side_loop[i] = None;
+                    }
+                    "side_play" => {
+                        let d = &mut m.side[i];
+                        let end = d.audio.as_ref().ok_or_else(bad)?.frames();
+                        if d.pos >= end as f64 {
+                            d.seek(0.);
+                        }
+                        d.playing = true;
+                    }
+                    "side_pause" => m.side[i].pause(),
+                    "side_cue" => {
+                        let SideCue { index, .. } = parse(p)?;
+                        let d = &mut m.side[i];
+                        let a = d.audio.as_ref().ok_or_else(bad)?;
+                        let pos = if index == 0 {
+                            a.cues.first().map_or(0., |c| c.1) * RATE
+                        } else {
+                            a.cues.iter().find(|(n, _)| *n == index).ok_or_else(bad)?.1 * RATE
+                        };
+                        if !(0.0..a.frames() as f64).contains(&pos) {
+                            return Err(bad());
+                        }
+                        d.seek(pos.round());
+                    }
+                    "side_fader" => {
+                        let SideFader { value, .. } = parse(p)?;
+                        if !(0.0..=1.).contains(&value) {
+                            return Err(bad());
+                        }
+                        m.side[i].fader = value;
+                    }
+                    "side_sync" => {
+                        // Match the tempo of the main deck that's playing (A if both or neither).
+                        let r = if m.decks[1].playing && !m.decks[0].playing {
+                            1
+                        } else {
+                            0
+                        };
+                        let reference = &m.decks[r];
+                        let bpm = reference
+                            .audio
+                            .as_ref()
+                            .and_then(|a| a.bpm)
+                            .ok_or_else(bad)?;
+                        let target = m.side[i]
+                            .audio
+                            .as_ref()
+                            .and_then(|a| a.bpm)
+                            .ok_or_else(bad)?;
+                        let matched = amp_dj_policy::tempo_match(bpm, reference.rate, target, 0.2)
+                            .ok_or_else(bad)?;
+                        m.side[i].rate = matched.rate;
+                    }
+                    "side_loop" => {
+                        let SideLoop { beats, .. } = parse(p)?;
+                        if beats == 0 {
+                            m.side_loop[i] = None;
+                        } else {
+                            if !matches!(beats, 1 | 2 | 4 | 8 | 16) {
+                                return Err(bad());
+                            }
+                            let d = &m.side[i];
+                            let a = d.audio.as_ref().ok_or_else(bad)?;
+                            let bpm = a.bpm.ok_or_else(bad)?;
+                            let len = f64::from(beats) * 60. / bpm * RATE;
+                            let start = d.pos;
+                            if start + len > a.frames() as f64 {
+                                return Err(bad());
+                            }
+                            m.side_loop[i] = Some((start, start + len, beats));
+                        }
+                    }
+                    _ => {
+                        // side_move: hand the song, place and tempo to deck A or B for DJ⚡Ai.
+                        let SideMove { to, .. } = parse(p)?;
+                        let t = to as usize;
+                        if m.decks[t].playing {
+                            return Err(ApiError::new(ErrorCode::Busy, "That deck is playing."));
+                        }
+                        m.cancel();
+                        let moved = std::mem::take(&mut m.side[i]);
+                        let playing = moved.playing;
+                        m.decks[t].load(moved.audio.clone().ok_or_else(bad)?);
+                        m.decks[t].seek(moved.pos);
+                        m.decks[t].rate = moved.rate;
+                        m.decks[t].playing = playing;
+                        m.side_loop[i] = None;
+                    }
+                }
+            }
             "sample_volume" => {
                 let Crossfader { value } = parse(p)?;
                 if !(0.0..=1.).contains(&value) {
@@ -883,7 +991,8 @@ impl Dj {
                 ));
             }
         }
-        if !ai {
+        // Decks 3–6 are yours alongside DJ⚡Ai: using them, or moving one into A or B, doesn't take over.
+        if !ai && !method.starts_with("side_") {
             m.manual = true;
             m.cancel();
         }
@@ -926,6 +1035,15 @@ impl Engine for Dj {
             "sample_trigger",
             "sample_stop",
             "sample_volume",
+            "side_load",
+            "side_play",
+            "side_pause",
+            "side_cue",
+            "side_fader",
+            "side_sync",
+            "side_loop",
+            "side_move",
+            "side_eject",
             "state",
             "transition",
             "cancel_transition",
@@ -946,7 +1064,7 @@ impl Engine for Dj {
             }
             if matches!(
                 name,
-                "load" | "load_file" | "load_stems" | "sample_load" | "preview"
+                "load" | "load_file" | "load_stems" | "sample_load" | "side_load" | "preview"
             ) {
                 s.timeout_ms = 120000;
             }
