@@ -232,7 +232,7 @@ pub(super) async fn send(ctx: &Ctx, p: Value) -> Result<Value> {
     Ok(out)
 }
 
-pub(super) async fn serve(ctx: Ctx, id: String, p: Value) -> Result<Value> {
+pub(super) async fn serve(ctx: &Ctx, id: &str, p: Value) -> Result<Value> {
     if p["receive"] == true {
         receiving(ctx, id)?;
         return Ok(json!({"receive":true}));
