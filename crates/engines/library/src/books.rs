@@ -20,6 +20,14 @@ impl Roots {
             return Err(bad());
         }
         let mut paths: Vec<_> = paths.iter().map(|p| key(p)).collect();
+        // A share can be selected by drive letter in Bookshelf and UNC in Music.
+        #[cfg(windows)]
+        for i in 0..paths.len() {
+            let unc = network::mapped(browse::display(&paths[i]));
+            if Path::new(&unc) != paths[i] {
+                paths.push(key(Path::new(&unc)));
+            }
+        }
         paths.sort();
         paths.dedup();
         Ok(Self(paths))
@@ -35,6 +43,10 @@ impl Roots {
     pub(super) fn covers(&self, loc: &Location) -> bool {
         // Scan roots are canonical, relative paths come from a walk that rejects links.
         !self.0.is_empty() && self.contains(&loc.root.join(&loc.relative))
+    }
+    pub(super) fn excludes(&self, loc: &Location, track: &data::Track) -> bool {
+        self.covers(loc)
+            || !data::media_kind::is_music(&loc.root.join(&loc.relative), &track.preparation)
     }
     fn load(ctx: &Ctx) -> Result<Self, ApiError> {
         match std::fs::read(ctx.data_dir().join("book_roots.json")) {
@@ -120,6 +132,28 @@ impl LibraryEngine {
         Ok(())
     }
 
+    pub(super) fn spoken_review(&self, p: &Value) -> Result<Value, ApiError> {
+        let offset = p["offset"].as_u64().unwrap_or(0) as usize;
+        let mut rows: Vec<_> = self
+            .books
+            .values()
+            .filter(|(_, loc)| !self.book_roots.covers(loc))
+            .collect();
+        rows.sort_unstable_by(|a, b| a.1.id.cmp(&b.1.id));
+        let total = rows.len();
+        let items: Vec<_> = rows
+            .into_iter()
+            .skip(offset)
+            .take(50)
+            .map(|(t, loc)| {
+                let path = loc.root.join(&loc.relative);
+                json!({"id":loc.id,"title":t.title,"path":browse::display(&path),
+                   "kind":data::media_kind::kind(&path, &t.preparation).id()})
+            })
+            .collect();
+        Ok(json!({"items":items,"total":total}))
+    }
+
     pub(super) fn apply_roots(
         &mut self,
         ctx: &Ctx,
@@ -138,16 +172,13 @@ impl LibraryEngine {
         };
         let index = &mut self.index;
         for i in (0..index.locations.len()).rev() {
-            if !self.book_roots.covers(&index.locations[i]) {
+            if !self
+                .book_roots
+                .excludes(&index.locations[i], &index.library.tracks[i])
+            {
                 continue;
             }
-            let loc = index.locations.swap_remove(i);
-            let track = index.library.tracks.swap_remove(i);
-            index.docs.swap_remove(i);
-            index.ids.remove(&loc.id);
-            if let Some(other) = index.locations.get(i) {
-                index.ids.insert(other.id.clone(), i);
-            }
+            let (track, loc) = index.remove_at(i);
             change.removed.push(loc.id.clone());
             self.books.insert(loc.id.clone(), (track, loc));
         }
@@ -155,7 +186,7 @@ impl LibraryEngine {
             if !self.folders.contains_key(&loc.folder) {
                 continue;
             }
-            if self.book_roots.covers(&loc) {
+            if self.book_roots.excludes(&loc, &track) {
                 self.books.insert(id, (track, loc));
             } else if !index.ids.contains_key(&id) {
                 change.added.push(id);

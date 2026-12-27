@@ -543,10 +543,15 @@ impl LibraryEngine {
                             }
                             self.overrides.overlay(&loc.id, &mut track);
                             cached.push(loc.id.clone());
-                            if self.book_roots.covers(&loc) {
+                            if self.book_roots.excludes(&loc, &track) {
+                                if let Some(&i) = self.index.ids.get(&loc.id) {
+                                    self.index.remove_at(i);
+                                    change.removed.push(loc.id.clone());
+                                }
                                 self.books.insert(loc.id.clone(), (track, loc));
                                 continue;
                             }
+                            self.books.remove(&loc.id);
                             if let Some(&i) = self.index.ids.get(&loc.id) {
                                 if self.index.locations[i].folder != active.folder {
                                     continue;
@@ -630,13 +635,7 @@ impl LibraryEngine {
                             while i < self.index.locations.len() {
                                 let loc = &self.index.locations[i];
                                 if loc.folder == active.folder && missing.contains(&loc.id) {
-                                    let removed = self.index.locations.swap_remove(i);
-                                    self.index.library.tracks.swap_remove(i);
-                                    self.index.docs.swap_remove(i);
-                                    self.index.ids.remove(&removed.id);
-                                    if let Some(other) = self.index.locations.get(i) {
-                                        self.index.ids.insert(other.id.clone(), i);
-                                    }
+                                    let (_, removed) = self.index.remove_at(i);
                                     change.removed.push(removed.id);
                                 } else {
                                     i += 1

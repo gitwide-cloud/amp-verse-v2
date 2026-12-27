@@ -151,6 +151,7 @@ async fn edit_play_and_learn() {
     let result = call(&c, "get", key.clone()).await;
     assert_eq!(result["playlist"]["name"], "New");
     assert_eq!(result["options"], json!({"shuffle":false,"repeat":"off"}));
+    call(&c, "set_options", json!({"id":id,"energy_style":"hype"})).await;
     call(
         &c,
         "set_options",
@@ -159,7 +160,7 @@ async fn edit_play_and_learn() {
     .await;
     assert_eq!(
         call(&c, "get", key.clone()).await["options"],
-        json!({"shuffle":true,"repeat":"one"})
+        json!({"shuffle":true,"repeat":"one","energy_style":"hype"})
     );
     assert_eq!(result["song_ids"], json!([ids[1]]));
     call(&c, "play", key.clone()).await;
@@ -240,6 +241,11 @@ async fn v1_smart_reads_and_preview() {
         "mood"
     );
     call(&c, "delete", station).await;
+    let similar = json!({"name":"Song Station","filters":[],"reuse":true,
+        "station":{"kind":"similar","sources":[{"type":"All"}],"seed":"track-a"}});
+    let saved = call(&c, "create_smart", similar.clone()).await;
+    assert_eq!(saved["id"], call(&c, "create_smart", similar).await["id"]);
+    call(&c, "delete", saved).await;
     let key = call(&c, "create_smart", json!({"name":"Second","filters":[]})).await;
     assert_eq!(Settings::load(root).unwrap().playlists.len(), 2);
     call(&c, "delete", key).await;

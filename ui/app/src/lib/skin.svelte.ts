@@ -10,7 +10,7 @@ export interface SkinInfo {
   id: string, name: string, author: string, version: string, kind: 'amp' | 'classic', built_in: boolean,
   description: string, preview_url?: string | null, supports?: { light: boolean, dark: boolean, phone: boolean, layouts: string[] }, active_on?: string[]
 }
-interface Active { id: string, kind: 'amp' | 'classic', base?: string, mode?: 'dark' | 'light', css_url?: string | null, asset_base?: string | null, layouts?: Record<string, string>, addons?: Record<string, string> }
+interface Active { id: string, kind: 'amp' | 'classic', base?: string, mode?: 'dark' | 'light', css_text?: string | null, css_url?: string | null, asset_base?: string | null, layouts?: Record<string, string>, addons?: Record<string, string> }
 
 export const SYSTEM = 'system'
 const builtIn = (id: string) => BUILT_IN.find(s => s.id === id)
@@ -35,6 +35,7 @@ class Skin {
   resolved: Record<string, string> = $state({})
   /** False until the skins engine (#28) answers; the screen then offers import and browse. */
   engine = $state(false)
+  private imported?: CSSStyleSheet
   private started = false
   private media = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: light)') : null
 
@@ -48,13 +49,19 @@ class Skin {
 
   async load() {
     try {
-      const [list, active] = await Promise.all([call<SkinInfo[]>('skins', 'list'), call<Active>('skins', 'active', {})])
+      const [list, active] = await Promise.all([call<SkinInfo[]>('skins', 'list'), call<Active | null>('skins', 'active', {})])
       this.engine = true
       this.installed = list.filter(s => !s.built_in)
-      this.chosen = active.id
-      this.active = active
-    } catch (e) {
+      if (active) {
+        this.chosen = active.id
+        this.active = active
+        this.draw()
+        return
+      }
+    } catch {
       this.engine = false
+    }
+    {
       const saved = await call<{ name: string }>('ui', 'theme').catch(() => ({ name: SYSTEM }))
       this.chosen = saved.name === SYSTEM || builtIn(saved.name) ? saved.name : SYSTEM
       this.active = { id: this.chosen === SYSTEM ? this.systemPick() : this.chosen, kind: 'amp' }
@@ -89,6 +96,18 @@ class Skin {
     if (!own && this.active.id !== base) root.dataset.ampSkinId = this.active.id
     else delete root.dataset.ampSkinId
     let link = document.getElementById(LINK_ID) as HTMLLinkElement | null
+    if (this.imported) {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== this.imported)
+      this.imported = undefined
+    }
+    if (!own && this.active.css_text) {
+      link?.remove()
+      this.imported = new CSSStyleSheet()
+      this.imported.replaceSync(this.active.css_text)
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, this.imported]
+      this.fillIn(declaredIn(this.active.css_text))
+      return
+    }
     const css = own ? null : this.active.css_url ?? null
     if (!css) { link?.remove(); this.fillIn(builtInDeclares(base) ?? new Set(TOKENS.map(t => t.name))); return }
     if (!link) { link = document.createElement('link'); link.id = LINK_ID; link.rel = 'stylesheet'; document.head.appendChild(link) }

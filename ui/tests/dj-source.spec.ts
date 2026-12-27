@@ -54,7 +54,7 @@ for (const kind of ['playlist', 'smart', 'crate']) {
     await page.getByText('Stop keeping DJ analysis offline', { exact: true }).click()
     await expect.poll(() => writes.length).toBe(2)
     await options.click()
-    await page.getByText('Send to DJ', { exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Send to DJ', exact: true }).click()
     await expect.poll(() => start).toMatchObject(source)
     expect(writes).toEqual([true, false].map(offline => ({ ...source, offline, expected_scope: 'profile-2' })))
   })

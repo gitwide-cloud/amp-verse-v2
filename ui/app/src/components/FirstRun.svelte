@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PlaybackFolder from '../components/PlaybackFolder.svelte'
   import { analyseWaiting } from '../lib/analyse'
   // First-run setup (issue 181), required before the app opens: your music, where the library
   // lives, and the password for controlling this computer or server from other devices (and the
@@ -127,6 +128,7 @@
         </div>
         <p class="amp-help">Keep it somewhere safe. Pairing your own phone on the same Wi-Fi doesn't need it; it's for control and admin.</p>
       {:else}
+        <PlaybackFolder />
         <p>All set. Your music is being listed in the background. Analysing measures tempo, key and energy for DJ⚡Ai and stations; it runs in the background too.</p>
         <div class="acts">
           <button class="amp-btn" onclick={finish}>Later</button>

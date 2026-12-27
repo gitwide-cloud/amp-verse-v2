@@ -3,6 +3,7 @@
   // Browse (the official list as cards) and Updates (AMP Verse itself and add-on updates).
   // Every install and new permission is shown before it happens.
   import { onMount } from 'svelte'
+  import { hostCommand, inApp } from '@amp/api'
   import { AddonMark, Chip, Dialog, HoldButton, SearchField, addonLetters } from '@amp/kit'
   import type { AddonCall, AddonInfo, Catalog, Entry, InstallResult } from '@amp/api/addons'
   import Toggle from '../components/Toggle.svelte'
@@ -26,6 +27,9 @@
   let importing = $state(false)
   let path = $state('')
   let inspecting = $state(false)
+  const android = inApp() && /Android/i.test(navigator.userAgent)
+  let selected = $state<File | undefined>()
+  let uploadPct = $state(0)
   let showLog = $state(false)
   let calls: AddonCall[] = $state([])
   let query = $state('')
@@ -153,12 +157,45 @@
       review = { kind: 'install', info, turnOn: true }
     })
   }
-  async function inspectFile() {
-    if (!path.trim()) return
+  async function pickApk() {
     inspecting = true
-    try { review = { kind: 'import', info: await call<AddonInfo>('addons', 'inspect', { path: path.trim() }), turnOn: false }; importing = false }
-    catch (e) { say((e as Error).message || 'That file isn\'t an AMP Verse add-on package.') }
-    inspecting = false
+    try {
+      if (await hostCommand<boolean>('pick_addon', {})) {
+        importing = false
+        await load()
+        installed.refresh()
+        say('Installed. You can manage the add-on here.')
+      }
+    } catch (e) {
+      say(typeof e === 'string' ? e : 'Choose a newer add-on APK signed by AMP Verse.')
+    } finally { inspecting = false }
+  }
+  async function stage(file: File): Promise<string> {
+    if (!file.name.toLowerCase().endsWith('.ampaddon') || !file.size || file.size > 512 * 1024 * 1024)
+      throw new Error('Choose a non-empty .ampaddon package up to 512 MiB.')
+    const chunk = 256 * 1024
+    let upload: string | null = null
+    for (let offset = 0; offset < file.size; offset += chunk) {
+      const bytes = new Uint8Array(await file.slice(offset, offset + chunk).arrayBuffer())
+      let binary = ''
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+      const part: { upload: string, path?: string } = await call('addons', 'upload_package',
+        { upload, size: file.size, offset, data: btoa(binary) })
+      upload = part.upload
+      uploadPct = Math.round(100 * (offset + bytes.length) / file.size)
+      if (offset + bytes.length === file.size && part.path) return part.path
+    }
+    throw new Error('The upload stopped. Choose the package again.')
+  }
+  async function inspectFile() {
+    if (inspecting || (!selected && !path.trim())) return
+    inspecting = true
+    try {
+      if (selected) path = await stage(selected)
+      review = { kind: 'import', info: await call<AddonInfo>('addons', 'inspect', { path: path.trim() }), turnOn: false }
+      importing = false
+    } catch (e) { say((e as Error).message || 'That file isn\'t an AMP Verse add-on package.') }
+    finally { inspecting = false; uploadPct = 0 }
   }
   async function confirm() {
     if (!review) return
@@ -237,7 +274,7 @@
       <p class="sub">Extra parts of AMP Verse. Turn each one on or off, and choose what it may do.</p>
     </div>
     <div class="head-acts">
-      <button class="amp-btn" onclick={() => (importing = true)}>Import add-on (.ampaddon)…</button>
+      <button class="amp-btn" onclick={() => { path = ''; selected = undefined; note = ''; importing = true }}>Import add-on ({android ? '.apk' : '.ampaddon'})…</button>
       <a class="amp-btn" href={GUIDE} target="_blank" rel="noreferrer noopener">Build your own (guide)</a>
     </div>
   </header>
@@ -248,7 +285,7 @@
     <button role="tab" aria-selected={tab === 'updates'} class:on={tab === 'updates'} onclick={() => (tab = 'updates')}>Updates{updates.length ? ` · ${updates.length}` : ''}</button>
   </div>
 
-  {#if note}<p class="note" role="status">{note}</p>{/if}
+  {#if note && !importing}<p class="note" role="status">{note}</p>{/if}
 
   {#if tab === 'installed'}
     {#if phase === 'loading'}<p class="dim">Loading add-ons…</p>
@@ -451,14 +488,28 @@
   {/snippet}
 </Dialog>
 
-<Dialog open={importing} title="Import an add-on" onclose={() => (importing = false)} width={520}>
-  <p>Have an add-on package (.ampaddon) from someone? Type where the file is on {installed.edition === 'server' ? 'the server' : 'this computer'}. You'll see what it is and what it asks for before anything is installed.</p>
-  <input class="field" bind:value={path} placeholder="For example D:\Downloads\visualizer.ampaddon" aria-label="Path to the add-on package"
-    onkeydown={e => e.key === 'Enter' && inspectFile()} />
-  <p class="fine">{NOT_SANDBOXED}</p>
+<Dialog open={importing} title="Import an add-on" onclose={() => { if (!inspecting) importing = false }} width={520}>
+  {#if android}
+    <p>Choose an Android add-on APK signed by AMP Verse. Android will ask before installing. Desktop .ampaddon files only work on a computer or server.</p>
+    <button class="amp-btn primary" disabled={inspecting} onclick={pickApk}>Browse for APK…</button>
+  {:else}
+    <p>Choose an .ampaddon file to review its permissions before installing.</p>
+    <label class="amp-btn browse-file">Browse for package…
+      <input type="file" accept=".ampaddon,application/zip" disabled={inspecting} onchange={e => {
+        selected = e.currentTarget.files?.[0]; e.currentTarget.value = ''; path = ''; note = ''
+      }} />
+    </label>
+    {#if selected}<p>{selected.name}</p>{/if}
+    <input class="field" disabled={inspecting} bind:value={path} placeholder={installed.edition === 'server' ? 'Or enter a path on this server' : 'Or enter a path on this computer'} aria-label="Path to the add-on package"
+      oninput={() => { selected = undefined }} onkeydown={e => e.key === 'Enter' && inspectFile()} />
+    <p class="fine">{NOT_SANDBOXED}</p>
+  {/if}
+  {#if note}<p class="note" role="status">{note}</p>{/if}
   {#snippet actions()}
-    <button class="amp-btn" onclick={() => (importing = false)}>Cancel</button>
-    <button class="amp-btn primary" disabled={!path.trim() || inspecting} onclick={inspectFile}>{inspecting ? 'Checking…' : 'Check package'}</button>
+    <button class="amp-btn" disabled={inspecting} onclick={() => (importing = false)}>Cancel</button>
+    {#if !android}
+      <button class="amp-btn primary" disabled={(!selected && !path.trim()) || inspecting} onclick={inspectFile}>{inspecting ? selected && uploadPct < 100 ? `Uploading… ${uploadPct}%` : 'Checking…' : 'Check package'}</button>
+    {/if}
   {/snippet}
 </Dialog>
 
@@ -486,6 +537,9 @@
 </Dialog>
 
 <style>
+  .browse-file { position: relative; overflow: hidden; }
+  .browse-file input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+  .browse-file:focus-within { outline: 2px solid var(--amp-accent); }
   .addons { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .addons { padding: 12px 12px 24px; } }
   .head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }

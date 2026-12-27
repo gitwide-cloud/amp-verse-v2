@@ -112,7 +112,7 @@ async fn asset(headers: HeaderMap, uri: Uri) -> Response {
                 ),
                 (
                     header::CONTENT_SECURITY_POLICY,
-                    "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+                    "default-src 'self'; connect-src 'self' https://raw.githubusercontent.com/gitwide-cloud/amp-verse-v2/main/skins/ https://api.github.com/repos/gitwide-cloud/amp-verse-v2/contents/skins/; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
                         .into(),
                 ),
             ],

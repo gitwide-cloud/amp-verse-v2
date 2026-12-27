@@ -1,5 +1,16 @@
 import { test, expect } from '@playwright/test'
 
+test('phone can scroll Add-ons in both directions', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 420 })
+  await page.goto('http://127.0.0.1:18790/#/addons')
+  await expect(page.getByRole('tab', { name: /^Installed/ })).toBeVisible()
+  await page.mouse.move(180, 200)
+  await page.mouse.wheel(0, 600)
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+  await page.mouse.wheel(0, -600)
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+})
+
 // The add-on manager screen against a fresh profile. Changes nothing on disk.
 test('Manage add-ons: installed list with details, Browse, Updates, and a file is checked before installing', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/#/addons')
@@ -55,4 +66,38 @@ test('An installed add-on shows its panel; Updates lists the app and add-on upda
   await expect(page.getByRole('heading', { name: 'AMP Verse v2.1.0 is out' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Download and install' })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Add-on updates' }).getByText('Lyrics 0.6.1')).toBeVisible()
+})
+
+test('Browse checks the selected add-on in chunks before offering to install it', async ({ page }) => {
+  const offsets: number[] = []
+  const actions: string[] = []
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      if (r.kind !== 'request' || r.engine !== 'addons') return server.send(m)
+      const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.method === 'list') return reply([])
+      actions.push(r.method)
+      if (r.method === 'upload_package') {
+        offsets.push(r.params.offset)
+        return reply(r.params.upload === 'part' ? { upload: 'part', path: 'checked.ampaddon' } : { upload: 'part' })
+      }
+      if (r.method === 'inspect' && r.params.path === 'checked.ampaddon') return reply({
+        id: 'community.test.example', name: 'Sample', version: '1.0.0', publisher: { name: 'Tester' },
+        size_bytes: 262145, warnings: [], needs: [], permissions: [], provides: ['engine'], runs_on: 'desktop',
+      })
+      server.send(m)
+    })
+    server.onMessage(m => ws.send(m))
+  })
+  await page.goto('http://127.0.0.1:18790/#/addons')
+  await page.getByRole('button', { name: 'Import add-on (.ampaddon)…' }).click()
+  await page.getByLabel('Browse for package…').setInputFiles({
+    name: 'example.ampaddon', mimeType: 'application/zip', buffer: Buffer.alloc(262145),
+  })
+  await page.getByRole('button', { name: 'Check package' }).click()
+  await expect(page.getByRole('dialog', { name: 'Install Sample?' })).toBeVisible()
+  expect(offsets).toEqual([0, 262144])
+  expect(actions).toEqual(['upload_package', 'upload_package', 'inspect'])
 })

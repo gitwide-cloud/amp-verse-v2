@@ -59,8 +59,7 @@
 {/if}
 
 <style>
-  :global(html), :global(body) { background: var(--amp-bg); overflow: hidden; }
-  main { box-sizing: border-box; height: 100vh; color: var(--amp-text); font-family: var(--amp-font); user-select: none; }
+  main { background: var(--amp-bg); overflow: hidden; box-sizing: border-box; height: 100vh; color: var(--amp-text); font-family: var(--amp-font); user-select: none; }
   button { border: 0; background: none; color: var(--amp-text); cursor: pointer; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; font-size: 15px; }
   button:hover:not(:disabled) { background: var(--amp-raised-low); }
   button:disabled { opacity: .4; cursor: default; }

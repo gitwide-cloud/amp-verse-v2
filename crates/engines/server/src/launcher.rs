@@ -150,6 +150,7 @@ impl Server {
         let count = active(&devices, now());
         let mut status = json!({
           "state":"running","message":null,"version":snapshot["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")),
+          "vpn_candidate":self.vpn_candidate.filter(|(seen,_)| seen.elapsed().as_secs() < 120).map(|(_,ip)| ip),
           "internet_enabled":internet_enabled(&cfg),
           "songs":songs.unwrap_or_default(),"devices":count,"addresses":addresses,
           "server_name":server_name,"lan_enabled":enabled,"away_days":auth::away_days(&cfg),"trusted_vpn":cfg["trusted_vpn"].as_str().unwrap_or(""),"require_lan_code":cfg["require_lan_code"]==true,"port":port,"start_with_os":startup,

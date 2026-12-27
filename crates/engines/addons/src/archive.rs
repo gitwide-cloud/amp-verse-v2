@@ -594,7 +594,33 @@ mod tests {
                 Origin::LocalUi,
             )
         };
-        let Outcome::Ok(info) = call("inspect", json!({"path":file})).await.outcome else {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let bytes = std::fs::read(&file).unwrap();
+        let chunk = |offset: usize, end: usize, token: serde_json::Value| {
+            call(
+                "upload_package",
+                json!({"offset":offset,"size":bytes.len(),"data":STANDARD.encode(&bytes[offset..end]),"upload":token}),
+            )
+        };
+        let Outcome::Ok(first) = chunk(0, 10, serde_json::Value::Null).await.outcome else {
+            panic!()
+        };
+        assert!(first["path"].is_null());
+        assert!(matches!(
+            chunk(10, 20, json!("../other")).await.outcome,
+            Outcome::Error(_)
+        ));
+        assert!(matches!(
+            chunk(9, 20, first["upload"].clone()).await.outcome,
+            Outcome::Error(_)
+        ));
+        let Outcome::Ok(last) = chunk(10, bytes.len(), first["upload"].clone())
+            .await
+            .outcome
+        else {
+            panic!()
+        };
+        let Outcome::Ok(info) = call("inspect", json!({"path":last["path"]})).await.outcome else {
             panic!()
         };
         assert_eq!(info["needs"], json!(["player"]));

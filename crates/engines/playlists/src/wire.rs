@@ -121,12 +121,17 @@ pub enum Repeat {
 #[derive(Default, Deserialize, Serialize, TS)]
 #[serde(default)]
 pub struct Options {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub energy_style: Option<String>,
     pub shuffle: bool,
     pub repeat: Repeat,
 }
 #[derive(Deserialize, TS)]
 pub struct SetOptions {
     pub id: String,
+    #[ts(optional)]
+    pub energy_style: Option<String>,
     #[ts(optional)]
     pub shuffle: Option<bool>,
     #[ts(optional)]

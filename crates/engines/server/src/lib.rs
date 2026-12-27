@@ -178,6 +178,7 @@ pub struct Server {
     admin: access::Guard,
     peer: Option<Peer>,
     web: Option<web_server::Gateway>,
+    vpn_candidate: Option<(std::time::Instant, std::net::Ipv4Addr)>,
     admin_status: Option<(std::time::Instant, Value)>,
     key: Option<SigningKey>,
     profile: PathBuf,
@@ -585,6 +586,15 @@ impl Server {
         }
         let local = !internet && lan(peer.ip());
         let method = packet["method"].as_str().ok_or_else(bad)?;
+        // A routed address is only a setup hint. It never authorizes the peer.
+        if local
+            && matches!(method, "pair_lan" | "sync" | "renew_start")
+            && let std::net::IpAddr::V4(ip) = peer.ip().to_canonical()
+            && ip.is_private()
+            && !discovery::same_lan(peer.ip())
+        {
+            self.vpn_candidate = Some((std::time::Instant::now(), ip));
+        }
         #[cfg(not(target_os = "android"))]
         if let Some(operation) = method.strip_prefix("partner_") {
             return self.partner_packet(ctx, peer, operation, packet).await;

@@ -30,6 +30,53 @@ fn parse<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
     serde_json::from_value(v).map_err(|_| bad())
 }
 
+fn cache_dir(ctx: &Ctx) -> std::path::PathBuf {
+    let dir = ctx.data_dir();
+    std::fs::read_to_string(dir.join("cache-folder"))
+        .ok()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| dir.join("cache"))
+}
+
+fn cache_folder(ctx: &Ctx, params: Value) -> Result<Value, ApiError> {
+    use std::io::Write;
+    let dir = ctx.data_dir();
+    let default = dir.join("cache");
+    if let Some(value) = params.as_object().ok_or_else(bad)?.get("path") {
+        let name = value.as_str().ok_or_else(bad)?.trim();
+        let mut path = std::path::PathBuf::from(name);
+        let unavailable = |_| {
+            ApiError::new(
+                ErrorCode::Failed,
+                "Choose a writable folder on this device.",
+            )
+        };
+        if !path.is_absolute() {
+            if name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b" _-".contains(&c))
+            {
+                return Err(bad());
+            }
+            path = default.join(name);
+            std::fs::create_dir_all(&path).map_err(unavailable)?;
+        }
+        tempfile::tempfile_in(&path).map_err(unavailable)?;
+        std::fs::create_dir_all(&dir).map_err(unavailable)?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(unavailable)?;
+        if path != default {
+            file.write_all(path.to_str().ok_or_else(bad)?.as_bytes())
+                .map_err(unavailable)?;
+        }
+        file.persist(dir.join("cache-folder"))
+            .map_err(|e| unavailable(e.error))?;
+    }
+    let path = cache_dir(ctx);
+    Ok(json!({"path":path, "custom":path != default}))
+}
+
 struct Clip {
     samples: Vec<f32>,
     lufs: Option<f64>,
@@ -706,6 +753,15 @@ impl Player {
             }
             return Ok(Value::Null);
         }
+        if name == "cache_folder" {
+            if !matches!(req.origin, Origin::LocalUi) {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "Cache settings are local.",
+                ));
+            }
+            return cache_folder(ctx, p);
+        }
         if name == "memory" || name == "restore" {
             if !matches!(req.origin, Origin::LocalUi) {
                 return Err(ApiError::new(
@@ -1296,6 +1352,7 @@ impl Engine for Player {
                 "play",
                 "play_episode",
                 "set_skip_segments",
+                "cache_folder",
                 "memory",
                 "restore",
                 "advance_stream",

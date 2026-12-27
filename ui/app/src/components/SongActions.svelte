@@ -47,10 +47,21 @@
     try { await call('dj', 'load', { deck: d, song: id }); say(`Loaded on deck ${d.toUpperCase()}`) }
     catch (e) { say((e as Error).message || 'Couldn\'t load it on the deck.') }
   }
+  import { sendStation, type Destination } from '../lib/songStation'
+  let seed = $state<{ id: string, title: string } | null>(null)
+  async function station(target: Destination) {
+    if (!seed || busy) return
+    busy = true
+    note = ''
+    try { await sendStation(seed, target); seed = null }
+    catch (e) { say((e as Error).message) }
+    finally { busy = false }
+  }
   const hasDj = $derived(installed.has('dj'))
   const items = (): MenuItem[] => [
     { label: liked ? 'Unlike' : 'Like', onselect: heart },
     { label: 'Add to playlist or crate…', divider: true, onselect: openPicker },
+    { label: 'Make Genius station…', onselect: () => { note = ''; seed = { id, title } } },
     ...(hasDj ? [
       { label: 'Load on DJ deck A', divider: true, onselect: () => deck('a') },
       { label: 'Load on DJ deck B', onselect: () => deck('b') },
@@ -67,6 +78,16 @@
   </button>
   <MenuButton label="Options for {title}" {title} subtitle={artist} {items} {size} />
 </span>
+
+<Dialog open={!!seed} title="Make Genius station" onclose={() => seed = null}>
+  <p>Genius finds songs that sound like {seed?.title}. Your station is saved in Playlists.</p>
+  {#if note}<p role="alert">{note}</p>{/if}
+  <button class="amp-btn" disabled={busy} onclick={() => station('Player')}>Play in Player</button>
+  {#if hasDj}
+    <button class="amp-btn" disabled={busy} onclick={() => station('DJ')}>Send to DJ</button>
+    <button class="amp-btn primary" disabled={busy} onclick={() => station('DJ AI')}>Send to DJ AI</button>
+  {/if}
+</Dialog>
 
 <Dialog open={picking} title="Add {title} to…" onclose={() => (picking = false)}>
   {#if note}<p class="amp-help" role="status">{note}</p>{/if}

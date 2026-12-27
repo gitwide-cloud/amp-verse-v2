@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BookNotes from '../components/BookNotes.svelte'
   import MeBadge from '../components/MeBadge.svelte'
   import OutputPicker from '../components/OutputPicker.svelte'
   import ResumePlayback from '../components/ResumePlayback.svelte'
@@ -99,8 +100,8 @@
 
   async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done } catch (e) { note = notYet(e) ? 'That arrives with the next Podcasts update.' : (e as Error).message } finally { busy = false } }
   function play(it: Item) {
-    const s = it.show ?? show
-    player.remember({ id: it.episode.id, title: it.episode.title, artist: s?.title ?? 'Podcast', art: cover(s?.artwork), kind: 'episode' })
+    const s = it.show ?? (showItems.some(item => item.episode.id === it.episode.id) ? show : undefined)
+    player.remember({ id: it.episode.id, title: it.episode.title, artist: s?.title ?? 'Podcast', art: cover(s?.artwork), kind: 'episode', showId: s?.id })
     return act(() => call('podcasts', 'play', { episode: it.episode.id }))
   }
   function download(it: Item) { progress[it.episode.id] = 0; return act(() => call('podcasts', 'download', { episode: it.episode.id })).finally(() => { delete progress[it.episode.id]; void loadDownloads() }) }
@@ -211,6 +212,7 @@
   <nav class="tabs" aria-label="Podcast sections">
     {#each TABS as t}<button class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined} onclick={() => goTab(t.id)}>{t.name}{#if t.id === 'new' && fresh.length} <span class="count">{fresh.length}</span>{/if}</button>{/each}
   </nav>
+  {#if player.now?.kind === 'episode'}<BookNotes />{/if}
   {#if phase === 'ready'}<ResumePlayback owner="podcasts" title={id => all.find(it => it.episode.id === id)?.episode.title} />{/if}
   {#if note}<p class="amp-help" role="status">{note}</p>{/if}
   {#if phase === 'missing'}<p class="calm">The Podcasts add-on isn't installed.</p>{/if}

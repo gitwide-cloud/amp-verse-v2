@@ -11,7 +11,7 @@
 
   interface Status {
     state: 'running' | 'starting' | 'error', message: string | null, version: string, uptime_s: number, songs: number, devices: number,
-    addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, trusted_vpn?: string, away_days?: number, internet_enabled?: boolean | null, port: number, start_with_os: boolean,
+    addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, trusted_vpn?: string, vpn_candidate?: string | null, away_days?: number, internet_enabled?: boolean | null, port: number, start_with_os: boolean,
     update: { available: boolean, version: string | null }
   }
   let scanning = $state(false)
@@ -48,6 +48,18 @@
   let customDays = $state(false)
   const intervals = [3, 7, 10, 30, 0]
   let vpn = $state<string | undefined>(undefined)
+  let vpnHint = $state('')
+  async function detectVpn() {
+    vpnHint = 'Looking for a recent connection…'
+    await load()
+    const ip = s?.vpn_candidate
+    if (problem || !ip) {
+      vpnHint = problem || 'Connect your phone to your VPN and tap Sync or try pairing. Then tap Detect within two minutes.'
+      return
+    }
+    vpn = ip.slice(0, ip.lastIndexOf('.')) + '.0/24'
+    vpnHint = `Saw ${ip}. The /24 range is an estimate. Check it against your VPN client range before saving. Everyone in the saved range can request pairing.`
+  }
   let port = $state('')
   let copied = $state('')
   // The address whose QR code is shown full size, or null.
@@ -203,16 +215,18 @@
       {#if typeof s.trusted_vpn === 'string'}
         <label for="vpn"><b>Trusted VPN range</b><small>Enter your VPN client subnet for app pairing. Clear it to require a private link again.</small></label>
         <div class="row">
-          <input id="vpn" class="amp-field" placeholder="192.168.5.0/24" value={vpn ?? s.trusted_vpn}
+          <input id="vpn" class="amp-field" placeholder="No VPN range set" value={vpn ?? s.trusted_vpn}
             oninput={e => vpn = e.currentTarget.value} />
+          <button class="amp-btn small" onclick={detectVpn}>Detect</button>
           <button class="amp-btn" disabled={vpn === undefined || vpn.trim() === s.trusted_vpn}
             onclick={async () => {
               const range = vpn?.trim()
               if (range === undefined) return
               await set({ trusted_vpn: range })
-              if (s?.trusted_vpn === range) vpn = undefined
+              if (s?.trusted_vpn === range) { vpn = undefined; vpnHint = '' }
             }}>Save</button>
         </div>
+        {#if vpnHint}<p class="fine" role="status">{vpnHint}</p>{/if}
       {/if}
       {#if typeof s.internet_enabled === 'boolean'}
         <div class="row"><span><b>Internet access</b><small>Let paired devices and approved partner servers connect away from home. The web player and admin page stay off the internet.</small></span>

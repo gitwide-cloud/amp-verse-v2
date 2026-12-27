@@ -23,6 +23,7 @@ pub struct Manager {
     live: BTreeMap<EngineId, watch::Sender<BTreeSet<String>>>,
     failed: BTreeSet<EngineId>,
     background: tokio::task::JoinSet<()>,
+    upload: Option<tempfile::NamedTempFile>,
 }
 
 fn bad() -> ApiError {
@@ -63,6 +64,7 @@ impl Manager {
             live: Default::default(),
             failed: Default::default(),
             background: Default::default(),
+            upload: None,
         }
     }
     pub fn desktop_server(mut self, version: Option<&'static str>) -> Self {
@@ -190,7 +192,55 @@ impl Manager {
             }
         }
     }
+    // Keep one private file alive through inspection and confirmation. Never write a caller's path.
+    fn upload_package(&mut self, p: &Value) -> Result<Value, ApiError> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use std::io::Write;
+        let offset = p["offset"].as_u64().ok_or_else(bad)?;
+        let size = p["size"].as_u64().ok_or_else(bad)?;
+        let data = p["data"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 512 * 1024)
+            .ok_or_else(bad)?;
+        let bytes = STANDARD.decode(data).map_err(|_| bad())?;
+        if size > crate::package::MAX_PACKAGE
+            || offset >= size
+            || bytes.len() as u64 > size - offset
+        {
+            return Err(bad());
+        }
+        let io = |_| failed("Could not stage this add-on. Check free disk space.");
+        if offset == 0 && p["upload"].is_null() {
+            self.upload = Some(
+                tempfile::Builder::new()
+                    .suffix(".ampaddon")
+                    .tempfile_in(&self.profile)
+                    .map_err(io)?,
+            );
+        }
+        let file = self.upload.as_mut().ok_or_else(bad)?;
+        let token = file
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(bad)?
+            .to_owned();
+        if (offset > 0 && p["upload"] != token)
+            || file.as_file().metadata().map_err(io)?.len() != offset
+        {
+            return Err(bad());
+        }
+        file.write_all(&bytes).map_err(io)?;
+        let mut reply = json!({"upload":token});
+        if offset + bytes.len() as u64 == size {
+            reply["path"] = json!(file.path());
+        }
+        Ok(reply)
+    }
     async fn handle_local(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        if req.method == "upload_package" {
+            return self.upload_package(&req.params);
+        }
         if req.method == "catalog" {
             let catalog = self
                 .checks
@@ -242,7 +292,7 @@ impl Manager {
             _ => None,
         };
         if let Some(file) = file {
-            let path = PathBuf::from(file.path);
+            let path = PathBuf::from(&file.path);
             let profile = self.profile.clone();
             let core = self.core.clone();
             let importing = req.method == "import";
@@ -261,6 +311,13 @@ impl Manager {
             .map_err(|_| failed("Package check failed"))?
             .map_err(failed)?;
             if importing {
+                if self
+                    .upload
+                    .as_ref()
+                    .is_some_and(|f| f.path() == std::path::Path::new(&file.path))
+                {
+                    self.upload = None;
+                }
                 self.failed.remove(&p.id);
                 ctx.announce("addons.changed", json!({"id":p.id}));
             }
@@ -483,6 +540,7 @@ impl Engine for Manager {
                 "install",
                 "inspect",
                 "import",
+                "upload_package",
                 "enable",
                 "disable",
                 "retry",

@@ -135,7 +135,7 @@ impl Gateway {
 }
 fn protect(mut reply: Response, address: SocketAddr, hostname: &str) -> Response {
     let headers = reply.headers_mut();
-    headers.insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'self'; connect-src 'self' wss://{address} wss://{hostname}; img-src 'self' https: data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
+    headers.insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'self'; connect-src 'self' https://raw.githubusercontent.com/gitwide-cloud/amp-verse-v2/main/skins/ https://api.github.com/repos/gitwide-cloud/amp-verse-v2/contents/skins/ wss://{address} wss://{hostname}; img-src 'self' https: data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     headers.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
@@ -623,6 +623,7 @@ pub(super) fn host_only(engine: &str, method: &str, params: &Value) -> bool {
     match engine {
         // Pairing, admin passwords, partners and the gateway itself stay on the server.
         "server" | "host" | "ui" => true,
+        "skins" => matches!(method, "import" | "apply" | "remove"),
         // Settings of the server, genius and add-on engines carry keys and trust decisions.
         "core" => {
             !matches!(
@@ -636,7 +637,8 @@ pub(super) fn host_only(engine: &str, method: &str, params: &Value) -> bool {
         // Sharing podcast transcripts with an add-on needs the server's own confirmation.
         // Installing native code on the server keeps its own confirm flow on the server.
         "addons" => {
-            method == "app_install"
+            matches!(method, "app_install" | "upload_package" | "import")
+                || (method == "inspect" && params.get("path").is_some())
                 || (method == "grant" && params["permission"] == "podcasts.transcript")
         }
         // Remote profile administration goes through profile_dispatch (admin_profile).
@@ -746,6 +748,11 @@ fn web_host_and_websocket_origin_must_match_exactly() {
 }
 #[test]
 fn playback_session_never_gives_administration() {
+    for method in ["upload_package", "inspect", "import"] {
+        let p = json!({"path":"fixture.ampaddon"});
+        assert!(host_only("addons", method, &p));
+        assert!(!admin_allowed("addons", method, &p));
+    }
     assert!(member_allowed("library", "songs"));
     for (engine, method) in [
         ("core", "settings.get"),

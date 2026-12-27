@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 
 test('Android loads on scroll and filters by device before a remote row arrives', async ({ page }) => {
+  test.slow() // Exercises the full sequence of scrolling and filter changes on 2,300 rows.
   await page.setViewportSize({ width: 393, height: 852 })
   const TOTAL = 2300
   const row = (i: number) => ({ id: `s${i}`, title: `Tone ${i}`, artist: 'Fixture', bpm: 100 + (i % 40), key: `${(i % 12) + 1}A`, energy: (i % 10) + 1, genre: i % 2 ? 'House' : 'Techno', cues: 0, cues_yours: false,

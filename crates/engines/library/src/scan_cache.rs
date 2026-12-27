@@ -237,7 +237,7 @@ impl LibraryEngine {
                     for (mut track, loc) in rows {
                         analysis::reconcile_loaded(&mut track.preparation);
                         self.overrides.overlay(&loc.id, &mut track);
-                        if self.book_roots.covers(&loc) {
+                        if self.book_roots.excludes(&loc, &track) {
                             self.books.insert(loc.id.clone(), (track, loc));
                         } else {
                             self.index.insert(track, loc);

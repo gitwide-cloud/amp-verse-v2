@@ -10,6 +10,7 @@
   import ResumePlayback from '../components/ResumePlayback.svelte'
   // The Library module: nearly every library feature, one tab each. Its sub-engines are
   // Library, Playlists and Genius.
+  import Bookshelf from './Bookshelf.svelte'
   import Library from './Library.svelte'
   import Playlists from './Playlists.svelte'
   import Analysis from './Analysis.svelte'
@@ -43,12 +44,12 @@
   <header class="head">
     {#if !extra.length}<div class="top">
       <h1>Library</h1>
-      <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
-        <input bind:this={searchEl} type="search" value={libSearch.q} oninput={search} placeholder="Search songs and artists" aria-label="Search songs and artists" /></label>
+      {#if tab !== 'books'}<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
+        <input bind:this={searchEl} type="search" value={libSearch.q} oninput={search} placeholder="Search songs and artists" aria-label="Search songs and artists" /></label>{/if}
       <span class="me"><MeBadge size={32} withName /></span>
     </div>{/if}
     <nav class="tabs" data-part="tabs" aria-label="Library sections">
-      {#each shown as t}<a href={t.id === 'books' ? '#/bookshelf' : `${base}${t.id}`} class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
+      {#each shown as t}<a href={`${base}${t.id}`} class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
     </nav>
   </header>
   {#if !extra.length && (tab === 'songs' || tab === 'playlists')}<ResumePlayback owner="music" />{/if}
@@ -57,6 +58,7 @@
     {:else if tab === 'songs'}<LibrarySetup /><Library {onstats} />
     {:else if tab === 'playlists'}<Playlists />
     {:else if tab === 'crates'}<Playlists crates />
+    {:else if tab === 'books' && installed.has('bookshelf')}<Bookshelf textOnly />
     {:else if tab === 'analysis'}<div class="pad"><Analysis /></div>
     {:else if tab === 'backups'}<div class="pad"><Backups /></div>
     {:else if tab === 'folders'}<div class="pad"><Folders /></div>

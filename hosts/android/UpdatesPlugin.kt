@@ -743,6 +743,8 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     private external fun route(id: String, data: ByteArray): ByteArray?
     private val limit = 512 * 1024
 
+    private val addonIds = setOf("cast","dj","lab","remote","podcasts","downloader","bookshelf")
+
     private fun discover(): Map<String, android.content.pm.ServiceInfo> {
         val pm = activity.packageManager
         val app = activity.packageName
@@ -750,7 +752,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             .mapNotNull { match ->
                 val s = match.serviceInfo
                 val id = s.metaData?.getString("amp.addon.id") ?: return@mapNotNull null
-                if (id !in setOf("cast","dj","lab","remote","podcasts","downloader","bookshelf") ||
+                if (id !in addonIds ||
                     s.packageName != "$app.addon.$id" || s.name != "cloud.gitwide.ampverse.addon.AmpAddonService" ||
                     s.permission != "$app.permission.ADDON" || !s.exported ||
                     s.metaData.getInt("amp.addon.api") != 1 ||
@@ -921,31 +923,74 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolveObject(result.resultCode == Activity.RESULT_OK)
     }
 
-    @Suppress("DEPRECATION")
+    private var importingApk: File? = null
+
+    @Command
+    fun pickAddon(invoke: Invoke) {
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/vnd.android.package-archive"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(invoke, picker, "addonPicked")
+    }
+
+    @ActivityCallback
+    fun addonPicked(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK) return invoke.resolveObject(false)
+        if (importingApk != null) return invoke.reject("Finish the current installation first.")
+        val uri = result.data?.data
+        if (uri == null || uri.scheme != "content") return invoke.reject("Choose a local add-on APK.")
+        val apk = try {
+            File.createTempFile("import-", ".apk", File(activity.filesDir, "amp-updates").apply { mkdirs() })
+        } catch (_: Exception) { return invoke.reject("Cannot stage this APK.") }
+        importingApk = apk
+        worker.execute {
+            try {
+                requireNotNull(activity.contentResolver.openInputStream(uri)).use { input ->
+                    apk.outputStream().use { output ->
+                        val buffer = ByteArray(65536)
+                        var size = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            size += count
+                            require(size <= 512L * 1024 * 1024)
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                val intent = verifiedInstaller(apk, null)
+                mainHandler.post {
+                    try {
+                        startActivityForResult(invoke, intent.putExtra(Intent.EXTRA_RETURN_RESULT, true), "importResult")
+                    } catch (_: Exception) { rejectImport(invoke) }
+                }
+            } catch (_: Exception) { mainHandler.post { rejectImport(invoke) } }
+        }
+    }
+
+    private fun rejectImport(invoke: Invoke) {
+        importingApk?.delete()
+        importingApk = null
+        invoke.reject("Choose a newer signed AMP Verse add-on APK.")
+    }
+
+    @ActivityCallback
+    fun importResult(invoke: Invoke, result: ActivityResult) {
+        importingApk?.delete()
+        importingApk = null
+        addonResult(invoke, result)
+    }
+
     @Command
     fun install(invoke: Invoke) {
         try {
             val id = invoke.getArgs().optString("addon", "")
-            require(id.isEmpty() || id in setOf("cast","dj","lab","remote","podcasts","downloader","bookshelf"))
+            require(id.isEmpty() || id in addonIds)
             val apk = File(activity.filesDir, if (id.isEmpty()) "amp-updates/pending.apk" else "amp-updates/$id/pending.apk")
             require(apk.isFile && apk.canonicalPath == File(invoke.getArgs().getString("path")).canonicalPath)
-            val pm = activity.packageManager
-            val current = pm.getPackageInfo(activity.packageName, PackageManager.GET_SIGNATURES)
-            val update = requireNotNull(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES))
-            if (id.isEmpty()) {
-                require(update.packageName == current.packageName && update.versionCode > current.versionCode)
-            } else {
-                require(update.packageName == current.packageName + ".addon." + id)
-                val prior = try { pm.getPackageInfo(update.packageName, 0).versionCode }
-                    catch (_: PackageManager.NameNotFoundException) { 0 }
-                require(update.versionCode > prior)
-            }
-            val installedSigner = requireNotNull(current.signatures?.singleOrNull())
-            require(update.signatures?.singleOrNull() == installedSigner)
-            val uri = FileProvider.getUriForFile(activity, activity.packageName + ".updates", apk)
-            val intent = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val intent = verifiedInstaller(apk, id)
             if (id.isEmpty()) {
                 activity.startActivity(intent)
                 invoke.resolve()
@@ -955,5 +1000,29 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
         } catch (_: Exception) {
             invoke.reject("Cannot open Android update.")
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifiedInstaller(apk: File, expected: String?): Intent {
+        val pm = activity.packageManager
+        val current = pm.getPackageInfo(activity.packageName, PackageManager.GET_SIGNATURES)
+        val update = requireNotNull(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES))
+        val id = expected ?: update.packageName.removePrefix(current.packageName + ".addon.").also {
+            require(it in addonIds)
+        }
+        if (id.isEmpty()) {
+            require(update.packageName == current.packageName && update.versionCode > current.versionCode)
+        } else {
+            require(update.packageName == current.packageName + ".addon." + id)
+            val prior = try { pm.getPackageInfo(update.packageName, 0).versionCode }
+                catch (_: PackageManager.NameNotFoundException) { 0 }
+            require(update.versionCode > prior)
+        }
+        val installedSigner = requireNotNull(current.signatures?.singleOrNull())
+        require(update.signatures?.singleOrNull() == installedSigner)
+        val uri = FileProvider.getUriForFile(activity, activity.packageName + ".updates", apk)
+        return Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 }
