@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
-// A playlist track shows its download, then "Analysing…", then "In your library" once the source sees it (faked replies).
-test('Downloaded tracks move from Missing to Analysing to In your library, and do not offer Download again', async ({ page }) => {
+// A playlist track shows its download, then "Analysing…", then "In library" once the source sees it (faked replies).
+test('Downloaded tracks move from Missing to Analysing to In library, and do not offer Download again', async ({ page }) => {
   let phase = 'Downloading', inLibrary = false, downloads = 0
   await page.routeWebSocket(/\/api$/, ws => {
     const server = ws.connectToServer()
@@ -25,13 +25,17 @@ test('Downloaded tracks move from Missing to Analysing to In your library, and d
   await page.evaluate(() => localStorage.removeItem('amp.downloader.started'))
   await field.fill('https://example.com/playlist/1')
   await page.getByRole('button', { name: 'Open' }).click()
-  await page.getByRole('button', { name: 'Download', exact: true }).click()
+  await page.getByRole('button', { name: '↓ Download', exact: true }).click()
   await expect(page.getByText('Downloading 50%')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Download', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '↓ Download', exact: true })).toHaveCount(0)
   phase = 'Finished'
   await expect(page.getByText('Analysing…')).toBeVisible()
-  await expect(page.getByText('Downloaded · analysing')).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: 'Tone' }).filter({ hasText: 'Analysing…' })).toContainText('Downloaded')
   inLibrary = true
-  await expect(page.getByText('In your library')).toBeVisible({ timeout: 10000 })
+  await expect(page.getByRole('tab', { name: 'In library 1' })).toBeVisible({ timeout: 10000 })
+  await page.getByRole('tab', { name: 'Missing 0' }).click()
+  await expect(page.getByRole('button', { name: '↓ Download', exact: true })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'In library 1' }).click()
+  await expect(page.getByRole('listitem').filter({ hasText: 'In library' })).toContainText('Tone')
   expect(downloads).toBe(1)
 })

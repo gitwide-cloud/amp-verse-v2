@@ -100,7 +100,12 @@ impl Engine for Proxy {
                     if p.id.as_str() == "bookshelf"
                         && matches!(
                             export.name.as_str(),
-                            "share" | "read_track" | "organize_sources" | "organize_transfer"
+                            "share"
+                                | "read_track"
+                                | "organize_sources"
+                                | "organize_transfer"
+                                | "sync_catalog"
+                                | "invalidate_catalog"
                         )
                     {
                         spec.allowed = vec![OriginKind::Engine];

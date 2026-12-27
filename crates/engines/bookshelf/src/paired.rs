@@ -2,6 +2,7 @@
 use super::*;
 #[cfg(any(test, target_os = "android"))]
 mod cleanup;
+pub(super) mod mirror;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     fs,
@@ -21,11 +22,16 @@ pub(super) fn install(db: &Connection) -> R<()> {
         CREATE TRIGGER IF NOT EXISTS shelf_offline_removed AFTER DELETE ON books BEGIN
             UPDATE shelf_peers SET state=json_set(state,'$.offline','none','$.got',0)
                 WHERE id=OLD.id AND json_extract(state,'$.offline')='done';
-        END;").map_err(fail)
+        END;").map_err(fail)?;
+    mirror::install(db)
 }
 // Include only the local completion status. Never return peer IDs, file paths
 // or pending sync data in the book metadata.
 pub(super) fn local_status(book: &mut V, bytes: Option<i64>) {
+    book["here"] = json!(!cfg!(target_os = "android") || bytes.is_some_and(|n| n > 0));
+    if book.get("last_device").is_none() {
+        book["last_device"] = V::Null;
+    }
     if let Some(n) = bytes.filter(|&n| n > 0) {
         book["offline"] = json!("done");
         book["size"] = json!(n);
@@ -154,6 +160,7 @@ fn safe_book(book: &V, state: &V) -> V {
     out["rating_source"] = json!(book["rating_source"].as_str().unwrap_or("default"));
     out["position"] = json!(state["position"].as_f64().unwrap_or_default());
     out["last_played"] = state["updated"].clone();
+    out["last_device"] = state["last_device"].clone();
     out["finished"] = json!(state["finished"] == true);
     out["cover"] = json!(
         book["cover"]
@@ -204,6 +211,36 @@ fn permits(book: &mut V, tracks: &[V], key: &str, p: &V) -> bool {
     };
     value.is_some_and(|v| v <= max)
 }
+fn shared_row(db: &Connection, key: &str, p: &V, peer: &str, view: Option<&str>) -> R<Option<V>> {
+    let Ok((mut data, tracks)) = record(db, key) else {
+        return Ok(None);
+    };
+    if shelf::validate(&data["book"], key).is_err() || !permits(&mut data["book"], &tracks, key, p)
+    {
+        return Ok(None);
+    }
+    let state = read_state(db, peer, key)?;
+    let mut book = safe_book(&data["book"], &state);
+    if view == p["profile"].as_str() {
+        book["marks"] = state["marks"].clone();
+    }
+    if let Some(owner) = view {
+        book["owner"] = json!(owner);
+        book["name"] = book["title"].clone();
+        book["count"] = json!(tracks.len());
+        book["can_copy"] = json!(true);
+    }
+    book["id"] = json!(key);
+    book["size"] = json!(
+        tracks
+            .iter()
+            // Avoid touching every file on the NAS when browsing scanned books.
+            // Legacy records have no size hint. Detail and read still check live metadata.
+            .try_fold(0u64, |total, t| total.checked_add(t["bytes"].as_u64()?))
+            .unwrap_or_default()
+    );
+    Ok(Some(book))
+}
 pub(super) fn share(db: &Connection, p: &V) -> R<V> {
     let op = p["op"].as_str().ok_or_else(bad)?;
     let op = op.strip_prefix("rated_").unwrap_or(op);
@@ -223,6 +260,9 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
     }
     let owner = view.map(|id| format!("profile:{id}"));
     let peer = owner.as_deref().unwrap_or(device);
+    if op == "list" && p["catalog_api"] == 1 {
+        return mirror::changes(db, p, peer, view);
+    }
     if op == "list" {
         let offset = i64::try_from(p["offset"].as_u64().unwrap_or_default()).map_err(|_| bad())?;
         if offset > 100000 {
@@ -238,35 +278,9 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
             .map_err(fail)?;
         let mut books = vec![];
         for key in rows.iter().take(12) {
-            let Ok((mut data, tracks)) = record(db, key) else {
-                continue;
-            };
-            if shelf::validate(&data["book"], key).is_err()
-                || !permits(&mut data["book"], &tracks, key, p)
-            {
-                continue;
+            if let Some(book) = shared_row(db, key, p, peer, view)? {
+                books.push(book)
             }
-            let state = read_state(db, peer, key)?;
-            let mut book = safe_book(&data["book"], &state);
-            if view == profile {
-                book["marks"] = state["marks"].clone();
-            }
-            if let Some(owner) = view {
-                book["owner"] = json!(owner);
-                book["name"] = book["title"].clone();
-                book["count"] = json!(tracks.len());
-                book["can_copy"] = json!(true);
-            }
-            book["id"] = json!(key);
-            book["size"] = json!(
-                tracks
-                    .iter()
-                    // Avoid touching every file on the NAS when browsing scanned books.
-                    // Legacy records have no size hint. Detail and read still check live metadata.
-                    .try_fold(0u64, |total, t| total.checked_add(t["bytes"].as_u64()?))
-                    .unwrap_or_default()
-            );
-            books.push(book);
         }
         return Ok(
             json!({"books":books,"view_profile":view,"next":(rows.len()>12).then_some(offset+12)}),
@@ -319,7 +333,7 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
                     }
                 }
             }
-            state = json!({"position":position,"updated":updated,"marks":marks,"finished":p["finished"]==true});
+            state = json!({"position":position,"updated":updated,"last_device":p["_device_name"],"marks":marks,"finished":p["finished"]==true});
             save(db, peer, key, &state)?;
         }
         return Ok(state);
@@ -517,7 +531,9 @@ pub(super) struct Client {
     #[cfg(any(test, target_os = "android"))]
     cleanup: cleanup::Cleanup,
     source: String,
-    pub(super) catalog: Vec<V>,
+    sync: tokio::task::JoinSet<R<bool>>,
+    sync_error: Option<ApiError>,
+    unpaired: bool,
     queue: std::sync::Arc<tokio::sync::Mutex<()>>,
     tasks: tokio::task::JoinSet<()>,
 }
@@ -560,14 +576,25 @@ impl Client {
         }
     }
 
-    pub(super) async fn list(&mut self, c: &Ctx) -> R<V> {
-        let db = open(c)?;
+    async fn pull(c: &Ctx) -> R<bool> {
+        let mut db = open(c)?;
+        let mut pull = mirror::Pull::open(&db)?;
+        // Progress can be waiting even when the server has no metadata changes.
+        if !pull.source.is_empty() {
+            let pending = db.prepare("SELECT state FROM shelf_peers WHERE peer=? AND json_type(state,'$.pending')='object'").map_err(fail)?
+                .query_map([&pull.source],|r|r.get::<_,String>(0)).map_err(fail)?.collect::<Result<Vec<_>,_>>().map_err(fail)?;
+            for s in pending {
+                let state: V = serde_json::from_str(&s).map_err(fail)?;
+                let change = &state["pending"];
+                let key = id(change)?;
+                remote(c, change.clone()).await?;
+                db.execute("UPDATE shelf_peers SET state=json_remove(state,'$.pending') WHERE peer=? AND id=? AND state=?",
+                    (&pull.source,key,s)).map_err(fail)?;
+            }
+        }
         let mut offset = 0;
-        let mut all = vec![];
-        let mut covers = 0;
-        let mut listing_peer = String::new();
         loop {
-            let query = json!({"op":"list","offset":offset});
+            let query = pull.request(offset);
             // A busy server can miss one page deadline while indexing. Retry only this read.
             let page = match remote(c, query.clone()).await {
                 Err(e) if matches!(e.code, ErrorCode::Busy | ErrorCode::Timeout) => {
@@ -577,20 +604,14 @@ impl Client {
                 result => result?,
             };
             if page.is_null() {
-                self.catalog.clear();
-                self.source.clear();
-                return Ok(V::Null);
+                mirror::clear(&db)?;
+                return Ok(false);
             }
             let source = page["source"]
                 .as_str()
                 .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                 .ok_or_else(bad)?;
-            if offset > 0 && listing_peer != source {
-                return Err(bad());
-            }
-            if offset == 0 {
-                listing_peer = source.into();
-            }
+            pull.accept(&db, &page, source)?;
             for mut book in page["books"].as_array().ok_or_else(bad)?.clone() {
                 let key = id(&book)?.to_owned();
                 let mut state = read_state(&db, source, &key)?;
@@ -601,25 +622,15 @@ impl Client {
                 {
                     book["offline"] = json!("none");
                     book.as_object_mut().ok_or_else(bad)?.remove("marks");
-                    all.push(book);
+                    mirror::Pull::stage(&db, &book)?;
                     continue;
                 }
-                if state["owner"] != book["owner"] && book["owner"].is_string() {
+                if !state.as_object().is_none_or(|o| o.is_empty())
+                    && state["owner"] != book["owner"]
+                    && book["owner"].is_string()
+                {
                     state["owner"] = book["owner"].clone();
                     save(&db, source, &key, &state)?;
-                }
-                if let Some(change) = state.get("pending").cloned()
-                    && let Ok(reply) = remote(c, change.clone()).await
-                {
-                    state = read_state(&db, source, &key)?;
-                    if state["pending"] == change {
-                        state.as_object_mut().ok_or_else(bad)?.remove("pending");
-                        save(&db, source, &key, &state)?;
-                        book["position"] = reply["position"].clone();
-                        book["last_played"] = reply["updated"].clone();
-                        book["marks"] = reply["marks"].clone();
-                        book["finished"] = reply["finished"].clone();
-                    }
                 }
                 let marks = book
                     .as_object_mut()
@@ -633,7 +644,7 @@ impl Client {
                     if remote_time > data["book"]["last_played"].as_u64().unwrap_or_default()
                         && remote_time > state["pending"]["updated"].as_u64().unwrap_or_default()
                     {
-                        for k in ["position", "last_played", "finished"] {
+                        for k in ["position", "last_played", "last_device", "finished"] {
                             data["book"][k] = book[k].clone();
                         }
                         if let Some(marks) = marks.as_array() {
@@ -658,16 +669,14 @@ impl Client {
                 }
                 book["offline"] = json!(state["offline"].as_str().unwrap_or("none"));
                 book["got"] = json!(state["got"].as_u64().unwrap_or_default());
-                covers += book["cover"].as_str().map_or(0, str::len);
-                if covers > 128 * 1024 {
-                    book["cover"] = V::Null;
-                }
-                all.push(book);
+                mirror::Pull::stage(&db, &book)?;
+            }
+            if page["more"] == true {
+                continue;
             }
             let Some(next) = page["next"].as_u64() else {
-                self.source = listing_peer;
-                self.catalog = all;
-                return Ok(json!({"name":page["name"],"books":self.catalog}));
+                pull.publish(&mut db, page["name"].as_str().unwrap_or("Server"))?;
+                return Ok(true);
             };
             if next <= offset || next > 100000 {
                 return Err(bad());
@@ -675,10 +684,22 @@ impl Client {
             offset = next;
         }
     }
+    #[cfg(test)]
+    async fn list(&mut self, c: &Ctx) -> R<V> {
+        Self::pull(c).await?;
+        let db = open(c)?;
+        self.source = mirror::source(&db)?.unwrap_or_default();
+        mirror::read(&db, &json!({}))
+    }
     // Android may restart the service while the screen still has a catalog.
     async fn ensure_catalog(&mut self, c: &Ctx) -> R<()> {
-        if self.source.is_empty() && self.list(c).await?.is_null() {
-            return Err(missing());
+        if let Some(src) = mirror::source(&open(c)?)? {
+            self.source = src;
+        } else {
+            if !self.sync.is_empty() || !Self::pull(c).await? {
+                return Err(missing());
+            }
+            self.source = mirror::source(&open(c)?)?.ok_or_else(missing)?;
         }
         Ok(())
     }
@@ -687,23 +708,39 @@ impl Client {
         if series && p["series"].as_str().is_none_or(|s| s.trim().is_empty()) {
             return Err(bad());
         }
+        // A series may have gained titles since the last handshake.
+        while self.sync.try_join_next().is_some() {}
+        if series && self.sync.is_empty() && !Self::pull(c).await? {
+            return Err(missing());
+        }
         self.ensure_catalog(c).await?;
         while self.tasks.try_join_next().is_some() {}
         let db = open(c)?;
         let mut queued = 0;
-        for book in &self.catalog {
+        let mut q = db
+            .prepare(if series {
+                "SELECT data FROM shelf_mirror WHERE json_extract(data,'$.series')=?"
+            } else {
+                "SELECT data FROM shelf_mirror WHERE id=?"
+            })
+            .map_err(fail)?;
+        let value = if series {
+            p["series"].as_str().ok_or_else(bad)?
+        } else {
+            id(p)?
+        };
+        for raw in q
+            .query_map([value], |r| r.get::<_, String>(0))
+            .map_err(fail)?
+        {
+            let book: V = serde_json::from_str(&raw.map_err(fail)?).map_err(fail)?;
+            let book = &book;
             let key = id(book)?;
-            if series {
-                if !p["series"].is_string() || p["series"] != book["series"] {
-                    continue;
-                }
-            } else if key != id(p)? {
-                continue;
-            }
             let mut state = read_state(&db, &self.source, key)?;
             if matches!(state["offline"].as_str(), Some("done" | "downloading")) {
                 continue;
             }
+            state["owner"] = book["owner"].clone();
             state["offline"] = json!("downloading");
             save(&db, &self.source, key, &state)?;
             let key = key.to_string();
@@ -771,8 +808,8 @@ impl Client {
         let saved:Option<String>=db.query_row("SELECT peer FROM shelf_peers WHERE id=? AND json_extract(state,'$.offline')='done' LIMIT 1",[key],|r|r.get(0)).optional().map_err(fail)?;
         let source = if let Some(source) = saved {
             source
-        } else if !self.source.is_empty() && self.catalog.iter().any(|b| b["id"] == key) {
-            self.source.clone()
+        } else if mirror::contains(db, key) {
+            mirror::source(db)?.ok_or_else(missing)?
         } else {
             return Ok(());
         };
@@ -795,6 +832,18 @@ impl Client {
             return Err(bad());
         }
         let mut state = read_state(db, &source, key)?;
+        if state["owner"].is_null() {
+            state["owner"] = json!(
+                db.query_row(
+                    "SELECT json_extract(data,'$.owner') FROM shelf_mirror WHERE id=?",
+                    [key],
+                    |r| r.get::<_, Option<String>>(0)
+                )
+                .optional()
+                .map_err(fail)?
+                .flatten()
+            );
+        }
         let change = json!({"op":"progress","expected_owner":state["owner"],"source":source,"id":key,"position":position,"updated":now(),"marks":marks,"finished":finished});
         state["pending"] = change.clone();
         save(db, &source, key, &state)?;
@@ -1207,5 +1256,70 @@ mod tests {
         assert_eq!(restored["book"]["position"], 11);
 
         shelf.stop().await;
+    }
+}
+
+impl Client {
+    pub(super) fn invalidate(&mut self, db: &Connection) -> R<V> {
+        self.sync.abort_all();
+        self.sync = Default::default();
+        self.source.clear();
+        self.sync_error = None;
+        self.unpaired = false;
+        mirror::clear(db)?;
+        Ok(V::Null)
+    }
+    pub(super) fn sync(&mut self, db: &Connection, c: &Ctx, p: &V) -> R<V> {
+        if let Some(profile) = p["profile"].as_str()
+            && db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM shelf_checkpoint WHERE profile<>?)",
+                    [profile],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(fail)?
+        {
+            self.invalidate(db)?;
+        }
+        while self.sync.try_join_next().is_some() {}
+        if self.sync.is_empty() {
+            self.unpaired = false;
+            self.sync_error = None;
+            let c = c.clone();
+            self.sync.spawn(async move {
+                let result = Self::pull(&c).await;
+                if matches!(&result, Err(e) if e.code==ErrorCode::Denied) {
+                    mirror::clear(&open(&c)?)?;
+                }
+                c.announce(
+                    "bookshelf.changed",
+                    json!({"catalog":true,"ok":result.is_ok()}),
+                );
+                result
+            });
+        }
+        Ok(json!({"queued":true}))
+    }
+    pub(super) fn cached(&mut self, db: &Connection, c: &Ctx, p: &V) -> R<V> {
+        while let Some(done) = self.sync.try_join_next() {
+            match done.map_err(fail)? {
+                Ok(false) => self.unpaired = true,
+                Err(e) => self.sync_error = Some(e),
+                _ => {}
+            }
+        }
+        let mut result = mirror::read(db, p)?;
+        if result.is_null() {
+            if self.unpaired {
+                return Ok(V::Null);
+            }
+            if let Some(e) = self.sync_error.take() {
+                return Err(e);
+            }
+            self.sync(db, c, &V::Null)?;
+            return Ok(json!({"name":"Server","books":[],"total":0,"next":null,"syncing":true}));
+        }
+        result["syncing"] = json!(!self.sync.is_empty());
+        Ok(result)
     }
 }

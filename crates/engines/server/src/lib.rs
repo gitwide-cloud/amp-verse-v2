@@ -31,6 +31,7 @@ mod partner_screen;
 mod partner_send;
 mod stream_variant;
 
+mod metadata;
 mod playlist_backup;
 mod podcast_state;
 mod profile_media;
@@ -122,6 +123,7 @@ impl Drop for Listener {
 }
 #[derive(Default)]
 pub struct Server {
+    mirror: metadata::Mirror,
     catalog_generation: std::sync::Arc<()>,
     media: transport::media::Media,
 
@@ -203,14 +205,26 @@ impl Server {
             ..Self::default()
         }
     }
-    fn attach_catalog(&mut self, ctx: &Ctx) {
+    fn attach_catalog(&mut self, ctx: &Ctx, resume: bool) {
+        let settings = ctx.settings().get();
+        let scope = self.peer.as_ref().filter(|_| !self.host).map(|peer| {
+            let pair = dj_identity(&peer.certificate, &peer.device);
+            dj_identity(
+                &pair,
+                settings["catalog_epoch"].as_str().unwrap_or_default(),
+            )
+        });
         // Invalidate startup retries on a new pairing, disconnect or role change.
         self.catalog_generation = std::sync::Arc::new(());
+        self.mirror.scope = scope.clone();
+        if !self.host {
+            self.refresh_metadata(ctx, !resume || scope.is_none());
+        }
         let generation = std::sync::Arc::downgrade(&self.catalog_generation);
         let params = if self.host {
             json!({"host":discovery::name(ctx)})
         } else if self.peer.is_some() {
-            json!({"name":ctx.settings().get()["server_name"].as_str().unwrap_or("Server")})
+            json!({"name":settings["server_name"].as_str().unwrap_or("Server"),"scope":scope,"resume":resume})
         } else {
             json!({})
         };
@@ -421,6 +435,8 @@ impl Server {
         let mut s = ctx.settings().get();
         #[cfg(target_os = "android")]
         mobile_key(&peer, Some(&key))?;
+        s["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
+        s["metadata_policy"] = Value::Null;
         s["peer"] = json!(peer);
         s["server_name"] = v["name"].clone();
         s["admin_set"] = v["admin_set"].clone();
@@ -666,7 +682,8 @@ impl Server {
             {
                 return Err(denied());
             }
-            return ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"params":p["params"],"device":device,"name":name,"ip":peer.ip(),"admin":self.sessions.contains(&device)})).await);
+            let reply=ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"params":p["params"],"device":device,"name":name,"ip":peer.ip(),"admin":self.sessions.contains(&device)})).await)?;
+            return Ok(metadata::conditional(&p, reply));
         }
         if method == "admin_status" {
             if !local {
@@ -698,7 +715,9 @@ impl Server {
                 }
                 Ok(ack)
             } else {
-                self.device_playlists(ctx, Some(&device), &p).await
+                self.device_playlists(ctx, Some(&device), &p)
+                    .await
+                    .map(|v| metadata::conditional(&p, v))
             };
         }
         if method == "backup_audio" {
@@ -715,7 +734,9 @@ impl Server {
             if !self.host || (role.is_some() && !self.registry()?.controller_media(&device)?) {
                 return Err(denied());
             }
-            return podcast_state::handle(ctx, &device, &p).await;
+            return podcast_state::handle(ctx, &device, &p)
+                .await
+                .map(|v| metadata::conditional(&p, v));
         }
         if method == "bookshelf" {
             if !self.host
@@ -755,6 +776,16 @@ impl Server {
                 .unwrap_or_default();
             if hidden.contains(&p["id"]) {
                 return Err(denied());
+            }
+            if p["op"] == "progress" {
+                query["_device_name"] = json!(self.registry()?.device_name(&device)?);
+            }
+            if p["op"] == "list" && p["catalog_api"] == 1 {
+                use sha2::{Digest, Sha256};
+                query["_hidden_hash"] = json!(format!(
+                    "{:x}",
+                    Sha256::digest(identity["hidden"].to_string())
+                ));
             }
             let mut result = ok(ctx.ask("bookshelf", "share", query).await)?;
             if let Some(books) = result["books"].as_array_mut() {
@@ -1125,13 +1156,31 @@ impl Server {
             if self.host {
                 return podcast_state::handle(ctx, "host", &p).await;
             }
-            return self.send(ctx, m, p).await;
+            if p["local_only"] == true {
+                if self.peer.is_none() || self.mirror.scope.is_none() {
+                    return Err(denied());
+                }
+                return self.mirrored(ctx, m, &p).ok_or_else(|| {
+                    ApiError::new(ErrorCode::NotFound, "Profile has not synced yet.")
+                });
+            }
+            let writing = p.get("changes").is_some() || p.get("edits").is_some();
+            let response = self.send(ctx, m, p).await?;
+            if writing {
+                self.refresh_metadata(ctx, false);
+            }
+            return Ok(response);
         }
         if m == "bookshelf" {
             use sha2::{Digest, Sha256};
             let player = caller == "player" && p["op"] == "read";
             if !(player || matches!(&r.origin,Origin::Addon{id} if id.as_str()=="bookshelf")) {
                 return Err(denied());
+            }
+            if self.host && p["op"] == "device_name" {
+                return Ok(
+                    json!({"name":self.registry()?.device_name(p["device"].as_str().ok_or_else(bad)?)?}),
+                );
             }
             // The host already lists its own books locally. It has no second shelf.
             let Some(peer) = self.peer.as_ref().filter(|_| !self.host) else {
@@ -1205,7 +1254,10 @@ impl Server {
             if self.host {
                 return self.device_playlists(ctx, None, &p).await;
             }
-            let mut result = self.send(ctx, m, p).await?;
+            let mut result = match self.mirrored(ctx, m, &p) {
+                Some(v) => v,
+                None => self.send(ctx, m, p).await?,
+            };
             let peer = self.peer.as_ref().ok_or_else(denied)?;
             use sha2::{Digest, Sha256};
             result["source"] = json!(format!("{:x}", Sha256::digest(peer.certificate.as_bytes())));
@@ -1224,6 +1276,9 @@ impl Server {
             if !lan(peer.address.ip()) {
                 return Err(denied());
             }
+            if let Some(reply) = self.mirrored(ctx, m, &p) {
+                return Ok(json!({"reply":reply}));
+            }
             let relink = matches!(
                 p["method"].as_str(),
                 Some("profile_link" | "profile_unlink" | "profile_create")
@@ -1239,8 +1294,11 @@ impl Server {
             if relink && reply["pending"] != true && reply["linked"] != false {
                 let mut cfg = ctx.settings().get();
                 cfg["dj_source"] = Value::Null;
+                cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
                 ctx.settings().set(cfg)?;
-                self.attach_catalog(ctx);
+                self.attach_catalog(ctx, false);
+            } else if !relink {
+                self.refresh_metadata(ctx, false);
             }
             return Ok(json!({"reply":reply}));
         }
@@ -1413,7 +1471,7 @@ impl Server {
             }
             let params: Sync = parse(p)?;
             let offset = params.catalog_offset.ok_or_else(bad)?;
-            let mut reply=self.send(ctx,"sync",json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
+            let mut reply=self.metadata_handshake(ctx,json!({"since":0,"catalog_offset":offset,"catalog_revision":params.catalog_revision,"catalog_digest":params.catalog_digest})).await?;
             return Ok(reply["catalog"].take());
         }
         if caller == "genius" && m == "keys_changed" {
@@ -1515,7 +1573,7 @@ impl Server {
                 self.has_acoustid_key = None;
                 self.poller = None;
                 self.sessions.clear();
-                self.attach_catalog(ctx);
+                self.attach_catalog(ctx, false);
                 let relay_ctx = ctx.clone();
                 tokio::spawn(async move {
                     relay_ctx
@@ -1553,7 +1611,7 @@ impl Server {
                     relay(ctx);
                 }
                 if m != "control" && m != "admin" {
-                    self.attach_catalog(ctx);
+                    self.attach_catalog(ctx, false);
                 }
                 Ok(answer)
             }
@@ -1570,14 +1628,14 @@ impl Server {
                     return Err(denied());
                 }
                 self.admin_status = None;
-                self.attach_catalog(ctx);
+                self.attach_catalog(ctx, false);
                 Ok(result)
             }
             "connect" | "pair_lan" => {
                 let result = self.connect(ctx, p, m == "pair_lan").await?;
                 self.sessions.clear();
                 self.poll(ctx)?;
-                self.attach_catalog(ctx);
+                self.attach_catalog(ctx, false);
                 relay(ctx);
                 Ok(result)
             }
@@ -1596,7 +1654,7 @@ impl Server {
             "upload_song" | "uploads" | "delete_upload" => Err(denied()),
             "allow_companion" if self.host => self.allow(ctx, p),
             "sync" if !self.host => {
-                let result = self.send(ctx, m, p).await?;
+                let result = self.metadata_handshake(ctx, p).await?;
                 let mut config = ctx.settings().get();
                 if result.get("remote").is_some() && config["remote"] != result["remote"] {
                     config["remote"] = result["remote"].clone();
@@ -1724,6 +1782,10 @@ fn dj_identity(source: &str, owner: &str) -> String {
 async fn sync_device(ctx: &Ctx, params: Sync, device: &str) -> Result<Value> {
     let identity = profile_identity(ctx, device, &Value::Null).await?;
     let mut page = sync_for(ctx, params, identity["limits"].clone()).await?;
+    page["metadata_policy"] = json!(dj_identity(
+        device,
+        &json!([identity["profile"], identity["limits"]]).to_string()
+    ));
     page["dj_owner"] = json!(dj_identity(
         device,
         identity["profile"].as_str().unwrap_or("unlinked")
@@ -2052,7 +2114,7 @@ impl Engine for Server {
             self.end_sharing();
         }
         if self.host || self.peer.is_some() {
-            self.attach_catalog(&ctx);
+            self.attach_catalog(&ctx, true);
         }
         self.poll(&ctx)
     }
@@ -2064,6 +2126,7 @@ impl Engine for Server {
     }
     async fn stop(&mut self) {
         self.catalog_generation = std::sync::Arc::new(());
+        self.mirror = Default::default();
         self.media = Default::default();
         #[cfg(not(target_os = "android"))]
         {

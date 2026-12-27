@@ -117,6 +117,7 @@ pub(super) fn read(db: &Connection, c: &Ctx, p: &V, issues_only: bool) -> Result
         }
         book["id"] = json!(id);
         paired::local_status(&mut book, row.get(3).map_err(fail)?);
+        cover::ensure(&mut book);
         books.push(book);
     }
     let mut stmt = db

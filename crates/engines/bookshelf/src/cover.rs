@@ -41,6 +41,32 @@ pub(super) fn folder(path: &Path) -> Option<String> {
         thumbnail(&bytes)
     })
 }
+pub(super) fn ensure(book: &mut serde_json::Value) {
+    use sha2::{Digest, Sha256};
+    if book["cover"].as_str().is_some_and(|s| !s.is_empty()) {
+        return;
+    }
+    let title = book["title"].as_str().unwrap_or("");
+    let color = Sha256::digest(title.as_bytes());
+    let escape = |s: &str| {
+        s.chars()
+            .take(96)
+            .collect::<String>()
+            .replace('%', "%25")
+            .replace('#', "%23")
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let author = escape(&book["author"].as_str().unwrap_or("").to_uppercase());
+    let title = escape(title);
+    book["cover"] = serde_json::json!(format!(
+        r#"data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300"><rect width="200" height="300" fill="rgb({},{},{})"/><text x="12" y="38" fill="white" font-family="serif" font-size="20" font-weight="bold">{title}</text><text x="12" y="282" fill="white" font-size="11">{author}</text></svg>"#,
+        30 + color[0] % 70,
+        35 + color[1] % 70,
+        45 + color[2] % 80
+    ));
+}
 #[cfg(test)]
 mod tests {
     use super::*;

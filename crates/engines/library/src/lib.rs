@@ -321,6 +321,8 @@ pub struct LibraryEngine {
     paired: paired::Paired,
     catalog_preview: Option<String>,
     catalog_denied: bool,
+    catalog_scope: String,
+    active_tracks: Vec<String>,
     generation: u64,
     copy_generation: u64,
     pending: Option<tokio::sync::mpsc::Receiver<paired::Paired>>,
@@ -694,6 +696,17 @@ impl LibraryEngine {
             }
             "publish_catalog" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library") =>
             {
+                if let Some(active) = p.get("active") {
+                    self.active_tracks = parse(active.clone())?;
+                    let changed = self.paired.release(&self.active_tracks);
+                    if !changed.is_empty() {
+                        ctx.announce(
+                            "library.changed",
+                            json!({"changed":changed,"added":[],"removed":[]}),
+                        );
+                    }
+                    return Ok(Value::Null);
+                }
                 if p["generation"] != self.generation {
                     return Ok(Value::Null);
                 }
@@ -711,7 +724,9 @@ impl LibraryEngine {
                     {
                         return Err(ratings::denied());
                     }
-                    let ids = self.paired.patch(parse(rows.clone())?)?;
+                    let ids = self
+                        .paired
+                        .update(parse(rows.clone())?, &self.active_tracks)?;
                     if !ids.is_empty() {
                         ctx.announce(
                             "library.changed",
@@ -739,7 +754,7 @@ impl LibraryEngine {
                             && self.paired.source == source
                             && self.paired.len() == offset
                         {
-                            self.paired.append(parse(rows.clone())?, None)?;
+                            self.paired.append(parse(rows.clone())?)?;
                             // Refresh on page two, then coalesce notifications for large libraries.
                             if offset <= 100 || offset / 1000 != self.paired.len() / 1000 {
                                 ctx.announce(
@@ -841,7 +856,7 @@ impl LibraryEngine {
                 Ok(stats)
             }
             "sync_catalog" => {
-                let (source, result) = match catalog::sync(ctx).await {
+                let (source, result) = match self.sync_now(ctx).await {
                     Err(e) if e.code == ErrorCode::Denied => {
                         // Clear the old view immediately, but retain the watcher when
                         // this device is still paired. A parent may restore its access.
@@ -853,7 +868,7 @@ impl LibraryEngine {
                         self.attach(ctx, json!({}))?;
                         self.catalog_denied = true;
                         if catalog::source(ctx).await.is_ok() {
-                            self.watch_catalog(ctx, name, None);
+                            self.watch_catalog(ctx, name, None, false);
                         }
                         return Err(e);
                     }
@@ -893,10 +908,13 @@ impl LibraryEngine {
                             ctx,
                             remote.name.clone(),
                             Some((remote.source.clone(), result.clone())),
+                            false,
                         );
                     }
                     self.replace_catalog(ctx, remote);
                 }
+                let mut result = result;
+                result.as_object_mut().unwrap().remove("base");
                 Ok(result)
             }
             "cached_catalog" if self.catalog_denied => Err(ApiError::new(
@@ -1756,6 +1774,7 @@ impl Engine for LibraryEngine {
         #[cfg(not(test))]
         data::coordination::set_profile(ctx.data_dir()).map_err(|_| failed())?;
         self.offline = offline::Offline::load(&ctx);
+        self.listen_checkouts(&ctx);
         self.start_books(&ctx).await?;
         self.overrides = tag_policy::Tags::load(&ctx)?;
         self.index.privacy = visibility::Policy::load(&ctx)?;

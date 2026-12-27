@@ -16,7 +16,7 @@ pub(super) struct Changes {
 }
 impl Changes {
     pub(super) fn record(&mut self, row: usize) {
-        if self.rows.len() == 4096 {
+        if self.rows.len() == 100_000 {
             self.rows.pop_front();
         }
         self.serial += 1;
@@ -95,11 +95,20 @@ pub(super) fn congestion(err: &ApiError) -> bool {
 
 // Preserve the immutable paged snapshot and offsets. The overlay is keyed by
 // its original revision, including the exact policy and metadata generation.
-pub(super) fn save_patch(path: &Path, base: &str, rows: &Value) -> Result<(), ApiError> {
+pub(super) fn save_patch(
+    path: &Path,
+    base: &str,
+    next: &str,
+    rows: &Value,
+) -> Result<(), ApiError> {
     let mut db =
         rusqlite::Connection::open(path.with_extension("delta.sqlite3")).map_err(|_| failed())?;
     let tx = db.transaction().map_err(|_| failed())?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS patches(id TEXT PRIMARY KEY,base TEXT NOT NULL,row_json TEXT NOT NULL);").map_err(|_|failed())?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS mirror(scope TEXT, base TEXT, cursor TEXT, total INTEGER);",
+    )
+    .map_err(|_| failed())?;
     let changed: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM (SELECT base FROM patches LIMIT 1) WHERE base<>?1)",
@@ -121,7 +130,38 @@ pub(super) fn save_patch(path: &Path, base: &str, rows: &Value) -> Result<(), Ap
                 .map_err(|_| failed())?;
         }
     }
+    // Keep the resume cursor in the same transaction as the rows it covers.
+    tx.execute("UPDATE mirror SET cursor=?1 WHERE base=?2", [next, base])
+        .map_err(|_| failed())?;
     tx.commit().map_err(|_| failed())
+}
+
+pub(super) fn checkpoint(path: &Path, scope: &str, info: &CatalogSummary) -> Result<(), ApiError> {
+    let mut db =
+        rusqlite::Connection::open(path.with_extension("delta.sqlite3")).map_err(|_| failed())?;
+    let tx = db.transaction().map_err(|_| failed())?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS mirror(scope TEXT, base TEXT, cursor TEXT, total INTEGER);
+        CREATE TABLE IF NOT EXISTS patches(id TEXT PRIMARY KEY,base TEXT NOT NULL,row_json TEXT NOT NULL);
+        DELETE FROM mirror; DELETE FROM patches;").map_err(|_|failed())?;
+    tx.execute(
+        "INSERT INTO mirror VALUES(?1,?2,?2,?3)",
+        rusqlite::params![scope, info.revision, info.total],
+    )
+    .map_err(|_| failed())?;
+    tx.commit().map_err(|_| failed())
+}
+
+pub(super) fn resume(path: &Path, scope: &str) -> Option<(String, String, usize)> {
+    if scope.is_empty() || path.with_extension("blocked").try_exists().unwrap_or(true) {
+        return None;
+    }
+    overlay(path)?
+        .query_row(
+            "SELECT base,cursor,total FROM mirror WHERE scope=?1",
+            [scope],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok()
 }
 
 pub(super) fn overlay(path: &Path) -> Option<rusqlite::Connection> {
@@ -190,14 +230,16 @@ pub(super) fn digest(songs: &[CatalogTrack]) -> Result<String, ApiError> {
     ))
 }
 
+#[cfg(test)]
 pub(super) async fn sync(ctx: &Ctx) -> Result<(String, Value), ApiError> {
-    sync_from(ctx, source(ctx).await?, None).await
+    sync_from(ctx, source(ctx).await?, None, "").await
 }
 
 pub(super) async fn sync_from(
     ctx: &Ctx,
     source: String,
     attachment: Option<(u64, &str)>,
+    scope: &str,
 ) -> Result<(String, Value), ApiError> {
     let dir = ctx.data_dir();
     std::fs::create_dir_all(&dir).map_err(|_| failed())?;
@@ -297,7 +339,9 @@ pub(super) async fn sync_from(
             }
             file.as_file().sync_all().map_err(|_| failed())?;
             drop(old);
-            file.persist(path).map_err(|_| failed())?;
+            std::fs::write(&blocked, []).map_err(|_| ratings::denied())?;
+            file.persist(&path).map_err(|_| failed())?;
+            checkpoint(&path, scope, info)?;
             if let Err(e) = std::fs::remove_file(&blocked)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
@@ -429,6 +473,7 @@ mod tests {
         save_patch(
             &path,
             "viewer-a-m2",
+            "viewer-a-m3",
             &json!([{"id":"song","size":3,"title":"after"}]),
         )
         .unwrap();
@@ -440,6 +485,7 @@ mod tests {
         save_patch(
             &path,
             "viewer-b-m2",
+            "viewer-b-m3",
             &json!([{"id":"song","size":3,"title":"latest"}]),
         )
         .unwrap();

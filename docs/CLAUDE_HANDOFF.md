@@ -2,6 +2,16 @@
 
 Read this with [ENGINE_API.md](ENGINE_API.md) and the linked issues. The decisions below reflect Pedro's latest instructions. Treat prospective features as design guidance. Check the active build's manifest before showing an action.
 
+## Local metadata and issue 360 integration (PR #363, issue #344)
+
+Status is **in development and release blocked**. Preserve the new look. The standalone SQLite experiment did not verify production clients.
+
+- Read authorized song, book, profile, list and podcast metadata from local storage. Sync on pairing and subsequent authenticated handshakes. Opening a screen must not require another download. Show the last successful catalog during temporary outages. A denied or revoked pairing must remove access, including after restart.
+- Fetch media only for playback, explicit offline use or the approved player buffer. Heavy DJ analysis belongs to the selected playlist, smart list or crate. Retain that scope only when pinned offline. Apply ordinary edits after active playback releases a record. Revocation takes priority.
+- Bookshelf keeps local books distinct from server-only results. Use `server_list {offset,limit,query}`, the returned `total`, `next`, and `syncing`, and `bookshelf.changed`. A loading first sync is different from an empty shelf. Use `here` for location and `last_device` plus `last_played` for progress. Preserve the stream and download actions in the server strip.
+- Test the real engine paths with 50,000 physical generated WAV files and 50,000 book records in temporary profiles. Verify offline restart, search under 200 ms, ordered lists including repeats, changed records only, checked-out edits, interruption recovery, revocation, no unauthorized profile data, paired streaming and downloads. Validate on desktop and Android before signing. Browser mocks do not certify this.
+- Still require proof of cross-engine delta delivery, add-on permissions, device timing and the complete issue 360 audit. Keep the previous release available until acceptance passes.
+
 ## Household profiles in development (#301 and #303)
 
 These controls are being tested before signing. Refresh the profile list after each change. Never ask the phone to assert its device ID, role or admin status.

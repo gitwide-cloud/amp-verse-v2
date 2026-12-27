@@ -95,6 +95,7 @@ impl Engine for Proxy {
                 (engine.as_str(), r.method.as_str()),
                 ("player", "set_position" | "read_track")
                     | ("library", "folders" | "organize_sources")
+                    | ("server", "sync_catalog" | "invalidate_catalog")
             )
         {
             return Outcome::error(ErrorCode::Denied, "Access to Bookshelf was denied.");
@@ -269,11 +270,12 @@ async fn connect(
             manifest
                 .methods
                 .retain(|m| !matches!(m.name.as_str(), "share" | "organize_transfer"));
-            for spec in manifest
-                .methods
-                .iter_mut()
-                .filter(|m| matches!(m.name.as_str(), "read_track" | "organize_sources"))
-            {
+            for spec in manifest.methods.iter_mut().filter(|m| {
+                matches!(
+                    m.name.as_str(),
+                    "read_track" | "organize_sources" | "sync_catalog" | "invalidate_catalog"
+                )
+            }) {
                 spec.allowed = vec![OriginKind::Engine];
             }
         }

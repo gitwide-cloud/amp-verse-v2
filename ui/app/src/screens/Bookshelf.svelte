@@ -17,7 +17,7 @@
   type Kind = 'audiobook' | 'training' | 'speech' | 'tts'
   type Script = 'none' | 'queued' | 'running' | 'done' | 'aligned' | 'failed'
   interface Book {
-    offline?: 'none' | 'downloading' | 'done' | 'failed', size?: number
+    here?: boolean, offline?: 'none' | 'downloading' | 'done' | 'failed', size?: number
     /** Issue 360: where and when it was last played, e.g. "Pixel" and a Unix time (Bookshelf engine, see the Codex spec). */
     last_device?: string | null,
     id: string, title: string, author: string | null, narrator: string | null, series: string | null, series_index: number | null,
@@ -68,17 +68,30 @@
 
   // Books on your AMP Verse server (issue 209): stream them, or download them to this device for offline.
   interface ServerBook extends Book { offline: 'none' | 'downloading' | 'done' | 'failed', size?: number, got?: number }
-  let server = $state<{ name: string, books: ServerBook[] } | null>(null)
+  interface ShelfPage { name: string, books: ServerBook[], total?: number, next?: number | null, syncing?: boolean }
+  let server = $state<ShelfPage | null>(null)
+  let serverRequest = 0
+  let loadingMore = $state(false)
+  let pollShelf: ReturnType<typeof setTimeout> | undefined
+  function serverPage(offset: number, search = query.trim(), kind: string = filter) {
+    return call<ShelfPage | null>('bookshelf', 'server_list', { offset, limit: PAGE, query: search, kind, exclude_local: true })
+  }
   let serverState: 'none' | 'loading' | 'ready' | 'unpaired' | 'soon' | 'lost' = $state('none')
   let serverWhy = $state('')
-  async function loadServer() {
-    serverState = 'loading'
+  function loadServer() { return readServer(0) }
+  async function readServer(offset: number) {
+    const request = ++serverRequest
+    clearTimeout(pollShelf)
+    loadingMore = offset > 0
+    if (!server) serverState = 'loading'
     try {
-      const r = await call<{ name: string, books: ServerBook[] } | null>('bookshelf', 'server_list', {})
+      const r = await serverPage(offset)
+      if (request !== serverRequest || stopped) return
       if (!r) {
         server = null
         // A standalone server already shows its own shelf locally.
         const status = await call<{ host: boolean, paired: boolean }>('server', 'remote_status', {})
+        if (request !== serverRequest || stopped) return
         if (status.host) serverState = 'none'
         else if (!status.paired) serverState = 'unpaired'
         else {
@@ -87,15 +100,26 @@
         }
         return
       }
-      server = r; serverState = 'ready'
+      if (r.syncing) pollShelf = setTimeout(loadServer, 2000)
+      if (offset && server) {
+        const seen = new Set(server.books.map(b => b.id))
+        r.books = [...server.books, ...r.books.filter(b => !seen.has(b.id))]
+      }
+      server = r
+      serverState = r.syncing && !r.books.length ? 'loading' : 'ready'
     } catch (e) {
+      if (request !== serverRequest || stopped) return
       server = null
       serverWhy = e instanceof Error && e.message ? e.message : ''
       if (e instanceof EngineError && e.code === 'denied' && serverWhy.includes('library.read')) {
         serverWhy = 'In Manage add-ons, open Bookshelf and turn on Read your music library.'
       }
       serverState = e instanceof EngineError && e.code === 'not_implemented' ? 'soon' : 'lost'
-    }
+    } finally { if (request === serverRequest) loadingMore = false }
+  }
+  async function moreServerBooks() {
+    if (server && serverShown.length <= serverVisible && server.next != null) await readServer(server.next)
+    serverVisible += PAGE
   }
   const localIds = $derived(new Set(books.map(b => b.id)))
   const serverNew = $derived(server ? server.books.filter(b => !b.locked && !localIds.has(b.id)) : [])
@@ -103,7 +127,23 @@
     try { await call('bookshelf', 'download', { id: b.id }); setOffline(b.id, { offline: 'downloading', got: 0 }) }
     catch (e) { note = notYet(e) ? soon('Downloading books for offline') : (e as Error).message }
   }
-  async function downloadAll() { for (const b of serverNew.filter(x => x.offline === 'none' || x.offline === 'failed')) await download(b) }
+  async function downloadAll() {
+    const batch = [...serverNew]
+    let next = server?.next
+    const request = serverRequest
+    try {
+      while (next != null) {
+        const r = await serverPage(next)
+        if (!r || stopped || request !== serverRequest || (r.next != null && r.next <= next)) return
+        batch.push(...r.books)
+        next = r.next
+      }
+      for (const b of batch) {
+        if (stopped || request !== serverRequest) break
+        if (!localIds.has(b.id) && !b.locked && (b.offline === 'none' || b.offline === 'failed')) await download(b)
+      }
+    } catch (e) { note = (e as Error).message }
+  }
   async function streamBook(b: ServerBook) {
     try { await call('bookshelf', 'play', { id: b.id, from_server: true }) }
     catch (e) { note = notYet(e) ? soon('Playing books from your server') : (e as Error).message }
@@ -226,6 +266,10 @@
   onMount(() => {
     void load(); void loadJobs(); void loadServer()
     const stop = listen(['bookshelf.progress', 'bookshelf.changed', 'bookshelf.scan', 'bookshelf.job', 'bookshelf.download'], ev => {
+      if (ev.topic === 'bookshelf.changed' && (ev.data as { catalog?: boolean })?.catalog) {
+        void loadServer()
+        return
+      }
       if (ev.topic === 'bookshelf.download') {
         const d = ev.data as { id: string, state: ServerBook['offline'], got?: number, size?: number }
         setOffline(d.id, { offline: d.state, got: d.got, size: d.size ?? server?.books.find(b => b.id === d.id)?.size })
@@ -247,7 +291,7 @@
       reloadSoon()
       if (openId && (!d.id || d.id === openId)) void openBook(openId)
     })
-    return () => { stopped = true; stop(); if (reloadTimer) clearTimeout(reloadTimer) }
+    return () => { stopped = true; clearTimeout(pollShelf); stop(); if (reloadTimer) clearTimeout(reloadTimer) }
   })
 
   // Search: titles here, and inside transcripts and notes once the engine can.
@@ -278,6 +322,16 @@
   const PAGE = 80
   let visible = $state(PAGE)
   let serverVisible = $state(PAGE)
+  let previousSearch = 'all:'
+  $effect(() => {
+    const search = filter + ':' + query.trim()
+    if (previousSearch === search) return
+    previousSearch = search
+    ++serverRequest
+    clearTimeout(pollShelf)
+    const t = setTimeout(loadServer, 120)
+    return () => clearTimeout(t)
+  })
   $effect(() => {
     query; filter; openSeries; sort; grouped
     visible = PAGE
@@ -285,7 +339,7 @@
   })
   const shown = $derived(openSeries ? seriesBooks.map(b => ({ kind: 'book' as const, book: b })) : cards)
   const serverShown = $derived(ordered(serverNew.filter(b => filter === 'all' || (filter === 'finished' ? b.finished : b.kind === filter))
-    .filter(b => !query.trim() || b.title.toLowerCase().includes(query.trim().toLowerCase()))))
+    .filter(b => !query.trim() || [b.title, b.author, b.narrator, b.series].some(v => v?.toLowerCase().includes(query.trim().toLowerCase())))))
   const reading = $derived(books.filter(b => !b.finished && b.position > 30 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
   $effect(() => {
     const q = query.trim()
@@ -309,7 +363,7 @@
     if (bstatus === 'done' && !b.finished) return false
     if (bstatus === 'going' && (b.finished || b.position <= 30)) return false
     if (bstatus === 'new' && (b.finished || b.position > 30)) return false
-    if (bwhere === 'here' && android && b.offline !== 'done') return false
+    if (bwhere === 'here' && !b.here) return false
     return true
   }))
   let serverOpen = $state(false)
@@ -587,7 +641,7 @@
               <button class="sbtn" aria-label="Download {b.title}" disabled={b.offline === 'downloading' || b.offline === 'done'} onclick={() => download(b)}>{b.offline === 'done' ? '✓' : '↓'}</button>
             </div>
           {/each}
-          <button class="link sall" aria-expanded={serverOpen} onclick={() => (serverOpen = !serverOpen)}>{serverOpen ? 'Hide' : `See all ${serverNew.length.toLocaleString()} ›`}</button>
+          <button class="link sall" aria-expanded={serverOpen} onclick={() => (serverOpen = !serverOpen)}>{serverOpen ? 'Hide' : `See all ${(server.total ?? serverNew.length).toLocaleString()} ›`}</button>
           {#if serverNew.some(b => b.offline === 'none' || b.offline === 'failed') && serverOpen}<button class="amp-btn small" onclick={downloadAll}>Download all</button>{/if}
         </div>
         {#if serverOpen}
@@ -611,8 +665,8 @@
           {/each}
         </ul>
         {/if}
-        {#if serverShown.length > serverVisible}
-          <button class="amp-btn small" onclick={() => serverVisible += PAGE}>Show more server books</button>
+        {#if serverShown.length > serverVisible || server.next != null}
+          <button class="amp-btn small" disabled={loadingMore} onclick={moreServerBooks}>Show more server books</button>
         {/if}
       </section>
     {:else if serverState === 'loading'}

@@ -1,0 +1,357 @@
+//! Client metadata only. The server re-authorizes every conditional read.
+use super::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::sync::{Arc, Weak};
+
+#[derive(Default)]
+pub(super) struct Mirror {
+    scope: Option<String>,
+    job: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.abort();
+        }
+    }
+}
+
+fn db(dir: &std::path::Path) -> rusqlite::Result<Connection> {
+    let db = Connection::open(dir.join("metadata.sqlite3"))?;
+    db.execute_batch("PRAGMA secure_delete=ON;
+        CREATE TABLE IF NOT EXISTS catalog(scope TEXT,query TEXT,data TEXT NOT NULL,PRIMARY KEY(scope,query));")?;
+    Ok(db)
+}
+
+fn query(method: &str, p: &Value) -> Option<String> {
+    let key = match method {
+        "profile_call" if p["method"] == "profiles" => json!(["profiles"]),
+        "profile_call" if p["method"] == "share_items" => {
+            json!(["shares", p["params"]["from_profile"].as_str()?])
+        }
+        "podcast_state"
+            if p.as_object()?
+                .keys()
+                .all(|k| matches!(k.as_str(), "as_profile" | "local_only")) =>
+        {
+            json!(["podcasts", p["as_profile"]])
+        }
+        "device_playlists" if p["limit"] == 200 => json!([
+            "page",
+            p["from_profile"].as_str()?,
+            p["device"].as_str()?,
+            p["id"].as_str()?,
+            p["offset"].as_u64()?
+        ]),
+        _ => return None,
+    };
+    Some(key.to_string())
+}
+
+fn read(dir: &std::path::Path, scope: &str, key: &str) -> Option<Value> {
+    let text: String = db(dir)
+        .ok()?
+        .query_row(
+            "SELECT data FROM catalog WHERE scope=? AND query=?",
+            params![scope, key],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()??;
+    serde_json::from_str(&text).ok()
+}
+
+pub(super) fn conditional(p: &Value, answer: Value) -> Value {
+    if let Some(expected) = p["_catalog_digest"].as_str()
+        && expected == dj_identity("metadata-1", &answer.to_string())
+    {
+        return json!({"_unchanged":true});
+    }
+    answer
+}
+
+fn merge_progress(mut old: Value, mut delta: Value) -> Result<Value> {
+    if old["owner"] != delta["owner"]
+        || delta["revision"].as_u64().ok_or_else(bad)? < old["revision"].as_u64().ok_or_else(bad)?
+    {
+        return Err(denied());
+    }
+    for field in ["progress", "feeds", "saves", "notes"] {
+        if let Some(map) = delta[field].as_object() {
+            for (key, value) in map {
+                old[field][key] = value.clone();
+            }
+        }
+    }
+    old["revision"] = delta["revision"].take();
+    Ok(old)
+}
+
+struct Fetch {
+    ctx: Ctx,
+    peer: Peer,
+    key: SigningKey,
+    scope: String,
+    generation: Weak<()>,
+    rows: std::collections::BTreeMap<String, Value>,
+}
+
+impl Fetch {
+    async fn get(&mut self, method: &str, mut p: Value) -> Result<Value> {
+        self.generation.upgrade().ok_or_else(denied)?;
+        let key = query(method, &p).ok_or_else(bad)?;
+        let old = read(&self.ctx.data_dir(), &self.scope, &key);
+        if method == "podcast_state"
+            && let Some(v) = &old
+            && v["revision"].is_u64()
+        {
+            p["since"] = v["revision"].clone();
+            p["expected_owner"] = v["owner"].clone();
+        } else if let Some(v) = &old {
+            p["_catalog_digest"] = json!(dj_identity("metadata-1", &v.to_string()));
+        }
+        let packet = auth::sign(&self.key, &self.peer.device, method, p, now());
+        let value = transport::send(self.peer.address, &self.peer.certificate, packet).await?;
+        let value = if method == "podcast_state" && value["delta"] == true {
+            merge_progress(old.ok_or_else(failed)?, value)?
+        } else if value["_unchanged"] == true {
+            old.ok_or_else(failed)?
+        } else {
+            value
+        };
+        self.rows.insert(key, value.clone());
+        Ok(value)
+    }
+
+    async fn podcast(&mut self, owner: Value) -> Result<()> {
+        match self.get("podcast_state", json!({"as_profile":owner})).await {
+            Ok(_) => Ok(()),
+            Err(e)
+                if matches!(
+                    e.code,
+                    ErrorCode::Denied
+                        | ErrorCode::NotInstalled
+                        | ErrorCode::NotImplemented
+                        | ErrorCode::NotFound
+                ) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+    async fn collect(&mut self) -> Result<()> {
+        let profiles = self
+            .get("profile_call", json!({"method":"profiles","params":{}}))
+            .await?;
+        self.podcast(Value::Null).await?;
+        for profile in profiles.as_array().ok_or_else(failed)? {
+            let owner = profile["id"].as_str().ok_or_else(failed)?;
+            if profile["can_view"] == true && profile["me"] != true {
+                self.podcast(json!(owner)).await?;
+            }
+            let items = match self
+                .get(
+                    "profile_call",
+                    json!({"method":"share_items","params":{"from_profile":owner}}),
+                )
+                .await
+            {
+                Err(e) if e.code == ErrorCode::Denied => continue,
+                other => other?,
+            };
+            for item in items.as_array().ok_or_else(failed)? {
+                if item["can_copy"] != true
+                    || !matches!(item["kind"].as_str(), Some("playlist" | "crate"))
+                {
+                    continue;
+                }
+                let Some((device, id)) = item["id"].as_str().and_then(|s| s.split_once(':')) else {
+                    continue;
+                };
+                let mut offset = 0;
+                let mut stamp = None;
+                loop {
+                    let p = json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200});
+                    let page = match self.get("device_playlists", p).await {
+                        Err(e) if matches!(e.code, ErrorCode::Denied | ErrorCode::NotFound) => {
+                            break;
+                        }
+                        other => other?,
+                    };
+                    let total = page["total"]
+                        .as_u64()
+                        .filter(|n| *n <= 100000)
+                        .ok_or_else(failed)?;
+                    let count = page["song_ids"].as_array().ok_or_else(failed)?.len() as u64;
+                    let next = (total, page["revision"].clone());
+                    if stamp.as_ref().is_some_and(|v| v != &next)
+                        || page["device"] != device
+                        || page["id"] != id
+                        || count > 200
+                        || offset + count > total
+                    {
+                        return Err(failed());
+                    }
+                    stamp = Some(next);
+                    offset += count;
+                    if offset == total {
+                        break;
+                    }
+                    if count == 0 {
+                        return Err(failed());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn publish(
+    dir: &std::path::Path,
+    scope: &str,
+    rows: &std::collections::BTreeMap<String, Value>,
+) -> rusqlite::Result<()> {
+    let mut db = db(dir)?;
+    let tx = db.transaction()?;
+    tx.execute_batch("CREATE TEMP TABLE visible(query TEXT PRIMARY KEY);")?;
+    for (k, v) in rows {
+        tx.execute("INSERT INTO visible VALUES(?)", [k])?;
+        tx.execute("INSERT INTO catalog VALUES(?,?,?) ON CONFLICT(scope,query) DO UPDATE SET data=excluded.data WHERE data<>excluded.data",params![scope,k,v.to_string()])?;
+    }
+    tx.execute(
+        "DELETE FROM catalog WHERE scope<>? OR query NOT IN (SELECT query FROM visible)",
+        [scope],
+    )?;
+    tx.commit()
+}
+
+impl Server {
+    pub(super) async fn metadata_handshake(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
+        let first = p["catalog_offset"].as_u64().unwrap_or(0) == 0;
+        let result = match self.send(ctx, "sync", p).await {
+            Err(e) if e.code == ErrorCode::Denied => {
+                let mut cfg = ctx.settings().get();
+                cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
+                self.mirror.scope = None;
+                self.refresh_metadata(ctx, true);
+                ctx.settings().set(cfg)?;
+                return Err(e);
+            }
+            other => other?,
+        };
+        let mut cfg = ctx.settings().get();
+        let policy = result.get("metadata_policy").unwrap_or(&result["dj_owner"]);
+        let changed = cfg["metadata_policy"].is_string() && cfg["metadata_policy"] != *policy;
+        if cfg["metadata_policy"] != *policy || self.mirror.scope.is_none() {
+            cfg["metadata_policy"] = policy.clone();
+            if changed {
+                cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
+            }
+            ctx.settings().set(cfg)?;
+        }
+        if changed || self.mirror.scope.is_none() {
+            self.attach_catalog(ctx, false);
+        } else if first {
+            self.refresh_metadata(ctx, false);
+        }
+        Ok(result)
+    }
+    pub(super) fn mirrored(&self, ctx: &Ctx, m: &str, p: &Value) -> Option<Value> {
+        read(
+            &ctx.data_dir(),
+            self.mirror.scope.as_deref()?,
+            &query(m, p)?,
+        )
+    }
+    pub(super) fn refresh_metadata(&mut self, ctx: &Ctx, reset: bool) {
+        if let Some(old) = self.mirror.job.take() {
+            if !reset && !old.is_finished() {
+                self.mirror.job = Some(old);
+                return;
+            }
+            old.abort();
+        }
+        let generation = Arc::downgrade(&self.catalog_generation);
+        let scope = self.mirror.scope.clone();
+        let ctx = ctx.clone();
+        let auth = self.peer.clone().zip(self.key.clone());
+        let fetch = scope.clone().zip(auth);
+        if reset {
+            let _ = db(&ctx.data_dir()).and_then(|db| db.execute("DELETE FROM catalog", []));
+        }
+        self.mirror.job = Some(tokio::spawn(async move {
+            if reset {
+                ctx.ask("bookshelf", "invalidate_catalog", json!({})).await;
+            }
+            let Some((scope, (peer, key))) = fetch else {
+                return;
+            };
+            if generation.upgrade().is_none() {
+                return;
+            }
+            ctx.ask("bookshelf", "sync_catalog", json!({"profile":scope}))
+                .await;
+            if !lan(peer.address.ip()) {
+                return;
+            }
+            let mut task = Fetch {
+                ctx,
+                peer,
+                key,
+                scope,
+                generation,
+                rows: Default::default(),
+            };
+            let result = task.collect().await;
+            if task.generation.upgrade().is_none() {
+                return;
+            }
+            match result {
+                Ok(()) => {
+                    let _ = publish(&task.ctx.data_dir(), &task.scope, &task.rows);
+                }
+                Err(e) if e.code == ErrorCode::Denied => {
+                    let _ = publish(&task.ctx.data_dir(), &task.scope, &Default::default());
+                }
+                _ => {}
+            }
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn snapshot_is_scoped_ordered_and_purges_hidden_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = json!({"from_profile":"dad","device":"pc","id":"mix","offset":0,"limit":200});
+        let page = query("device_playlists", &params).unwrap();
+        let row = json!({"song_ids":["b","a","b"],"revision":"1"});
+        let rows = [(page.clone(), row.clone())].into_iter().collect();
+        publish(dir.path(), "a", &rows).unwrap();
+        assert_eq!(read(dir.path(), "a", &page), Some(row.clone()));
+        assert!(read(dir.path(), "b", &page).is_none());
+        let digest = json!({"_catalog_digest":dj_identity("metadata-1",&row.to_string())});
+        assert_eq!(conditional(&digest, row), json!({"_unchanged":true}));
+        assert_eq!(conditional(&digest, json!([])), json!([]));
+        publish(dir.path(), "a", &Default::default()).unwrap();
+        assert!(read(dir.path(), "a", &page).is_none());
+        assert!(query("profile_call", &json!({"method":"profile_link"})).is_none());
+    }
+
+    #[test]
+    fn podcast_changes_cannot_cross_owners_or_roll_back() {
+        let old = json!({"owner":"a","revision":4,"progress":{"one":10,"two":7}});
+        let mut delta = json!({"owner":"b","revision":5,"progress":{"two":13}});
+        assert!(merge_progress(old.clone(), delta.clone()).is_err());
+        delta["owner"] = json!("a");
+        let updated = merge_progress(old, delta.clone()).unwrap();
+        assert_eq!(updated["progress"], json!({"one":10,"two":13}));
+        delta["revision"] = json!(3);
+        assert!(merge_progress(updated, delta).is_err());
+    }
+}

@@ -277,7 +277,7 @@ pub struct ShareCatalog {
     pub revision: Option<String>,
     pub offset: usize,
 }
-#[derive(Deserialize, Serialize, TS)]
+#[derive(Clone, Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

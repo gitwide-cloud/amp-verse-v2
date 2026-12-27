@@ -1827,7 +1827,7 @@ async fn catalog_attach_retries_startup_and_cancels_stale_generation() {
     let fake = std::sync::Arc::new(FakeCore::default());
     let ctx = fake.ctx("server".parse().unwrap(), temp.path().into());
     let mut server = Server::new(false);
-    server.attach_catalog(&ctx);
+    server.attach_catalog(&ctx, false);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while fake.calls.lock().unwrap().len() < 2 {
             tokio::task::yield_now().await;
@@ -1840,7 +1840,7 @@ async fn catalog_attach_retries_startup_and_cancels_stale_generation() {
         Outcome::error(ErrorCode::Denied, "Denied."),
     );
     let count = fake.calls.lock().unwrap().len();
-    server.attach_catalog(&ctx);
+    server.attach_catalog(&ctx, false);
     tokio::time::sleep(std::time::Duration::from_millis(750)).await;
     assert_eq!(fake.calls.lock().unwrap().len(), count + 1);
 }
