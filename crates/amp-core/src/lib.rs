@@ -502,7 +502,10 @@ impl Core {
         modules
     }
     fn builtin(&self, req: Request) -> Outcome {
-        if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()!="server") {
+        if matches!(&req.origin, Origin::Engine { engine }
+            if engine.as_str() != "server"
+                && !(engine.as_str() == "library" && req.method == "manifest"))
+        {
             return Outcome::error(ErrorCode::Denied, "Access was denied.");
         }
         let p = req.params;
@@ -731,6 +734,19 @@ async fn setup_upgrade_and_local_authority() {
         origin: Origin::LocalUi,
     };
     let server = Core::with_edition(dir.path().to_path_buf(), Edition::Server).unwrap();
+    let library = Origin::Engine {
+        engine: "library".parse().unwrap(),
+    };
+    for (method, allowed) in [
+        ("manifest", true),
+        ("settings.get", false),
+        ("settings.set", false),
+    ] {
+        let mut request = status(method);
+        request.origin = library.clone();
+        let result = server.request(request, library.clone()).await.outcome;
+        assert_eq!(matches!(result, Outcome::Ok(_)), allowed, "{method}");
+    }
     let get = || server.request(status("setup_status"), Origin::LocalUi);
     let ready = Outcome::Ok(json!({"done":true}));
     let incomplete = Outcome::Ok(json!({"done":false}));
