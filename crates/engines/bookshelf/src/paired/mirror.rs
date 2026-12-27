@@ -5,11 +5,12 @@ pub(super) fn install(db: &Connection) -> R<()> {
     db.execute_batch("
     CREATE TABLE IF NOT EXISTS shelf_access(id INTEGER PRIMARY KEY,generation INTEGER);
     INSERT OR IGNORE INTO shelf_access VALUES(1,0);
+    CREATE TABLE IF NOT EXISTS shelf_authority(id INTEGER PRIMARY KEY, token TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS shelf_epoch(id INTEGER PRIMARY KEY, salt TEXT);
     INSERT OR IGNORE INTO shelf_epoch VALUES(1,hex(randomblob(16)));
     CREATE TABLE IF NOT EXISTS shelf_revision(
         rev INTEGER PRIMARY KEY AUTOINCREMENT, peer TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(peer,id));
-    CREATE INDEX IF NOT EXISTS shelf_revision_peer ON shelf_revision(peer,rev);
+
     CREATE INDEX IF NOT EXISTS shelf_revision_id ON shelf_revision(id);
     INSERT OR IGNORE INTO shelf_revision(peer,id) SELECT '',id FROM books
         WHERE NOT EXISTS (SELECT 1 FROM shelf_revision);
@@ -32,8 +33,13 @@ pub(super) fn install(db: &Connection) -> R<()> {
         INSERT INTO shelf_revision(peer,id) VALUES(NEW.peer,NEW.id);
     END;
     CREATE TABLE IF NOT EXISTS shelf_mirror(id TEXT PRIMARY KEY, data TEXT NOT NULL, search TEXT NOT NULL,kind TEXT NOT NULL,finished INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS shelf_mirror_token ON shelf_mirror(json_extract(data,'$._token'));
     CREATE INDEX IF NOT EXISTS shelf_mirror_search ON shelf_mirror(search,id,kind,finished);
     CREATE TABLE IF NOT EXISTS shelf_checkpoint(singleton INTEGER PRIMARY KEY,source TEXT,name TEXT,scope TEXT,cursor INTEGER,profile TEXT);
+    CREATE TEMP VIEW IF NOT EXISTS shelf_revoked AS
+      SELECT s.id FROM shelf_peers s WHERE json_extract(s.state,'$.offline')='done'
+      AND NOT EXISTS(SELECT 1 FROM shelf_mirror m JOIN shelf_checkpoint c ON c.source=s.peer
+        WHERE m.id=s.id AND json_extract(s.state,'$.owner') IS json_extract(m.data,'$.owner'));
     ").map_err(fail)
 }
 
@@ -53,7 +59,7 @@ pub(super) fn changes(db: &Connection, p: &V, peer: &str, view: Option<&str>) ->
         0
     };
     // Read both global book edits and this listener's progress in revision order.
-    let mut q=db.prepare_cached("SELECT rev,id FROM shelf_revision WHERE peer IN ('',?) AND rev>? ORDER BY rev LIMIT 257").map_err(fail)?;
+    let mut q=db.prepare_cached("SELECT rev,id FROM shelf_revision NOT INDEXED WHERE peer IN ('',?) AND rev>? ORDER BY rev LIMIT 257").map_err(fail)?;
     let rows = q
         .query_map((peer, since), |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
@@ -74,12 +80,15 @@ pub(super) fn changes(db: &Connection, p: &V, peer: &str, view: Option<&str>) ->
         if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
         }
+        // A removal must not disclose a hidden book's raw ID.
+        let token = || format!("{:x}", Sha256::digest(format!("{epoch}:{peer}:{key}")));
         if let Some(mut book) = shared_row(db, &key, p, peer, view)? {
+            book["_token"] = json!(token());
             book["cover"] = V::Null;
             size += serde_json::to_vec(&book).map_err(fail)?.len();
             books.push(book);
-        } else if p["scope"] == scope {
-            removed.push(key);
+        } else if p["scope"] == scope && p["initial"] != true {
+            removed.push(token());
         }
     }
     Ok(
@@ -94,6 +103,7 @@ pub(super) struct Pull {
     pub cursor: i64,
     generation: i64,
     first: bool,
+    initial: bool,
     profile: String,
 }
 fn generation(db: &Connection) -> R<i64> {
@@ -131,11 +141,12 @@ impl Pull {
             .map_err(fail)?
             .unwrap_or_default();
         state.first = true;
+        state.initial = state.source.is_empty();
         state.generation = generation(db)?;
         Ok(state)
     }
     pub fn request(&self, offset: u64) -> V {
-        json!({"op":"list","catalog_api":1,"offset":offset,"scope":self.scope,"cursor":self.cursor})
+        json!({"op":"list","catalog_api":1,"offset":offset,"scope":self.scope,"cursor":self.cursor,"initial":self.initial})
     }
     pub fn accept(&mut self, db: &Connection, page: &V, source: &str) -> R<()> {
         let scope = page["scope"].as_str().unwrap_or("");
@@ -149,6 +160,7 @@ impl Pull {
                 clear(db)?;
                 self.generation += 1;
             }
+            self.initial = true;
             self.cursor = 0;
             self.source = source.into();
             self.scope = scope.into();
@@ -164,7 +176,7 @@ impl Pull {
         }
         if let Some(keys) = page["removed"].as_array() {
             let mut del = db
-                .prepare_cached("INSERT OR REPLACE INTO incoming(id) VALUES(?)")
+                .prepare_cached("INSERT OR REPLACE INTO incoming(id) SELECT id FROM shelf_mirror WHERE json_extract(data,'$._token')=?1 UNION SELECT id FROM incoming WHERE json_extract(data,'$._token')=?1")
                 .map_err(fail)?;
             for key in keys {
                 del.execute([key.as_str().ok_or_else(bad)?]).map_err(fail)?;
@@ -202,7 +214,15 @@ impl Pull {
         tx.commit().map_err(fail)
     }
 }
-pub(super) fn contains(db: &Connection, key: &str) -> bool {
+pub(crate) fn revoked(db: &Connection, key: &str) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM shelf_revoked WHERE id=?)",
+        [key],
+        |r| r.get(0),
+    )
+    .unwrap_or(true)
+}
+pub(crate) fn contains(db: &Connection, key: &str) -> bool {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM shelf_mirror WHERE id=?)",
         [key],
@@ -236,7 +256,7 @@ pub(super) fn read(db: &Connection, p: &V) -> R<V> {
     const FILTER: &str = "FROM shelf_mirror INDEXED BY shelf_mirror_search
         WHERE (?1='' OR instr(search,?1)>0)
           AND (?2='all' OR kind=?2 OR (?2='finished' AND finished=1))
-          AND (NOT ?3 OR id NOT IN (SELECT id FROM books))";
+          AND (NOT ?3 OR id NOT IN (SELECT id FROM books EXCEPT SELECT id FROM shelf_revoked))";
     let total: i64 = db
         .prepare_cached(&format!("SELECT count(*) {FILTER}"))
         .map_err(fail)?
@@ -255,6 +275,7 @@ pub(super) fn read(db: &Connection, p: &V) -> R<V> {
         .map_err(fail)?
     {
         let mut b: V = serde_json::from_str(&row.map_err(fail)?).map_err(fail)?;
+        b.as_object_mut().ok_or_else(bad)?.remove("_token");
         let state = read_state(db, &src, id(&b)?)?;
         let same_owner = state.get("owner").is_none() || state["owner"] == b["owner"];
         let offline = if same_owner {
@@ -269,10 +290,10 @@ pub(super) fn read(db: &Connection, p: &V) -> R<V> {
             0
         });
         b["here"] = json!(offline == "done");
-        if same_owner && let Some(change) = state["pending"].as_object() {
-            b["position"] = change["position"].clone();
-            b["last_played"] = change["updated"].clone();
-            b["finished"] = change["finished"].clone();
+        if same_owner && state["pending"].is_object() {
+            b["position"] = state["pending"]["position"].clone();
+            b["last_played"] = state["pending"]["updated"].clone();
+            b["finished"] = state["pending"]["finished"].clone();
         }
         cover::ensure(&mut b);
         books.push(b);

@@ -1,6 +1,6 @@
 use super::*;
 use std::{fs, sync::Arc, time::Instant};
-#[path="mirror_tests.rs"]
+#[path = "mirror_tests.rs"]
 mod mirror_tests;
 
 pub(super) fn tone(hz: f64) -> Vec<u8> {

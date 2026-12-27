@@ -111,6 +111,18 @@
       "callers": []
     },
     {
+      "name": "set_note",
+      "params": { "type": "object" },
+      "reply": {},
+      "callers": []
+    },
+    {
+      "name": "set_saved",
+      "params": { "type": "object" },
+      "reply": {},
+      "callers": []
+    },
+    {
       "name": "set_progress",
       "params": {
         "type": "object"

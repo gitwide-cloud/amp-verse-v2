@@ -68,7 +68,51 @@ pub(super) fn conditional(p: &Value, answer: Value) -> Value {
     {
         return json!({"_unchanged":true});
     }
+    // Only compare the already-authorized projection. No hidden IDs enter the response.
+    if let (Some(hashes), Some(rows)) = (p["_known"].as_array(), answer.as_array())
+        && hashes.len() <= 2048
+        && rows.len() <= 2048
+    {
+        let known: std::collections::BTreeMap<_, _> = hashes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| h.as_str().map(|h| (h, i)))
+            .collect();
+        let patch = rows
+            .iter()
+            .map(|row| {
+                let hash = dj_identity("row-1", &row.to_string());
+                known
+                    .get(hash.as_str())
+                    .map_or_else(|| row.clone(), |i| json!(i))
+            })
+            .collect::<Vec<_>>();
+        return json!({"_rows":patch});
+    }
     answer
+}
+
+fn restore_rows(old: &Value, patch: &Value) -> Result<Value> {
+    let previous = old.as_array().ok_or_else(bad)?;
+    let mut rows = Vec::new();
+    for v in patch
+        .as_array()
+        .filter(|a| a.len() <= 2048)
+        .ok_or_else(bad)?
+    {
+        let row = if let Some(i) = v.as_u64() {
+            previous
+                .get(usize::try_from(i).map_err(|_| bad())?)
+                .ok_or_else(bad)?
+        } else {
+            v
+        };
+        if !row.is_object() {
+            return Err(bad());
+        }
+        rows.push(row.clone());
+    }
+    Ok(Value::Array(rows))
 }
 
 fn merge_progress(mut old: Value, mut delta: Value) -> Result<Value> {
@@ -110,11 +154,20 @@ impl Fetch {
             p["expected_owner"] = v["owner"].clone();
         } else if let Some(v) = &old {
             p["_catalog_digest"] = json!(dj_identity("metadata-1", &v.to_string()));
+            if let Some(rows) = v.as_array().filter(|r| r.len() <= 2048) {
+                p["_known"] = Value::Array(
+                    rows.iter()
+                        .map(|r| json!(dj_identity("row-1", &r.to_string())))
+                        .collect(),
+                );
+            }
         }
         let packet = auth::sign(&self.key, &self.peer.device, method, p, now());
         let value = transport::send(self.peer.address, &self.peer.certificate, packet).await?;
         let value = if method == "podcast_state" && value["delta"] == true {
             merge_progress(old.ok_or_else(failed)?, value)?
+        } else if let Some(patch) = value.get("_rows") {
+            restore_rows(&old.ok_or_else(failed)?, patch)?
         } else if value["_unchanged"] == true {
             old.ok_or_else(failed)?
         } else {
@@ -341,6 +394,18 @@ mod tests {
         publish(dir.path(), "a", &Default::default()).unwrap();
         assert!(read(dir.path(), "a", &page).is_none());
         assert!(query("profile_call", &json!({"method":"profile_link"})).is_none());
+    }
+
+    #[test]
+    fn only_changed_profile_rows_cross_the_wire() {
+        let a = json!({"id":"a","name":"Dad"});
+        let old = json!([{"id":"gone"},a]);
+        let expected = json!([a,{"id":"new"}]);
+        let digest = json!({"_known":["obsolete",dj_identity("row-1",&a.to_string())]});
+        let delta = conditional(&digest, expected.clone());
+        assert_eq!(delta["_rows"], json!([1,{"id":"new"}]));
+        assert_eq!(restore_rows(&old, &delta["_rows"]).unwrap(), expected);
+        assert!(restore_rows(&old, &json!([2])).is_err());
     }
 
     #[test]

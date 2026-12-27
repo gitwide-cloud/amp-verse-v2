@@ -855,6 +855,76 @@ impl Client {
     }
 }
 
+impl Client {
+    pub(super) fn invalidate(&mut self, db: &Connection) -> R<V> {
+        self.sync.abort_all();
+        self.sync = Default::default();
+        self.source.clear();
+        self.sync_error = None;
+        self.unpaired = false;
+        mirror::clear(db)?;
+        Ok(V::Null)
+    }
+    pub(super) fn sync(&mut self, db: &Connection, c: &Ctx, p: &V) -> R<V> {
+        if let Some(token) = p["profile"].as_str() {
+            let old: Option<String> = db
+                .query_row("SELECT token FROM shelf_authority WHERE id=1", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(fail)?;
+            if old.as_deref() != Some(token) {
+                self.invalidate(db)?;
+                db.execute(
+                    "INSERT OR REPLACE INTO shelf_authority VALUES(1,?)",
+                    [token],
+                )
+                .map_err(fail)?;
+            }
+        }
+        while self.sync.try_join_next().is_some() {}
+        if self.sync.is_empty() {
+            self.unpaired = false;
+            self.sync_error = None;
+            let c = c.clone();
+            self.sync.spawn(async move {
+                let result = Self::pull(&c).await;
+                if matches!(&result, Err(e) if e.code==ErrorCode::Denied) {
+                    mirror::clear(&open(&c)?)?;
+                }
+                c.announce(
+                    "bookshelf.changed",
+                    json!({"catalog":true,"ok":result.is_ok()}),
+                );
+                result
+            });
+        }
+        Ok(json!({"queued":true}))
+    }
+    pub(super) fn cached(&mut self, db: &Connection, c: &Ctx, p: &V) -> R<V> {
+        while let Some(done) = self.sync.try_join_next() {
+            match done.map_err(fail)? {
+                Ok(false) => self.unpaired = true,
+                Err(e) => self.sync_error = Some(e),
+                _ => {}
+            }
+        }
+        let mut result = mirror::read(db, p)?;
+        if result.is_null() {
+            if self.unpaired {
+                return Ok(V::Null);
+            }
+            if let Some(e) = self.sync_error.take() {
+                return Err(e);
+            }
+            self.sync(db, c, &V::Null)?;
+            return Ok(json!({"name":"Server","books":[],"total":0,"next":null,"syncing":true}));
+        }
+        result["syncing"] = json!(!self.sync.is_empty());
+        Ok(result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1256,70 +1326,5 @@ mod tests {
         assert_eq!(restored["book"]["position"], 11);
 
         shelf.stop().await;
-    }
-}
-
-impl Client {
-    pub(super) fn invalidate(&mut self, db: &Connection) -> R<V> {
-        self.sync.abort_all();
-        self.sync = Default::default();
-        self.source.clear();
-        self.sync_error = None;
-        self.unpaired = false;
-        mirror::clear(db)?;
-        Ok(V::Null)
-    }
-    pub(super) fn sync(&mut self, db: &Connection, c: &Ctx, p: &V) -> R<V> {
-        if let Some(profile) = p["profile"].as_str()
-            && db
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM shelf_checkpoint WHERE profile<>?)",
-                    [profile],
-                    |r| r.get::<_, bool>(0),
-                )
-                .map_err(fail)?
-        {
-            self.invalidate(db)?;
-        }
-        while self.sync.try_join_next().is_some() {}
-        if self.sync.is_empty() {
-            self.unpaired = false;
-            self.sync_error = None;
-            let c = c.clone();
-            self.sync.spawn(async move {
-                let result = Self::pull(&c).await;
-                if matches!(&result, Err(e) if e.code==ErrorCode::Denied) {
-                    mirror::clear(&open(&c)?)?;
-                }
-                c.announce(
-                    "bookshelf.changed",
-                    json!({"catalog":true,"ok":result.is_ok()}),
-                );
-                result
-            });
-        }
-        Ok(json!({"queued":true}))
-    }
-    pub(super) fn cached(&mut self, db: &Connection, c: &Ctx, p: &V) -> R<V> {
-        while let Some(done) = self.sync.try_join_next() {
-            match done.map_err(fail)? {
-                Ok(false) => self.unpaired = true,
-                Err(e) => self.sync_error = Some(e),
-                _ => {}
-            }
-        }
-        let mut result = mirror::read(db, p)?;
-        if result.is_null() {
-            if self.unpaired {
-                return Ok(V::Null);
-            }
-            if let Some(e) = self.sync_error.take() {
-                return Err(e);
-            }
-            self.sync(db, c, &V::Null)?;
-            return Ok(json!({"name":"Server","books":[],"total":0,"next":null,"syncing":true}));
-        }
-        result["syncing"] = json!(!self.sync.is_empty());
-        Ok(result)
     }
 }

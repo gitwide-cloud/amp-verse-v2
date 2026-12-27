@@ -302,7 +302,7 @@ impl Engine for Bookshelf {
             return c.ask("player", "play", params).await;
         }
         let mut params = r.params;
-        if r.method == "set_position" {
+        if r.method == "set_position" && params.is_object() {
             params["_device_name"] = match r.origin {
                 Origin::LocalUi => json!(
                     c.settings().get()["name"]
@@ -379,6 +379,14 @@ impl Bookshelf {
     }
     fn call(&mut self, m: &str, p: V, c: &Ctx) -> Result<V, ApiError> {
         let db = self.db.as_ref().ok_or_else(|| fail(()))?;
+        if let Some(id) = p["id"].as_str()
+            && paired::mirror::revoked(db, id)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "This book is not available to this profile.",
+            ));
+        }
         if m == "organize_transfer" {
             if self.scan.as_ref().is_some_and(|t| !t.is_finished()) {
                 return Ok(json!({"skipped":true}));
@@ -461,7 +469,15 @@ impl Bookshelf {
             return Ok(result);
         }
         if m == "search" {
-            return search::search(db, &p);
+            let mut result = search::search(db, &p)?;
+            if let Some(rows) = result.as_array_mut() {
+                rows.retain(|row| {
+                    row["book"]
+                        .as_str()
+                        .is_some_and(|id| !paired::mirror::revoked(db, id))
+                });
+            }
+            return Ok(result);
         }
         if matches!(m, "list" | "issues") {
             return shelf::read(db, c, &p, m == "issues");

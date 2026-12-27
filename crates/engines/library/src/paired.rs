@@ -521,7 +521,7 @@ impl LibraryEngine {
                     ));
                 }
                 Probe::Reset => {
-                    std::fs::write(&path.with_extension("blocked"), [])
+                    std::fs::write(path.with_extension("blocked"), [])
                         .map_err(|_| ratings::denied())?;
                     self.catalog_denied = true;
                     self.replace_catalog(ctx, Default::default());

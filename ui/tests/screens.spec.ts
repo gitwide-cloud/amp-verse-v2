@@ -25,6 +25,8 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByLabel('Output').selectOption('null')
   await page.goto('http://127.0.0.1:18790/#/library/songs')
 
+  await expect(page.getByRole('searchbox', { name: 'Search songs and artists' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Crates' })).toBeVisible()
   // Works whether or not the library is empty: the ☰ next to search always has "Add music folder".
   await page.getByRole('button', { name: 'Add music and import' }).click()
   await page.getByRole('menuitem', { name: 'Add music folder' }).click()
@@ -45,6 +47,8 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByRole('link', { name: 'Music' }).click()
   await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
   const music = page.getByRole('region', { name: 'Your music' })
+  await expect(page.getByText('Playing on:', { exact: false }).first()).toBeVisible()
+  await expect(music.getByRole('navigation', { name: 'Library sections' }).getByRole('link').last()).toHaveText('Up next')
   await expect(music.getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Analysis' })).toBeVisible()
   await music.getByRole('button', { name: /Options for Test Artist - First Tone/ }).first().click()
   await page.getByRole('menuitem', { name: 'Play now' }).click()
@@ -70,8 +74,10 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   }
   await page.getByRole('complementary', { name: 'Playlists' }).getByRole('button', { name: 'Screen test' }).click()
   await expect(page.getByRole('heading', { name: 'Screen test' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Make smart', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
   await expect(page.getByText('1 song', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Play', exact: true }).first().click()
+  await page.getByRole('button', { name: 'Play Screen test', exact: true }).click()
   await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
 
   // Library → Folders lists the folder; Settings saves the theme.

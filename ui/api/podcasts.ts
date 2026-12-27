@@ -14,6 +14,6 @@ export type SelectEpisode = { episode: string, };
 export type Progress = { episode: string, seconds: number, };
 export type Subscription = { id: string, url: string, title: string, description: string, author: string, categories: Array<string>, artwork: string, count: number, };
 export type Episode = { id: string, title: string, url: string, date: string, mime: string, description: string, duration: string, };
-export type Item = { episode: Episode, seconds: number, downloaded: boolean, };
+export type Item = { episode: Episode, seconds: number, downloaded: boolean, saved: boolean, note: string, };
 export type Download = { episode: string, bytes: number, total: number | null, };
 export type Changed = { ids: Array<string>, };
