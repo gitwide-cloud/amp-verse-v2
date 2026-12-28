@@ -331,7 +331,7 @@ fn worker(
         }
     });
     log::write(&state, "Server stopped.");
-    runtime.shutdown_timeout(Duration::from_secs(2));
+    drop(runtime);
     state.done.store(true, Ordering::Release);
     result
 }
@@ -360,6 +360,7 @@ pub fn launch() -> io::Result<()> {
     {
         return Ok(());
     }
+    let _profile_lock = crate::migration::lock(&profile)?;
     let (tx, rx) = unbounded_channel();
     let console = std::env::args_os().any(|a| a == "--console")
         || std::env::var("AMP_CONSOLE").as_deref() == Ok("1");

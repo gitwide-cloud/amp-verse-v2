@@ -171,3 +171,17 @@ Android should accept a shared or pasted link and start a local download after m
 - Server scans should run daily at a configurable off-hours time. Ingest new files individually and follow the user's analysis and sorting choices. Restarts must not force a whole NAS scan.
 - Install provider programs on hosts. At authenticated sync, share validated direct or extractor rules only. Mobile downloads locally. See DOWNLOADER_SOURCES.md. No Metrolist dependency.
 - The draft includes Stations, native Sonic descriptors, provider sync, scheduled scans and Jellyfin original-file handoff. See [the integration checklist](INTEGRATION_BATCH.md). Multiroom clock synchronization and third-party radio protocols remain design references.
+
+### Moving the standalone server from OfficeComp to Sager
+
+Use the native server launcher’s **Server backup and restore** section on a trusted machine. The older settings backup excludes pairing and identity. Confirm Dad as owner locally before exporting. Enter and repeat a strong unique passphrase, choose a new .age file outside the server profile and wait for completion. Keep the passphrase separately. Disable automatic restart on the old host before switching. Never run two copies of the same server identity.
+
+On Sager use the same AMP build under the intended service account. Restore only your own trusted archive. Restore replaces settings.json, engines and secrets after authentication, retaining the previous trees under previous-* in the profile. If interrupted, restore-incomplete blocks normal startup. With the server stopped inspect the marker and recover a consistent set of all three entries from the previous directory before clearing it. Protect the previous copy as carefully as the live server.
+
+For headless Linux, stop the service first. Run as its user with the same data directory. Use --backup-server instead of --restore-server for export. Supply the passphrase via standard input.
+
+    read -rs -p 'Backup passphrase ' pass
+    printf '%s\n' "$pass" | amp-server --restore-server /private/AMP-server.age
+    unset pass
+
+This copies server engine data, including local indexes, profiles, credentials and any embedded engine files, excluding cache and tmp folders and SQLite shared-memory files. External NAS media and external databases stay in place. Keep independent NAS backups. Preserve share paths and permissions, or map Windows paths before scanning on Linux. Reinstall host-specific add-ons if needed. Verify the server address, certificate, paired phone, playlists, book progress, and playback from the NAS before retiring OfficeComp. Network address changes may require updating client endpoints. Recheck revoked devices and permissions after restoring an older snapshot.

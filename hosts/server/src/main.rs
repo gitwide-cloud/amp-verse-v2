@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod log;
+mod migration;
 mod runtime;
 #[cfg(any(feature = "server", feature = "full"))]
 mod startup;
@@ -214,6 +215,33 @@ fn main() -> std::io::Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--setup")) {
         return tokio::runtime::Runtime::new()?
             .block_on(amp_common::setup::run(amp_common::Host::Server));
+    }
+    let mut args = std::env::args_os().skip(1);
+    if let Some(mode) = args
+        .next()
+        .filter(|m| m == "--backup-server" || m == "--restore-server")
+    {
+        let file = args.next().ok_or_else(|| {
+            std::io::Error::other("Specify a backup file and pipe the passphrase on stdin.")
+        })?;
+        let profile = amp_common::profile(amp_common::Host::Server)?;
+        let _lock = migration::lock(&profile)?;
+        use std::io::IsTerminal;
+        if std::io::stdin().is_terminal() {
+            return Err(std::io::Error::other(
+                "Pipe the passphrase via stdin to avoid echoing it.",
+            ));
+        }
+        let mut password = String::new();
+        std::io::stdin().read_line(&mut password)?;
+        let message = migration::run(
+            &profile,
+            std::path::Path::new(&file),
+            password.trim_end_matches(['\r', '\n']).to_owned(),
+            mode == "--restore-server",
+        )?;
+        println!("{message}");
+        return Ok(());
     }
     runtime::launch()
 }

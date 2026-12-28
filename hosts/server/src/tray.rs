@@ -95,10 +95,16 @@ fn webview(
       .with_new_window_req_handler(|_,_|wry::NewWindowResponse::Deny)
       .with_initialization_script("if(window===window.top && location.hash==='#/launcher'){window.__AMP_LAUNCHER__=(name,args)=>window.ipc.postMessage(JSON.stringify({name,args}))}")
       .with_ipc_handler(move |req|{
-          if req.body().len()>2048{return}
+          if req.body().len()>8192{return}
           let Ok(value)=serde_json::from_str::<Value>(req.body()) else{return};
           let Some(name)=value["name"].as_str() else{return};
           let action=match name {
+             "backup_server"|"restore_server"=>{
+                if let Some(password)=value["args"]["password"].as_str().filter(|p|p.chars().count()>=12){
+                    let _=send.send(format!("{name} {password}"));
+                }
+                return
+             }
              "hide_launcher" if value["args"]["probe"]==true=>return,
              "hide_launcher"|"restart_server"|"open_logs"|"quit"=>name,
              "open_in_browser" if value["args"]["url"]==base()=>"open",
@@ -178,6 +184,7 @@ pub fn run(shared: Arc<Shared>) -> io::Result<()> {
     let mut last = String::new();
     let mut loaded = String::new();
     let mut show = !std::env::args_os().any(|a| a == "--background");
+    let mut pending: Option<(std::path::PathBuf, String, bool)> = None;
     events.run(move |event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(180));
         match event {
@@ -193,6 +200,11 @@ pub fn run(shared: Arc<Shared>) -> io::Result<()> {
             _ => return,
         }
         if shared.done.load(Ordering::Acquire) {
+            if let Some((path,password,restore))=pending.take(){
+                let message=crate::migration::run(&shared.profile,&path,password,restore)
+                    .unwrap_or_else(|e|format!("Operation failed. {e}"));
+                rfd::MessageDialog::new().set_title(TITLE).set_description(format!("{message}\nThe server is stopped.")).show();
+            }
             *flow = ControlFlow::Exit;
             return;
         }
@@ -252,6 +264,19 @@ pub fn run(shared: Arc<Shared>) -> io::Result<()> {
             let _ = send.send(e.id.0);
         }
         while let Ok(action) = rx.try_recv() {
+            if let Some((mode,password))=action.split_once(' ')
+                && matches!(mode,"backup_server"|"restore_server") && pending.is_none(){
+                let restore=mode=="restore_server";
+                let picker=rfd::FileDialog::new().add_filter("AMP server backup",&["age"]);
+                let path=if restore{picker.pick_file()}else{picker.set_file_name("AMP-server.age").save_file()};
+                let Some(path)=path else{continue};
+                let prompt=if restore{"Stop this server and replace its data from this trusted backup? The previous data stays on disk. Keep the source server stopped."}else{"Stop this server and save an encrypted backup including private keys and linked devices? Keep your passphrase safe."};
+                if rfd::MessageDialog::new().set_title(TITLE).set_description(prompt).set_buttons(rfd::MessageButtons::OkCancel).show()==rfd::MessageDialogResult::Ok{
+                    pending=Some((path,password.to_owned(),restore));
+                    let _=shared.tx.send(Command::Stop);
+                }
+                continue
+            }
             match action.as_str() {
                 "show" => show = true,
                 "hide_launcher" => {

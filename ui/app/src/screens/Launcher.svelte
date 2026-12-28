@@ -14,6 +14,12 @@
     addresses: { label: string, url: string }[], lan_enabled: boolean, require_lan_code: boolean, trusted_vpn?: string, vpn_candidate?: string | null, away_days?: number, internet_enabled?: boolean | null, port: number, start_with_os: boolean,
     update: { available: boolean, version: string | null }
   }
+  let password = $state('')
+  let repeat = $state('')
+  function migrate(name: string) {
+    void hostDo(name, { password })
+    password = repeat = ''
+  }
   let scanning = $state(false)
 
   // Pair a device: the one-time codes and links the server makes (moved here from the dev page).
@@ -308,6 +314,16 @@
         <button class="amp-btn" onclick={() => hostDo('hide_launcher')}>Hide</button>
         <button class="amp-btn danger" onclick={() => hostDo('quit')}>Quit</button>
       </div>
+      <details>
+        <summary>Server backup and restore</summary>
+        <p class="dim small">Move profiles, linked devices, server keys and library data. Keep your NAS files in place. Both actions stop the server. Keep your passphrase separately for restore.</p>
+        <label>Backup passphrase (12 or more characters) <input type="password" autocomplete="off" maxlength="256" bind:value={password} /></label>
+        <label>Repeat for backup only <input type="password" autocomplete="off" maxlength="256" bind:value={repeat} /></label>
+        <div class="acts">
+          <button class="amp-btn" disabled={Array.from(password).length < 12 || password !== repeat} onclick={() => migrate('backup_server')}>Back up server…</button>
+          <button class="amp-btn danger" disabled={Array.from(password).length < 12} onclick={() => migrate('restore_server')}>Restore server…</button>
+        </div>
+      </details>
       <p class="dim small">Closing this window keeps the server running in the tray.</p>
     {/if}
   {/if}
