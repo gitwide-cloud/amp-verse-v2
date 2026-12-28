@@ -88,6 +88,12 @@ pub struct Sync {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub track_number: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(type = "[number, number, string, string][]")]
     pub dj_pads: Vec<(u16, f64, String, String)>,

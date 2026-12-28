@@ -45,7 +45,7 @@
   <header class="head">
     {#if !extra.length}<div class="top">
       <h1>Library</h1>
-      {#if tab !== 'books'}<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
+      {#if tab !== 'books' && tab !== 'songs'}<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
         <input bind:this={searchEl} type="search" value={libSearch.q} oninput={search} placeholder="Search songs and artists" aria-label="Search songs and artists" /></label>{/if}
       <span class="me"><MeBadge size={32} withName /></span>
     </div>{/if}

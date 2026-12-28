@@ -134,6 +134,18 @@ pub(super) struct Paired {
     copies: HashMap<String, String>,
     deferred: HashMap<String, CatalogTrack>,
 }
+#[test]
+fn search_mirrored_tags_and_filename() {
+    let track = parse::<CatalogTrack>(json!({"id":"example","title":"Example","size":5,
+        "album":"Sunset","genre":"Synthwave","year":"1994","album_artist":"Ensemble",
+        "filename":"Midnight-demo.mp3","grouping":"Dance","comment":"Festival","track_number":"07"})).unwrap();
+    let doc = Paired::document(&track);
+    for q in [
+        "nigh", "sunset", "wave", "1994", "semb", "dance", "festval", "07", "mp3",
+    ] {
+        assert!(Matcher::new(q).score(&doc).is_some(), "{q}");
+    }
+}
 impl Paired {
     pub fn load(dir: PathBuf, source: String, name: String) -> Result<Self, ApiError> {
         Self::load_snapshot(dir, source, name, None)
@@ -208,9 +220,20 @@ impl Paired {
         Doc::new(
             &track.title,
             track.artist.as_deref().unwrap_or_default(),
-            "",
-            "",
-            "",
+            track.album.as_deref().unwrap_or_default(),
+            track.genre.as_deref().unwrap_or_default(),
+            &[
+                &track.filename,
+                &track.album_artist,
+                &track.comment,
+                &track.grouping,
+                &track.year,
+                &track.track_number,
+            ]
+            .into_iter()
+            .filter_map(|v| v.as_deref())
+            .collect::<Vec<_>>()
+            .join(" "),
             track.bpm,
             track.key.as_deref(),
         )

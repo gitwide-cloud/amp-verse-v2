@@ -1180,7 +1180,15 @@ impl LibraryEngine {
                 let mut bytes = 0;
                 for &i in selected.iter().skip(start).take(100) {
                     let row = self.index.row(i);
+                    let source = &self.index.library.tracks[i];
                     let track = CatalogTrack {
+                        filename: source
+                            .path
+                            .to_string_lossy()
+                            .rsplit(['/', '\\'])
+                            .next()
+                            .map(str::to_owned),
+                        track_number: filters::field(source, "track"),
                         dj_pads: basic_cues::pads(&self.index.library.tracks[i].preparation),
                         // Use the sidecar generation already in memory. No file reads or beat grids on the wire.
                         analysis_revision: self.index.library.tracks[i]

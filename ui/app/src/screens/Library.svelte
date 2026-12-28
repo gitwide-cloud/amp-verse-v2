@@ -17,7 +17,7 @@
 
 <script lang="ts">
   import AnalysisMark from '../components/AnalysisMark.svelte'
-  import { onMount, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { libSearch } from '../lib/lib-search.svelte'
   import { Chip, Icon, IconButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import PartnerDiff from '../components/partners/PartnerDiff.svelte'
@@ -75,6 +75,17 @@
   type AnalysisFilter = 'any' | 'waiting' | 'done' | 'failed'
   let analysisFilter: AnalysisFilter = $state('any')
   let filterOpen = $state(false)
+  let searchOpen = $state(!!libSearch.q)
+  let searchPanel: HTMLDivElement
+  async function toggleSearch() {
+    searchOpen = !searchOpen
+    if (!searchOpen) {
+      libSearch.q = ''
+      return
+    }
+    await tick()
+    searchPanel?.querySelector('input')?.focus()
+  }
   let seenDevices = $state(new Set<string>())
   $effect(() => { const add = songs.flatMap(s => s.on).filter(d => !seenDevices.has(d)); if (add.length) seenDevices = new Set([...seenDevices, ...add]) })
   const devices = $derived([...new Set(['All devices', ...(stats?.deviceNames ?? seenDevices)])])
@@ -504,6 +515,13 @@
     <span class="filter-btn"><IconButton icon="filter" label={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'} tone={filtersOn ? 'accent' : 'raised'} onclick={() => (filterOpen = true)} />{#if filtersOn}<span class="fcount" aria-hidden="true">{filtersOn}</span>{/if}</span>
     <MenuButton label="Add music and import" title="Add music" subtitle="To the library on every device"
       swatch="var(--amp-accent)" items={addItems} />
+    <button class="amp-btn" aria-label={searchOpen ? 'Close and clear song search' : 'Search songs and artists'}
+      aria-expanded={searchOpen} onclick={toggleSearch}><Icon name="search" size={18} /></button>
+    {#if searchOpen}
+      <div class="song-search" bind:this={searchPanel}>
+        <SearchField bind:value={libSearch.q} placeholder="Search songs and artists" label="Search songs and artists" />
+      </div>
+    {/if}
   </div>
 
   {#if devices.length > 1 || device !== 'All devices'}
@@ -725,6 +743,8 @@
   .like { width: 28px; height: 28px; border: 0; background: none; color: var(--amp-edge-strong); font-size: 16px; cursor: pointer; padding: 0; }
   .like.on { color: var(--amp-accent-pink); }
   main { flex: 999 1 560px; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .song-search { display: flex; flex: 1 1 240px; min-width: 0; }
+  .song-search :global(label) { min-width: 0; }
   .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   .filter-btn { position: relative; display: inline-flex; }
   .fcount { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 999px; background: var(--amp-accent); color: var(--amp-on-accent); font-size: 11px; font-weight: 800; display: grid; place-items: center; pointer-events: none; }

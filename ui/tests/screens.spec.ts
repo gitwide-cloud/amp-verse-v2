@@ -25,7 +25,8 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByLabel('Output').selectOption('null')
   await page.goto('http://127.0.0.1:18790/#/library/songs')
 
-  await expect(page.getByRole('searchbox', { name: 'Search songs and artists' })).toBeVisible()
+  await page.getByRole('button', { name: 'Search songs and artists' }).click()
+  await expect(page.getByRole('searchbox', { name: 'Search songs and artists' })).toBeFocused()
   await expect(page.getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Crates' })).toBeVisible()
   // Works whether or not the library is empty: the ☰ next to search always has "Add music folder".
   await page.getByRole('button', { name: 'Add music and import' }).click()

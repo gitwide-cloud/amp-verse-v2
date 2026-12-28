@@ -6,12 +6,15 @@ pub(crate) fn document(track: &Track) -> Doc {
     let title = cell(track, "title");
     let filename = track.path.file_stem().unwrap_or_default().to_string_lossy();
     let path = format!("{} {} {}", filename, track.path.display(), track.title);
+    let extra = ["album_artist", "comment", "grouping", "year", "track"]
+        .map(|key| cell(track, key))
+        .join(" ");
     Doc::new(
         &title,
         &cell(track, "artist"),
         &cell(track, "album"),
         &cell(track, "genre"),
-        &path,
+        &format!("{path} {extra}"),
         track.preparation.bpm,
         crate::camelot(&track.preparation).as_deref(),
     )
