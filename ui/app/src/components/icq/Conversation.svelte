@@ -61,26 +61,10 @@
   }
   let version = 0
   let reading = false
-  let audio: AudioContext | undefined
+  let audio: HTMLAudioElement | undefined
   const files = $derived(card === 'Transfers')
   const rows = $derived(messages.filter(m => !files || m.bytes !== null))
   const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' })
-
-  function chime() {
-    try {
-      audio ??= new AudioContext()
-      const note = audio.createOscillator()
-      const volume = audio.createGain()
-      const now = audio.currentTime
-      note.frequency.value = 590
-      note.frequency.setValueAtTime(830, now + .08)
-      volume.gain.value = .08
-      volume.gain.exponentialRampToValueAtTime(.001, now + .28)
-      note.connect(volume).connect(audio.destination)
-      note.start()
-      note.stop(now + .3)
-    } catch { /* Audio may require a user gesture. */ }
-  }
 
   async function refresh(scroll = false) {
     const id = ++version
@@ -97,7 +81,16 @@
       after = next.at(-1)!.id
     }
     if (!active || id !== version) return
-    if (!loading && notify && !files && next.some(m => m.id > last && m.sender !== me)) chime()
+    if (!loading && notify && !files) {
+      const incoming = next.filter(m => m.id > last && m.sender !== me)
+      if (incoming.length) {
+        const sound = incoming.some(m => m.bytes !== null) ? 'icq-incoming-file'
+          : peer ? 'oh-oh-icq-sound' : 'icq-incoming-notification'
+        audio?.pause()
+        audio = new Audio('./icq/' + sound + '.mp3')
+        void audio.play().catch(() => { /* Playback can require a gesture. */ })
+      }
+    }
     const atEnd = stream.scrollTop + stream.clientHeight >= stream.scrollHeight - 48
     messages = next
     loading = false
@@ -128,7 +121,7 @@
   onMount(() => {
     void run()
     const timer = setInterval(() => { now = Date.now(); if (!document.hidden && !error && !busy) void run() }, 4000)
-    return () => { active = false; clearInterval(timer); void audio?.close() }
+    return () => { active = false; clearInterval(timer); audio?.pause() }
   })
 </script>
 
