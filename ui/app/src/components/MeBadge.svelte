@@ -7,7 +7,7 @@
   const letter = $derived(me ? (me.avatar?.kind === 'emoji' && me.avatar.emoji ? me.avatar.emoji : (me.name.trim()[0] ?? '?').toUpperCase()) : '')
 </script>
 
-{#if me && withName}<a class="who" href="#/remote"><span class="me" aria-hidden="true" style:--s="{size}px" style:background={me.color || 'var(--amp-accent)'}>{letter}</span>{me.name} ▾</a>
+{#if me && withName}<a class="who" href="#/icq/accounts"><span class="me" aria-hidden="true" style:--s="{size}px" style:background={me.color || 'var(--amp-accent)'}>{letter}</span>{me.name} ▾</a>
 {:else if me}<span class="me" title={me.name} aria-label="Profile: {me.name}" role="img" style:--s="{size}px" style:background={me.color || 'var(--amp-warn)'}>{letter}</span>{/if}
 
 <style>

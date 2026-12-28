@@ -5,6 +5,7 @@
   import { contacts, errorText, icq, type Contact, type Directory } from './api'
   import Profiles from '../remote/Profiles.svelte'
   let notice = $state('')
+  import { countFor } from './unread.svelte'
   import Conversation from './Conversation.svelte'
   import Files from './Files.svelte'
   import PhotoBooks from './PhotoBooks.svelte'
@@ -44,6 +45,21 @@
     && (!person(c.sender)?.child || c.sender_approved) && (!person(c.recipient)?.child || c.recipient_approved)
   const peers = $derived(friends.filter(approved).map(c => person(other(c))!))
   const peer = $derived(peers.find(p => p.id === selected) ?? peers[0])
+  let start: Touch | undefined
+  let strip: HTMLDivElement
+  function swipe(e: TouchEvent) {
+    const end = e.changedTouches[0]
+    if (!start || !end || !peer) return
+    const dx = start.clientX - end.clientX
+    if (Math.abs(dx) > 55 && Math.abs(dx) > 2 * Math.abs(start.clientY - end.clientY)) {
+      const next = peers[peers.indexOf(peer) + Math.sign(dx)]
+      if (next) {
+        selected = next.id
+        strip?.children[peers.indexOf(next)]?.scrollIntoView({block:'nearest',inline:'nearest'})
+      }
+    }
+    start = undefined
+  }
   const pending = $derived(friends.filter(c => !approved(c)).map(c => ({ contact: c, id: other(c) })))
   const available = $derived(directory.profiles.filter(p => !friends.some(c => other(c) === p.id)))
   const matches = (name?: string) => name?.toLowerCase().includes(filter.trim().toLowerCase())
@@ -87,6 +103,7 @@
   }
 
   onMount(() => {
+    if (location.hash === '#/icq/accounts') open('Accounts')
     try { notify = localStorage.getItem('amp.icq.notify') === '1' } catch { /* private mode */ }
     void update()
     const timer = setInterval(() => { if (!document.hidden && !error) void update() }, 10000)
@@ -133,7 +150,8 @@
           onpointermove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) adjust(e.currentTarget, visible[i - 1], card, e.movementX) }}
           onkeydown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); adjust(e.currentTarget, visible[i - 1], card, e.key === 'ArrowLeft' ? -24 : 24) } }}></button>
       {/if}
-      <section style:flex-grow={widths[card] ?? 1} aria-label={card}>
+      <section ontouchstart={e => { start = card === 'Chats' && e.touches.length === 1 && (e.target as Element).closest('.stream') ? e.touches[0] : undefined }}
+        ontouchend={swipe} style:flex-grow={widths[card] ?? 1} aria-label={card}>
         <h2><Icon name={icons[card]} />{card}
           {#if !narrow}
             <button class="tool" aria-label={full ? 'Restore panels' : 'Expand ' + card} onclick={() => full = full ? undefined : card}>{full ? '↙' : '↗'}</button>
@@ -195,7 +213,7 @@
               notify = e.currentTarget.checked
               try { localStorage.setItem('amp.icq.notify', notify ? '1' : '0') } catch { /* private mode */ }
             }} /> Play a sound for new messages in open chats</label>
-            <h3>Account</h3><a href="#/remote">Manage profiles in Remote</a>
+            <h3>Account</h3><button class="amp-btn" onclick={() => open('Accounts')}>Manage accounts</button>
           </div>
         {:else if card === 'PhotoBooks' || card === 'Server Admin'}
           <div class="content">
@@ -218,7 +236,19 @@
             <button class="amp-btn" onclick={() => open('Contacts')}>Open contacts</button>
           </div>
         {:else}
-          {#if card !== 'Boards'}
+          {#if card === 'Chats'}
+            <div class="chat-strip" bind:this={strip} role="group" aria-label="Conversations">
+              {#each peers as p (p.id)}
+                {@const count = countFor(p.id)}
+                <button title={p.name} aria-label="{p.name}, {count} unread" aria-pressed={peer.id === p.id} onclick={() => selected = p.id}>
+                  <span class="avatar">{Array.from(p.name)[0]?.toUpperCase()}
+                    {#if count}<b>{count > 99 ? '99+' : count}</b>{/if}
+                  </span>
+                  <small>{p.name}</small>
+                </button>
+              {/each}
+            </div>
+          {:else if card !== 'Boards'}
             <select class="amp-field" aria-label="{card} contact" value={peer.id} onchange={e => selected = e.currentTarget.value}>
               {#each peers as p}<option value={p.id}>{p.name}</option>{/each}
             </select>
@@ -240,6 +270,13 @@
 </div>
 
 <style>
+  .chat-strip { display:flex; flex:none; gap:4px; overflow-x:auto; padding:6px 8px; scrollbar-width:thin; touch-action:pan-x }
+  .chat-strip button { flex:0 0 62px; min-width:0; padding:3px; background:transparent; border:0; color:inherit; cursor:pointer }
+  .chat-strip .avatar { position:relative; margin:auto }
+  .chat-strip [aria-pressed=true] .avatar { outline:2px solid var(--amp-accent); outline-offset:2px }
+  .chat-strip small { display:block; margin-top:5px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+  .chat-strip b { position:absolute; right:-8px; top:-6px; background:var(--amp-accent); color:var(--amp-on-accent); min-width:17px; border-radius:12px; font:700 11px/17px system-ui }
+
   .icq { width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 10px 20px 12px; gap: 12px; overflow: hidden; }
   header, h2, .buddy, nav, .server, button { display: flex; align-items: center; gap: 8px; }
   header { position: relative; }

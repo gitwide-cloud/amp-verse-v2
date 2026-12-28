@@ -133,6 +133,9 @@ fn install(db: &Connection) -> rusqlite::Result<()> {
       id INTEGER PRIMARY KEY AUTOINCREMENT, contact INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
       board INTEGER NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL,
       bytes INTEGER, accepted INTEGER, created INTEGER NOT NULL DEFAULT(unixepoch()));
+    CREATE TABLE IF NOT EXISTS seen(
+      profile TEXT NOT NULL, thread INTEGER NOT NULL, last INTEGER NOT NULL,
+      PRIMARY KEY(profile,thread));
     CREATE INDEX IF NOT EXISTS thread ON messages(board,contact,id);
     ")
 }
@@ -163,6 +166,23 @@ impl Icq {
             "integrations" | "albums" | "album_add" | "album_remove"
         ) {
             return albums::handle(db, &actor, method, input);
+        }
+        if method == "contacts" && input["unread"] == true && child.is_none() {
+            let mut stmt = db.prepare(
+                "SELECT m.sender,m.board,m.bytes IS NOT NULL,count(*) FROM messages m
+                 LEFT JOIN contacts c ON c.id=m.contact
+                 LEFT JOIN seen s ON s.profile=?1 AND s.thread=coalesce(m.contact,0)
+                 WHERE m.sender<>?1 AND m.id>coalesce(s.last,0)
+                 AND (m.board=1 OR (c.accepted=1 AND (c.sender=?1 OR c.recipient=?1)
+                   AND (?2=0 OR (CASE WHEN c.sender=?1 THEN c.sender_parent ELSE c.recipient_parent END) IS NOT NULL)))
+                 AND (m.bytes IS NULL OR m.created+259200>unixepoch())
+                 GROUP BY m.sender,m.board,m.bytes IS NOT NULL"
+            ).map_err(failed)?;
+            let counts = stmt.query_map(params![me,actor.child], |r| Ok(json!({
+                "sender":r.get::<_,String>(0)?, "board":r.get::<_,bool>(1)?,
+                "file":r.get::<_,bool>(2)?, "count":r.get::<_,i64>(3)?
+            }))).map_err(failed)?.collect::<rusqlite::Result<Vec<_>>>().map_err(failed)?;
+            return Ok(json!({"profile":me,"counts":counts}));
         }
         if method == "contacts" {
             let owner = match child {
@@ -315,6 +335,12 @@ impl Icq {
                 Ok(result)
             }
             "history" => {
+                if let Some(last) = input["seen"].as_i64() {
+                    db.execute("INSERT INTO seen(profile,thread,last)
+                      SELECT ?1,?2,id FROM messages WHERE id=?3 AND board=?4 AND contact IS ?5
+                      ON CONFLICT(profile,thread) DO UPDATE SET last=max(last,excluded.last)",
+                      params![me,contact.unwrap_or(0),last,contact.is_none(),contact]).map_err(failed)?;
+                }
                 let after = input["after"].as_i64().unwrap_or(0);
                 let mut stmt = db
                     .prepare(
@@ -477,6 +503,15 @@ mod tests {
         let history = db
             .dispatch(request("history", "b", "a", json!({})))
             .unwrap();
+        let counts = || {
+            let mut query = request("contacts", "b", "", json!({"unread":true}));
+            query.params["child"] = Value::Null;
+            db.dispatch(query).unwrap()
+        };
+        assert_eq!(counts()["counts"].as_array().unwrap().len(),2);
+        db.dispatch(request("history","b","a",json!({"seen":history["messages"][0]["id"]}))).unwrap();
+        assert_eq!(counts()["counts"].as_array().unwrap().len(),1);
+        assert_eq!(counts()["counts"][0]["board"],true);
         assert_eq!(history["messages"][0]["name"], "User a");
         assert_eq!(history["messages"][0]["body"], "secret");
         assert!(

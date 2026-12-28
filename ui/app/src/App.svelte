@@ -14,6 +14,7 @@
   import { dj } from './lib/dj.svelte'
   import Addons from './screens/Addons.svelte'
   import Cast from './screens/Cast.svelte'
+  import Alerts from './components/icq/Alerts.svelte'
   import Icq from './screens/Icq.svelte'
   import Remote from './screens/Remote.svelte'
   import Downloader from './screens/Downloader.svelte'
@@ -65,6 +66,8 @@
     id: 'addon', key: m.id, href: `#/addon/${m.id}`, name: m.name, title: m.title.length > 12 ? 'ADD-ON' : m.title,
     waiting: `${m.name} is installed and running. It doesn't have a screen in this version of AMP Verse yet.`,
   })))
+  let icqPlayerOpen = $state(false)
+  $effect(() => { if (route !== 'icq') icqPlayerOpen = false })
   const canChat = $derived(installed.engines.has('server') &&
     (installed.edition === 'server' || installed.list.some(m => m.id === 'remote' && m.state === 'running')))
   const addons = $derived([...installed.addons.filter(a => a !== 'lab' || installed.editorVisible).map(a => a === 'downloader' && installed.edition === 'server' ? {...catalog[a],name:'Providers & hitlist',title:'PROVIDERS'} : catalog[a]), ...(canChat ? [catalog.icq] : []), ...others])
@@ -144,12 +147,13 @@
     aria-label={working ? 'Library, Genius is working' : undefined} title={folded ? item.name : undefined}>
     <span class="ico">{#if working}<GeniusWorking size={22} />{:else}<Icon name={item.icon ?? 'puzzle'} size={22} stroke={1.8} />{/if}</span>
     <span class="name">{item.name}</span>
+    {#if item.id === 'icq'}<Alerts />{/if}
     {#if working}<span class="genius-tag" aria-hidden="true">GENIUS…</span>
     {:else if item.id === 'library' && waiting}<span class="badge" title="Songs waiting for analysis">{waiting}</span>{/if}
   </a>
 {/snippet}
 
-<div class={['app', { messenger: route === 'icq' && canChat, 'no-bar': route === 'music' || route === 'dj' }]} data-part="app">
+<div class:icqPlayerOpen class={['app', { messenger: route === 'icq' && canChat, 'no-bar': route === 'music' || route === 'dj' }]} data-part="app">
   <div class="shell">
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
@@ -157,6 +161,13 @@
         <svg class="chevron" class:open={menuOpen} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
       <span class="here"><MeBadge size={34} /></span>
+      {#if route === 'icq' && canChat}
+        <button class="icq-player" class:playing={player.status === 'playing'}
+          aria-label={icqPlayerOpen ? 'Hide player' : 'Show player'} aria-expanded={icqPlayerOpen}
+          onclick={() => icqPlayerOpen = !icqPlayerOpen}>
+          <span></span><span></span><span></span><span></span>
+        </button>
+      {/if}
       <CastButton />
     </header>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
@@ -250,7 +261,21 @@
   }
   @media (max-width: 720px) {
     .app.messenger { padding-bottom: calc(60px + var(--amp-safe-bottom)); }
-    .messenger > :global([data-part="player-bar"]) { --amp-safe-bottom: 0px; position: static; }
+    .messenger:not(.icqPlayerOpen) > :global([data-part="player-bar"]) { display: none; }
+    .messenger > :global([data-part="player-bar"]) { --amp-safe-bottom: 0px; position: relative; flex: none; }
+    .messenger > :global([data-part="player-bar"] .right) { display:none }
+    .messenger .topbar { flex: none; gap: 4px; }
+    .icq-player { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; gap: 3px; background: transparent; border: 0; border-radius: 10px; color: var(--amp-text-soft); }
+    .icq-player[aria-expanded=true], .icq-player.playing { color: var(--amp-accent); }
+    .icq-player[aria-expanded=true] { background: var(--amp-raised); }
+    .icq-player span { width: 3px; height: 11px; border-radius: 2px; background: currentColor; }
+    .icq-player span:nth-child(2) { height: 22px; animation-delay: -.4s; }
+    .icq-player span:nth-child(3) { height: 16px; animation-delay: -.8s; }
+    .icq-player span:last-child { height: 8px; animation-delay: -.2s; }
+    @media (prefers-reduced-motion: no-preference) {
+      .icq-player.playing span { animation-name: levels; animation-duration: .58s; animation-iteration-count: infinite; animation-direction: alternate; }
+    }
+    @keyframes levels { to { transform: scaleY(.35); } }
   }
   .loading-list { position: fixed; z-index: 100; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(80vw, 320px); padding: 20px; background: var(--amp-raised); color: var(--amp-text); border-radius: var(--amp-radius-lg); box-shadow: var(--amp-shadow-menu); }
   .loading-list progress { display: block; width: 100%; margin-top: 12px; accent-color: var(--amp-accent); }

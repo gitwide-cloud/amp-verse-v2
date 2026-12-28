@@ -178,6 +178,7 @@
 </div>
 {#if error && !draft && !unlocking}
   <p role="alert">{error}</p>
+  {#if !server}<small>Check that the linked server runs Alpha 63 or later and that this device has media access.</small>{/if}
   <button class="amp-btn" disabled={busy} onclick={() => run(load)}>Refresh shares</button>
 {/if}
 {#if progress}
@@ -196,7 +197,7 @@
       <button class="amp-btn" disabled={busy} onclick={() => edit(share)}>Edit</button>
     </div>
   {/each}
-{:else}
+{:else if server}
   <small>{server}{parts.length ? ' / ' + parts.join(' / ') : ''} · Read only</small>
   <input class="amp-field" type="search" bind:value={query} placeholder={current ? 'Search loaded files and folders' : 'Search server shares'} aria-label="Filter this folder" />
   {#if !current}

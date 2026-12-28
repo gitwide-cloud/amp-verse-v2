@@ -313,7 +313,7 @@
                     </div>
                   {/if}
                 </div>
-                {#if !accountsOnly}<div class="block"><BackupFolders /></div>{/if}
+                <div class="block"><BackupFolders /></div>
               {/if}
 
               {#if p.manage}

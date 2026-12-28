@@ -9,7 +9,6 @@
   import Companion from '../components/remote/Companion.svelte'
   let companion = $state('')
   import ServerControl from '../components/remote/ServerControl.svelte'
-  import Profiles from '../components/remote/Profiles.svelte'
   import type { Link, Switches, Waiting } from '@amp/api/remote'
   import type { Song } from '@amp/api/library'
   import Toggle from '../components/Toggle.svelte'
@@ -147,8 +146,8 @@
   </header>
   {#if note}<p class="note" role="status">{note}</p>{/if}
 
-  <Profiles {say}>
-    {#snippet controls()}
+  <div class="split">
+    <div class="col"><h2>Control</h2>
       <ServerControl {say} bind:companion />
       <section class="panel session" class:on={!!link} aria-labelledby="party">
         <div class="shead">
@@ -208,8 +207,8 @@
         {#if view.guests.length}<p class="fine">In the session: {view.guests.join(', ')}{view.blocked.length ? ` · Blocked: ${view.blocked.join(', ')}` : ''}</p>{/if}
       </section>
 
-    {/snippet}
-    {#snippet access()}
+    </div>
+    <div class="col"><h2>Access</h2>
       <section class="panel" aria-labelledby="ctl">
         <div class="chead">
           <div class="titles">
@@ -232,8 +231,8 @@
         {#if controlNote}<p class="fine" role="status">{controlNote}</p>{/if}
         {#if companion}{#key companion}<Companion />{/key}{/if}
       </section>
-    {/snippet}
-  </Profiles>
+    </div>
+  </div>
 </div>
 
 {#if bigQr && link}
@@ -244,6 +243,9 @@
 {/if}
 
 <style>
+  .split { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start }
+  .col { display:flex; flex-direction:column; gap:16px; min-width:0 }
+  @media(max-width:1000px){ .split { grid-template-columns:minmax(0,1fr) } }
   .remote { flex: 1 1 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 32px; min-width: 0; }
   @media (max-width: 720px) { .remote { padding: 12px 12px 24px; } }
   .head { display: flex; align-items: flex-start; gap: 12px; }

@@ -12,6 +12,7 @@
   import { onMount, tick } from 'svelte'
   import { downloadFile, sendFile } from './transfer'
   import { Icon } from '@amp/kit'
+  import { refreshCounts } from './unread.svelte'
   import { errorText, icq, type Message } from './api'
 
   let { card, me, peer, notify, draft = $bindable() }: {
@@ -96,6 +97,17 @@
     loading = false
     await tick()
     if (active && (scroll || atEnd)) stream.scrollTop = stream.scrollHeight
+    if (active) markVisible()
+  }
+
+  let seen = 0
+  function markVisible() {
+    const last = messages.at(-1)?.id ?? 0
+    if (files || document.hidden || !stream?.clientHeight || last <= seen ||
+        stream.scrollTop + stream.clientHeight < stream.scrollHeight - 8) return
+    seen = last
+    void icq('history', { after:last, seen:last, board:!peer }, peer)
+      .then(refreshCounts).catch(() => { if (seen === last) seen = 0 })
   }
 
   async function run(op?: 'respond' | 'send' | 'offer' | 'received', input: object = {}) {
@@ -128,7 +140,7 @@
 {#if card === 'Boards'}<p>Public board · All paired profiles can read and post.</p>
 {:else if card === 'Transfers'}<p>Confirm only after the download has saved. Confirmation removes the temporary server copy.</p>{/if}
 {#if progress}<p role="status">{progress}</p>{/if}
-<div class="stream" role="log" aria-label="{card} history" bind:this={stream}>
+<div class="stream" onscroll={markVisible} role="log" aria-label="{card} history" bind:this={stream}>
   {#each rows as m (m.id)}
     <article class={{ self: m.sender === me }}>
       <div class="meta"><strong>{m.name}</strong><small>{time.format(m.created * 1000)}</small></div>
