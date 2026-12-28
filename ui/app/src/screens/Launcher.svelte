@@ -15,9 +15,10 @@
     update: { available: boolean, version: string | null }
   }
   let password = $state('')
+  let maps = $state('')
   let repeat = $state('')
   function migrate(name: string) {
-    void hostDo(name, { password })
+    void hostDo(name, { password, maps: name === 'restore_server' ? maps : '' })
     password = repeat = ''
   }
   let scanning = $state(false)
@@ -318,6 +319,13 @@
         <summary>Server backup and restore</summary>
         <p class="dim small">Move profiles, linked devices, server keys and library data. Keep your NAS files in place. Both actions stop the server. Keep your passphrase separately for restore.</p>
         <label>Backup passphrase (12 or more characters) <input type="password" autocomplete="off" maxlength="256" bind:value={password} /></label>
+        <details>
+          <summary>Remap NAS folders on restore (optional)</summary>
+          <p class="dim small">Enter one original folder and its new mounted location per line. Use the same media and subfolders. Leave blank to keep the original paths.</p>
+          <label>Original folder =&gt; new folder
+            <textarea rows="3" maxlength="1000" spellcheck="false" placeholder="\\NAS\Media =&gt; /mnt/media" bind:value={maps}></textarea>
+          </label>
+        </details>
         <label>Repeat for backup only <input type="password" autocomplete="off" maxlength="256" bind:value={repeat} /></label>
         <div class="acts">
           <button class="amp-btn" disabled={Array.from(password).length < 12 || password !== repeat} onclick={() => migrate('backup_server')}>Back up server…</button>

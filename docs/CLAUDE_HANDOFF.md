@@ -185,3 +185,7 @@ For headless Linux, stop the service first. Run as its user with the same data d
     unset pass
 
 This copies server engine data, including local indexes, profiles, credentials and any embedded engine files, excluding cache and tmp folders and SQLite shared-memory files. External NAS media and external databases stay in place. Keep independent NAS backups. Preserve share paths and permissions, or map Windows paths before scanning on Linux. Reinstall host-specific add-ons if needed. Verify the server address, certificate, paired phone, playlists, book progress, and playback from the NAS before retiring OfficeComp. Network address changes may require updating client endpoints. Recheck revoked devices and permissions after restoring an older snapshot.
+
+#### Optional NAS folder maps
+
+Expand Remap NAS folders on restore and enter one mapping per line, such as \\NAS\Media => /mnt/media. On a headless server append --map '\\NAS\Media' '/mnt/media' to --restore-server FILE. Repeat --map for separate shares. Mount the same content first. The most specific folder wins. AMP edits only the staged music settings, music index, book exclusions and Bookshelf paths, preserving record IDs. No files on the share move. Blank maps preserve the original paths. Verify the mount actually contains the media before restoring. A readable empty mount point can pass validation.

@@ -101,7 +101,7 @@ fn webview(
           let action=match name {
              "backup_server"|"restore_server"=>{
                 if let Some(password)=value["args"]["password"].as_str().filter(|p|p.chars().count()>=12){
-                    let _=send.send(format!("{name} {password}"));
+                    let _=send.send(format!("{name} {}",json!([password,value["args"]["maps"].as_str().unwrap_or("")])));
                 }
                 return
              }
@@ -184,7 +184,7 @@ pub fn run(shared: Arc<Shared>) -> io::Result<()> {
     let mut last = String::new();
     let mut loaded = String::new();
     let mut show = !std::env::args_os().any(|a| a == "--background");
-    let mut pending: Option<(std::path::PathBuf, String, bool)> = None;
+    let mut pending: Option<(std::path::PathBuf, String, bool, String)> = None;
     events.run(move |event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(180));
         match event {
@@ -200,8 +200,8 @@ pub fn run(shared: Arc<Shared>) -> io::Result<()> {
             _ => return,
         }
         if shared.done.load(Ordering::Acquire) {
-            if let Some((path,password,restore))=pending.take(){
-                let message=crate::migration::run(&shared.profile,&path,password,restore)
+            if let Some((path,password,restore,maps))=pending.take(){
+                let message=crate::migration::run(&shared.profile,&path,password,restore,&maps)
                     .unwrap_or_else(|e|format!("Operation failed. {e}"));
                 rfd::MessageDialog::new().set_title(TITLE).set_description(format!("{message}\nThe server is stopped.")).show();
             }
@@ -272,7 +272,8 @@ pub fn run(shared: Arc<Shared>) -> io::Result<()> {
                 let Some(path)=path else{continue};
                 let prompt=if restore{"Stop this server and replace its data from this trusted backup? The previous data stays on disk. Keep the source server stopped."}else{"Stop this server and save an encrypted backup including private keys and linked devices? Keep your passphrase safe."};
                 if rfd::MessageDialog::new().set_title(TITLE).set_description(prompt).set_buttons(rfd::MessageButtons::OkCancel).show()==rfd::MessageDialogResult::Ok{
-                    pending=Some((path,password.to_owned(),restore));
+                    let Ok([password,maps])=serde_json::from_str::<[String;2]>(password) else{continue};
+                    pending=Some((path,password,restore,maps));
                     let _=shared.tx.send(Command::Stop);
                 }
                 continue

@@ -162,7 +162,7 @@ fn unpack(mut input: impl Read, stage: &Path) -> io::Result<()> {
     check(stage)
 }
 
-fn restore(dir: &Path, path: &Path, key: SecretString) -> io::Result<PathBuf> {
+fn restore(dir: &Path, path: &Path, key: SecretString, maps: &str) -> io::Result<PathBuf> {
     let decryptor = age::Decryptor::new(File::open(path)?).map_err(io::Error::other)?;
     let identity = age::scrypt::Identity::new(key);
     let input = decryptor
@@ -177,6 +177,7 @@ fn restore(dir: &Path, path: &Path, key: SecretString) -> io::Result<PathBuf> {
         fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700))?;
     }
     unpack(input, stage.path())?;
+    crate::remap::apply(stage.path(), maps).map_err(io::Error::other)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -236,13 +237,19 @@ fn restore(dir: &Path, path: &Path, key: SecretString) -> io::Result<PathBuf> {
     Ok(old)
 }
 
-pub fn run(dir: &Path, path: &Path, password: String, import: bool) -> io::Result<String> {
+pub fn run(
+    dir: &Path,
+    path: &Path,
+    password: String,
+    import: bool,
+    maps: &str,
+) -> io::Result<String> {
     if password.chars().count() < 12 {
         return Err(io::Error::other("Use at least 12 characters."));
     }
     let key = SecretString::from(password);
     if import {
-        let old = restore(dir, path, key)?;
+        let old = restore(dir, path, key, maps)?;
         Ok(format!(
             "Restored. Previous data is in {}. Keep the old server stopped.",
             old.display()
@@ -282,13 +289,13 @@ mod tests {
                 fs::write(p, if root == a.path() { name } else { "original" }).unwrap();
             }
         }
-        run(a.path(), &path, key(), false).unwrap();
-        assert!(run(b.path(), &path, "wrong passphrase".into(), true).is_err());
+        run(a.path(), &path, key(), false, "").unwrap();
+        assert!(run(b.path(), &path, "wrong passphrase".into(), true, "").is_err());
         assert_eq!(
             fs::read_to_string(b.path().join("settings.json")).unwrap(),
             "original"
         );
-        run(b.path(), &path, key(), true).unwrap();
+        run(b.path(), &path, key(), true, "").unwrap();
         for name in [
             "secrets/server-tls/identity.json",
             "secrets/server-tls/iroh.seed",
@@ -303,7 +310,7 @@ mod tests {
         bytes.pop();
         fs::write(&path, bytes).unwrap();
         fs::write(b.path().join("settings.json"), "keep").unwrap();
-        assert!(run(b.path(), &path, key(), true).is_err());
+        assert!(run(b.path(), &path, key(), true, "").is_err());
         assert_eq!(
             fs::read_to_string(b.path().join("settings.json")).unwrap(),
             "keep"

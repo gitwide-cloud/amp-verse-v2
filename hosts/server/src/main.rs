@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod log;
 mod migration;
+mod remap;
 mod runtime;
 #[cfg(any(feature = "server", feature = "full"))]
 mod startup;
@@ -234,11 +235,27 @@ fn main() -> std::io::Result<()> {
         }
         let mut password = String::new();
         std::io::stdin().read_line(&mut password)?;
+        let mut maps = String::new();
+        while let Some(flag) = args.next() {
+            if flag != "--map" || mode != "--restore-server" {
+                return Err(std::io::Error::other("Expected --map OLD NEW on restore"));
+            }
+            for separator in [" => ", "\n"] {
+                let value = args
+                    .next()
+                    .and_then(|s| s.into_string().ok())
+                    .filter(|s| !s.contains(['\r', '\n']) && !s.contains("=>"))
+                    .ok_or_else(|| std::io::Error::other("Expected --map OLD NEW"))?;
+                maps.push_str(&value);
+                maps.push_str(separator);
+            }
+        }
         let message = migration::run(
             &profile,
             std::path::Path::new(&file),
             password.trim_end_matches(['\r', '\n']).to_owned(),
             mode == "--restore-server",
+            &maps,
         )?;
         println!("{message}");
         return Ok(());
