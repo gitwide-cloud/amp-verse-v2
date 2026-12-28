@@ -482,6 +482,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-icq"
+version = "0.1.0"
+dependencies = [
+ "amp-engine-sdk",
+ "async-trait",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "amp-lab"
 version = "2.0.0-alpha.14"
 dependencies = [
