@@ -1,4 +1,5 @@
 import { call } from './engine'
+import { linkedDeviceName } from './profiles'
 import { player } from './player.svelte'
 
 export interface PlaybackSession {
@@ -61,6 +62,7 @@ class PlaybackSessions {
       if (!Array.isArray(r?.sessions)) throw new Error()
       this.host = r.host === true
       this.sessions = r.sessions.filter(s => validSong(s.id, this.host) && Number.isFinite(s.seconds) && s.seconds >= 0)
+        .map(s => ({ ...s, name: linkedDeviceName(s.device) || s.name }))
       this.available = true
       if (this.error === unavailable) this.error = ''
       if (r.pause && r.pause === current?.id && current.playing && current.canTransfer

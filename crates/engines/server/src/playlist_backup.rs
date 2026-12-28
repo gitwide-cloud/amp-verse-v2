@@ -358,7 +358,7 @@ impl Server {
             .into_iter()
             .map(|d| {
                 json!({"id":format!("{device}:{}",d.id),"device":device,"name":d.name,
-                "kind":if d.kind=="crate"{"crate"}else{"playlist"},"visibility":d.visibility,
+                "kind":if d.kind=="crate"{"crate"}else{"playlist"},"smart":d.kind=="smart","visibility":d.visibility,
                 "count":if d.visibility=="public"{d.public_song_ids.len()}else{d.song_ids.len()}})
             })
             .collect::<Vec<_>>();

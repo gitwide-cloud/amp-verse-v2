@@ -1,6 +1,54 @@
 use super::*;
 
 // Only the authenticated transport supplies device. The UI supplies IDs, never roles.
+impl Server {
+    pub(super) async fn icq_request(
+        &mut self,
+        ctx: &Ctx,
+        device: &str,
+        p: &Value,
+        host: bool,
+    ) -> Result<Value> {
+        let op = p["op"].as_str().ok_or_else(bad)?;
+        if !matches!(op, "page" | "recommend" | "m3u") {
+            return handle(ctx, device, p, host).await;
+        }
+        let input = &p["input"];
+        let method = if op == "recommend" {
+            "icq_recommend"
+        } else {
+            "icq_page"
+        };
+        let page=ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"device":device,"params":{"id":input["id"],"owner":input["owner"],"on":input["on"]}})).await)?;
+        if op != "m3u" {
+            return Ok(page);
+        }
+        let key = input["id"].as_str().ok_or_else(bad)?;
+        if !page["lists"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|i| i["id"] == key))
+        {
+            return Err(denied());
+        }
+        let (source, id) = key.split_once(':').ok_or_else(bad)?;
+        let data=self.device_playlists(ctx,Some(device),&json!({"device":source,"from_profile":input["owner"],"id":id,"offset":input["offset"],"limit":200})).await?;
+        if data["visibility"] != "public" {
+            return Err(denied());
+        }
+        let ids = data["song_ids"].as_array().ok_or_else(bad)?;
+        let mut body = String::from("#EXTM3U\n");
+        for song in ids.iter().filter_map(Value::as_str) {
+            body.push_str("amp://song/");
+            use std::fmt::Write as _;
+            for byte in song.bytes() {
+                write!(body, "%{byte:02X}").map_err(|_| failed())?;
+            }
+            body.push('\n');
+        }
+        Ok(json!({"m3u":body,"total":data["total"],"revision":data["revision"],"count":ids.len()}))
+    }
+}
+
 pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value, host: bool) -> Result<Value> {
     let op = p["op"].as_str().ok_or_else(bad)?;
     let mut enabled = ctx.settings().get()["icq_enabled"] == true;

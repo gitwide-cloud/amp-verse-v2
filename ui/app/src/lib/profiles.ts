@@ -20,6 +20,9 @@ import { call, EngineError, listen } from './engine'
 
 interface Snapshot { rows?: Profile[], error?: string, missing?: boolean }
 let rows: Profile[] | undefined
+export function linkedDeviceName(id: string) {
+  return rows?.find(p => p.me || p.this_device)?.devices?.find(d => d.id === id)?.name
+}
 let revision = 0
 let pending: Promise<void> | undefined
 let checked = 0

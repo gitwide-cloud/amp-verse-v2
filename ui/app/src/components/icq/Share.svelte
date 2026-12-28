@@ -31,6 +31,14 @@
     } catch(e) { people = []; status = errorText(e) }
     finally { busy = false }
   }
+  async function recommend() {
+    busy = true
+    try {
+      await icq('recommend',{id,on:true})
+      status = 'Added to your profile recommendations.'
+    } catch(e) { status = errorText(e) }
+    finally { busy = false }
+  }
   async function send() {
     busy = true
     try {
@@ -45,6 +53,10 @@
 <button class="amp-btn small" disabled={busy} onclick={choose}>Share via ICQ</button>
 <Dialog {open} title="Share via ICQ" onclose={() => open = false}>
   <strong>{title}</strong>
+  {#if kind === 'book'}
+    <p>Anyone who can see your public profile and access this book can see your recommendation.</p>
+    <button class="amp-btn small" disabled={busy} onclick={recommend}>Recommend on my profile</button>
+  {/if}
   {#if kind === 'note'}<p>{text}</p>{:else}<p>Only a link is sent. Server access rules still apply.</p>{/if}
   {#if people.length}
     <select class="amp-field" aria-label="ICQ contact" bind:value={peer}>

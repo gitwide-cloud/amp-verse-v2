@@ -3,7 +3,8 @@
   // Remote › Profiles (issue 301, "AMP Verse Remote mockup"). One profile per person: progress, lists and
   // notes follow the person to every device they link. Parental controls and ratings appear only where the
   // server says this caller may manage them (the server's own admin view); the server enforces it either way.
-  import { onMount, tick } from 'svelte'
+  import { onMount } from 'svelte'
+  import ProfilePage from '../icq/ProfilePage.svelte'
   import { Dialog, HoldButton } from '@amp/kit'
   import { call } from '../../lib/engine'
 
@@ -181,13 +182,8 @@
   const unlink = (p: Profile, d: Device) => act(() => call('remote', 'profile_unlink', { device: d.id }), `${d.name} unlinked from ${p.name}.`)
   const resetPassword = (p: Profile) => act(() => call('remote', 'profile_reset_password', { profile: p.id }), `${p.name}'s password was reset.`)
   const remove = (p: Profile) => act(() => call('remote', 'profile_remove', { profile: p.id }), `${p.name}'s profile was removed.`)
-  let detail = $state<HTMLElement>()
-  async function view(p: Profile) {
-    toggleOpen(p)
-    await tick()
-    detail?.focus({ preventScroll: true })
-    detail?.scrollIntoView({ block: 'nearest' })
-  }
+  let viewing = $state('')
+  const visitor = $derived(profiles.find(p => p.id === viewing && (p.me || p.this_device || p.visibility === 'public')))
 </script>
 
 <div class="split">
@@ -264,8 +260,8 @@
               </span>
             </span>
           </button>
-          {#if !(p.this_device || p.me) && p.can_view}
-            <button class="amp-btn small view" class:parent={p.why === 'parent' || p.why === 'server_admin'} onclick={() => view(p)}>{p.why === 'parent' ? 'View (parent)' : 'View'}</button>
+          {#if p.visibility === 'public' || p.me || p.this_device}
+            <button class="amp-btn small view" class:parent={p.why === 'parent' || p.why === 'server_admin'} onclick={() => viewing = p.id}>View profile</button>
           {/if}
 
         </li>
@@ -282,14 +278,11 @@
   <div class="col">
     {#if !accountsOnly}<h2>Access</h2>{/if}
     {#if phase === 'ready' && (accountsOnly || expanded)}
-    {#each profiles as p (p.id)}{#if open === p.id}<aside bind:this={detail} tabindex="-1" class="panel pdetail" aria-label="{p.name}">
+    {#each profiles as p (p.id)}{#if open === p.id}<aside tabindex="-1" class="panel pdetail" aria-label="{p.name}">
             <div class="more">
               <div class="dhead" style:--pc={p.color}><span class="bigava" style:border-color={p.color} style:background={p.color}>{initial(p)}</span>
                 <div><h3 class="dname">{p.name}{#if p.uin} #{p.uin}{/if}</h3><span class="meta">{p.child ? 'Child' : p.role === 'admin' ? 'Admin' : 'Profile'}{#if p.child && p.parents?.length} · {p.parents.map(nameOf).join(' & ')}{/if} · {p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}</span></div></div>
               <div class="block">
-                {#if p.can_view && !p.this_device && !p.me}
-                  <a class="amp-btn small" href={`#/library/playlists?profile=${encodeURIComponent(p.id)}`}>View playlists</a>
-                {/if}
                 <h3>Linked devices</h3>
                 {#each p.devices as d (d.id)}
                   <div class="dev"><span>{d.name}{#if d.this}<span class="tag current"><span aria-hidden="true">●</span> This device</span>{/if}</span>
@@ -364,6 +357,11 @@
   </div>
 </div>
 
+{#if visitor}
+  <Dialog open={true} title={visitor.name + (visitor.uin ? ' · #' + visitor.uin : '')} onclose={() => viewing = ''}>
+    {#key visitor.id}<ProfilePage owner={visitor.id} mine={!!(visitor.me || visitor.this_device)} />{/key}
+  </Dialog>
+{/if}
 {#snippet accountNumber()}
   <label for="account-number">ICQ account number</label>
   <input id="account-number" class="amp-field" type="text" inputmode="numeric" pattern="[0-9]{7}" maxlength="7" placeholder="1234567" bind:value={digits} />

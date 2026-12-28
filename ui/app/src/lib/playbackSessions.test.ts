@@ -3,6 +3,7 @@ import { call } from './engine'
 import { player } from './player.svelte'
 import { playbackSessions as sessions } from './playbackSessions.svelte'
 
+vi.mock('./profiles', () => ({ linkedDeviceName: (id:string) => id === 'one' ? 'Yellow phone' : undefined }))
 vi.mock('./engine', () => ({ call: vi.fn() }))
 vi.mock('./player.svelte', () => ({ player: {} }))
 
@@ -12,6 +13,15 @@ const request = vi.mocked(call)
 beforeEach(() => {
   request.mockReset()
   Object.assign(player, { song: id, status: 'playing', seconds: 24, now: { ...live, kind: 'song' } })
+})
+
+it('uses mirrored labels only for sessions authorized by the server', async () => {
+  request.mockResolvedValueOnce({ on: false }).mockResolvedValueOnce({ sessions: [live] })
+  await sessions.refresh()
+  expect(sessions.sessions).toEqual([{ ...live, name: 'Yellow phone' }])
+  request.mockResolvedValueOnce({ on: false }).mockResolvedValueOnce({ sessions: [] })
+  await sessions.refresh()
+  expect(sessions.sessions).toEqual([])
 })
 
 it('joins at the latest position, leaving the source alone', async () => {

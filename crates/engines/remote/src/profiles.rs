@@ -233,6 +233,64 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         r["role"] == "admin" && r["child"] != true && r["pending"]["role"] != "user"
     });
     // Internal profile_dispatch only. Resolve everyone against one snapshot.
+    if matches!(m, "icq_page" | "icq_recommend") {
+        let actor = own
+            .filter(|r| r["provisional"] != true && !me.is_empty())
+            .ok_or_else(forbidden)?;
+        if m == "icq_recommend" {
+            if actor["child"] == true {
+                return Err(forbidden());
+            }
+            let id = p["id"]
+                .as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(bad)?;
+            let on = p["on"].as_bool().ok_or_else(bad)?;
+            let mut books = actor["recommendations"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            books.retain(|v| v != id);
+            if on {
+                if books.len() >= 100 {
+                    return Err(ApiError::new(
+                        ErrorCode::BadParams,
+                        "Remove a recommendation first (100 maximum).",
+                    ));
+                }
+                books.push(json!(id));
+            }
+            rows.iter_mut()
+                .find(|r| owns(r, dev))
+                .ok_or_else(forbidden)?["recommendations"] = json!(books);
+            return Ok(json!({"on":on}));
+        }
+        let owner = label(p, "owner")?;
+        let profile = rows
+            .iter()
+            .find(|r| {
+                r["id"] == owner
+                    && r["provisional"] != true
+                    && (owner == me || r["visibility"] == "public")
+            })
+            .ok_or_else(forbidden)?;
+        let books = profile["recommendations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let items = shares::run(
+            ctx,
+            "share_items",
+            &json!({"from_profile":owner}),
+            &me,
+            rows,
+            false,
+        )?;
+        let lists: Vec<_> = items.as_array().ok_or_else(failed)?.iter()
+            .filter(|i| i["visibility"] == "public" && i["can_copy"] == true && matches!(i["kind"].as_str(),Some("playlist"|"crate")))
+            .map(|i| json!({"id":i["id"],"name":i["name"],"kind":i["kind"],"smart":i["smart"]==true})).collect();
+        return Ok(json!({"lists":lists,"books":books}));
+    }
     if m == "icq_roster" {
         let actor = own
             .filter(|r| r["provisional"] != true && !me.is_empty())
@@ -792,6 +850,27 @@ mod tests {
         let dad = read("host").unwrap();
         assert_eq!(dad["profiles"][0]["mine"], true);
         assert_eq!(dad["profiles"][1]["admin"], true);
+        rows[1]["visibility"] = json!("public");
+        rows[1]["items"] = json!([{"id":"host:a","kind":"playlist","name":"Music","visibility":"public"},{"id":"host:b","kind":"playlist","visibility":"private"}]);
+        let book = "b".repeat(64);
+        let mut page = |dev: &str, m: &str, on: bool| {
+            apply(
+                &ctx,
+                &mut access::Guard::default(),
+                &json!({"device":dev,"method":m,"params":{"owner":"dad","id":book,"on":on}}),
+                &mut rows,
+            )
+        };
+        assert!(page("guest", "icq_page", false).is_err());
+        page("host", "icq_recommend", true).unwrap();
+        let visible = page("phone", "icq_page", false).unwrap();
+        assert_eq!(visible["books"], json!([book]));
+        assert_eq!(visible["lists"].as_array().unwrap().len(), 1);
+        page("host", "icq_recommend", false).unwrap();
+        assert_eq!(
+            page("phone", "icq_page", false).unwrap()["books"],
+            json!([])
+        );
     }
 
     #[tokio::test]
