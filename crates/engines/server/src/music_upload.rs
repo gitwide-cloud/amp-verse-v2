@@ -580,7 +580,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(host.uploads.0.is_empty());
+        assert!(host.collections.uploads.0.is_empty());
         let invalid = json!({"offset":0,"total":4,"title":"Safe","ext":"wav","data":STANDARD.encode(b"junk"),"sha256":format!("{:x}",Sha256::digest(b"junk"))});
         assert!(
             host.incoming(&ctx, addr, &sign("music_chunk", invalid))
@@ -662,7 +662,7 @@ mod tests {
             .await
             .unwrap();
         host.manage("revoke", json!({"device":id})).unwrap();
-        assert!(host.uploads.0.is_empty());
+        assert!(host.collections.uploads.0.is_empty());
         assert!(
             host.incoming(&ctx, addr, &sign("music_chunk", final_packet))
                 .await

@@ -444,7 +444,7 @@ impl Server {
             }
             let private = !all && policy["mode"] == "all";
             let docs = if owner == "host" {
-                self.host_lists.read()?
+                self.collections.host_lists.read()?
             } else {
                 current(ctx, &owner)?
             };
@@ -563,6 +563,20 @@ impl Server {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn stopping_server_discards_partial_transfers_and_invalidates_catalog_jobs() {
+        let mut server = Server::new(true);
+        let generation = Arc::downgrade(&server.catalog_sync.catalog_generation);
+        server.collections.playlist_transfers.0.insert(
+            "phone".into(),
+            ("list".into(), vec![1], std::time::Instant::now()),
+        );
+        server.stop().await;
+        assert!(server.collections.playlist_transfers.0.is_empty());
+        assert!(generation.upgrade().is_none());
+    }
+
     fn doc(n: &str, visibility: &str) -> Value {
         json!({"id":n,"name":n,"kind":"playlist","visibility":visibility,"song_ids":["a","b","a"],"public_song_ids":if visibility=="public"{json!(["a","a"])}else{json!([])},"options":{"shuffle":false,"repeat":"off"},"filters":[],"crate":null})
     }
@@ -667,7 +681,7 @@ mod tests {
             .unwrap();
         assert_eq!(public["song_ids"], json!(["S1", "S1"]));
         assert!(public.get("local_ids").is_none() && public.get("filters").is_none());
-        *host.host_lists.active.lock().unwrap() = data.clone();
+        *host.collections.host_lists.active.lock().unwrap() = data.clone();
         fake.replies.lock().unwrap().insert(
             "remote.profile_dispatch".into(),
             Outcome::Ok(json!({"limits":{"admin":true},"mode":"public","owner":"dad"})),

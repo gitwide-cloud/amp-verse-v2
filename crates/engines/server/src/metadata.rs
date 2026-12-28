@@ -22,10 +22,11 @@ impl Drop for Mirror {
     }
 }
 
-fn db(dir: &std::path::Path) -> rusqlite::Result<Connection> {
+pub(super) fn db(dir: &std::path::Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(dir.join("metadata.sqlite3"))?;
     db.execute_batch("PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS recent_lists(scope TEXT,owner TEXT,list TEXT,used INTEGER,PRIMARY KEY(scope,owner,list));
+        CREATE TABLE IF NOT EXISTS hitlist(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS catalog(scope TEXT,query TEXT,data TEXT NOT NULL,PRIMARY KEY(scope,query));")?;
     Ok(db)
@@ -358,7 +359,7 @@ pub(super) async fn export_sources(ctx: &Ctx, first: bool, manual: bool) -> Opti
 impl Server {
     // A disabled Downloader may have missed both a full sync and a revoke.
     pub(super) fn source_snapshot(&self, ctx: &Ctx) -> Value {
-        let scope = self.mirror.scope.as_deref().unwrap_or_default();
+        let scope = self.catalog_sync.mirror.scope.as_deref().unwrap_or_default();
         let cached = if scope.is_empty() || self.host {
             None
         } else {
@@ -381,12 +382,12 @@ impl Server {
         if !portable(&sources) {
             return;
         }
-        if let Some(old) = self.mirror.sources.take() {
+        if let Some(old) = self.catalog_sync.mirror.sources.take() {
             old.abort();
         }
         let ctx = ctx.clone();
-        let generation = Arc::downgrade(&self.catalog_generation);
-        let scope = self.mirror.scope.clone().unwrap_or_default();
+        let generation = Arc::downgrade(&self.catalog_sync.catalog_generation);
+        let scope = self.catalog_sync.mirror.scope.clone().unwrap_or_default();
         if let Ok(conn) = db(&ctx.data_dir()) {
             if scope.is_empty() {
                 let _ = conn.execute("DELETE FROM sources", []);
@@ -394,7 +395,7 @@ impl Server {
                 let _ = conn.execute("INSERT INTO sources VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET scope=excluded.scope,data=excluded.data WHERE scope<>excluded.scope OR data<>excluded.data",params![scope,sources.to_string()]);
             }
         }
-        self.mirror.sources = Some(tokio::spawn(async move {
+        self.catalog_sync.mirror.sources = Some(tokio::spawn(async move {
             if generation.upgrade().is_some() {
                 ctx.ask(
                     "downloader",
@@ -408,7 +409,7 @@ impl Server {
         }));
     }
     async fn finish_sources(&mut self) -> Result<Value> {
-        let job = self.mirror.sources.take().ok_or_else(failed)?;
+        let job = self.catalog_sync.mirror.sources.take().ok_or_else(failed)?;
         ok(job.await.map_err(|_| failed())?)
     }
     pub(super) async fn metadata_handshake(&mut self, ctx: &Ctx, mut p: Value) -> Result<Value> {
@@ -436,7 +437,7 @@ impl Server {
         }
         let policy = result.get("metadata_policy").unwrap_or(&result["dj_owner"]);
         let changed = cfg["metadata_policy"].is_string() && cfg["metadata_policy"] != *policy;
-        if cfg["metadata_policy"] != *policy || self.mirror.scope.is_none() {
+        if cfg["metadata_policy"] != *policy || self.catalog_sync.mirror.scope.is_none() {
             cfg["metadata_policy"] = policy.clone();
             cfg["metadata_revoked"] = json!(false);
             if changed {
@@ -444,16 +445,20 @@ impl Server {
             }
             ctx.settings().set(cfg)?;
         }
-        if changed || self.mirror.scope.is_none() {
+        if changed || self.catalog_sync.mirror.scope.is_none() {
             self.attach_catalog(ctx, false);
         } else if first {
             self.refresh_metadata(ctx, false);
+        }
+        if first && let Some(rows) = result.as_object_mut().and_then(|o|o.remove("hitlist")) {
+            // Optional metadata must never interrupt playback or catalog sync.
+            let _ = self.hitlist(ctx,Some(rows));
         }
         if let Some(sources) = result
             .as_object_mut()
             .and_then(|page| page.remove("downloader_sources"))
             && first
-            && self.mirror.scope.is_some()
+            && self.catalog_sync.mirror.scope.is_some()
         {
             if refresh && !portable(&sources) {
                 return Err(bad());
@@ -476,7 +481,7 @@ impl Server {
         use sha2::{Digest, Sha256};
         let list = p.as_object().ok_or_else(bad)?.is_empty();
         let absent = || if list { Ok(json!([])) } else { Err(denied()) };
-        let (Some(scope), Some(peer)) = (self.mirror.scope.as_deref(), self.peer.as_ref()) else {
+        let (Some(scope), Some(peer)) = (self.catalog_sync.mirror.scope.as_deref(), self.peer.as_ref()) else {
             return absent();
         };
         if self.host || scope.is_empty() || ctx.settings().get()["metadata_revoked"] == true {
@@ -614,11 +619,11 @@ impl Server {
             ctx: ctx.clone(),
             peer: self.peer.clone().ok_or_else(denied)?,
             key: self.key.clone().ok_or_else(denied)?,
-            scope: self.mirror.scope.clone().ok_or_else(denied)?,
-            generation: Arc::downgrade(&self.catalog_generation),
+            scope: self.catalog_sync.mirror.scope.clone().ok_or_else(denied)?,
+            generation: Arc::downgrade(&self.catalog_sync.catalog_generation),
             rows: Default::default(),
         };
-        self.mirror.pulls.retain(|_, job| !job.is_finished());
+        self.catalog_sync.mirror.pulls.retain(|_, job| !job.is_finished());
         let name = key.clone();
         let ctx = ctx.clone();
         let notify = ctx.clone();
@@ -647,9 +652,9 @@ impl Server {
         };
         if background {
             let ctx = notify;
-            if !self.mirror.pulls.contains_key(&name) {
+            if !self.catalog_sync.mirror.pulls.contains_key(&name) {
                 let old = cached.clone();
-                self.mirror.pulls.insert(
+                self.catalog_sync.mirror.pulls.insert(
                     name,
                     tokio::spawn(async move {
                         match pull.await {
@@ -665,13 +670,13 @@ impl Server {
             }
             return Ok(cached.unwrap_or_else(|| json!([])));
         }
-        if let Some(job) = self.mirror.pulls.remove(&name) {
+        if let Some(job) = self.catalog_sync.mirror.pulls.remove(&name) {
             job.abort();
         }
         pull.await
     }
     pub(super) async fn playlist_page(&self, ctx: &Ctx, p: Value) -> Result<Value> {
-        let Some(scope) = self.mirror.scope.as_deref() else {
+        let Some(scope) = self.catalog_sync.mirror.scope.as_deref() else {
             return self.send(ctx, "device_playlists", p).await;
         };
         let key = query("device_playlists", &p).ok_or_else(bad)?;
@@ -710,27 +715,27 @@ impl Server {
     pub(super) fn mirrored(&self, ctx: &Ctx, m: &str, p: &Value) -> Option<Value> {
         read(
             &ctx.data_dir(),
-            self.mirror.scope.as_deref()?,
+            self.catalog_sync.mirror.scope.as_deref()?,
             &query(m, p)?,
         )
     }
     pub(super) fn refresh_metadata(&mut self, ctx: &Ctx, reset: bool) {
-        if let Some(old) = self.mirror.job.take() {
+        if let Some(old) = self.catalog_sync.mirror.job.take() {
             if !reset && !old.is_finished() {
-                self.mirror.job = Some(old);
+                self.catalog_sync.mirror.job = Some(old);
                 return;
             }
             old.abort();
         }
-        let generation = Arc::downgrade(&self.catalog_generation);
-        let scope = self.mirror.scope.clone();
+        let generation = Arc::downgrade(&self.catalog_sync.catalog_generation);
+        let scope = self.catalog_sync.mirror.scope.clone();
         let ctx = ctx.clone();
         let auth = self.peer.clone().zip(self.key.clone());
         let fetch = scope.clone().zip(auth);
         if reset {
             let _ = db(&ctx.data_dir()).and_then(|db| db.execute("DELETE FROM catalog", []));
         }
-        self.mirror.job = Some(tokio::spawn(async move {
+        self.catalog_sync.mirror.job = Some(tokio::spawn(async move {
             if reset {
                 ctx.ask("bookshelf", "invalidate_catalog", json!({})).await;
             }
@@ -845,7 +850,7 @@ mod tests {
             certificate: "test".into(),
             device: "p".into(),
         });
-        client.mirror.scope = Some("one".into());
+        client.catalog_sync.mirror.scope = Some("one".into());
         let req = |params| Request {
             id: 1,
             engine: "server".parse().unwrap(),
@@ -897,10 +902,10 @@ mod tests {
             engine: "dj".parse().unwrap(),
         };
         assert!(client.run(&ctx, untrusted).await.is_err());
-        client.mirror.scope = Some("two".into());
+        client.catalog_sync.mirror.scope = Some("two".into());
         assert_eq!(client.run(&ctx, req(json!({}))).await.unwrap(), json!([]));
         assert!(client.run(&ctx, req(detail.clone())).await.is_err());
-        client.mirror.scope = Some("one".into());
+        client.catalog_sync.mirror.scope = Some("one".into());
         rows.remove(&page(200));
         publish(&ctx.data_dir(), "one", &rows).unwrap();
         assert!(client.run(&ctx, req(detail.clone())).await.is_err());
@@ -957,7 +962,7 @@ mod tests {
         ));
         let mut client = Server::new(false);
         std::fs::create_dir_all(ctx.data_dir()).unwrap();
-        client.mirror.scope = Some("one".into());
+        client.catalog_sync.mirror.scope = Some("one".into());
         fake.replies.lock().unwrap().insert(
             "downloader.sync_sources".into(),
             Outcome::Ok(json!({"count":1})),
@@ -965,12 +970,12 @@ mod tests {
         client.apply_sources(&ctx, page["downloader_sources"].clone());
         assert_eq!(client.finish_sources().await.unwrap()["count"], 1);
         let mut reconnect = Server::new(false);
-        reconnect.mirror.scope = Some("one".into());
+        reconnect.catalog_sync.mirror.scope = Some("one".into());
         assert_eq!(reconnect.source_snapshot(&ctx)["sources"], sources);
-        reconnect.mirror.scope = Some("two".into());
+        reconnect.catalog_sync.mirror.scope = Some("two".into());
         assert_eq!(reconnect.source_snapshot(&ctx)["sources"], json!([]));
         client.attach_catalog(&ctx, false);
-        reconnect.mirror.scope = Some("one".into());
+        reconnect.catalog_sync.mirror.scope = Some("one".into());
         assert_eq!(reconnect.source_snapshot(&ctx)["sources"], json!([]));
         assert!(client.finish_sources().await.is_ok());
         let calls = fake.calls.lock().unwrap();

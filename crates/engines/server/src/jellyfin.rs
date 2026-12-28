@@ -275,10 +275,10 @@ impl Server {
                 }
                 let session=Session::login(&p,&info.device).await.ok_or_else(||ApiError::new(
                     ErrorCode::Failed,"Could not sign in to Jellyfin. Check the HTTPS server address and account."))?;
-                self.jellyfin = Some(session);
+                self.delivery.jellyfin = Some(session);
             }
             "jellyfin_logout" if !self.host => {
-                if let Some(session) = self.jellyfin.take() {
+                if let Some(session) = self.delivery.jellyfin.take() {
                     let _ = session
                         .http
                         .post(format!("{}/Sessions/Logout", session.base))
@@ -300,15 +300,15 @@ impl Server {
         Ok(json!({"host":self.host,"paired":self.peer.is_some(),
             "amp_root":map["amp_root"].as_str().unwrap_or_default(),
             "jellyfin_root":map["jellyfin_root"].as_str().unwrap_or_default(),
-            "connected":self.jellyfin.is_some(),
-            "url":self.jellyfin.as_ref().map_or("",|s|s.base.as_str())}))
+            "connected":self.delivery.jellyfin.is_some(),
+            "url":self.delivery.jellyfin.as_ref().map_or("",|s|s.base.as_str())}))
     }
 
     async fn authorized_range(&mut self, ctx: &Ctx, params: Value) -> Result<Value> {
         let peer = self.peer.as_ref().ok_or_else(denied)?;
         let key = self.key.as_ref().ok_or_else(denied)?;
         let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
-        match self
+        match self.delivery
             .media
             .read(peer.address, &peer.certificate, &packet)
             .await?
@@ -319,14 +319,14 @@ impl Server {
     }
 
     pub(super) async fn delivery(&mut self, ctx: &Ctx, mut params: Value) -> Result<Value> {
-        if self.jellyfin.is_none()
+        if self.delivery.jellyfin.is_none()
             || params["playback"] != true
             || (!params["variant"].is_null() && params["variant"] != "original")
         {
             return self.authorized_range(ctx, params).await;
         }
         let id = params["id"].as_str().ok_or_else(bad)?.to_owned();
-        if let Some(session) = &mut self.jellyfin {
+        if let Some(session) = &mut self.delivery.jellyfin {
             if params["offset"] == 0 {
                 session.unavailable.remove(&id);
             } else if session.unavailable.contains(&id) {
@@ -338,7 +338,7 @@ impl Server {
         if ticket.get("jellyfin").is_none() {
             return Ok(ticket);
         }
-        if let Some(session) = &mut self.jellyfin
+        if let Some(session) = &mut self.delivery.jellyfin
             && let Ok(Some(data)) = tokio::time::timeout(
                 Duration::from_millis(2000),
                 session.read(&ticket, params["bytes"].as_u64().unwrap_or(262144)),
@@ -348,7 +348,7 @@ impl Server {
             return Ok(data);
         }
         // Server rechecks authorization on fallback. Keep byte offsets pinned to the original.
-        if let Some(session) = &mut self.jellyfin {
+        if let Some(session) = &mut self.delivery.jellyfin {
             if session.unavailable.len() >= 256 {
                 session.unavailable.clear();
             }

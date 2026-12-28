@@ -7,7 +7,6 @@
   import LibraryHub, { tabs, type Tab } from './screens/LibraryHub.svelte'
   import Podcasts from './screens/Podcasts.svelte'
   import Bookshelf from './screens/Bookshelf.svelte'
-  import Settings from './screens/Settings.svelte'
   import Dj from './screens/Dj.svelte'
   import SyncLine from './components/SyncLine.svelte'
   import MeBadge from './components/MeBadge.svelte'
@@ -54,7 +53,7 @@
     bookshelf: { id: 'bookshelf', name: 'Bookshelf', title: 'BOOKSHELF', icon: 'book' },
     lab: { id: 'lab', name: 'Lab', title: 'LAB', icon: 'lab' },
     downloader: { id: 'downloader', name: 'Downloader', title: 'DOWNLOADER', icon: 'download' },
-    addons: { id: 'addons', name: 'Manage add-ons', title: 'ADD-ONS', icon: 'puzzle' },
+    addons: { id: 'addons', name: 'Manager', title: 'MANAGER', icon: 'settings' },
     settings: { id: 'settings', name: 'Settings', title: 'SETTINGS', icon: 'settings' },
     addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON', icon: 'puzzle' },
   }
@@ -68,7 +67,7 @@
   })))
   const canChat = $derived(installed.engines.has('server') &&
     (installed.edition === 'server' || installed.list.some(m => m.id === 'remote' && m.state === 'running')))
-  const addons = $derived([...installed.addons.map(a => catalog[a]), ...(canChat ? [catalog.icq] : []), ...others])
+  const addons = $derived([...installed.addons.filter(a => a !== 'lab' || installed.editorVisible).map(a => a === 'downloader' && installed.edition === 'server' ? {...catalog[a],name:'Providers & hitlist',title:'PROVIDERS'} : catalog[a]), ...(canChat ? [catalog.icq] : []), ...others])
   const all = Object.values(catalog)
 
   // #/library/playlists → Library on its Playlists tab. Old #/playlists and #/podcasts links still work.
@@ -169,7 +168,7 @@
         </button>
         {#each [...main, ...addons] as item (item.key ?? item.id)}{@render link(item)}{/each}
         <span class="spacer"></span>
-        {@render link(catalog.settings)}
+        {@render link(catalog.addons)}
       </div>
     {/if}
     <nav id="main-nav" data-part="nav" aria-label="AMP Verse" class:open={menuOpen} class:folded>
@@ -181,11 +180,10 @@
       {#each main as item}{@render link(item)}{/each}
       <div class="amp-label group">Add-ons</div>
       {#each addons as item (item.key ?? item.id)}{@render link(item)}{/each}
-      {@render link(catalog.addons, true)}
       <span class="spacer"></span>
       <span class="navline"></span>
       <SyncLine />
-      {@render link(catalog.settings)}
+      {@render link(catalog.addons)}
     </nav>
 
     <div class="main">
@@ -203,7 +201,7 @@
       {:else if route === 'addons'}
         <Addons />
       {:else if route === 'lab'}
-        <Lab />
+        {#if installed.editorVisible}<Lab />{:else if installed.loaded}<Placeholder title="Lab" message="Processing is available. Enable the editor in Manager → Add-ons." />{/if}
       {:else if route === 'downloader'}
         <Downloader bind:sharedLink />
       {:else if route === 'icq'}
@@ -215,7 +213,7 @@
       {:else if route === 'dj'}
         <Dj />
       {:else if route === 'settings'}
-        <Settings />
+        <Addons start="settings" />
       {:else}
         <Placeholder title={here.name} message={here.waiting} />
       {/if}

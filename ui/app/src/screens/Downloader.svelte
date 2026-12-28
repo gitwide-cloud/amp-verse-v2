@@ -38,6 +38,21 @@
   const STREAM = 'amp.downloader.stream'
 
   type Tab = 'link' | 'wanted'
+  const manager = $derived(installed.edition === 'server')
+  let hits = $state<string[]>([])
+  let term = $state('')
+  let hitError = $state('')
+  async function loadHits() {
+    try { hits = await call<string[]>('server','hitlist'); hitError = '' }
+    catch (e) { if (manager) hitError = (e as Error).message }
+  }
+  async function editHit(op: 'add'|'remove', value: string) {
+    try {
+      hits = await call<string[]>('server','edit_hitlist',{ op, term: value })
+      hitError = ''
+      if (op === 'add') term = ''
+    } catch (e) { hitError = (e as Error).message }
+  }
   let tab: Tab = $state('link')
   type Source = { name: string, audio_streams?: string[], synced?: boolean, removable?: boolean }
   let sources: Source[] = $state([])
@@ -290,10 +305,11 @@
   }
   onMount(() => {
     void load().then(() => { if (android && phase === 'ready' && !sources.length) void refreshSources() })
-    poll(); loadWanted()
+    if (!manager) poll(); loadWanted(); void loadHits()
+    const refreshHits = setInterval(loadHits, 30000)
     const stop = listen(['downloader.providers'], () => void load())
-    const t = setInterval(poll, 1500)
-    return () => { clearInterval(t); stop(); clearTimeout(noteTimer) }
+    const t = setInterval(() => { if (!manager) poll() }, 1500)
+    return () => { clearInterval(refreshHits); clearInterval(t); stop(); clearTimeout(noteTimer) }
   })
   $effect(() => { keep(FORMAT, format) })
   $effect(() => { keep(STREAM, stream) })
@@ -488,16 +504,45 @@
   <div class="rain" aria-hidden="true">{#each rain as col, i}<span style:left="{(i / rain.length) * 100 + 2}%" style:animation-delay="{(i % 5) * -1.7}s">{col}</span>{/each}</div>
   <header class="head">
     <div class="titles">
-      <div class="brand"><h1>Downloader</h1><span class="pix" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-        <span class="sys">&gt; SYS.ONLINE · QUEUE {finished} OF {jobs.length} DONE<span class="cur">_</span></span></div>
+      <div class="brand"><h1>{manager ? 'Providers' : 'Downloader'}</h1><span class="pix" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="sys">&gt; SYS.ONLINE · {#if manager}HITLIST {hits.length}{:else}QUEUE {finished} OF {jobs.length} DONE{/if}<span class="cur">_</span></span></div>
     </div>
     <MeBadge size={30} />
   </header>
 
+  {#if manager}
+    <button class="amp-btn primary" onclick={() => (adding = 'menu')}>Manage providers ({sources.length})</button>
+    <p>Upload a provider ZIP here from your desktop. Paired devices receive compatible rules on sync. Downloads run on the device.</p>
+  {:else}
   <div class="tabs" role="tablist" aria-label="Downloader">
     <button role="tab" aria-selected={tab === 'link'} class:on={tab === 'link'} onclick={() => (tab = 'link')}><span aria-hidden="true">⛓</span> Playlist link</button>
-    <button role="tab" aria-selected={tab === 'wanted'} class:on={tab === 'wanted'} onclick={() => (tab = 'wanted')}><span aria-hidden="true">≡</span> Wanted from Library{#if wanted?.length}<em class="cnt">{wanted.length}</em>{/if}</button>
+    <button role="tab" aria-selected={tab === 'wanted'} class:on={tab === 'wanted'} onclick={() => (tab = 'wanted')}><span aria-hidden="true">≡</span> Wanted{#if wanted?.length}<em class="cnt">{wanted.length}</em>{/if}</button>
   </div>
+
+  {/if}
+  {#if manager || tab === 'wanted'}
+    <section class="panel" aria-label="Server hitlist">
+      <h2>Server hitlist · {hits.length}</h2>
+      {#if manager}
+        <p>Everyone paired with this server can see these requests. Only the search text is shared.</p>
+        <form class="wrow" onsubmit={e => { e.preventDefault(); void editHit('add',term) }}>
+          <input class="field" aria-label="Song or version" placeholder="Artist, song and version" maxlength="256" bind:value={term} />
+          <button class="amp-btn primary" disabled={!term.trim()}>Add request</button>
+        </form>
+        {#each wanted ?? [] as w (w.id)}
+          {#if !hits.includes(w.search)}<div class="wrow"><span class="grow">{w.search}</span><button class="amp-btn small" onclick={() => editHit('add',w.search)}>Publish request</button></div>{/if}
+        {/each}
+        {#if wantedNote}<p>{wantedNote}</p>{/if}
+      {/if}
+      {#if hitError}<p role="alert">{hitError}</p>{/if}
+      {#each hits as hit}
+        <div class="wrow"><span class="grow">{hit}</span>
+          {#if manager}<button class="amp-btn small" onclick={() => editHit('remove',hit)}>Remove</button>
+          {:else}<button class="amp-btn small" onclick={() => { tab='link'; input=hit; void look() }}>Search</button>{/if}
+        </div>
+      {:else}<p>No shared requests yet.</p>{/each}
+    </section>
+  {/if}
 
   {#if note && missingPermission}
     <div class="note perm" role="status">
@@ -508,7 +553,7 @@
 
   {#if phase === 'loading'}<p class="dim">Loading sources…</p>
   {:else if phase === 'error'}<p class="dim">Couldn't reach the Downloader. <button class="link" onclick={load}>Try again</button></p>
-  {:else}
+  {:else if !manager}
     {#if tab === 'link'}
       <form class="linkrow" onsubmit={e => { e.preventDefault(); look() }}>
         <label class="linkbox" class:has={!!input.trim()}>
@@ -712,7 +757,7 @@
 </div>
 
 {#if !android}
-<Dialog open={adding === 'menu' && !removing} title="Manage sources" onclose={() => (adding = null)} width={520}>
+<Dialog open={adding === 'menu' && !removing} title={manager ? "Manage providers" : "Manage sources"} onclose={() => (adding = null)} width={520}>
   {#each sources as s (s.name)}
     <div class="installed-source">
       <strong>{s.name}</strong>

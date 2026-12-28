@@ -53,7 +53,7 @@
       <button class="amp-btn primary" disabled={busy} onclick={() => refresh()}>Try again</button>
       <a class="amp-btn" href="#/remote">Open Remote</a>
     {:else if busy || !directory}
-      <p role="status">Connecting to ICQ…</p>
+      <p role="status">Connecting to ICQ… <progress aria-label="Connecting to ICQ"></progress></p>
     {:else if directory.host && directory.me.admin && !directory.me.child}
       <p>Enable ICQ for profiles on this server. Chat history stays here. Child profiles need a parent’s approval for each new contact.</p>
       <button class="amp-btn primary" onclick={() => refresh(true)}>Enable ICQ</button>

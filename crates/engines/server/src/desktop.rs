@@ -83,7 +83,7 @@ impl Server {
     }
 
     pub(super) fn end_sharing(&mut self) {
-        self.uploads = Default::default();
+        self.collections.uploads = Default::default();
         self.web = None;
         self.advertisement = None;
         self.listener = None;

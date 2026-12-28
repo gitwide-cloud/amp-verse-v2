@@ -18,6 +18,15 @@ class Installed {
   list: ModuleInfo[] = $state([])
   engines: Set<string> = $state(new Set())
   loaded = $state(false)
+  serverEditor = $state(false)
+
+  editorError = $state('')
+  async setEditor(enabled: boolean) {
+    try {
+      this.serverEditor = await call<boolean>('server','lab_editor',{enabled})
+      this.editorError = ''
+    } catch (e) { this.editorError = (e as Error).message }
+  }
   private started = false
   /** Edition modules beyond Music and Library, in Core's menu order. */
   modules = $derived(this.list.filter(m => ((m.kind === 'built_in' && m.menu.group === 'main') || m.kind === 'addon') && hasModuleScreen(m.id) && usable(m.state)).map(m => m.id as ModuleId))
@@ -26,6 +35,7 @@ class Installed {
   /** Installed add-ons this app has no screen for yet (third-party packages). */
   others = $derived(this.list.filter(m => m.kind === 'addon' && !hasModuleScreen(m.id) && !(ADDONS as string[]).includes(m.id) && usable(m.state)))
   edition = $derived(this.list[0]?.edition ?? null)
+  editorVisible = $derived(this.edition === 'server' ? this.serverEditor : this.loaded)
   canManageAddons = $derived(this.engines.has('addons'))
 
   has(module: string) { return this.list.some(m => m.id === module && usable(m.state)) }
@@ -43,6 +53,10 @@ class Installed {
       try { this.list = await call<ModuleInfo[]>('core', 'modules') }
       catch { this.list = guess(manifest) }
     } catch { /* keep what we had */ }
+    if (this.edition === 'server' && this.has('lab')) {
+      try { this.serverEditor = await call<boolean>('server','lab_editor') }
+      catch { this.serverEditor = false }
+    }
     this.loaded = true
   }
 }

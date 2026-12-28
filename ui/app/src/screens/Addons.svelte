@@ -12,8 +12,11 @@
   import { installed } from '../lib/modules.svelte'
   import { NOT_SANDBOXED, size, stateText, warnText } from '../lib/addons'
 
-  type Tab = 'installed' | 'browse' | 'updates'
+  import Settings from './Settings.svelte'
+  let { start = 'installed' }: { start?: 'settings'|'installed' } = $props()
+  type Tab = 'settings' | 'engines' | 'installed' | 'browse' | 'updates'
   let tab: Tab = $state('installed')
+  $effect(() => { tab = start })
   let list: AddonInfo[] = $state([])
   let phase: 'loading' | 'ready' | 'error' = $state('loading')
   let catalog = $state<Catalog | null>(null)
@@ -278,24 +281,44 @@
 <div class="addons">
   <header class="head">
     <div class="titles">
-      <h1>Add-ons</h1>
-      <p class="sub">Extra parts of AMP Verse. Turn each one on or off, and choose what it may do.</p>
+      <h1>Manager</h1>
+      <p class="sub">{installed.edition === 'server' ? 'Server settings and services' : 'Settings and services on this device'}</p>
     </div>
+    {#if tab === 'installed' || tab === 'browse'}
     <div class="head-acts">
       <button class="amp-btn" onclick={() => { path = ''; selected = undefined; note = ''; importing = true }}>Import add-on ({android ? '.apk' : '.ampaddon'})…</button>
       <a class="amp-btn" href={GUIDE} target="_blank" rel="noreferrer noopener">Build your own (guide)</a>
     </div>
+    {/if}
   </header>
 
-  <div class="tabs" role="tablist" aria-label="Add-ons">
-    <button role="tab" aria-selected={tab === 'installed'} class:on={tab === 'installed'} onclick={() => (tab = 'installed')}>Installed{count ? ` · ${count}` : ''}</button>
+  <div class="tabs" role="tablist" aria-label="Manager">
+    <button role="tab" aria-selected={tab === 'settings'} class:on={tab === 'settings'} onclick={() => (tab = 'settings')}>Settings</button>
+    <button role="tab" aria-selected={tab === 'engines'} class:on={tab === 'engines'} onclick={() => (tab = 'engines')}>Engines</button>
+    <button role="tab" aria-selected={tab === 'installed'} class:on={tab === 'installed'} onclick={() => (tab = 'installed')}>Add-ons{count ? ` · ${count}` : ''}</button>
     <button role="tab" aria-selected={tab === 'browse'} class:on={tab === 'browse'} onclick={() => (tab = 'browse')}>Browse</button>
     <button role="tab" aria-selected={tab === 'updates'} class:on={tab === 'updates'} onclick={() => (tab = 'updates')}>Updates{updates.length ? ` · ${updates.length}` : ''}</button>
   </div>
 
   {#if note && !importing}<p class="note" role="status">{note}</p>{/if}
 
-  {#if tab === 'installed'}
+  {#if tab === 'settings'}
+    <Settings />
+  {:else if tab === 'engines'}
+    <section class="panel">
+      <h2>Engines</h2>
+      <button class="amp-btn small" onclick={() => installed.refresh()}>Refresh</button>
+      {#each installed.list as entry (entry.id)}
+        <div class="row">
+          <div class="txt"><b>{entry.name}</b><span class="desc">{entry.engines.join(', ')}</span></div>
+          <span class="tag">{entry.state}</span>
+          {#if list.some(a => a.id === entry.id)}
+            <button class="amp-btn small" onclick={() => { sel = entry.id; tab = 'installed' }}>Manage</button>
+          {/if}
+        </div>
+      {/each}
+    </section>
+  {:else if tab === 'installed'}
     {#if phase === 'loading'}<p class="dim">Loading add-ons…</p>
     {:else if phase === 'error'}<p class="dim">Couldn't reach the add-on manager. <button class="link" onclick={load}>Try again</button></p>
     {:else if !count}
@@ -334,6 +357,11 @@
             {/each}
           </ul>
           <p class="fine">Turning one off stops it right away. Its settings stay until you remove it.</p>
+          {#if installed.edition === 'server' && installed.has('lab')}
+            <label class="check"><input type="checkbox" checked={installed.serverEditor} onchange={e => installed.setEditor(e.currentTarget.checked)} /> Show Lab editor on server</label>
+            <p class="fine">Hiding the editor keeps Lab available for background processing.</p>
+            {#if installed.editorError}<p role="alert">{installed.editorError}</p>{/if}
+          {/if}
           <p class="fine">{NOT_SANDBOXED}</p>
         </section>
 
@@ -386,7 +414,7 @@
             {/if}
 
             <div class="dacts">
-              {#if installed.has(a.id)}<a class="amp-btn" href="#/{a.id}">Open {a.name}</a>{/if}
+              {#if installed.has(a.id) && (a.id !== "lab" || installed.editorVisible)}<a class="amp-btn" href="#/{a.id}">Open {a.name}</a>{/if}
               <button class="amp-btn" aria-pressed={showLog} onclick={() => (showLog = !showLog)}>Activity log</button>
               <span class="grow"></span>
               <label class="check"><input type="checkbox" bind:checked={deleteData} /> Delete its data too</label>
