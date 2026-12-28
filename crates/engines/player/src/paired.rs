@@ -161,7 +161,13 @@ impl Reader {
         if cache.resume(&mut reader).await.map_err(|_| failed())? {
             return Ok(reader);
         }
-        reader.fetch().await.map_err(|_| failed())?;
+        reader.fetch().await.map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                ApiError::new(ErrorCode::NotFound, "The server could not find this song.")
+            } else {
+                failed()
+            }
+        })?;
         Ok(reader)
     }
     fn new(ctx: &Ctx, song: &str, cache: Cache) -> Result<Self, ApiError> {
@@ -309,6 +315,9 @@ impl Reader {
                         continue;
                     }
                     return Err(io::Error::other("Server audio unavailable"));
+                }
+                Outcome::Error(e) if self.track.is_none() && e.code == ErrorCode::NotFound => {
+                    return Err(io::ErrorKind::NotFound.into());
                 }
                 Outcome::Error(_) => {
                     if self.track.is_none() {

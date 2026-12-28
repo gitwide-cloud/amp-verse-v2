@@ -13,3 +13,10 @@ it('opens the first page without per-song requests and preserves missing and rep
   await songInfos(['a', 'a'])
   expect(call).toHaveBeenCalledExactlyOnceWith('library', 'songs_by_ids', { ids: ['a'] })
 })
+
+it('keeps server IDs playable while the catalog is incomplete', async () => {
+  const id = 'server:' + 'a'.repeat(64) + ':track'
+  const rows = await songInfos([id, id], [])
+  expect(rows.map(row => row.id)).toEqual([id, id])
+  expect(rows.every(row => row.pending && !row.missing)).toBe(true)
+})

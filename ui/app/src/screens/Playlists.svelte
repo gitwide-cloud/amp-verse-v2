@@ -116,8 +116,13 @@
     loadingRows = true
     const mine = ticket
     try {
-      const next = await songInfos(details.song_ids.slice(rows.length, shown + PAGE))
-      if (mine === ticket) { rows = [...rows, ...next]; shown += PAGE; note = '' }
+      const ids = details.song_ids.slice(rows.length, shown + PAGE)
+      const server = ids.every(id => id.startsWith('server:'))
+      const next = await songInfos(ids, server ? [] : undefined)
+      if (mine === ticket) {
+        rows = [...rows, ...next]; shown += PAGE; note = ''
+        if (server) void matchRows()
+      }
     } catch (e) {
       if (mine === ticket) note = (e as Error).message
     } finally { if (mine === ticket) loadingRows = false }
@@ -128,23 +133,32 @@
     details = null; rows = []; shown = PAGE; note = ''; loadingRows = false
     if (!id) return
     try {
-      const d = await call<Details>('playlists', 'get', { id, with_songs: PAGE })
-      if (mine !== ticket) return
-      const infos = await songInfos(d.song_ids.slice(0, PAGE), d.songs)
+      const d = await call<Details>('playlists', 'get', { id })
       if (mine !== ticket) return
       details = d
       loadOpts(d)
-      rows = infos
+      const ids = d.song_ids.slice(0, PAGE)
+      if (ids.every(key => key.startsWith('server:'))) {
+        const initial = await songInfos(ids, d.songs ?? [])
+        if (mine !== ticket) return
+        rows = initial
+        if (rows.some(row => row.pending)) void matchRows()
+      } else {
+        const infos = await songInfos(ids, d.songs)
+        if (mine === ticket) rows = infos
+      }
     } catch (e) {
       if (mine === ticket) note = slow(e) ? 'The playlist request timed out.' : (e as Error).message
     }
   }
 
   let matching = $state(false)
+  let matchVersion = 0
   async function matchRows() {
-    if (matching || !details) return
+    if ((matching && matchVersion === ticket) || !details) return
+    matchVersion = ticket
     const version = ticket
-    const ids = rows.filter(row => row.missing).map(row => row.id)
+    const ids = rows.filter(row => row.missing || row.pending).map(row => row.id)
     if (!ids.length) return
     matching = true
     try {
@@ -152,7 +166,7 @@
       if (ticket === version) rows = rows.map(row => found.get(row.id) ?? row)
     } catch (e) {
       if (ticket === version) note = (e as Error).message
-    } finally { matching = false }
+    } finally { if (matchVersion === version) matching = false }
   }
   onMount(() => {
     let timer: ReturnType<typeof setTimeout>
@@ -503,8 +517,8 @@
         <span class="wide-energy"><MenuButton label="Playlist options" title={selected.name} items={listActions} size={36} tone="ghost" /></span>
         {#if details && editable}<span class="autosave">Edits save automatically.</span>{/if}
       </div>
-      {#if rows.some(row => row.missing)}
-        <button class="amp-btn small" disabled={matching} onclick={matchRows}>{matching ? 'Checking catalog…' : 'Retry unmatched songs'}</button>
+      {#if rows.some(row => row.missing || row.pending)}
+        <button class="amp-btn small" disabled={matching} onclick={matchRows}>{matching ? 'Checking catalog…' : 'Refresh track details'}</button>
       {/if}
       {#if note}<p class="amp-help" role="status">{note}{#if !details} <button class="link" onclick={() => loadDetails(selectedId)}>Try again</button>{/if}</p>{/if}
       {#if kind === 'smart' && details?.update_available}
@@ -539,7 +553,7 @@
       </ol>
       {#if details && rows.length < details.song_ids.length}
         <div class="more"><span>Showing {rows.length.toLocaleString()} of {details.song_ids.length.toLocaleString()}</span>
-          <button class="amp-btn" disabled={loadingRows} onclick={more}>{loadingRows ? 'Loading…' : `Show ${Math.min(PAGE, details.song_ids.length - rows.length)} more`}</button></div>
+          <button class="amp-btn" disabled={loadingRows || matching} onclick={more}>{loadingRows ? 'Loading…' : `Show ${Math.min(PAGE, details.song_ids.length - rows.length)} more`}</button></div>
       {/if}
       {#if editable}
         <div class="drop" class:hot={dropping} role="region" aria-label="Drop songs here"

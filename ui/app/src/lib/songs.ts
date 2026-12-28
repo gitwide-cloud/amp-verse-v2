@@ -3,16 +3,18 @@ import { call } from './engine'
 import type { SongRow } from '@amp/api/library'
 
 export type SongLabel = Pick<SongRow, 'id' | 'title' | 'artist'>
-const missing = (id: string): SongInfo => ({ id, title: 'Song unavailable', artist: 'No match in this device’s catalog', missing: true })
+const missing = (id: string): SongInfo => id.startsWith('server:')
+  ? { id, title: 'Server track', artist: 'Details pending', pending: true }
+  : { id, title: 'Song unavailable', artist: 'No match in this device’s catalog', missing: true }
 
-export interface SongInfo { id: string, title: string, artist: string, missing?: boolean }
+export interface SongInfo { id: string, title: string, artist: string, missing?: boolean, pending?: boolean }
 const cache = new Map<string, Promise<SongInfo>>()
 
 export function songInfo(id: string): Promise<SongInfo> {
   let hit = cache.get(id)
   if (!hit) {
     hit = call<{ title: string, tags: { artist?: string | null } }>('library', 'song', { id })
-      .then(s => ({ id, title: s.title, artist: s.tags.artist ?? 'Unknown artist' }))
+      .then(s => ({ id, title: s.title, artist: s.tags?.artist ?? 'Unknown artist' }))
       .catch(() => {
         if (cache.get(id) === hit) cache.delete(id)
         return missing(id)

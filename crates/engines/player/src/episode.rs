@@ -169,13 +169,21 @@ impl Stream {
             path: String::new(),
             seconds,
         };
-        if let Outcome::Ok(Value::String(path)) = ctx
-            .ask("library", "download_path", json!({"id":request.episode}))
-            .await
-        {
+        let offline = ctx.ask("library", "download_path", json!({"id":request.episode}));
+        tokio::pin!(offline);
+        let local = tokio::time::timeout(Duration::from_millis(150), &mut offline).await;
+        if let Ok(Outcome::Ok(Value::String(path))) = local {
             return Self::decode(request, None, vec![(path.into(), seconds)], 1., None, None).await;
         }
-        let input = paired::Reader::open(ctx, &request.episode, cache).await?;
+        let input = match paired::Reader::open(ctx, &request.episode, cache).await {
+            Ok(input) => input,
+            Err(e) => {
+                if local.is_err() && let Outcome::Ok(Value::String(path)) = offline.await {
+                    return Self::decode(request, None, vec![(path.into(), seconds)], 1., None, None).await;
+                }
+                return Err(e);
+            }
+        };
         Self::decode(request, None, Vec::new(), 1., Some(input), None).await
     }
     async fn decode(

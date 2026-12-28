@@ -604,6 +604,42 @@ impl Player {
     async fn play(
         &mut self,
         ctx: &Ctx,
+        mut p: Play,
+        insert_request: bool,
+        seconds: f64,
+        backwards: bool,
+    ) -> Result<Value, ApiError> {
+        let (mut index, len, wrap) = {
+            let m = self.mixer.lock().unwrap();
+            (p.queue_index.unwrap_or(m.index), m.ids.len(), m.settings.repeat == Repeat::All || m.smart)
+        };
+        let mut attempts = 0;
+        loop {
+            let queued = p.song.is_none();
+            let Err(e) = self.play_one(ctx, p, insert_request, seconds).await else {
+                return Ok(Value::Null);
+            };
+            attempts += 1;
+            if !queued || e.code != ErrorCode::NotFound || attempts >= len
+                || !self.mixer.lock().unwrap().ids.get(index).is_some_and(|id| id.starts_with("server:"))
+            {
+                return Err(e);
+            }
+            index = match (backwards, index) {
+                (true, 0) if wrap => len - 1,
+                (true, 0) => return Err(e),
+                (true, i) => i - 1,
+                (false, i) if i + 1 < len => i + 1,
+                (false, _) if wrap => 0,
+                _ => return Err(e),
+            };
+            p = Play { song: None, queue_index: Some(index) };
+        }
+    }
+
+    async fn play_one(
+        &mut self,
+        ctx: &Ctx,
         p: Play,
         insert_request: bool,
         seconds: f64,
@@ -979,11 +1015,23 @@ impl Player {
                 return Err(bad());
             }
             if !ids.is_empty() && source.as_deref() != Some("single") {
-                let skip: std::collections::HashSet<String> =
-                    match ctx.ask("library", "skipped", json!({"ids":ids})).await {
-                        Outcome::Ok(value) => parse(value)?,
-                        Outcome::Error(e) => return Err(e),
-                    };
+                let lookup = ctx.ask("library", "skipped", json!({"ids":ids}));
+                let result = if ids.iter().all(|id| id.starts_with("server:")) {
+                    // Skip preferences are optional. The host authorizes each stream.
+                    match tokio::time::timeout(Duration::from_millis(150), lookup).await {
+                        Err(_) => Outcome::Ok(json!([])),
+                        Ok(Outcome::Error(e)) if matches!(e.code, ErrorCode::Timeout | ErrorCode::Busy) => {
+                            Outcome::Ok(json!([]))
+                        }
+                        Ok(reply) => reply,
+                    }
+                } else {
+                    lookup.await
+                };
+                let skip: std::collections::HashSet<String> = match result {
+                    Outcome::Ok(value) => parse(value)?,
+                    Outcome::Error(e) => return Err(e),
+                };
                 start = ids[..start].iter().filter(|id| !skip.contains(*id)).count();
                 ids.retain(|id| !skip.contains(id));
                 if start >= ids.len() {
@@ -1124,6 +1172,7 @@ impl Player {
                         },
                         false,
                         0.,
+                        name == "previous",
                     )
                     .await;
             }
@@ -1140,6 +1189,7 @@ impl Player {
                         parse(p)?,
                         matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="remote"),
                         seconds,
+                        false,
                     )
                     .await;
             }
@@ -1168,6 +1218,7 @@ impl Player {
                         },
                         false,
                         0.,
+                        name == "previous",
                     )
                     .await;
             }

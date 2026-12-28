@@ -472,6 +472,47 @@ async fn book_transport_requires_official_identity_and_saves_progress() {
 }
 
 #[tokio::test]
+async fn server_queue_advances_only_for_confirmed_missing_tracks() {
+    let core = Arc::new(FakeCore::default());
+    let profile = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), profile.path().into());
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    let song = format!("server:{}:fixture", "a".repeat(64));
+    let next = format!("server:{}:next", "a".repeat(64));
+    call(&mut player, &ctx, "set_queue", json!({"ids":[song,next],"start":0,"source":"single"})).await;
+    for (code, expected) in [(ErrorCode::Denied, 1), (ErrorCode::NotFound, 2)] {
+        core.replies.lock().unwrap().insert(
+            "server.stream_read".into(), Outcome::Error(ApiError::new(code, "test")),
+        );
+        core.calls.lock().unwrap().clear();
+        let result = player.play(&ctx, Play { song:None, queue_index: Some(0) },false,0.,false).await;
+        assert!(result.is_err());
+        let calls = core.calls.lock().unwrap();
+        let ids = calls.iter().filter(|r| r.method=="stream_read" && r.params["prefetch"] != true)
+            .map(|r| r.params["id"].as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids, &["fixture", "next"][..expected]);
+    }
+}
+
+#[tokio::test]
+async fn server_queue_survives_busy_local_catalog() {
+    let core = Arc::new(FakeCore::default());
+    let profile = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), profile.path().into());
+    core.replies.lock().unwrap().insert(
+        "library.skipped".into(),
+        Outcome::Error(ApiError::new(ErrorCode::Busy, "Sync in progress")),
+    );
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    let song = format!("server:{}:fixture", "a".repeat(64));
+    let queue = json!({"ids":[song,song],"start":1});
+    call(&mut player, &ctx, "set_queue", queue.clone()).await;
+    assert_eq!(call(&mut player, &ctx, "queue", json!({})).await, queue);
+}
+
+#[tokio::test]
 async fn queue_excludes_skips_but_explicit_single_still_plays() {
     let file = decode::tone();
     let core = Arc::new(FakeCore::default());

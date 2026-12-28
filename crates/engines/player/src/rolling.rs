@@ -315,8 +315,11 @@ impl Cache {
                     continue;
                 };
                 if matches!(
-                    ctx.ask("library", "download_path", json!({"id":key})).await,
-                    Outcome::Ok(Value::String(_))
+                    tokio::time::timeout(
+                        Duration::from_millis(150),
+                        ctx.ask("library", "download_path", json!({"id":key}))
+                    ).await,
+                    Ok(Outcome::Ok(Value::String(_)))
                 ) {
                     continue;
                 }
