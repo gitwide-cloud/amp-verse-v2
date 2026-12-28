@@ -16,3 +16,11 @@ Use the same app core, Manager and capability checks on Lite, desktop, mobile an
 2. Keep Remote responsible for device access, authorized playback control, guests and Discord. Keep hosting, accounts, shared data and optional ICQ in Server. Pairing a client must never enable hosting.
 3. Preserve profile IDs, grants, pairing keys, databases, media roots, offline files and settings on upgrade. Keep desktop editor preference independent of hosting state.
 4. Verify clean installs and upgrades from each edition. Toggle hosting without resetting local playback or losing data. Check that disabling hosting closes listeners, stops background jobs and preserves stored data. Test mobile background playback and headless restart separately.
+
+## Alpha 64 ICQ server invitations
+
+- Use ICQ for Circle coordination in place of Discord. Leave Discord playback controls alone. Keep Partner and Circle invitations distinct. Relay the invitation through ICQ and let the two servers complete enrollment after approval. Never send server credentials to a client.
+- Forward requests to the receiving Super Admin. A direct recipient with that role can accept immediately. Verify the current role at acceptance. Bind each single-use request to both servers, mode and expiry. Reject replay and revocation.
+- Keep server accounts, contacts, topics, threads and caches separate when switching. Partner users can request a cross-server contact or invite a person to join separately. Preserve parental approval. Circles exchange permitted metadata only.
+- Topic access grants viewing and posting together. Threads inherit topic access. Default public access includes all paired profiles.
+- Test with two servers, ordinary and owner profiles, expired invites, offline delivery, server switching and denied media requests. See AMP-ICQ-preview/Partner.html and Boards.html.
