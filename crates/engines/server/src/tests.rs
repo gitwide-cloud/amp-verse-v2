@@ -1388,7 +1388,7 @@ async fn launcher_requires_local_server_and_preserves_valid_settings() {
     let guest = Origin::Guest {
         session: "fixture".into(),
     };
-    for method in ["launcher_status", "set_launcher"] {
+    for method in ["launcher_status", "set_launcher", "genius_ratings"] {
         let reply = core
             .request(
                 Request {

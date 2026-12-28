@@ -537,9 +537,15 @@ impl LibraryEngine {
             return self.upload_change(ctx, &req.method, &req.params);
         }
         let limits = ratings::limits(&req)?;
-        if req.method == "book_ratings" {
+        if matches!(
+            req.method.as_str(),
+            "book_ratings" | "advisory_candidates" | "apply_advisories"
+        ) {
             if !matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="server") {
                 return Err(ratings::denied());
+            }
+            if req.method != "book_ratings" {
+                return self.advisories(ctx, &req.method, req.params);
             }
             return Ok(json!(
                 self.index
@@ -549,6 +555,7 @@ impl LibraryEngine {
                     .filter(|(k, _)| k.starts_with("book:")
                         || k.starts_with("series:")
                         || k.starts_with("folder:"))
+                    .chain(self.index.privacy.genius_books.iter())
                     .collect::<std::collections::HashMap<_, _>>()
             ));
         }
@@ -1735,6 +1742,8 @@ impl Engine for LibraryEngine {
                 "register_upload",
                 "forget_upload",
                 "book_ratings",
+                "advisory_candidates",
+                "apply_advisories",
                 "has_songs",
                 "apply_analysis",
                 "undo_analysis",
@@ -1790,6 +1799,8 @@ impl Engine for LibraryEngine {
                         | "publish_catalog"
                         | "book_roots"
                         | "book_ratings"
+                        | "advisory_candidates"
+                        | "apply_advisories"
                         | "has_songs"
                         | "source_matches"
                         | "register_upload"

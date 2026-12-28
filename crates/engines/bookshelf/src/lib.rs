@@ -37,7 +37,7 @@ mod storage;
 pub use storage::set_book_tree;
 mod silence;
 mod transcript;
-const METHODS: &str = "organize_transfer organize_sources server_list sync_catalog invalidate_catalog download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "advisory_candidates organize_transfer organize_sources server_list sync_catalog invalidate_catalog download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     paired: paired::Client,
@@ -135,6 +135,9 @@ impl Engine for Bookshelf {
                         return made_books::spec(name);
                     }
                     let mut spec = MethodSpec::local(name);
+                    if name == "advisory_candidates" {
+                        spec.allowed = vec![OriginKind::Engine];
+                    }
                     if matches!(name, "list" | "issues" | "share") {
                         spec.timeout_ms = 20_000;
                     }
@@ -203,6 +206,11 @@ impl Engine for Bookshelf {
         self.db = None;
     }
     async fn handle(&mut self, r: Request, c: &Ctx) -> Outcome {
+        if r.method == "advisory_candidates"
+            && !matches!(&r.origin,Origin::Engine {engine} if engine.as_str()=="server")
+        {
+            return Outcome::error(ErrorCode::Denied, "Only Server can request book ratings.");
+        }
         if !r.params["as_profile"].is_null() && !matches!(r.method.as_str(), "share" | "play") {
             if !matches!(r.method.as_str(), "list" | "get" | "server_list") {
                 return Outcome::error(
@@ -394,6 +402,9 @@ impl Bookshelf {
             let result = organize::transfer(db, &p)?;
             c.announce("bookshelf.changed", json!({"id":p["entry"]["id"]}));
             return Ok(result);
+        }
+        if m == "advisory_candidates" {
+            return paired::advisory_candidates(db, &p);
         }
         if m == "organize_sources" {
             return organize::page(db, &p);

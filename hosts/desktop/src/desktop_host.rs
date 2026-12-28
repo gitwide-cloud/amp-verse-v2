@@ -97,7 +97,12 @@ fn launcher_method(engine: &str, method: &str) -> bool {
         (engine, method),
         (
             "server",
-            "launcher_status" | "set_launcher" | "web_status" | "web_pair_code" | "pair_start"
+            "launcher_status"
+                | "genius_ratings"
+                | "set_launcher"
+                | "web_status"
+                | "web_pair_code"
+                | "pair_start"
         ) | ("library", "scans")
     )
 }
@@ -144,6 +149,7 @@ mod tests {
     fn server_browse_launcher_has_only_the_launcher_api() {
         for method in [
             "launcher_status",
+            "genius_ratings",
             "set_launcher",
             "pair_start",
             "web_status",

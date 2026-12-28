@@ -105,6 +105,7 @@ impl Engine for Proxy {
                             export.name.as_str(),
                             "share"
                                 | "read_track"
+                                | "advisory_candidates"
                                 | "organize_sources"
                                 | "organize_transfer"
                                 | "sync_catalog"
@@ -175,6 +176,12 @@ impl Engine for Proxy {
                 return Outcome::error(ErrorCode::Denied, "Only Server can sync sources.");
             }
             req.method = format!("internal.{}", req.method);
+        }
+        if self.package.id.as_str() == "bookshelf" && req.method == "advisory_candidates" {
+            if !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "server") {
+                return Outcome::error(ErrorCode::Denied, "Only Server can request book ratings.");
+            }
+            req.method = "internal.advisory_candidates".into();
         }
         if self.package.id.as_str() == "remote" && req.method == "apply_control" {
             if !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "server") {

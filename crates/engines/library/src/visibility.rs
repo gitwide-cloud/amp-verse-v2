@@ -53,6 +53,10 @@ pub(super) struct Policy {
     #[serde(default)]
     pub ratings: HashMap<String, String>,
     #[serde(default)]
+    pub genius_songs: HashMap<String, (String, String, String)>,
+    #[serde(default)]
+    pub genius_books: HashMap<String, String>,
+    #[serde(default)]
     pub folders: HashMap<PathBuf, Visibility>,
     #[serde(default)]
     pub playlists: HashMap<String, Visibility>,

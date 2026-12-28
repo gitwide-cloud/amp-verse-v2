@@ -1,6 +1,8 @@
 const PASSWORD_FILE: &str = "admin.phc";
 #[path = "../../password_guard.rs"]
 mod access;
+mod advisories;
+mod advisory_lookup;
 mod auth;
 mod backup;
 #[cfg(not(target_os = "android"))]
@@ -155,6 +157,7 @@ pub struct Server {
 
     playlist_transfers: playlist_backup::Transfers,
     host_lists: playlist_backup::HostLists,
+    advisories: advisories::Job,
     uploads: music_upload::Uploads,
     launcher_previous: Value,
     boot: Option<std::time::Instant>,
@@ -1842,6 +1845,16 @@ impl Server {
                     json!({"running":true,"url":format!("https://{address}/"),"setup":format!("http://{setup}/"),"fingerprint":transport::fingerprint(gateway.root_cert())?}),
                 )
             }
+            "genius_ratings" => {
+                if let Some(value) = p.get("enabled") {
+                    let enabled = value.as_bool().ok_or_else(bad)?;
+                    let mut cfg = ctx.settings().get();
+                    cfg["genius_ratings"] = json!(enabled);
+                    ctx.settings().set(cfg)?;
+                    self.advisories.set(ctx, enabled);
+                }
+                Ok(self.advisories.status())
+            }
             "launcher_status" => self.launcher_status(ctx).await,
             "set_launcher" => self.set_launcher(ctx, p).await,
             #[cfg(not(target_os = "android"))]
@@ -2077,6 +2090,7 @@ impl Engine for Server {
                 "delete_upload",
                 "web_status",
                 "web_pair_code",
+                "genius_ratings",
                 "launcher_status",
                 "set_launcher",
                 #[cfg(not(target_os = "android"))]
@@ -2257,6 +2271,8 @@ impl Engine for Server {
         if self.host {
             self.auth = Some(auth::Auth::open(&dir)?);
             self.host_lists.start(ctx.clone());
+            self.advisories
+                .set(&ctx, ctx.settings().get()["genius_ratings"] == true);
             #[cfg(not(target_os = "android"))]
             {
                 self.partner_jobs.recover(&ctx)?;
@@ -2326,6 +2342,7 @@ impl Engine for Server {
         self.sessions.clear();
         self.web = None;
         self.listener = None;
+        self.advisories = Default::default();
         self.host_lists = Default::default();
         self.playback = Default::default();
         self.key = None

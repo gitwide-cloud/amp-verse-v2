@@ -61,7 +61,15 @@ impl Index {
         match classification(&track.preparation) {
             Classification::Clean => ("all", "tag"),
             Classification::Explicit => ("explicit", "tag"),
-            Classification::Unknown => ("unrated", "default"),
+            Classification::Unknown => {
+                if let Some((title, creator, rating)) = self.privacy.genius_songs.get(&loc.id) {
+                    let (t, c) = self.advisory_identity(i);
+                    if &t == title && &c == creator {
+                        return (rating, "genius");
+                    }
+                }
+                ("unrated", "default")
+            }
         }
     }
     pub(super) fn permits(&self, i: usize, limits: Option<Limits>) -> bool {
@@ -75,7 +83,118 @@ impl Index {
         }
     }
 }
+#[derive(serde::Deserialize)]
+struct Advisory {
+    id: String,
+    book: bool,
+    title: String,
+    creator: String,
+    rating: String,
+}
+
+impl Index {
+    fn advisory_identity(&self, i: usize) -> (String, String) {
+        let t = &self.library.tracks[i];
+        (
+            search::track_columns::cell(t, "title"),
+            search::track_columns::cell(t, "artist"),
+        )
+    }
+    fn advisory_candidate(&self, i: usize) -> Option<(String, String)> {
+        if !self.privacy.shared(&self.locations[i]) || self.rating(i).1 != "default" {
+            return None;
+        }
+        let (title, creator) = self.advisory_identity(i);
+        [title.as_str(), creator.as_str()]
+            .iter()
+            .all(|v| !v.trim().is_empty() && v.len() <= 1024)
+            .then_some((title, creator))
+    }
+}
+
 impl LibraryEngine {
+    pub(super) fn advisories(
+        &mut self,
+        ctx: &Ctx,
+        method: &str,
+        p: Value,
+    ) -> Result<Value, ApiError> {
+        if method == "advisory_candidates" {
+            let offset: usize = parse(p["offset"].clone())?;
+            let limit: usize = parse(p["limit"].clone())?;
+            if !(1..=500).contains(&limit) {
+                return Err(bad());
+            }
+            // Page the raw index so applying a batch cannot shift the next offset.
+            let count = self.index.locations.len();
+            let end = offset.saturating_add(limit).min(count);
+            let items: Vec<_> = (offset..end)
+                .filter_map(|i| {
+                    let (title, creator) = self.index.advisory_candidate(i)?;
+                    Some(json!({"id":self.index.locations[i].id,"title":title,"creator":creator}))
+                })
+                .collect();
+            return Ok(json!({"items":items,"next":(end<count).then_some(end)}));
+        }
+        let items: Vec<Advisory> = parse(p["items"].clone())?;
+        if items.len() > 500 {
+            return Err(bad());
+        }
+        let mut next = self.index.privacy.clone();
+        let mut applied = 0;
+        for item in items {
+            let Advisory {
+                id,
+                book,
+                title,
+                creator,
+                rating,
+            } = item;
+            if id.trim().is_empty()
+                || id.len() > 256
+                || rank(&rating).is_none()
+                || [&title, &creator]
+                    .iter()
+                    .any(|v| v.trim().is_empty() || v.len() > 1024)
+            {
+                return Err(bad());
+            }
+            if book {
+                let key = format!("genius:{id}");
+                if next.ratings.contains_key(&format!("book:{id}"))
+                    || next.genius_books.contains_key(&key)
+                {
+                    continue;
+                }
+                next.genius_books.insert(key, rating);
+            } else {
+                let Ok(i) = self.index.lookup(&id) else {
+                    continue;
+                };
+                let Some((t, c)) = self.index.advisory_candidate(i) else {
+                    continue;
+                };
+                if t != title
+                    || c != creator
+                    || next
+                        .genius_songs
+                        .get(&id)
+                        .is_some_and(|(a, b, _)| a == &title && b == &creator)
+                {
+                    continue;
+                }
+                next.genius_songs.insert(id, (title, creator, rating));
+            }
+            applied += 1;
+        }
+        if applied > 0 {
+            next.save(ctx)?;
+            self.index.privacy = next;
+            self.shared_order = None;
+            ctx.announce("library.changed", json!({"ratings":true}));
+        }
+        Ok(json!({"applied":applied}))
+    }
     pub(super) async fn ratings(
         &mut self,
         ctx: &Ctx,
@@ -291,5 +410,50 @@ mod tests {
         assert_eq!(e.run(catalog(adult.clone()), &c).await.unwrap()["total"], 2);
         adult["admin"] = json!(true);
         assert_eq!(e.run(catalog(adult), &c).await.unwrap()["total"], 3);
+        let i = 2;
+        e.index.library.tracks[i]
+            .preparation
+            .extensions
+            .insert("artist".into(), json!("Fixture Author"));
+        let candidates = e
+            .run(
+                req("advisory_candidates", json!({"offset":0,"limit":20})),
+                &c,
+            )
+            .await
+            .unwrap();
+        let mut candidate = candidates["items"][0].clone();
+        assert_eq!(candidate["id"], e.index.locations[i].id);
+        candidate["book"] = json!(false);
+        candidate["rating"] = json!("all");
+        let payload = json!({"items":[candidate,{"book":true,"id":"fixture","creator":"Writer","title":"Novel","rating":"adult"}]});
+        let mut denied = req("apply_advisories", payload.clone());
+        denied.origin = Origin::LocalUi;
+        assert_eq!(e.run(denied, &c).await.unwrap_err().code, ErrorCode::Denied);
+        for count in [2, 0] {
+            assert_eq!(
+                e.run(req("apply_advisories", payload.clone()), &c)
+                    .await
+                    .unwrap()["applied"],
+                count
+            );
+        }
+        assert_eq!(
+            e.run(req("book_ratings", json!({})), &c).await.unwrap()["genius:fixture"],
+            "adult"
+        );
+        e.index.privacy = visibility::Policy::load(&c).unwrap();
+        assert_eq!(e.index.rating(i), ("all", "genius"));
+        assert_eq!(e.run(catalog(json!({"max_rating":"all","allow_unrated":false,"unrated_as":"teen","admin":false})),&c).await.unwrap()["total"],2);
+        e.index.library.tracks[i]
+            .preparation
+            .extensions
+            .insert("embedded_tags".into(), json!({"ParentalAdvisory":["4"]}));
+        assert_eq!(e.index.rating(i), ("explicit", "tag"));
+        e.index
+            .privacy
+            .ratings
+            .insert("artist:Fixture Author".into(), "adult".into());
+        assert_eq!(e.index.rating(i), ("adult", "admin"));
     }
 }

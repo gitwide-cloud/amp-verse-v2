@@ -83,11 +83,28 @@
   }
   // The tray window has host commands; a plain browser doesn't.
   let host = $state(false)
+  interface Ratings { enabled: boolean, progress: { running: boolean, checked: number, applied: number, unmatched: number, errors: number } }
+  let ratings = $state<Ratings>()
+  let savingRatings = $state(false)
+  let ratingError = $state('')
+  async function setRatings(enabled: boolean) {
+    if (savingRatings) return
+    savingRatings = true
+    ratingError = ''
+    try { ratings = await call<Ratings>('server', 'genius_ratings', { enabled }) }
+    catch (e) { ratingError = (e as Error).message }
+    finally { savingRatings = false }
+  }
 
   async function load() {
     try {
       s = await call<Status>('server', 'launcher_status', {})
       port = String(s.port)
+      if (!savingRatings) {
+        const previous = ratings
+        const latest = await call<Ratings>('server', 'genius_ratings', {}).catch(() => undefined)
+        if (!savingRatings && previous === ratings && latest) ratings = latest
+      }
       problem = ''
       const jobs = await call<unknown[]>('library', 'scans', {}).catch(() => null)
       if (jobs) scanning = jobs.length > 0
@@ -202,6 +219,19 @@
       {/if}
     </section>
 
+    {#if ratings}
+      <section class="sw" aria-labelledby="content-ratings">
+        <h2 id="content-ratings" class="amp-label">Genius content ratings</h2>
+        <div class="row"><span><b>Automatically rate music and books</b>
+          <small>Looks up titles and artists or authors on Apple or Google Books, including private book titles. No audio is sent. Checks existing items and new imports. Manual ratings take priority.</small></span>
+          <Toggle on={ratings.enabled} label="Automatically rate music and books" onchange={setRatings} />
+        </div>
+        {#if ratings.enabled}
+          <p role="status">{ratings.progress.running ? 'Checking' : 'Last pass'} · {ratings.progress.checked} checked · {ratings.progress.applied} rated · {ratings.progress.unmatched} left unrated · {ratings.progress.errors} errors</p>
+        {/if}
+        {#if ratingError}<p role="alert">{ratingError}</p>{/if}
+      </section>
+    {/if}
     <section aria-labelledby="sw" class="sw">
       <h2 id="sw" class="amp-label">Server</h2>
       <div class="row"><span><b>Start with Windows</b><small>Runs in the tray after you sign in.</small></span>

@@ -193,6 +193,11 @@ fn permits(book: &mut V, tracks: &[V], key: &str, p: &V) -> bool {
             .as_str()
             .and_then(|s| overrides[format!("series:{s}")].as_str())
     });
+    if rating.is_none() {
+        rating = book["author"]
+            .as_str()
+            .and_then(|author| overrides[format!("author:{author}")].as_str());
+    }
     if rating.is_none() && overrides.as_object().is_some_and(|r| !r.is_empty()) {
         rating = tracks
             .iter()
@@ -207,6 +212,12 @@ fn permits(book: &mut V, tracks: &[V], key: &str, p: &V) -> bool {
     if let Some(r) = rating {
         book["rating"] = json!(r);
         book["rating_source"] = json!("admin");
+    } else if matches!(book["rating"].as_str(), None | Some("unrated"))
+        && let Some(r) = overrides[format!("genius:{key}")].as_str()
+        && matches!(r, "all" | "teen" | "explicit" | "adult")
+    {
+        book["rating"] = json!(r);
+        book["rating_source"] = json!("genius");
     }
     if limits.is_null() || limits["admin"] == true {
         return true;
@@ -226,6 +237,53 @@ fn permits(book: &mut V, tracks: &[V], key: &str, p: &V) -> bool {
         r => rank(r),
     };
     value.is_some_and(|v| v <= max)
+}
+// Page by stable book IDs, not by unrated results (which shrink as ratings arrive).
+pub(super) fn advisory_candidates(db: &Connection, p: &V) -> R<V> {
+    let limit = p["limit"]
+        .as_i64()
+        .filter(|n| (1..=500).contains(n))
+        .ok_or_else(bad)?;
+    let offset = p["offset"]
+        .as_i64()
+        .filter(|&n| n >= 0 && n <= i64::MAX - limit)
+        .ok_or_else(bad)?;
+    let mut stmt = db
+        .prepare_cached(
+            "SELECT id FROM books WHERE id NOT IN (SELECT id FROM shelf_completed)
+         AND id NOT IN (SELECT id FROM shelf_revoked) ORDER BY id LIMIT ? OFFSET ?",
+        )
+        .map_err(fail)?;
+    let mut rows = stmt.query([limit + 1, offset]).map_err(fail)?;
+    let mut items = Vec::new();
+    let mut next = None;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(fail)? {
+        if count == limit {
+            next = Some(offset + limit);
+            break;
+        }
+        count += 1;
+        let key = row.get::<_, String>(0).map_err(fail)?;
+        let Ok((mut data, tracks)) = record(db, &key) else {
+            continue;
+        };
+        let book = &mut data["book"];
+        if shelf::validate(book, &key).is_err()
+            || book["kind"] != "audiobook"
+            || (book["visibility"] != "public" && p["include_private"] != true)
+            || !permits(book, &tracks, &key, p)
+            || !matches!(book["rating"].as_str(), None | Some("unrated"))
+            || book["rating_source"] == "admin"
+        {
+            continue;
+        }
+        let Some(author) = book["author"].as_str().filter(|v| !v.trim().is_empty()) else {
+            continue;
+        };
+        items.push(json!({"id":key,"title":book["title"],"creator":author}));
+    }
+    Ok(json!({"items":items,"next":next}))
 }
 fn shared_row(db: &Connection, key: &str, p: &V, peer: &str, view: Option<&str>) -> R<Option<V>> {
     let Ok((mut data, tracks)) = record(db, key) else {
@@ -1058,6 +1116,48 @@ mod tests {
         assert!(check_space(100, 100, 0).is_ok());
         assert!(check_space(100, 101, 0).is_err());
     }
+    #[test]
+    fn advisory_pages_preserve_privacy_and_rating_priority() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE books(id TEXT PRIMARY KEY,data TEXT,tracks TEXT);")
+            .unwrap();
+        install(&db).unwrap();
+        let mut book = json!({"title":"Story","author":"Author","kind":"audiobook","visibility":"private","locked":false,"rating":"unrated"});
+        for id in ["a", "b"] {
+            db.execute(
+                "INSERT INTO books VALUES(?,?,'[]')",
+                (id, json!({"book":book}).to_string()),
+            )
+            .unwrap();
+        }
+        let mut p = json!({"offset":0,"limit":1});
+        assert_eq!(
+            advisory_candidates(&db, &p).unwrap(),
+            json!({"items":[],"next":1})
+        );
+        p["include_private"] = json!(true);
+        p["_ratings"] = json!({"genius:a":"adult"});
+        assert_eq!(
+            advisory_candidates(&db, &p).unwrap(),
+            json!({"items":[],"next":1})
+        );
+        p["offset"] = json!(1);
+        assert_eq!(
+            advisory_candidates(&db, &p).unwrap(),
+            json!({"items":[{"id":"b","title":"Story","creator":"Author"}],"next":null})
+        );
+        p["_limits"] = json!({"max_rating":"teen"});
+        assert!(!permits(&mut book, &[], "a", &p));
+        assert_eq!(book["rating_source"], "genius");
+        p["_ratings"]["book:a"] = json!("all");
+        assert!(permits(&mut book, &[], "a", &p));
+        assert_eq!(book["rating_source"], "admin");
+        book["rating"] = json!("explicit");
+        p["_ratings"] = json!({"genius:a":"all"});
+        assert!(!permits(&mut book, &[], "a", &p));
+        assert_eq!(book["rating"], "explicit");
+    }
+
     #[test]
     fn paired_stream_seeks_and_rechecks_revision_and_access() {
         let tmp = tempfile::tempdir().unwrap();
