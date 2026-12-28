@@ -9,7 +9,7 @@ on:
         required: false
         type: string
   push:
-    branches: [main]
+    branches: [main, 'alpha/**', 'nightly/**']
     paths: ['addons/**', 'tools/addon-*.mjs', 'tools/narrator/**', 'crates/engines/lab/**', '.github/workflows/addons.yml', 'crates/amp-addon*/**', 'crates/engines/addons/**']
   pull_request:
     paths: ['addons/**', 'tools/addon-*.mjs', 'tools/narrator/**', 'crates/engines/lab/**', '.github/workflows/addons.yml', 'crates/amp-addon*/**', 'crates/engines/addons/**']

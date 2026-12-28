@@ -4,7 +4,7 @@ on:
   pull_request:
     paths: ['Cargo.lock', 'crates/engines/server/**', 'hosts/android/**', 'addons/**', 'crates/amp-standalone/**', 'tools/*android*', '.github/workflows/android.yml']
   push:
-    branches: [main]
+    branches: [main, 'alpha/**', 'nightly/**']
     paths: ['Cargo.lock', 'crates/engines/server/**', 'hosts/android/**', 'addons/**', 'crates/amp-standalone/**', 'tools/*android*', '.github/workflows/android.yml']
 permissions:
   contents: read
