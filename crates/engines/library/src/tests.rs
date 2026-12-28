@@ -39,6 +39,59 @@ pub(super) async fn call(e: &mut LibraryEngine, c: &Ctx, method: &str, params: V
         Outcome::Error(err) => panic!("{method} {err:?}"),
     }
 }
+#[tokio::test]
+async fn local_song_edit_preserves_audio_and_id_and_rejects_unsafe_names() {
+    let profile = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let audio = root.join("old.wav");
+    let bytes = tone(220.);
+    fs::write(&audio, &bytes).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), profile.path().to_owned());
+    let mut engine = LibraryEngine::default();
+    engine.start(ctx.clone()).await.unwrap();
+    call(&mut engine, &ctx, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut engine, &ctx).await;
+    let id = engine.index.locations[0].id.clone();
+    fs::write(root.join("taken.wav"), b"existing").unwrap();
+    for (filename, tags) in [
+        ("../escape.wav", json!({})),
+        ("new.mp3", json!({})),
+        ("taken.wav", json!({"title":"rejected"})),
+        ("new.wav", json!({"artist":5})),
+    ] {
+        let req = Request {
+            id: 1,
+            engine: "library".parse().unwrap(),
+            method: "set_tags".into(),
+            params: json!({"id":id,"filename":filename,"tags":tags}),
+            origin: Origin::LocalUi,
+        };
+        assert!(engine.run(req, &ctx).await.is_err());
+        assert_eq!(fs::read(&audio).unwrap(), bytes);
+    }
+    assert_eq!(fs::read(root.join("taken.wav")).unwrap(), b"existing");
+    call(
+        &mut engine,
+        &ctx,
+        "set_tags",
+        json!({"id":id,"filename":"new.wav","tags":{"title":"New title","artist":"Singer"}}),
+    )
+    .await;
+    assert!(!audio.exists());
+    assert_eq!(fs::read(root.join("new.wav")).unwrap(), bytes);
+    let song = call(&mut engine, &ctx, "song", json!({"id":id})).await;
+    assert_eq!(song["title"], "New title");
+    assert_eq!(song["tags"]["artist"], "Singer");
+    assert!(song["path"].as_str().unwrap().ends_with("new.wav"));
+    assert_eq!(
+        engine.undo_sorted(&ctx).await.unwrap().unwrap()["undone"],
+        1
+    );
+    assert_eq!(fs::read(&audio).unwrap(), bytes);
+}
+
 pub(super) async fn finish_scan(e: &mut LibraryEngine, c: &Ctx) {
     tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while !call(e, c, "scans", json!({}))

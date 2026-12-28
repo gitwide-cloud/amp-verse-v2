@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts">
+  import ScanChip from '../components/ScanChip.svelte'
   import ResumePlayback from '../components/ResumePlayback.svelte'
   // The Library module: nearly every library feature, one tab each. Its sub-engines are
   // Library, Playlists and Genius.
@@ -51,6 +52,7 @@
     <nav class="tabs" data-part="tabs" aria-label="Library sections">
       {#each shown as t}<a href={`${base}${t.id}`} class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
     </nav>
+    {#if base === '#/library/'}<ScanChip />{/if}
   </header>
   {#if !extra.length && (tab === 'songs' || tab === 'playlists')}<ResumePlayback owner="music" />{/if}
   <div class="body">

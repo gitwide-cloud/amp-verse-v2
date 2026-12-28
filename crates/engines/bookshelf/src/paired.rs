@@ -76,14 +76,30 @@ fn record(db: &Connection, id: &str) -> R<(V, Vec<V>)> {
     Ok((data, serde_json::from_str(&tracks).map_err(fail)?))
 }
 
+// SMB directory metadata can retain the pre-close write time until the first
+// open. Read the revision from the same handle used for audio, without following
+// a replacement symlink on Windows.
+#[cfg(any(windows, target_os = "android"))]
+fn open_track(path: &Path) -> R<fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(fail)
+    }
+    #[cfg(target_os = "android")]
+    storage::open(path).map_err(fail)
+}
 fn description(t: &V) -> R<V> {
     let path = Path::new(t["path"].as_str().ok_or_else(bad)?);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(windows, target_os = "android")))]
     let meta = path.symlink_metadata().map_err(fail)?;
-    #[cfg(target_os = "android")]
-    let meta = storage::open(path)
-        .and_then(|f| f.metadata())
-        .map_err(fail)?;
+    #[cfg(any(windows, target_os = "android"))]
+    let meta = open_track(path)?.metadata().map_err(fail)?;
     describe(t, path, meta)
 }
 fn describe(t: &V, path: &Path, meta: std::fs::Metadata) -> R<V> {
@@ -117,11 +133,11 @@ fn read_chunk(tracks: &[V], p: &V) -> R<V> {
         .get(p["track"].as_u64().ok_or_else(bad)? as usize)
         .ok_or_else(bad)?;
     let path = Path::new(track["path"].as_str().ok_or_else(bad)?);
-    #[cfg(target_os = "android")]
-    let mut file = storage::open(path).map_err(fail)?;
-    #[cfg(target_os = "android")]
+    #[cfg(any(windows, target_os = "android"))]
+    let mut file = open_track(path)?;
+    #[cfg(any(windows, target_os = "android"))]
     let info = describe(track, path, file.metadata().map_err(fail)?)?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(windows, target_os = "android")))]
     let info = description(track)?;
     let len = info["length"].as_u64().ok_or_else(bad)?;
     let offset = p["offset"].as_u64().filter(|n| *n < len).ok_or_else(bad)?;
@@ -131,7 +147,7 @@ fn read_chunk(tracks: &[V], p: &V) -> R<V> {
         return Err(bad());
     }
     let mut data = vec![0; (len - offset).min(CHUNK) as usize];
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(windows, target_os = "android")))]
     let mut file = storage::open(path).map_err(fail)?;
     file.seek(SeekFrom::Start(offset)).map_err(fail)?;
     file.read_exact(&mut data).map_err(fail)?;
@@ -579,6 +595,9 @@ impl Client {
     async fn pull(c: &Ctx) -> R<bool> {
         let mut db = open(c)?;
         let mut pull = mirror::Pull::open(&db)?;
+        // Keep acknowledged writes visible until their replacement catalog is published.
+        // A failed pull must not erase the only locally available playback position.
+        let mut acknowledged = Vec::new();
         // Progress can be waiting even when the server has no metadata changes.
         if !pull.source.is_empty() {
             let pending = db.prepare("SELECT state FROM shelf_peers WHERE peer=? AND json_type(state,'$.pending')='object'").map_err(fail)?
@@ -594,8 +613,7 @@ impl Client {
                     Err(e) => return Err(e),
                     Ok(_) => {}
                 }
-                db.execute("UPDATE shelf_peers SET state=json_remove(state,'$.pending') WHERE peer=? AND id=? AND state=?",
-                    (&pull.source,key,s)).map_err(fail)?;
+                acknowledged.push((pull.source.clone(), key.to_owned(), s));
             }
         }
         let mut offset = 0;
@@ -682,6 +700,10 @@ impl Client {
             }
             let Some(next) = page["next"].as_u64() else {
                 pull.publish(&mut db, page["name"].as_str().unwrap_or("Server"))?;
+                for (peer, key, previous) in acknowledged {
+                    db.execute("UPDATE shelf_peers SET state=json_remove(state,'$.pending') WHERE peer=? AND id=? AND state=?",
+                        (&peer,key,previous)).map_err(fail)?;
+                }
                 return Ok(true);
             };
             if next <= offset || next > 100000 {
@@ -1149,6 +1171,12 @@ mod tests {
         shelf.paired.tasks.join_next().await.unwrap().unwrap();
         fake.offline
             .store(false, std::sync::atomic::Ordering::Relaxed);
+        let going = mirror::read(
+            shelf.db.as_ref().unwrap(),
+            &json!({"status":"going","exclude_local":true}),
+        )
+        .unwrap();
+        assert_eq!(going["books"][0]["position"], 9.);
         // A warm service still has a live catalog and has not retried the pending write.
         let warm = shelf.paired.play(&c, &json!({"id":key})).await.unwrap();
         assert_eq!(warm["book"]["seconds"], 9.);

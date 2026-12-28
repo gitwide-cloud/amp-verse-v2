@@ -118,7 +118,7 @@ pub(super) fn check(pattern: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn component(input: &str, limit: usize) -> String {
+pub(super) fn component(input: &str, limit: usize) -> String {
     let value = safe(input, "");
     let mut part = value
         .chars()

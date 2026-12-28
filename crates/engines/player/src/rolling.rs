@@ -155,7 +155,8 @@ impl Cache {
         let Some(e) = entries.iter().find(|e| e.key == key) else {
             return false;
         };
-        if e.verified.is_none_or(|t| t.elapsed() > GRACE)
+        if (!r.low_bandwidth && r.variant.is_none() && e.token != "original")
+            || e.verified.is_none_or(|t| t.elapsed() > GRACE)
             || r.offset >= e.cached as u64
             || r.variant
                 .as_ref()

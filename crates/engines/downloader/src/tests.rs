@@ -93,7 +93,7 @@ async fn fake_fetch_and_search() {
         dl.run("providers", json!({"details":true}), &ctx)
             .await
             .unwrap(),
-        json!([{"name":"fixture","audio_streams":["auto"]}])
+        json!([{"name":"fixture","audio_streams":["auto"],"removable":false}])
     );
     assert_eq!(
         dl.run(
@@ -293,8 +293,9 @@ async fn only_approved_unchanged_source_is_pinged_and_removable() {
         std::fs::read_to_string(ctx.data_dir().join("providers/Direct link/test.py")).unwrap(),
         script
     );
-    let error = dl.run("inspect_source", p.clone(), &ctx).await.unwrap_err();
-    assert!(error.message.contains("already installed"));
+    let duplicate = dl.run("inspect_source", p.clone(), &ctx).await.unwrap();
+    assert_eq!(duplicate["conflict"], true);
+    assert_eq!(duplicate["can_replace"], true);
     assert!(dl.run("add_source", p, &ctx).await.is_err());
     assert_eq!(
         std::fs::read(temp.path().join("fixture-pings")).unwrap(),
@@ -313,7 +314,20 @@ async fn only_approved_unchanged_source_is_pinged_and_removable() {
                 .is_err()
         );
     }
+    let downloads = temp.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    std::fs::write(downloads.join("saved.mp3"), b"download").unwrap();
+    assert_eq!(
+        dl.run("providers", json!({"details":true}), &ctx)
+            .await
+            .unwrap()[0]["removable"],
+        true
+    );
     dl.run("remove_source", remove, &ctx).await.unwrap();
+    assert_eq!(
+        std::fs::read(downloads.join("saved.mp3")).unwrap(),
+        b"download"
+    );
     assert_eq!(
         dl.run("providers", json!({}), &ctx).await.unwrap(),
         json!([])
@@ -325,6 +339,83 @@ async fn only_approved_unchanged_source_is_pinged_and_removable() {
         assert_eq!(event.topic, "downloader.providers");
         assert_eq!(event.data, json!({"name":"Direct link","action":action}));
     }
+}
+
+#[tokio::test]
+async fn duplicate_source_requires_a_safe_choice_and_replaces_only_after_ping() {
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = context(tmp.path());
+    let input = tmp.path().join("incoming");
+    fs::create_dir(&input).unwrap();
+    fs::write(input.join("provider.json"), source_manifest()).unwrap();
+    let mobile = json!({"name":"Direct link","hosts":["audio.invalid"],"amp_runtime":"direct"});
+    fs::write(input.join("mobile.json"), mobile.to_string()).unwrap();
+    let incoming = input.join("test.py");
+    fs::write(&incoming, "# old").unwrap();
+    let installed = tmp.path().join("providers/Direct link/test.py");
+    let mut dl = Downloader::default();
+    let inspect = json!({"path":input});
+    let replace = json!({"path":input,"conflict":"replace"});
+    dl.run("inspect_source", inspect.clone(), &ctx)
+        .await
+        .unwrap();
+    dl.run("add_source", inspect.clone(), &ctx).await.unwrap();
+    fs::write(&incoming, "# reject").unwrap();
+    dl.run("inspect_source", inspect.clone(), &ctx)
+        .await
+        .unwrap();
+    assert!(
+        dl.run("add_source", replace.clone(), &ctx)
+            .await
+            .unwrap_err()
+            .message
+            .contains("declined")
+    );
+    assert_eq!(fs::read_to_string(&installed).unwrap(), "# old");
+    fs::write(&incoming, "# new").unwrap();
+    for name in ["../unsafe", "direct LINK", "NUL"] {
+        dl.run("inspect_source", inspect.clone(), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            dl.run(
+                "add_source",
+                json!({"path":input,"conflict":"rename","name":name}),
+                &ctx
+            )
+            .await
+            .is_err()
+        );
+    }
+    dl.run("inspect_source", inspect.clone(), &ctx)
+        .await
+        .unwrap();
+    dl.run(
+        "add_source",
+        json!({"path":input,"conflict":"rename","name":"Another"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read_to_string(&installed).unwrap(), "# old");
+    for file in ["provider.json", "mobile.json"] {
+        let value: Value = serde_json::from_slice(
+            &fs::read(tmp.path().join("providers/Another").join(file)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["name"], "Another");
+    }
+    dl.run("inspect_source", inspect.clone(), &ctx)
+        .await
+        .unwrap();
+    dl.run("add_source", replace.clone(), &ctx).await.unwrap();
+    assert_eq!(fs::read_to_string(&installed).unwrap(), "# new");
+    fs::write(installed.with_file_name("user.txt"), "do not remove").unwrap();
+    let review = dl.run("inspect_source", inspect, &ctx).await.unwrap();
+    assert_eq!(review["can_replace"], false);
+    assert!(dl.run("add_source", replace, &ctx).await.is_err());
+    assert!(installed.with_file_name("user.txt").exists());
 }
 
 #[tokio::test]
@@ -351,7 +442,15 @@ async fn zip_with_wrapper_and_bad_entries() {
     let package = build("").unwrap();
     assert_eq!(package.review.name, "Direct link");
     package
-        .install(temp.path().join("providers"))
+        .install(
+            temp.path().join("providers"),
+            None,
+            SourcePath {
+                path: path.to_string_lossy().to_string(),
+                conflict: None,
+                name: None,
+            },
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -469,6 +568,29 @@ async fn trusted_and_unmanaged_sources_are_never_removed() {
     std::fs::create_dir(&input).unwrap();
     std::fs::write(input.join("provider.json"), source_manifest()).unwrap();
     std::fs::write(input.join("test.py"), "# fake").unwrap();
+    for name in ["manual", "legacy"] {
+        std::fs::write(
+            input.join("provider.json"),
+            source_manifest().replace("Direct link", name),
+        )
+        .unwrap();
+        let review = dl
+            .run("inspect_source", json!({"path":input}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(review["conflict"], true);
+        assert_eq!(review["can_replace"], false);
+        assert!(
+            dl.run(
+                "add_source",
+                json!({"path":input,"conflict":"replace"}),
+                &ctx
+            )
+            .await
+            .is_err()
+        );
+    }
+    std::fs::write(input.join("provider.json"), source_manifest()).unwrap();
     for method in ["inspect_source", "add_source"] {
         dl.run(method, json!({"path":input}), &ctx).await.unwrap();
     }
@@ -736,6 +858,35 @@ async fn cached_import_is_immediate_and_never_rereads_provider() {
         ["reading", "matching", "saving", "done"]
     );
 }
+#[tokio::test]
+async fn invalid_or_program_only_sources_do_not_hide_mobile_routes() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    for (name, hosts) in [
+        ("video", json!(["video.example", "*.video.example"])),
+        ("unsafe", json!(["unsafe.example"])),
+        ("wildcard", json!(["*"])),
+    ] {
+        let dir = ctx.data_dir().join("providers").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let package =
+            json!({"name":name,"hosts":hosts,"run":["python","./main.py"],"amp_runtime":"python"});
+        std::fs::write(dir.join("provider.json"), package.to_string()).unwrap();
+        std::fs::write(dir.join("main.py"), "import yt_dlp").unwrap();
+        if name == "unsafe" {
+            std::fs::write(dir.join("mobile.json"), package.to_string()).unwrap();
+        }
+    }
+    let catalog = Downloader::default()
+        .run("export_sources", json!({}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        catalog["sources"],
+        json!([{"name":"video","hosts":["m.video.example","music.video.example","video.example","www.video.example"],"path_prefixes":[],"amp_runtime":"extractor"}])
+    );
+}
+
 #[tokio::test]
 async fn portable_provider_catalog_mirrors_only_explicit_rules_and_survives_restart() {
     let server = tempfile::tempdir().unwrap();

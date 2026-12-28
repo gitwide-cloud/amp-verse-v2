@@ -487,7 +487,29 @@ pub(super) fn direct_address(remote: &Value) -> Option<SocketAddr> {
     fallback(remote)
 }
 
-pub(super) fn apply_direct(cfg: &mut Value, address: &Value) -> bool {
+pub(super) fn apply_advertised(cfg: &mut Value, address: &Value, endpoint: &Value) -> bool {
+    if endpoint.is_null() {
+        return apply_direct(cfg, address);
+    }
+    let Some(id) = endpoint
+        .as_str()
+        .and_then(|id| id.parse::<iroh::EndpointId>().ok())
+    else {
+        return false;
+    };
+    let remote = &mut cfg["remote"];
+    if !remote.is_null() && remote["advertised"] != true {
+        return false;
+    }
+    let next = json!({"mode":"iroh","iroh_id":id.to_string(),"advertised":true});
+    if *remote == next {
+        return false;
+    }
+    *remote = next;
+    true
+}
+
+fn apply_direct(cfg: &mut Value, address: &Value) -> bool {
     let previous = &cfg["remote"];
     if !previous.is_null() && previous["advertised"] != true {
         return false;
@@ -594,6 +616,20 @@ mod tests {
         for mode in ["off", "tunnel", "unknown"] {
             assert!(fallback(&json!({"mode":mode,"address":"192.0.2.3:9876"})).is_none());
         }
+    }
+
+    #[test]
+    fn advertised_iroh_endpoint_respects_override_and_revocation() {
+        let mut cfg = json!({});
+        let id = json!(iroh::SecretKey::from_bytes(&[7; 32]).public().to_string());
+        assert!(!apply_advertised(&mut cfg, &Value::Null, &json!("invalid")));
+        assert!(apply_advertised(&mut cfg, &Value::Null, &id));
+        assert_eq!(cfg["remote"]["iroh_id"], id);
+        assert!(!apply_advertised(&mut cfg, &Value::Null, &id));
+        assert!(apply_advertised(&mut cfg, &Value::Null, &Value::Null));
+        assert!(cfg["remote"].is_null());
+        cfg["remote"] = json!({"mode":"off"});
+        assert!(!apply_advertised(&mut cfg, &Value::Null, &id));
     }
 
     #[test]

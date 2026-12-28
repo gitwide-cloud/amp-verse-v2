@@ -41,6 +41,25 @@
   let device = $state('default')
   let crossfade = $state(0)
   let loudOn = $state(false)
+  let streamQuality = $state('speed')
+  let savingQuality = $state(false)
+  let qualityMessage = $state('')
+  async function changeQuality(mode: string) {
+    if (savingQuality) return
+    const previous = streamQuality
+    streamQuality = mode
+    savingQuality = true
+    qualityMessage = ''
+    try {
+      await call('player', 'set_stream_quality', { low_bandwidth: mode === 'speed' })
+      qualityMessage = 'Saved for the next stream.'
+    } catch {
+      streamQuality = previous
+      qualityMessage = 'Could not save stream quality. Try again.'
+    } finally {
+      savingQuality = false
+    }
+  }
   let lufs = $state(-14)
   let note = $state('')
 
@@ -98,8 +117,8 @@
   async function safe<T>(p: Promise<T>, fallback: T): Promise<T> { try { return await p } catch { return fallback } }
   async function load() {
     outputs = await safe(call<string[]>('player', 'outputs'), [])
-    const s = await safe(call<{ device_id: string, crossfade: number, on: boolean, target_lufs: number }>('player', 'settings'), null)
-    if (s) { device = s.device_id; crossfade = s.crossfade; loudOn = s.on; lufs = s.target_lufs }
+    const s = await safe(call<{ device_id: string, crossfade: number, on: boolean, target_lufs: number, low_bandwidth?: boolean }>('player', 'settings'), null)
+    if (s) { device = s.device_id; crossfade = s.crossfade; loudOn = s.on; lufs = s.target_lufs; if (!savingQuality && !qualityMessage) streamQuality = s.low_bandwidth === false ? 'original' : 'speed' }
   }
   onMount(() => {
     void load()
@@ -225,6 +244,14 @@
 
   <section aria-labelledby="s-play">
     <h2 id="s-play">Playback</h2>
+    <label class="field"><span>Music streaming</span>
+      <select class="amp-field" value={streamQuality} disabled={savingQuality} onchange={(e) => changeQuality(e.currentTarget.value)}>
+        <option value="speed">Prefer speed (default)</option>
+        <option value="original">Original quality</option>
+      </select>
+    </label>
+    <p class="amp-help">Speed uses compressed audio when available. Original quality uses more data. This applies to the next streamed song.</p>
+    {#if qualityMessage}<p role="status" class="amp-help">{qualityMessage}</p>{/if}
     <PlaybackFolder />
     <label class="field"><span>Output</span>
       <select class="amp-field" bind:value={device} onchange={() => act(() => call('player', 'set_output', { device_id: device }))}>

@@ -7,7 +7,7 @@
   import { likes } from '../lib/likes.svelte'
   import { openPlayerWindow, closePlayerWindow } from '../lib/desktop-player.svelte'
   let { kind }: { kind: 'mini' | 'micro' | 'toast' } = $props()
-  onMount(() => { player.start(); void likes.load() })
+  onMount(() => { player.start(); return likes.start() })
   const playing = $derived(player.status === 'playing')
   const pct = $derived(player.duration > 0 ? Math.min(100, (player.seconds / player.duration) * 100) : 0)
   const liked = $derived(!!player.now && likes.has(player.now.id))
@@ -31,12 +31,13 @@
       <input type="range" aria-label="Seek" min="0" max={Math.max(1, player.duration)} step="0.1" value={player.seconds} style:--pct="{pct}%" disabled={!player.now} onchange={e => go(player.seek(+e.currentTarget.value))} />
       <span>{clock(player.duration)}</span></div>
     <div class="row">
-      {#if player.now?.kind === 'song'}<button class="ghost" class:on={liked} aria-pressed={liked} aria-label="Like" onclick={() => go(likes.toggle(player.now!.id))}>{liked ? '♥' : '♡'}</button>{:else}<span class="ghost"></span>{/if}
+      {#if player.now?.kind === 'song'}<button class="ghost" class:on={liked} disabled={likes.busy} aria-pressed={liked} aria-label={liked ? 'Unlike' : 'Like'} onclick={() => go(likes.toggle(player.now!.id))}>{liked ? '♥' : '♡'}</button>{:else}<span class="ghost"></span>{/if}
       <button aria-label="Previous" disabled={!player.now} onclick={() => go(player.previous())}><Icon name="previous" size={18} /></button>
       <button class="main" aria-label={playing ? 'Pause' : 'Play'} disabled={!player.now} onclick={() => go(player.toggle())}><Icon name={playing ? 'pause' : 'play'} size={22} /></button>
       <button aria-label="Next" disabled={!player.now} onclick={() => go(player.next())}><Icon name="next" size={18} /></button>
       <span class="ghost"></span>
     </div>
+    {#if likes.error}<small class="amp-error" role="alert">{likes.error}</small>{/if}
     <label class="vol"><span class="sr">Volume</span>
       <input type="range" min="0" max="1" step="0.01" value={player.volume} style:--pct="{player.volume * 100}%" oninput={e => go(player.setVolume(+e.currentTarget.value))} /></label>
   </main>

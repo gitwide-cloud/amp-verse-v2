@@ -29,25 +29,27 @@ fn edit(
 }
 
 pub(crate) fn set_tags(root: &Path, relative: &Path, tags: Value) -> Result<(), String> {
+    edit(root, relative, |p| apply_tags(p, &tags))
+}
+
+pub(super) fn apply_tags(p: &mut Preparation, tags: &Value) -> Result<(), String> {
     let tags = tags.as_object().ok_or("Expected a tag object.")?;
-    edit(root, relative, |p| {
-        for (name, value) in tags {
-            let &(_, field, _) = TAGS
-                .iter()
-                .find(|(key, _, _)| *key == name.as_str())
-                .ok_or("Unknown tag.")?;
-            if value.is_null() {
-                p.extensions.remove(field);
-            } else if (field == "rating" && value.as_u64().is_some_and(|n| n <= 5))
-                || (field != "rating" && value.as_str().is_some_and(|s| s.len() <= 4096))
-            {
-                p.extensions.insert(field.into(), value.clone());
-            } else {
-                return Err("Invalid tag value.".into());
-            }
+    for (name, value) in tags {
+        let &(_, field, _) = TAGS
+            .iter()
+            .find(|(key, _, _)| *key == name.as_str())
+            .ok_or("Unknown tag.")?;
+        if value.is_null() {
+            p.extensions.remove(field);
+        } else if (field == "rating" && value.as_u64().is_some_and(|n| n <= 5))
+            || (field != "rating" && value.as_str().is_some_and(|s| s.len() <= 4096))
+        {
+            p.extensions.insert(field.into(), value.clone());
+        } else {
+            return Err("Invalid tag value.".into());
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 pub(crate) fn add_cue(root: &Path, relative: &Path, value: Value) -> Result<(), String> {

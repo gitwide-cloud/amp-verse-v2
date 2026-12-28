@@ -76,8 +76,9 @@
   let serverRequest = 0
   let loadingMore = $state(false)
   let pollShelf: ReturnType<typeof setTimeout> | undefined
+  function gridStatus() { return textOnly || showAll ? bstatus : 'any' }
   function serverPage(offset: number, search = query.trim() || ((textOnly || showAll) ? bq.trim() : ''), kind: string = filter) {
-    return call<ShelfPage | null>('bookshelf', 'server_list', { offset, limit: PAGE, query: search, kind, exclude_local: true })
+    return call<ShelfPage | null>('bookshelf', 'server_list', { offset, limit: PAGE, query: search, kind, status: gridStatus(), exclude_local: true })
   }
   let serverState: 'none' | 'loading' | 'ready' | 'unpaired' | 'soon' | 'lost' = $state('none')
   let serverWhy = $state('')
@@ -316,7 +317,15 @@
   // Cards: single books, or one card per series (2+ books) when grouping is on and nothing is searched.
   type Card = { kind: 'book', book: Book } | { kind: 'series', name: string, books: Book[] }
   const cards = $derived.by((): Card[] => {
-    const list = ordered(filtered)
+    // A later volume may be the one in progress. Match before collapsing series.
+    const list = ordered(filtered.filter(b => {
+      switch (gridStatus()) {
+        case 'done': return b.finished
+        case 'going': return !b.finished && at(b) > 0
+        case 'new': return !b.finished && !(at(b) > 0)
+        default: return true
+      }
+    }))
     if (!grouped || textOnly) return list.map(b => ({ kind: 'book', book: b }))
     const groups = new Map<string, Book[]>()
     for (const b of list) { const k = seriesOf(b); if (k) groups.set(k.toLowerCase(), [...(groups.get(k.toLowerCase()) ?? []), b]) }
@@ -335,9 +344,9 @@
   const PAGE = 80
   let visible = $state(PAGE)
   let serverVisible = $state(PAGE)
-  let previousSearch = 'all:'
+  let previousSearch = 'all:any:'
   $effect(() => {
-    const search = filter + ':' + (query.trim() || ((textOnly || showAll) ? bq.trim() : ''))
+    const search = filter + ':' + gridStatus() + ':' + (query.trim() || ((textOnly || showAll) ? bq.trim() : ''))
     if (previousSearch === search) return
     previousSearch = search
     ++serverRequest
@@ -357,7 +366,7 @@
   const seriesCards = $derived(new Map(cards.flatMap(c => c.kind === 'series' ? [[c.books[0].id, c] as const] : [])))
   const serverShown = $derived(ordered(serverNew.filter(b => filter === 'all' || (filter === 'finished' ? b.finished : b.kind === filter))
     .filter(b => !query.trim() || [b.title, b.author, b.narrator, b.series].some(v => v?.toLowerCase().includes(query.trim().toLowerCase())))))
-  const reading = $derived(catalog.filter(b => !b.finished && b.position > 30 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
+  const reading = $derived(catalog.filter(b => !b.finished && at(b) > 0 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
   $effect(() => {
     const q = query.trim()
     if (q.length < 3) { hits = []; return }
@@ -381,13 +390,11 @@
   const gridShown = $derived(ordered(shelfBooks.filter(b => {
     const q = bq.trim().toLowerCase()
     if (q && !`${b.title} ${b.author ?? ''} ${b.narrator ?? ''}`.toLowerCase().includes(q) && !seriesCards.get(b.id)?.books.some(v => v.title.toLowerCase().includes(q))) return false
-    if (bstatus === 'done' && !b.finished) return false
-    if (bstatus === 'going' && (b.finished || b.position <= 30)) return false
-    if (bstatus === 'new' && (b.finished || b.position > 30)) return false
     if (bwhere === 'here' && (remoteBooks.has(b.id) || !b.here) && b.offline !== 'done') return false
     if (bwhere === 'server' && !remoteBooks.has(b.id)) return false
     return true
   }), gridSort))
+  const gridTotal = $derived.by(() => gridShown.length + (bwhere === 'here' ? 0 : Math.max(0, (server?.total ?? 0) - (server?.books.length ?? 0))))
   async function loadNextShelfPage() {
     if (server?.next != null && !loadingMore) await readServer(server.next)
   }
@@ -542,7 +549,7 @@
       </div>
 {/snippet}
 {#snippet bookPager()}
-      <span class="showing">Showing {Math.min(visible, gridShown.length).toLocaleString()} of {gridShown.length.toLocaleString()}{gridShown.length > visible ? ' · ' : ''}{#if gridShown.length > visible || server?.next != null}<button class="link" disabled={loadingMore} onclick={moreGrid}>show more</button>{/if}</span>
+      <span class="showing">Showing {Math.min(visible, gridShown.length).toLocaleString()} of {gridTotal.toLocaleString()}{#if gridShown.length > visible || (bwhere !== 'here' && server?.next != null)} · <button class="link" disabled={loadingMore} onclick={moreGrid}>show more</button>{/if}</span>
 {/snippet}
 {#if textOnly}
   <section class="text-books" aria-label="Books">
@@ -554,7 +561,7 @@
       {#each gridShown.slice(0, visible) as b (b.id)}
         <li>
           <span><strong>{b.title}</strong><br />{[b.author, b.narrator, KIND_NAME[b.kind], b.finished ? 'Finished' : ''].filter(Boolean).join(' · ')}</span>
-          <button class="amp-btn small" disabled={b.locked} onclick={() => resumeFromShelf(b)}>{b.locked ? 'Locked' : b.position > 30 && !b.finished ? 'Resume' : 'Play'}</button>
+          <button class="amp-btn small" disabled={b.locked} onclick={() => resumeFromShelf(b)}>{b.locked ? 'Locked' : at(b) > 0 && !b.finished ? 'Resume' : 'Play'}</button>
         </li>
       {/each}
     </ul>
@@ -771,7 +778,7 @@
       <button class="amp-btn small" onclick={() => jump(-15)} aria-label="Back 15 seconds">−15</button>
       <button class="amp-btn primary big" onclick={() => (playingThis ? player.toggle() : play())}>
         <Icon name={playingThis ? 'pause' : 'play'} size={18} />
-        {playingThis ? 'Pause' : at(book) > 30 && !book.finished ? `Resume${chapterAt(at(book)) ? ` · ${chapterAt(at(book))!.title}` : ''}` : 'Play'}
+        {playingThis ? 'Pause' : at(book) > 0 && !book.finished ? `Resume${chapterAt(at(book)) ? ` · ${chapterAt(at(book))!.title}` : ''}` : 'Play'}
       </button>
       <button class="amp-btn small" onclick={() => jump(30)} aria-label="Forward 30 seconds">+30</button>
       <BookNotes bookId={book.id} seconds={live[book.id] ?? book.position} onsave={m => { marks = [...marks, m].sort((a,b) => a.at - b.at); tab = 'notes' }} />

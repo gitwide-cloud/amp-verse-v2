@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 pub(super) struct Mirror {
     pub(super) scope: Option<String>,
     job: Option<tokio::task::JoinHandle<()>>,
-    sources: Option<tokio::task::JoinHandle<()>>,
+    sources: Option<tokio::task::JoinHandle<Outcome>>,
 }
 
 impl Drop for Mirror {
@@ -305,13 +305,13 @@ fn portable(sources: &Value) -> bool {
     })
 }
 
-pub(super) async fn export_sources(ctx: &Ctx, first: bool) -> Option<Value> {
+pub(super) async fn export_sources(ctx: &Ctx, first: bool, manual: bool) -> Option<Value> {
     if !first {
         return None;
     }
     // An absent or busy add-on must not hold up music sync or erase a valid offline snapshot.
     let Outcome::Ok(mut data) = tokio::time::timeout(
-        std::time::Duration::from_millis(400),
+        std::time::Duration::from_millis(if manual { 3500 } else { 400 }),
         ctx.ask("downloader", "export_sources", json!({})),
     )
     .await
@@ -369,11 +369,20 @@ impl Server {
                     "sync_sources",
                     json!({"sources":sources,"scope":scope}),
                 )
-                .await;
+                .await
+            } else {
+                Outcome::Error(denied())
             }
         }));
     }
-    pub(super) async fn metadata_handshake(&mut self, ctx: &Ctx, p: Value) -> Result<Value> {
+    async fn finish_sources(&mut self) -> Result<Value> {
+        let job = self.mirror.sources.take().ok_or_else(failed)?;
+        ok(job.await.map_err(|_| failed())?)
+    }
+    pub(super) async fn metadata_handshake(&mut self, ctx: &Ctx, mut p: Value) -> Result<Value> {
+        // Only an explicit local refresh waits for Downloader to persist its rules.
+        let refresh =
+            p.as_object_mut().and_then(|o| o.remove("refresh_sources")) == Some(json!(true));
         let first = p["catalog_offset"].as_u64().unwrap_or(0) == 0;
         let mut result = match self.send(ctx, "sync", p).await {
             Err(e) if e.code == ErrorCode::Denied => {
@@ -414,10 +423,148 @@ impl Server {
             && first
             && self.mirror.scope.is_some()
         {
+            if refresh && !portable(&sources) {
+                return Err(bad());
+            }
             self.apply_sources(ctx, sources);
+            if refresh {
+                result["source_count"] = self.finish_sources().await?["count"].clone();
+            }
+        } else if refresh {
+            return Err(ApiError::new(
+                ErrorCode::NotInstalled,
+                "No source catalog received. Check Downloader on the server and try again.",
+            ));
         }
         Ok(result)
     }
+    // A single read transaction pins permissions and pages to the same handshake.
+    // A missing snapshot never triggers a network request from the DJ picker.
+    pub(super) fn dj_sources(&self, ctx: &Ctx, p: &Value) -> Result<Value> {
+        use sha2::{Digest, Sha256};
+        let list = p.as_object().ok_or_else(bad)?.is_empty();
+        let absent = || if list { Ok(json!([])) } else { Err(denied()) };
+        let (Some(scope), Some(peer)) = (self.mirror.scope.as_deref(), self.peer.as_ref()) else {
+            return absent();
+        };
+        if self.host || scope.is_empty() || ctx.settings().get()["metadata_revoked"] == true {
+            return absent();
+        }
+        let mut conn = db(&ctx.data_dir()).map_err(|_| failed())?;
+        let tx = conn.transaction().map_err(|_| failed())?;
+        let mut stmt = tx
+            .prepare("SELECT data FROM catalog WHERE scope=? AND query=?")
+            .map_err(|_| failed())?;
+        let mut cached = |key: Value| -> Result<Value> {
+            let data = stmt
+                .query_row(params![scope, key.to_string()], |r| r.get::<_, String>(0))
+                .optional()
+                .map_err(|_| failed())?;
+            data.map(|s| serde_json::from_str(&s).map_err(|_| failed()))
+                .unwrap_or(Ok(Value::Null))
+        };
+        let profiles = cached(json!(["profiles"]))?;
+        let mut out = Vec::new();
+        for profile in profiles.as_array().into_iter().flatten() {
+            let owner = profile["id"].as_str().ok_or_else(failed)?;
+            if !list && p["owner"] != owner {
+                continue;
+            }
+            let shares = cached(json!(["shares", owner]))?;
+            for share in shares.as_array().into_iter().flatten() {
+                if share["can_copy"] != true
+                    || share["owner"] != owner
+                    || !matches!(share["kind"].as_str(), Some("playlist" | "crate"))
+                    || (!list && share["id"] != p["id"])
+                {
+                    continue;
+                }
+                let Some((device, id)) = share["id"].as_str().and_then(|key| key.split_once(':'))
+                else {
+                    continue;
+                };
+                if share["device"] != device {
+                    continue;
+                }
+                let mut page = |start: usize| cached(json!(["page", owner, device, id, start]));
+                let first = page(0)?;
+                if first["device"] != device
+                    || first["id"] != id
+                    || !matches!(first["kind"].as_str(), Some("playlist" | "crate" | "smart"))
+                {
+                    continue;
+                }
+                let total = first["total"]
+                    .as_u64()
+                    .filter(|n| *n <= 100000)
+                    .ok_or_else(failed)? as usize;
+                if list {
+                    let device_name = profile["devices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|d| d["id"] == device)
+                        .and_then(|d| d["name"].as_str());
+                    let mut row = json!({"id":share["id"],"owner":owner,"owner_name":profile["name"],"device":device,"name":share["name"],"kind":first["kind"],"total":total});
+                    if let Some(name) = device_name {
+                        row["device_name"] = json!(name);
+                    }
+                    out.push(row);
+                    continue;
+                }
+                let mut offset = p["offset"]
+                    .as_u64()
+                    .filter(|n| *n <= total as u64)
+                    .ok_or_else(bad)? as usize;
+                let limit = p["limit"]
+                    .as_u64()
+                    .filter(|n| (1..=200).contains(n))
+                    .ok_or_else(bad)? as usize;
+                let end = (offset + limit).min(total);
+                let prefix = format!("server:{:x}:", Sha256::digest(peer.certificate.as_bytes()));
+                let mut ids = Vec::new();
+                while offset < end {
+                    let start = offset / 200 * 200;
+                    let later;
+                    let data = if start == 0 {
+                        &first
+                    } else {
+                        later = page(start)?;
+                        &later
+                    };
+                    if data["device"] != device
+                        || data["id"] != id
+                        || data["revision"] != first["revision"]
+                        || data["total"] != first["total"]
+                    {
+                        return Err(denied());
+                    }
+                    let stop = end.min(start + 200);
+                    let chunk = data["song_ids"]
+                        .as_array()
+                        .and_then(|a| a.get(offset - start..stop - start))
+                        .ok_or_else(failed)?;
+                    for song in chunk
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|v| playback_sessions::valid_id(v))
+                    {
+                        ids.push(format!("{prefix}{song}"));
+                    }
+                    offset = stop;
+                }
+                return Ok(
+                    json!({"song_ids":ids,"total":total,"next_offset":end,"revision":first["revision"]}),
+                );
+            }
+        }
+        if list {
+            Ok(Value::Array(out))
+        } else {
+            Err(denied())
+        }
+    }
+
     pub(super) fn mirrored(&self, ctx: &Ctx, m: &str, p: &Value) -> Option<Value> {
         read(
             &ctx.data_dir(),
@@ -485,6 +632,93 @@ impl Server {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn dj_sources_stays_local_and_requires_active_scope_share_and_matching_pages() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), dir.path().into());
+        std::fs::create_dir_all(ctx.data_dir()).unwrap();
+        let mut client = Server::new(false);
+        client.peer = Some(Peer {
+            address: "127.0.0.1:1".parse().unwrap(),
+            certificate: "test".into(),
+            device: "p".into(),
+        });
+        client.mirror.scope = Some("one".into());
+        let req = |params| Request {
+            id: 1,
+            engine: "server".parse().unwrap(),
+            method: "dj_sources".into(),
+            params,
+            origin: Origin::LocalUi,
+        };
+        let detail = json!({"owner":"u","id":"host:a","offset":198,"limit":4});
+        assert!(client.run(&ctx, req(detail.clone())).await.is_err());
+        let mut first = vec![json!("s"); 200];
+        first[199] = Value::Null;
+        let page = |offset| {
+            query(
+                "device_playlists",
+                &json!({"from_profile":"u","device":"host","id":"a","offset":offset,"limit":200}),
+            )
+            .unwrap()
+        };
+        let mut rows = std::collections::BTreeMap::from([
+            (
+                json!(["profiles"]).to_string(),
+                json!([{"id":"u","name":"Owner","devices":[{"id":"host","name":"Desktop"}]}]),
+            ),
+            (
+                json!(["shares", "u"]).to_string(),
+                json!([{"owner":"u","id":"host:a","device":"host","name":"Dance","kind":"playlist","can_copy":true}]),
+            ),
+            (
+                page(0),
+                json!({"device":"host","id":"a","kind":"smart","total":202,"song_ids":first,"revision":"1"}),
+            ),
+            (
+                page(200),
+                json!({"device":"host","id":"a","kind":"smart","total":202,"song_ids":["x","s"],"revision":"1"}),
+            ),
+        ]);
+        publish(&ctx.data_dir(), "one", &rows).unwrap();
+        let list = client.run(&ctx, req(json!({}))).await.unwrap();
+        assert_eq!(
+            list,
+            json!([{"owner":"u","owner_name":"Owner","device":"host","device_name":"Desktop","id":"host:a","name":"Dance","kind":"smart","total":202}])
+        );
+        let got = client.run(&ctx, req(detail.clone())).await.unwrap();
+        let id = |s: &str| format!("server:{:x}:{s}", Sha256::digest(b"test"));
+        assert_eq!(got["song_ids"], json!([id("s"), id("x"), id("s")]));
+        assert_eq!(got["next_offset"], 202);
+        let mut untrusted = req(detail.clone());
+        untrusted.origin = Origin::Engine {
+            engine: "dj".parse().unwrap(),
+        };
+        assert!(client.run(&ctx, untrusted).await.is_err());
+        client.mirror.scope = Some("two".into());
+        assert_eq!(client.run(&ctx, req(json!({}))).await.unwrap(), json!([]));
+        assert!(client.run(&ctx, req(detail.clone())).await.is_err());
+        client.mirror.scope = Some("one".into());
+        rows.remove(&page(200));
+        publish(&ctx.data_dir(), "one", &rows).unwrap();
+        assert!(client.run(&ctx, req(detail.clone())).await.is_err());
+        rows.get_mut(&json!(["shares", "u"]).to_string()).unwrap()[0]["can_copy"] = json!(false);
+        publish(&ctx.data_dir(), "one", &rows).unwrap();
+        assert_eq!(client.run(&ctx, req(json!({}))).await.unwrap(), json!([]));
+        assert!(
+            client
+                .run(
+                    &ctx,
+                    req(json!({"owner":"u","id":"host:a","offset":0,"limit":1}))
+                )
+                .await
+                .is_err()
+        );
+        assert!(fake.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn portable_sources_only_on_paired_handshake_and_purge_on_detach() {
         let dir = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakeCore::default());
@@ -505,13 +739,13 @@ mod tests {
                 .get("downloader_sources")
                 .is_none()
         );
-        assert!(export_sources(&ctx, false).await.is_none());
+        assert!(export_sources(&ctx, false, false).await.is_none());
         assert!(fake.calls.lock().unwrap().is_empty());
         let page = sync_device(&ctx, params(), "phone").await.unwrap();
         assert_eq!(page["downloader_sources"], sources);
         assert!(!page.to_string().contains("private"));
         reply(json!({"sources":[{"amp_runtime":"direct","run":["python"]}]}));
-        assert!(export_sources(&ctx, true).await.is_none());
+        assert!(export_sources(&ctx, true, true).await.is_none());
         assert!(portable(
             &json!([{"amp_runtime":"extractor","name":"video","hosts":["video.example"]}])
         ));
@@ -523,8 +757,12 @@ mod tests {
         let mut client = Server::new(false);
         std::fs::create_dir_all(ctx.data_dir()).unwrap();
         client.mirror.scope = Some("one".into());
+        fake.replies.lock().unwrap().insert(
+            "downloader.sync_sources".into(),
+            Outcome::Ok(json!({"count":1})),
+        );
         client.apply_sources(&ctx, page["downloader_sources"].clone());
-        client.mirror.sources.take().unwrap().await.unwrap();
+        assert_eq!(client.finish_sources().await.unwrap()["count"], 1);
         let mut reconnect = Server::new(false);
         reconnect.mirror.scope = Some("one".into());
         assert_eq!(reconnect.source_snapshot(&ctx)["sources"], sources);
@@ -533,7 +771,7 @@ mod tests {
         client.attach_catalog(&ctx, false);
         reconnect.mirror.scope = Some("one".into());
         assert_eq!(reconnect.source_snapshot(&ctx)["sources"], json!([]));
-        client.mirror.sources.take().unwrap().await.unwrap();
+        assert!(client.finish_sources().await.is_ok());
         let calls = fake.calls.lock().unwrap();
         let updates: Vec<_> = calls
             .iter()

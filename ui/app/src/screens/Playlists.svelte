@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { player } from '../lib/player.svelte'
   import { onMount } from 'svelte'
   import { dj } from '../lib/dj.svelte'
   import { Dialog, HoldButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { songInfos, type SongInfo, type SongLabel } from '../lib/songs'
+  import { stationItem } from '../components/StationDialog.svelte'
+  import { editSongItems, edits } from '../components/EditSong.svelte'
   import SmartEditor, { type Smart } from '../components/SmartEditor.svelte'
   import { librarySongs, markSeen, newSongIds, scoreSuggestions } from '../lib/suggest'
   import CrateSettings, { type AutoReset } from '../components/CrateSettings.svelte'
@@ -37,7 +40,8 @@
   let busy = $state(false)
   let note = $state('')
 
-  const selected = $derived(lists.find(l => l.id === selectedId) ?? null)
+  const visibleLists = $derived(lists.filter(l => (kindOf(l) === 'crate') === crates))
+  const selected = $derived(visibleLists.find(l => l.id === selectedId) ?? null)
   const kind = $derived(kindOf(selected))
 
   // Shuffle and Repeat are saved with each list (issue 130). Until the engine stores them,
@@ -69,7 +73,7 @@
     try {
       lists = await call<Summary[]>('playlists', 'list', query.trim() ? { query: query.trim() } : {})
       status = 'ready'; listTries = 0
-      if (!selectedId || !lists.some(l => l.id === selectedId)) selectedId = (lists.find(l => !isDemo(l)) ?? lists[0])?.id ?? null
+      if (!selectedId || !visibleLists.some(l => l.id === selectedId)) selectedId = (visibleLists.find(l => !isDemo(l)) ?? visibleLists[0])?.id ?? null
     } catch (e) {
       if (e instanceof EngineError && e.missing) status = 'missing'
       else if (slow(e) && listTries++ < 3) { status = 'slow'; setTimeout(loadLists, 3000) }
@@ -109,7 +113,7 @@
     }
   }
 
-  $effect(() => { void loadDetails(selectedId) })
+  $effect(() => { void edits.revision; void loadDetails(selectedId) })
   $effect(() => { query; const t = setTimeout(loadLists, 200); return () => clearTimeout(t) })
   onMount(() => listen(['playlists.changed', 'playlists.update_available', 'playlists.suggestions_available'], a => {
     void loadLists()
@@ -121,8 +125,7 @@
     try { await fn(); if (done) note = done } catch (e) { note = (e as Error).message } finally { busy = false }
   }
   const play = () => selected && act(async () => {
-    await call('playlists', 'play', { id: selected.id, shuffle: opts.shuffle })
-    call('player', 'set_repeat', { mode: opts.repeat }).catch(() => { /* comes with issue 130 */ })
+    await player.playList({ id: selected.id, shuffle: opts.shuffle })
   })
   // Stations are saved lists: Update re-pulls their sources on request, even mid-mix (issue 128).
   const smartUpdate = () => selected && act(async () => {
@@ -202,12 +205,10 @@
   onMount(() => { call<typeof backup>('library', 'backup_status', {}).then(b => (backup = b)).catch(() => {}) })
   const sendToDj = () => act(async () => {
     if (!selected) return
-    const playlist = selected.id
-    dj.selectSource(selected)
-    const style = opts.energy_style ?? 'steady'
-    dj.setPrefs({ style })
-    location.hash = '/dj'
-    await dj.startAi(playlist, style)
+    await dj.openManual(selected)
+  })
+  const sendToAi = () => act(async () => {
+    if (selected) await dj.openAi(selected.id, kindOf(selected), opts.energy_style ?? 'steady')
   })
   const VIS: Record<string, string> = { private: '🔒 Private', unlisted: 'Unlisted', public: 'Public' }
 
@@ -340,29 +341,34 @@
       } catch (e) { dialog = null; throw e }
     })
   }
+  const canSaveOffline = $derived.by(() => available.has('library.download_playlist') && !!details?.song_ids.some(id => id.startsWith('server:')))
+  const saveOffline = () => act(async () => {
+    if (!selected || !canSaveOffline) return
+    await call('library', 'download_playlist', { playlist_id: selected.id })
+    note = 'Saving server songs for offline listening.'
+  })
   const listMenu = (): MenuItem[] => [
-    { label: 'Play', onselect: () => play() },
-    ...(available.has('library.download_playlist') && details?.song_ids.some(id => id.startsWith('server:')) ? [{
-      label: 'Keep playlist on this device', hint: 'Original quality for offline listening',
-      onselect: () => act(async () => {
-        if (!selected) return
-        await call('library', 'download_playlist', { playlist_id: selected.id })
-        note = 'Saving server songs for offline listening.'
-      })
+    { label: 'Play', disabled: busy || !details?.song_ids.length || details?.crate?.remaining === 0, onselect: () => play() },
+    ...(canSaveOffline ? [{
+      label: 'Save offline', hint: 'Original quality for offline listening',
+      onselect: saveOffline
     }] : []),
     ...(offlineDj !== null && (offlineDj.offline || details?.song_ids.length) ? [{
       label: offlineDj.offline ? 'Stop keeping DJ analysis offline' : 'Keep DJ analysis offline',
       hint: 'Analysis only. Audio downloads are separate.',
       onselect: () => act(toggleOfflineDj)
     }] : []),
-    ...(available.has('dj.load') && available.has('dj.ai.start') && details?.song_ids.length ? [{
+    ...(canDj ? [{
       label: 'Send to DJ', onselect: sendToDj
+    }, {
+      label: 'Send to DJ AI', onselect: sendToAi
     }] : []),
     ...(available.has('lab.import_song') && details?.song_ids.length ? [{
       label: 'Send to Lab', onselect: () => { if (selected) location.hash = '/lab/playlist/' + encodeURIComponent(selected.id) }
     }] : []),
     ...(targets.length ? [{ label: 'Send to Partner…', onselect: () => { target = null; preview = null; dialog = 'partner' } }] : []),
     ...(visibility ? [{ label: 'Visibility…', onselect: () => { dialog = 'visibility' } }] : []),
+    ...(kind !== 'smart' ? [{ label: 'Make station', onselect: stationFromList }] : []),
     ...(kind === 'crate' ? [
       { label: 'Add a playlist…', divider: true, onselect: () => (dialog = 'addlist') },
       { label: 'Reset plays', onselect: resetPlays },
@@ -382,6 +388,7 @@
       { label: 'Move down', onselect: () => i < rows.length - 1 && act(() => call('playlists', 'move', { id: selected!.id, from: i, to: i + 1 })) },
       { label: kind === 'crate' ? 'Remove from crate' : 'Remove from playlist', danger: true, divider: true, onselect: () => act(() => call('playlists', 'remove', { id: selected!.id, positions: [i] })) },
     ] satisfies MenuItem[]),
+    ...(rows[i].missing ? [] : [stationItem(rows[i].id, rows[i].title), ...editSongItems(rows[i].id)]),
   ]
 </script>
 
@@ -396,20 +403,24 @@
       <p class="calm">Still loading playlists…</p>
     {:else if status === 'error'}
       <p class="amp-error">{problem} <button class="link" onclick={() => { listTries = 0; status = 'loading'; loadLists() }}>Try again</button></p>
-    {:else if status === 'ready' && lists.length === 0}
-      <div class="calm"><b>No playlists yet.</b><p>Press + to make one.</p></div>
+    {:else if status === 'ready' && visibleLists.length === 0}
+      <div class="calm"><b>No {crates ? 'crates' : 'playlists'} yet.</b><p>Press + to make one.</p></div>
     {/if}
     <ul data-part="list">
-      {#each lists.filter(l => crates ? kindOf(l) === 'crate' : kindOf(l) !== 'crate') as l (l.id)}
+      {#each visibleLists as l (l.id)}
         <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => pick(l)}>
           <SongArt id={l.id} title={l.name} size={44} />
           <span class="name">{l.name}</span>{#if kindOf(l) === 'smart'}<span class="tag smart">Station</span>{:else if /^likes?$/i.test(l.name)}<span class="tag like">♥</span>{/if}
         </button>
         {#if l.id === selectedId}
           <div class="phone-actions">
+            {#if note && !dialog}<span role="status">{note}</span>{/if}
+            <MenuButton label="Playlist options" title={l.name} items={listMenu()} size={36} tone="ghost" />
             {#if canDj}{@render energyPicker()}{/if}
             <button class="amp-btn" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()}>Play</button>
-            {#if canDj}<button class="amp-btn primary" disabled={busy} onclick={sendToDj}>Send to DJ</button>{/if}
+            {#if canSaveOffline}<button class="amp-btn" disabled={busy} onclick={saveOffline}>Save offline</button>{/if}
+            {#if canDj}<button class="amp-btn" disabled={busy} onclick={sendToDj}>Send to DJ</button>
+            <button class="amp-btn primary" disabled={busy} onclick={sendToAi}>Send to DJ AI</button>{/if}
           </div>
         {/if}
         </li>
@@ -448,7 +459,7 @@
         {#if kind !== 'smart'}<button class="ob" onclick={stationFromList}>Make station</button>{/if}
         <button class="ob" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()} aria-label="Play {selected.name}">▶</button>
         {#if canDj}<div class="wide-energy">{@render energyPicker()}</div>{/if}
-        <MenuButton label="Playlist options" title={selected.name} items={listMenu()} size={36} tone="ghost" />
+        <span class="wide-energy"><MenuButton label="Playlist options" title={selected.name} items={listMenu()} size={36} tone="ghost" /></span>
         {#if details && editable}<span class="autosave">Edits save automatically.</span>{/if}
       </div>
       {#if note}<p class="amp-help" role="status">{note}{#if !details} <button class="link" onclick={() => loadDetails(selectedId)}>Try again</button>{/if}</p>{/if}
@@ -507,9 +518,10 @@
       {/if}
       <footer class="foot">
         {#if targets.length}<button class="amp-btn" onclick={() => { target = null; preview = null; dialog = 'partner' }}>Share</button>{/if}
-        {#if canDj}<button class="amp-btn primary" disabled={busy} onclick={sendToDj}>🎧 Send to DJ</button>{/if}
+        {#if canDj}<button class="amp-btn" disabled={busy} onclick={sendToDj}>Send to DJ</button>
+            <button class="amp-btn primary" disabled={busy} onclick={sendToAi}>Send to DJ AI</button>{/if}
       </footer>
-    {:else if status === 'ready' && lists.length}
+    {:else if status === 'ready' && visibleLists.length}
       <p class="calm">Pick a playlist.</p>
     {/if}
   </section>

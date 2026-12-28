@@ -601,7 +601,16 @@ impl Player {
             }
         }));
     }
-    async fn play(&mut self, ctx: &Ctx, p: Play, insert_request: bool) -> Result<Value, ApiError> {
+    async fn play(
+        &mut self,
+        ctx: &Ctx,
+        p: Play,
+        insert_request: bool,
+        seconds: f64,
+    ) -> Result<Value, ApiError> {
+        if seconds > 0. && p.song.is_none() {
+            return Err(bad());
+        }
         if p.song.is_none() && p.queue_index.is_none() {
             let mut m = self.mixer.lock().unwrap();
             if m.episode.is_some() && m.status != Status::Stopped {
@@ -644,7 +653,7 @@ impl Player {
                     if resume_interrupted {
                         m.position().seconds
                     } else {
-                        0.
+                        seconds
                     },
                 )
             };
@@ -655,7 +664,11 @@ impl Player {
         let clip = if resume || remote.is_some() {
             None
         } else {
-            Some(load(ctx, &id).await?)
+            let clip = load(ctx, &id).await?;
+            if seconds > 0. && (seconds * RATE as f64).round() >= clip.frames() as f64 {
+                return Err(bad());
+            }
+            Some(clip)
         };
         if self
             .output
@@ -686,9 +699,10 @@ impl Player {
                     m.index = index
                 }
                 m.current = clip;
-                if let Some(stream) = &remote {
-                    m.frame = stream.position();
-                }
+                m.frame = remote.as_ref().map_or_else(
+                    || (seconds * RATE as f64).round() as usize,
+                    episode::Stream::position,
+                );
                 m.episode = remote;
             }
             m.status = Status::Playing;
@@ -750,6 +764,24 @@ impl Player {
                     .get_or_insert_with(|| cast_tap::Tap::start(ctx.clone()));
             } else {
                 m.tap = None;
+            }
+            return Ok(Value::Null);
+        }
+        if name == "set_stream_quality" {
+            if !matches!(req.origin, Origin::LocalUi) {
+                return Err(ApiError::new(ErrorCode::Denied, "Stream quality is local."));
+            }
+            let low_bandwidth = p["low_bandwidth"].as_bool().ok_or_else(bad)?;
+            let mut s = self.mixer.lock().unwrap().settings.clone();
+            if s.low_bandwidth != low_bandwidth {
+                s.low_bandwidth = low_bandwidth;
+                ctx.settings().set(json!(s))?;
+                let mut mixer = self.mixer.lock().unwrap();
+                mixer.settings.low_bandwidth = low_bandwidth;
+                // Readers already playing keep their pinned bytes. Future readers
+                // and the five-track lookahead must not reuse the old variant.
+                mixer.rolling = paired::Rolling::default();
+                mixer.changed(ctx, false);
             }
             return Ok(Value::Null);
         }
@@ -887,7 +919,7 @@ impl Player {
         }
         if matches!(
             name,
-            "play" | "play_episode" | "stop" | "set_queue" | "next" | "previous"
+            "play" | "play_episode" | "set_queue" | "next" | "previous"
         ) {
             self.mixer.lock().unwrap().stop_preview(ctx, false);
         }
@@ -1091,15 +1123,23 @@ impl Player {
                             queue_index: Some(index),
                         },
                         false,
+                        0.,
                     )
                     .await;
             }
             "play" => {
+                let seconds = match p.get("seconds") {
+                    Some(t) if matches!(req.origin, Origin::LocalUi) => {
+                        t.as_f64().filter(|v| *v >= 0.).ok_or_else(bad)?
+                    }
+                    _ => 0.,
+                };
                 return self
                     .play(
                         ctx,
                         parse(p)?,
                         matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="remote"),
+                        seconds,
                     )
                     .await;
             }
@@ -1127,6 +1167,7 @@ impl Player {
                             queue_index: Some(index),
                         },
                         false,
+                        0.,
                     )
                     .await;
             }
@@ -1168,6 +1209,26 @@ impl Player {
                 return Ok(Value::Null);
             }
             _ => {}
+        }
+        // A stale transfer or rename must never pause/stop a different song.
+        // Check before remember() and preview changes, then hold playback paused.
+        if matches!(name, "pause" | "stop")
+            && matches!(req.origin, Origin::LocalUi)
+            && let Some(expected) = p.get("song")
+        {
+            let expected = expected.as_str().ok_or_else(bad)?;
+            let mut m = self.mixer.lock().unwrap();
+            if (name == "pause" && m.status != Status::Playing)
+                || m.state().song.as_deref() != Some(expected)
+            {
+                return Ok(Value::Bool(false));
+            }
+            if m.status == Status::Playing {
+                m.status = Status::Paused;
+            }
+        }
+        if name == "stop" {
+            self.mixer.lock().unwrap().stop_preview(ctx, false);
         }
         if matches!(name, "pause" | "stop") {
             self.remember(None);
@@ -1353,6 +1414,7 @@ impl Engine for Player {
                 "play_episode",
                 "set_skip_segments",
                 "cache_folder",
+                "set_stream_quality",
                 "memory",
                 "restore",
                 "advance_stream",

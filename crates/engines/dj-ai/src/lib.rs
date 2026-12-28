@@ -164,6 +164,8 @@ pub struct DjAi {
     incoming_data: Option<Value>,
     style: String,
     suspended: Option<String>,
+    // A staged deck has no clock, transitions or queue actions until Start.
+    prepared: Option<(Start, String)>,
     current: Option<String>,
     remaining: VecDeque<String>,
     on_b: bool,
@@ -259,9 +261,13 @@ impl DjAi {
     fn plan(&self) -> Value {
         json!(Plan {
             running: self.current.is_some(),
+            ready: self.prepared.is_some(),
             manual: self.manual,
             safe_mode: self.next.first().is_some_and(|t| t.safe_mode),
-            current: self.current.clone(),
+            current: self
+                .current
+                .clone()
+                .or_else(|| self.prepared.as_ref().map(|(_, song)| song.clone())),
             next: if self.hold { vec![] } else { self.next.clone() },
             hold: self.hold
         })
@@ -275,6 +281,7 @@ impl DjAi {
         }
     }
     fn halt(&mut self, ctx: &Ctx, manual: bool) {
+        self.prepared = None;
         self.hold = false;
         self.cancel_timer();
         self.cancel_ahead();
@@ -309,9 +316,45 @@ impl DjAi {
             }
         }));
     }
+    async fn check_prepared(&mut self, ctx: &Ctx) -> Result<()> {
+        self.check_session(ctx).await?;
+        let Some((_, song)) = self.prepared.as_ref() else {
+            return Err(bad());
+        };
+        let state = dj(ctx, "state", json!({})).await?;
+        if state["manual"] != false
+            || state["transitioning"] == true
+            || state["scheduled"] == true
+            || state["a"]["playing"] != false
+            || state["b"]["playing"] != false
+            || state["a"]["song"].as_str() != Some(song.as_str())
+        {
+            self.halt(ctx, false);
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "The prepared deck changed. Load the mix again.",
+            ));
+        }
+        Ok(())
+    }
     async fn begin(&mut self, ctx: &Ctx, p: Start) -> Result<Value> {
         if p.playlist_id.is_empty() || !valid(&p.energy_style) {
             return Err(bad());
+        }
+        if let Some((loaded, _)) = &self.prepared {
+            if loaded.playlist_id == p.playlist_id
+                && loaded.as_profile == p.as_profile
+                && loaded.source_type == p.source_type
+            {
+                self.check_prepared(ctx).await?;
+                self.style = p.energy_style;
+                if p.prepare_only == Some(true) {
+                    return Ok(self.plan());
+                }
+                let (_, song) = self.prepared.take().ok_or_else(bad)?;
+                return self.play_loaded(ctx, song).await;
+            }
+            self.end(ctx).await?;
         }
         let list = ask(
             ctx,
@@ -352,7 +395,7 @@ impl DjAi {
             });
         self.remaining = songs;
         self.manual = false;
-        self.style = p.energy_style;
+        self.style.clone_from(&p.energy_style);
         let result = async {
             loop {
                 match dj(ctx, "load", json!({"deck":"a","song":first})).await {
@@ -363,8 +406,31 @@ impl DjAi {
                     Err(e) => return Err(e),
                 }
             }
-            self.check_session(ctx).await?;
-            self.current = Some(first);
+            self.check_session(ctx).await
+        }
+        .await;
+        if let Err(e) = result {
+            let _ = dj(ctx, "set_auto", json!({"on":false})).await;
+            self.halt(ctx, false);
+            return Err(e);
+        }
+        if p.prepare_only == Some(true) {
+            self.prepared = Some((p, first));
+            if let Err(error) = self.check_prepared(ctx).await {
+                if self.prepared.is_some() {
+                    let _ = dj(ctx, "set_auto", json!({"on":false})).await;
+                    self.halt(ctx, false);
+                }
+                return Err(error);
+            }
+            self.announce(ctx);
+            return Ok(self.plan());
+        }
+        self.play_loaded(ctx, first).await
+    }
+    async fn play_loaded(&mut self, ctx: &Ctx, song: String) -> Result<Value> {
+        self.current = Some(song);
+        let result = async {
             dj(ctx, "play", json!({"deck":"a"})).await?;
             self.schedule(ctx, false).await
         }
@@ -409,7 +475,7 @@ impl DjAi {
         Ok(self.plan())
     }
     async fn end(&mut self, ctx: &Ctx) -> Result<()> {
-        if self.current.is_some() {
+        if self.current.is_some() || self.prepared.is_some() {
             dj(ctx, "set_auto", json!({"on":false})).await?;
         }
         self.halt(ctx, false);
@@ -715,7 +781,11 @@ impl DjAi {
                 Ok(Value::Null)
             }
             "plan" => {
-                self.check_session(ctx).await?;
+                if self.prepared.is_some() {
+                    self.check_prepared(ctx).await?;
+                } else {
+                    self.check_session(ctx).await?;
+                }
                 Ok(self.plan())
             }
             "requests" => Ok(json!(self.queue.pending)),
@@ -845,6 +915,7 @@ impl Engine for DjAi {
         }
     }
     async fn stop(&mut self) {
+        self.prepared = None;
         self.cancel_timer();
         self.cancel_ahead();
         self.cancel_pins();

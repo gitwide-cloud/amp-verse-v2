@@ -137,6 +137,86 @@ async fn call(p: &mut Player, c: &Ctx, method: &str, params: Value) -> Value {
     }
 }
 #[tokio::test]
+async fn music_stream_quality_defaults_to_speed_and_survives_other_settings_and_restart() {
+    let core = Arc::new(FakeCore::default());
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    let mut player = Player::default();
+    player.start(ctx.clone()).await.unwrap();
+    assert_eq!(
+        call(&mut player, &ctx, "settings", json!({})).await["low_bandwidth"],
+        true
+    );
+    call(
+        &mut player,
+        &ctx,
+        "set_stream_quality",
+        json!({"low_bandwidth":false}),
+    )
+    .await;
+    call(&mut player, &ctx, "set_volume", json!({"volume":0.5})).await;
+    player.stop().await;
+    let mut restarted = Player::default();
+    restarted.start(ctx.clone()).await.unwrap();
+    let saved = call(&mut restarted, &ctx, "settings", json!({})).await;
+    assert_eq!(saved["low_bandwidth"], false);
+    assert_eq!(saved["volume"], 0.5);
+    call(
+        &mut restarted,
+        &ctx,
+        "set_stream_quality",
+        json!({"low_bandwidth":true}),
+    )
+    .await;
+    assert_eq!(ctx.settings().get()["low_bandwidth"], true);
+}
+
+#[tokio::test]
+async fn join_starts_at_the_requested_time_and_only_the_matching_song_can_be_paused() {
+    let file = decode::tone();
+    let core = Arc::new(FakeCore::default());
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    core.replies.lock().unwrap().insert(
+        "library.song".into(),
+        Outcome::Ok(json!({"path":file.path()})),
+    );
+    let mut p = Player::default();
+    p.start(ctx.clone()).await.unwrap();
+    call(&mut p, &ctx, "set_output", json!({"device_id":"null"})).await;
+    call(&mut p, &ctx, "play", json!({"song":"now","seconds":0.2})).await;
+    assert_eq!(
+        call(&mut p, &ctx, "stop", json!({"song":"old"})).await,
+        false
+    );
+    assert_eq!(
+        call(&mut p, &ctx, "pause", json!({"song":"old"})).await,
+        false
+    );
+    assert_eq!(
+        call(&mut p, &ctx, "state", json!({})).await["state"],
+        "playing"
+    );
+    call(&mut p, &ctx, "pause", json!({"song":"now"})).await;
+    assert_eq!(
+        call(&mut p, &ctx, "state", json!({})).await["state"],
+        "paused"
+    );
+    assert!(
+        call(&mut p, &ctx, "position", json!({})).await["seconds"]
+            .as_f64()
+            .unwrap()
+            >= 0.2
+    );
+    call(&mut p, &ctx, "stop", json!({"song":"now"})).await;
+    assert_eq!(
+        call(&mut p, &ctx, "state", json!({})).await["state"],
+        "stopped"
+    );
+    p.stop().await;
+}
+
+#[tokio::test]
 async fn transport_uses_core_and_null_device() {
     let file = decode::tone();
     let core = Arc::new(FakeCore::default());

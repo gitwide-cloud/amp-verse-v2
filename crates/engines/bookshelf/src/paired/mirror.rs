@@ -253,23 +253,41 @@ pub(super) fn read(db: &Connection, p: &V) -> R<V> {
     }
     let kind = p["kind"].as_str().unwrap_or("all");
     let exclude = p["exclude_local"] == true;
-    const FILTER: &str = "FROM shelf_mirror INDEXED BY shelf_mirror_search
-        WHERE (?1='' OR instr(search,?1)>0)
+    // Filter the effective progress before COUNT and LIMIT. A stream may have a
+    // newer local position awaiting the next sync, scoped to this server/profile.
+    let status = p["status"].as_str().unwrap_or("any");
+    let mut filter = String::from("FROM shelf_mirror AS m INDEXED BY shelf_mirror_search ");
+    if status != "any" {
+        filter.push_str("LEFT JOIN shelf_peers AS s ON s.peer=?4 AND s.id=m.id
+          AND json_type(s.state,'$.pending')='object'
+          AND (json_type(s.state,'$.owner') IS NULL OR json_extract(s.state,'$.owner') IS json_extract(m.data,'$.owner')) ");
+    }
+    filter.push_str(
+        "WHERE (?1='' OR instr(search,?1)>0)
           AND (?2='all' OR kind=?2 OR (?2='finished' AND finished=1))
-          AND (NOT ?3 OR id NOT IN (SELECT id FROM books EXCEPT SELECT id FROM shelf_revoked))";
+          AND (NOT ?3 OR m.id NOT IN (SELECT id FROM books EXCEPT SELECT id FROM shelf_revoked))",
+    );
+    if status != "any" {
+        filter.push_str(" AND CASE
+           WHEN coalesce(json_extract(s.state,'$.pending.finished'),m.finished) THEN 'done'
+           WHEN coalesce(json_extract(s.state,'$.pending.position'),json_extract(m.data,'$.position'),0)>0 THEN 'going'
+           ELSE 'new' END = ?5");
+    } else {
+        filter.push_str(" AND ?4 IS NOT NULL AND ?5='any'");
+    }
     let total: i64 = db
-        .prepare_cached(&format!("SELECT count(*) {FILTER}"))
+        .prepare_cached(&format!("SELECT count(*) {filter}"))
         .map_err(fail)?
-        .query_row((&query, kind, exclude), |r| r.get(0))
+        .query_row((&query, kind, exclude, &src, status), |r| r.get(0))
         .map_err(fail)?;
     let mut q = db
         .prepare_cached(&format!(
-            "SELECT data {FILTER} ORDER BY search,id LIMIT ?4 OFFSET ?5"
+            "SELECT data {filter} ORDER BY search,m.id LIMIT ?6 OFFSET ?7"
         ))
         .map_err(fail)?;
     let mut books = Vec::new();
     for row in q
-        .query_map((&query, kind, exclude, limit, offset), |r| {
+        .query_map((&query, kind, exclude, &src, status, limit, offset), |r| {
             r.get::<_, String>(0)
         })
         .map_err(fail)?
@@ -342,6 +360,38 @@ mod tests {
         }
         pull.publish(local, "Test server").unwrap();
         (changed, removed)
+    }
+    #[test]
+    fn status_pages_include_short_streams_and_pending_progress_only_for_current_owner() {
+        let mut local = database(Path::new(":memory:"));
+        let host = database(Path::new(":memory:"));
+        host.execute_batch(r#"WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100)
+            INSERT INTO books SELECT printf('%064x',x),json_object('book',json_object('title',printf('Book %05d',x),'kind','audiobook','author','Author','duration',1500,'rating','adult','locked',json('false'))),'[]' FROM n;"#).unwrap();
+        assert_eq!(sync(&host, &mut local, "reader", "adult"), (100, 0));
+        local.execute_batch("UPDATE shelf_mirror SET data=json_set(data,'$.position',9) WHERE id=printf('%064x',98);").unwrap();
+        let owner =
+            read(&local, &json!({"query":"Book 00099"})).unwrap()["books"][0]["owner"].clone();
+        for (n, who) in [(99, owner), (100, json!("another profile"))] {
+            save(
+                &local,
+                &"a".repeat(64),
+                &format!("{n:064x}"),
+                &json!({"owner":who,"pending":{"position":3,"finished":false}}),
+            )
+            .unwrap();
+        }
+        let page = read(
+            &local,
+            &json!({"status":"going","kind":"audiobook","limit":1,"exclude_local":true}),
+        )
+        .unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["next"], 1);
+        assert_eq!(page["books"][0]["position"], 9);
+        let next = read(&local, &json!({"status":"going","offset":1})).unwrap();
+        assert_eq!(next["books"][0]["position"], 3);
+        assert!(next["next"].is_null());
+        assert_eq!(read(&local, &json!({"status":"new"})).unwrap()["total"], 98);
     }
     #[test]
     fn mirror_cold_restart_delta_and_revocation() {

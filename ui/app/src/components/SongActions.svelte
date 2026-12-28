@@ -1,8 +1,9 @@
 <script lang="ts">
   // A heart and a ☰ menu for one song, used by Now playing and Up next: like it, add it to a
   // playlist or crate (or a new one), or load it on a DJ deck.
-  import { onMount } from 'svelte'
+
   import { Dialog, MenuButton, type MenuItem } from '@amp/kit'
+  import { editSongItems } from './EditSong.svelte'
   import { call } from '../lib/engine'
   import { likes } from '../lib/likes.svelte'
   import { installed } from '../lib/modules.svelte'
@@ -18,7 +19,7 @@
   let note = $state('')
   const say = (m: string) => { note = m; onsay?.(m) }
 
-  onMount(() => { void likes.load() })
+
   const liked = $derived(likes.has(id))
   async function heart() {
     try { say((await likes.toggle(id)) ? `Liked ${title}` : `Removed ${title} from Likes`) }
@@ -47,47 +48,29 @@
     try { await call('dj', 'load', { deck: d, song: id }); say(`Loaded on deck ${d.toUpperCase()}`) }
     catch (e) { say((e as Error).message || 'Couldn\'t load it on the deck.') }
   }
-  import { sendStation, type Destination } from '../lib/songStation'
-  let seed = $state<{ id: string, title: string } | null>(null)
-  async function station(target: Destination) {
-    if (!seed || busy) return
-    busy = true
-    note = ''
-    try { await sendStation(seed, target); seed = null }
-    catch (e) { say((e as Error).message) }
-    finally { busy = false }
-  }
+  import { stationItem } from './StationDialog.svelte'
   const hasDj = $derived(installed.has('dj'))
   const items = (): MenuItem[] => [
-    { label: liked ? 'Unlike' : 'Like', onselect: heart },
+    { label: liked ? 'Unlike' : 'Like', disabled: likes.busy, onselect: heart },
     { label: 'Add to playlist or crate…', divider: true, onselect: openPicker },
-    { label: 'Make Genius station…', onselect: () => { note = ''; seed = { id, title } } },
+    stationItem(id, title),
     ...(hasDj ? [
       { label: 'Load on DJ deck A', divider: true, onselect: () => deck('a') },
       { label: 'Load on DJ deck B', onselect: () => deck('b') },
     ] : []),
+    ...editSongItems(id),
   ]
   const playlists = $derived(lists.filter(l => (l.kind ?? 'playlist') === 'playlist'))
   const crates = $derived(lists.filter(l => l.kind === 'crate'))
 </script>
 
 <span class="acts">
-  <button class="heart" class:on={liked} aria-pressed={liked} aria-label={liked ? `Unlike ${title}` : `Like ${title}`} title={liked ? 'Liked' : 'Like'} onclick={heart}
+  <button class="heart" disabled={likes.busy} aria-busy={likes.busy} class:on={liked} aria-pressed={liked} aria-label={liked ? `Unlike ${title}` : `Like ${title}`} title={liked ? 'Liked' : 'Like'} onclick={heart}
     style:width="{size}px" style:height="{size}px">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 6.9 4.5c2 0 3.6 1.1 5.1 3 1.5-1.9 3.1-3 5.1-3 3.5 0 5.5 3.5 4.2 6.8-1.8 4.6-9.3 9.2-9.3 9.2z" /></svg>
   </button>
   <MenuButton label="Options for {title}" {title} subtitle={artist} {items} {size} />
 </span>
-
-<Dialog open={!!seed} title="Make Genius station" onclose={() => seed = null}>
-  <p>Genius finds songs that sound like {seed?.title}. Your station is saved in Playlists.</p>
-  {#if note}<p role="alert">{note}</p>{/if}
-  <button class="amp-btn" disabled={busy} onclick={() => station('Player')}>Play in Player</button>
-  {#if hasDj}
-    <button class="amp-btn" disabled={busy} onclick={() => station('DJ')}>Send to DJ</button>
-    <button class="amp-btn primary" disabled={busy} onclick={() => station('DJ AI')}>Send to DJ AI</button>
-  {/if}
-</Dialog>
 
 <Dialog open={picking} title="Add {title} to…" onclose={() => (picking = false)}>
   {#if note}<p class="amp-help" role="status">{note}</p>{/if}

@@ -218,16 +218,14 @@ impl Downloader {
                     p["path"].as_str().ok_or_else(bad)?,
                 )?;
             }
-            let path = parse::<SourcePath>(p)?.path;
+            let request = parse::<SourcePath>(p)?;
+            let path = request.path.clone();
             if m == "inspect_source" {
                 self.pending = None;
                 let trusted = self.providers.clone();
                 let snapshot = tokio::task::spawn_blocking(move || {
-                    let snapshot = source::inspect(path)?;
-                    snapshot.available(&managed)?;
-                    if let Some(dir) = trusted.as_deref().filter(|p| *p != managed) {
-                        snapshot.available(dir)?;
-                    }
+                    let mut snapshot = source::inspect(path)?;
+                    snapshot.inspect_conflict(&managed, trusted.as_deref())?;
                     Ok::<_, &'static str>(snapshot)
                 })
                 .await
@@ -255,10 +253,18 @@ impl Downloader {
                 .take()
                 .filter(|s| s.path == path)
                 .ok_or_else(|| source::error("Check this source before adding it."))?;
-            if let Some(dir) = self.providers.as_deref().filter(|p| *p != managed) {
-                snapshot.available(dir).map_err(source::error)?;
+            if request.conflict.as_deref() == Some("replace")
+                && self.queue.using_provider(&snapshot.review.name)
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "Wait for this source's active downloads to finish.",
+                ));
             }
-            let review = snapshot.install(managed).await.map_err(source::error)?;
+            let review = snapshot
+                .install(managed, self.providers.clone(), request)
+                .await
+                .map_err(source::error)?;
             ctx.announce(
                 "downloader.providers",
                 json!({"name":review["name"],"action":"added"}),
@@ -308,7 +314,10 @@ impl Downloader {
                         .all()
                         .iter()
                         .map(|v| {
-                            let mut row = json!({"name":v.name(),"audio_streams":v.streams()});
+                            let removable = source::managed_root(&managed, v.name())
+                                .and_then(|root| root.canonicalize().map_err(|_| "Invalid source folder."))
+                                .is_ok_and(|root| root == v.dir);
+                            let mut row = json!({"name":v.name(),"audio_streams":v.streams(),"removable":removable});
                             if v.dir.as_os_str().is_empty() {
                                 row["synced"] = json!(true);
                             }

@@ -28,6 +28,14 @@ fn fixture() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
     let ctx = core.ctx("playlists".parse().unwrap(), root.clone());
     let mut r = core.replies.lock().unwrap();
     r.insert("library.folders".into(), Outcome::Ok(json!([root])));
+    let rows = ["a.wav", "b.wav"].map(|name| {
+        let path = root.join(name);
+        json!({"id":data::song_registry::legacy_id(&path.to_string_lossy()),"path":path})
+    });
+    r.insert(
+        "library.songs_by_ids".into(),
+        Outcome::Ok(json!({"songs":rows,"missing":[]})),
+    );
     for key in [
         "player.set_queue",
         "player.play",
@@ -104,7 +112,7 @@ fn first_private_write_can_delete_or_rename_demo() {
         if action == "rename" {
             params["name"] = json!("Family");
         }
-        run(action, params, vec![root.clone()]).unwrap();
+        run(action, params, vec![root.clone()], HashMap::new()).unwrap();
         let saved = settings(&root).unwrap();
         let demo = saved.playlists.iter().find(|p| p.id == "demo");
         if action == "delete" {
@@ -358,6 +366,48 @@ async fn server_only_playlist_without_local_folders_can_play_after_restart() {
         json!([song])
     );
     assert!(!calls.iter().any(|r| r.method == "ids_for_paths"));
+}
+
+#[tokio::test]
+async fn likes_accept_indexed_songs_from_another_root_and_server_without_losing_order() {
+    let (dir, core, ctx) = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().canonicalize().unwrap();
+    let path = other.join("elsewhere.wav");
+    fs::write(&path, b"audio").unwrap();
+    let local = data::song_registry::legacy_id(&path.to_string_lossy());
+    let stream = format!("server:{}:fixture", "b".repeat(64));
+    {
+        let mut replies = core.replies.lock().unwrap();
+        replies.insert("library.folders".into(), Outcome::Ok(json!([root, other])));
+        replies.insert(
+            "library.songs_by_ids".into(),
+            Outcome::Ok(json!({"songs":[{"id":local,"path":path}]})),
+        );
+    }
+    let id = call(&ctx, "create", json!({"name":"Likes"})).await["id"].clone();
+    let mut ids = vec![local.clone(); 201];
+    ids.insert(1, stream.clone());
+    call(&ctx, "add", json!({"id":id,"song_ids":ids})).await;
+    assert_eq!(
+        call(&ctx, "get", json!({"id":id})).await["song_ids"],
+        json!(ids)
+    );
+    call(&ctx, "remove", json!({"id":id,"positions":[0]})).await;
+    assert_eq!(
+        call(&ctx, "get", json!({"id":id,"limit":2})).await["song_ids"],
+        json!([stream, local])
+    );
+    let req = Request {
+        id: 1,
+        engine: "playlists".parse().unwrap(),
+        method: "add".into(),
+        origin: Origin::LocalUi,
+        params: json!({"id":id,"song_ids":[format!("song_{}", "d".repeat(64))]}),
+    };
+    assert!(dispatch(Playlists::default(), req, &ctx).await.is_err());
+    assert_eq!(call(&ctx, "get", json!({"id":id})).await["total"], 201);
 }
 
 #[tokio::test]

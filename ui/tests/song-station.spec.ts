@@ -18,8 +18,8 @@ test('Player saves a song station before starting DJ AI and exposes all destinat
           events.push(r.params.station.kind + ':' + r.params.station.seed)
           return reply({ id: 'station-1' })
         case 'dj.ai.start':
-          events.push('mix:' + r.params.playlist_id)
-          return reply({})
+          events.push((r.params.prepare_only ? 'prepare:' : 'mix:') + r.params.playlist_id)
+          return reply({ ready: !!r.params.prepare_only })
       }
       server.send(m)
     })
@@ -37,5 +37,7 @@ test('Player saves a song station before starting DJ AI and exposes all destinat
   await expect(dialog).toBeHidden()
   await page.getByRole('button', { name: 'Send to DJ AI', exact: true }).click()
   await expect(page).toHaveURL(/#\/dj$/)
-  expect(events).toEqual(['similar:sample', 'mix:station-1'])
+  expect(events).toEqual(['similar:sample', 'prepare:station-1'])
+  await page.getByRole('dialog', { name: 'DJ is ready' }).getByRole('button', { name: 'Start', exact: true }).click()
+  await expect.poll(() => events).toEqual(['similar:sample', 'prepare:station-1', 'mix:station-1'])
 })

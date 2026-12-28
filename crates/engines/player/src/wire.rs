@@ -136,6 +136,7 @@ pub struct Settings {
     pub crossfade: f64,
     pub on: bool,
     pub target_lufs: f64,
+    pub low_bandwidth: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -147,6 +148,7 @@ impl Default for Settings {
             crossfade: 8.,
             on: false,
             target_lufs: -14.,
+            low_bandwidth: true,
         }
     }
 }

@@ -34,7 +34,10 @@ test('Remote lists profiles, answers a request, and shows parental controls only
   expect(asked.grant).toEqual({ request: 'r1' })
   await expect(page.getByText('Wife requested Edm')).toHaveCount(0)
 
-  const list = page.getByRole('region', { name: 'Profiles' })
+  const toggle = page.getByRole('button', { name: 'Profiles', exact: true })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await toggle.click()
+  const list = page.locator('.remote .split')
   await expect(list.getByText('THIS DEVICE', { exact: true })).toBeVisible()
   await list.getByRole('button', { name: 'Allow' }).click()
   expect(asked.link).toEqual({ profile: 'p', request: 'link1', allow: true })

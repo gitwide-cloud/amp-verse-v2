@@ -29,6 +29,13 @@ class PlayerStore {
   /** Podcasts tells the store about an episode's title before playing it. */
   remember(item: NowPlaying) { this.titles.set(item.id, item) }
 
+  forgetSong(id: string) {
+    this.titles.delete(id)
+    if (this.song === id) void this.describe(id, false).then(item => {
+      if (this.song === id && item.kind === 'song') this.now = item
+    })
+  }
+
   start() {
     if (this.started) return
     this.started = true
@@ -67,6 +74,17 @@ class PlayerStore {
       if (!this.shuffle) await this.setShuffle(true)
     }
     await this.playSongs(list, 0)
+  }
+
+  loadingList = $state(false)
+  async playList(params: { id: string, shuffle?: boolean, as_profile?: string }) {
+    if (this.loadingList) return
+    this.loadingList = true
+    try {
+      await call('playlists', 'play', params)
+      location.hash = '/music'
+      void this.refresh()
+    } finally { this.loadingList = false }
   }
 
   async refresh() {

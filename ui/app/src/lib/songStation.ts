@@ -1,3 +1,4 @@
+import { player } from './player.svelte'
 import { call } from './engine'
 import { dj, type Style } from './dj.svelte'
 
@@ -9,21 +10,11 @@ export async function sendStation(song: { id: string, title: string }, target: D
   const { id } = await call<{ id: string }>('playlists', 'create_smart', { name, station, filters: [], reuse: true })
   try {
     if (target === 'Player') {
-      await call('playlists', 'play', { id, shuffle: false })
+      await player.playList({ id, shuffle: false })
       return
     }
-    if (target === 'DJ') {
-      const { song_ids } = await call<{ song_ids: string[] }>('playlists', 'get', { id })
-      if (!song_ids.length) throw new Error('Genius has no similar tracks yet.')
-      const state = await call<{ a: { playing: boolean }, b: { playing: boolean } }>('dj', 'state')
-      if (state.a.playing && state.b.playing) throw new Error('Both decks are playing. Stop one deck first.')
-      await call('dj', 'load', { deck: state.a.playing ? 'b' : 'a', song: song_ids[0] })
-    } else {
-      await call('dj.ai', 'start', { playlist_id: id, energy_style: style, source_type: 'smart' })
-      dj.setPrefs({ style })
-    }
-    dj.selectSource({ id, smart: true })
-    location.hash = '/dj'
+    if (target === 'DJ') await dj.openManual({ id, smart: true })
+    else await dj.openAi(id, 'smart', style)
   } catch (e) {
     throw new Error('Station saved. ' + (e as Error).message)
   }

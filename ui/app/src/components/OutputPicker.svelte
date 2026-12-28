@@ -1,9 +1,26 @@
 <script lang="ts">
   // "This PC ▾" in the player bar (issue 360): where the audio plays. This computer's outputs come
   // from the Player; speakers, TVs and other AMP Verse devices come from Cast when it's installed.
-  import { Menu, type MenuItem } from '@amp/kit'
+  import { Dialog, Menu, type MenuItem } from '@amp/kit'
   import { call } from '../lib/engine'
   import { installed } from '../lib/modules.svelte'
+
+  import { clock } from '../lib/player.svelte'
+  import { playbackSessions, type PlaybackSession } from '../lib/playbackSessions.svelte'
+
+  let { showJoin = false }: { showJoin?: boolean } = $props()
+  let choosing = $state(false)
+  const transferAllowed = (s: PlaybackSession) => s.playing && s.canTransfer
+  const sessionAction = $derived(playbackSessions.sessions.some(transferAllowed) ? 'Join / Transfer' : 'Join')
+  function showSessions() {
+    choosing = true
+    void playbackSessions.refresh()
+  }
+  async function listenHere(s: PlaybackSession, transfer = false) {
+    if (transfer) await playbackSessions.transfer(s)
+    else await playbackSessions.join(s)
+    if (!playbackSessions.error) choosing = false
+  }
 
   interface Named { id: string, name: string }
   interface CastOut { id: string, name: string, active: boolean }
@@ -40,6 +57,7 @@
   const items = (): MenuItem[] => [
     ...outs.map((o, i) => ({ label: (device === o.id ? '✓ ' : '') + (o.id === 'default' ? 'This PC (system default)' : o.name), hint: i === 0 ? 'On this computer' : undefined, onselect: () => pick(o.id) })),
     ...casts.map((c, i) => ({ label: (c.active ? '✓ ' : '') + c.name, hint: i === 0 ? 'Cast to' : undefined, divider: i === 0, onselect: () => cast(c) })),
+    ...(playbackSessions.available ? [{ label: sessionAction, divider: true, onselect: showSessions }] : []),
     ...(problem ? [{ label: problem, disabled: true, divider: true, onselect: () => {} }] : []),
   ]
 </script>
@@ -49,7 +67,32 @@
 </button>
 {#if open && button}<Menu anchor={button} title="Play on" width={280} onclose={() => (open = false)} items={items()} />{/if}
 
+{#if showJoin && playbackSessions.available}
+  <button class="out join" aria-haspopup="dialog" onclick={showSessions}>{sessionAction}</button>
+{/if}
+<Dialog open={choosing} title="Playback on other devices" onclose={() => (choosing = false)}>
+  <p class="amp-help">Join to listen here too.{#if playbackSessions.sessions.some(transferAllowed)} Transfer pauses the other device once playback starts here.{/if}</p>
+  {#each playbackSessions.sessions as session (session.device)}
+    <div class="session" role="group" aria-label={session.name}>
+      <div><strong>{session.name}</strong> · {session.playing ? 'Playing' : 'Paused'} · {clock(session.seconds)}</div>
+      <span>{session.title}{session.artist ? ' — ' + session.artist : ''}</span>
+      <div class="actions">
+        <button class="amp-btn primary" disabled={playbackSessions.busy} onclick={() => listenHere(session)}>Join</button>
+        {#if transferAllowed(session)}
+          <button class="amp-btn" disabled={playbackSessions.busy} onclick={() => listenHere(session, true)}>Transfer</button>
+        {/if}
+      </div>
+    </div>
+  {:else}
+    {#if !playbackSessions.error}<p role="status">No other devices are playing music right now.</p>{/if}
+  {/each}
+  {#if playbackSessions.error}<p class="amp-error" role="alert">{playbackSessions.error}</p>{/if}
+</Dialog>
+
 <style>
+  .join { flex: none; color: var(--amp-accent); }
+  .session { display: grid; gap: 6px; padding-block: 10px; border-top: 1px solid var(--amp-line); overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .out { height: 34px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--amp-border); background: var(--amp-raised-low); color: var(--amp-text); font: 700 13px var(--amp-font); white-space: nowrap; cursor: pointer; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
   .out:hover { border-color: var(--amp-accent); }
 </style>

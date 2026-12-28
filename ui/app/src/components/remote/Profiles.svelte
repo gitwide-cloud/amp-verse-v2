@@ -23,7 +23,8 @@
   }
   interface Request { request: string, from_profile: string, from_name?: string, kind: string, name: string }
 
-  let { say }: { say?: (text: string) => void } = $props()
+  let expanded = $state(false)
+  let { say, controls, access }: { controls: import('svelte').Snippet, access: import('svelte').Snippet, say?: (text: string) => void } = $props()
 
   let phase: 'loading' | 'ready' | 'missing' = $state('loading')
   let profiles: Profile[] = $state([])
@@ -178,6 +179,9 @@
   const view = (p: Profile) => { location.hash = `#/library/playlists?profile=${encodeURIComponent(p.id)}` }
 </script>
 
+<div class="split">
+  <div class="col">
+    <h2>Control</h2>
 {#if phase === 'ready'}
   {#if requests.length}
     <section class="panel requests" aria-labelledby="share-req">
@@ -195,9 +199,9 @@
     </section>
   {/if}
 
-  <section class="panel ptable" aria-labelledby="profiles-h">
+  <section class="panel" aria-labelledby="profiles-h">
     <div class="rhead">
-      <h2 id="profiles-h">Profiles</h2><span class="meta">one per person</span>
+      <h2 id="profiles-h"><button class="expand" aria-label="Profiles" aria-expanded={expanded} onclick={() => expanded = !expanded}>Profiles <span aria-hidden="true">{expanded ? '▴' : '▾'}</span></button></h2><span class="meta">{profiles.length}</span>
       <span class="grow"></span>
       <button class="amp-btn small primary" onclick={() => { nameField = ''; note = ''; dialog = 'new' }}>+ New profile</button>
     </div>
@@ -224,8 +228,13 @@
     {#if !profiles.length && !loadFailed}
       <p class="meta">No profiles yet. Make one for each person at home, then link their phones and computers to it.</p>
     {/if}
-    <ul class="people">
-      {#each profiles as p (p.id)}
+    {#if expanded}
+    {#each ['Admins', 'Adults', 'Children'] as group}
+      {@const members = profiles.filter(p => (p.child ? 'Children' : p.role === 'admin' ? 'Admins' : 'Adults') === group)}
+      {#if members.length}
+      <b class="meta">{group}</b>
+      <ul class="people">
+      {#each members as p (p.id)}
         <li class:open={open === p.id}>
           <button class="row" aria-expanded={open === p.id} onclick={() => toggleOpen(p)}>
             <span class="ava" style:background={p.color}>{initial(p)}</span>
@@ -250,7 +259,18 @@
         </li>
       {/each}
     </ul>
-    {#each profiles as p (p.id)}{#if open === p.id}<aside class="pdetail" aria-label="{p.name}">
+      {/if}
+    {/each}
+    {/if}
+    {#if note && !dialog}<p class="amp-error" role="alert">{note}</p>{/if}
+  </section>
+{/if}
+    {@render controls()}
+  </div>
+  <div class="col">
+    <h2>Access</h2>
+    {#if phase === 'ready' && expanded}
+    {#each profiles as p (p.id)}{#if open === p.id}<aside class="panel pdetail" aria-label="{p.name}">
             <div class="more">
               <div class="dhead" style:--pc={p.color}><span class="bigava" style:border-color={p.color} style:background={p.color}>{initial(p)}</span>
                 <div><h3 class="dname">{p.name}</h3><span class="meta">{p.child ? 'Child' : p.role === 'admin' ? 'Admin' : 'Profile'}{#if p.child && p.parents?.length} · {p.parents.map(nameOf).join(' & ')}{/if} · {p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}</span></div></div>
@@ -324,9 +344,10 @@
               {/if}
             </div>
     </aside>{/if}{/each}
-    {#if note && !dialog}<p class="amp-error" role="alert">{note}</p>{/if}
-  </section>
-{/if}
+    {/if}
+    {@render access()}
+  </div>
+</div>
 
 <Dialog open={dialog === 'new'} title="New profile" onclose={() => (dialog = null)}>
   <label class="amp-help" for="np-name">Name</label>
@@ -388,10 +409,10 @@
   .pdetail .ratings label b { font-size: 13px; white-space: nowrap; }
   .pdetail .ratings label.on { background: color-mix(in srgb, var(--amp-warn) 16%, var(--amp-bg)); color: var(--amp-warn); }
   .pdetail .ratings label:has(input:disabled) { cursor: default; opacity: .6; }
-  .ptable { display: grid !important; grid-template-columns: minmax(0, 1fr) minmax(320px, 400px); column-gap: 20px; align-items: start; }
-  .ptable > :not(.pdetail) { grid-column: 1; }
-  .pdetail { grid-column: 2; grid-row: 1 / span 30; display: flex; flex-direction: column; gap: 12px; padding: 0; border-left: 1px solid var(--amp-line); padding-left: 20px; min-width: 0; }
-  @media (max-width: 1100px) { .ptable { grid-template-columns: minmax(0, 1fr); } .pdetail { grid-column: 1; grid-row: auto; border-left: 0; padding-left: 0; border-top: 1px solid var(--amp-line); padding-top: 14px; } }
+  .split { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .expand { background: transparent; color: inherit; font: inherit; border: 0; cursor: pointer; padding: 8px 0; }
+  @media (max-width: 1000px) { .split { grid-template-columns: minmax(0,1fr); } }
   .pdetail .more { padding: 0; }
   .dhead { display: flex; align-items: center; gap: 16px; padding: 16px; border-radius: var(--amp-radius-lg); background: linear-gradient(120deg, color-mix(in srgb, var(--pc) 40%, var(--amp-panel)), var(--amp-panel)); }
   .bigava { width: 76px; height: 76px; flex: none; border-radius: 50%; display: grid; place-items: center; font: 800 30px var(--amp-font); color: var(--amp-text); border: 3px solid; box-shadow: 0 0 0 3px var(--amp-panel); }

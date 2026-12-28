@@ -29,6 +29,10 @@ pub(super) fn error(message: &'static str) -> ApiError {
 #[derive(Deserialize, TS)]
 pub struct SourcePath {
     pub path: String,
+    #[ts(optional)]
+    pub conflict: Option<String>,
+    #[ts(optional)]
+    pub name: Option<String>,
 }
 #[derive(Serialize, TS)]
 pub struct SourceReview {
@@ -38,6 +42,8 @@ pub struct SourceReview {
     pub runtime: String,
     pub files: usize,
     pub size: usize,
+    pub conflict: bool,
+    pub can_replace: bool,
 }
 #[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -272,6 +278,8 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
                 runtime: "direct".into(),
                 files: 1,
                 size: files.size as usize,
+                conflict: false,
+                can_replace: false,
             },
             files: items,
             entry: String::new(),
@@ -305,6 +313,8 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
         runtime: if python { "python" } else { "program" }.into(),
         files: items.len(),
         size: files.size as usize,
+        conflict: false,
+        can_replace: false,
     };
     Ok(Snapshot {
         path,
@@ -315,33 +325,89 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
 }
 
 impl Snapshot {
-    pub(super) fn available(&self, dir: &Path) -> Check<()> {
+    fn occupied(&self, dir: &Path) -> Check<bool> {
         let target = dir.join(&self.review.name);
         if !dir.try_exists().map_err(|_| WRITE)? {
-            return Ok(());
+            return Ok(false);
         }
         if !metadata(dir)?.is_dir() {
             return Err(UNSAFE);
         }
-        if target.try_exists().map_err(|_| WRITE)?
+        Ok(target.try_exists().map_err(|_| WRITE)?
             || provider::Registry::load(dir)
                 .map_err(|_| WRITE)?
                 .all()
                 .iter()
-                .any(|p| p.name().eq_ignore_ascii_case(&self.review.name))
+                .any(|p| p.name().eq_ignore_ascii_case(&self.review.name)))
+    }
+    pub(super) fn inspect_conflict(&mut self, dir: &Path, trusted: Option<&Path>) -> Check<()> {
+        let external = match trusted.filter(|p| *p != dir) {
+            Some(p) => self.occupied(p)?,
+            None => false,
+        };
+        self.review.conflict = external || self.occupied(dir)?;
+        self.review.can_replace =
+            self.review.conflict && !external && managed_root(dir, &self.review.name).is_ok();
+        Ok(())
+    }
+
+    fn check_target(&self, dir: &Path, trusted: Option<&Path>, replace: bool) -> Check<()> {
+        if let Some(p) = trusted.filter(|p| *p != dir)
+            && self.occupied(p)?
         {
-            return Err("A source with this name is already installed.");
+            return Err("This source is managed outside Downloader. Choose a new name.");
+        }
+        if replace {
+            managed_root(dir, &self.review.name)?;
+        } else if self.occupied(dir)? {
+            return Err("A source with this name is already installed. Choose a new name.");
         }
         Ok(())
     }
-    fn stage(&self, dir: &Path) -> Check<tempfile::TempDir> {
+
+    fn rename(&mut self, name: String) -> Check<()> {
+        if name.is_empty()
+            || name.len() > 40
+            || name.trim() != name
+            || !safe(&name)
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b' '))
+        {
+            return Err(
+                "Use 1–40 letters, numbers, spaces, hyphens or underscores for the source name.",
+            );
+        }
+        for filename in ["provider.json", "mobile.json"] {
+            if let Some(data) = self.files.get_mut(filename) {
+                let mut manifest: Value = serde_json::from_slice(data).map_err(|_| MANIFEST)?;
+                manifest["name"] = json!(name);
+                *data = serde_json::to_vec(&manifest).map_err(|_| MANIFEST)?;
+            }
+        }
+        self.review.name = name;
+        self.review.size = self.files.values().map(Vec::len).sum();
+        Ok(())
+    }
+
+    fn stage(
+        &mut self,
+        dir: &Path,
+        trusted: Option<&Path>,
+        replace: bool,
+        rename: Option<String>,
+    ) -> Check<tempfile::TempDir> {
         let current = inspect(self.path.clone())?;
         if current.files != self.files {
             return Err("This source changed after inspection. Check it again.");
         }
         drop(current);
         fs::create_dir_all(dir).map_err(|_| WRITE)?;
-        self.available(dir)?;
+        let renamed = rename.is_some();
+        if let Some(name) = rename {
+            self.rename(name)?;
+        }
+        self.check_target(dir, trusted, replace)?;
         let staged = tempfile::tempdir_in(dir.parent().ok_or(WRITE)?).map_err(|_| WRITE)?;
         for (name, data) in &self.files {
             let file = staged.path().join(name);
@@ -358,14 +424,31 @@ impl Snapshot {
                 }
             }
         }
+        if renamed {
+            inspect(staged.path().to_str().ok_or(WRITE)?.to_owned())?;
+        }
         Ok(staged)
     }
 
     // Called only by the explicit LocalUi approval, never inspection or enumeration.
-    pub(super) async fn install(self, dir: PathBuf) -> Check<Value> {
-        let (staged, snapshot, dir) = tokio::task::spawn_blocking(move || {
-            let staged = self.stage(&dir)?;
-            Ok::<_, &'static str>((staged, self, dir))
+    pub(super) async fn install(
+        mut self,
+        dir: PathBuf,
+        trusted: Option<PathBuf>,
+        request: SourcePath,
+    ) -> Check<Value> {
+        let replace = match (
+            self.review.conflict,
+            request.conflict.as_deref(),
+            request.name.as_ref(),
+        ) {
+            (false, None, None) | (true, Some("rename"), Some(_)) => false,
+            (true, Some("replace"), None) if self.review.can_replace => true,
+            _ => return Err("Check this source again and choose Replace or Rename."),
+        };
+        let (staged, snapshot, dir, trusted) = tokio::task::spawn_blocking(move || {
+            let staged = self.stage(&dir, trusted.as_deref(), replace, request.name)?;
+            Ok::<_, &'static str>((staged, self, dir, trusted))
         })
         .await
         .map_err(|_| WRITE)??;
@@ -403,14 +486,32 @@ impl Snapshot {
             if checked.items != snapshot.files {
                 return Err("The source changed during ping. Nothing was installed.");
             }
-            snapshot.available(&dir)?;
+            snapshot.check_target(&dir, trusted.as_deref(), replace)?;
             let target = dir.join(&snapshot.review.name);
             let mut marker = File::create_new(staged.path().join(RECEIPT)).map_err(|_| WRITE)?;
             serde_json::to_writer(&mut marker, &snapshot.files.keys().collect::<Vec<_>>())
                 .map_err(|_| WRITE)?;
             drop(marker);
-            fs::rename(staged.path(), target).map_err(|_| WRITE)?;
-            Ok(json!(snapshot.review))
+            if replace {
+                // Both moves stay on one volume. Keep the previous package recoverable
+                // even if the platform refuses both publish and rollback.
+                let rollback = tempfile::tempdir_in(dir.parent().ok_or(WRITE)?).map_err(|_| WRITE)?;
+                let old = rollback.path().join("source");
+                fs::rename(&target, &old).map_err(|_| WRITE)?;
+                if fs::rename(staged.path(), &target).is_err() {
+                    if fs::rename(old, target).is_err() {
+                        let _ = rollback.keep();
+                        return Err("Could not restore the previous source. Its backup remains in the Downloader profile.");
+                    }
+                    return Err(WRITE);
+                }
+            } else {
+                fs::rename(staged.path(), target).map_err(|_| WRITE)?;
+            }
+            let mut review = snapshot.review;
+            review.conflict = false;
+            review.can_replace = false;
+            Ok(json!(review))
         })
         .await
         .map_err(|_| WRITE)?
@@ -460,6 +561,7 @@ fn legacy_extractor(p: &provider::Provider) -> Option<Value> {
         return None;
     }
     let name = m.run.get(1)?;
+    let name = name.strip_prefix("./").unwrap_or(name);
     if !name.ends_with(".py") || name.contains(['/', '\\', ':']) {
         return None;
     }
@@ -504,16 +606,20 @@ pub(super) fn export(registry: &provider::Registry) -> Result<Value, ApiError> {
             }
             continue;
         }
-        if !metadata(&path).map_err(error)?.is_file() {
-            return Err(error(UNSAFE));
+        // An invalid mobile sidecar must not hide the other installed sources.
+        // Never fall back to script inference when a sidecar is present.
+        if !metadata(&path).is_ok_and(|m| m.is_file()) {
+            continue;
         }
         let mut bytes = Vec::new();
         File::open(path)
             .and_then(|f| f.take(65537).read_to_end(&mut bytes))
             .map_err(|_| failed())?;
-        let m = portable(&bytes).map_err(error)?;
+        let Ok(m) = portable(&bytes) else {
+            continue;
+        };
         if m.name != p.name() {
-            return Err(error(MANIFEST));
+            continue;
         }
         // Only link matching fields cross devices. Never copy launch commands or descriptions.
         rows.push(json!({"name":m.name,"hosts":m.hosts,"path_prefixes":m.path_prefixes,"amp_runtime":m.amp_runtime}));
@@ -543,7 +649,7 @@ pub(super) fn apply(ctx: &Ctx, p: Value) -> Result<Value, ApiError> {
 
 // Remove only a managed copy. Never follow links, recurse through unknown files,
 // or remove a manually configured provider with the same display name.
-pub(super) fn remove(dir: &Path, name: &str) -> Check<()> {
+pub(super) fn managed_root(dir: &Path, name: &str) -> Check<PathBuf> {
     if !safe(name)
         || name.contains('/')
         || name.len() > 40
@@ -594,6 +700,10 @@ pub(super) fn remove(dir: &Path, name: &str) -> Check<()> {
         Ok(())
     }
     check(&root, "", &mut expected)?;
+    Ok(root)
+}
+pub(super) fn remove(dir: &Path, name: &str) -> Check<()> {
+    let root = managed_root(dir, name)?;
     let trash = tempfile::tempdir_in(dir.parent().ok_or(WRITE)?).map_err(|_| WRITE)?;
     fs::rename(root, trash.path().join("source")).map_err(|_| WRITE)?;
     trash.close().map_err(|_| WRITE)

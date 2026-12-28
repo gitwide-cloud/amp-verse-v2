@@ -495,6 +495,10 @@ impl Bookshelf {
                 .map_err(fail)?
         {
             self.paired.progress(db, c, &p)?;
+            c.announce(
+                "bookshelf.progress",
+                json!({"id": id,"position": p["position"]}),
+            );
             return Ok(V::Null);
         }
         let raw: String = db

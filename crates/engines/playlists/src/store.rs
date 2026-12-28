@@ -93,7 +93,7 @@ pub fn members(root: &Folder, id: &str) -> Result<(Playlist, Vec<Member>), ApiEr
     let mut entries = Vec::with_capacity(total);
     for i in 0..total {
         if let Some((_, id)) = remote.next_if(|(at, _)| *at == i) {
-            entries.push(Member::server(id)?);
+            entries.push(Member::reference(id)?);
         } else {
             entries.push(Member::Local(local.next().ok_or_else(bad)?))
         }
@@ -103,9 +103,20 @@ pub fn members(root: &Folder, id: &str) -> Result<(Playlist, Vec<Member>), ApiEr
 
 pub enum Member {
     Local(PathBuf),
-    Server(String),
+    Reference(String),
 }
 impl Member {
+    // Cross-folder songs use their stable Library ID in the same ordered side
+    // table as streams. A path from another root must never enter a v1 list.
+    pub fn reference(id: String) -> Result<Self, ApiError> {
+        if id
+            .strip_prefix("song_")
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Ok(Self::Reference(id));
+        }
+        Self::server(id)
+    }
     pub fn server(id: String) -> Result<Self, ApiError> {
         let (source, song) = id
             .strip_prefix("server:")
@@ -119,7 +130,7 @@ impl Member {
         {
             return Err(bad());
         }
-        Ok(Self::Server(id))
+        Ok(Self::Reference(id))
     }
 }
 pub fn save(root: &Folder, id: Option<&str>, playlist: &Playlist) -> Result<String, ApiError> {

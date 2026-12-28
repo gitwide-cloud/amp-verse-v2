@@ -103,6 +103,8 @@ pub struct SetTags {
     pub id: String,
     #[ts(type = "Tags")]
     pub tags: Value,
+    #[ts(optional)]
+    pub filename: Option<String>,
 }
 #[derive(Deserialize, TS)]
 pub struct SetCues {

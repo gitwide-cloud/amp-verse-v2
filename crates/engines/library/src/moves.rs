@@ -212,6 +212,10 @@ pub(super) async fn inactive(ctx: &Ctx, id: &str, path: &Path) -> R<bool> {
             Outcome::Error(err) if err.code == ErrorCode::NotInstalled => continue,
             _ => return Ok(false),
         };
+        // Stop releases the audio but retains the queue and its selected song ID.
+        if engine == "player" && report["state"] == "stopped" {
+            continue;
+        }
         let slots = if engine == "player" {
             vec![&report]
         } else {
@@ -730,7 +734,84 @@ impl LibraryEngine {
         Ok(json!({"moved":true,"id":e.id,"path":path,"completed":retry}))
     }
 
+    /// Use the same checked journal as sorting, but never choose a different filename.
+    pub(super) async fn rename_local(
+        &mut self,
+        c: &Ctx,
+        i: usize,
+        filename: &str,
+    ) -> R<Option<String>> {
+        self.guard_sort()?;
+        let loc = &self.index.locations[i];
+        if filename.is_empty()
+            || filename != layout::component(filename, 255)
+            || filename.contains(['/', '\\', ':'])
+            || Path::new(filename).extension() != loc.relative.extension()
+        {
+            return Err(ApiError::new(
+                ErrorCode::BadParams,
+                "Choose a valid filename and keep the original extension.",
+            ));
+        }
+        let to = loc.relative.with_file_name(filename);
+        if to == loc.relative {
+            return Ok(None);
+        }
+        if self.scans.running() || self.analysis_locks.contains_key(&loc.id) {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "Wait for scanning or analysis to finish.",
+            ));
+        }
+        journal::checked(&loc.root, &to, true).map_err(|_| {
+            ApiError::new(
+                ErrorCode::BadParams,
+                "This filename is in use or unavailable.",
+            )
+        })?;
+        let entry = Move {
+            id: loc.id.clone(),
+            copy: false,
+            root: loc.root.clone(),
+            from: loc.relative.clone(),
+            destination: loc.root.clone(),
+            to,
+            bytes: loc.size,
+            modified: loc.modified,
+        };
+        if !idle(c, &entry).await? {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "Unload the track from the player and DJ before renaming it.",
+            ));
+        }
+        let plan = Plan {
+            job: data::coordination::token(),
+            kind: "music".into(),
+            moves: vec![entry.clone()],
+        };
+        let profile = c.data_dir();
+        begin(&profile, &plan)?;
+        let record = profile
+            .join("file-journal")
+            .join(&plan.job)
+            .join("0.receipt");
+        self.organize_plan = None;
+        let result = self.transfer(c, entry, record, false, false).await?;
+        if result["moved"] != true {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "Cannot rename this song right now. Check playback and folder access.",
+            ));
+        }
+        Ok(Some(plan.job))
+    }
+
     pub(super) async fn undo_sorted(&mut self, c: &Ctx) -> R<Option<Value>> {
+        self.undo_job(c, None).await
+    }
+
+    pub(super) async fn undo_job(&mut self, c: &Ctx, expected: Option<&str>) -> R<Option<Value>> {
         if self.busy() {
             return Err(ApiError::new(
                 ErrorCode::Busy,
@@ -740,6 +821,9 @@ impl LibraryEngine {
         let Some((row, plan)) = last(&c.data_dir())? else {
             return Ok(None);
         };
+        if expected.is_some_and(|job| job != plan.job) {
+            return Err(failed());
+        }
         let dir = c.data_dir().join("file-journal").join(&plan.job);
         if plan.kind != "books" {
             for entry in fs::read_dir(&dir).map_err(|_| failed())? {

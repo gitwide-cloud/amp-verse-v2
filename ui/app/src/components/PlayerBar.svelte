@@ -10,11 +10,12 @@
   import { desktopApp, openPlayerWindow } from '../lib/desktop-player.svelte'
 
   // "Skipped ad · 0:45 · Undo" when the Player jumps over an ad (Podcasts, off by default).
+  onMount(() => likes.start())
   let skipped: { start: number, end: number } | null = $state(null)
   let skipTimer: ReturnType<typeof setTimeout>
   onMount(() => {
     player.start()
-    void likes.load()
+
     return listen(['player.skipped'], ev => {
       const d = ev.data as { start: number, end: number, reason: string }
       if (d.reason !== 'ad') return
@@ -33,7 +34,8 @@
   const heart = () => player.now && likes.toggle(player.now.id).catch(() => {})
 </script>
 
-{#if skipped}<div class="skipped" data-part="toast" role="status">Skipped ad · {clock(skipped.end - skipped.start)} <button onclick={undoSkip}>Undo</button></div>{/if}
+{#if likes.error}<div class="skipped" data-part="toast" role="alert">{likes.error}<button onclick={() => likes.error = ''}>Dismiss</button></div>
+{:else if skipped}<div class="skipped" data-part="toast" role="status">Skipped ad · {clock(skipped.end - skipped.start)} <button onclick={undoSkip}>Undo</button></div>{/if}
 <section class="bar" data-part="player-bar" aria-label="Player" class:idle>
   <div class="now">
     <span class="art-slot" data-part="art">{#if player.now?.art}<img style:object-fit={player.now.kind === 'book' ? 'contain' : undefined} src={player.now.art} alt="" data-amp-bind="art" />{:else}<span class="tile" aria-hidden="true">{player.now?.kind === 'book' ? '📖' : '♪'}</span>{/if}</span>
@@ -41,7 +43,7 @@
       <div class="title" data-testid="now-title" data-amp-bind="title">{#if player.now}{player.now.title}{:else}<span class="welcome" role="img" aria-label="Welcome to the AMP Universe">Welcome to the AMP<svg class="bolt" viewBox="0 0 60 100" aria-hidden="true"><path d="M44 0 L10 56 H30 L16 100 L52 40 H32 Z" /></svg> Universe</span>{/if}</div>
       <div class="artist" class:hint={!player.now}>{player.now ? player.now.artist : 'Pick a song or playlist to start'}</div>
     </div>
-    {#if likable}<button class="like" class:on={liked} aria-pressed={liked} aria-label={liked ? `Unlike ${player.now?.title}` : `Like ${player.now?.title}`} onclick={heart}>{liked ? '♥' : '♡'}</button>{/if}
+    {#if likable}<button class="like" disabled={likes.busy} class:on={liked} aria-pressed={liked} aria-label={liked ? `Unlike ${player.now?.title}` : `Like ${player.now?.title}`} onclick={heart}>{liked ? '♥' : '♡'}</button>{/if}
   </div>
 
   <div class="middle">

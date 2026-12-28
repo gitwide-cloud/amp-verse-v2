@@ -10,10 +10,12 @@
   import { dj } from '../../lib/dj.svelte'
 
   type Kind = 'smart' | 'playlist' | 'crate'
-  interface ListSummary { id: string, name: string, smart: boolean, kind?: Kind }
+  import { djSourcePage, djSourceRows, type DjSource as ListSummary } from '../../lib/djSources'
   const kindOf = (l: ListSummary): Kind => l.kind ?? (l.smart ? 'smart' : 'playlist')
   // compact: the phone list under the mix (issue 360 phone mockup): Fits next or Requests.
-  let { compact = false }: { compact?: boolean } = $props()
+  let { compact = false, lists, listsState, retry }: {
+    compact?: boolean, lists: ListSummary[], listsState: 'loading' | 'ready' | 'failed', retry: () => void
+  } = $props()
   const PAGE = 100
   const SAVED = 'amp.dj.source'
 
@@ -42,59 +44,60 @@
   }
   $effect(() => { void loadPool() })
 
-  // Lists for the left column.
-  let lists: ListSummary[] = $state([])
-  let listsState: 'loading' | 'ready' | 'failed' = $state('loading')
-  async function loadLists() {
-    listsState = 'loading'
-    try { lists = await call<ListSummary[]>('playlists', 'list', {}); listsState = 'ready' } catch { lists = []; listsState = 'failed' }
-  }
-  $effect(() => { void loadLists() })
   // Issue 360 mockup: Playlists holds smart and ordinary playlists; Crates its own.
   const shownLists = $derived(lists.filter(l => kind === 'crate' ? kindOf(l) === 'crate' : kindOf(l) !== 'crate'))
   let openKind = $state(false)
   const chosen = $derived(lists.find(l => l.id === source))
 
   // The chosen list's songs.
-  let listIds: string[] = $state([])
   let listSongs: SongRow[] = $state([])
+  let listTotal = $state(0)
+  let listOffset = $state(0)
   let listState: 'idle' | 'loading' | 'ready' | 'failed' = $state('idle')
   let listNote = $state('')
-  const blank = (id: string, title: string, artist: string): SongRow =>
-    ({ id, title, artist, bpm: null, key: null, energy: null, cues: 0, cues_yours: false, analysis: 'waiting', on: [] })
-  async function rowFor(id: string): Promise<SongRow> {
-    const hit = pool.find(s => s.id === id)
-    if (hit) return hit
-    try {
-      const s = await call<{ title: string, tags: { artist?: string | null }, preparation?: { bpm?: number | null, key?: string | null } }>('library', 'song', { id })
-      return { ...blank(id, s.title, s.tags.artist ?? 'Unknown artist'), bpm: s.preparation?.bpm ?? null, key: s.preparation?.key ?? null }
-    } catch { return blank(id, 'Missing song', 'Not in the library any more') }
-  }
-  async function rowsFor(ids: string[]): Promise<SongRow[]> {
-    const out: SongRow[] = new Array(ids.length); let next = 0
-    const worker = async () => { while (next < ids.length) { const i = next++; out[i] = await rowFor(ids[i]) } }
-    await Promise.all(Array.from({ length: Math.min(8, ids.length) }, worker))
-    return out
-  }
   let ticket = 0
-  async function openList(id: string) {
+  async function openList(list: ListSummary, offset = 0) {
     const mine = ++ticket
-    listIds = []; listSongs = []; listNote = ''; listState = 'loading'
+    if (!offset) { listSongs = []; listOffset = 0; listTotal = 0 }
+    listNote = ''; listState = 'loading'
     try {
-      const d = await call<{ song_ids: string[] }>('playlists', 'get', { id })
+      const page = await djSourcePage(list, offset, PAGE)
       if (mine !== ticket) return
-      listIds = d.song_ids
-      const rows = await rowsFor(d.song_ids.slice(0, PAGE))
-      if (mine === ticket) { listSongs = rows; listState = 'ready' }
-    } catch (e) { if (mine === ticket) { listNote = (e as Error).message || 'Couldn\'t open that list.'; listState = 'failed' } }
+      const rows = await djSourceRows<SongRow>(page.song_ids)
+      if (mine !== ticket) return
+      listSongs = offset ? [...listSongs, ...rows] : rows
+      listTotal = page.total
+      listOffset = page.next_offset > offset ? page.next_offset : page.total
+      listState = 'ready'
+    } catch (e) {
+      if (mine === ticket) { listNote = (e as Error).message || "Couldn't open that list."; listState = 'failed' }
+    } finally {
+      if (mine === ticket && dj.manualSource?.id === list.id) {
+        dj.warming = false
+        dj.manualSource = null
+      }
+    }
   }
-  async function moreList() {
-    const mine = ticket
-    const rows = await rowsFor(listIds.slice(listSongs.length, listSongs.length + PAGE))
-    if (mine === ticket) listSongs = [...listSongs, ...rows]
+  $effect(() => {
+    const request = dj.manualSource
+    if (compact || !request) return
+    source = request.id
+    query = ''
+    if (listsState !== 'loading' && !lists.some(list => list.id === request.id)) {
+      dj.say('This list is unavailable on this device.')
+      dj.warming = false
+      dj.manualSource = null
+    }
+  })
+  $effect(() => {
+    if (chosen && !compact) void openList(chosen)
+    return () => { ticket++ }
+  })
+  function pick(id: string) {
+    if (dj.manualSource && dj.manualSource.id !== id) { dj.manualSource = null; dj.warming = false }
+    source = id
+    query = ''
   }
-  $effect(() => { const id = source; if (id !== 'fits' && id !== 'req' && id !== 'lib') void openList(id) })
-  function pick(id: string) { source = id; query = '' }
 
   // Search: the whole library searches the engine, a list filters what's loaded.
   $effect(() => {
@@ -139,7 +142,7 @@
     if (source === 'fits' || source === 'req') return []
     return q ? listSongs.filter(s => `${s.title} ${s.artist}`.toLowerCase().includes(q)) : listSongs
   })
-  const total = $derived(source === 'lib' ? (query.trim() ? found.length : poolTotal) : source === 'fits' ? fits.length : source === 'req' ? dj.requests.length : listIds.length)
+  const total = $derived(source === 'lib' ? (query.trim() ? found.length : poolTotal) : source === 'fits' ? fits.length : source === 'req' ? dj.requests.length : listTotal)
   const heading = $derived(source === 'fits' ? 'Fits next' : source === 'req' ? 'Requests' : source === 'lib' ? 'Whole library' : chosen?.name ?? 'List')
 
   // Row preview (issue 360): one at a time, on the headphones output, with its own little timer.
@@ -213,7 +216,7 @@
       {#if openKind && (kind === k || (k === 'playlist' && kind === 'smart'))}
         <div class="lists">
           {#if listsState === 'loading'}<p class="dim">Loading…</p>
-          {:else if listsState === 'failed'}<p class="dim">Couldn't load. <button class="link" onclick={loadLists}>Try again</button></p>
+          {:else if listsState === 'failed'}<p class="dim">Couldn't load. <button class="link" onclick={retry}>Try again</button></p>
           {:else if !shownLists.length}<p class="dim">No {k === 'crate' ? 'crates' : 'playlists'} yet.</p>
           {:else}
             {#each shownLists as l (l.id)}
@@ -255,16 +258,18 @@
     {:else if source === 'fits' && !now}<p class="empty">Play a song on a deck to see what mixes well after it.</p>
     {:else if source === 'fits' && !fits.length}<p class="empty">Nothing in your library is close in tempo yet. Analysed songs show up here.</p>
     {:else if source !== 'lib' && source !== 'fits' && listState === 'loading'}<p class="empty">Opening {heading}…</p>
-    {:else if source !== 'lib' && source !== 'fits' && listState === 'failed'}<p class="empty">{listNote} <button class="link" onclick={() => openList(source)}>Try again</button></p>
+    {:else if source !== 'lib' && source !== 'fits' && listState === 'failed'}<p class="empty">{listNote} <button class="link" onclick={() => chosen && openList(chosen)}>Try again</button></p>
     {:else if source !== 'lib' && source !== 'fits' && !chosen && listsState === 'ready'}<p class="empty">That list isn't here any more. Pick another on the left.</p>
+    {:else if chosen && !rows.length && listOffset < listTotal}
+      <button class="amp-btn small more" onclick={() => chosen && openList(chosen, listOffset)}>Show more ({listTotal - listOffset} left)</button>
     {:else if source !== 'fits' && !rows.length}
       <p class="empty">{query.trim() ? `No songs match “${query}”.` : source === 'lib' ? 'Your library is empty. Add music in Library first.' : 'This list is empty.'}</p>
     {:else}
       <div class="row head" class:pro={dj.prefs.view === 'pro'}><span></span><span>Title</span><span>Artist</span><span>BPM</span><span>Key</span><span>Energy</span><span>Fit</span><span>{dj.prefs.view === 'pro' ? 'Load to deck' : 'Load'}</span><span>Preview</span><span></span></div>
       {#if source === 'fits'}{#each fits as f (f.s.id)}{@render line(f.s, fitNote(f))}{/each}
-      {:else}{#each rows as s (s.id)}{@render line(s, '')}{/each}{/if}
+      {:else}{#each rows as s, i (`${i}:${s.id}`)}{@render line(s, '')}{/each}{/if}
       {#if source === 'lib' && !query.trim() && pool.length < poolTotal}<button class="amp-btn small more" onclick={() => loadPool(true)}>Show more ({poolTotal - pool.length} left)</button>
-      {:else if source !== 'lib' && source !== 'fits' && !query.trim() && listSongs.length < listIds.length}<button class="amp-btn small more" onclick={moreList}>Show more ({listIds.length - listSongs.length} left)</button>{/if}
+      {:else if source !== 'lib' && source !== 'fits' && !query.trim() && listOffset < listTotal}<button class="amp-btn small more" onclick={() => chosen && openList(chosen, listOffset)}>Show more ({listTotal - listOffset} left)</button>{/if}
     {/if}
   </div>
 </section>
@@ -354,5 +359,14 @@
   .empty { margin: 0; padding: 18px 14px; font-size: 13px; color: var(--amp-text-muted); }
   .more { margin: 10px 14px; }
   .link { background: none; border: 0; padding: 0; color: var(--amp-accent); text-decoration: underline; font: inherit; cursor: pointer; }
-  @media (max-width: 720px) { .browser { flex-direction: column; max-height: none; } .src { flex: none; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--amp-line); } }
+  @media (max-width: 999px) {
+    .bar { flex-wrap: wrap; }
+    .pane { flex: auto; max-height: 60vh; }
+    .pane .row.head:not(.req) { display: none; }
+    .pane .row:not(.req) { min-width: 0; grid-template-columns: minmax(0,1fr) auto; gap: 4px; }
+    .pane .row:not(.req) > :global(*:not(b):not(.soft):not(.acts)) { display: none; }
+    .pane .row .acts { grid-column: 2; grid-row: 1 / span 2; }
+    .pane .row .soft { grid-column: 1; }
+    .pane .row .ld { width: 40px; height: 40px; }
+    .browser { flex-direction: column; max-height: none; } .src { flex: none; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--amp-line); } }
 </style>

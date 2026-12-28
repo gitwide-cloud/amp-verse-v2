@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { player } from '../lib/player.svelte'
   // Playlists › People (issue 301, "AMP Verse Library mockup"): the other profiles at home and their playlists and
   // crates. Public ones can be played or copied. Unlisted ones show only their name with a Request button.
   // Private ones don't appear. Hidden on servers without profiles.
@@ -73,16 +74,16 @@
   async function play(i: Item) {
     if (!open) return
     busy = i.id
-    try { await call('playlists', 'play', { id: i.id, as_profile: open.id }) }
+    try { await player.playList({ id: i.id, as_profile: open.id }) }
     catch (e) { say(e instanceof EngineError && ['bad_params', 'denied', 'not_implemented'].includes(e.code) ? 'Playing someone else\'s list arrives with the next server update.' : (e as Error).message) }
     busy = null
   }
   async function sendDj(i: Item) {
     if (!open || busy) return
-    dj.backup = { owner: open.id, name: i.name }
-    dj.setPrefs({ playlist: i.id, sourceType: i.kind === 'crate' ? 'crate' : 'playlist' })
-    window.location.hash = '/dj'
-    await dj.startAi(i.id, dj.prefs.style)
+    busy = i.id
+    try { await dj.openAi(i.id, i.kind === 'crate' ? 'crate' : 'playlist', dj.prefs.style, { owner: open.id, name: i.name }) }
+    catch (e) { say((e as Error).message) }
+    finally { busy = null }
   }
   async function copy(i: Item) {
     if (!open) return
@@ -136,7 +137,8 @@
                 <span class="mark p" aria-hidden="true">{i.kind === 'crate' ? 'C' : 'P'}</span><span class="nm">{i.name}{#if i.count != null}<span class="dim"> · {i.count}</span>{/if}</span>
                 <button class="amp-btn small" disabled={busy === i.id} onclick={() => play(i)}>Play</button>
                 {#if canDj && i.can_copy === true && i.count !== 0}
-                  <button class="amp-btn small" disabled={!!busy} onclick={() => sendDj(i)}>Send to DJ</button>
+                  <button class="amp-btn small" disabled={!!busy} onclick={() => open && dj.openManual({ id: i.id, name: i.name, owner: open.id, smart: false, kind: i.kind === 'crate' ? 'crate' : 'playlist' })}>Send to DJ</button>
+                  <button class="amp-btn small" disabled={!!busy} onclick={() => sendDj(i)}>Send to DJ AI</button>
                 {/if}
                 <button class="amp-btn small" disabled={busy === i.id} onclick={() => copy(i)}>Copy</button>
               {/if}

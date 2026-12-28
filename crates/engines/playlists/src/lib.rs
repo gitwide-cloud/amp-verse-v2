@@ -290,7 +290,7 @@ async fn indexed(
                 for entry in entries.into_iter().skip(offset).take(limit) {
                     match entry{
                        Member::Local(path)=>{paths.push(path);page.push(None)}
-                       Member::Server(id)=>page.push(Some(id))
+                       Member::Reference(id)=>page.push(Some(id))
                     }
                 }
                 Ok((
@@ -416,29 +416,58 @@ fn insertion(
     }
     Ok((pos..pos, song_ids))
 }
-fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
+async fn indexed_paths(
+    ctx: &Ctx,
+    method: &str,
+    params: &Value,
+) -> Result<HashMap<String, PathBuf>> {
+    let ids = match method {
+        "add" => parse::<Add>(params.clone())?.song_ids,
+        "replace_song" => vec![parse::<ReplaceSong>(params.clone())?.song_id],
+        _ => return Ok(HashMap::new()),
+    };
+    let local: Vec<_> = ids
+        .into_iter()
+        .filter(|id| !id.starts_with("server:"))
+        .collect();
+    let mut paths = HashMap::new();
+    for chunk in local.chunks(2000) {
+        let rows = ask(ctx, "library", "songs_by_ids", json!({"ids":chunk})).await?;
+        for row in rows["songs"].as_array().ok_or_else(failed)? {
+            let path = PathBuf::from(row["path"].as_str().ok_or_else(missing)?);
+            if !path.is_absolute() {
+                return Err(missing());
+            }
+            paths.insert(row["id"].as_str().ok_or_else(missing)?.to_owned(), path);
+        }
+    }
+    Ok(paths)
+}
+
+fn edit(
+    root: &Folder,
+    key: &str,
+    method: &str,
+    params: Value,
+    paths: &HashMap<String, PathBuf>,
+) -> Result<()> {
     let (mut p, mut tracks) = store::members(root, key)?;
     match method {
         "rename" => p.name = name(parse::<Rename>(params)?.name)?,
         "add" | "replace_song" => {
             let (range, song_ids) = insertion(method, params, tracks.len())?;
-            let mut paths = HashMap::new();
-            if song_ids.iter().any(|id| !id.starts_with("server:")) {
-                for t in scan(root)?.tracks {
-                    paths.insert(track_id(root, &t)?, t.path);
-                }
-            }
             let add = song_ids
                 .into_iter()
                 .map(|id| {
                     if id.starts_with("server:") {
                         Member::server(id)
                     } else {
-                        paths
-                            .get(&id)
-                            .cloned()
-                            .map(Member::Local)
-                            .ok_or_else(missing)
+                        let path = paths.get(&id).ok_or_else(missing)?;
+                        if let Ok(rel) = path.strip_prefix(&root.music) {
+                            Ok(Member::Local(rel.to_owned()))
+                        } else {
+                            Member::reference(id)
+                        }
                     }
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -469,7 +498,7 @@ fn edit(root: &Folder, key: &str, method: &str, params: Value) -> Result<()> {
     for (at, entry) in tracks.into_iter().enumerate() {
         match entry {
             Member::Local(path) => p.tracks.push(path),
-            Member::Server(id) => paired.push((at, id)),
+            Member::Reference(id) => paired.push((at, id)),
         }
     }
     store::write_members(root, Some(key), &p, &paired)?;
@@ -491,7 +520,12 @@ enum Action {
 fn reply(val: impl Serialize) -> Result<Action> {
     Ok(Action::Reply(json!(val)))
 }
-fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
+fn run(
+    method: &str,
+    params: Value,
+    mut roots: Vec<Folder>,
+    paths: HashMap<String, PathBuf>,
+) -> Result<Action> {
     if let Some(folder) = params.get("folder").and_then(Value::as_str) {
         let path = Path::new(folder).canonicalize().map_err(|_| missing())?;
         roots.retain(|r| r.music == path);
@@ -621,7 +655,7 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
                     let Member::Local(path) = item else {
                         return Err(ApiError::new(
                             ErrorCode::BadParams,
-                            "File playlists cannot include paired server songs.",
+                            "File playlists can only include songs from their own folder.",
                         ));
                     };
                     p.tracks.push(path);
@@ -705,7 +739,7 @@ fn run(method: &str, params: Value, mut roots: Vec<Folder>) -> Result<Action> {
         }
         "delete" => store::delete(root, key)?,
         _ if smart => return Err(bad()),
-        _ => edit(root, key, method, params)?,
+        _ => edit(root, key, method, params, &paths)?,
     }
     Ok(Action::Changed(id))
 }
@@ -983,7 +1017,8 @@ async fn dispatch_inner(engine: Playlists, mut req: Request, ctx: &Ctx) -> Resul
         req.params["_selected_station"] = current["song_ids"].take();
     }
     let station_roots = roots.clone();
-    let action = tokio::task::spawn_blocking(move || run(&req.method, req.params, roots))
+    let paths = indexed_paths(ctx, &req.method, &req.params).await?;
+    let action = tokio::task::spawn_blocking(move || run(&req.method, req.params, roots, paths))
         .await
         .map_err(|_| failed())??;
     let action = match action {

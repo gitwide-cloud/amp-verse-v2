@@ -93,6 +93,79 @@ fn start() -> Request {
         json!({"playlist_id":"party","energy_style":"steady"}),
     )
 }
+fn prepare() -> Request {
+    let mut r = start();
+    r.params["prepare_only"] = json!(true);
+    r
+}
+
+#[tokio::test]
+async fn prepare_only_is_silent_until_explicit_start_and_reuses_the_deck() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"a":{"song":"a1","playing":false,"seconds":0.0,"duration":120.0},"b":{"playing":false}}),
+    );
+    for req in [prepare(), prepare(), request("plan", json!({}))] {
+        let plan = ai.run(&ctx, req).await.unwrap();
+        assert_eq!(plan["ready"], true);
+        assert_eq!(plan["running"], false);
+        assert_eq!(plan["current"], "a1");
+        assert!(ai.timer.is_none());
+        assert!(ai.current.is_none());
+    }
+    assert!(
+        !core
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r.method.as_str(), "play" | "transition"))
+    );
+    let plan = ai.run(&ctx, start()).await.unwrap();
+    assert_eq!(plan["running"], true);
+    assert_eq!(plan["ready"], false);
+    let calls = core.calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|r| r.method == "load" && r.params["deck"] == "a")
+            .count(),
+        1
+    );
+    assert_eq!(calls.iter().filter(|r| r.method == "play").count(), 1);
+}
+
+#[tokio::test]
+async fn changed_or_failed_preparation_never_starts_a_different_song() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    let deck = |song: &str| {
+        reply(
+            &core,
+            "dj.state",
+            json!({"manual":false,"a":{"song":song,"playing":false},"b":{"playing":false}}),
+        )
+    };
+    deck("a1");
+    ai.run(&ctx, prepare()).await.unwrap();
+    deck("changed");
+    assert!(ai.run(&ctx, start()).await.is_err());
+    assert_eq!(ai.plan()["ready"], false);
+    assert!(ai.run(&ctx, prepare()).await.is_err());
+    assert_eq!(ai.plan()["ready"], false);
+    assert!(
+        !core
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r.method.as_str(), "play" | "transition"))
+    );
+}
+
 fn add() -> Request {
     request("add_request", json!({"song":"hit","from":"audience"}))
 }

@@ -34,6 +34,7 @@ mod replay;
 mod stream_variant;
 
 mod metadata;
+mod playback_sessions;
 mod playlist_backup;
 mod podcast_state;
 mod profile_media;
@@ -103,8 +104,8 @@ const IROH_PEER: SocketAddr = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNS
 fn away_method(packet: &Value) -> bool {
     match packet["method"].as_str() {
         Some(
-            "sync" | "stream" | "bookshelf" | "podcast_state" | "device_playlists" | "renew_start"
-            | "renew_finish",
+            "sync" | "stream" | "bookshelf" | "podcast_state" | "playback_sessions"
+            | "device_playlists" | "renew_start" | "renew_finish",
         ) => true,
         Some("profile_call") => matches!(
             packet["params"]["method"].as_str(),
@@ -147,6 +148,7 @@ impl Drop for Listener {
 #[derive(Default)]
 pub struct Server {
     mirror: metadata::Mirror,
+    playback: playback_sessions::Sessions,
     catalog_generation: std::sync::Arc<()>,
     media: transport::media::Media,
     jellyfin: Option<jellyfin::Session>,
@@ -529,9 +531,9 @@ impl Server {
         };
         if m == "sync" {
             let mut cfg = ctx.settings().get();
-            let changed = result
-                .get("direct_address")
-                .is_some_and(|address| transport::apply_direct(&mut cfg, address));
+            let changed = result.get("direct_address").is_some_and(|address| {
+                transport::apply_advertised(&mut cfg, address, &result["iroh_id"])
+            });
             let scope = result["dj_owner"].as_str().map(|owner| json!({"peer":dj_identity(&peer.certificate,&peer.device),"owner":owner})).unwrap_or_default();
             if changed || cfg["dj_source"] != scope {
                 cfg["dj_source"] = scope;
@@ -813,6 +815,12 @@ impl Server {
             let name = self.registry()?.device_name(&device)?;
             return music_upload::blocks::receive(ctx, &device, &name, p).await;
         }
+        if method == "playback_sessions" {
+            if !self.host || (!local && !internet) {
+                return Err(denied());
+            }
+            return self.relay_sessions(ctx, &device, p, local).await;
+        }
         if method == "podcast_state" {
             if !self.host || (role.is_some() && !self.registry()?.controller_media(&device)?) {
                 return Err(denied());
@@ -886,13 +894,18 @@ impl Server {
                     return self.admin_action(ctx, &device, peer.ip(), method, p).await;
                 }
                 "sync" | "stream" if self.registry()?.controller_media(&device)? => {
-                    // Only share the direct endpoint, never other routes or settings.
+                    // Share only the advertised endpoint, never the server settings.
                     if method == "stream" {
                         return stream_for(ctx, p, profile_limits(ctx, &device).await?).await;
                     }
                     let mut page = sync_device(ctx, parse(p)?, &device).await?;
                     if let Some(fields) = page.as_object_mut() {
-                        fields.remove("remote");
+                        if let Some(remote) = fields.remove("remote")
+                            && remote["mode"] == "iroh"
+                            && remote["iroh_id"].is_string()
+                        {
+                            fields.insert("iroh_id".into(), remote["iroh_id"].clone());
+                        }
                         fields.insert(
                             "direct_address".into(),
                             json!(transport::direct_address(&config["remote"])),
@@ -1244,6 +1257,18 @@ impl Server {
                 )));
             }
             return Ok(json!(dj_identity("unpaired", "local")));
+        }
+        if m == "dj_sources" {
+            if !matches!(r.origin, Origin::LocalUi) {
+                return Err(denied());
+            }
+            return self.dj_sources(ctx, &p);
+        }
+        if m == "playback_sessions" {
+            if !matches!(r.origin, Origin::LocalUi) {
+                return Err(denied());
+            }
+            return self.playback_sessions(ctx, p).await;
         }
         if m == "podcast_state" {
             if caller != "podcasts"
@@ -1904,9 +1929,10 @@ fn dj_identity(source: &str, owner: &str) -> String {
 async fn sync_device(ctx: &Ctx, params: Sync, device: &str) -> Result<Value> {
     let identity = profile_identity(ctx, device, &Value::Null).await?;
     let first = params.catalog_offset.unwrap_or(0) == 0;
+    let manual = params.catalog_offset.is_none();
     let (page, sources) = tokio::join!(
         sync_for(ctx, params, identity["limits"].clone()),
-        metadata::export_sources(ctx, first)
+        metadata::export_sources(ctx, first, manual)
     );
     let mut page = page?;
     if let Some(sources) = sources {
@@ -2045,6 +2071,8 @@ impl Engine for Server {
                 "backup_audio",
                 "bookshelf",
                 "podcast_state",
+                "playback_sessions",
+                "dj_sources",
                 "uploads",
                 "delete_upload",
                 "web_status",
@@ -2299,6 +2327,7 @@ impl Engine for Server {
         self.web = None;
         self.listener = None;
         self.host_lists = Default::default();
+        self.playback = Default::default();
         self.key = None
     }
 }

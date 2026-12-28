@@ -342,7 +342,7 @@ impl Podcasts {
             if args.get("changes").is_some()
                 && matches!(&result, Outcome::Error(e) if e.code == ErrorCode::Denied)
             {
-                args = json!({"as_profile":null,"local_only":true});
+                args = json!({"as_profile":null});
                 return ctx.ask("server", "podcast_state", &args).await;
             }
             result
@@ -442,7 +442,8 @@ impl Podcasts {
         {
             self.commit(ctx, state, vec![]).await?;
         }
-        if local
+        // A first live read can discover a profile and queue pre-link follows.
+        if (local || args.get("expected_owner").is_none())
             && (!self.data.pending_positions.is_empty() || !self.data.extras.pending.is_empty())
             && self
                 .last_replay
@@ -484,10 +485,25 @@ impl Podcasts {
         ) {
             if !view.is_null() && req.method != "play" {
                 borrowed = Some(self.sync_profile(ctx, view, true).await?);
-            } else if let Err(error) = self.sync_profile(ctx, &Value::Null, true).await
-                && self.data.owner.is_some()
-            {
-                return Err(error);
+            } else {
+                // Opening Podcasts must not wait for the combined books and playlists mirror.
+                let live = (req.method == "list" && p["query"].is_null())
+                    || (req.method == "subscribe" && self.data.owner.is_none());
+                let result = if live {
+                    match self.profile_positions(ctx, &Value::Null).await {
+                        Err(e) if e.code != ErrorCode::Denied => {
+                            self.sync_profile(ctx, &Value::Null, true).await
+                        }
+                        other => other,
+                    }
+                } else {
+                    self.sync_profile(ctx, &Value::Null, true).await
+                };
+                if let Err(error) = result
+                    && self.data.owner.is_some()
+                {
+                    return Err(error);
+                }
             }
         }
         match req.method.as_str() {
@@ -1019,7 +1035,7 @@ async fn profile_positions_do_not_overwrite_the_viewer() {
     assert!(pod.profile_positions(&ctx, &Value::Null).await.is_err());
     assert_eq!(
         core.calls.lock().unwrap().last().unwrap().params,
-        json!({"as_profile":null,"local_only":true})
+        json!({"as_profile":null})
     );
     assert_eq!(pod.data.pending_positions.len(), 1);
     reply("child", 30.);
@@ -1034,4 +1050,63 @@ async fn profile_positions_do_not_overwrite_the_viewer() {
         51.
     );
     assert_eq!(pod.data.pending_positions.len(), 1);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn opening_list_pulls_new_follows_and_replays_prelink_feeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = std::sync::Arc::new(FakeCore::default());
+    let ctx = core.ctx("podcasts".parse().unwrap(), dir.path().into());
+    let mut pod = Podcasts::default();
+    pod.start(ctx.clone()).await.unwrap();
+    let local_url = "https://example.org/local";
+    let local_id = format!("{:x}", Sha256::digest(local_url.as_bytes()));
+    pod.data.feeds.insert(
+        local_id.clone(),
+        feed::parse_feed(local_url, include_str!("../fixtures/feed.xml")).unwrap(),
+    );
+    let url = "https://example.org/phone";
+    let id = format!("{:x}", Sha256::digest(url.as_bytes()));
+    core.replies.lock().unwrap().insert(
+        "server.podcast_state".into(),
+        Outcome::Ok(json!({"owner":"dad","revision":1,"progress":{},"feeds":{
+            (id.clone()):{"updated":1,"value":{"title":"From phone","url":url,"episodes":[]}}
+        }})),
+    );
+    let list = || Request {
+        id: 1,
+        engine: "podcasts".parse().unwrap(),
+        method: "list".into(),
+        params: json!({}),
+        origin: Origin::LocalUi,
+    };
+    let shows = pod.run(list(), &ctx).await.unwrap();
+    assert!(shows.as_array().unwrap().iter().any(|row| row["id"] == id));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while core.calls.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    {
+        let calls = core.calls.lock().unwrap();
+        assert_eq!(calls[0].params, json!({"as_profile":null}));
+        assert_eq!(calls[1].params["expected_owner"], "dad");
+        assert_eq!(
+            calls[1].params["edits"]["feeds"][&local_id]["value"]["url"],
+            local_url
+        );
+    }
+    core.replies.lock().unwrap().insert(
+        "server.podcast_state".into(),
+        Outcome::Error(ApiError::new(ErrorCode::Denied, "Denied")),
+    );
+    pod.data.extras.pending.clear();
+    assert_eq!(
+        pod.run(list(), &ctx).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    assert_eq!(core.calls.lock().unwrap().len(), 3);
 }

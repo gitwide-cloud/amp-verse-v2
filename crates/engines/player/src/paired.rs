@@ -23,6 +23,7 @@ pub(super) struct Reader {
     track: Option<u64>,
     cache: Cache,
     background: bool,
+    low_bandwidth: bool,
     cancelled: Option<tokio::sync::watch::Receiver<()>>,
     source: String,
     id: String,
@@ -79,7 +80,7 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
     let hit = cache.read(&mut reader);
     let offset = if hit { reader.length } else { reader.offset };
     let query = json!({"source":reader.source,"id":reader.id,"offset":offset,"bytes":CHUNK,
-        "variant":reader.variant,"playback":true,"accept_opus":true,"low_bandwidth":ctx.settings().get()["low_bandwidth"]!=false});
+        "variant":reader.variant,"playback":true,"accept_opus":true,"low_bandwidth":reader.variant.as_deref().map_or(reader.low_bandwidth,|v|v!="original")});
     let mut reply = match ctx.ask("server", "stream_read", query).await {
         Outcome::Ok(v) => v,
         Outcome::Error(e) => {
@@ -175,10 +176,12 @@ impl Reader {
         {
             return Err(bad());
         }
+        let low_bandwidth = ctx.settings().get()["low_bandwidth"] != false;
         Ok(Self {
             ctx: ctx.clone(),
             runtime: Handle::current(),
             track: None,
+            low_bandwidth,
             cache,
             background: false,
             cancelled: None,
@@ -189,7 +192,7 @@ impl Reader {
             chunk_start: 0,
             chunk: Vec::new(),
             variant: None,
-            window: FIRST,
+            window: if low_bandwidth { FIRST } else { CHUNK },
         })
     }
 
@@ -216,6 +219,7 @@ impl Reader {
             source: source.into(),
             id: id.into(),
             track: Some(track),
+            low_bandwidth: false,
             cache: Cache::default(),
             background: false,
             cancelled: None,
@@ -276,7 +280,7 @@ impl Reader {
             (
                 "server",
                 "stream_read",
-                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"accept_opus":true,"prefetch":self.background,"low_bandwidth":self.ctx.settings().get()["low_bandwidth"]!=false}),
+                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"accept_opus":true,"prefetch":self.background,"low_bandwidth":self.low_bandwidth}),
             )
         };
         let start = std::time::Instant::now();
@@ -473,6 +477,39 @@ mod tests {
                 ErrorCode::Denied
             );
         }
+    }
+
+    #[tokio::test]
+    async fn original_quality_skips_a_cached_compact_prefix_and_keeps_current_stream_pinned() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let song = format!("server:{}:test", "a".repeat(64));
+        let mut rolling = Rolling::default();
+        let cache = rolling.focus(&song);
+        let mut active = Reader::new(&ctx, &song, cache.clone()).unwrap();
+        assert_eq!(active.window, FIRST);
+        active.length = 3;
+        active.variant = Some(format!("opus-{}", "0".repeat(64)));
+        active.chunk = vec![1, 2, 3];
+        cache.store(&active);
+        ctx.settings().set(json!({"low_bandwidth":false})).unwrap();
+        assert!(active.low_bandwidth);
+        assert!(cache.read(&mut active));
+        core.replies.lock().unwrap().insert(
+            "server.stream_read".into(),
+            Outcome::Ok(json!({"offset":0,"length":3,"data":"BAUG","variant":"original"})),
+        );
+        let next = Reader::open(&ctx, &song, cache).await.unwrap();
+        assert_eq!(next.chunk, [4, 5, 6]);
+        assert_eq!(
+            core.calls.lock().unwrap().last().unwrap().params["bytes"],
+            CHUNK
+        );
+        assert_eq!(
+            core.calls.lock().unwrap().last().unwrap().params["low_bandwidth"],
+            false
+        );
     }
 
     #[tokio::test]

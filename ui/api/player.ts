@@ -24,4 +24,4 @@ export type SetRepeat = { mode: Repeat, };
 export type State = { shuffle: boolean, repeat: Repeat, repeat_all_available: boolean, state: Status, part: StemPart, song: string | null, queue_index: number | null, };
 export type Position = { seconds: number, duration: number, };
 export type Queue = { ids: Array<string>, start: number | null, };
-export type Settings = { shuffle: boolean, repeat: Repeat, volume: number, device_id: string, crossfade: number, on: boolean, target_lufs: number, };
+export type Settings = { shuffle: boolean, repeat: Repeat, volume: number, device_id: string, crossfade: number, on: boolean, target_lufs: number, low_bandwidth: boolean, };

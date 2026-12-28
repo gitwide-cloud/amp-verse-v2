@@ -1502,32 +1502,52 @@ impl LibraryEngine {
                     .ok_or_else(missing)?;
                 thumbnail(bytes, size)
             }
-            "set_tags" | "set_cues" | "add_cue" => {
-                let (id, value, write) = if req.method == "set_tags" {
-                    let SetTags { id, tags } = parse(p)?;
-                    (
-                        id,
-                        tags,
-                        metadata::set_tags as fn(&Path, &Path, Value) -> Result<(), String>,
-                    )
+            "set_tags" => {
+                let SetTags { id, tags, filename } = parse(p)?;
+                let i = self.index.lookup(&id)?;
+                let renamed = if let Some(filename) = filename {
+                    if !matches!(req.origin, Origin::LocalUi) {
+                        return Err(bad());
+                    }
+                    metadata::apply_tags(&mut data::Preparation::default(), &tags)
+                        .map_err(|_| bad())?;
+                    self.rename_local(ctx, i, &filename).await?
                 } else {
-                    let SetCues { id, cues } = parse(p)?;
-                    (
-                        id,
-                        cues,
-                        (if req.method == "add_cue" {
-                            metadata::add_cue
-                        } else {
-                            metadata::set_cues
-                        }) as fn(&Path, &Path, Value) -> Result<(), String>,
-                    )
+                    None
                 };
+                if tags != json!({}) {
+                    let l = &self.index.locations[i];
+                    if metadata::set_tags(&l.root, &l.relative, tags.clone()).is_err() {
+                        if let Some(job) = renamed
+                            && self
+                                .undo_job(ctx, Some(&job))
+                                .await
+                                .ok()
+                                .flatten()
+                                .is_none_or(|r| r["undone"] != 1)
+                        {
+                            return Err(ApiError::new(
+                                ErrorCode::Failed,
+                                "Tags could not be saved. Check the renamed file before retrying.",
+                            ));
+                        }
+                        return Err(bad());
+                    }
+                    self.overrides.update(ctx, &id, &tags, true)?;
+                }
+                self.dj_refresh(i, ctx)?;
+                Ok(Value::Null)
+            }
+            "set_cues" | "add_cue" => {
+                let SetCues { id, cues } = parse(p)?;
                 let i = self.index.lookup(&id)?;
                 let l = &self.index.locations[i];
-                write(&l.root, &l.relative, value.clone()).map_err(|_| bad())?;
-                if req.method == "set_tags" {
-                    self.overrides.update(ctx, &id, &value, true)?;
-                }
+                let write = if req.method == "add_cue" {
+                    metadata::add_cue
+                } else {
+                    metadata::set_cues
+                };
+                write(&l.root, &l.relative, cues).map_err(|_| bad())?;
                 self.dj_refresh(i, ctx)?;
                 Ok(Value::Null)
             }

@@ -10,10 +10,10 @@
   import SideDeck from '../components/dj/SideDeck.svelte'
   import SongPicker from '../components/dj/SongPicker.svelte'
   import MeBadge from '../components/MeBadge.svelte'
-  import { dj, outName as djOutName, sortOutputs, type SourceKind, type Style } from '../lib/dj.svelte'
-  import { call } from '../lib/engine'
+  import { dj, outName as djOutName, sortOutputs, type Style } from '../lib/dj.svelte'
+  import { call, listen } from '../lib/engine'
 
-  interface Summary { id: string, name: string, smart: boolean, kind?: SourceKind }
+  import { djSources, type DjSource as Summary } from '../lib/djSources'
   const STYLES: { id: Style, name: string, about: string }[] = [
     { id: 'hype', name: 'Hype', about: 'Quick, punchy mixes on the drop' },
     { id: 'steady', name: 'Steady', about: 'Smooth mixes on the phrase' },
@@ -37,6 +37,57 @@
   let outsOpen = $state(false)
   let lists: Summary[] = $state([])
   let vibe = $state(false)
+  let listsState = $state<'loading' | 'ready' | 'failed'>('loading')
+  let listsError = $state('')
+  let pending = false
+  let reload = false
+  let closed = false
+  let retry: ReturnType<typeof setTimeout> | undefined
+  const hasSelection = $derived(!!dj.backup || lists.some(l => l.id === dj.prefs.playlist))
+
+  async function loadLists(attempt = 0) {
+    if (pending || closed) return
+    clearTimeout(retry)
+    pending = true
+    listsState = 'loading'
+    listsError = ''
+    try {
+      const next = await djSources()
+      if (closed) return
+      lists = next
+      listsState = 'ready'
+      if (!dj.backup) {
+        const source = next.find(x => x.id === dj.prefs.playlist) ?? next.find(x => /demo/i.test(x.name)) ?? next[0]
+        if (source) dj.selectSource(source)
+      }
+    } catch (e) {
+      if (closed) return
+      if (/timed out|timeout|busy/i.test((e as Error).message) && attempt < 3) {
+        retry = setTimeout(() => void loadLists(attempt + 1), 3000)
+      } else {
+        listsError = (e as Error).message || 'Could not load your lists.'
+        listsState = 'failed'
+      }
+    } finally {
+      pending = false
+      if (reload) { reload = false; void loadLists() }
+    }
+  }
+  function clearManual() {
+    if (dj.manualSource) {
+      dj.manualSource = null
+      dj.warming = false
+    }
+  }
+  $effect(() => {
+    if (!dj.manualSource) return
+    page = 1
+    if (dj.status === 'missing' || dj.status === 'error') clearManual()
+  })
+  function openMixing() {
+    vibe = true
+    void loadLists()
+  }
   const narrow = $derived(width < 1000)
   const pro = $derived(dj.prefs.view === 'pro')
   // Issue 360: Pro always has decks 3–6 beside A and B (desktop only).
@@ -49,14 +100,12 @@
     const stop = dj.start()
     call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {})
     dj.restoreOutputs()
-    call<Summary[]>('playlists', 'list').then(l => {
-      lists = l
-      if (dj.backup) return
-      const source = l.find(x => x.id === dj.prefs.playlist) ?? l.find(x => /demo/i.test(x.name)) ?? l[0]
-      if (source) dj.selectSource(source)
-      else dj.setPrefs({ playlist: '', sourceType: undefined })
-    }).catch(() => {})
-    return stop
+    void loadLists()
+    const unsubscribe = listen(['playlists.changed'], () => {
+      if (pending) reload = true
+      else void loadLists()
+    })
+    return () => { closed = true; clearManual(); clearTimeout(retry); unsubscribe(); stop() }
   })
   function pick(deck: 'a' | 'b') { target = deck; picking = true }
   const outputName = (o: string) => o === 'default' ? 'System default' : o === 'null' ? 'No sound' : o
@@ -87,10 +136,10 @@
       <h1>DJ</h1>
       {#if dj.aiInstalled}
         <div class="seg" role="radiogroup" aria-label="Who mixes">
-          <button role="radio" aria-checked={dj.auto} class:on={dj.auto} aria-haspopup="dialog" onclick={() => (vibe = true)}>DJ⚡Ai mixes</button>
+          <button role="radio" aria-checked={dj.auto} class:on={dj.auto} aria-haspopup="dialog" onclick={openMixing}>DJ⚡Ai mixes</button>
           <button role="radio" aria-checked={!dj.auto} class:on={!dj.auto} onclick={() => dj.takeOver()}>I mix</button>
         </div>
-        {#if !narrow}<button class="pill" onclick={() => (vibe = true)} aria-haspopup="dialog">Vibe · {styleName} ▾</button>{/if}
+        {#if !narrow}<button class="pill" onclick={openMixing} aria-haspopup="dialog">Vibe · {styleName} ▾</button>{/if}
       {/if}
       {#if !narrow}
       <span class="pill static">{bpm} BPM</span>
@@ -112,7 +161,7 @@
       <div class="phone">
         <div class="two"><Deck deck="a" compact onload={() => pick('a')} onpad={p => (padFor = p)} /><Deck deck="b" compact onload={() => pick('b')} onpad={p => (padFor = p)} /></div>
         <Mixer {outputs} phone />
-        <Browser compact />
+        <Browser compact {lists} {listsState} retry={() => loadLists()} />
       </div>
     {:else if narrow}
       <nav class="tabs" aria-label="Swipe pages">
@@ -142,7 +191,7 @@
     {/if}
 
     {#if dj.note}<p class="note" role="status">{dj.note}</p>{/if}
-    {#if !narrow}<Browser />{/if}
+    {#if !narrow || !dj.auto}<Browser {lists} {listsState} retry={() => loadLists()} />{/if}
   {/if}
 </div>
 
@@ -167,12 +216,16 @@
 
 <Dialog open={vibe} title="DJ⚡Ai mixing" onclose={() => (vibe = false)} width={520}>
   <label class="field"><span>Station, playlist or crate</span>
-    <select value={dj.prefs.playlist} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
-      {#if dj.backup}<option value={dj.prefs.playlist}>{dj.backup.name}</option>
-      {:else if !lists.length}<option value="">No stations, playlists or crates yet</option>{/if}
+    <select disabled={!lists.length && !dj.backup} value={hasSelection ? dj.prefs.playlist : ''} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
+      {#if dj.backup && !lists.some(s => s.id === dj.prefs.playlist)}<option value={dj.prefs.playlist}>{dj.backup.name}</option>
+      {:else if !lists.length}<option value="">{listsState === 'loading' ? 'Loading your lists…' : listsState === 'failed' ? 'Lists unavailable' : 'No stations, playlists or crates yet'}</option>{/if}
       {#each lists as l}<option value={l.id}>{l.name} · {l.kind === 'crate' ? 'Crate' : l.smart || l.kind === 'smart' ? 'Station' : 'Playlist'}</option>{/each}
     </select>
   </label>
+  {#if listsError}<span class="amp-error" role="alert">{listsError}</span>{/if}
+  {#if listsState !== 'loading' && (!lists.length || listsError)}
+    <button class="amp-btn small" onclick={() => loadLists()}>{listsError ? 'Try again' : 'Refresh lists'}</button>
+  {/if}
   <div class="styles" role="radiogroup" aria-label="Mixing mode">
     {#each STYLES as s}
       <button role="radio" aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
@@ -186,7 +239,7 @@
     <p class="amp-help">Uses stems when both songs have them. Without stems you hear the original vocals, with a fade when needed.</p>
   {/if}
   {#snippet actions()}
-    {#if !dj.auto}<button class="amp-btn primary" disabled={!dj.prefs.playlist} onclick={async () => { vibe = false; await dj.handBack() }}>Start DJ⚡Ai</button>{/if}
+    {#if !dj.auto}<button class="amp-btn primary" disabled={!hasSelection} onclick={async () => { vibe = false; await dj.handBack() }}>Start DJ⚡Ai</button>{/if}
     <button class="amp-btn" onclick={() => (vibe = false)}>Done</button>
   {/snippet}
 </Dialog>

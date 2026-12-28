@@ -10,6 +10,7 @@
   import Dj from './screens/Dj.svelte'
   import SyncLine from './components/SyncLine.svelte'
   import MeBadge from './components/MeBadge.svelte'
+  import { player } from './lib/player.svelte'
   import { dj } from './lib/dj.svelte'
   import Addons from './screens/Addons.svelte'
   import Cast from './screens/Cast.svelte'
@@ -24,10 +25,13 @@
   import { Logo, Stage, focusStage, Icon, GeniusWorking, type IconName } from '@amp/kit'
   import { geniusBusy } from './lib/genius-busy.svelte'
   import { startDesktopPlayer } from './lib/desktop-player.svelte'
+  import { playbackSessions } from './lib/playbackSessions.svelte'
   import { installed } from './lib/modules.svelte'
   import { skin } from './lib/skin.svelte'
   import { scans } from './lib/scans.svelte'
-  import ScanChip from './components/ScanChip.svelte'
+  import { Dialog as MixDialog } from '@amp/kit'
+  import StationDialog from './components/StationDialog.svelte'
+  import EditSong from './components/EditSong.svelte'
   import OpenedFile from './components/OpenedFile.svelte'
   import FirstRun from './components/FirstRun.svelte'
   import ConnectionCover from './components/ConnectionCover.svelte'
@@ -52,6 +56,7 @@
     addon: { id: 'addon', name: 'Add-on', title: 'ADD-ON', icon: 'puzzle' },
   }
   onMount(() => { installed.start(); skin.start(); scans.start(); taskbarIcon.start(); geniusBusy.start(); void startDesktopPlayer() })
+  onMount(() => playbackSessions.start())
   const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
   // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
   const others: Item[] = $derived(installed.others.map(m => ({
@@ -203,13 +208,26 @@
     </div>
   </div>
   {#if route !== 'music' && route !== 'dj'}<PlayerBar />{/if}
-<ScanChip />
 <OpenedFile />
+<EditSong />
+<StationDialog />
+{#if player.loadingList}
+  <div class="loading-list" role="status">Loading playlist and buffering audio… <progress aria-label="Buffering playlist"></progress></div>
+{/if}
+<MixDialog open={dj.warming || dj.ready} title={dj.ready ? 'DJ is ready' : 'DJ warming up…'} onclose={() => void dj.finishWarmup(false)}>
+  {#if dj.ready}
+    <button class="amp-btn primary" onclick={() => dj.finishWarmup(true)}>Start</button>
+  {:else}
+    <progress aria-label="Loading the first track"></progress>
+  {/if}
+</MixDialog>
 <FirstRun />
 <ConnectionCover />
 </div>
 
 <style>
+  .loading-list { position: fixed; z-index: 100; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(80vw, 320px); padding: 20px; background: var(--amp-raised); color: var(--amp-text); border-radius: var(--amp-radius-lg); box-shadow: var(--amp-shadow-menu); }
+  .loading-list progress { display: block; width: 100%; margin-top: 12px; accent-color: var(--amp-accent); }
   /* Without the player bar (the Music screen), the page itself keeps clear of the phone's navigation bar. */
   .app.no-bar { padding-bottom: var(--amp-safe-bottom); box-sizing: border-box; }
   /* Room for the phone's status bar: the app draws edge to edge on Android (see lib/safe-area.ts). */

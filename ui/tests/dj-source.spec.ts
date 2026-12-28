@@ -1,6 +1,48 @@
 import { test, expect } from '@playwright/test'
 
 for (const kind of ['playlist', 'smart', 'crate']) {
+  test('phone saves offline and waits for buffering before opening Player for ' + kind, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const playlist = { id: 'edm', name: 'Edm', kind, smart: kind === 'smart', folder: '' }
+    let saved = ''
+    const song = 'server:' + 'a'.repeat(64) + ':s1'
+    let finish: (() => void) | undefined
+    await page.routeWebSocket(/\/api$/, ws => {
+      const server = ws.connectToServer()
+      ws.onMessage(m => {
+        const r = JSON.parse(String(m))
+        const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+        if (r.engine === 'core' && r.method === 'manifest') return reply([{ id: 'library', state: 'running', methods: [{ name: 'download_playlist' }] }])
+        if (r.engine === 'library' && r.method === 'download_playlist') {
+          saved = r.params.playlist_id
+          return reply({})
+        }
+        if (r.engine === 'playlists') {
+          if (r.method === 'list') return reply([playlist])
+          if (r.method === 'get') return reply({ playlist, song_ids: [song], songs: [{ id: song, title: 'Song', artist: 'Test' }] })
+          if (r.method === 'play' && r.params.id === 'edm') {
+            finish = () => reply({ song_ids: ['s1'] })
+            return
+          }
+        }
+        server.send(m)
+      })
+      server.onMessage(m => ws.send(m))
+    })
+    await page.goto('http://127.0.0.1:18790/#/library/' + (kind === 'crate' ? 'crates' : 'playlists'))
+    await page.getByRole('button', { name: 'Playlist options' }).click()
+    await expect(page.getByRole('menuitem', { name: /Save offline/ })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.locator('.phone-actions').getByRole('button', { name: 'Save offline' }).click()
+    await expect.poll(() => saved).toBe('edm')
+    await page.locator('.phone-actions').getByRole('button', { name: 'Play', exact: true }).click()
+    await expect(page.getByText('Loading playlist and buffering audio…')).toBeVisible()
+    await expect.poll(() => !!finish).toBe(true)
+    finish!()
+    await expect(page).toHaveURL(/#\/music$/)
+    await expect(page.getByText('Loading playlist and buffering audio…')).toHaveCount(0)
+  })
+
   test('DJ source and explicit offline analysis for ' + kind, async ({ page }) => {
     const playlist = { id: 'mix', name: 'Morning', smart: kind === 'smart', kind, folder: '' }
     const source = { playlist_id: playlist.id, source_type: kind }
@@ -29,14 +71,14 @@ for (const kind of ['playlist', 'smart', 'crate']) {
             pinned = r.params.offline
             return reply({ offline: pinned })
           }
-          if (r.method === 'start') { start = r.params; return reply({}) }
+          if (r.method === 'start') { start = r.params; return reply({ ready: !!r.params.prepare_only }) }
         }
         server.send(m)
       })
       // Use the real host manifest so missing exports cannot pass unnoticed.
       server.onMessage(m => ws.send(m))
     })
-    await page.goto('http://127.0.0.1:18790/#/library/playlists')
+    await page.goto('http://127.0.0.1:18790/#/library/' + (kind === 'crate' ? 'crates' : 'playlists'))
     const options = page.getByRole('button', { name: 'Playlist options' })
     await options.click()
     const keep = page.getByText('Keep DJ analysis offline', { exact: true })
@@ -54,8 +96,11 @@ for (const kind of ['playlist', 'smart', 'crate']) {
     await page.getByText('Stop keeping DJ analysis offline', { exact: true }).click()
     await expect.poll(() => writes.length).toBe(2)
     await options.click()
-    await page.getByRole('menuitem', { name: 'Send to DJ', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Send to DJ AI', exact: true }).click()
+    await expect.poll(() => start).toMatchObject({ ...source, prepare_only: true })
+    await page.getByRole('dialog', { name: 'DJ is ready' }).getByRole('button', { name: 'Start', exact: true }).click()
     await expect.poll(() => start).toMatchObject(source)
+    expect(start).not.toHaveProperty('prepare_only')
     expect(writes).toEqual([true, false].map(offline => ({ ...source, offline, expected_scope: 'profile-2' })))
   })
 }
@@ -73,7 +118,7 @@ test('Send a profile backup to DJ without a local playlist or Player queue chang
       if (r.engine === 'remote' && r.method === 'profiles') return reply([{ id: 'dad', name: 'Dad', this_device: true }])
       if (r.engine === 'playlists' && r.method === 'list') return reply(r.params?.as_profile
         ? [{ id: 'rog:mix', name: 'Family mix', kind: 'playlist', count: 3, can_copy: true }] : [])
-      if (r.engine === 'dj.ai' && r.method === 'start') { starts.push(r.params); return reply({}) }
+      if (r.engine === 'dj.ai' && r.method === 'start') { starts.push(r.params); return reply({ ready: !!r.params.prepare_only }) }
       if (['playlists.copy', 'playlists.play', 'player.set_queue'].includes(r.engine + '.' + r.method)) {
         writes.push(r.method)
         return reply({})
@@ -85,8 +130,49 @@ test('Send a profile backup to DJ without a local playlist or Player queue chang
   await page.goto('http://127.0.0.1:18790/#/library/playlists')
   const row = page.getByRole('listitem').filter({ hasText: 'Family mix' })
   await expect(row.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
-  await row.getByRole('button', { name: 'Send to DJ' }).click()
+  await row.getByRole('button', { name: 'Send to DJ AI' }).click()
   await expect(page).toHaveURL(/#\/dj$/)
   await expect.poll(() => starts).toEqual([expect.objectContaining({ playlist_id: 'rog:mix', as_profile: 'dad', source_type: 'playlist' })])
   expect(writes).toEqual([])
+})
+
+test('phone DJ AI reloads local stations, playlists and crates after the first lookup fails', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  let synced = false
+  let start: unknown
+  const lists = [
+    { id: 'demo', name: 'Demo', smart: true },
+    { id: 'edm', name: 'Edm', smart: false },
+    { id: 'likes', name: 'Likes', smart: false },
+    { id: 'set', name: 'My set', smart: false, kind: 'crate' },
+  ]
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      if (r.kind !== 'request') return server.send(m)
+      const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.engine === 'playlists' && r.method === 'list') {
+        if (!synced) return ws.send(JSON.stringify({ kind: 'reply', id: r.id, error: { code: 'failed', message: 'Waiting for Library' } }))
+        return reply(lists)
+      }
+      if (r.engine === 'dj.ai' && r.method === 'start') { start = r.params; return reply({ ready: !!r.params.prepare_only }) }
+      server.send(m)
+    })
+    server.onMessage(m => ws.send(m))
+  })
+  await page.goto('http://127.0.0.1:18790/#/dj')
+  const open = page.getByRole('radio', { name: 'DJ⚡Ai mixes' })
+  await open.click()
+  const picker = page.getByRole('dialog', { name: 'DJ⚡Ai mixing' })
+  await expect(picker.getByRole('alert')).toHaveText('Waiting for Library')
+  await expect(picker.getByRole('button', { name: 'Start DJ⚡Ai' })).toBeDisabled()
+  await picker.getByRole('button', { name: 'Done' }).click()
+  synced = true
+  await open.click()
+  const source = picker.getByRole('combobox', { name: 'Station, playlist or crate' })
+  await expect(source.locator('option')).toHaveText(['Demo · Station', 'Edm · Playlist', 'Likes · Playlist', 'My set · Crate'])
+  await source.selectOption('edm')
+  await picker.getByRole('button', { name: 'Start DJ⚡Ai' }).click()
+  await expect.poll(() => start).toMatchObject({ playlist_id: 'edm', source_type: 'playlist' })
 })

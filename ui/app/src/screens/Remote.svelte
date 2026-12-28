@@ -147,12 +147,9 @@
   </header>
   {#if note}<p class="note" role="status">{note}</p>{/if}
 
-  <Profiles {say} />
-
-  <ServerControl {say} bind:companion />
-
-  <div class="split">
-    <div class="col">
+  <Profiles {say}>
+    {#snippet controls()}
+      <ServerControl {say} bind:companion />
       <section class="panel session" class:on={!!link} aria-labelledby="party">
         <div class="shead">
           <span class="dot" class:live={!!link} aria-hidden="true"></span>
@@ -184,9 +181,6 @@
         </ul>
         </div>{/if}
       </section>
-    </div>
-
-    <div class="col">
       <section class="panel" aria-labelledby="req">
         <div class="rhead"><h2 id="req">Requests</h2><span class="meta">DJ⚡Ai fits them in by tempo, key and energy</span></div>
         {#if pendingCount}
@@ -214,6 +208,8 @@
         {#if view.guests.length}<p class="fine">In the session: {view.guests.join(', ')}{view.blocked.length ? ` · Blocked: ${view.blocked.join(', ')}` : ''}</p>{/if}
       </section>
 
+    {/snippet}
+    {#snippet access()}
       <section class="panel" aria-labelledby="ctl">
         <div class="chead">
           <div class="titles">
@@ -236,8 +232,8 @@
         {#if controlNote}<p class="fine" role="status">{controlNote}</p>{/if}
         {#if companion}{#key companion}<Companion />{/key}{/if}
       </section>
-    </div>
-  </div>
+    {/snippet}
+  </Profiles>
 </div>
 
 {#if bigQr && link}
@@ -253,9 +249,6 @@
   .head { display: flex; align-items: flex-start; gap: 12px; }
   h1 { margin: 0; font: 800 40px/1.1 var(--amp-font); }
   .sub { margin: 6px 0 0; color: var(--amp-text-muted); font-size: 14px; }
-  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-  @media (max-width: 1000px) { .split { grid-template-columns: minmax(0, 1fr); } }
-  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .panel { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--amp-radius-lg); background: var(--amp-panel); border: 1px solid var(--amp-line); min-width: 0; }
   .session.on { border-color: color-mix(in srgb, var(--amp-accent) 50%, transparent); }
   .titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

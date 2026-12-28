@@ -29,6 +29,8 @@
   import { skips } from '../lib/skips.svelte'
   import { likes } from '../lib/likes.svelte'
   import PlayAllBar from '../components/PlayAllBar.svelte'
+  import { stationItem } from '../components/StationDialog.svelte'
+  import { editSongItems, edits } from '../components/EditSong.svelte'
   import MiniEditor from '../components/library/MiniEditor.svelte'
   import Energy5 from '../components/library/Energy5.svelte'
   import RatingChip from '../components/library/RatingChip.svelte'
@@ -110,7 +112,9 @@
   const toggleKey = (k: string) => { f.keys = f.keys.includes(k) ? f.keys.filter(x => x !== k) : [...f.keys, k] }
   let refilter: ReturnType<typeof setTimeout>
   const applyMore = () => { clearTimeout(refilter); refilter = setTimeout(() => void load(), 300) }
-  const selected = $derived(shown.find(s => s.id === selectedId) ?? shown[0])
+  let linked = $state<SongRow | null>(null)
+  let linkedId = $state('')
+  const selected = $derived(shown.find(s => s.id === selectedId) ?? (linked?.id === selectedId ? linked : shown[0]))
 
   let ticket = 0
   let nextOffset = $state(remembered?.songs.length ?? 0)
@@ -404,6 +408,24 @@
   }
   // Right side (issue 360): the playlist you're adding to, or the song you clicked.
   let pane: 'target' | 'song' = $state('target')
+  // An advanced edit can target a song outside this page or the current filter.
+  $effect(() => {
+    const id = edits.focused
+    if (!id || !location.hash.startsWith('#/library/songs/edit/')) return
+    linkedId = selectedId = id
+    pane = 'song'
+    sheet = true
+  })
+  $effect(() => {
+    const id = selectedId
+    if (!id || id !== linkedId || shown.some(s => s.id === id)) return
+    void edits.revision
+    let live = true
+    call<{ songs: Record<string, unknown>[] }>('library', 'songs_by_ids', { ids: [id] })
+      .then(({ songs }) => { if (live) linked = songs[0] ? toRow(songs[0]) : null })
+      .catch(() => { if (live) linked = null })
+    return () => { live = false }
+  })
   async function addToTarget(s: SongRow) {
     try { await target.add([s.id]); say(`Added ${s.title}`) } catch (e) { say((e as Error).message) }
   }
@@ -450,6 +472,7 @@
     { label: 'Play next', hint: 'After the current song', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'next' }), 'Plays next') },
     { label: 'Add to queue', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'end' }), 'Added to the queue') },
     { label: 'Add to playlist…', onselect: () => openPicker(s) },
+    stationItem(s.id, s.title),
     isServer(s.id)
       ? (kept.has(s.id)
         ? android ? { label: 'Check backup & free space…', divider: true, onselect: () => void previewFiles([s.id], s.title) }
@@ -466,6 +489,7 @@
     { label: 'Load on DJ deck B', onselect: () => run(call('dj', 'load', { deck: 'b', song: s.id }), 'Loaded on deck B') },
     soon('Re-analyze', 'Genius'),
     soon('Edit cues & energy', 'Genius'),
+    ...editSongItems(s.id),
   ] as (MenuItem | null)[]).filter((x): x is MenuItem => !!x)
   const subtitle = (s: SongRow) => [s.artist, s.bpm && `${Math.round(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')
   const art = (s: SongRow) => s.art ? `center/cover url("${s.art}")` : tileColor(s.id)
@@ -550,7 +574,7 @@
                 </div>
               </td>
               <td class="likecol" onclick={e => e.stopPropagation()}>
-                <button class="like" class:on={likes.has(s.id)} aria-pressed={likes.has(s.id)} aria-label="{likes.has(s.id) ? 'Unlike' : 'Like'} {s.title}" onclick={() => likes.toggle(s.id)}>♥</button>
+                <button class="like" class:on={likes.has(s.id)} aria-pressed={likes.has(s.id)} aria-label="{likes.has(s.id) ? 'Unlike' : 'Like'} {s.title}" disabled={likes.busy} onclick={() => run(likes.toggle(s.id))}>♥</button>
               </td>
               <td><div class="on">{#each s.on as d}<span title={d}>{deviceShort(d)}</span>{/each}</div></td>
               <td class="soft">{s.bpm ? Math.round(s.bpm) : '—'}</td>

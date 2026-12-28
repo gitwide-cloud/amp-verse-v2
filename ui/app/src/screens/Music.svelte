@@ -10,14 +10,19 @@
   import { call } from '../lib/engine'
   import { installed } from '../lib/modules.svelte'
   import { sendStation } from '../lib/songStation'
+  import { onMount } from 'svelte'
+  import { likes } from '../lib/likes.svelte'
+  import { playbackSessions } from '../lib/playbackSessions.svelte'
   import { player } from '../lib/player.svelte'
   import { songInfos, type SongInfo } from '../lib/songs'
+  import { edits } from '../components/EditSong.svelte'
   import SongActions from '../components/SongActions.svelte'
 
   let { tab = 'songs', onstats }: { tab?: string, onstats?: (s: { waiting: number }) => void } = $props()
   let note = $state('')
   const fail = (e: unknown) => (note = (e as Error).message)
 
+  onMount(() => likes.start())
   let sending = $state(false)
   async function sendToAi() {
     if (sending || player.now?.kind !== 'song') return
@@ -30,13 +35,19 @@
 
   // Up next: titles for the first 200 only (a 20,000-song queue kept the Library busy).
   let queueRows: SongInfo[] = $state([])
-  $effect(() => { if (tab !== 'queue') return; const q = player.queue.slice(0, 200); const t = setTimeout(() => songInfos(q).then(r => (queueRows = r)).catch(fail), 120); return () => clearTimeout(t) })
+  $effect(() => { if (tab !== 'queue') return; void edits.revision; const q = player.queue.slice(0, 200); const t = setTimeout(() => songInfos(q).then(r => (queueRows = r)).catch(fail), 120); return () => clearTimeout(t) })
 </script>
 
 <main class="music">
   <header class="mhead"><h1>Music</h1><span class="grow"></span>
-    <span class="on">Playing on: <OutputPicker /></span><MeBadge size={30} withName /></header>
+    <span class="on">Playing on: <OutputPicker showJoin /></span><MeBadge size={30} withName /></header>
+  {#if playbackSessions.available}
+    {#each playbackSessions.sessions.filter(s => s.playing) as session (session.device)}
+      <div class="elsewhere"><b>Playing on {session.name}</b> · {session.title}{session.artist ? ' — ' + session.artist : ''}</div>
+    {/each}
+  {/if}
   <NowPlaying />
+  {#if likes.error}<span class="amp-error" role="alert">{likes.error}</span>{/if}
   <BookNotes />
   <ResumePlayback owner="music" />
   {#if installed.has('dj') && player.now?.kind === 'song'}
@@ -67,10 +78,11 @@
 </main>
 
 <style>
-  .mhead { display: flex; align-items: center; gap: 12px; }
+  .elsewhere { font-size: 14px; overflow-wrap: anywhere; }
+  .mhead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
   .mhead h1 { margin: 0; font-size: 40px; font-weight: 800; letter-spacing: -.5px; }
   .grow { flex: 1; }
-  .on { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--amp-text-soft); }
+  .on { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--amp-text-soft); }
   .music { flex: 1 1 600px; min-width: 0; padding: 14px 24px 0; display: flex; flex-direction: column; gap: 12px; }
   .lib { display: flex; min-width: 0; margin: 0 -20px; }
   .lib > :global(.hub) { flex: 1; }
@@ -86,5 +98,5 @@
   .sub { font-size: 12px; color: var(--amp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .x { width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--amp-text-muted); cursor: pointer; }
   .calm { color: var(--amp-text-muted); margin: 6px 4px; }
-  @media (max-width: 720px) { .music { padding: 12px 12px 0; } .lib { margin: 0 -12px; } .queue { padding: 10px 12px; } }
+  @media (max-width: 720px) { .on { order: 1; width: 100%; } .music { padding: 12px 12px 0; } .lib { margin: 0 -12px; } .queue { padding: 10px 12px; } }
 </style>

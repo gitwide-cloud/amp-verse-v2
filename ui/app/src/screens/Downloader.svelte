@@ -39,7 +39,7 @@
 
   type Tab = 'link' | 'wanted'
   let tab: Tab = $state('link')
-  type Source = { name: string, audio_streams?: string[], synced?: boolean }
+  type Source = { name: string, audio_streams?: string[], synced?: boolean, removable?: boolean }
   let sources: Source[] = $state([])
   const providers = $derived(sources.map(s => s.name))
   let provider = $state('')
@@ -145,6 +145,23 @@
   function keep(key: string, value: unknown) { try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* private mode */ } }
 
   let providerVersion = 0
+  let refreshing = $state(false)
+  let syncMessage = $state('')
+  async function refreshSources() {
+    if (!android || refreshing) return
+    refreshing = true
+    syncMessage = ''
+    try {
+      const reply = await call<{ source_count?: number }>('server', 'sync', { since: 0, refresh_sources: true })
+      await load()
+      if (reply.source_count === 0) syncMessage = 'Your server has no mobile-compatible sources. Add a provider with mobile rules on the server.'
+      else if (!sources.some(s => s.synced)) syncMessage = 'No sources synced. Check that Downloader is enabled and up to date on both devices.'
+    } catch (e) {
+      syncMessage = e instanceof EngineError && e.code === 'denied'
+        ? 'Check your server pairing and music access in Remote.'
+        : e instanceof EngineError ? e.message : 'Could not refresh sources. Check your server connection.'
+    } finally { refreshing = false }
+  }
   async function load() {
     const version = ++providerVersion
     try {
@@ -162,6 +179,23 @@
   let checking = $state(false)
   let picking = $state(false)
   let sourceError = $state('')
+  let removing = $state('')
+  async function uninstallSource() {
+    const name = removing
+    if (android || checking || !sources.some(s => s.name === name && s.removable && !s.synced)) return
+    checking = true
+    sourceError = ''
+    const selected = provider === name || playlist?.provider === name
+    try {
+      await call('downloader', 'remove_source', { name })
+      if (selected) changeInput(input)
+      removing = ''
+      await load()
+      say(`${name} uninstalled. Your downloads are still here.`)
+    } catch (e) {
+      sourceError = (e as Error).message || 'Could not uninstall this source.'
+    } finally { checking = false }
+  }
   async function browseSource(folder: boolean) {
     if (picking || checking) return
     sourceError = ''
@@ -173,7 +207,14 @@
       sourceError = typeof e === 'string' ? e : 'Could not open the file picker. Try again.'
     } finally { picking = false }
   }
-  let review = $state<{ name: string, description: string, hosts: string[], runtime: string, files: number, size: number } | null>(null)
+  let review = $state<{ name: string, description: string, hosts: string[], runtime: string, files: number, size: number, conflict?: boolean, can_replace?: boolean } | null>(null)
+  let conflict = $state<'replace' | 'rename' | null>(null)
+  let newName = $state('')
+  const duplicate = $derived(providers.some(p => p.toLowerCase() === newName.trim().toLowerCase())
+    || review?.name.toLowerCase() === newName.trim().toLowerCase())
+  const validRename = $derived(/^[a-zA-Z0-9 _-]{1,40}$/.test(newName.trim()) && !duplicate)
+  const canAddSource = $derived(!!review && !checking && (!review.conflict
+    || (conflict === 'replace' ? review.can_replace === true : conflict === 'rename' && validRename)))
   // On the server's web page there's no file picker for the server's disk, so the ZIP is uploaded from
   // this device in 1 MB pieces (downloader.upload_source, issue 319). The server keeps it in a staging
   // folder and the normal inspection runs on it before anything is added.
@@ -209,6 +250,9 @@
     } finally { uploadPct = null }
   }
   async function checkSource() {
+    if (checking || picking) return
+    conflict = null
+    newName = ''
     sourceError = ''
     checking = true
     try { review = await call('downloader', 'inspect_source', { path: srcPath.trim() }) }
@@ -216,14 +260,20 @@
     checking = false
   }
   async function addSource() {
-    if (android || !review) return
+    if (android || !review || !canAddSource) return
+    checking = true
     try {
-      await call('downloader', 'add_source', { path: srcPath.trim() })
-      const name = review?.name ?? ''
-      say(`${name} added.`); review = null; adding = null; srcPath = ''
+      const name = conflict === 'rename' ? newName.trim() : review.name
+      await call('downloader', 'add_source', { path: srcPath.trim(),
+        ...(conflict ? { conflict } : {}), ...(conflict === 'rename' ? { name } : {}) })
+      say(`${name} ${conflict === 'replace' ? 'replaced' : 'added'}.`)
+      review = null; adding = null; srcPath = ''
       await load()
       if (providers.includes(name)) provider = name
-    } catch (e) { say((e as Error).message || 'Couldn\'t add that source.') }
+    } catch (e) {
+      review = null
+      sourceError = (e as Error).message || 'Could not add this source. Check it again.'
+    } finally { checking = false }
   }
   async function copyGuide() { try { await navigator.clipboard.writeText(GUIDE_MD); say('Guide copied. Paste it into an AI chat and ask it to write a source for your site.') } catch { say('Couldn\'t copy. Use Save instead.') } }
   function saveGuide() {
@@ -239,7 +289,8 @@
     catch (e) { wanted = []; wantedNote = notYet(e) ? 'Picking a version you don\'t have yet arrives with the next Library update.' : (e as Error).message }
   }
   onMount(() => {
-    load(); poll(); loadWanted()
+    void load().then(() => { if (android && phase === 'ready' && !sources.length) void refreshSources() })
+    poll(); loadWanted()
     const stop = listen(['downloader.providers'], () => void load())
     const t = setInterval(poll, 1500)
     return () => { clearInterval(t); stop(); clearTimeout(noteTimer) }
@@ -469,19 +520,20 @@
       <span class="grow"></span>
       {#if android}
         {#if source?.synced}<span class="meta">Synced</span>{/if}
-        <button type="button" class="addsrc" onclick={load}>Refresh sources</button>
+        <button type="button" class="addsrc" disabled={refreshing} onclick={refreshSources}>{refreshing ? 'Syncing…' : 'Refresh sources'}</button>
       {:else}
         <button type="button" class="addsrc" onclick={() => (adding = 'menu')}>Manage sources ›</button>
       {/if}
     </div>
 
+    {#if android && syncMessage}<p class="meta" role="status">{syncMessage}</p>{/if}
     <div class="split">
       <div class="main">
         {#if !providers.length}
           <section class="panel empty">
             <b>No download sources yet</b>
             {#if android}
-              <span>Install a mobile-compatible source on your server or hosting desktop. Open Remote and tap Sync. Downloads run on this phone.</span>
+              <span>Refresh sources to get download rules from your paired server. Downloads run on this phone.</span>
               <a class="amp-btn" href="#/remote">Open Remote</a>
             {:else}
               <span>Downloader gets music through sources: small programs you choose and trust. AMP Verse doesn't include any. Import one someone gave you, or build your own with the guide.</span>
@@ -650,7 +702,17 @@
 </div>
 
 {#if !android}
-<Dialog open={adding === 'menu'} title="Add a source" onclose={() => (adding = null)} width={520}>
+<Dialog open={adding === 'menu' && !removing} title="Manage sources" onclose={() => (adding = null)} width={520}>
+  {#each sources as s (s.name)}
+    <div class="installed-source">
+      <strong>{s.name}</strong>
+      {#if s.removable && !s.synced}
+        <button class="amp-btn small" aria-label="Uninstall {s.name}" onclick={() => { sourceError = ''; removing = s.name }}>Uninstall…</button>
+      {:else}
+        <span class="amp-help">{s.synced ? 'Synced' : 'Managed externally'}</span>
+      {/if}
+    </div>
+  {/each}
   <div class="choices">
     <button type="button" class="choice" onclick={() => { srcPath = ''; sourceError = ''; adding = 'import' }}>
       <b>Import a source…</b><span>A source folder or .zip someone gave you. You'll see what it is before it's added.</span></button>
@@ -658,6 +720,15 @@
       <b>Build your own</b><span>The guide to write one, by hand or with an AI. Copy it, save it as a .md file, or open it on GitHub.</span></button>
   </div>
   {#snippet actions()}<button class="amp-btn" onclick={() => (adding = null)}>Close</button>{/snippet}
+</Dialog>
+
+<Dialog open={!!removing} title="Uninstall {removing}?" onclose={() => { if (!checking) removing = '' }}>
+  <p>This removes the source from this installation. Your downloaded files and playlists stay where they are.</p>
+  {#if sourceError}<p role="alert">{sourceError}</p>{/if}
+  {#snippet actions()}
+    <button class="amp-btn" disabled={checking} onclick={() => (removing = '')}>Cancel</button>
+    <button class="amp-btn danger" disabled={checking} onclick={uninstallSource}>{checking ? 'Uninstalling…' : 'Uninstall source'}</button>
+  {/snippet}
 </Dialog>
 
 <Dialog open={adding === 'import' && !review} title="Import a source" onclose={() => (adding = null)} width={520}>
@@ -684,7 +755,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog open={!!review} title={review ? `Add ${review.name}?` : ''} onclose={() => (review = null)} width={520}>
+<Dialog open={!!review} title={review?.conflict ? `${review.name} already exists` : review ? `Add ${review.name}?` : ''} onclose={() => { if (!checking) review = null }} width={520}>
   {#if review}
     {@const r = review}
     {#if r.description}<p>{r.description}</p>{/if}
@@ -703,10 +774,26 @@
     {:else}
       <p class="fine">It can do anything you can on this computer. Only add it if you trust where it came from.</p>
     {/if}
+    {#if r.conflict}
+      <fieldset disabled={checking} class="conflict">
+        <legend>Choose how to import this source</legend>
+        {#if r.can_replace}
+          <label><input type="radio" bind:group={conflict} value="replace" /> Replace the installed source</label>
+          {#if conflict === 'replace'}<p role="status">This will overwrite the installed copy of {r.name} with the source shown above.</p>{/if}
+        {:else}
+          <p>This installation can’t replace {r.name}. Give the new copy a different name.</p>
+        {/if}
+        <label><input type="radio" bind:group={conflict} value="rename" /> Rename the new source and keep both</label>
+        {#if conflict === 'rename'}
+          <label>New source name<input class="amp-field" maxlength="40" bind:value={newName} /></label>
+          <span class="amp-help" role="status">{duplicate ? 'This name is already in use.' : 'Use 1–40 letters, numbers, spaces, hyphens or underscores.'}</span>
+        {/if}
+      </fieldset>
+    {/if}
   {/if}
   {#snippet actions()}
-    <button class="amp-btn" onclick={() => (review = null)}>Cancel</button>
-    <button class="amp-btn primary" onclick={addSource}>Add source</button>
+    <button class="amp-btn" disabled={checking} onclick={() => (review = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={!canAddSource} onclick={addSource}>{checking ? 'Saving…' : conflict === 'replace' ? 'Confirm replacement' : conflict === 'rename' ? 'Add renamed source' : 'Add source'}</button>
   {/snippet}
 </Dialog>
 
@@ -724,6 +811,9 @@
 {/if}
 
 <style>
+  .installed-source { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
+  .conflict { display: grid; gap: 10px; min-width: 0; border: 1px solid var(--amp-border); border-radius: 8px; padding: 12px; }
+  .conflict .amp-field { width: 100%; margin-top: 6px; }
   /* Issue 360 Downloader mockup: body. */
   .plart.wire { position: relative; width: 96px; height: 96px; border: 1px solid var(--dl-green, var(--amp-ok)); background: color-mix(in srgb, var(--amp-deck-b) 10%, transparent); display: block; box-shadow: inset 0 0 18px color-mix(in srgb, var(--amp-deck-b) 30%, transparent); }
   .plart.wire i { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--amp-deck-b) 60%, transparent); }

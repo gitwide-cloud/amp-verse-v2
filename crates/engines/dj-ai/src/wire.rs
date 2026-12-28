@@ -9,6 +9,8 @@ pub struct Start {
     pub source_type: Option<String>,
     #[ts(optional)]
     pub as_profile: Option<String>,
+    #[ts(optional)]
+    pub prepare_only: Option<bool>,
 }
 #[derive(Deserialize, TS)]
 pub struct AddRequest {
@@ -49,4 +51,5 @@ pub struct Plan {
     pub next: Vec<Transition>,
     /// Issue 360 Hold: DJ⚡Ai stays on this song until released.
     pub hold: bool,
+    pub ready: bool,
 }

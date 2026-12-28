@@ -266,8 +266,19 @@ class DjStore {
   }
   crossfader(value: number) { this.slide('cross', value, () => call('dj', 'set_crossfader', { value })) }
   backup = $state<{ owner: string, name: string } | null>(null)
-  selectSource(list: { id: string, smart: boolean, kind?: SourceKind }) {
-    this.backup = null
+  manualSource = $state<{ id: string, owner?: string } | null>(null)
+  async openManual(list: { id: string, smart: boolean, kind?: SourceKind, owner?: string, name?: string }) {
+    if (this.warming || this.ready) return
+    this.warming = true
+    try {
+      if (this.plan?.running && !(await this.stopAi())) throw new Error('Could not stop DJ AI.')
+      this.selectSource(list)
+      this.manualSource = { id: list.id, owner: list.owner }
+      location.hash = '/dj'
+    } catch (e) { this.warming = false; throw e }
+  }
+  selectSource(list: { id: string, smart: boolean, kind?: SourceKind, owner?: string, name?: string }) {
+    this.backup = list.owner ? { owner: list.owner, name: list.name ?? list.id } : null
     this.setPrefs({ playlist: list.id, sourceType: list.kind ?? (list.smart ? 'smart' : 'playlist') })
   }
   setPrefs(patch: Partial<Prefs>) {
@@ -367,6 +378,29 @@ class DjStore {
   stopManualMix() { this.mixing = false }
 
   // DJ⚡Ai
+  warming = $state(false)
+  ready = $state(false)
+  async openAi(playlist: string, sourceType: SourceKind, style: Style, backup: { owner: string, name: string } | null = null) {
+    if (this.warming || this.ready) return
+    this.warming = true
+    try {
+      const plan = await call<Plan & { ready?: boolean }>('dj.ai', 'start', { playlist_id: playlist, source_type: sourceType, energy_style: style, as_profile: backup?.owner, prepare_only: true })
+      if (!plan.ready && !plan.running) throw new Error('DJ AI could not prepare this source.')
+      this.plan = plan
+      this.manualSource = null
+      this.backup = backup
+      this.setPrefs({ playlist, sourceType, style })
+      this.ready = !!plan.ready
+      location.hash = '/dj'
+    } finally { this.warming = false }
+  }
+  async finishWarmup(start: boolean) {
+    if (!this.ready) return
+    this.ready = false
+    if (start) await this.handBack()
+    else await this.stopAi()
+  }
+
   async startAi(playlist_id: string, energy_style: string) {
     if (await this.act('dj.ai', 'start', { playlist_id, energy_style, as_profile: this.prefs.playlist === playlist_id ? this.backup?.owner : undefined, source_type: this.prefs.playlist === playlist_id ? this.prefs.sourceType : undefined })) this.plan = await call<Plan>('dj.ai', 'plan').catch(() => this.plan)
   }

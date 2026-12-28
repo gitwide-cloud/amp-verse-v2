@@ -61,7 +61,8 @@
   }
   const toDj = () => act(async () => {
     if (!current) return
-    dj.selectSource(current as Parameters<typeof dj.selectSource>[0]); location.hash = '/dj'; await dj.startAi(current.id, dj.prefs.style)
+    const source = current as Parameters<typeof dj.selectSource>[0]
+    await dj.openAi(source.id, source.kind ?? (source.smart ? 'smart' : 'playlist'), dj.prefs.style)
   })
 </script>
 
@@ -105,7 +106,7 @@
     {#if note}<p class="amp-error" role="status">{note}</p>{/if}
     <div class="foot">
       <a class="link" href="#/library/playlists">Open in Playlists ›</a>
-      {#if count}<button class="amp-btn primary" disabled={busy} onclick={toDj}>🎧 Send to DJ</button>{/if}
+      {#if count}<button class="amp-btn primary" disabled={busy} onclick={toDj}>Send to DJ AI</button>{/if}
     </div>
   {:else}
     <p class="dim">No playlist to add to yet. Press + to make one.</p>
