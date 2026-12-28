@@ -17,11 +17,17 @@ async function fixture(page: Page, child = false) {
       if (r.engine === 'core' && r.method === 'modules') return reply([
         { id: 'remote', name: 'Remote', title: 'Remote', state: 'running', edition: 'full', kind: 'built_in', menu: { group: 'main' } }
       ])
+      if (r.engine === 'library' && r.method === 'songs_by_ids') return reply({ songs: [{id:'a', title:'Song'}] })
+      if (r.engine === 'playlists' && r.method === 'copy') {
+        calls.push({op:'copy', input:r.params})
+        return reply({id:'new'})
+      }
       if (r.engine !== 'server' || r.method !== 'icq') return reply([])
       calls.push(r.params)
       const { op, input } = r.params
       if (op === 'enable') enabled = input.enabled
       if (op === 'directory' || op === 'enable') return reply({ enabled, host: !child, me, profiles })
+      if (op === 'm3u') return reply({m3u:'#EXTM3U\namp://song/a\n', total:1, count:1, revision:'1'})
       if (op === 'page') return reply({ lists: [{ id: 'host:mix', name: 'Night drive', kind: 'playlist' }], books: [] })
       if (op === 'contacts') return reply({ contacts: r.params.child
         ? [{ id: 7, sender: 'c', recipient: 'b', accepted: false, sender_approved: false }]
@@ -53,7 +59,10 @@ test('ICQ desktop cards, authorization, chat and album links', async ({ page }) 
   await expect(region('Boards')).toBeVisible()
   await expect(page.locator('.icq header svg').first().locator('path')).toHaveCount(2)
   await page.getByRole('button', { name: 'View profile for Jade' }).click()
-  await expect(page.getByRole('dialog').getByText('Night drive')).toBeVisible()
+  await page.getByRole('dialog').getByText('Night drive').click()
+  await page.getByRole('button', { name: 'Copy playlist' }).click()
+  await expect(page.getByText('Copied to Library')).toBeVisible()
+  expect(calls.find(c => c.op === 'copy')).toMatchObject({ input: { id: 'host:mix', from_profile: 'b' } })
   expect(calls.find(c => c.op === 'page')).toMatchObject({ input: { owner: 'b' } })
   await page.keyboard.press('Escape')
   const width = (await region('Contacts').boundingBox())!.width
@@ -85,7 +94,9 @@ test('ICQ phone keeps playback above five tabs and restricts child access', asyn
   const toolbar = page.getByRole('navigation', { name: 'ICQ panels' })
   await expect(toolbar.getByRole('button')).toHaveCount(5)
   await page.getByRole('button', { name: 'View profile for Jade' }).click()
-  await expect(page.getByRole('dialog').getByText('Night drive')).toBeVisible()
+  await page.getByRole('dialog').getByText('Night drive').click()
+  await page.getByRole('button', { name: 'Copy playlist' }).click()
+  await expect(page.getByText('Copied to Library')).toBeVisible()
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Chat with Jade' }).click()
   await expect(page.getByText('Coffee tomorrow?')).toBeVisible()

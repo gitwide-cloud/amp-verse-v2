@@ -31,7 +31,11 @@
   onMount(() => {
     void refresh()
     const timer = setInterval(() => { if (!document.hidden && !busy) void refresh() }, 15000)
-    const stop = listen(['remote.profiles'], () => { directory = undefined; void refresh() })
+    const stop = listen(['remote.profiles', 'server.summary_changed'], event => {
+      if (event.topic === 'remote.profiles') directory = undefined
+      else if (busy || directory?.enabled) return
+      void refresh()
+    })
     return () => { clearInterval(timer); stop() }
   })
 </script>
@@ -45,6 +49,7 @@
     <h1><Icon name="icq" size={36} /> ICQ</h1>
     {#if error}
       <p role="alert">{error}</p>
+      <p>New device? Pair in Remote, then choose or create your account below.</p>
       <button class="amp-btn primary" disabled={busy} onclick={() => refresh()}>Try again</button>
       <a class="amp-btn" href="#/remote">Open Remote</a>
     {:else if busy || !directory}

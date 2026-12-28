@@ -51,7 +51,11 @@ impl Server {
 
 pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value, host: bool) -> Result<Value> {
     let op = p["op"].as_str().ok_or_else(bad)?;
-    let mut enabled = ctx.settings().get()["icq_enabled"] == true;
+    // Included with the server. Pairing must never override an administrator's explicit opt-out.
+    let mut enabled = match ctx.settings().get().get("icq_enabled") {
+        None => true,
+        Some(value) => value == true,
+    };
     match op {
         "directory" => (),
         "enable" if host => (),
@@ -120,7 +124,7 @@ pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value, host: bool) -> Re
 
 #[cfg(test)]
 #[tokio::test]
-async fn icq_opt_in_and_authoritative_envelope() {
+async fn icq_paired_default_respects_opt_out_and_authoritative_envelope() {
     let dir = tempfile::tempdir().unwrap();
     let core = std::sync::Arc::new(FakeCore::default());
     let ctx = core.ctx("server".parse().unwrap(), dir.path().into());
@@ -131,8 +135,31 @@ async fn icq_opt_in_and_authoritative_envelope() {
     };
     let toggle = json!({"op":"enable","input":{"enabled":true}});
     let msg = json!({"op":"send","peer":"dad","actor":{"id":"dad"},"device":"host","input":{"text":"Hi"}});
+    let directory_request = json!({"op":"directory"});
     set_actor("kid");
+    assert_eq!(
+        handle(&ctx, "phone", &directory_request, false)
+            .await
+            .unwrap()["enabled"],
+        true
+    );
     assert!(handle(&ctx, "host", &toggle, true).await.is_err());
+    set_actor("dad");
+    handle(
+        &ctx,
+        "host",
+        &json!({"op":"enable","input":{"enabled":false}}),
+        true,
+    )
+    .await
+    .unwrap();
+    set_actor("kid");
+    assert_eq!(
+        handle(&ctx, "phone", &directory_request, false)
+            .await
+            .unwrap()["enabled"],
+        false
+    );
     assert!(handle(&ctx, "phone", &msg, false).await.is_err());
     set_actor("dad");
     assert!(handle(&ctx, "phone", &toggle, false).await.is_err());

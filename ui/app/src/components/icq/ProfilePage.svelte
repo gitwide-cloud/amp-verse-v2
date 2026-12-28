@@ -10,6 +10,17 @@
   let error = $state('')
   let busy = $state(false)
   let selected = $state('')
+  let copying = $state(false)
+  let copied = $state('')
+  async function copy(item: List) {
+    copying = true
+    error = ''
+    try {
+      await call('playlists', 'copy', { id: item.id, from_profile: owner })
+      copied = item.id
+    } catch (e) { error = errorText(e) }
+    finally { copying = false }
+  }
   let songs = $state<SongInfo[]>([])
   let offset = $state(0), total = $state(0)
   let revision = ''
@@ -31,6 +42,7 @@
   async function expand(item:List, more=false) {
     error = ''
     if (!more) {
+      copied = ''
       if (selected === item.id) { selected = ''; return }
       selected = item.id
       songs = []
@@ -68,12 +80,22 @@
       <h3>{group}</h3>
       {#each items as item (item.id)}
         <section>
-          <button class="summary" disabled={busy} aria-expanded={selected===item.id} onclick={() => expand(item)}>
+          <button class="summary" disabled={busy || copying} aria-expanded={selected===item.id} onclick={() => expand(item)}>
             <span>{item.name}</span><small>M3U {selected===item.id ? '▴' : '▾'}</small>
           </button>
           {#if selected===item.id}
             {#if songs.length}
-              <button class="amp-btn small" onclick={() => player.playList({id:item.id,as_profile:owner}).catch(e => error = errorText(e))}>Play list</button>
+              {@const label = item.smart ? 'Copy current songs to a playlist' : item.kind === 'crate' ? 'Copy crate' : 'Copy playlist'}
+              <div class="actions">
+                <button class="amp-btn small" onclick={() => player.playList({id:item.id,as_profile:owner}).catch(e => error = errorText(e))}>Play list</button>
+                <button class="amp-btn small copy" title={label} aria-label={label} disabled={copying || copied === item.id} onclick={() => copy(item)}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="2" y="2" width="16" height="16" rx="3"/>
+                    <path d="M18 6h1a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3v-1"/>
+                  </svg>
+                </button>
+                <small role="status">{copying ? 'Copying…' : copied === item.id ? 'Copied to Library' : ''}</small>
+              </div>
               <ol>{#each songs as s}<li>{s.title} <small>{s.artist}</small></li>{/each}</ol>
             {:else if !busy && !error}<p>No available songs.</p>{/if}
             {#if busy}<p role="status">Loading songs…</p>
@@ -96,6 +118,8 @@
 {:else if !error}<p role="status">Loading profile…</p>{/if}
 
 <style>
+  .actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .actions .copy {width:40px;height:40px;padding:0;color:var(--amp-accent)}
   section {border:1px solid #8885;border-radius:10px;padding:8px;margin:6px 0}
   .summary,.book {display:flex;justify-content:space-between;gap:10px;text-align:left;width:100%;background:none;border:0;color:inherit;font:inherit;padding:9px;cursor:pointer;overflow-wrap:anywhere}
   small {opacity:.8;display:block;flex:none}
