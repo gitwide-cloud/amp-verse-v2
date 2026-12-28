@@ -4,6 +4,7 @@ export interface Device { id: string, name: string, kind?: string, last_seen?: n
 interface Avatar { kind: 'letter' | 'emoji' | 'image', emoji?: string, url?: string }
 export interface Profile {
   id: string, uin?: string, uin_generated?: boolean, name: string, color?: string, avatar?: Avatar, visibility: Visibility, devices: Device[],
+  super_admin?: boolean, can_install_owner?: boolean, can_promote?: boolean,
   me?: boolean, role?: 'admin' | 'user', child?: boolean, parents?: string[], max_rating?: Rating,
   allow_unrated?: boolean, has_password?: boolean, can_view?: boolean, why?: string | null,
   manage?: boolean, this_device?: boolean,

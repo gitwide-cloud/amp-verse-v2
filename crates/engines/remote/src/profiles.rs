@@ -103,7 +103,7 @@ pub(super) async fn handle(
             if response["local"] != true {
                 return response.get("reply").cloned().ok_or_else(forbidden);
             }
-            json!({"method":m,"params":p,"device":"host","local":true,"admin":true,"server":response["server"],"name":response["name"],"ip":"127.0.0.1"})
+            json!({"method":m,"params":p,"device":"host","local":true,"admin":true,"installer":true,"server":response["server"],"name":response["name"],"ip":"127.0.0.1"})
         }
         _ => return Err(forbidden()),
     };
@@ -163,6 +163,17 @@ fn needs_approver(row: &Value) -> bool {
 }
 
 fn bind_device(rows: &mut [Value], idx: usize, dev: &str, name: &str, local: bool) -> Result<()> {
+    if rows.iter().enumerate().any(|(i, r)| {
+        i != idx
+            && r["super_admin"] == true
+            && owns(r, dev)
+            && r["devices"].as_array().is_some_and(|d| d.len() == 1)
+    }) {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "Link a second device to the Super Admin account first.",
+        ));
+    }
     cancel_links(rows, dev);
     for row in rows.iter_mut() {
         row["devices"]
@@ -232,6 +243,9 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
     let linked_admin = own.is_some_and(|r| {
         r["role"] == "admin" && r["child"] != true && r["pending"]["role"] != "user"
     });
+    let configured = rows.iter().any(|r| r["super_admin"] == true);
+    let installer = server && dev == "host" && c["installer"] == true;
+    let owner = linked_admin && own.is_some_and(|r| r["super_admin"] == true);
     // Internal profile_dispatch only. Resolve everyone against one snapshot.
     if matches!(m, "icq_page" | "icq_recommend") {
         let actor = own
@@ -320,14 +334,22 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             json!({"linked":own.is_some(),"admin":linked_admin,"configured":!rows.is_empty()}),
         );
     }
-    let admin = linked_admin || (c["admin"] == true && (c["local"] == true || own.is_none()));
+    let admin = linked_admin
+        || (!configured && c["admin"] == true && (c["local"] == true || own.is_none()));
     // The server itself, or a device whose admin session the server has unlocked and whose
     // profile is an admin: both may set roles and parental controls (#337).
     let child_device = own.is_some_and(|r| r["child"] == true && r["provisional"] != true);
-    let steward = server || (c["admin"] == true && linked_admin);
+    let steward = (server && (!configured || linked_admin)) || (c["admin"] == true && linked_admin);
     // Only the server engine can dispatch these operations. Neither is on the wire allowlist.
     if m == "restrict_pair" || m == "unlock_pair" {
         let unlock = m == "unlock_pair";
+        if unlock && configured {
+            return if linked_admin && c["admin"] == true {
+                Ok(Value::Null)
+            } else {
+                Err(forbidden())
+            };
+        }
         if unlock && c["admin"] != true {
             return Err(forbidden());
         }
@@ -417,7 +439,27 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                 continue;
             }
             let mut out = json!({"devices":[],"manage":steward,"this_device":r["id"]==me,"me":r["id"]==me,"why":reason,"can_view":reason.is_some()});
+            let protected = r["super_admin"] == true;
+            out["can_install_owner"] = json!(
+                installer
+                    && !configured
+                    && r["child"] != true
+                    && r["provisional"] != true
+                    && r["devices"].as_array().is_some_and(|d| !d.is_empty())
+            );
+            out["can_promote"] = json!(
+                !protected
+                    && (if configured {
+                        owner && steward
+                    } else {
+                        steward
+                    })
+            );
+            if protected || (configured && !owner && r["role"] == "admin") {
+                out["manage"] = json!(false);
+            }
             for k in [
+                "super_admin",
                 "id",
                 "uin",
                 "uin_generated",
@@ -433,7 +475,8 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             ] {
                 out[k] = r[k].clone()
             }
-            out["can_bypass"] = json!(admin);
+            let bypass = admin && (!protected || owner);
+            out["can_bypass"] = json!(bypass);
             for link in r["links"].as_array().into_iter().flatten() {
                 if link["device"] == dev {
                     out["link_status"] = json!(if link["approved"] == true {
@@ -442,7 +485,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                         "pending"
                     });
                 }
-                if (admin || r["id"] == me) && link["approved"] != true {
+                if (bypass || r["id"] == me) && link["approved"] != true {
                     if out["link_requests"].is_null() {
                         out["link_requests"] = json!([]);
                     }
@@ -474,7 +517,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                     .map_err(|_| failed())?
             );
             out["needs_approval"] = json!(
-                !admin && out["has_password"] == false && (child_device || needs_approver(r))
+                !bypass && out["has_password"] == false && (child_device || needs_approver(r))
             );
             if out["needs_approval"] == false && out["link_status"] == "pending" {
                 out.as_object_mut().unwrap().remove("link_status");
@@ -542,14 +585,19 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         let id = format!("{:032x}", rand::random::<u128>());
         let child = !admin || (server && p["child"] == true);
         rows.push(json!({"id":id,"name":n,"color":p["color"].as_str().unwrap_or("#00cfff"),"avatar_letter":n.chars().next(),"avatar":{"kind":"letter"},"visibility":"public","devices":[],"items":[],"share_requests":[],"role":"user","parents":[],"child":child,"max_rating":if child{"all"}else{"adult"},"allow_unrated":!child,"notify_requests":true,"badges":[]}));
-        if !admin {
+        if installer && !configured && !child && rows.len() == 1 {
+            rows[0]["super_admin"] = json!(true);
+            rows[0]["role"] = json!("admin");
+            bind_device(rows, 0, dev, name, true)?;
+            record(&mut rows[0], "installer_owner", name);
+        } else if !admin {
             let idx = rows.len() - 1;
             rows[idx]["visibility"] = json!("private");
             bind_device(rows, idx, dev, name, false)?;
         }
         rows.last_mut().ok_or_else(failed)?["uin"] = p["uin"].clone();
         assign_uins(rows);
-        return Ok(json!({"id":id,"linked":!admin}));
+        return Ok(json!({"id":id,"linked":!admin || owns(rows.last().ok_or_else(failed)?,dev)}));
     }
     let id = p["profile"]
         .as_str()
@@ -571,6 +619,50 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         .position(|r| r["id"] == id)
         .ok_or_else(forbidden)?;
     let mine = me == id;
+    // Only the native server console can resolve an installation predating owner records.
+    if m == "profile_set_role" && p["role"] == "super_admin" {
+        if !installer
+            || configured
+            || rows[idx]["child"] == true
+            || rows[idx]["provisional"] == true
+            || rows[idx]["devices"].as_array().is_none_or(Vec::is_empty)
+        {
+            return Err(forbidden());
+        }
+        let target = &mut rows[idx];
+        target["super_admin"] = json!(true);
+        target["role"] = json!("admin");
+        target["links"] = json!([]);
+        target["pending"] = Value::Null;
+        record(target, "installer_owner", name);
+        return Ok(Value::Null);
+    }
+    let protected = rows[idx]["super_admin"] == true;
+    if protected
+        && (matches!(
+            m,
+            "profile_set_role"
+                | "profile_remove"
+                | "profile_set_parents"
+                | "profile_set_child"
+                | "profile_set_limits"
+        ) || (!owner && m != "profile_link"))
+    {
+        return Err(forbidden());
+    }
+    if configured
+        && !owner
+        && (m == "profile_set_role"
+            || (rows[idx]["role"] == "admin" && !mine && m != "profile_link")
+            || (rows[idx]["role"] == "admin"
+                && matches!(
+                    m,
+                    "profile_set_child" | "profile_set_parents" | "profile_remove"
+                )))
+    {
+        return Err(forbidden());
+    }
+    let admin = admin && (!protected || owner);
     let dir = ctx.data_dir().join(&id);
     let password = dir.join(PASSWORD_FILE);
     if matches!(
@@ -764,6 +856,9 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         }
         "profile_unlink" if admin || (mine && r["child"] != true) => {
             let d = label(p, "device")?;
+            if protected && r["devices"].as_array().is_none_or(|ds| ds.len() <= 1) {
+                return Err(forbidden());
+            }
             r["devices"]
                 .as_array_mut()
                 .ok_or_else(failed)?
@@ -810,6 +905,93 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn installer_owns_roles_across_restart_and_host_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), dir.path().into());
+        let send = |dev: &str, m: &str, p: Value| {
+            dispatch(
+                &ctx,
+                &mut access::Guard::default(),
+                &json!({"method":m,"device":dev,"name":"Console","local":dev=="host","installer":dev=="host","server":dev=="host","admin":true,"params":p}),
+            )
+        };
+        let dad = send("host", "profile_create", json!({"name":"Dad"})).unwrap()["id"].clone();
+        let user = send("host", "profile_create", json!({"name":"Adult"})).unwrap()["id"].clone();
+        assert_eq!(
+            send("host", "profiles", json!({})).unwrap()[0]["super_admin"],
+            true
+        );
+        assert!(
+            send(
+                "host",
+                "profile_set_role",
+                json!({"profile":dad,"role":"user"})
+            )
+            .is_err()
+        );
+        assert!(
+            send(
+                "host",
+                "profile_set_role",
+                json!({"profile":user,"role":"super_admin"})
+            )
+            .is_err()
+        );
+        send(
+            "host",
+            "profile_set_role",
+            json!({"profile":user,"role":"admin"}),
+        )
+        .unwrap();
+        assert!(send("host", "profile_link", json!({"profile":user})).is_err());
+        let request = send("phone", "profile_link", json!({"profile":dad})).unwrap();
+        assert_eq!(request["pending"], true);
+        let req =
+            send("host", "profiles", json!({})).unwrap()[0]["link_requests"][0]["request"].clone();
+        send(
+            "host",
+            "profile_answer_link",
+            json!({"profile":dad,"request":req,"allow":true}),
+        )
+        .unwrap();
+        send("phone", "handshake", json!({})).unwrap();
+        send("host", "profile_link", json!({"profile":user})).unwrap();
+        assert!(send("host", "profile_remove", json!({"profile":dad})).is_err());
+        assert!(send("host", "profile_reset_password", json!({"profile":dad})).is_err());
+        assert!(send("guest", "unlock_pair", json!({})).is_err());
+        let list = send("host", "profiles", json!({})).unwrap();
+        assert_eq!(list[0]["super_admin"], true);
+        assert_eq!(list[1]["role"], "admin");
+        assert_ne!(list[1]["super_admin"], true);
+    }
+
+    #[tokio::test]
+    async fn legacy_owner_requires_local_confirmation_and_survives_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), dir.path().into());
+        let mut rows = vec![
+            json!({"id":"original","name":"Dad","devices":[{"id":"phone"}],"role":"admin","child":false}),
+        ];
+        let mut claim = |dev: &str, installer: bool| {
+            apply(
+                &ctx,
+                &mut access::Guard::default(),
+                &json!({"method":"profile_set_role","device":dev,"local":true,"server":true,"installer":installer,"admin":true,"params":{"profile":"original","role":"super_admin"}}),
+                &mut rows,
+            )
+        };
+        assert!(claim("phone", true).is_err());
+        assert!(claim("host", false).is_err());
+        claim("host", true).unwrap();
+        let restored: Vec<Value> =
+            serde_json::from_slice(&serde_json::to_vec(&rows).unwrap()).unwrap();
+        assert_eq!(restored[0]["super_admin"], true);
+        assert!(owns(&restored[0], "phone"));
+    }
+
     #[test]
     fn account_numbers_survive_rename_and_device_changes() {
         let mut rows = [json!({"id":"one"}), json!({"id":"two"})];

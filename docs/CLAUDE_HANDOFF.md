@@ -2,6 +2,14 @@
 
 Read this with [ENGINE_API.md](ENGINE_API.md) and the linked issues. The decisions below reflect Pedro's latest instructions. Treat prospective features as design guidance. Check the active build's manifest before showing an action.
 
+## Server ownership and migration
+
+The first adult profile created in the native server setup on an empty installation becomes Super Admin. For older installations, confirm the original installer once on the local server using the hold button in Accounts. Check the account number and linked devices before confirming. Never infer ownership from a display name, device, or Jellyfin login.
+
+The owner record in Remote's household.json retains the normal admin role for compatibility and carries a separate super_admin flag. After setup only the owner can promote or demote users. Keep at least one owner device linked. The server password alone cannot promote a user after setup.
+
+For a server move, stop writes and retain a protected, restorable copy of the full AMP data tree, including Remote profiles and password records, Server identity, pairings, and ICQ storage. A media-folder copy alone is insufficient. Check key portability before cutover. Verify the owner account number, profile permissions, device access, and media paths on the destination before retiring the original host. Keep Jellyfin credentials and storage separate.
+
 ## Local metadata and issue 360 integration (PR #363, issue #344)
 
 Status is **in development and release blocked**. Preserve the new look. The standalone SQLite experiment did not verify production clients.

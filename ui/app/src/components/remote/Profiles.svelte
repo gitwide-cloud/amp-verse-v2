@@ -178,7 +178,7 @@
     const now = new Set(p.parents ?? []); if (now.has(parent)) now.delete(parent); else now.add(parent)
     return act(() => call('remote', 'profile_set_parents', { profile: p.id, parents: [...now], child: true }))
   }
-  const setRole = (p: Profile, role: 'admin' | 'user') => act(() => call('remote', 'profile_set_role', { profile: p.id, role }))
+  const confirmOwner = (p: Profile) => act(() => call('remote', 'profile_set_role', { profile: p.id, role: 'super_admin' }), `${p.name} is the Super Admin.`)
   const unlink = (p: Profile, d: Device) => act(() => call('remote', 'profile_unlink', { device: d.id }), `${d.name} unlinked from ${p.name}.`)
   const resetPassword = (p: Profile) => act(() => call('remote', 'profile_reset_password', { profile: p.id }), `${p.name}'s password was reset.`)
   const remove = (p: Profile) => act(() => call('remote', 'profile_remove', { profile: p.id }), `${p.name}'s profile was removed.`)
@@ -218,7 +218,7 @@
         <div class="req">
           <span class="ava sm" style:background={target.color}>{initial(target)}</span>
           <p><b>{request.name}</b> wants to link to <b>{target.name}</b>'s profile.</p>
-          {#if target.role === 'admin'}<p class="amp-help">Approving gives this device server admin access.</p>{/if}
+          {#if target.role === 'admin'}<p class="amp-help">Approving gives this device {target.super_admin ? 'Super Admin' : 'Admin'} access.</p>{/if}
           <div class="dev">
             <button class="amp-btn small primary" disabled={busy} onclick={() => answerLink(target, request.request, true)}>Allow</button>
             <button class="amp-btn small" disabled={busy} onclick={() => answerLink(target, request.request, false)}>Deny</button>
@@ -249,7 +249,7 @@
             <span class="who">
               <span class="name">{p.name}
                 {#if p.this_device || p.me}<span class="tag here">THIS DEVICE</span>{/if}
-                {#if p.role === 'admin'}<span class="tag">ADMIN</span>{/if}
+                {#if p.super_admin}<span class="tag gold">SUPER ADMIN</span>{:else if p.role === 'admin'}<span class="tag">ADMIN</span>{/if}
                 {#if p.child}<span class="tag">CHILD</span>{/if}
               </span>
               <span class="meta">{#if p.uin}#{p.uin} · {/if}{p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}{#if p.child && p.parents?.length} · parents: {p.parents.map(nameOf).join(', ')}{/if}</span>
@@ -281,12 +281,16 @@
     {#each profiles as p (p.id)}{#if open === p.id}<aside tabindex="-1" class="panel pdetail" aria-label="{p.name}">
             <div class="more">
               <div class="dhead" style:--pc={p.color}><span class="bigava" style:border-color={p.color} style:background={p.color}>{initial(p)}</span>
-                <div><h3 class="dname">{p.name}{#if p.uin} #{p.uin}{/if}</h3><span class="meta">{p.child ? 'Child' : p.role === 'admin' ? 'Admin' : 'Profile'}{#if p.child && p.parents?.length} · {p.parents.map(nameOf).join(' & ')}{/if} · {p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}</span></div></div>
+                <div><h3 class="dname">{p.name}{#if p.uin} #{p.uin}{/if}</h3><span class="meta">{p.super_admin ? 'Super Admin' : p.child ? 'Child' : p.role === 'admin' ? 'Admin' : 'User'}{#if p.child && p.parents?.length} · {p.parents.map(nameOf).join(' & ')}{/if} · {p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}</span></div></div>
               <div class="block">
+                {#if p.can_install_owner}
+                  <p class="amp-help">Only confirm the original installer. This permanently ties server ownership to {p.name} and grants Super Admin access to their linked devices.</p>
+                  <HoldButton label="Hold to confirm {p.name} as Super Admin" done="Confirmed" onconfirm={() => confirmOwner(p)} />
+                {/if}
                 <h3>Linked devices</h3>
                 {#each p.devices as d (d.id)}
                   <div class="dev"><span>{d.name}{#if d.this}<span class="tag current"><span aria-hidden="true">●</span> This device</span>{/if}</span>
-                    {#if d.this || p.manage || p.this_device || p.me}<button class="amp-btn small" disabled={busy} aria-label="Rename {d.name}" onclick={() => startRename(p, d)}>Rename</button>{/if}{#if p.can_bypass || p.manage || ((p.this_device || p.me) && !p.child)}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
+                    {#if d.this || p.manage || p.this_device || p.me}<button class="amp-btn small" disabled={busy} aria-label="Rename {d.name}" onclick={() => startRename(p, d)}>Rename</button>{/if}{#if (!p.super_admin || p.devices.length > 1) && (p.can_bypass || p.manage || ((p.this_device || p.me) && !p.child))}<button class="amp-btn small" disabled={busy} onclick={() => unlink(p, d)}>Unlink</button>{/if}</div>
                 {:else}<p class="meta">No devices yet.</p>{/each}
                 {#if !(p.this_device || p.me || p.link_status)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link this device to {p.name}</button>{/if}
                 {#if p.this_device || p.me || p.manage}<button class="amp-btn" disabled={busy} onclick={() => startRename(p)}>Change name</button>{/if}
@@ -336,8 +340,10 @@
                   </div>
                   <label class="line"><span><b>Allow unrated</b><span class="meta">Songs nobody has rated yet</span></span>
                     <input type="checkbox" role="switch" checked={!!draft?.allow_unrated} disabled={busy} onchange={e => draft && (draft.allow_unrated = e.currentTarget.checked)} /></label>
+                  {#if p.can_promote !== false}
                   <label class="line"><span><b>Admin</b><span class="meta">Can manage this server</span></span>
                     <input type="checkbox" role="switch" checked={draft?.role === 'admin'} disabled={busy} onchange={e => draft && (draft.role = e.currentTarget.checked ? 'admin' : 'user')} /></label>
+                  {/if}
                   <div class="btns">
                     {#if !(p.this_device || p.me || p.link_status)}<button class="amp-btn" disabled={busy} onclick={() => startLink(p)}>Link without password</button>{/if}
                     {#if p.has_password}<button class="amp-btn warn" disabled={busy} onclick={() => resetPassword(p)}>Reset password</button>{/if}
