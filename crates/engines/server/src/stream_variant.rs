@@ -48,7 +48,8 @@ pub(super) async fn select(ctx: &Ctx, mut song: Value) -> Result<Value> {
         } else if warming {
             300
         } else {
-            160
+            // Allow a cold compact encode to finish before pinning the original on slow links.
+            5000
         };
         let result = tokio::time::timeout(
             Duration::from_millis(wait),
@@ -319,7 +320,7 @@ mod compact {
     }
 
     #[tokio::test]
-    async fn slow_encode_never_blocks_a_track_change() {
+    async fn slow_encode_falls_back_after_five_seconds() {
         let _slot = tests::FIXTURE.lock().await;
         let profile = tempfile::tempdir().unwrap();
         let fake = std::sync::Arc::new(FakeCore::default());
@@ -334,11 +335,13 @@ mod compact {
         // Hold the encoder open past the deadline, as on a slow network share.
         let (tx, rx) = watch::channel(false);
         JOBS.lock().unwrap().insert(source.output.clone(), rx);
+        let started = tokio::time::Instant::now();
         let result = tokio::time::timeout(
-            Duration::from_secs(1),
+            Duration::from_secs(6),
             select(&ctx, json!({"path":tone.path(), "low_bandwidth":true})),
         )
         .await;
+        assert!(started.elapsed() >= Duration::from_secs(5));
         let warming = select(
             &ctx,
             json!({"path":tone.path(), "low_bandwidth":true, "prefetch":true}),

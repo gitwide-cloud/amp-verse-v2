@@ -369,7 +369,7 @@
   const rowMenu = (i: number): MenuItem[] => [
     { label: details?.playlist.smart ? 'Start with this song' : 'Play from here', onselect: () => act(() => details!.playlist.smart
       ? call('playlists', 'play', { id: selected!.id, start_song: details!.song_ids[i] })
-      : call('player', 'set_queue', { ids: details!.song_ids, start: i }).then(() => call('player', 'play', { queue_index: i }))) },
+      : player.playSongs(details!.song_ids, i)) },
     { label: 'Play next', onselect: () => act(() => call('player', 'enqueue', { ids: [details!.song_ids[i]], position: 'next' })) },
     ...(kind === 'smart' ? [] : [
       { label: 'Move up', divider: true, onselect: () => i > 0 && act(() => call('playlists', 'move', { id: selected!.id, from: i, to: i - 1 })) },

@@ -430,7 +430,7 @@ impl Mixer {
                 &self.ids,
                 self.index,
                 self.settings.repeat == Repeat::All || self.smart,
-                self.status == Status::Playing,
+                matches!(self.status, Status::Playing | Status::Paused),
             );
         }
         self.dirty = false;

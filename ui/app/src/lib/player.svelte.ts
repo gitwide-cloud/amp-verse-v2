@@ -147,8 +147,14 @@ class PlayerStore {
   previous() { return call('player', 'previous') }
   seek(seconds: number) { this.seconds = seconds; return call('player', 'seek', { seconds }) }
   setVolume(volume: number) { this.volume = volume; return call('player', 'set_volume', { volume }) }
-  playSongs(ids: string[], start = 0) {
-    return call('player', 'set_queue', { ids, start }).then(() => call('player', 'play', { queue_index: start }))
+  buffering = $state(0)
+  async playSongs(ids: string[], start = 0) {
+    const remote = ids[start]?.startsWith('server:')
+    if (remote) this.buffering++
+    try {
+      await call('player', 'set_queue', { ids, start })
+      await call('player', 'play', { queue_index: start })
+    } finally { if (remote) this.buffering-- }
   }
 }
 

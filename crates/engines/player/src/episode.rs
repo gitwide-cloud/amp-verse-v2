@@ -3,6 +3,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc::{Receiver, channel, error::TryRecvError};
 
+const MUSIC_START_SECONDS: usize = 5;
+const MUSIC_START_BLOCKS: usize = (MUSIC_START_SECONDS * RATE).div_ceil(4096);
 const BOOK_BLOCKS: usize = (300 * RATE).div_ceil(4096);
 
 type AudioBlock = (Vec<f32>, f64, usize);
@@ -184,7 +186,10 @@ impl Stream {
         ctx: Option<Ctx>,
     ) -> Result<Self, ApiError> {
         // Five minutes of source audio at 4096 frames per block. Music uses rolling.rs.
-        let (tx, mut rx) = channel(8);
+        let streaming = remote.is_some();
+        let (tx, mut rx) = channel(if streaming { MUSIC_START_BLOCKS * 2 } else { 8 });
+        let (ready, buffered) = tokio::sync::oneshot::channel();
+        let mut ready = streaming.then_some(ready);
         let (advance, boundary) = std::sync::mpsc::channel();
         let (book_lease, book_stop) = tokio::sync::watch::channel(());
         let lease = remote
@@ -239,6 +244,11 @@ impl Stream {
                         } else {
                             Ok(())
                         };
+                    }
+                    if end >= MUSIC_START_SECONDS * RATE
+                        && let Some(signal) = ready.take()
+                    {
+                        let _ = signal.send(());
                     }
                     tx.blocking_send((block, duration, first + end))
                         .map_err(|_| "Playback cancelled.".into())
@@ -295,6 +305,14 @@ impl Stream {
         if block.is_empty() {
             return Err(failed());
         }
+        if streaming {
+            // EOF closes the signal for short tracks. Bound the extra wait on slow links.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(MUSIC_START_SECONDS as u64),
+                buffered,
+            )
+            .await;
+        }
         Ok(Self {
             request,
             rate,
@@ -339,6 +357,10 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn music_start_covers_five_seconds_of_decoder_blocks() {
+        assert!((5 * RATE..5 * RATE + 4096).contains(&(MUSIC_START_BLOCKS * 4096)));
+    }
     #[test]
     fn spool_wraps_without_overwriting_unplayed_samples() {
         let dir = tempfile::tempdir().unwrap();

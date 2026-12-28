@@ -450,6 +450,27 @@ mod tests {
         assert!(!cache.read(&mut reader));
     }
     #[tokio::test]
+    async fn pause_keeps_five_upcoming_tracks_warming_until_stop() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let mut mixer = Mixer {
+            ids: queue(),
+            status: Status::Playing,
+            ..Default::default()
+        };
+        mixer.changed(&ctx, false);
+        let task = mixer.rolling.task.as_ref().unwrap().id();
+        mixer.status = Status::Paused;
+        mixer.changed(&ctx, false);
+        assert_eq!(mixer.rolling.task.as_ref().unwrap().id(), task);
+        assert_eq!(mixer.rolling.cache.0.lock().unwrap().len(), 6);
+        mixer.reset();
+        mixer.changed(&ctx, false);
+        assert!(mixer.rolling.task.is_none());
+    }
+
+    #[tokio::test]
     async fn repeated_song_does_not_restart_prefetch_and_legacy_eof_has_no_payload() {
         let core = Arc::new(FakeCore::default());
         let dir = tempfile::tempdir().unwrap();

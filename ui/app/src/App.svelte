@@ -211,8 +211,8 @@
 <OpenedFile />
 <EditSong />
 <StationDialog />
-{#if player.loadingList}
-  <div class="loading-list" role="status">Loading playlist and buffering audio… <progress aria-label="Buffering playlist"></progress></div>
+{#if player.loadingList || player.buffering}
+  <div class="loading-list" role="status">{player.loadingList ? 'Loading playlist and buffering audio…' : 'Buffering music…'} <progress aria-label="Buffering audio"></progress></div>
 {/if}
 <MixDialog open={dj.warming || dj.ready} title={dj.ready ? 'DJ is ready' : 'DJ warming up…'} onclose={() => void dj.finishWarmup(false)}>
   {#if dj.ready}
