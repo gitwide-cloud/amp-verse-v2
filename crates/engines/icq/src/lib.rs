@@ -2,6 +2,8 @@
 //! from its authenticated session and current AMP profile records. Forward only
 //! the client's input field. Never pass client-supplied profiles to this engine.
 mod albums;
+mod folder;
+mod transfer;
 use amp_engine_sdk::*;
 use async_trait::async_trait;
 use rusqlite::{Connection, params};
@@ -9,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Default)]
-pub struct Icq(Option<Connection>);
+pub struct Icq(Option<Connection>, Option<tokio::task::JoinHandle<()>>);
 
 #[derive(Deserialize)]
 struct Profile {
@@ -57,7 +59,7 @@ impl Engine for Icq {
         Manifest {
             id: "icq".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
-            methods: "request accept decline approve contacts send history offer respond integrations albums album_add album_remove"
+            methods: "request accept decline approve contacts send history offer respond upload download received folder integrations albums album_add album_remove"
                 .split_whitespace()
                 .map(|name| {
                     let mut spec = MethodSpec::local(name);
@@ -76,6 +78,20 @@ impl Engine for Icq {
             .map_err(|_| ApiError::new(ErrorCode::Failed, "Could not open the message folder."))?;
         let db = Connection::open(ctx.data_dir().join("icq.sqlite")).map_err(failed)?;
         install(&db).map_err(failed)?;
+        transfer::expire(&db).map_err(failed)?;
+        std::fs::create_dir_all(ctx.data_dir().join("hosted")).map_err(|_| denied())?;
+        let path = ctx.data_dir().join("icq.sqlite");
+        self.1 = Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let Ok(db) = Connection::open(&path) else {
+                    continue;
+                };
+                if transfer::install(&db).is_ok() {
+                    let _ = transfer::expire(&db);
+                }
+            }
+        }));
         self.0 = Some(db);
         Ok(())
     }
@@ -86,11 +102,17 @@ impl Engine for Icq {
         }
     }
     async fn stop(&mut self) {
+        if let Some(task) = self.1.take() {
+            task.abort();
+            let _ = task.await;
+        }
         self.0 = None;
     }
 }
 
 fn install(db: &Connection) -> rusqlite::Result<()> {
+    transfer::install(db)?;
+    folder::install(db)?;
     db.execute_batch("
     PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS integrations(
@@ -173,6 +195,16 @@ impl Icq {
             1 => Ok(json!({"ok":true})),
             _ => Err(denied()),
         };
+        let target = peer.as_ref().map(|p| p.id.clone());
+        let root = || {
+            db.path()
+                .and_then(|s| std::path::Path::new(s).parent())
+                .map(|d| d.join("hosted"))
+                .unwrap_or_default()
+        };
+        if method == "folder" && peer.is_none() {
+            return folder::handle(db, &actor, None, None, &input, &root());
+        }
         let contact = if let Some(other) = peer {
             let them = &other.id;
             match method {
@@ -230,6 +262,10 @@ impl Icq {
             None
         };
         match method {
+            "folder" => folder::handle(db, &actor, contact, target.as_deref(), &input, &root()),
+            "upload" | "download" | "received" => {
+                transfer::handle(db, contact.ok_or_else(denied)?, me, method, &input)
+            }
             "send" | "offer" => {
                 let offer = method == "offer";
                 let body = input[if offer { "filename" } else { "text" }]
@@ -250,7 +286,7 @@ impl Icq {
                     Some(
                         input["bytes"]
                             .as_i64()
-                            .filter(|n| *n >= 0)
+                            .filter(|n| (0..=transfer::MAX).contains(n))
                             .ok_or_else(bad)?,
                     )
                 } else {
@@ -260,21 +296,29 @@ impl Icq {
                     params![contact,contact.is_none(),me,actor.name,body,bytes]).map_err(failed)?;
                 Ok(json!({"id":db.last_insert_rowid()}))
             }
-            "respond" => changed(db.execute(
-                "UPDATE messages SET accepted=? WHERE id=? AND contact=?
-                      AND sender<>? AND bytes IS NOT NULL AND accepted IS NULL",
-                params![
-                    input["accept"].as_bool().ok_or_else(bad)?,
-                    input["id"].as_i64().ok_or_else(bad)?,
-                    contact,
-                    me
-                ],
-            )),
+            "respond" => {
+                let tx = db.unchecked_transaction().map_err(failed)?;
+                let result = changed(tx.execute(
+                    "UPDATE messages SET accepted=? WHERE id=? AND contact=?
+                      AND sender<>? AND bytes IS NOT NULL AND accepted IS NULL AND created+259200>unixepoch()",
+                    params![
+                        input["accept"].as_bool().ok_or_else(bad)?,
+                        input["id"].as_i64().ok_or_else(bad)?,
+                        contact,
+                        me
+                    ],
+                ))?;
+                if input["accept"] == false {
+                    transfer::clear(&tx, input["id"].as_i64().ok_or_else(bad)?)?;
+                }
+                tx.commit().map_err(failed)?;
+                Ok(result)
+            }
             "history" => {
                 let after = input["after"].as_i64().unwrap_or(0);
                 let mut stmt = db
                     .prepare(
-                        "SELECT id,sender,name,body,bytes,accepted,created FROM messages
+                        "SELECT id,sender,name,body,bytes,accepted,created,CASE WHEN bytes IS NOT NULL AND created+259200<=unixepoch() AND NOT EXISTS(SELECT 1 FROM spool.files WHERE message=messages.id AND state='delivered') THEN 'expired' ELSE (SELECT state FROM spool.files WHERE message=messages.id) END,EXISTS(SELECT 1 FROM folder_links WHERE message=messages.id) FROM messages
                        WHERE board=? AND contact IS ? AND id>? ORDER BY id LIMIT 50",
                     )
                     .map_err(failed)?;
@@ -287,7 +331,7 @@ impl Icq {
                         "body": r.get::<_,String>(3)?,
                         "bytes": r.get::<_,Option<i64>>(4)?,
                         "accepted": r.get::<_,Option<bool>>(5)?,
-                        "created": r.get::<_,i64>(6)?}))
+                        "folder":r.get::<_,bool>(8)?, "transfer":r.get::<_,Option<String>>(7)?, "created": r.get::<_,i64>(6)?}))
                     })
                     .map_err(failed)?
                     .collect::<rusqlite::Result<Vec<_>>>()
@@ -319,7 +363,86 @@ mod tests {
     fn open(path: &std::path::Path) -> Icq {
         let db = Connection::open(path).unwrap();
         install(&db).unwrap();
-        Icq(Some(db))
+        Icq(Some(db), None)
+    }
+    #[test]
+    fn folder_grants_and_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("icq.sqlite"));
+        std::fs::create_dir(dir.path().join("hosted")).unwrap();
+        let call = |op, who, to, input| db.dispatch(request(op, who, to, input));
+        call("request", "a", "b", json!({})).unwrap();
+        call("accept", "b", "a", json!({})).unwrap();
+        let folder = |who, to, input| call("folder", who, to, input);
+        let id = folder("a", "", json!({"action":"create","name":"x.zip","size":3})).unwrap()["id"]
+            .clone();
+        assert!(
+            folder(
+                "a",
+                "",
+                json!({"action":"create","name":"big","size":250000000})
+            )
+            .is_err()
+        );
+        folder(
+            "a",
+            "",
+            json!({"action":"write","id":id,"at":0,"data":"YWJj"}),
+        )
+        .unwrap();
+        let read = json!({"action":"read","link":1,"id":id,"at":0});
+        assert!(folder("b", "a", read.clone()).is_err());
+        folder("a", "b", json!({"action":"share"})).unwrap();
+        assert_eq!(folder("b", "a", read.clone()).unwrap()["data"], "YWJj");
+        folder("a", "b", json!({"action":"revoke"})).unwrap();
+        assert!(folder("b", "a", read).is_err());
+        assert!(folder("b", "a", json!({"action":"remove","id":id})).is_err());
+        folder("a", "", json!({"action":"remove","id":id})).unwrap();
+        let id = call("offer", "a", "b", json!({"filename":"x","bytes":3})).unwrap()["id"].clone();
+        call("upload", "a", "b", json!({"id":id,"at":0,"data":"YWJj"})).unwrap();
+        call("respond", "b", "a", json!({"id":id,"accept":true})).unwrap();
+        let conn = db.0.as_ref().unwrap();
+        conn.execute("UPDATE messages SET created=unixepoch()-259200", [])
+            .unwrap();
+        assert!(call("download", "b", "a", json!({"id":id,"at":0})).is_err());
+        transfer::expire(conn).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM spool.parts", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    #[test]
+    fn only_recipient_receipt_removes_file() {
+        let db = open(std::path::Path::new(":memory:"));
+        let call = |op, who, to, input| db.dispatch(request(op, who, to, input));
+        call("request", "a", "b", json!({})).unwrap();
+        call("accept", "b", "a", json!({})).unwrap();
+        let id = call("offer", "a", "b", json!({"filename":"track.mp3","bytes":3})).unwrap()["id"]
+            .clone();
+        let part = json!({"id":id,"at":0,"data":"YWJj"});
+        assert!(call("upload", "b", "a", part.clone()).is_err());
+        call("upload", "a", "b", part.clone()).unwrap();
+        assert!(call("download", "b", "a", part.clone()).is_err());
+        call("respond", "b", "a", json!({"id":id,"accept":true})).unwrap();
+        let data = call("download", "b", "a", part.clone()).unwrap();
+        assert_eq!(data["data"], "YWJj");
+        let ack = json!({"id":id,"receipt":data["receipt"]});
+        assert!(call("received", "a", "b", ack.clone()).is_err());
+        assert!(call("received", "b", "a", part.clone()).is_err());
+        call("download", "b", "a", part.clone()).unwrap();
+        call("received", "b", "a", ack.clone()).unwrap();
+        call("received", "b", "a", ack).unwrap();
+        assert!(call("download", "b", "a", part.clone()).is_err());
+        assert_eq!(
+            db.0.as_ref()
+                .unwrap()
+                .query_row("SELECT count(*) FROM spool.parts", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
     #[test]
     fn private_history_survives_restart_and_never_leaks_to_board() {

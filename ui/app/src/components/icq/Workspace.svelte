@@ -212,6 +212,8 @@
           </div>
         {:else if card === 'Boards' && me.child}
           <p class="content">Boards are for adults. Use Chats to message approved contacts.</p>
+        {:else if card === 'Files' && !peer}
+          <Conversation card="Files" {notify} me={me.id} />
         {:else if card !== 'Boards' && !peer}
           <div class="content"><p>Choose an approved contact to {card === 'Chats' ? 'chat' : 'view file requests'}.</p>
             <button class="amp-btn" onclick={() => open('Contacts')}>Open contacts</button>

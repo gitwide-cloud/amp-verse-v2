@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+tokio = { version="1", features=["rt","time"] }
+base64 = "0.22"
 amp-engine-sdk = { path = "../../amp-engine-sdk" }
 async-trait = "0.1"
 rusqlite = { version = "0.41", features = ["bundled"] }

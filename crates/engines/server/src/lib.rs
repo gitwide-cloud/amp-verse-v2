@@ -1290,14 +1290,16 @@ impl Server {
                 return Err(denied());
             }
             if let (Some(owner), Some(key), Some(start), Some(limit)) = (
-                p["owner"].as_str(), p["id"].as_str(),
+                p["owner"].as_str(),
+                p["id"].as_str(),
                 p["offset"].as_u64().filter(|n| *n <= 100000),
                 p["limit"].as_u64().filter(|n| (1..=200).contains(n)),
             ) {
                 let summaries = self.dj_sources(ctx, &json!({}))?;
-                if !summaries.as_array().is_some_and(|a| {
-                    a.iter().any(|v| v["owner"] == owner && v["id"] == key)
-                }) {
+                if !summaries
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v["owner"] == owner && v["id"] == key))
+                {
                     return Err(denied());
                 }
                 let (device, id) = key.split_once(':').ok_or_else(bad)?;
@@ -1318,10 +1320,10 @@ impl Server {
             }
             if p["op"] == "m3u" {
                 use sha2::{Digest, Sha256};
-                let peer=self.peer.as_ref().ok_or_else(denied)?;
-                let source=format!("{:x}", Sha256::digest(peer.certificate.as_bytes()));
-                let mut result=self.send(ctx,m,p).await?;
-                result["source"]=json!(source);
+                let peer = self.peer.as_ref().ok_or_else(denied)?;
+                let source = format!("{:x}", Sha256::digest(peer.certificate.as_bytes()));
+                let mut result = self.send(ctx, m, p).await?;
+                result["source"] = json!(source);
                 return Ok(result);
             }
             return self.send(ctx, m, p).await;
@@ -2082,7 +2084,29 @@ async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Value> {
     }
     let mut selected = stream_variant::select(ctx, song).await?;
     let variant = selected["variant"].take();
-    let mut reply = stream_song(selected, p, limit).await?;
+    let mut reply = if variant == "original" && !cfg!(target_os = "android") {
+        let dir = ctx.data_dir().join("cache/music");
+        tokio::task::spawn_blocking(move || {
+            let path = PathBuf::from(selected["path"].as_str().ok_or_else(failed)?);
+            let mut file = std::fs::File::open(&path).map_err(|_| failed())?;
+            let len = file.metadata().map_err(|_| failed())?.len();
+            let mut data = vec![0; len.checked_sub(offset).ok_or_else(bad)?.min(limit) as usize];
+            amp_media_cache::read(
+                &dir,
+                amp_media_cache::Media::Music,
+                &path,
+                &mut file,
+                offset,
+                &mut data,
+            )
+            .map_err(|_| failed())?;
+            Ok::<_, ApiError>(json!({"data":STANDARD.encode(data),"offset":offset,"length":len}))
+        })
+        .await
+        .map_err(|_| failed())??
+    } else {
+        stream_song(selected, p, limit).await?
+    };
     reply["variant"] = variant;
     Ok(reply)
 }

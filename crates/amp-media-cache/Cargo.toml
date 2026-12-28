@@ -1,0 +1,9 @@
+[package]
+name="amp-media-cache"
+version="0.1.0"
+edition="2024"
+publish=false
+
+[dependencies]
+sha2="0.10"
+tempfile="3"

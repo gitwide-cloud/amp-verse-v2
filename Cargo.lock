@@ -257,6 +257,7 @@ name = "amp-bookshelf"
 version = "2.0.0-alpha.35"
 dependencies = [
  "amp-engine-sdk",
+ "amp-media-cache",
  "amp-pcm",
  "amp-process",
  "async-trait",
@@ -541,10 +542,12 @@ version = "0.1.0"
 dependencies = [
  "amp-engine-sdk",
  "async-trait",
+ "base64 0.22.1",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "url",
 ]
 
@@ -630,6 +633,14 @@ dependencies = [
  "ts-rs",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "amp-media-cache"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -842,6 +853,7 @@ dependencies = [
  "amp-genius-deep",
  "amp-genius-quick",
  "amp-library",
+ "amp-media-cache",
  "amp-pcm",
  "amp-player",
  "amp-process",

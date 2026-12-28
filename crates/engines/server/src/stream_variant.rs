@@ -95,8 +95,8 @@ mod compact {
     use tokio::sync::watch;
 
     const MAX_WORKERS: usize = 2;
-    const MAX_ENTRIES: usize = 32;
-    const MAX_BYTES: u64 = 96 * 1024 * 1024;
+    const MAX_ENTRIES: usize = 256;
+    const MAX_BYTES: u64 = 1_000_000_000;
     const MAX_SECONDS: u64 = 20 * 60;
     const RATE: u32 = 48000;
     const KBPS: u32 = 96;

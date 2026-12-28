@@ -126,9 +126,9 @@ fn describe(t: &V, path: &Path, meta: std::fs::Metadata) -> R<V> {
 }
 pub(super) fn read_track(db: &Connection, p: &V) -> R<V> {
     let (_, tracks) = record(db, id(p)?)?;
-    read_chunk(&tracks, p)
+    read_chunk(db, &tracks, p)
 }
-fn read_chunk(tracks: &[V], p: &V) -> R<V> {
+fn read_chunk(db: &Connection, tracks: &[V], p: &V) -> R<V> {
     let track = tracks
         .get(p["track"].as_u64().ok_or_else(bad)? as usize)
         .ok_or_else(bad)?;
@@ -149,8 +149,24 @@ fn read_chunk(tracks: &[V], p: &V) -> R<V> {
     let mut data = vec![0; (len - offset).min(CHUNK) as usize];
     #[cfg(not(any(windows, target_os = "android")))]
     let mut file = storage::open(path).map_err(fail)?;
-    file.seek(SeekFrom::Start(offset)).map_err(fail)?;
-    file.read_exact(&mut data).map_err(fail)?;
+    if let Some(dir) = db
+        .path()
+        .and_then(|s| Path::new(s).parent())
+        .filter(|p| p.is_absolute())
+    {
+        amp_media_cache::read(
+            &dir.join("cache/books"),
+            amp_media_cache::Media::Book,
+            path,
+            &mut file,
+            offset,
+            &mut data,
+        )
+        .map_err(fail)?;
+    } else {
+        file.seek(SeekFrom::Start(offset)).map_err(fail)?;
+        file.read_exact(&mut data).map_err(fail)?;
+    }
     Ok(json!({"offset":offset,"length":len,"data":STANDARD.encode(data)}))
 }
 fn safe_book(book: &V, state: &V) -> V {
@@ -369,7 +385,7 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
         ));
     }
     if op == "read" {
-        return read_chunk(&tracks, p);
+        return read_chunk(db, &tracks, p);
     }
     let mut state = read_state(db, peer, key)?;
     if op == "progress" {

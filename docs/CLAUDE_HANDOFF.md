@@ -189,3 +189,12 @@ This copies server engine data, including local indexes, profiles, credentials a
 #### Optional NAS folder maps
 
 Expand Remap NAS folders on restore and enter one mapping per line, such as \\NAS\Media => /mnt/media. On a headless server append --map '\\NAS\Media' '/mnt/media' to --restore-server FILE. Repeat --map for separate shares. Mount the same content first. The most specific folder wins. AMP edits only the staged music settings, music index, book exclusions and Bookshelf paths, preserving record IDs. No files on the share move. Blank maps preserve the original paths. Verify the mount actually contains the media before restoring. A readable empty mount point can pass validation.
+
+### Local server working space and ICQ transfers
+
+Keep the AMP server profile on local disk. Budget 20 GB (decimal) per server profile for active data. Allow additional space for server databases, staged restores, backups and previous-* directories. These limits govern payloads and leave headroom for overhead. They do not reserve disk space.
+
+* 6 GB original music and 4 GB paired book audio in separate 1 MB block caches. The key includes source path, length, modification time and offset. Reads still require an accessible, authorized source. Collisions replace cache blocks, never source files. Up to 1 GB for compact playback variants. Jellyfin delivery remains separate.
+* 5 GB total hosted ICQ files, 250 MB and 1,000 files per profile. The Files panel manages one persistent folder per profile. A link in a private chat grants that approved contact access to current and future files until revoked. Each request rechecks the grant. Remove files individually. Hosted data is included in server migration.
+* 2 GB total temporary ICQ direct payloads. Direct offers accept one file up to 256 MiB. The server denies reads at 72 hours from the offer, with cleanup at startup and every minute. Declines discard the offer payload. Downloading leaves the counter active until the recipient confirms the save. No temporary transfers or playback caches in migration archives. The current download UI assembles the file in memory before invoking the browser download action. Reopen the chat and download again if confirmation was lost.
+* The remaining 2 GB is headroom. Keep NAS originals and separately back up retained data. Restoring a snapshot also restores its historical access grants. Review them before enabling remote access.

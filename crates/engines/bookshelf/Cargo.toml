@@ -5,6 +5,7 @@ version="2.0.0-alpha.35"
 publish=false
 
 [dependencies]
+amp-media-cache = {path="../../amp-media-cache"}
 amp-process = { path = "../../amp-process" }
 amp-engine-sdk={path="../../amp-engine-sdk"}
 async-trait="0.1"

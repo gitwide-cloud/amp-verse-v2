@@ -60,7 +60,8 @@ pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value, host: bool) -> Re
         "directory" => (),
         "enable" if host => (),
         "request" | "accept" | "decline" | "approve" | "contacts" | "send" | "history"
-        | "offer" | "respond" | "integrations" | "albums" | "album_add" | "album_remove"
+        | "offer" | "respond" | "upload" | "download" | "received" | "folder" | "integrations"
+        | "albums" | "album_add" | "album_remove"
             if enabled =>
         {
             ()

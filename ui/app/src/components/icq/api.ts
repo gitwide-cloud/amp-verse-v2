@@ -6,7 +6,7 @@ export interface Contact {
   id: number, sender: string, recipient: string, accepted: boolean, sender_approved: boolean, recipient_approved: boolean
 }
 export interface Message {
-  id: number, sender: string, name: string, body: string, created: number, bytes: number | null, accepted: boolean | null
+  id: number, sender: string, name: string, body: string, created: number, bytes: number | null, folder?: boolean, transfer?: 'uploading' | 'ready' | 'delivered' | 'expired' | null, accepted: boolean | null
 }
 export interface Integrations { immich: boolean, origin: string, google: boolean, allow_share: boolean }
 export interface Album { id: number, title: string, url: string, provider: 'google' | 'immich', owner: string }
