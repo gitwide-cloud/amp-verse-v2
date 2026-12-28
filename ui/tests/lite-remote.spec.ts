@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test'
 
 test('Lite opens installed Remote from the sidebar and saved add-on links', async ({ page }) => {
+  let name = 'Dad'
+  let reads = 0
+  let attempts = 0
   await page.routeWebSocket(/\/api$/, ws => {
     ws.onMessage(message => {
       const r = JSON.parse(String(message))
@@ -9,9 +12,27 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
         id, name: id, title: id, edition: 'lite', kind: 'addon', state: 'running',
         engines: [id], menu: { group: 'addons', order: 100 },
       }))
-      const profiles = [{ id: 'p', name: 'Dad', color: '#ffd229', visibility: 'public',
-        this_device: true, role: 'admin', manage: true,
+      if (r.method === 'profile_rename') {
+        if (r.params.name === 'Blocked') {
+          ws.send(JSON.stringify({ kind: 'reply', id: r.id, error: { code: 'denied', message: 'Device unlinked.' } }))
+          return
+        }
+        attempts++
+        name = r.params.name
+        setTimeout(() => ws.send(JSON.stringify({ kind: 'reply', id: r.id, error: { code: 'timeout', message: 'Request timed out.' } })), 500)
+        return
+      }
+      if (r.method === 'profiles') reads++
+      const profiles = [{ id: 'kid', name: 'Junior', child: true, can_view: true, why: 'parent', devices: [] },
+        { id: 'p', name, color: '#ffd229', visibility: 'public',
+        this_device: true, role: 'adult', manage: false,
         devices: ["Dad's phone", 'ROG', 'Yellow Phone'].map((name, i) => ({ name, id: String(i), this: !i })) }]
+      if (r.method === 'share_items') {
+        const lists = [{ id: 'pc:1', kind: 'playlist', name: 'Saved tunes', can_copy: true }]
+        if (r.params.refresh) lists.push({ ...lists[0], id: 'pc:2', name: 'Fresh tunes' })
+        ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: lists }))
+        return
+      }
       const ok = r.engine === 'core' && r.method === 'modules' ? modules
         : r.engine === 'remote' && r.method === 'profiles' ? profiles : []
       ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
@@ -35,4 +56,31 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
     const unlink = await row.getByRole('button', { name: 'Unlink' }).boundingBox()
     expect(unlink!.x - rename!.x - rename!.width).toBeCloseTo(8, 0)
   }
+  await page.getByRole('button', { name: 'View (parent)' }).click()
+  const junior = page.getByRole('complementary', { name: 'Junior' })
+  await expect(junior).toBeVisible()
+  await expect(page).toHaveURL(/#\/addon\/remote$/)
+  const before = reads
+  await page.goto('http://127.0.0.1:18790/#/library')
+  await expect(screen).toBeHidden()
+  await page.goto('http://127.0.0.1:18790/#/remote')
+  await expect(junior).toBeVisible()
+  expect(reads).toBe(before)
+  await page.locator('button.row').filter({ hasText: 'Dad' }).click()
+  await page.getByRole('button', { name: 'Change name', exact: true }).click()
+  await page.locator('#rn-name').fill('Papa')
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('Changes pending', { exact: false })).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'Papa' })).toBeVisible()
+  await expect(page.getByText('Changes saved', { exact: false })).toBeVisible()
+  expect(attempts).toBe(1)
+  await page.getByRole('button', { name: 'Change name', exact: true }).click()
+  await page.locator('#rn-name').fill('Blocked')
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('Changes failed. Device unlinked.')).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'Papa' })).toBeVisible()
+  await page.goto('http://127.0.0.1:18790/#/library/playlists')
+  await expect(page.getByText('Saved tunes', { exact: true })).toBeVisible()
+  const fresh = page.locator('li').filter({ hasText: 'Fresh tunes' })
+  await expect(fresh.getByText('New', { exact: true })).toBeVisible()
 })

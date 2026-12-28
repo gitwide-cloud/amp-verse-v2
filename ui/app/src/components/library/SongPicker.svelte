@@ -3,7 +3,7 @@
   // Filters: fits the list's last song (key and tempo), a BPM range, analysed only, rating.
   // Rows can be ticked and added together, added one by one with +, or dragged onto the editor.
   import { SearchField } from '@amp/kit'
-  import { call } from '../../lib/engine'
+  import { call, listen } from '../../lib/engine'
   import { toRow, type SongRow } from '../../lib/library'
   import { bpmFits, camelotFits } from '../../lib/camelot'
   import Energy5 from './Energy5.svelte'
@@ -16,8 +16,25 @@
   } = $props()
 
   let query = $state('')
-  let pool: Row[] = $state([])
-  let total = $state(0)
+  import { libraryPreview } from '../../lib/profiles'
+  import { onMount } from 'svelte'
+  let pool = $state<Row[]>(($libraryPreview.songs as Row[]) ?? [])
+  let total = $state($libraryPreview.total ?? 0)
+  let version = 0
+  onMount(() => {
+    let first = true
+    const stop = libraryPreview.subscribe(data => {
+      if (first) { first = false; return }
+      if (!data.lists && !data.songs) { pool = []; total = 0; picked = new Set(); void load() }
+    })
+    let timer: ReturnType<typeof setTimeout>
+    const changes = listen(['library.changed'], () => {
+      if (pool.length && phase === 'ready') return
+      clearTimeout(timer)
+      timer = setTimeout(load, 500)
+    })
+    return () => { version++; clearTimeout(timer); changes(); stop() }
+  })
   let phase: 'loading' | 'ready' | 'error' = $state('loading')
   let fits = $state(false)
   let analysedOnly = $state(false)
@@ -28,12 +45,20 @@
   let picked = $state(new Set<string>())
 
   async function load() {
+    const request = ++version
+    const search = query.trim()
     phase = 'loading'
     try {
       const page = await call<{ songs: Record<string, unknown>[], total: number }>('library', 'songs', { query: query.trim() || undefined, offset: 0, limit: 400 })
+      if (request !== version || search !== query.trim()) return
       pool = page.songs.map(s => ({ ...toRow(s), rating: typeof s.rating === 'string' ? s.rating : undefined }))
       total = page.total; phase = 'ready'
-    } catch { phase = 'error' }
+      if (!search) libraryPreview.update(data => ({ ...data, songs: pool, total }))
+    } catch (e) {
+      if (request !== version) return
+      if ((e as {code?:string}).code === 'denied') { pool = []; total = 0 }
+      phase = 'error'
+    }
   }
   $effect(() => { query; const t = setTimeout(load, 200); return () => clearTimeout(t) })
 

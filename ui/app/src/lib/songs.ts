@@ -3,7 +3,7 @@ import { call } from './engine'
 import type { SongRow } from '@amp/api/library'
 
 export type SongLabel = Pick<SongRow, 'id' | 'title' | 'artist'>
-const missing = (id: string): SongInfo => ({ id, title: 'Missing song', artist: 'Not in the library any more', missing: true })
+const missing = (id: string): SongInfo => ({ id, title: 'Song unavailable', artist: 'No match in this device’s catalog', missing: true })
 
 export interface SongInfo { id: string, title: string, artist: string, missing?: boolean }
 const cache = new Map<string, Promise<SongInfo>>()

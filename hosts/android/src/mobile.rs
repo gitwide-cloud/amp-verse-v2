@@ -36,6 +36,18 @@ pub async fn request_music_cleanup(
         .map_err(|_| "Could not open Android’s removal confirmation.".into())
 }
 #[tauri::command]
+pub async fn profile_notice(window: tauri::WebviewWindow, message: String) -> bool {
+    if window.label() != "main" {
+        return false;
+    }
+    window
+        .state::<PluginHandle<Wry>>()
+        .run_mobile_plugin_async::<bool>("profileNotice", json!({"message":message}))
+        .await
+        .unwrap_or(false)
+}
+
+#[tauri::command]
 pub async fn request_media_permission(app: AppHandle) -> String {
     app.state::<PluginHandle<Wry>>()
         .run_mobile_plugin_async::<String>("mediaPermission", json!({}))

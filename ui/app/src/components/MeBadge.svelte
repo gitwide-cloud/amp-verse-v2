@@ -1,17 +1,9 @@
 <script lang="ts">
   // The profile circle at the top right of the issue 360 mockups: this device's profile, its colour
   // and first letter (or emoji). Hidden when Remote isn't installed or no profile is linked.
-  import { call } from '../lib/engine'
-  interface Avatar { kind: 'letter' | 'emoji' | 'image', emoji?: string, url?: string }
-  interface Profile { name: string, color?: string, avatar?: Avatar, me?: boolean, this_device?: boolean }
+  import { roster } from '../lib/profiles'
   let { size = 32, withName = false }: { size?: number, withName?: boolean } = $props()
-  let me = $state<Profile | null>(null)
-  $effect(() => {
-    call<Profile[] | { profiles: Profile[] }>('remote', 'profiles').then(r => {
-      const list = Array.isArray(r) ? r : r.profiles
-      me = list.find(p => p.this_device) ?? list.find(p => p.me) ?? null
-    }).catch(() => { me = null })
-  })
+  const me = $derived($roster.rows?.find(p => p.this_device || p.me) ?? null)
   const letter = $derived(me ? (me.avatar?.kind === 'emoji' && me.avatar.emoji ? me.avatar.emoji : (me.name.trim()[0] ?? '?').toUpperCase()) : '')
 </script>
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { profileNotice } from './lib/profiles'
   import CastButton from './components/CastButton.svelte'
   // The app shell: side menu, the current screen on the stage, and the player bar.
   // On phones the menu collapses behind the logo and drops down from the top.
@@ -126,6 +127,13 @@
   })
 </script>
 
+{#if $profileNotice}
+  <div class="profile-notice" role="status">
+    {$profileNotice}
+    <button class="amp-btn small" aria-label="Dismiss profile update" onclick={() => profileNotice.set('')}>×</button>
+  </div>
+{/if}
+
 <svelte:window
   onhashchange={() => { const p = parse(); route = p.route; tab = p.tab; addon = p.addon; menuOpen = false }}
   onkeydown={e => { if (e.key === 'Escape' && menuOpen) menuOpen = false }}
@@ -233,6 +241,7 @@
 </div>
 
 <style>
+  .profile-notice { position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 12px; max-width: min(380px, 90vw); padding: 10px; z-index: 9999; background: var(--amp-bg); border: 1px solid var(--amp-border); border-radius: 10px; }
   .app.messenger { height: 100dvh; min-height: 0; box-sizing: border-box; }
   .messenger .shell { min-height: 0; flex-wrap: nowrap; }
   .messenger .main, .messenger .main > :global(.stage) { min-height: 0; flex: 1 1 0; }

@@ -29,16 +29,25 @@
   let note = $state('')
   let busy: string | null = $state(null)
 
-  onMount(async () => {
-    try {
-      const got = await call<Profile[] | { profiles: Profile[] }>('remote', 'profiles')
-      const profiles = Array.isArray(got) ? got : got?.profiles ?? []
+  import { roster, refreshProfiles } from '../lib/profiles'
+  let added = $state(new Set<string>())
+  onMount(() => {
+    const stop = roster.subscribe(snapshot => {
+      const profiles = snapshot.rows ?? []
+      const previous = own?.id
       own = profiles.find(p => p.this_device || p.me)
       people = profiles.filter(p => !(p.this_device || p.me))
-      if (own && location !== 'local') void show(own)
-      if (own) void call<{ name?: string, paired?: boolean }>('server', 'remote_status')
-        .then(s => { if (s?.paired && s.name) serverName = s.name }).catch(() => {})
-    } catch { people = [] }
+      if (!snapshot.rows || own?.id !== previous || (open && !profiles.some(p => p.id === open?.id))) {
+        ticket++
+        open = null
+        items = []
+        serverName = 'Server backups'
+        if (own && location !== 'local') void show(own)
+        if (own) void call<{ name?: string, paired?: boolean }>('server', 'remote_status')
+          .then(s => { if (s?.paired && s.name) serverName = s.name }).catch(() => {})
+      } else if (open && !loading && !snapshot.error) void show(open, true)
+    })
+    return () => { ticket++; stop() }
   })
 
   const letter = (p: Profile) => p.avatar?.kind === 'emoji' && p.avatar.emoji ? p.avatar.emoji : (p.name.trim()[0] ?? '?').toUpperCase()
@@ -51,16 +60,29 @@
     open = null
     if (value !== 'local' && own) void show(own)
   }
-  async function show(p: Profile) {
+  async function show(p: Profile, refresh = false) {
     const current = ++ticket
-    if (open?.id === p.id) { open = null; return }
-    open = p; items = []; note = ''; loading = true
+    if (!refresh && open?.id === p.id) { open = null; return }
+    if (!refresh) { items = []; added = new Set() }
+    open = p; note = ''; loading = true
     try {
-      const result = await call<Item[]>('playlists', 'list', { as_profile: p.id })
+      for (const fresh of refresh ? [true] : [false, true]) {
+        const result = await call<Item[]>('remote', 'share_items', { from_profile: p.id, refresh: fresh })
+        if (current !== ticket) return
+        const lists = result.filter(i => i.kind === 'playlist' || i.kind === 'crate')
+        if (fresh) {
+          const old = new Map(items.map(i => [i.id, i]))
+          added = new Set(lists.filter(i => added.has(i.id) || old.get(i.id)?.name !== i.name || old.get(i.id)?.count !== i.count).map(i => i.id))
+        }
+        items = lists
+      }
+    } catch (e) {
       if (current !== ticket) return
-      items = result
+      if (e instanceof EngineError && e.code === 'denied') {
+        items = []
+        note = p.name + ' keeps their lists private.'
+      } else note = 'Could not refresh lists. ' + (e as Error).message
     }
-    catch (e) { if (current !== ticket) return; note = e instanceof EngineError && e.code === 'denied' ? `${p.name} keeps their lists private.` : 'Couldn\'t load their lists.' }
     loading = false
     onopened?.()
   }
@@ -105,6 +127,7 @@
   }
 </script>
 
+{#if $roster.error && !$roster.missing}<button class="amp-btn small" onclick={() => refreshProfiles(true)}>Retry profiles</button>{/if}
 {#if own}
   <div class="row" role="group" aria-label="Playlist location">
     <Chip selected={location === 'all'} onclick={() => choose('all')}>All devices</Chip>
@@ -134,13 +157,13 @@
     {#if open}
       <div class="theirs" aria-live="polite">
         <div class="head">{open.name}'s lists{open.why === 'parent' ? " · you're a parent" : ''}</div>
-        {#if loading}<p class="dim">Loading…</p>
+        {#if loading && !items.length}<p class="dim">Loading…</p>
         {:else if note}<p class="dim">{note}</p>
         {:else if !visible.length}<p class="dim">{backups ? 'No matching backed-up playlists.' : 'Nothing shared yet.'}</p>{/if}
         <ul>
           {#each visible as i (i.kind + i.id)}
             <li>
-              {#if unlisted(i)}
+              {#if added.has(i.id)}<b>New</b>{/if}{#if unlisted(i)}
                 <span class="mark u" aria-label="Unlisted">U</span><span class="nm">{i.name}</span>
                 {#if requested(i)}<span class="dim">Requested</span>
                 {:else}<button class="amp-btn small warn" disabled={busy === i.id} onclick={() => request(i)}>Request</button>{/if}

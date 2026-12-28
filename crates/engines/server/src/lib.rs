@@ -112,7 +112,7 @@ fn away_method(packet: &Value) -> bool {
         ) => true,
         Some("profile_call") => matches!(
             packet["params"]["method"].as_str(),
-            Some("profiles" | "share_items")
+            Some("profiles" | "share_items" | "profile_rename")
         ),
         _ => false,
     }
@@ -1288,6 +1288,24 @@ impl Server {
             if !matches!(r.origin, Origin::LocalUi) {
                 return Err(denied());
             }
+            if let (Some(owner), Some(key), Some(start), Some(limit)) = (
+                p["owner"].as_str(), p["id"].as_str(),
+                p["offset"].as_u64().filter(|n| *n <= 100000),
+                p["limit"].as_u64().filter(|n| (1..=200).contains(n)),
+            ) {
+                let summaries = self.dj_sources(ctx, &json!({}))?;
+                if !summaries.as_array().is_some_and(|a| {
+                    a.iter().any(|v| v["owner"] == owner && v["id"] == key)
+                }) {
+                    return Err(denied());
+                }
+                let (device, id) = key.split_once(':').ok_or_else(bad)?;
+                let first = self.playlist_page(ctx, json!({"device":device,"id":id,"from_profile":owner,"offset":0,"limit":200})).await?;
+                let end = (start + limit).min(first["total"].as_u64().ok_or_else(failed)?);
+                for offset in ((start / 200 * 200).max(200)..end).step_by(200) {
+                    self.playlist_page(ctx, json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200})).await?;
+                }
+            }
             return self.dj_sources(ctx, &p);
         }
         if m == "icq" {
@@ -1409,10 +1427,7 @@ impl Server {
             if self.host {
                 return self.device_playlists(ctx, None, &p).await;
             }
-            let mut result = match self.mirrored(ctx, m, &p) {
-                Some(v) => v,
-                None => self.send(ctx, m, p).await?,
-            };
+            let mut result = self.playlist_page(ctx, p).await?;
             let peer = self.peer.as_ref().ok_or_else(denied)?;
             use sha2::{Digest, Sha256};
             result["source"] = json!(format!("{:x}", Sha256::digest(peer.certificate.as_bytes())));
@@ -1431,9 +1446,20 @@ impl Server {
             if !lan(peer.address.ip()) {
                 return Err(denied());
             }
-            if let Some(reply) = self.mirrored(ctx, m, &p) {
+            let cached = self.mirrored(ctx, m, &p);
+            if matches!(p["method"].as_str(), Some("profiles" | "share_items"))
+                && self.mirror.scope.is_some()
+                && (p["params"]["refresh"] == true || cached.is_none())
+            {
+                return Ok(json!({"reply":self.checkout_summary(ctx, &p, cached).await?}));
+            }
+            if let Some(reply) = cached {
                 return Ok(json!({"reply":reply}));
             }
+            let read_only = matches!(
+                p["method"].as_str(),
+                Some("profiles" | "requests" | "borders" | "share_items" | "share_grants")
+            );
             let relink = matches!(
                 p["method"].as_str(),
                 Some("profile_link" | "profile_unlink" | "profile_create")
@@ -1456,7 +1482,7 @@ impl Server {
                 cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
                 ctx.settings().set(cfg)?;
                 self.attach_catalog(ctx, false);
-            } else if !relink {
+            } else if !relink && !read_only {
                 self.refresh_metadata(ctx, false);
             }
             return Ok(json!({"reply":reply}));
@@ -2101,6 +2127,7 @@ impl Engine for Server {
                 "server.access_request".into(),
                 "server.access".into(),
                 "server.web_status".into(),
+                "server.summary_changed".into(),
                 "server.keys_changed".into(),
                 "server.upload_progress".into(),
             ],

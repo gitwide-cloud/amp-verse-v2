@@ -1083,6 +1083,13 @@ mod tests {
         .unwrap();
         assert_eq!(send("new", "profiles", json!({})).unwrap()[0]["me"], true);
         send("new", "handshake", json!({})).unwrap();
+        let change = json!({"profile":kid,"name":"Junior"});
+        assert!(send("other", "profile_rename", change.clone()).is_err());
+        send("new", "profile_rename", change).unwrap();
+        assert_eq!(
+            send("phone", "profiles", json!({})).unwrap()[0]["name"],
+            "Junior"
+        );
         let rename = |name: &str| json!({"device":"new","name":name});
         assert!(send("phone", "device_rename", rename("  ")).is_err());
         assert!(send("other", "device_rename", rename("Wrong")).is_err());

@@ -25,7 +25,19 @@
 
   let playlistLocation = $state('all')
   const showLocal = $derived(playlistLocation === 'all' || playlistLocation === 'local')
-  let lists: Summary[] = $state([])
+  import { libraryPreview } from '../lib/profiles'
+  let lists: Summary[] = $state(($libraryPreview.lists as Summary[]) ?? [])
+  let added = $state(new Set<string>())
+  let listVersion = 0
+  let retry: ReturnType<typeof setTimeout>
+  onMount(() => {
+    let first = true
+    const stop = libraryPreview.subscribe(data => {
+      if (first) { first = false; return }
+      if (!data.lists && !data.songs) { lists = []; selectedId = null; added = new Set(); void loadLists() }
+    })
+    return () => { listVersion++; clearTimeout(retry); stop() }
+  })
   let { crates = false }: { crates?: boolean } = $props()
   let query = $state('')
   let selectedId: string | null = $state(null)
@@ -70,13 +82,28 @@
   const slow = (e: unknown) => /timed out|busy/i.test((e as Error)?.message ?? '')
   let listTries = 0
   async function loadLists() {
+    clearTimeout(retry)
+    const version = ++listVersion
+    const search = query.trim()
     try {
-      lists = await call<Summary[]>('playlists', 'list', query.trim() ? { query: query.trim() } : {})
+      const result = await call<Summary[]>('playlists', 'list', search ? { query: search } : {})
+      if (version !== listVersion || search !== query.trim()) return
+      if (!search) {
+        const previous = $libraryPreview.lists as Summary[] | undefined
+        if (previous) {
+          const old = new Map(previous.map(l => [l.id, l]))
+          added = new Set(result.filter(l => added.has(l.id) || JSON.stringify(old.get(l.id)) !== JSON.stringify(l)).map(l => l.id))
+        }
+        libraryPreview.update(data => ({ ...data, lists: result }))
+      }
+      lists = result
       status = 'ready'; listTries = 0
       if (!selectedId || !visibleLists.some(l => l.id === selectedId)) selectedId = (visibleLists.find(l => !isDemo(l)) ?? visibleLists[0])?.id ?? null
     } catch (e) {
+      if (version !== listVersion) return
+      if (e instanceof EngineError && e.code === 'denied') lists = []
       if (e instanceof EngineError && e.missing) status = 'missing'
-      else if (slow(e) && listTries++ < 3) { status = 'slow'; setTimeout(loadLists, 3000) }
+      else if (slow(e) && listTries++ < 3) { status = 'slow'; retry = setTimeout(loadLists, 3000) }
       else { status = 'error'; problem = slow(e) ? 'Playlists are taking too long. The library may still be scanning.' : (e as Error).message }
     }
   }
@@ -113,6 +140,28 @@
     }
   }
 
+  let matching = $state(false)
+  async function matchRows() {
+    if (matching || !details) return
+    const version = ticket
+    const ids = rows.filter(row => row.missing).map(row => row.id)
+    if (!ids.length) return
+    matching = true
+    try {
+      const found = new Map((await songInfos(ids)).map(row => [row.id, row]))
+      if (ticket === version) rows = rows.map(row => found.get(row.id) ?? row)
+    } catch (e) {
+      if (ticket === version) note = (e as Error).message
+    } finally { matching = false }
+  }
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const stop = listen(['library.changed'], () => {
+      clearTimeout(timer)
+      timer = setTimeout(matchRows, 500)
+    })
+    return () => { clearTimeout(timer); stop() }
+  })
   $effect(() => { void edits.revision; void loadDetails(selectedId) })
   $effect(() => { query; const t = setTimeout(loadLists, 200); return () => clearTimeout(t) })
   onMount(() => listen(['playlists.changed', 'playlists.update_available', 'playlists.suggestions_available'], a => {
@@ -201,8 +250,12 @@
     const songs = e.dataTransfer?.getData('application/x-amp-songs')
     if (songs) void addSongs(JSON.parse(songs))
   }
-  let backup: { state?: string, verified?: number, at?: number | null } | null = $state(null)
-  onMount(() => { call<typeof backup>('library', 'backup_status', {}).then(b => (backup = b)).catch(() => {}) })
+  interface Backup { state?: string, verified?: number, pending?: number, playlists?: number, id?: string }
+  let backup = $state<Backup | null>(null)
+  onMount(() => {
+    void call<Backup>('library', 'backup_status').then(b => { backup ??= b }).catch(() => {})
+    return listen(['library.backup'], a => { backup = a.data as Backup })
+  })
   const sendToDj = () => act(async () => {
     if (!selected) return
     await dj.openManual(selected)
@@ -240,6 +293,7 @@
   // The sample station the library starts with. Opening it asks for a real name or removes it.
   const isDemo = (l: { id: string, name: string }) => (l.id === 'demo' || l.id.endsWith(':smart:demo')) && l.name === 'Demo'
   function pick(l: { id: string, name: string }) {
+    added = new Set([...added].filter(id => id !== l.id))
     selectedId = l.id
     if (isDemo(l)) { nameField = ''; note = ''; dialog = 'demo' }
   }
@@ -398,7 +452,7 @@
       {#each visibleLists as l (l.id)}
         <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => pick(l)}>
           <SongArt id={l.id} title={l.name} size={44} />
-          <span class="name">{l.name}</span>{#if kindOf(l) === 'smart'}<span class="tag smart">Station</span>{:else if /^likes?$/i.test(l.name)}<span class="tag like">♥</span>{/if}
+          <span class="name">{l.name}</span>{#if added.has(l.id)}<span class="tag">New</span>{/if}{#if kindOf(l) === 'smart'}<span class="tag smart">Station</span>{:else if /^likes?$/i.test(l.name)}<span class="tag like">♥</span>{/if}
         </button>
         {#if l.id === selectedId}
           <div class="phone-actions">
@@ -415,11 +469,11 @@
     </ul>
     {/if}
     <PeopleLists bind:location={playlistLocation} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')} />
-    {#if backup?.state}
-      {@const good = backup.state === 'up_to_date' || backup.state === 'done' || backup.state === 'ok'}
+    {#if backup?.state && (backup.id || backup.verified || backup.pending || backup.playlists)}
+      {@const good = backup.state === 'complete' || backup.state === 'up_to_date' || backup.state === 'done' || backup.state === 'ok'}
       <div class="backup" class:good role="status">
         <span class="dot" aria-hidden="true">{good ? '✓' : '…'}</span>
-        <span><b>{good ? 'Backup up to date' : backup.state === 'waiting_for_server' ? 'Backup waiting for the server' : 'Backing up'}</b>
+        <span><b>{good ? 'Backup up to date' : backup.state === 'uploading' ? 'Backing up' : backup.state === 'analyzing' ? 'Server analysing songs' : backup.state === 'checking' ? 'Checking backups' : 'Backup waiting for the server'}</b>
           {#if backup.verified}<small>{backup.verified.toLocaleString()} songs saved</small>{/if}</span>
       </div>
     {/if}
@@ -449,6 +503,9 @@
         <span class="wide-energy"><MenuButton label="Playlist options" title={selected.name} items={listActions} size={36} tone="ghost" /></span>
         {#if details && editable}<span class="autosave">Edits save automatically.</span>{/if}
       </div>
+      {#if rows.some(row => row.missing)}
+        <button class="amp-btn small" disabled={matching} onclick={matchRows}>{matching ? 'Checking catalog…' : 'Retry unmatched songs'}</button>
+      {/if}
       {#if note}<p class="amp-help" role="status">{note}{#if !details} <button class="link" onclick={() => loadDetails(selectedId)}>Try again</button>{/if}</p>{/if}
       {#if kind === 'smart' && details?.update_available}
         <div class="banner" role="status"><span><b>{details.update_available} new {details.update_available === 1 ? 'song fits' : 'songs fit'}</b> this station.</span>

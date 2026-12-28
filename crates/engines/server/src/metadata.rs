@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 #[derive(Default)]
 pub(super) struct Mirror {
     pub(super) scope: Option<String>,
+    pulls: std::collections::HashMap<String, tokio::task::JoinHandle<()>>,
     job: Option<tokio::task::JoinHandle<()>>,
     sources: Option<tokio::task::JoinHandle<Outcome>>,
 }
@@ -24,6 +25,7 @@ impl Drop for Mirror {
 fn db(dir: &std::path::Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(dir.join("metadata.sqlite3"))?;
     db.execute_batch("PRAGMA secure_delete=ON;
+        CREATE TABLE IF NOT EXISTS recent_lists(scope TEXT,owner TEXT,list TEXT,used INTEGER,PRIMARY KEY(scope,owner,list));
         CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS catalog(scope TEXT,query TEXT,data TEXT NOT NULL,PRIMARY KEY(scope,query));")?;
     Ok(db)
@@ -204,6 +206,8 @@ impl Fetch {
             .get("profile_call", json!({"method":"profiles","params":{}}))
             .await?;
         self.podcast(Value::Null).await?;
+        let recent =
+            recent_lists(&self.ctx.data_dir(), &self.scope, now()).map_err(|_| failed())?;
         for profile in profiles.as_array().ok_or_else(failed)? {
             let owner = profile["id"].as_str().ok_or_else(failed)?;
             if profile["can_view"] == true && profile["me"] != true {
@@ -228,6 +232,9 @@ impl Fetch {
                 let Some((device, id)) = item["id"].as_str().and_then(|s| s.split_once(':')) else {
                     continue;
                 };
+                if !recent.contains(&(owner.to_owned(), format!("{device}:{id}"))) {
+                    continue;
+                }
                 let mut offset = 0;
                 let mut stamp = None;
                 loop {
@@ -265,6 +272,34 @@ impl Fetch {
         }
         Ok(())
     }
+}
+
+fn recent_lists(
+    dir: &std::path::Path,
+    scope: &str,
+    time: u64,
+) -> rusqlite::Result<std::collections::HashSet<(String, String)>> {
+    let conn = db(dir)?;
+    conn.execute(
+        "DELETE FROM recent_lists WHERE scope=? AND used<=?",
+        params![scope, time.saturating_sub(7 * 86400)],
+    )?;
+    let mut stmt = conn.prepare("SELECT owner,list FROM recent_lists WHERE scope=?")?;
+    stmt.query_map([scope], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
+fn save_summary(
+    dir: &std::path::Path,
+    scope: &str,
+    key: &str,
+    rows: &Value,
+) -> rusqlite::Result<()> {
+    db(dir)?.execute(
+        "INSERT INTO catalog VALUES(?,?,?) ON CONFLICT(scope,query) DO UPDATE SET data=excluded.data WHERE data<>excluded.data",
+        params![scope, key, rows.to_string()],
+    )?;
+    Ok(())
 }
 
 fn publish(
@@ -487,7 +522,10 @@ impl Server {
                     continue;
                 }
                 let mut page = |start: usize| cached(json!(["page", owner, device, id, start]));
-                let first = page(0)?;
+                let mut first = page(0)?;
+                if first.is_null() && list {
+                    first = json!({"device":device,"id":id,"kind":share["kind"],"total":share["count"].as_u64().unwrap_or(0)});
+                }
                 if first["device"] != device
                     || first["id"] != id
                     || !matches!(first["kind"].as_str(), Some("playlist" | "crate" | "smart"))
@@ -565,6 +603,113 @@ impl Server {
         }
     }
 
+    // Refresh only the requested summary without waiting for track pages or books.
+    pub(super) async fn checkout_summary(
+        &mut self,
+        ctx: &Ctx,
+        p: &Value,
+        cached: Option<Value>,
+    ) -> Result<Value> {
+        let key = query("profile_call", p).ok_or_else(bad)?;
+        let request =
+            json!({"method":p["method"],"params":{"from_profile":p["params"]["from_profile"]}});
+        let mut task = Fetch {
+            ctx: ctx.clone(),
+            peer: self.peer.clone().ok_or_else(denied)?,
+            key: self.key.clone().ok_or_else(denied)?,
+            scope: self.mirror.scope.clone().ok_or_else(denied)?,
+            generation: Arc::downgrade(&self.catalog_generation),
+            rows: Default::default(),
+        };
+        self.mirror.pulls.retain(|_, job| !job.is_finished());
+        let name = key.clone();
+        let ctx = ctx.clone();
+        let notify = ctx.clone();
+        let shares = p["method"] == "share_items";
+        let background = p["params"]["wait"] != true;
+        let pull = async move {
+            let result = task.get("profile_call", request).await;
+            task.generation.upgrade().ok_or_else(denied)?;
+            match result {
+                Ok(rows) if rows.is_array() => {
+                    save_summary(&ctx.data_dir(), &task.scope, &key, &rows)
+                        .map_err(|_| failed())?;
+                    Ok(rows)
+                }
+                Ok(_) => Err(bad()),
+                Err(e) => {
+                    if e.code == ErrorCode::Denied && shares {
+                        save_summary(&ctx.data_dir(), &task.scope, &key, &json!([]))
+                            .map_err(|_| failed())?;
+                    } else if e.code == ErrorCode::Denied {
+                        let _ = publish(&ctx.data_dir(), &task.scope, &Default::default());
+                    }
+                    Err(e)
+                }
+            }
+        };
+        if background {
+            let ctx = notify;
+            if !self.mirror.pulls.contains_key(&name) {
+                let old = cached.clone();
+                self.mirror.pulls.insert(
+                    name,
+                    tokio::spawn(async move {
+                        match pull.await {
+                            Ok(rows) if old.as_ref() == Some(&rows) => (),
+                            Ok(_) => ctx.announce("server.summary_changed", json!({})),
+                            Err(e) => ctx.announce(
+                                "server.summary_changed",
+                                json!({"error":e.message,"denied":e.code==ErrorCode::Denied}),
+                            ),
+                        }
+                    }),
+                );
+            }
+            return Ok(cached.unwrap_or_else(|| json!([])));
+        }
+        if let Some(job) = self.mirror.pulls.remove(&name) {
+            job.abort();
+        }
+        pull.await
+    }
+    pub(super) async fn playlist_page(&self, ctx: &Ctx, p: Value) -> Result<Value> {
+        let Some(scope) = self.mirror.scope.as_deref() else {
+            return self.send(ctx, "device_playlists", p).await;
+        };
+        let key = query("device_playlists", &p).ok_or_else(bad)?;
+        let dir = ctx.data_dir();
+        let owner = p["from_profile"].as_str().ok_or_else(bad)?;
+        let list = format!(
+            "{}:{}",
+            p["device"].as_str().ok_or_else(bad)?,
+            p["id"].as_str().ok_or_else(bad)?
+        );
+        let page = match read(&dir, scope, &key) {
+            Some(data) => data,
+            None => {
+                let data = self.send(ctx, "device_playlists", p.clone()).await?;
+                if data["device"] != p["device"]
+                    || data["id"] != p["id"]
+                    || data["song_ids"].as_array().is_none_or(|a| a.len() > 200)
+                {
+                    return Err(failed());
+                }
+                save_summary(&dir, scope, &key, &data).map_err(|_| failed())?;
+                data
+            }
+        };
+        db(&dir)
+            .and_then(|c| {
+                c.execute(
+                    "INSERT OR REPLACE INTO recent_lists VALUES(?,?,?,?)",
+                    params![scope, owner, list, now()],
+                )
+            })
+            .map_err(|_| failed())?;
+        Ok(page)
+    }
+
     pub(super) fn mirrored(&self, ctx: &Ctx, m: &str, p: &Value) -> Option<Value> {
         read(
             &ctx.data_dir(),
@@ -611,9 +756,33 @@ impl Server {
                 generation,
                 rows: Default::default(),
             };
+            // Preserve newer summary checkouts while track pages are arriving.
+            let dir = task.ctx.data_dir();
+            let scope = task.scope.clone();
+            let summaries = || -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
+                let conn = db(&dir)?;
+                let mut stmt = conn.prepare(r#"SELECT query,data FROM catalog WHERE scope=? AND (query='["profiles"]' OR query LIKE '["shares",%')"#)?;
+                stmt.query_map([&scope], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            };
+            let Ok(before) = summaries() else { return };
             let result = task.collect().await;
             if task.generation.upgrade().is_none() {
                 return;
+            }
+            if result.is_ok() {
+                let Ok(current) = summaries() else { return };
+                if before.keys().any(|k| !current.contains_key(k)) {
+                    return;
+                }
+                for (key, data) in current {
+                    if before.get(&key) != Some(&data) {
+                        let Ok(value) = serde_json::from_str(&data) else {
+                            return;
+                        };
+                        task.rows.insert(key, value);
+                    }
+                }
             }
             match result {
                 Ok(()) => {
@@ -631,6 +800,41 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn roster_checkout_keeps_other_cached_data_and_isolates_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = query("profile_call", &json!({"method":"profiles"})).unwrap();
+        publish(
+            dir.path(),
+            "one",
+            &[(String::from("songs"), json!([1]))].into(),
+        )
+        .unwrap();
+        save_summary(dir.path(), "one", &key, &json!([{"name":"Before"}])).unwrap();
+        save_summary(dir.path(), "one", &key, &json!([{"name":"After"}])).unwrap();
+        assert_eq!(read(dir.path(), "one", &key).unwrap()[0]["name"], "After");
+        assert_eq!(read(dir.path(), "one", "songs"), Some(json!([1])));
+        assert!(read(dir.path(), "two", &key).is_none());
+    }
+
+    #[test]
+    fn only_recent_details_are_refreshed() {
+        let dir = tempfile::tempdir().unwrap();
+        db(dir.path())
+            .unwrap()
+            .execute("INSERT INTO recent_lists VALUES('a','p','d:l',10)", [])
+            .unwrap();
+        assert_eq!(
+            recent_lists(dir.path(), "a", 9 + 7 * 86400).unwrap().len(),
+            1
+        );
+        assert!(
+            recent_lists(dir.path(), "a", 10 + 7 * 86400)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn dj_sources_stays_local_and_requires_active_scope_share_and_matching_pages() {
         use sha2::{Digest, Sha256};

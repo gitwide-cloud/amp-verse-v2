@@ -1929,6 +1929,9 @@ async fn internet_route_never_grants_lan_or_admin_access() {
     }
     assert!(away_method(&sync));
     assert!(away_method(
+        &json!({"method":"profile_call","params":{"method":"profile_rename"}})
+    ));
+    assert!(away_method(
         &json!({"method":"profile_call","params":{"method":"share_items"}})
     ));
     assert!(!lan(IROH_PEER.ip()));

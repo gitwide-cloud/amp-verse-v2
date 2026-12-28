@@ -716,6 +716,26 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun profileNotice(invoke: Invoke) {
+        val manager = activity.getSystemService(android.app.NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return invoke.resolveObject(false)
+        val channel = "profiles"
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(android.app.NotificationChannel(
+                channel, "Profile changes", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        val message = invoke.getArgs().getString("message").take(256)
+        val notice = androidx.core.app.NotificationCompat.Builder(activity, channel)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("AMP Verse · Profile")
+            .setContentText(message)
+            .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(message))
+            .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PRIVATE)
+            .build()
+        invoke.resolveObject(runCatching { manager.notify(6201, notice) }.isSuccess)
+    }
+
+    @Command
     fun mediaEvent(invoke: Invoke) {
         val args=invoke.getArgs()
         val topic=args.getString("topic")

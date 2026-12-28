@@ -3,28 +3,14 @@
   // Remote › Profiles (issue 301, "AMP Verse Remote mockup"). One profile per person: progress, lists and
   // notes follow the person to every device they link. Parental controls and ratings appear only where the
   // server says this caller may manage them (the server's own admin view); the server enforces it either way.
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { Dialog, HoldButton } from '@amp/kit'
   import { call } from '../../lib/engine'
 
-  type Visibility = 'public' | 'unlisted' | 'private'
-  type Rating = 'all' | 'teen' | 'explicit' | 'adult'
-  interface Device { id: string, name: string, kind?: string, last_seen?: number, this?: boolean }
-  interface Avatar { kind: 'letter' | 'emoji' | 'image', emoji?: string, url?: string }
-  interface Profile {
-    id: string, name: string, color?: string, avatar?: Avatar, visibility: Visibility, devices: Device[],
-    me?: boolean, role?: 'admin' | 'user', child?: boolean, parents?: string[], max_rating?: Rating,
-    allow_unrated?: boolean, has_password?: boolean, can_view?: boolean, why?: string | null,
-    manage?: boolean, this_device?: boolean,
-    // Changes the server has accepted but not applied yet (role, child, parents, limits).
-    pending?: Partial<{ role: 'admin' | 'user', child: boolean, parents: string[], max_rating: Rating, allow_unrated: boolean }> | null, can_bypass?: boolean
-    needs_approval?: boolean
-    link_status?: 'pending' | 'approved'
-    link_requests?: { request: string, name: string, expires: number }[]
-  }
+  import { roster, refreshProfiles, queueProfile, type ProfileEdit, profilePanel, type Profile, type Visibility, type Rating, type Device } from '../../lib/profiles'
   interface Request { request: string, from_profile: string, from_name?: string, kind: string, name: string }
 
-  let expanded = $state(false)
+  let expanded = $state(profilePanel.expanded)
   let { say, controls, access }: { controls: import('svelte').Snippet, access: import('svelte').Snippet, say?: (text: string) => void } = $props()
 
   let phase: 'loading' | 'ready' | 'missing' = $state('loading')
@@ -57,33 +43,40 @@
   const initial = (p: Profile) => p.avatar?.kind === 'emoji' && p.avatar.emoji ? p.avatar.emoji : (p.name.trim()[0] ?? '?').toUpperCase()
 
   let loadFailed = $state(false)
-  async function load() {
+  let requestVersion = 0
+  async function loadRequests() {
+    const version = ++requestVersion
     try {
-      const got = await call<Profile[] | { profiles: Profile[] }>('remote', 'profiles')
-      profiles = Array.isArray(got) ? got : got?.profiles ?? []
-      if (loadFailed) note = ''
-      loadFailed = false
-      try { requests = await call<Request[]>('remote', 'requests', { status: 'pending' }) } catch { requests = [] }
-      phase = 'ready'
-    } catch (e) {
-      // Older servers have no profiles yet: say nothing and leave Remote as it was.
-      const why = String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, '')
-      phase = /unknown method|no such method|not implemented/i.test(why) ? 'missing' : 'ready'
-      if (phase === 'ready') { loadFailed = true; note = `Couldn't load profiles: ${why || 'no answer from the server'}.` }
-    }
+      const next = await call<Request[]>('remote', 'requests', { status: 'pending' })
+      if (version === requestVersion) requests = next
+    } catch { if (version === requestVersion) requests = [] }
   }
   onMount(() => {
-    let loading = false
-    async function refresh() {
-      if (loading || busy || document.hidden || dialog) return
-      loading = true
-      try { await load() } finally { loading = false }
-    }
-    void refresh()
-    const timer = setInterval(refresh, 15000)
-    return () => clearInterval(timer)
+    const stop = roster.subscribe(snapshot => {
+      const selected = profiles.find(p => p.id === open)
+      const editing = selected && dirty(selected)
+      const previous = profiles.find(p => p.me || p.this_device)?.id
+      profiles = snapshot.rows ?? []
+      const current = profiles.find(p => p.me || p.this_device)
+      if (!snapshot.rows || previous !== current?.id) {
+        requests = []
+        requestVersion++
+        open = null
+        dialog = null
+        passwordField = ''
+        draft = null
+      }
+      const next = profiles.find(p => p.id === open)
+      if (next && !editing) draft = draftOf(next)
+      if (!next && profiles.length) toggleOpen(profiles.find(p => p.id === profilePanel.selected) ?? current ?? profiles[0])
+      phase = snapshot.missing ? 'missing' : snapshot.rows || snapshot.error ? 'ready' : 'loading'
+      if (loadFailed) note = ''
+      loadFailed = !!snapshot.error
+      if (snapshot.error) note = snapshot.rows ? 'Showing saved profiles. Refresh failed. ' + snapshot.error : 'Couldn’t load profiles. ' + snapshot.error
+      if (snapshot.rows && !snapshot.error && !document.hidden && !dialog) void loadRequests()
+    })
+    return () => { requestVersion++; stop() }
   })
-
   function answerLink(p: Profile, request: string, allow: boolean) {
     return act(() => call('remote', 'profile_answer_link', { profile: p.id, request, allow }),
       allow ? 'Approved. Tap Sync on the new device to finish.' : 'Link denied.')
@@ -91,7 +84,7 @@
 
   async function act(fn: () => Promise<unknown>, done?: string) {
     busy = true; note = ''
-    try { await fn(); if (done) say?.(done); await load(); return true }
+    try { await fn(); if (done) say?.(done); await refreshProfiles(true); return true }
     catch (e) { note = String(e).replace(/^Error:\s*/, '') || 'That didn\'t work.'; return false }
     finally { busy = false }
   }
@@ -103,9 +96,13 @@
   async function saveName() {
     const name = nameField.trim(); if (!name || !renaming) return
     const { profile, device } = renaming
-    const ok = device
-      ? await act(() => call('remote', 'device_rename', { device: device.id, name }), `Renamed to ${name}.`)
-      : await act(() => call('remote', 'profile_rename', { profile: profile.id, name }), `Profile renamed to ${name}.`)
+    if (!device) {
+      dialog = null
+      renaming = null
+      void queueProfile(profile.id, [['profile_rename', { name }]])
+      return
+    }
+    const ok = await act(() => call('remote', 'device_rename', { device: device.id, name }), `Renamed to ${name}.`)
     if (ok) { dialog = null; renaming = null }
     else if (device && /unknown|not found|not implemented/i.test(note)) note = 'Renaming devices arrives with the next server update.'
   }
@@ -140,9 +137,9 @@
     const p = { ...p0, ...(p0.pending ?? {}) }
     return { visibility: p.visibility, child: !!p.child, parents: [...(p.parents ?? [])], max_rating: p.max_rating ?? 'adult', allow_unrated: !!p.allow_unrated, role: p.role ?? 'user' }
   }
-  function toggleOpen(p: Profile) { open = p.id; draft = draftOf(p); savedNote = '' }
+  function toggleOpen(p: Profile) { profilePanel.selected = open = p.id; draft = draftOf(p); savedNote = '' }
   // Issue 360: the detail panel always shows someone; this device's profile first.
-  $effect(() => { if (!open && profiles.length) toggleOpen(profiles.find(p => p.this_device || p.me) ?? profiles[0]) })
+
   const same = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x))
   function changes(p: Profile, d: Draft) {
     const was = draftOf(p)
@@ -156,15 +153,17 @@
   const dirty = (p: Profile) => !!draft && Object.values(changes(p, draft)).some(Boolean)
   async function save(p: Profile) {
     if (!draft) return
-    const d = draft, c = changes(p, d)
-    savedNote = ''
-    const ok = await act(async () => {
-      if (c.visibility) await call('remote', 'profile_set_visibility', { profile: p.id, visibility: d.visibility })
-      if (c.parents) await call('remote', 'profile_set_parents', { profile: p.id, parents: d.child ? d.parents : [], child: d.child })
-      if (c.limits) await call('remote', 'profile_set_limits', { profile: p.id, max_rating: d.max_rating, allow_unrated: d.allow_unrated })
-      if (c.role) await call('remote', 'profile_set_role', { profile: p.id, role: d.role })
-    })
-    if (ok) { const fresh = profiles.find(x => x.id === p.id); if (fresh) draft = draftOf(fresh); savedNote = 'Saved ✓' }
+    const d = $state.snapshot(draft), c = changes(p, d)
+    const edits: ProfileEdit[] = []
+    if (c.visibility) edits.push(['profile_set_visibility', { visibility: d.visibility }])
+    if (c.parents) edits.push(['profile_set_parents', { parents: d.child ? d.parents : [], child: d.child }])
+    if (c.limits) edits.push(['profile_set_limits', { max_rating: d.max_rating, allow_unrated: d.allow_unrated }])
+    if (c.role) edits.push(['profile_set_role', { role: d.role }])
+    busy = true
+    savedNote = 'Changes pending'
+    const ok = await queueProfile(p.id, edits)
+    busy = false
+    if (open === p.id) savedNote = ok ? 'Changes saved' : ''
   }
   const setVisibility = (p: Profile, visibility: Visibility) => act(() => call('remote', 'profile_set_visibility', { profile: p.id, visibility }))
   const setLimits = (p: Profile, max_rating: Rating, allow_unrated: boolean) => act(() => call('remote', 'profile_set_limits', { profile: p.id, max_rating, allow_unrated }))
@@ -177,7 +176,13 @@
   const unlink = (p: Profile, d: Device) => act(() => call('remote', 'profile_unlink', { device: d.id }), `${d.name} unlinked from ${p.name}.`)
   const resetPassword = (p: Profile) => act(() => call('remote', 'profile_reset_password', { profile: p.id }), `${p.name}'s password was reset.`)
   const remove = (p: Profile) => act(() => call('remote', 'profile_remove', { profile: p.id }), `${p.name}'s profile was removed.`)
-  const view = (p: Profile) => { location.hash = `#/library/playlists?profile=${encodeURIComponent(p.id)}` }
+  let detail = $state<HTMLElement>()
+  async function view(p: Profile) {
+    toggleOpen(p)
+    await tick()
+    detail?.focus({ preventScroll: true })
+    detail?.scrollIntoView({ block: 'nearest' })
+  }
 </script>
 
 <div class="split">
@@ -202,7 +207,7 @@
 
   <section class="panel" aria-labelledby="profiles-h">
     <div class="rhead">
-      <h2 id="profiles-h"><button class="expand" aria-label="Profiles" aria-expanded={expanded} onclick={() => expanded = !expanded}>Profiles <span aria-hidden="true">{expanded ? '▴' : '▾'}</span></button></h2><span class="meta">{profiles.length}</span>
+      <h2 id="profiles-h"><button class="expand" aria-label="Profiles" aria-expanded={expanded} onclick={() => profilePanel.expanded = expanded = !expanded}>Profiles <span aria-hidden="true">{expanded ? '▴' : '▾'}</span></button></h2><span class="meta">{profiles.length}</span>
       <span class="grow"></span>
       <button class="amp-btn small primary" onclick={() => { nameField = ''; note = ''; dialog = 'new' }}>+ New profile</button>
     </div>
@@ -271,11 +276,14 @@
   <div class="col">
     <h2>Access</h2>
     {#if phase === 'ready' && expanded}
-    {#each profiles as p (p.id)}{#if open === p.id}<aside class="panel pdetail" aria-label="{p.name}">
+    {#each profiles as p (p.id)}{#if open === p.id}<aside bind:this={detail} tabindex="-1" class="panel pdetail" aria-label="{p.name}">
             <div class="more">
               <div class="dhead" style:--pc={p.color}><span class="bigava" style:border-color={p.color} style:background={p.color}>{initial(p)}</span>
                 <div><h3 class="dname">{p.name}</h3><span class="meta">{p.child ? 'Child' : p.role === 'admin' ? 'Admin' : 'Profile'}{#if p.child && p.parents?.length} · {p.parents.map(nameOf).join(' & ')}{/if} · {p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}</span></div></div>
               <div class="block">
+                {#if p.can_view && !p.this_device && !p.me}
+                  <a class="amp-btn small" href={`#/library/playlists?profile=${encodeURIComponent(p.id)}`}>View playlists</a>
+                {/if}
                 <h3>Linked devices</h3>
                 {#each p.devices as d (d.id)}
                   <div class="dev"><span>{d.name}{#if d.this}<span class="tag current"><span aria-hidden="true">●</span> This device</span>{/if}</span>
@@ -298,7 +306,7 @@
                   {#if !p.manage}
                     <div class="savebar">
                       <button class="amp-btn primary" disabled={busy || !dirty(p)} onclick={() => save(p)}>{busy ? 'Saving…' : 'Save'}</button>
-                      {#if dirty(p)}<span class="meta">Unsaved changes</span>{:else if savedNote}<span class="ok" role="status">{savedNote}</span>{/if}
+                      {#if busy && savedNote}<span role="status">{savedNote}</span>{:else if dirty(p)}<span class="meta">Unsaved changes</span>{:else if savedNote}<span class="ok" role="status">{savedNote}</span>{/if}
                     </div>
                   {/if}
                 </div>
@@ -339,7 +347,7 @@
                   <div class="savebar">
                     <button class="amp-btn primary" disabled={busy || !dirty(p)} onclick={() => save(p)}>{busy ? 'Saving…' : 'Save'}</button>
                     <HoldButton label="Hold to remove {p.name}'s profile" done="Removed" onconfirm={() => remove(p)} />
-                    {#if dirty(p)}<span class="meta">Unsaved changes</span>{:else if savedNote}<span class="ok" role="status">{savedNote}</span>{/if}
+                    {#if busy && savedNote}<span role="status">{savedNote}</span>{:else if dirty(p)}<span class="meta">Unsaved changes</span>{:else if savedNote}<span class="ok" role="status">{savedNote}</span>{/if}
                   </div>
                 </div>
               {/if}
