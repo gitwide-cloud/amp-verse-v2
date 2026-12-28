@@ -2726,3 +2726,25 @@ async fn watched_auto_download_queues_only_the_new_song() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].params["ids"], json!([song["id"]]));
 }
+
+#[tokio::test]
+async fn source_relinks_only_unique_provider_ids() {
+    let profile = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::write(root.join("song_Lt2wjJlP2N4.wav"), tone(220.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), profile.path().to_owned());
+    let mut engine = LibraryEngine::default();
+    engine.start(ctx.clone()).await.unwrap();
+    call(&mut engine, &ctx, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut engine, &ctx).await;
+    let key = data::song_registry::legacy_id("youtube https://www.youtube.com/watch?v=Lt2wjJlP2N4");
+    let rows = json!([{"key":key,"id":"old"},{"key":key,"id":"server:a:b"},{"key":key,"id":"other","alternate":true}]);
+    assert_eq!(
+        engine.source_relinks(&rows).unwrap(),
+        json!({"old":engine.index.locations[0].id})
+    );
+    engine.index.locations.push(serde_json::from_value(json!({"folder":root,"root":root,"id":"another","relative":"duplicate_Lt2wjJlP2N4.wav","size":1})).unwrap());
+    assert!(engine.source_relinks(&rows).unwrap()["old"].is_null());
+}

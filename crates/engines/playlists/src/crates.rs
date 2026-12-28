@@ -149,6 +149,20 @@ async fn expand(
     {
         songs.retain(|id| seen.insert(id.clone()));
     }
+    if c.summary.id.starts_with("crate:source-") && !songs.is_empty() {
+        let rows = ctx.settings().get()["source_lists"][&c.summary.id]["rows"].take();
+        if rows.is_array()
+            && let Ok(links) =
+                ask(ctx, "library", "source_matches", json!({"relink":rows})).await
+            && let Some(links) = links.as_object()
+        {
+            for song in &mut songs {
+                if let Some(new) = links.get(song.as_str()).and_then(Value::as_str) {
+                    *song = new.to_owned();
+                }
+            }
+        }
+    }
     if let Some(public) = audience {
         let allowed = project(ctx, public, &[&c.summary.id], &songs).await?;
         if allowed.lists.is_empty() {

@@ -238,8 +238,11 @@
 {#if player.loadingList || player.buffering}
   <div class="loading-list" role="status">{player.loadingList ? 'Loading playlist and buffering audio…' : 'Buffering music…'} <progress aria-label="Buffering audio"></progress></div>
 {/if}
-<MixDialog open={dj.warming || dj.ready} title={dj.ready ? 'DJ is ready' : 'DJ warming up…'} onclose={() => void dj.finishWarmup(false)}>
-  {#if dj.ready}
+<MixDialog open={dj.warming || dj.ready || !!dj.retryWarmup} title={dj.retryWarmup ? 'DJ AI timed out' : dj.ready ? 'DJ is ready' : 'DJ warming up…'} onclose={() => void dj.finishWarmup(false)}>
+  {#if dj.retryWarmup}
+    <p>The mix took too long to load. Retry with the same playlist and vibe.</p>
+    <button class="amp-btn primary" onclick={dj.retryWarmup}>Retry</button>
+  {:else if dj.ready}
     <button class="amp-btn primary" onclick={() => dj.finishWarmup(true)}>Start</button>
   {:else}
     <progress aria-label="Loading the first track"></progress>

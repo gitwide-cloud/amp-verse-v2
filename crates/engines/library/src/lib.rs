@@ -496,6 +496,9 @@ impl LibraryEngine {
         if req.method == "source_matches"
             && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists")
         {
+            if let Some(rows) = req.params.get("relink") {
+                return self.source_relinks(rows);
+            }
             let mut matches = self.source_matches(ctx, &req.params)?;
             inbox::server_versions(ctx, &req.params["rows"], &mut matches).await;
             return Ok(matches);

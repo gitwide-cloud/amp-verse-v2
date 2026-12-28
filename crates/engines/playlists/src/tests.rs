@@ -767,6 +767,20 @@ async fn source_list_with_no_matches_is_visible_and_fills_in_place() {
     let got = call(&ctx, "get", json!({"id":id})).await;
     assert_eq!(got["song_ids"], json!(["track-1"]));
     assert_eq!(got["wanted"].as_array().unwrap().len(), 76);
+    fake.replies.lock().unwrap().insert(
+        "library.source_matches".into(),
+        Outcome::Ok(json!({"track-1":"rescanned"})),
+    );
+    let r = Request {
+        id: 2,
+        engine: "playlists".parse().unwrap(),
+        method: "get".into(),
+        params: json!({"id":id,"dj_scope":true}),
+        origin: Origin::Engine { engine: "dj.ai".parse().unwrap() },
+    };
+    let mix = dispatch(Playlists::default(), r, &ctx).await.unwrap();
+    assert_eq!(mix["song_ids"], json!(["rescanned"]));
+    assert_eq!(mix["crate"]["entries"][0]["id"], "track-1");
 }
 
 #[tokio::test]

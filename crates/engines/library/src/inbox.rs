@@ -365,6 +365,59 @@ pub(super) async fn server_versions(ctx: &Ctx, rows: &Value, result: &mut Value)
 }
 
 impl LibraryEngine {
+    // Imported playlists can outlive path-based song IDs after a NAS rescan.
+    pub(super) fn source_relinks(&self, rows: &Value) -> Result<Value, ApiError> {
+        let rows = rows
+            .as_array()
+            .filter(|a| a.len() <= 1000)
+            .ok_or_else(bad)?;
+        let mut wanted = HashMap::new();
+        for row in rows {
+            if let (Some(id), Some(key)) = (row["id"].as_str(), row["key"].as_str())
+                && !id.starts_with("server:")
+                && !self.index.ids.contains_key(id)
+                && row["alternate"] != true
+            {
+                wanted.entry(key).or_insert_with(Vec::new).push(id);
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(json!({}));
+        }
+        let mut result = json!({});
+        for loc in &self.index.locations {
+            let Some(stem) = loc.relative.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some((_, video)) = stem.split_at_checked(stem.len().saturating_sub(12)) else {
+                continue;
+            };
+            let Some(video) = video.strip_prefix('_') else {
+                continue;
+            };
+            if video.len() != 11
+                || !video
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                continue;
+            }
+            let key = data::song_registry::legacy_id(&format!(
+                "youtube https://www.youtube.com/watch?v={video}"
+            ));
+            if let Some(ids) = wanted.get(key.as_str()) {
+                for &id in ids {
+                    // Never guess between two files for the same recording.
+                    if result.get(id).is_some_and(|v| v != &loc.id) {
+                        result[id] = Value::Null;
+                    } else {
+                        result[id] = json!(loc.id);
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
     pub(super) fn source_matches(&self, ctx: &Ctx, p: &Value) -> Result<Value, ApiError> {
         use data::playlist_text_import as text;
         let rows = p["rows"]

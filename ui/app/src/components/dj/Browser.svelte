@@ -159,12 +159,17 @@
   }
   $effect(() => () => clearInterval(pvTimer))
   const mmss = (n: number) => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`
-  const aiOn = $derived(dj.prefs.playlist === source)
+  const aiOn = $derived(dj.auto && dj.prefs.playlist === source)
   async function useForAi() {
     if (!chosen) return
-    dj.selectSource(chosen)
-    if (dj.plan?.running) await dj.startAi(source, dj.prefs.style)
-    else dj.say(`DJ⚡Ai will mix from ${heading}.`)
+    if (dj.auto) {
+      dj.selectSource(chosen)
+      await dj.startAi(source, dj.prefs.style)
+      return
+    }
+    try {
+      await dj.openAi(source, kindOf(chosen), dj.prefs.style, chosen.owner ? { owner: chosen.owner, name: chosen.name } : null)
+    } catch (e) { dj.say((e as Error).message) }
   }
   const requests = $derived(dj.requests)
   const title = (id: string) => dj.songs[id]?.title ?? pool.find(s => s.id === id)?.title ?? '…'
@@ -221,7 +226,7 @@
           {:else}
             {#each shownLists as l (l.id)}
               <button class="item sub" class:on={source === l.id} aria-current={source === l.id || undefined} onclick={() => pick(l.id)}>
-                <span title={l.name}>{l.name}</span>{#if dj.prefs.playlist === l.id}<em class="ai" title="DJ⚡Ai mixes from this">AI</em>{/if}
+                <span title={l.name}>{l.name}</span>{#if dj.auto && dj.prefs.playlist === l.id}<em class="ai" title="DJ⚡Ai mixes from this">AI</em>{/if}
               </button>
             {/each}
           {/if}

@@ -903,8 +903,9 @@ async fn dispatch_inner(engine: Playlists, mut req: Request, ctx: &Ctx) -> Resul
         source::link_indexed(ctx).await;
     }
     // Imported lists with only song entries have no folder-backed lists to expand.
-    if req.method == "get"
-        && matches!(req.origin, Origin::LocalUi)
+    if matches!(req.method.as_str(), "get" | "play")
+        && (matches!(req.origin, Origin::LocalUi)
+            || matches!(&req.origin, Origin::Engine { engine } if engine.as_str() == "dj.ai"))
         && let Some(id) = req.params["id"]
             .as_str()
             .filter(|id| id.starts_with("crate:source-"))

@@ -380,10 +380,12 @@ class DjStore {
   // DJ⚡Ai
   warming = $state(false)
   ready = $state(false)
+  retryWarmup = $state<(() => void) | null>(null)
   async openAi(playlist: string, sourceType: SourceKind, style: Style, backup: { owner: string, name: string } | null = null) {
     if (this.warming || this.ready) return
     this.warming = true
     try {
+      this.retryWarmup = null
       const plan = await call<Plan & { ready?: boolean }>('dj.ai', 'start', { playlist_id: playlist, source_type: sourceType, energy_style: style, as_profile: backup?.owner, prepare_only: true })
       if (!plan.ready && !plan.running) throw new Error('DJ AI could not prepare this source.')
       this.plan = plan
@@ -392,9 +394,15 @@ class DjStore {
       this.setPrefs({ playlist, sourceType, style })
       this.ready = !!plan.ready
       location.hash = '/dj'
+    } catch (e) {
+      if (!(e instanceof EngineError && e.code === 'timeout')) throw e
+      this.retryWarmup = () => {
+        void this.openAi(playlist, sourceType, style, backup).catch(error => this.say(error.message))
+      }
     } finally { this.warming = false }
   }
   async finishWarmup(start: boolean) {
+    this.retryWarmup = null
     if (!this.ready) return
     this.ready = false
     if (start) await this.handBack()
