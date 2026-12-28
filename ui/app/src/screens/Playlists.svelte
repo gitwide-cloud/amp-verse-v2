@@ -347,37 +347,25 @@
     await call('library', 'download_playlist', { playlist_id: selected.id })
     note = 'Saving server songs for offline listening.'
   })
-  const listMenu = (): MenuItem[] => [
-    { label: 'Play', disabled: busy || !details?.song_ids.length || details?.crate?.remaining === 0, onselect: () => play() },
-    ...(canSaveOffline ? [{
-      label: 'Save offline', hint: 'Original quality for offline listening',
-      onselect: saveOffline
-    }] : []),
-    ...(offlineDj !== null && (offlineDj.offline || details?.song_ids.length) ? [{
-      label: offlineDj.offline ? 'Stop keeping DJ analysis offline' : 'Keep DJ analysis offline',
-      hint: 'Analysis only. Audio downloads are separate.',
-      onselect: () => act(toggleOfflineDj)
-    }] : []),
-    ...(canDj ? [{
-      label: 'Send to DJ', onselect: sendToDj
-    }, {
-      label: 'Send to DJ AI', onselect: sendToAi
-    }] : []),
-    ...(available.has('lab.import_song') && details?.song_ids.length ? [{
-      label: 'Send to Lab', onselect: () => { if (selected) location.hash = '/lab/playlist/' + encodeURIComponent(selected.id) }
-    }] : []),
-    ...(targets.length ? [{ label: 'Send to Partner…', onselect: () => { target = null; preview = null; dialog = 'partner' } }] : []),
-    ...(visibility ? [{ label: 'Visibility…', onselect: () => { dialog = 'visibility' } }] : []),
-    ...(kind !== 'smart' ? [{ label: 'Make station', onselect: stationFromList }] : []),
-    ...(kind === 'crate' ? [
-      { label: 'Add a playlist…', divider: true, onselect: () => (dialog = 'addlist') },
-      { label: 'Reset plays', onselect: resetPlays },
-      { label: 'Crate settings…', onselect: () => (dialog = 'crateset') },
-    ] satisfies MenuItem[] : []),
-    ...(selected?.smart ? [{ label: 'Update from sources', divider: true, onselect: smartUpdate }, { label: 'Edit rules…', onselect: editSmart }] satisfies MenuItem[] : []),
-    { label: 'Rename…', divider: !selected?.smart, onselect: () => { nameField = selected?.name ?? ''; dialog = 'rename' } },
-    { label: 'Delete playlist…', danger: true, onselect: () => (dialog = 'delete') },
-  ]
+  import { listMenu } from '../lib/listMenu'
+  const listActions = $derived.by(() => listMenu(kind, {
+    play,
+    offline: canSaveOffline ? saveOffline : undefined,
+    pin: offlineDj && (offlineDj.offline || details?.song_ids.length) ? () => act(toggleOfflineDj) : undefined,
+    dj: canDj ? sendToDj : undefined,
+    ai: canDj ? sendToAi : undefined,
+    lab: available.has('lab.import_song') && details?.song_ids.length ? () => { if (selected) location.hash = '/lab/playlist/' + encodeURIComponent(selected.id) } : undefined,
+    partner: targets.length ? () => { target = null; preview = null; dialog = 'partner' } : undefined,
+    visibility: visibility ? () => { dialog = 'visibility' } : undefined,
+    station: stationFromList,
+    sources: kind === 'crate' ? () => { dialog = 'addlist' } : details ? editSmart : undefined,
+    reset: resetPlays,
+    settings: () => { dialog = 'crateset' },
+    update: smartUpdate,
+    rules: editSmart,
+    rename: () => { nameField = selected?.name ?? ''; dialog = 'rename' },
+    remove: () => { dialog = 'delete' },
+  }, { busy, playable: !!details?.song_ids.length && details.crate?.remaining !== 0, pinned: offlineDj?.offline }))
   const rowMenu = (i: number): MenuItem[] => [
     { label: details?.playlist.smart ? 'Start with this song' : 'Play from here', onselect: () => act(() => details!.playlist.smart
       ? call('playlists', 'play', { id: selected!.id, start_song: details!.song_ids[i] })
@@ -415,12 +403,11 @@
         {#if l.id === selectedId}
           <div class="phone-actions">
             {#if note && !dialog}<span role="status">{note}</span>{/if}
-            <MenuButton label="Playlist options" title={l.name} items={listMenu()} size={36} tone="ghost" />
+            <MenuButton label="Playlist options" title={l.name} items={listActions} size={36} tone="ghost" />
             {#if canDj}{@render energyPicker()}{/if}
-            <button class="amp-btn" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()}>Play</button>
-            {#if canSaveOffline}<button class="amp-btn" disabled={busy} onclick={saveOffline}>Save offline</button>{/if}
-            {#if canDj}<button class="amp-btn" disabled={busy} onclick={sendToDj}>Send to DJ</button>
-            <button class="amp-btn primary" disabled={busy} onclick={sendToAi}>Send to DJ AI</button>{/if}
+            {#each listActions.filter(item => ['play','offline','dj','ai'].includes(item.key)) as item (item.key)}
+              <button class={['amp-btn', { primary: item.key === 'ai' }]} disabled={item.disabled} onclick={() => item.onselect()}>{item.label}</button>
+            {/each}
           </div>
         {/if}
         </li>
@@ -459,7 +446,7 @@
         {#if kind !== 'smart'}<button class="ob" onclick={stationFromList}>Make station</button>{/if}
         <button class="ob" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()} aria-label="Play {selected.name}">▶</button>
         {#if canDj}<div class="wide-energy">{@render energyPicker()}</div>{/if}
-        <span class="wide-energy"><MenuButton label="Playlist options" title={selected.name} items={listMenu()} size={36} tone="ghost" /></span>
+        <span class="wide-energy"><MenuButton label="Playlist options" title={selected.name} items={listActions} size={36} tone="ghost" /></span>
         {#if details && editable}<span class="autosave">Edits save automatically.</span>{/if}
       </div>
       {#if note}<p class="amp-help" role="status">{note}{#if !details} <button class="link" onclick={() => loadDetails(selectedId)}>Try again</button>{/if}</p>{/if}
@@ -518,8 +505,9 @@
       {/if}
       <footer class="foot">
         {#if targets.length}<button class="amp-btn" onclick={() => { target = null; preview = null; dialog = 'partner' }}>Share</button>{/if}
-        {#if canDj}<button class="amp-btn" disabled={busy} onclick={sendToDj}>Send to DJ</button>
-            <button class="amp-btn primary" disabled={busy} onclick={sendToAi}>Send to DJ AI</button>{/if}
+        {#each listActions.filter(item => ['dj','ai'].includes(item.key)) as item (item.key)}
+          <button class={['amp-btn', { primary: item.key === 'ai' }]} disabled={item.disabled} onclick={() => item.onselect()}>{item.label}</button>
+        {/each}
       </footer>
     {:else if status === 'ready' && visibleLists.length}
       <p class="calm">Pick a playlist.</p>
@@ -567,7 +555,23 @@
 <SmartEditor open={smartOpen} initial={smartEdit?.value ?? null} editId={smartEdit?.id ?? null} {lists}
   onclose={() => { smartOpen = false; smartEdit = null }} onsaved={smartSaved} />
 
-<Dialog open={dialog === 'addlist'} title="Add a playlist to this crate" onclose={() => (dialog = null)}>
+<Dialog open={dialog === 'addlist'} title="Crate sources" onclose={() => (dialog = null)}>
+  {#if details?.crate?.entries?.some(e => e.type === 'Playlist')}
+    <ul class="pick">
+      {#each details.crate.entries as entry, index}
+        {#if entry.type === 'Playlist'}
+          <li>{lists.find(l => l.id === entry.id)?.name ?? entry.name ?? 'Unavailable'}
+            <button class="amp-btn small" disabled={busy} onclick={() => act(async () => {
+              if (!selected) return
+              await call('playlists', 'remove', { id: selected.id, positions: [index] })
+              dialog = null
+            })}>Remove from crate</button>
+          </li>
+        {/if}
+      {/each}
+    </ul>
+  {/if}
+  <h3>Add a source</h3>
   <p class="amp-help">The crate plays the playlist's songs in order. Songs added to that playlist later are in the crate too.</p>
   <ul class="pick">
     {#each lists.filter(l => kindOf(l) !== 'crate') as l (l.id)}
@@ -595,7 +599,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog open={dialog === 'delete'} title="Delete playlist" onclose={() => (dialog = null)}>
+<Dialog open={dialog === 'delete'} title={kind === 'smart' ? 'Delete station' : kind === 'crate' ? 'Delete crate' : 'Delete playlist'} onclose={() => (dialog = null)}>
   <p>Delete <b>{selected?.name}</b>? The songs stay in your library.</p>
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>

@@ -92,6 +92,17 @@
     catch (e) { say(e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code) ? 'Copying arrives with the next server update.' : (e as Error).message) }
     busy = null
   }
+  import { listMenu } from '../lib/listMenu'
+  function sharedActions(i: Item) {
+    const kind = i.kind === 'crate' ? 'crate' : 'playlist'
+    const mix = canDj && i.can_copy === true && i.count !== 0
+    return listMenu(kind, {
+      play: () => play(i),
+      dj: mix ? () => open && dj.openManual({ id: i.id, name: i.name, owner: open.id, smart: false, kind }) : undefined,
+      ai: mix ? () => sendDj(i) : undefined,
+      copy: () => copy(i),
+    }, { busy: !!busy })
+  }
 </script>
 
 {#if own}
@@ -135,12 +146,9 @@
                 {:else}<button class="amp-btn small warn" disabled={busy === i.id} onclick={() => request(i)}>Request</button>{/if}
               {:else}
                 <span class="mark p" aria-hidden="true">{i.kind === 'crate' ? 'C' : 'P'}</span><span class="nm">{i.name}{#if i.count != null}<span class="dim"> · {i.count}</span>{/if}</span>
-                <button class="amp-btn small" disabled={busy === i.id} onclick={() => play(i)}>Play</button>
-                {#if canDj && i.can_copy === true && i.count !== 0}
-                  <button class="amp-btn small" disabled={!!busy} onclick={() => open && dj.openManual({ id: i.id, name: i.name, owner: open.id, smart: false, kind: i.kind === 'crate' ? 'crate' : 'playlist' })}>Send to DJ</button>
-                  <button class="amp-btn small" disabled={!!busy} onclick={() => sendDj(i)}>Send to DJ AI</button>
-                {/if}
-                <button class="amp-btn small" disabled={busy === i.id} onclick={() => copy(i)}>Copy</button>
+                {#each sharedActions(i) as item (item.key)}
+                  <button class="amp-btn small" disabled={item.disabled} onclick={() => item.onselect()}>{item.label}</button>
+                {/each}
               {/if}
             </li>
           {/each}
