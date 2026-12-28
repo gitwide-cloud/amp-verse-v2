@@ -22,6 +22,7 @@ async function fixture(page: Page, child = false) {
       const { op, input } = r.params
       if (op === 'enable') enabled = input.enabled
       if (op === 'directory' || op === 'enable') return reply({ enabled, host: !child, me, profiles })
+      if (op === 'page') return reply({ lists: [{ id: 'host:mix', name: 'Night drive', kind: 'playlist' }], books: [] })
       if (op === 'contacts') return reply({ contacts: r.params.child
         ? [{ id: 7, sender: 'c', recipient: 'b', accepted: false, sender_approved: false }]
         : [{ id: 4, sender: 'a', recipient: 'b', accepted: true, sender_approved: true }] })
@@ -51,6 +52,10 @@ test('ICQ desktop cards, authorization, chat and album links', async ({ page }) 
   const toolbar = page.getByRole('navigation', { name: 'ICQ panels' })
   await expect(region('Boards')).toBeVisible()
   await expect(page.locator('.icq header svg').first().locator('path')).toHaveCount(2)
+  await page.getByRole('button', { name: 'View profile for Jade' }).click()
+  await expect(page.getByRole('dialog').getByText('Night drive')).toBeVisible()
+  expect(calls.find(c => c.op === 'page')).toMatchObject({ input: { owner: 'b' } })
+  await page.keyboard.press('Escape')
   const width = (await region('Contacts').boundingBox())!.width
   await page.getByRole('button', { name: 'Resize Contacts and Chats' }).press('ArrowRight')
   await expect.poll(async () => (await region('Contacts').boundingBox())!.width).toBeGreaterThan(width)
@@ -79,7 +84,10 @@ test('ICQ phone keeps playback above five tabs and restricts child access', asyn
   const calls = await fixture(page, true)
   const toolbar = page.getByRole('navigation', { name: 'ICQ panels' })
   await expect(toolbar.getByRole('button')).toHaveCount(5)
-  await page.getByRole('button', { name: 'Jade', exact: false }).click()
+  await page.getByRole('button', { name: 'View profile for Jade' }).click()
+  await expect(page.getByRole('dialog').getByText('Night drive')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Chat with Jade' }).click()
   await expect(page.getByText('Coffee tomorrow?')).toBeVisible()
   const player = (await page.locator('[data-part=player-bar]').boundingBox())!
   const tabs = (await toolbar.boundingBox())!

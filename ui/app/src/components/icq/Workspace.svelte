@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Icon, type IconName } from '@amp/kit'
+  import ProfilePage from './ProfilePage.svelte'
+  import { Dialog, Icon, type IconName } from '@amp/kit'
   import { contacts, errorText, icq, type Contact, type Directory } from './api'
   import Profiles from '../remote/Profiles.svelte'
   let notice = $state('')
@@ -35,6 +36,8 @@
   let notify = $state(false)
   const people = $derived([me, ...directory.profiles])
   const person = (id: string) => people.find(p => p.id === id)
+  let profileId = $state('')
+  const viewing = $derived(person(profileId))
   const other = (c: Contact, id = me.id) => c.sender === id ? c.recipient : c.sender
   const approved = (c: Contact) => c.accepted && person(c.sender) && person(c.recipient)
     && (!person(c.sender)?.child || c.sender_approved) && (!person(c.recipient)?.child || c.recipient_approved)
@@ -91,11 +94,26 @@
 </script>
 
 <svelte:window onresize={() => narrow = window.innerWidth <= 1000} />
+{#if viewing}
+  <Dialog open={true} title={viewing.name + (viewing.uin ? ' · #' + viewing.uin : '')} onclose={() => profileId = ''}>
+    {#key viewing.id}<ProfilePage owner={viewing.id} mine={viewing.id === me.id} />{/key}
+  </Dialog>
+{/if}
 <div class="icq">
+  {#snippet profileButton(id: string)}
+    {#if person(id)}
+      <button class="profile-link" title="View profile" aria-label="View profile for {person(id)?.name}" onclick={() => profileId = id}>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/><circle cx="12" cy="9" r="3"/><path d="M6.5 18a5.6 5.6 0 0 1 11 0Z"/>
+        </svg>
+      </button>
+    {/if}
+  {/snippet}
   <header>
     <Icon name="icq" size={32} stroke={1.6} /><h1>ICQ</h1>
     <a href="#/remote" class="server"><Icon name="server" />{directory.host ? 'This server' : 'Linked server'}</a>
     <button class="name" title="Accounts and linked devices" onclick={() => open('Accounts')}>{me.name}{#if me.uin} #{me.uin}{/if}</button>
+    {@render profileButton(me.id)}
     <button class="tool" aria-label="More" aria-expanded={more} onclick={() => more = !more}>•••</button>
     {#if more}
       <div class="more">
@@ -140,9 +158,12 @@
             {/if}
             <h3>My contacts · {peers.length}</h3>
             {#each peers.filter(p => matches(p.name) || (p.uin && matches(String(p.uin)))) as p}
-              <button class={['buddy', { active: peer?.id === p.id }]} onclick={() => { selected = p.id; open('Chats') }}>
+              <div class="contact-row">
+              <button aria-label="Chat with {p.name}" class={['buddy', { active: peer?.id === p.id }]} onclick={() => { selected = p.id; open('Chats') }}>
                 <span class="avatar">{p.name[0]}</span>{p.name}{#if p.uin} #{p.uin}{/if}<Icon name="chat" />
               </button>
+              {@render profileButton(p.id)}
+              </div>
             {:else}
               {#if !loading}<p>{peers.length ? 'No contacts match.' : 'Invite a profile below to start chatting.'}</p>{/if}
             {/each}
@@ -154,6 +175,7 @@
                   {:else if c.sender === me.id}<small>Request sent</small>
                   {:else}<button class="amp-btn small primary" disabled={busy} onclick={() => update('accept', id)}>Accept</button>{/if}
                   <button class="amp-btn small" disabled={busy} onclick={() => update('decline', id)}>{c.sender === me.id ? 'Cancel' : 'Decline'}</button>
+                  {@render profileButton(id)}
                 </div>
               {/each}
             {/if}
@@ -161,6 +183,7 @@
             {#each available.filter(p => matches(p.name) || (p.uin && matches(String(p.uin)))) as p}
               <div class="buddy"><span class="avatar">{p.name[0]}</span>{p.name}{#if p.uin} #{p.uin}{/if}
                 <button class="amp-btn small" aria-label="Invite {p.name}" disabled={busy} onclick={() => update('request', p.id)}>Invite</button>
+                {@render profileButton(p.id)}
               </div>
             {:else}<p>No other profiles found.</p>{/each}
           </div>
@@ -240,6 +263,10 @@
   .grip:is(:hover,:focus-visible)::before { background: var(--amp-accent); }
   .content { padding: 14px; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
   .content > input { width: 100%; }
+  .contact-row { display:flex; align-items:center }
+  .contact-row .buddy { min-width:0; overflow-wrap:anywhere }
+  button.profile-link { flex:none; width:40px; height:40px; padding:0; color:var(--amp-accent); border-radius:50% }
+  .profile-link:hover, .profile-link:focus-visible { background:color-mix(in srgb,var(--amp-accent) 14%,transparent) }
   .buddy { width: 100%; padding: 8px; border-radius: var(--amp-radius-sm); font-weight: 600; text-align: left; }
   .buddy > :global(svg) { flex: none; margin-left: auto; }
   button.buddy { justify-content: flex-start; }
