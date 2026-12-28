@@ -210,9 +210,6 @@ impl Fetch {
             recent_lists(&self.ctx.data_dir(), &self.scope, now()).map_err(|_| failed())?;
         for profile in profiles.as_array().ok_or_else(failed)? {
             let owner = profile["id"].as_str().ok_or_else(failed)?;
-            if profile["can_view"] == true && profile["me"] != true {
-                self.podcast(json!(owner)).await?;
-            }
             let items = match self
                 .get(
                     "profile_call",

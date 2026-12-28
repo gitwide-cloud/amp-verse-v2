@@ -43,12 +43,12 @@ pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value, host: bool) -> Re
             .filter(|r| enabled && r["id"] != actor["id"])
             .map(|r| {
                 json!({
-                    "id":r["id"],"name":r["name"],"child":r["child"],"mine":r["mine"]
+                    "id":r["id"],"uin":r["uin"],"name":r["name"],"child":r["child"],"mine":r["mine"]
                 })
             })
             .collect();
         return Ok(json!({"enabled":enabled,"host":host,"profiles":list,"me":{
-            "id":actor["id"],"name":actor["name"],"child":actor["child"],"admin":actor["admin"]
+            "id":actor["id"],"uin":actor["uin"],"name":actor["name"],"child":actor["child"],"admin":actor["admin"]
         }}));
     }
     let peer = p

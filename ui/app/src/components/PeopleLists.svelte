@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Share from '../components/icq/Share.svelte'
   import { player } from '../lib/player.svelte'
   // Playlists › People (issue 301, "AMP Verse Library mockup"): the other profiles at home and their playlists and
   // crates. Public ones can be played or copied. Unlisted ones show only their name with a Request button.
@@ -169,6 +170,7 @@
                 {:else}<button class="amp-btn small warn" disabled={busy === i.id} onclick={() => request(i)}>Request</button>{/if}
               {:else}
                 <span class="mark p" aria-hidden="true">{i.kind === 'crate' ? 'C' : 'P'}</span><span class="nm">{i.name}{#if i.count != null}<span class="dim"> · {i.count}</span>{/if}</span>
+                {#if open?.id === own?.id}<Share kind="list" id={i.id} title={i.name} />{/if}
                 {#each sharedActions(i) as item (item.key)}
                   <button class="amp-btn small" disabled={item.disabled} onclick={() => item.onselect()}>{item.label}</button>
                 {/each}

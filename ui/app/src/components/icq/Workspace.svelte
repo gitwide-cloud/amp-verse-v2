@@ -2,6 +2,8 @@
   import { onMount } from 'svelte'
   import { Icon, type IconName } from '@amp/kit'
   import { contacts, errorText, icq, type Contact, type Directory } from './api'
+  import Profiles from '../remote/Profiles.svelte'
+  let notice = $state('')
   import Conversation from './Conversation.svelte'
   import PhotoBooks from './PhotoBooks.svelte'
 
@@ -9,7 +11,7 @@
   const me = $derived(directory.me)
   const admin = $derived(me.admin && !me.child)
   const icons = { Contacts: 'contacts', Chats: 'chat', Boards: 'boards', Files: 'folder',
-    Transfers: 'download', PhotoBooks: 'photos', Settings: 'settings', 'Server Admin': 'server' } as const satisfies Record<string, IconName>
+    Transfers: 'download', Accounts: 'contacts', PhotoBooks: 'photos', Settings: 'settings', 'Server Admin': 'server' } as const satisfies Record<string, IconName>
   type Card = keyof typeof icons
   const cards = $derived((Object.keys(icons) as Card[]).filter(c =>
     c === 'Server Admin' ? admin : c !== 'PhotoBooks' || !me.child))
@@ -45,7 +47,7 @@
   function open(card: Card, toggle = false) {
     more = false
     focus = card
-    full = undefined
+    full = card === 'Accounts' && !narrow && !(toggle && opened.includes(card)) ? card : undefined
     if (narrow) return
     if (opened.includes(card)) {
       if (toggle && opened.length > 1) opened = opened.filter(c => c !== card)
@@ -93,7 +95,7 @@
   <header>
     <Icon name="icq" size={32} stroke={1.6} /><h1>ICQ</h1>
     <a href="#/remote" class="server"><Icon name="server" />{directory.host ? 'This server' : 'Linked server'}</a>
-    <strong class="name">{me.name}</strong>
+    <button class="name" title="Accounts and linked devices" onclick={() => open('Accounts')}>{me.name}{#if me.uin} #{me.uin}{/if}</button>
     <button class="tool" aria-label="More" aria-expanded={more} onclick={() => more = !more}>•••</button>
     {#if more}
       <div class="more">
@@ -119,7 +121,12 @@
             {#if opened.length > 1}<button class="tool" aria-label="Close {card}" onclick={() => open(card, true)}><Icon name="close" /></button>{/if}
           {/if}
         </h2>
-        {#if card === 'Contacts'}
+        {#if card === 'Accounts'}
+          <div class="content">
+            {#if notice}<p role="status">{notice}</p>{/if}
+            <Profiles accountsOnly say={text => notice = text} />
+          </div>
+        {:else if card === 'Contacts'}
           <div class="content">
             <input class="amp-field" type="search" aria-label="Search contacts" placeholder="Search contacts" bind:value={filter} />
             {#if loading}<p role="status">Loading contacts…</p>{/if}
@@ -132,9 +139,9 @@
               {/each}
             {/if}
             <h3>My contacts · {peers.length}</h3>
-            {#each peers.filter(p => matches(p.name)) as p}
+            {#each peers.filter(p => matches(p.name) || (p.uin && matches(String(p.uin)))) as p}
               <button class={['buddy', { active: peer?.id === p.id }]} onclick={() => { selected = p.id; open('Chats') }}>
-                <span class="avatar">{p.name[0]}</span>{p.name}<Icon name="chat" />
+                <span class="avatar">{p.name[0]}</span>{p.name}{#if p.uin} #{p.uin}{/if}<Icon name="chat" />
               </button>
             {:else}
               {#if !loading}<p>{peers.length ? 'No contacts match.' : 'Invite a profile below to start chatting.'}</p>{/if}
@@ -151,8 +158,8 @@
               {/each}
             {/if}
             <h3>On this server</h3>
-            {#each available.filter(p => matches(p.name)) as p}
-              <div class="buddy"><span class="avatar">{p.name[0]}</span>{p.name}
+            {#each available.filter(p => matches(p.name) || (p.uin && matches(String(p.uin)))) as p}
+              <div class="buddy"><span class="avatar">{p.name[0]}</span>{p.name}{#if p.uin} #{p.uin}{/if}
                 <button class="amp-btn small" aria-label="Invite {p.name}" disabled={busy} onclick={() => update('request', p.id)}>Invite</button>
               </div>
             {:else}<p>No other profiles found.</p>{/each}

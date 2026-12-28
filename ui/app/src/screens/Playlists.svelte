@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Share from '../components/icq/Share.svelte'
   import { player } from '../lib/player.svelte'
   import { onMount } from 'svelte'
   import { dj } from '../lib/dj.svelte'
@@ -575,6 +576,7 @@
         </div>
       {/if}
       <footer class="foot">
+        <Share kind="list" id={selected.id} title={selected.name} />
         {#if targets.length}<button class="amp-btn" onclick={() => { target = null; preview = null; dialog = 'partner' }}>Share</button>{/if}
         {#each listActions.filter(item => ['dj','ai'].includes(item.key)) as item (item.key)}
           <button class={['amp-btn', { primary: item.key === 'ai' }]} disabled={item.disabled} onclick={() => item.onselect()}>{item.label}</button>

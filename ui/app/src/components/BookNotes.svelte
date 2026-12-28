@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Share from '../components/icq/Share.svelte'
   import { podcastMarks, savePodcastMark, type PodcastMark } from '../lib/podcastNotes'
   import { Dialog } from '@amp/kit'
   import { call } from '../lib/engine'
@@ -86,6 +87,7 @@
   {:else}
     {#each marks as mark (mark.id)}
       <button class="entry" onclick={() => edit(mark)}>{clock(mark.at)} · {mark.note?.split('\n')[0] || 'Bookmark'}</button>
+      <Share kind="note" title={'Bookmark · ' + clock(mark.at)} text={mark.note || 'Bookmark'} />
     {:else}
       {#if loading}<p role="status">Loading notes…</p>{:else if !error}<p>No bookmarks yet.</p>{/if}
     {/each}

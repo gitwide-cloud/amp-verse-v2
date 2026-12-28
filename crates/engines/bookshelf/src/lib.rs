@@ -211,18 +211,11 @@ impl Engine for Bookshelf {
         {
             return Outcome::error(ErrorCode::Denied, "Only Server can request book ratings.");
         }
-        if !r.params["as_profile"].is_null() && !matches!(r.method.as_str(), "share" | "play") {
-            if !matches!(r.method.as_str(), "list" | "get" | "server_list") {
-                return Outcome::error(
-                    ErrorCode::Denied,
-                    "Only your own bookshelf can be changed.",
-                );
-            }
-            return match paired::Client::view(c, &r.params).await {
-                Ok(v) if r.method == "server_list" => Outcome::Ok(json!({"books":v})),
-                Ok(v) => Outcome::Ok(v),
-                Err(e) => Outcome::Error(e),
-            };
+        if !r.params["as_profile"].is_null() && r.method != "share" {
+            return Outcome::error(
+                ErrorCode::Denied,
+                "Open a shared book in your own Bookshelf.",
+            );
         }
         #[cfg(not(target_os = "android"))]
         if made_books::method(&r.method) {

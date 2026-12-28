@@ -1,4 +1,14 @@
 <script lang="ts">
+  import { readShare, type Share } from './share'
+  import { player } from '../../lib/player.svelte'
+  import { call } from '../../lib/engine'
+  async function playShare(item: Share, sender: string) {
+    error = ''
+    try {
+      if (item.kind === 'book') await call('bookshelf','play',{id:item.id,from_server:true})
+      if (item.kind === 'list') await player.playList({id:item.id,as_profile:sender})
+    } catch(e) { error = errorText(e) }
+  }
   import { onMount, tick } from 'svelte'
   import { Icon } from '@amp/kit'
   import { errorText, icq, type Message } from './api'
@@ -101,7 +111,14 @@
             <button class="amp-btn small" disabled={busy} onclick={() => run('respond', { id: m.id, accept: false })}>Decline</button>
           </div>
         {/if}
-      {:else}<div class="body">{m.body}</div>{/if}
+      {:else}
+        {@const item = peer ? readShare(m.body) : undefined}
+        {#if item}
+          <strong>{item.title}</strong>
+          {#if item.kind === 'note'}<div class="body">{item.text}</div>
+          {:else}<button class="amp-btn small" onclick={() => playShare(item, m.sender)}>Play {item.kind}</button>{/if}
+        {:else}<div class="body">{m.body}</div>{/if}
+      {/if}
     </article>
   {:else}
     {#if !error}<p>{loading ? 'Loading…' : files ? 'No file requests here yet.' : 'No messages yet. Start the conversation below.'}</p>{/if}

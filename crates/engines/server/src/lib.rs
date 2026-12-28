@@ -874,7 +874,8 @@ impl Server {
                     return Err(denied());
                 }
             }
-            if p["op"] == "progress" && query["view_profile"] != query["profile"] {
+            // Book links open under the recipient's own limits and progress.
+            if query["view_profile"] != query["profile"] {
                 return Err(denied());
             }
             let hidden = identity["hidden"]

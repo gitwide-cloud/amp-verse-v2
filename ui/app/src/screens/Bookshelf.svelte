@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Share from '../components/icq/Share.svelte'
   let { textOnly = false }: { textOnly?: boolean } = $props()
   import BookNotes from '../components/BookNotes.svelte'
   import MeBadge from '../components/MeBadge.svelte'
@@ -697,6 +698,7 @@
             <div class="sitem">
               <span class="scov" style:background={coverBackground(b)}></span>
               <span class="st"><b>{b.title}</b><span>{b.author ?? KIND_NAME[b.kind]}{b.size ? ` · ${mb(b.size)}` : ''}</span></span>
+              <Share kind="book" id={b.id} title={b.title} />
               <button class="sbtn" aria-label="Stream {b.title}" onclick={() => streamBook(b)}>▶</button>
               <button class="sbtn" aria-label="Download {b.title}" disabled={b.offline === 'downloading' || b.offline === 'done'} onclick={() => download(b)}>{b.offline === 'done' ? '✓' : '↓'}</button>
             </div>
@@ -781,6 +783,7 @@
         {playingThis ? 'Pause' : at(book) > 0 && !book.finished ? `Resume${chapterAt(at(book)) ? ` · ${chapterAt(at(book))!.title}` : ''}` : 'Play'}
       </button>
       <button class="amp-btn small" onclick={() => jump(30)} aria-label="Forward 30 seconds">+30</button>
+      <Share kind="book" id={book.id} title={book.title} />
       <BookNotes bookId={book.id} seconds={live[book.id] ?? book.position} onsave={m => { marks = [...marks, m].sort((a,b) => a.at - b.at); tab = 'notes' }} />
     </div>
     <div class="controls">

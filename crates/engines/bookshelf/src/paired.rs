@@ -613,43 +613,6 @@ pub(super) struct Client {
 }
 impl Client {
     // A borrowed view never flushes offline edits or overwrites the viewer's cache.
-    pub(super) async fn view(c: &Ctx, p: &V) -> R<V> {
-        let target = p["as_profile"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(bad)?;
-        let mut all = vec![];
-        let mut offset = 0;
-        let mut source = V::Null;
-        loop {
-            let page = remote(c, json!({"op":"list","offset":offset,"as_profile":target})).await?;
-            if page["view_profile"] != target || (offset != 0 && source != page["source"]) {
-                return Err(ApiError::new(
-                    ErrorCode::Denied,
-                    "This profile is unavailable.",
-                ));
-            }
-            source = page["source"].clone();
-            for mut item in page["books"].as_array().ok_or_else(bad)?.iter().cloned() {
-                item.as_object_mut().ok_or_else(bad)?.remove("cover");
-                all.push(item);
-            }
-            let Some(next) = page["next"].as_u64() else {
-                return if p["id"].is_null() {
-                    Ok(V::Array(all))
-                } else {
-                    all.into_iter()
-                        .find(|b| b["id"] == p["id"])
-                        .ok_or_else(missing)
-                };
-            };
-            if next <= offset || next > 100000 {
-                return Err(bad());
-            }
-            offset = next;
-        }
-    }
-
     async fn pull(c: &Ctx) -> R<bool> {
         let mut db = open(c)?;
         let mut pull = mirror::Pull::open(&db)?;

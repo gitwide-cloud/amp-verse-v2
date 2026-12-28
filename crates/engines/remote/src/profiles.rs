@@ -117,6 +117,7 @@ fn dispatch(ctx: &Ctx, g: &mut access::Guard, c: &Value) -> Result<Value> {
         Err(_) => return Err(failed()),
     };
     let old = rows.clone();
+    assign_uins(&mut rows);
     let result = apply(ctx, g, c, &mut rows)?;
     if rows != old {
         std::fs::create_dir_all(ctx.data_dir()).map_err(|_| failed())?;
@@ -128,6 +129,27 @@ fn dispatch(ctx: &Ctx, g: &mut access::Guard, c: &Value) -> Result<Value> {
     }
     Ok(result)
 }
+// Server-local public identifiers. Device authentication still uses the existing profile binding.
+fn assign_uins(rows: &mut [Value]) {
+    let mut used: std::collections::HashSet<_> = rows
+        .iter()
+        .filter_map(|r| r["uin"].as_str().map(str::to_owned))
+        .collect();
+    for row in rows
+        .iter_mut()
+        .filter(|r| r["provisional"] != true && r["uin"].is_null())
+    {
+        loop {
+            let number = format!("{:07}", rand::random::<u32>() % 10_000_000);
+            if used.insert(number.clone()) {
+                row["uin"] = json!(number);
+                row["uin_generated"] = json!(true);
+                break;
+            }
+        }
+    }
+}
+
 fn cancel_links(rows: &mut [Value], dev: &str) {
     for row in rows {
         if let Some(requests) = row.get_mut("links").and_then(Value::as_array_mut) {
@@ -226,7 +248,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             })
             .map(|r| {
                 json!({
-                    "id":r["id"], "name":r["name"], "child":r["child"] == true,
+                    "id":r["id"], "uin":r["uin"], "name":r["name"], "child":r["child"] == true,
                     "parents":r["parents"].as_array().cloned().unwrap_or_default(),
                     "admin":r["id"] == me && linked_admin,
                     "mine":parent(r,&me)
@@ -339,6 +361,8 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             let mut out = json!({"devices":[],"manage":steward,"this_device":r["id"]==me,"me":r["id"]==me,"why":reason,"can_view":reason.is_some()});
             for k in [
                 "id",
+                "uin",
+                "uin_generated",
                 "name",
                 "color",
                 "avatar_letter",
@@ -416,6 +440,21 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
     if p["as_profile"].as_str().is_some_and(|s| s != me) {
         return Err(forbidden());
     }
+    if matches!(m, "profile_create" | "profile_rename") && p.get("uin").is_some() {
+        let number = p["uin"].as_str().unwrap_or_default();
+        if number.len() != 7 || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ApiError::new(
+                ErrorCode::BadParams,
+                "Choose exactly seven digits.",
+            ));
+        }
+        if rows.iter().any(|r| r["uin"] == number) {
+            return Err(ApiError::new(
+                ErrorCode::BadParams,
+                "Account number taken. Choose another.",
+            ));
+        }
+    }
     if m == "profile_create" {
         let n = label(p, "name")?.trim();
         let claim = !admin && own.is_some_and(|r| r["provisional"] == true);
@@ -435,6 +474,8 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             row["name"] = json!(n);
             row["avatar_letter"] = json!(n.chars().next());
             row["provisional"] = json!(false);
+            row["uin"] = p["uin"].clone();
+            assign_uins(rows);
             return Ok(json!({"id":me,"linked":true}));
         }
         if rows.len() >= 256 {
@@ -448,6 +489,8 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             rows[idx]["visibility"] = json!("private");
             bind_device(rows, idx, dev, name, false)?;
         }
+        rows.last_mut().ok_or_else(failed)?["uin"] = p["uin"].clone();
+        assign_uins(rows);
         return Ok(json!({"id":id,"linked":!admin}));
     }
     let id = p["profile"]
@@ -682,6 +725,13 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         }
         "profile_rename" if mine || admin => {
             let n = label(p, "name")?;
+            if let Some(number) = p.get("uin") {
+                if r["uin_generated"] != true {
+                    return Err(forbidden());
+                }
+                r["uin"] = number.clone();
+                r["uin_generated"] = json!(false);
+            }
             r["name"] = json!(n);
             r["avatar_letter"] = json!(n.chars().next())
         }
@@ -702,6 +752,19 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_numbers_survive_rename_and_device_changes() {
+        let mut rows = [json!({"id":"one"}), json!({"id":"two"})];
+        assign_uins(&mut rows);
+        let number = rows[0]["uin"].as_str().unwrap().to_owned();
+        assert_eq!(number.len(), 7);
+        assert_ne!(rows[1]["uin"], number);
+        rows[0]["name"] = json!("New name");
+        rows[0]["devices"] = json!([{"id":"a"},{"id":"b"}]);
+        assign_uins(&mut rows);
+        assert_eq!(rows[0]["uin"], number);
+    }
+
     #[tokio::test]
     async fn icq_roster_requires_a_real_link_and_ignores_claimed_identity() {
         let dir = tempfile::tempdir().unwrap();
@@ -1006,8 +1069,23 @@ mod tests {
                 &json!({"device":device,"name":device,"ip":"127.0.0.1","method":method,"params":params,"local":device=="host","server":device=="host","admin":device=="host" || (device=="other" && unlocked.get())}),
             )
         };
-        let kid = send("host", "profile_create", json!({"name":"Kid","child":true})).unwrap()["id"]
+        let kid = send(
+            "host",
+            "profile_create",
+            json!({"name":"Kid","child":true,"uin":"0123456"}),
+        )
+        .unwrap()["id"]
             .clone();
+        for number in ["0123456", "123456", "12345678", "123456x"] {
+            assert!(
+                send(
+                    "host",
+                    "profile_create",
+                    json!({"name":"Second","uin":number})
+                )
+                .is_err()
+            );
+        }
         let adult = send("host", "profile_create", json!({"name":"Parent"})).unwrap()["id"].clone();
         assert!(send("unknown", "identity", json!({})).is_err());
         assert_eq!(

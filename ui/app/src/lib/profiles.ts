@@ -3,7 +3,7 @@ export type Rating = 'all' | 'teen' | 'explicit' | 'adult'
 export interface Device { id: string, name: string, kind?: string, last_seen?: number, this?: boolean }
 interface Avatar { kind: 'letter' | 'emoji' | 'image', emoji?: string, url?: string }
 export interface Profile {
-  id: string, name: string, color?: string, avatar?: Avatar, visibility: Visibility, devices: Device[],
+  id: string, uin?: string, uin_generated?: boolean, name: string, color?: string, avatar?: Avatar, visibility: Visibility, devices: Device[],
   me?: boolean, role?: 'admin' | 'user', child?: boolean, parents?: string[], max_rating?: Rating,
   allow_unrated?: boolean, has_password?: boolean, can_view?: boolean, why?: string | null,
   manage?: boolean, this_device?: boolean,

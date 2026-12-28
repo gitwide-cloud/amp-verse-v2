@@ -67,7 +67,7 @@ pub(super) fn counts(
             let key = match i["kind"].as_str() {
                 Some("playlist") => "playlists",
                 Some("crate") => "crates",
-                Some("book") => "books",
+                Some("book") if owner == me => "books",
                 _ => continue,
             };
             if privileged || visible(p, me, i) {
@@ -216,6 +216,9 @@ pub(super) fn run(
             }
             let mut out = Vec::new();
             for i in rows(&p["items"]) {
+                if owner != me && !matches!(i["kind"].as_str(), Some("playlist" | "crate")) {
+                    continue;
+                }
                 if let Some(device) = i["device"].as_str()
                     && device_owner(profiles, device).is_none_or(|idx| profiles[idx]["id"] != owner)
                 {
@@ -446,7 +449,11 @@ mod tests {
         }
         assert_eq!(
             counts(&ctx, "b", "a", false, &profiles).unwrap()["unlisted_count"],
-            6
+            0
+        );
+        assert_eq!(
+            run(&ctx, "share_items", &json!({"from_profile":"a"}), "b", &mut profiles, true).unwrap(),
+            json!([])
         );
     }
 }

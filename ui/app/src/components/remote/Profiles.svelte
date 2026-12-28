@@ -10,8 +10,9 @@
   import { roster, refreshProfiles, queueProfile, type ProfileEdit, profilePanel, type Profile, type Visibility, type Rating, type Device } from '../../lib/profiles'
   interface Request { request: string, from_profile: string, from_name?: string, kind: string, name: string }
 
+  let { say, controls, access, accountsOnly = false }: { accountsOnly?: boolean, controls?: import('svelte').Snippet, access?: import('svelte').Snippet, say?: (text: string) => void } = $props()
   let expanded = $state(profilePanel.expanded)
-  let { say, controls, access }: { controls: import('svelte').Snippet, access: import('svelte').Snippet, say?: (text: string) => void } = $props()
+  let number = $state('')
 
   let phase: 'loading' | 'ready' | 'missing' = $state('loading')
   let profiles: Profile[] = $state([])
@@ -22,6 +23,8 @@
   let dialog: 'new' | 'link' | 'password' | 'rename' | 'device' | null = $state(null)
   let renaming: { profile: Profile, device?: Device } | null = $state(null)
   let nameField = $state('')
+  let digits = $state('')
+  const validNumber = $derived(/^[0-9]{7}$/.test(digits))
   let passwordField = $state('')
   let linkTo: Profile | null = $state(null)
 
@@ -92,14 +95,15 @@
   const answer = (r: Request, allow: boolean) =>
     act(() => call('remote', allow ? 'share_grant' : 'share_decline', { request: r.request }), allow ? `${r.from_name ?? nameOf(r.from_profile)} can see ${r.name} now.` : 'Request declined.')
 
-  function startRename(p: Profile, d?: Device) { renaming = { profile: p, device: d }; nameField = d ? d.name : p.name; note = ''; dialog = d ? 'device' : 'rename' }
+  function startRename(p: Profile, d?: Device) { digits = ''; renaming = { profile: p, device: d }; nameField = d ? d.name : p.name; note = ''; dialog = d ? 'device' : 'rename' }
   async function saveName() {
     const name = nameField.trim(); if (!name || !renaming) return
     const { profile, device } = renaming
     if (!device) {
+      if (digits && !validNumber) return
       dialog = null
       renaming = null
-      void queueProfile(profile.id, [['profile_rename', { name }]])
+      void queueProfile(profile.id, [['profile_rename', { name, ...(profile.uin_generated && digits ? { uin: digits } : {}) }]])
       return
     }
     const ok = await act(() => call('remote', 'device_rename', { device: device.id, name }), `Renamed to ${name}.`)
@@ -108,7 +112,8 @@
   }
   async function create() {
     const name = nameField.trim(); if (!name) return
-    if (await act(() => call('remote', 'profile_create', { name }), `${name} added.`)) dialog = null
+    if (!validNumber) return
+    if (await act(() => call('remote', 'profile_create', { name, uin: digits }), `${name} added.`)) dialog = null
   }
   function startLink(p: Profile) { linkTo = p; passwordField = ''; note = ''; dialog = 'link' }
   async function link() {
@@ -187,7 +192,7 @@
 
 <div class="split">
   <div class="col">
-    <h2>Control</h2>
+    {#if !accountsOnly}<h2>Control</h2>{/if}
 {#if phase === 'ready'}
   {#if requests.length}
     <section class="panel requests" aria-labelledby="share-req">
@@ -207,9 +212,9 @@
 
   <section class="panel" aria-labelledby="profiles-h">
     <div class="rhead">
-      <h2 id="profiles-h"><button class="expand" aria-label="Profiles" aria-expanded={expanded} onclick={() => profilePanel.expanded = expanded = !expanded}>Profiles <span aria-hidden="true">{expanded ? '▴' : '▾'}</span></button></h2><span class="meta">{profiles.length}</span>
+      <h2 id="profiles-h">{#if accountsOnly}Accounts{:else}<button class="expand" aria-label="Profiles" aria-expanded={expanded} onclick={() => profilePanel.expanded = expanded = !expanded}>Profiles <span aria-hidden="true">{expanded ? '▴' : '▾'}</span></button>{/if}</h2><span class="meta">{profiles.length}</span>
       <span class="grow"></span>
-      <button class="amp-btn small primary" onclick={() => { nameField = ''; note = ''; dialog = 'new' }}>+ New profile</button>
+      <button class="amp-btn small primary" onclick={() => { digits = ''; nameField = ''; note = ''; dialog = 'new' }}>+ New profile</button>
     </div>
     {#if profiles.some(t => t.link_requests?.length)}<div class="requests" role="region" aria-label="Requests"><div class="reqhead"><b>Requests</b><span class="count">{profiles.reduce((n, t) => n + (t.link_requests?.length ?? 0), 0)}</span></div>
     {#each profiles as target (target.id)}
@@ -234,9 +239,10 @@
     {#if !profiles.length && !loadFailed}
       <p class="meta">No profiles yet. Make one for each person at home, then link their phones and computers to it.</p>
     {/if}
-    {#if expanded}
+    {#if accountsOnly}<input type="search" inputmode="numeric" aria-label="Find account by number" placeholder="Find account by number" bind:value={number} />{/if}
+    {#if accountsOnly || expanded}
     {#each ['Admins', 'Adults', 'Children'] as group}
-      {@const members = profiles.filter(p => (p.child ? 'Children' : p.role === 'admin' ? 'Admins' : 'Adults') === group)}
+      {@const members = profiles.filter(p => (!number.trim() || String(p.uin ?? '') === number.trim()) && (p.child ? 'Children' : p.role === 'admin' ? 'Admins' : 'Adults') === group)}
       {#if members.length}
       <b class="meta">{group}</b>
       <ul class="people">
@@ -250,7 +256,7 @@
                 {#if p.role === 'admin'}<span class="tag">ADMIN</span>{/if}
                 {#if p.child}<span class="tag">CHILD</span>{/if}
               </span>
-              <span class="meta">{p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}{#if p.child && p.parents?.length} · parents: {p.parents.map(nameOf).join(', ')}{/if}</span>
+              <span class="meta">{#if p.uin}#{p.uin} · {/if}{p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}{#if p.child && p.parents?.length} · parents: {p.parents.map(nameOf).join(', ')}{/if}</span>
               <span class="chips">
                 <span class="chip vis {p.visibility}">{visName(p.visibility)}</span>
                 {#if p.max_rating && p.max_rating !== 'adult'}<span class="chip limit">{ratingName(p.max_rating)} max</span>{/if}
@@ -271,15 +277,15 @@
     {#if note && !dialog}<p class="amp-error" role="alert">{note}</p>{/if}
   </section>
 {/if}
-    {@render controls()}
+    {@render controls?.()}
   </div>
   <div class="col">
-    <h2>Access</h2>
-    {#if phase === 'ready' && expanded}
+    {#if !accountsOnly}<h2>Access</h2>{/if}
+    {#if phase === 'ready' && (accountsOnly || expanded)}
     {#each profiles as p (p.id)}{#if open === p.id}<aside bind:this={detail} tabindex="-1" class="panel pdetail" aria-label="{p.name}">
             <div class="more">
               <div class="dhead" style:--pc={p.color}><span class="bigava" style:border-color={p.color} style:background={p.color}>{initial(p)}</span>
-                <div><h3 class="dname">{p.name}</h3><span class="meta">{p.child ? 'Child' : p.role === 'admin' ? 'Admin' : 'Profile'}{#if p.child && p.parents?.length} · {p.parents.map(nameOf).join(' & ')}{/if} · {p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}</span></div></div>
+                <div><h3 class="dname">{p.name}{#if p.uin} #{p.uin}{/if}</h3><span class="meta">{p.child ? 'Child' : p.role === 'admin' ? 'Admin' : 'Profile'}{#if p.child && p.parents?.length} · {p.parents.map(nameOf).join(' & ')}{/if} · {p.devices.length} {p.devices.length === 1 ? 'device' : 'devices'}</span></div></div>
               <div class="block">
                 {#if p.can_view && !p.this_device && !p.me}
                   <a class="amp-btn small" href={`#/library/playlists?profile=${encodeURIComponent(p.id)}`}>View playlists</a>
@@ -310,7 +316,7 @@
                     </div>
                   {/if}
                 </div>
-                <div class="block"><BackupFolders /></div>
+                {#if !accountsOnly}<div class="block"><BackupFolders /></div>{/if}
               {/if}
 
               {#if p.manage}
@@ -354,18 +360,24 @@
             </div>
     </aside>{/if}{/each}
     {/if}
-    {@render access()}
+    {@render access?.()}
   </div>
 </div>
 
+{#snippet accountNumber()}
+  <label for="account-number">ICQ account number</label>
+  <input id="account-number" class="amp-field" type="text" inputmode="numeric" pattern="[0-9]{7}" maxlength="7" placeholder="1234567" bind:value={digits} />
+  <p class="amp-help">Choose seven digits. Others on this server can see this number. Once chosen, it stays with your account.</p>
+{/snippet}
 <Dialog open={dialog === 'new'} title="New profile" onclose={() => (dialog = null)}>
   <label class="amp-help" for="np-name">Name</label>
   <input id="np-name" class="amp-field" bind:value={nameField} maxlength="40" onkeydown={e => e.key === 'Enter' && create()} />
+  {@render accountNumber()}
   <p class="amp-help">Progress, playlists and notes belong to the person, on every device they link.</p>
   {#if note && dialog}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
-    <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={create}>Create</button>
+    <button class="amp-btn primary" disabled={busy || !nameField.trim() || !validNumber} onclick={create}>Create</button>
   {/snippet}
 </Dialog>
 
@@ -390,11 +402,12 @@
 <Dialog open={dialog === 'rename' || dialog === 'device'} title={dialog === 'device' ? 'Rename device' : 'Change profile name'} onclose={() => (dialog = null)}>
   <label class="amp-help" for="rn-name">{dialog === 'device' ? 'Device name' : 'Name'}</label>
   <input id="rn-name" class="amp-field" bind:value={nameField} maxlength="32" onkeydown={e => e.key === 'Enter' && saveName()} />
+  {#if dialog === 'rename' && renaming?.profile.uin_generated}{@render accountNumber()}{/if}
   {#if dialog === 'device'}<p class="amp-help">Shown in Remote, Library and Cast, for example "Pedro's phone".</p>{/if}
   {#if note && dialog}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
-    <button class="amp-btn primary" disabled={busy || !nameField.trim()} onclick={saveName}>Save</button>
+    <button class="amp-btn primary" disabled={busy || !nameField.trim() || (!!digits && !validNumber)} onclick={saveName}>Save</button>
   {/snippet}
 </Dialog>
 

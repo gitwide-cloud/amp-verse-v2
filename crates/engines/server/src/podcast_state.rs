@@ -2,6 +2,9 @@ use super::*;
 use sha2::{Digest, Sha256};
 pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {
     let identity = profile_identity(ctx, device, p).await?;
+    if identity["profile"] != identity["view_profile"] {
+        return Err(denied());
+    }
     let owner = identity["view_profile"].as_str().ok_or_else(denied)?;
     state(&ctx.data_dir(), owner, identity["profile"].as_str(), p)
 }

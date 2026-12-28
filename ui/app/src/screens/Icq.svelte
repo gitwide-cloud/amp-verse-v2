@@ -3,6 +3,7 @@
   import { Icon } from '@amp/kit'
   import { listen } from '../lib/engine'
   import { errorText, icq, type Directory } from '../components/icq/api'
+  import Profiles from '../components/remote/Profiles.svelte'
   import Workspace from '../components/icq/Workspace.svelte'
 
   let directory = $state<Directory>()
@@ -56,6 +57,7 @@
       <button class="amp-btn" onclick={() => refresh()}>Refresh</button>
     {/if}
   </div>
+  <Profiles accountsOnly />
 {/if}
 
 <style>

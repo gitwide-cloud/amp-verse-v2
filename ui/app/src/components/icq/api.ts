@@ -1,6 +1,6 @@
 import { call } from '../../lib/engine'
 
-export interface Profile { id: string, name: string, child: boolean, mine?: boolean }
+export interface Profile { id: string, uin?: string, name: string, child: boolean, mine?: boolean }
 export interface Directory { enabled: boolean, host: boolean, me: Profile & { admin: boolean }, profiles: Profile[] }
 export interface Contact {
   id: number, sender: string, recipient: string, accepted: boolean, sender_approved: boolean, recipient_approved: boolean
