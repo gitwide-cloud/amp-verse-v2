@@ -120,11 +120,11 @@
 <style>
   .actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .actions .copy {width:40px;height:40px;padding:0;color:var(--amp-accent)}
-  section {border:1px solid #8885;border-radius:10px;padding:8px;margin:6px 0}
+  section {border:1px solid var(--amp-border);border-radius:10px;padding:8px;margin:6px 0}
   .summary,.book {display:flex;justify-content:space-between;gap:10px;text-align:left;width:100%;background:none;border:0;color:inherit;font:inherit;padding:9px;cursor:pointer;overflow-wrap:anywhere}
   small {opacity:.8;display:block;flex:none}
   ol {max-height:35vh;overflow:auto;padding-left:36px}
   li {padding:6px;overflow-wrap:anywhere}
-  .shelf {display:flex;gap:10px;overflow:auto;padding:10px;background:#21160e;border-bottom:9px solid #563920}
-  .book {flex-direction:column;width:116px;min-height:158px;background:linear-gradient(140deg,#503629,#99573a);border-left:5px solid #341d18;color:white;font-family:Georgia,serif}
+  .shelf {display:flex;gap:10px;overflow:auto;padding:10px;background:var(--amp-panel);border-bottom:9px solid color-mix(in srgb,var(--amp-accent) 32%,var(--amp-panel))}
+  .book {flex-direction:column;width:116px;min-height:158px;background:linear-gradient(140deg,var(--amp-panel),color-mix(in srgb,var(--amp-accent) 38%,var(--amp-panel)));border-left:5px solid var(--amp-border);color:var(--amp-text);font-family:Georgia,serif}
 </style>

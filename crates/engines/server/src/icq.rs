@@ -1,6 +1,10 @@
 use super::*;
 
 // Only the authenticated transport supplies device. The UI supplies IDs, never roles.
+fn social_enabled(ctx: &Ctx) -> bool {
+    ctx.settings().get().get("icq_enabled").is_none_or(|v| v == true)
+}
+
 impl Server {
     pub(super) async fn icq_request(
         &mut self,
@@ -12,6 +16,9 @@ impl Server {
         let op = p["op"].as_str().ok_or_else(bad)?;
         if !matches!(op, "page" | "recommend" | "m3u") {
             return handle(ctx, device, p, host).await;
+        }
+        if !social_enabled(ctx) {
+            return Err(denied());
         }
         let input = &p["input"];
         let method = if op == "recommend" {
@@ -52,10 +59,7 @@ impl Server {
 pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value, host: bool) -> Result<Value> {
     let op = p["op"].as_str().ok_or_else(bad)?;
     // Included with the server. Pairing must never override an administrator's explicit opt-out.
-    let mut enabled = match ctx.settings().get().get("icq_enabled") {
-        None => true,
-        Some(value) => value == true,
-    };
+    let mut enabled = social_enabled(ctx);
     match op {
         "directory" => (),
         "enable" if host => (),
@@ -162,6 +166,11 @@ async fn icq_paired_default_respects_opt_out_and_authoritative_envelope() {
         false
     );
     assert!(handle(&ctx, "phone", &msg, false).await.is_err());
+    let mut disabled = Server::new(true);
+    for op in ["page", "recommend", "m3u", "folder", "download", "send"] {
+        let result = disabled.icq_request(&ctx, "phone", &json!({"op":op}), false).await;
+        assert!(matches!(result, Err(e) if e.code == ErrorCode::Denied));
+    }
     set_actor("dad");
     assert!(handle(&ctx, "phone", &toggle, false).await.is_err());
     let directory = handle(&ctx, "host", &toggle, true).await.unwrap();
