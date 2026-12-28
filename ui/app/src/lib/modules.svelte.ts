@@ -9,6 +9,9 @@ export type ModuleId = 'dj' | 'cast' | 'remote'
 export type AddonId = 'podcasts' | 'bookshelf' | 'lab' | 'downloader'
 const MODULES: ModuleId[] = ['dj', 'cast', 'remote']
 const ADDONS: AddonId[] = ['podcasts', 'bookshelf', 'lab', 'downloader']
+export function hasModuleScreen(id: string): id is ModuleId {
+  return (MODULES as string[]).includes(id)
+}
 const usable = (state: string) => state !== 'failed' && state !== 'removed'
 
 class Installed {
@@ -17,11 +20,11 @@ class Installed {
   loaded = $state(false)
   private started = false
   /** Edition modules beyond Music and Library, in Core's menu order. */
-  modules = $derived(this.list.filter(m => m.kind === 'built_in' && m.menu.group === 'main' && (MODULES as string[]).includes(m.id) && usable(m.state)).map(m => m.id as ModuleId))
+  modules = $derived(this.list.filter(m => ((m.kind === 'built_in' && m.menu.group === 'main') || m.kind === 'addon') && hasModuleScreen(m.id) && usable(m.state)).map(m => m.id as ModuleId))
   /** Add-ons with a screen in this app, in Core's menu order. */
   addons = $derived(this.list.filter(m => m.kind === 'addon' && (ADDONS as string[]).includes(m.id) && usable(m.state)).map(m => m.id as AddonId))
   /** Installed add-ons this app has no screen for yet (third-party packages). */
-  others = $derived(this.list.filter(m => m.kind === 'addon' && !(ADDONS as string[]).includes(m.id) && usable(m.state)))
+  others = $derived(this.list.filter(m => m.kind === 'addon' && !hasModuleScreen(m.id) && !(ADDONS as string[]).includes(m.id) && usable(m.state)))
   edition = $derived(this.list[0]?.edition ?? null)
   canManageAddons = $derived(this.engines.has('addons'))
 

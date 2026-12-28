@@ -26,7 +26,7 @@
   import { geniusBusy } from './lib/genius-busy.svelte'
   import { startDesktopPlayer } from './lib/desktop-player.svelte'
   import { playbackSessions } from './lib/playbackSessions.svelte'
-  import { installed } from './lib/modules.svelte'
+  import { installed, hasModuleScreen } from './lib/modules.svelte'
   import { skin } from './lib/skin.svelte'
   import { scans } from './lib/scans.svelte'
   import { Dialog as MixDialog } from '@amp/kit'
@@ -69,6 +69,7 @@
   // #/library/playlists → Library on its Playlists tab. Old #/playlists and #/podcasts links still work.
   function parse(): { route: Route, tab: Tab, addon: string } {
     const [first, second] = location.hash.replace(/^#\/?/, '').split('/')
+    if (first === 'addon' && second && hasModuleScreen(second)) return { route: second, tab: 'songs', addon: '' }
     if (first === 'playlists') return { route: 'library', tab: first, addon: '' }
     const route = (all.some(n => n.id === first) ? first : 'music') as Route
     const tab = (tabs.some(t => t.id === second) || (first === 'music' && second === 'queue') ? second : 'songs') as Tab
