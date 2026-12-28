@@ -100,6 +100,7 @@ pub(super) struct Stream {
     end: usize,
     block: Vec<f32>,
     cursor: usize,
+    refilling: bool,
 }
 
 impl Stream {
@@ -324,6 +325,7 @@ impl Stream {
             _lease: lease,
             interrupted,
             cursor: 0,
+            refilling: false,
             start: first,
             end,
         })
@@ -339,7 +341,7 @@ impl Stream {
     }
     pub fn pull(&mut self) -> Result<[f32; 2], TryRecvError> {
         if self.cursor == self.block.len() {
-            let (block, _, end) = self.rx.try_recv()?;
+            let (block, _, end) = next_block(&mut self.rx, &mut self.refilling)?;
             if block.is_empty() {
                 let _ = self.advance.send(());
                 return Err(TryRecvError::Empty);
@@ -354,9 +356,39 @@ impl Stream {
     }
 }
 
+fn next_block(
+    rx: &mut Receiver<AudioBlock>,
+    refilling: &mut bool,
+) -> Result<AudioBlock, TryRecvError> {
+    // A closed decoder can have a short final tail. Drain it through normal EOF.
+    if *refilling && rx.len() < MUSIC_START_BLOCKS && !rx.is_closed() {
+        return Err(TryRecvError::Empty);
+    }
+    let block = rx.try_recv();
+    *refilling =
+        rx.max_capacity() >= MUSIC_START_BLOCKS && matches!(block, Err(TryRecvError::Empty));
+    block
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn underrun_waits_for_reserve_but_drains_a_short_tail() {
+        let (tx, mut rx) = channel(MUSIC_START_BLOCKS * 2);
+        let mut filling = false;
+        assert!(next_block(&mut rx, &mut filling).is_err());
+        for end in 1..=MUSIC_START_BLOCKS {
+            tx.try_send((vec![], 0., end)).unwrap();
+            if end < MUSIC_START_BLOCKS {
+                assert!(next_block(&mut rx, &mut filling).is_err());
+            }
+        }
+        assert_eq!(next_block(&mut rx, &mut filling).unwrap().2, 1);
+        filling = true;
+        drop(tx);
+        assert_eq!(next_block(&mut rx, &mut filling).unwrap().2, 2);
+    }
     #[test]
     fn music_start_covers_five_seconds_of_decoder_blocks() {
         assert!((5 * RATE..5 * RATE + 4096).contains(&(MUSIC_START_BLOCKS * 4096)));
