@@ -1,0 +1,157 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AMP Verse • ICQ Boards preview</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0c10;color:#f5f5f7;font:15px 'Segoe UI',sans-serif;--line:#282b34;--dim:#adb3c2;--hot:#ff942e;color-scheme:dark}button,input{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;font-weight:600;display:flex;align-items:center;gap:10px;border-radius:9px;min-height:44px;padding:0 13px;text-align:left}button:hover{background:#22252e}button:focus-visible,input:focus-visible{outline:2px solid var(--hot)}svg{width:19px;height:19px;flex:none;vertical-align:middle}header,.row,footer,nav,.bar,.search{display:flex;align-items:center;gap:12px}header{height:80px}h1,h2,h3,p{margin:0}h1{font-size:29px}h2{font-size:24px}h3{font-size:17px}small,.dim{color:var(--dim);font-size:13px;font-weight:400}small{display:block;margin-top:4px}.grow{flex:1;min-width:0}.on,.on:hover{background:#342318;color:var(--hot)}.orange{color:var(--hot)}.logo{font:italic 1000 23px 'Arial Black',sans-serif;letter-spacing:-1.7px;margin:6px 8px 29px;transform:skew(-5deg)}aside{width:196px;position:fixed;inset:0 auto 0 0;background:#101116;padding:25px 13px;display:flex;flex-direction:column;gap:4px}aside button{width:100%}.label{font-size:11px;text-transform:uppercase;color:var(--dim);font-weight:700;letter-spacing:1.4px;margin:22px 12px 7px}main{margin-left:196px;height:100dvh;padding:0 22px 14px;display:flex;flex-direction:column}section,nav{background:#101116;border:1px solid var(--line);border-radius:14px}article{display:grid;grid-template-columns:235px 1fr;gap:14px;min-height:0;flex:1}section{min-width:0;overflow:auto}#side{padding:12px;display:flex;flex-direction:column}#side button{width:100%;margin:3px 0}#side h3{padding:7px 12px 17px;border-bottom:1px solid var(--line)}.badge,.avatar,.file{display:grid;place-items:center;border-radius:50%;height:34px;width:34px;font-weight:700;background:#233544;color:#94dcff}.avatar{background:var(--hot);color:black}.badge{height:26px;width:26px;font-size:12px}.file{width:39px;height:43px;border-radius:8px;font-size:11px;background:#282133;color:#c5a6ff}.pill{font-size:12px;border:1px solid var(--line);border-radius:20px;padding:7px 12px;display:flex;align-items:center;gap:8px}.dot{background:#45d494;width:7px;height:7px;border-radius:50%}#body{padding:24px 26px;background:#111217}.search{background:#0b0c10;border:1px solid var(--line);padding:0 12px;border-radius:9px;color:var(--dim);width:230px}input{border:1px solid #363944;border-radius:8px;background:#191b23;padding:11px;min-width:0;width:100%}.search input{background:none;border:none;padding:11px 0;color:white}#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:22px 0 30px}.tile{background:linear-gradient(125deg,#1e2029,#17181f);border:1px solid #30323e;padding:17px;display:block;position:relative}.tile:hover{border-color:var(--hot)}.tile b{font-size:17px;display:block;margin-top:14px}.folder{position:relative;width:61px;height:45px;background:var(--c);border-radius:5px 6px 6px 6px;margin:7px 0 0;box-shadow:0 6px 10px #0003}.folder:before{content:'';position:absolute;top:-6px;background:inherit;width:28px;height:10px;border-radius:5px 6px 0 0}.front{position:absolute;inset:5px -2px 0 1px;background:linear-gradient(155deg,#fff5,transparent),var(--c);border-radius:6px;transform:skew(-6deg);box-shadow:0 -3px 0 #ffffff9c;display:grid;place-items:center;color:#0a0c15bb}.front svg{width:23px;height:23px}.tile>.arrow{position:absolute;right:13px;top:18px;color:#9ba0ab}.item{border-bottom:1px solid var(--line);padding:11px 0;min-height:65px}.item b{overflow-wrap:anywhere}.item button{color:var(--hot)}.primary,.primary:hover{background:var(--hot);color:#100d09;justify-content:center}.outline{border:1px solid #383b47}.right{margin-left:auto}nav{margin-top:14px;justify-content:center;padding:7px;gap:4px;overflow:auto;flex:none}nav button{white-space:nowrap}footer{height:59px;padding-top:12px}footer .file{background:#30271e;color:var(--hot)}.mini{font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#afb6c6}.line{border-top:1px solid var(--line);padding-top:16px}.mobile{display:none}dialog{background:#171920;color:white;border:1px solid #393b44;border-radius:14px;width:min(440px,94vw);padding:22px}dialog::backdrop{background:#000a}label{display:block;margin:15px 0 6px}label.row{margin:4px 0;min-height:40px}input[type=checkbox]{width:20px;height:20px;accent-color:var(--hot)}#msg{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#302317;color:#ffc083;padding:14px;border-radius:10px;z-index:8;width:max-content;max-width:90vw}#msg:empty{display:none}.bar{flex-wrap:wrap}.tabs{overflow:auto;flex:none}.tabs button{white-space:nowrap}#side .line{margin-top:auto;padding:14px 9px}.tabs,nav{scrollbar-width:none}
+@media(max-width:1150px){aside{display:none}main{margin:0}nav{justify-content:start}article{grid-template-columns:205px 1fr}}
+@media(max-width:850px){#side,.wide{display:none}article{display:block;overflow:auto}#body{padding:16px;border:0;background:none;overflow:visible}.mobile{display:flex}main{padding:0 0 6px}header{height:60px;padding:0 15px}h1{font-size:23px}h2{font-size:21px}.tabs{padding:0 10px 8px;gap:3px;border-bottom:1px solid var(--line)}.tabs button{padding:0 9px;font-size:14px}#grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0 22px}.tile{padding:12px}.tile b{font-size:15px;margin-top:10px}.folder{width:50px;height:36px}.front svg{width:19px;height:19px}.search{width:100%;order:5}.bar{gap:10px}nav{margin:0;border-radius:0;padding:4px}nav button{flex-direction:column;gap:3px;font-size:11px;justify-content:center;flex:1;padding:5px 8px}footer{padding:5px 14px;height:52px}.item{font-size:14px}button{font-size:14px}.pill{font-size:11px}.mobile .logo{margin:0}.bar>.outline{padding:0 10px}}
+@media(max-width:850px){.tabs button{flex:1;justify-content:center;white-space:normal;text-align:center;padding:0 2px;line-height:1.2}.tabs svg{display:none}nav button:nth-child(n+6){display:none}footer{height:58px;flex:none}footer b{font-size:13px}.bar{gap:8px}#body{padding-top:10px}.tile{padding:10px}#grid{gap:8px;margin-bottom:12px}}#body{display:flex;flex-direction:column;overflow:hidden;padding:0}.top{padding:20px 22px;border-bottom:1px solid var(--line)}#content{overflow:auto;flex:1;padding:0 22px 15px}.topic{height:36px;width:36px;display:grid;place-items:center;border-radius:10px;background:#ffffff0e}.topic svg{width:21px;height:21px}#side button{padding:5px 8px}.thread{padding:17px 5px;border-radius:0;border-bottom:1px solid var(--line);width:100%;gap:14px}.thread strong{font-size:16px;line-height:1.5}.count{width:58px;text-align:center}.last{width:130px}.who{background:#36291c;color:#ffb675;width:38px;height:38px;flex:none;display:grid;place-items:center;border-radius:50%;font-weight:bold}.headings{padding:17px 5px 8px}.unread{display:inline-block;background:var(--hot);width:7px;height:7px;border-radius:50%;margin-left:8px}.pin{color:#ffb15e;font-size:11px;letter-spacing:1px;font-weight:700}.post{display:flex;gap:14px;padding:21px 2px;border-bottom:1px solid var(--line)}.post p{margin-top:10px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}.composer{padding:15px;border-top:1px solid var(--line)}.crumb{color:var(--hot);padding:0;min-height:30px;font-size:14px;margin-bottom:9px}.stamp{color:var(--dim);font-size:13px}.actions{display:flex;gap:8px;flex-wrap:wrap}textarea{font:inherit;width:100%;padding:12px;border-radius:8px;background:#101116;color:white;resize:vertical}.thread .grow{overflow-wrap:anywhere}#tabs{padding-top:4px}.mobile{display:none}#side .label{margin-top:16px}.topicTitle{font-size:22px}.tag{font-size:12px;color:var(--dim)}@media(max-width:850px){.mobile{display:flex}.last,.headings,.wide{display:none}article{display:flex;flex-direction:column}#body{flex:1;border-radius:0}.top{padding:12px 14px}#content{padding:0 14px 10px}.thread{padding:15px 1px;gap:9px}.thread strong{font-size:15px}.count{width:40px;font-size:13px}.count small{font-size:11px}.stamp{font-size:12px}.post{padding:16px 0;gap:10px}.who{width:32px;height:32px;font-size:14px}.composer{padding:10px}.topicTitle{font-size:19px}.tabs button{flex:none;padding:0 12px}.tabs{overflow-x:auto}.bar .primary{font-size:13px}.thread .stamp{display:block}.crumb{margin-bottom:5px}.post p{font-size:14px}}</style>
+<aside id=rail></aside><main><header id=head></header><div class="mobile row tabs" id=tabs></div><article><section id=side></section><section id=body></section></article><nav id=dock></nav><footer id=player></footer></main><dialog id=modal></dialog><dialog id=picker></dialog><input type=file multiple hidden id=uploadFiles><div role=status id=msg></div>
+<script>
+const $=id=>document.getElementById(id), icons={
+up:'M12 16V3M6 9l6-6 6 6M4 17v4h16v-4',folder:'M2 6V4h8l2 3h10v13H2Z',film:'M3 4h18v16H3z M7 4v16M17 4v16M3 9h4m10 0h4M3 15h4m10 0h4',phone:'M6 2h12v20H6zM11 18h2',doc:'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h6',photo:'M3 4h18v16H3ZM3 17l6-6 5 5 3-3 4 4M15 8h1v1h-1Z',music:'M9 18V6l11-3v13M9 18a3 3 0 1 1-3-3h3M20 16a3 3 0 1 1-3-3h3',box:'M2 7l10-5 10 5-10 5ZM2 7v10l10 5 10-5V7M12 12v10',server:'M3 3h18v7H3zM3 14h18v7H3zM6 6h2M6 17h2',user:'M8 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21v-3a8 6 0 0 1 16 0v3',chat:'M3 4h18v13H9l-6 4Z',down:'M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4',right:'M9 5l7 7-7 7',back:'M15 5l-7 7 7 7',search:'M17 10a7 7 0 1 1-14 0a7 7 0 1 1 14 0M15 15l6 6',settings:'M12 3v18M3 12h18M6 6l12 12M6 18 18 6M20 12a8 8 0 1 1-16 0a8 8 0 1 1 16 0M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0',plus:'M12 4v16M4 12h16',dj:'M4 8v8M8 4v16M12 7v10M16 3v18M20 8v8',cast:'M2 7V4h20v16h-7M2 11a9 9 0 0 1 9 9M2 15a5 5 0 0 1 5 5M2 19v1',board:'M3 4h18v16H3zM3 10h18M10 10v10',icq:'M12 6C4-4 1 7 7 8C-3 8 2 18 8 15C2 23 14 24 12 17C17 26 25 17 17 15C26 16 23 5 17 9C25 2 13-2 12 6ZM13 8l-4 5h5l-3 4'};
+function i(n){return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[n]+'"/></svg>'}
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+function btn(n,t,a,c=''){return '<button class="'+c+'" onclick="'+a+'">'+(n?i(n):'')+t+'</button>'}
+
+let topics=[['General','chat','#58d6c1'],['Music','music','#ffa043'],['Movies & TV','film','#bba2ff'],['Books','doc','#84b6fc'],['Tech help','settings','#ff9aa9']]
+let threads=[
+[1,'What should we play Friday?',[['Dad','2:01 PM','I’m putting together a playlist for Friday. What’s one song you want in the mix?'],['Kenny','2:09 PM','Can we start with Midnight City by M83?'],['Mom','2:17 PM','I vote for September by Earth, Wind & Fire. Everyone knows that one.'],['Hiroshi','2:24 PM','One More Time by Daft Punk. Save it for the end!']],true],
+[0,'Welcome to the family board',[['Dad','Yesterday','Testing the board. Welcome everyone!'],['Mom','Yesterday','I’m in!']]],
+[1,'Share your favorite road trip playlist',[['Mom','Yesterday','Taking suggestions for the drive.'],['Kenny','11:15 AM','I’ll send my playlist.']]],
+[2,'Movie night picks',[['Kenny','Yesterday','Anyone up for a movie on Saturday?'],['Dad','10:42 AM','Count me in.']]],
+[4,'Connecting to OFFICECOMP from my laptop',[['Hiroshi','9:31 AM','How do I pair a second device?']]],
+[3,'Audiobooks worth a second listen',[['Mom','Yesterday','What’s worth listening to again?']]],
+[1,'Best live albums',[['Dad','Monday','Which live recordings sound better than the studio album?']]]
+]
+const colors={Dad:'#ffa043',Mom:'#ed98c4',Kenny:'#61d7c2',Hiroshi:'#91b8ff'}
+let topic=-1,current=-1,query='',drafts=new Map(),unread=new Set([0,2,4])
+function avatar(n){return '<span class="who" style="color:'+colors[n]+';background:'+colors[n]+'20">'+n[0]+'</span>'}
+function say(){ $('msg').textContent='Boards preview only';setTimeout(()=>$('msg').textContent='',1400)}
+let host='OFFICECOMP'
+const spaces={OFFICECOMP:{threads,topics,drafts,unread},SAGER:{threads:[[0,'Weekend plans',[['Alex','Today','Any suggestions for movie night?']]]],topics:[['General','chat','#58d6c1']],drafts:new Map(),unread:new Set()}}
+const pending=new Set()
+const syncPairs=new Set(),sharedDirs=new Set()
+const accounts={}
+function levels(){
+ const d=$('modal')
+ d.innerHTML='<div class=row><h2 class=grow>User permissions</h2>'+btn('','Back','servers()')+'</div><small>'+host+' · Super Admin</small><p>Dad · Super Admin · Manages roles and storage</p><form id=rights><label>Profile <select id=who><option>Mom</option><option>Kenny</option><option>Hiroshi</option></select></label><p>Access level</p>'+['Basic|Peer-to-peer sharing','Elevated|Basic plus personal storage','Admin|Elevated plus shared directory management'].map((s,j)=>'<label class="item row"><input name=level type=radio style="width:18px" value='+j+'><span><b>'+s.split('|')[0]+'</b><small>'+s.split('|')[1]+'</small></span></label>').join('')+'<label class="item row"><input type=checkbox id=storage style="width:18px">Personal storage</label><label class=row>Limit in MB <input id=quota type=number min=1 step=1 required style="width:105px"></label><p>Disabling storage pauses sync and sharing. Files are retained. Child approvals still apply.</p><button class=primary>Save preview</button><span role=status id=saved></span></form>'
+ const f=$('rights'),key=()=>host+'/'+$('who').value
+ function refresh(){
+ const basic=f.elements.level.value==='0'
+ $('storage').disabled=basic
+ $('quota').disabled=basic||!$('storage').checked
+ $('saved').textContent=''
+ }
+ function read(){
+ const [role,on,mb]=accounts[key()]??['0',false,250]
+ f.elements.level.value=role;$('storage').checked=on;$('quota').value=mb;refresh()
+ }
+ f.onchange=e=>{if(e.target===$('who'))return read();if(e.target.name==='level')$('storage').checked=e.target.value!=='0';refresh()}
+ f.onsubmit=e=>{e.preventDefault();accounts[key()]=[f.elements.level.value,$('storage').checked,$('quota').value||250];$('saved').textContent=' Saved in preview'}
+ read()
+}
+function shareSettings(){
+ const d=$('modal'), other=host==='OFFICECOMP'?'SAGER':'OFFICECOMP'
+ d.innerHTML='<div class=row><h2 class=grow>Folder settings</h2>'+btn('','Back','servers()')+'</div><h3>My shared folder</h3><label class="item row"><input type=checkbox id=syncFolder style="width:18px">Sync my folder between OFFICECOMP and SAGER</label><small>Only your linked accounts. Sharing permissions stay on each server.</small><h3>Circle directories · Server admin</h3><small>Choose folders on '+host+' for members of Family to browse and download.</small><div id=dirs></div><p>Preview only. No files are copied or shared.</p>'
+ $('syncFolder').checked=syncPairs.has('Dad')
+ $('syncFolder').onchange=e=>e.target.checked?syncPairs.add('Dad'):syncPairs.delete('Dad')
+ for(const name of ['Movies','Documents','Apps']){
+ const key=host+'/'+name,line=document.createElement('label')
+ line.className='item row';line.innerHTML='<input type=checkbox style="width:18px">'+i('folder')+name
+ line.firstChild.checked=sharedDirs.has(key)
+ line.firstChild.onchange=e=>e.target.checked?sharedDirs.add(key):sharedDirs.delete(key)
+ $('dirs').append(line)
+ }
+}
+function inviteServer(){
+ const d=$('modal')
+ d.innerHTML='<div class=row><h2 class=grow>Invite server</h2>'+btn('','Back','servers()')+'</div><p>Choose how to connect with '+host+'.</p><form id=invite><label class="item row"><input style="width:18px" type=radio name=kind value=Partner required><span><b>Partner</b><small>Connect two servers. Each controls which media it shares.</small></span></label><label class="item row"><input style="width:18px" type=radio name=kind value=Circle><span><b>Circle</b><small>Open a members-only board, private chats and direct file sharing. Library sync stays metadata-only.</small></span></label><p>Servers keep their own accounts and boards. ICQ relays invitations for server approval.</p><label class="row item"><input id=direct type=checkbox style="width:18px">Send directly to super admin</label><button class=primary>Preview invitation</button></form><p id=result role=status></p><div id=receipt></div>'
+ $('invite').onchange=()=>{$('receipt').replaceChildren();$('result').textContent=''}
+ $('invite').onsubmit=e=>{e.preventDefault();$('result').textContent=host+' · '+new FormData(e.target).get('kind')+' invitation · Preview only'
+ const route=(owner,forwarded=false)=>{
+ $('receipt').innerHTML='<div class=label>Recipient preview</div><div class="item row"><b class=grow>'+(owner?'Super admin':'Member or admin')+'</b><button id=action class=outline>'+(owner?'Accept invitation':'Forward to super admin')+'</button></div><small>'+(forwarded?'Forwarded for approval. ':'')+'Only the receiving server’s super admin can accept.</small>'
+ $('action').onclick=()=>{if(owner)$('receipt').textContent='Accepted in preview';else route(true,true)}
+ }
+ route($('direct').checked)}
+}
+function servers(){
+ const other=host==='OFFICECOMP'?'SAGER':'OFFICECOMP'
+ const person=other==='SAGER'?'Alex':'Mom'
+ const d=$('modal')
+ d.innerHTML='<div class=row><h2 class=grow>ICQ servers</h2>'+btn('','Close','modal.close()')+'</div><div class="item row">'+i('server')+'<b class=grow>'+host+'</b>Active</div><div class="item row">'+i('server')+'<b class=grow>'+other+'</b><button class=outline id=switcher>Switch</button></div><button class=outline onclick="inviteServer()">Invite server</button><button class=outline onclick="shareSettings()">Folder settings</button><button class=outline onclick="levels()">User permissions</button><div class=label>Partner contacts · '+other+'</div><h3>'+person+'</h3><div id=choice></div><small>Preview only. No invitations are sent.</small>'
+ $('switcher').onclick=()=>{host=other;({threads,topics,drafts,unread}=spaces[host]);d.close();selectTopic(-1)}
+ for(const [label,help] of [['Add as contact','Chat across servers after approval.'],['Invite to my server','Offer separate membership on '+host+'.']]){
+ const key=other+label
+ const b=document.createElement('button')
+ b.className='item';b.style.cssText='width:100%;display:block;text-align:left'
+ b.innerHTML='<b class=orange>'+(pending.has(key)?'Pending · ':'')+label+'</b><small>'+help+'</small>'
+ b.disabled=pending.has(key);b.onclick=()=>{pending.add(key);servers()}
+ $('choice').append(b)
+ }
+ if(!d.open)d.showModal()
+}
+function manageTopics(){
+const d=$('modal')
+d.innerHTML='<div class=row><h2 class=grow>Manage topics</h2>'+btn('','Done','modal.close()','primary')+'</div><small>Server admin · Changes stay in this preview.</small><div id=edits></div><form class="row item" id=addTopic><input required maxlength=40 aria-label="New topic name" placeholder="New topic name"><button class=outline>Add</button></form><p role=alert id=err></p>'
+function save(j,name){
+name=name.trim()
+if(!name||topics.some(([s],k)=>k!==j&&s.toLowerCase()===name.toLowerCase())){$('err').textContent='Choose a unique topic name.';return}
+if(j===-1)topics.push([name,'board','#ffa043']);else topics[j][0]=name
+draw();manageTopics()
+}
+topics.forEach(([name],j)=>{
+const row=document.createElement('form');row.className='row item';row.innerHTML='<input required maxlength=40 aria-label="Rename topic" value="'+esc(name)+'"><button class="outline">Save</button><button type=button aria-label="Move up" '+(j?'':'disabled style="opacity:.3"')+'>↑</button>'
+row.onsubmit=e=>{e.preventDefault();save(j,row.firstChild.value)}
+row.lastChild.onclick=()=>{if(j<1)return;[topics[j-1],topics[j]]=[topics[j],topics[j-1]];let swap=k=>k===j?j-1:k===j-1?j:k;threads.forEach(t=>t[0]=swap(t[0]));topic=swap(topic);draw();manageTopics()}
+const access=document.createElement('details'),t=topics[j]
+const people=['All paired profiles',...Object.keys(colors)]
+const allowed=t.allowed??=new Set([0])
+access.innerHTML='<summary style="cursor:pointer;color:#ffa043">Topic access</summary><p>Anyone who can see this topic can start threads and reply.</p>'
+people.forEach((person,k)=>{
+ const line=document.createElement('label')
+ line.className='row item'
+ line.innerHTML='<input type=checkbox style="width:16px;height:16px;accent-color:#ffa043">'+person
+ const box=line.firstChild
+ box.onchange=()=>{if(!k)allowed.clear();if(box.checked)allowed.add(k);else allowed.delete(k);sync()}
+ access.append(line)
+})
+function sync(){
+ access.querySelectorAll('input').forEach((box,k)=>{
+ box.checked=allowed.has(0)||allowed.has(k)
+ box.disabled=!!k&&allowed.has(0)
+ })
+}
+sync()
+$('edits').append(row,access)})
+$('addTopic').onsubmit=e=>{e.preventDefault();save(-1,e.target.firstChild.value)}
+if(!d.open)d.showModal()
+}
+function selectTopic(j){topic=j;current=-1;query='';draw()}
+function openThread(j){current=j;unread.delete(j);draw()}
+function draw(){
+$('rail').innerHTML='<div class="logo">AMP <span class="orange">ϟ</span> VERSE</div>'+['Music','Library','DJ','Cast','Remote','Bookshelf','Downloader','Lab','Podcasts','ICQ'].map((t,j)=>(j===5?'<div class="label line">Add-ons</div>':'')+btn(['music','board','dj','cast','server','doc','down','dj','music','icq'][j],t,j===9?'selectTopic(-1)':'say()',j===9?'on':'')).join('')+'<div class="grow"></div>'+btn('settings','Manager','say()')
+$('head').innerHTML='<h1 class="row"><span class="orange">'+i('icq')+'</span> ICQ</h1><button class="pill" onclick="servers()"><span class="dot"></span> '+host+' ▾</button><span class="grow"></span>Dad<span class="avatar">D</span>'
+$('dock').innerHTML=['Contacts','Chats','Boards','Files','Transfers','Accounts','PhotoBooks','Settings','Server Admin'].map((t,j)=>btn(['user','chat','board','folder','down','user','photo','settings','server'][j],t,j===2?'selectTopic(-1)':j===8?'manageTopics()':j===3?"location.href='Server-Shares.html'":'say()',j===2?'on':'')).join('')
+$('player').innerHTML='<span class="file">'+i('music')+'</span><div class="grow"><b>Welcome to the AMP<span class="orange">ϟ</span> Universe</b><small>Nothing playing</small></div><span class="pill">UI preview</span>'
+const ts=topics.map(([name,icon,c],j)=>'<button class="'+(topic===j?'on':'')+'" onclick="selectTopic('+j+')"><span class="topic" style="color:'+c+'">'+i(icon)+'</span>'+esc(name)+'<span class="right tag">'+threads.filter(t=>t[0]===j).length+'</span></button>').join('')
+$('side').innerHTML='<h3 class="row"><span class="orange">'+i('board')+'</span>Boards</h3>'+btn('board','All threads','selectTopic(-1)',topic===-1?'on':'')+'<div class="label">Topics</div>'+ts+btn('settings','Manage topics','manageTopics()','orange')+'<div class="line"><b>Server board</b><small>All paired profiles can read and post in public topics.</small></div>'
+$('tabs').innerHTML=btn('','All threads','selectTopic(-1)',topic===-1?'on':'')+topics.map(([n],j)=>btn('',n,'selectTopic('+j+')',topic===j?'on':'')).join('')
+$('tabs').style.display=current>=0?'none':''
+if(current<0){
+$('body').innerHTML='<div class="top bar"><h2 class="grow topicTitle">'+(topic===-1?'All threads':esc(topics[topic][0]))+'</h2><label class="search">'+i('search')+'<input type=search placeholder="Search threads and posts" value="'+esc(query)+'" oninput="query=this.value;renderRows()"></label>'+'<button class="mobile" aria-label="Manage topics" onclick="manageTopics()">'+i('settings')+'</button>'+btn('plus','New thread','createThread()','primary')+'</div><div id=content></div>'
+renderRows();return}
+let [cat,title,posts]=threads[current]
+$('body').innerHTML='<div class=top>'+btn('back','Boards / '+esc(topics[cat][0]),'current=-1;draw()','crumb')+'<h2 class=topicTitle>'+esc(title)+'</h2><small>'+posts.length+' posts · Started by '+posts[0][0]+'</small></div><div id=content>'+posts.map(([name,time,body],j)=>'<div class=post>'+avatar(name)+'<div class=grow><div class=row><b>'+name+'</b><span class="stamp">'+time+'</span><span class="right stamp">#'+(j+1)+'</span></div><p>'+esc(body)+'</p></div></div>').join('')+'</div><form class="row composer" id=reply><input id=message required maxlength=2000 placeholder="Write a reply…" aria-label="Reply" oninput="drafts.set(current,this.value)" value="'+esc(drafts.get(current)||'')+'"><button class=primary>Post</button></form>'
+$('reply').onsubmit=e=>{e.preventDefault();let text=$('message').value.trim();if(text){posts.push(['Dad','Just now',text]);drafts.delete(current);draw();$('content').scrollTop=$('content').scrollHeight}}
+}
+function renderRows(){
+$('content').innerHTML='<div class="row headings mini"><span class=grow>Thread</span><span class=count>Posts</span><span class=last>Last post</span></div>'+ (threads.map(([cat,title,posts,pin],j)=>{
+let [name,time]=posts.at(-1),[t,icon,c]=topics[cat]
+if((topic>=0&&topic!==cat)||!JSON.stringify([title,posts,t]).toLowerCase().includes(query.toLowerCase()))return ''
+return '<button class="thread" onclick="openThread('+j+')">'+avatar(posts[0][0])+'<span class=grow>'+(pin?'<span class=pin>PINNED</span><br>':'')+'<strong>'+esc(title)+'</strong>'+(unread.has(j)?'<span class=unread aria-label=Unread></span>':'')+'<small><span style="color:'+c+'">'+esc(t)+'</span> · '+posts[0][0]+'</small><span class="mobile stamp">'+time+' · '+name+'</span></span><span class=count>'+posts.length+'<small class=mobile>posts</small></span><span class=last>'+name+'<small>'+time+'</small></span></button>'
+}).join('')||'<p style="margin-top:24px">No matching threads.</p>')}
+function createThread(){
+$('modal').innerHTML='<form id=newTopic><h2>New thread</h2><label for=cat>Topic</label><select id=cat style="padding:12px;width:100%;font:inherit">'+topics.map(([n],j)=>'<option value='+j+' '+(topic===j?'selected':'')+'>'+esc(n)+'</option>').join('')+'</select><label for=subject>Thread title</label><input id=subject required maxlength=120><label for=first>First post</label><textarea id=first required rows=5 maxlength=2000></textarea><div class="row line"><button type=button onclick="modal.close()">Cancel</button><button class="primary right">Post thread</button></div></form>'
+$('newTopic').onsubmit=e=>{e.preventDefault();if(!$('subject').value.trim()||!$('first').value.trim())return;topic=+$('cat').value;query='';threads.push([topic,$('subject').value.trim(),[['Dad','Just now',$('first').value.trim()]]]);$('modal').close();openThread(threads.length-1)}
+$('modal').showModal()}
+draw()
+</script></html>
