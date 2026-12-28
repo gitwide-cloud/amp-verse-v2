@@ -115,7 +115,11 @@
       if (!source) return
       dj.selectSource(source)
     }
-    if (patch.style) dj.setPrefs({ style: patch.style })
+    if (patch.style) {
+      if (dj.auto && !await dj.act('dj.ai', 'set_vibe', { energy_style: patch.style })) return
+      dj.setPrefs({ style: patch.style })
+      return
+    }
     if (dj.plan?.running && !dj.state?.manual) await dj.startAi(dj.prefs.playlist, dj.prefs.style)
   }
 </script>
@@ -159,6 +163,7 @@
     </header>
     {#if narrow && dj.auto}
       <div class="phone">
+        <button class="pill" onclick={openMixing} aria-haspopup="dialog">Vibe · {styleName} ▾</button>
         <div class="two"><Deck deck="a" compact onload={() => pick('a')} onpad={p => (padFor = p)} /><Deck deck="b" compact onload={() => pick('b')} onpad={p => (padFor = p)} /></div>
         <Mixer {outputs} phone />
         <Browser compact {lists} {listsState} retry={() => loadLists()} />

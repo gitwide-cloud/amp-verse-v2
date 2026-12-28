@@ -22,6 +22,9 @@ async fn main() {
         eprintln!("diagnostic-private-fixture");
         eprintln!("Starting add-on");
         let data = std::path::PathBuf::from(env::var_os("AMP_ADDON_DATA").unwrap());
+        for key in ["TMP", "TEMP"] {
+            assert_eq!(env::var_os(key).as_deref(), Some(data.as_os_str()));
+        }
         let manifest: Value = serde_json::from_slice(&fs::read("addon.json").unwrap()).unwrap();
         let mut lines = io::stdin().lock().lines();
         while let Some(line) = lines.next() {

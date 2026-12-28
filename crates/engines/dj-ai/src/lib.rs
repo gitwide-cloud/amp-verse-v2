@@ -818,6 +818,29 @@ impl DjAi {
                 self.announce(ctx);
                 Ok(json!({"hold":on}))
             }
+            "set_vibe" => {
+                self.check_session(ctx).await?;
+                let style = req.params["energy_style"].as_str().ok_or_else(bad)?;
+                if self.manual
+                    || self.current.is_none()
+                    || !matches!(
+                        style,
+                        "hype" | "steady" | "chill" | "basic" | "mashup" | "festival"
+                    )
+                {
+                    return Err(bad());
+                }
+                let previous = std::mem::replace(&mut self.style, style.into());
+                if let Err(error) = self.schedule(ctx, false).await {
+                    // An in-flight transition owns its decks. The next plan uses the new style.
+                    if error.code != ErrorCode::Busy {
+                        self.style = previous;
+                        return Err(error);
+                    }
+                }
+                self.announce(ctx);
+                Ok(self.plan())
+            }
             "skip_next" => {
                 // Drop the song lined up next and plan the one after it.
                 self.check_session(ctx).await?;
@@ -880,6 +903,7 @@ impl Engine for DjAi {
                 "filter",
                 "hold",
                 "skip_next",
+                "set_vibe",
                 "tick",
             ]
             .into_iter()

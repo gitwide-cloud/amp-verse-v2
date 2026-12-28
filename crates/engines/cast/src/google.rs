@@ -253,7 +253,7 @@ pub(super) async fn start(mut device: Device, url: &str) -> Result<Session, ApiE
             .with_no_client_auth();
         let tcp = tokio::net::TcpStream::connect((ip, device.port))
             .await
-            .map_err(|_| failed())?;
+            .map_err(|_| ApiError::new(ErrorCode::Failed, "Could not connect to this Google speaker."))?;
         let mut stream = TlsConnector::from(Arc::new(config))
             .connect(ServerName::IpAddress(IpAddr::V4(ip).into()), tcp)
             .await
@@ -278,11 +278,11 @@ pub(super) async fn start(mut device: Device, url: &str) -> Result<Session, ApiE
             .and_then(|c| c.first())
             .ok_or_else(failed)?;
         device.pin = format!("{:x}", Sha256::digest(leaf.as_ref()));
-        let session = launch(&mut stream, url).await.map_err(|_| failed())?;
+        let session = launch(&mut stream, url).await.map_err(|_| ApiError::new(ErrorCode::Failed, "Google Cast could not start the live audio stream."))?;
         Ok::<_, ApiError>((stream, session))
     })
     .await
-    .map_err(|_| failed())??;
+    .map_err(|_| ApiError::new(ErrorCode::Failed, "Google Cast timed out. Check that the speaker can reach this device on the local network."))??;
     let (tx, rx) = watch::channel(None);
     tokio::spawn(maintain(stream, session, rx));
     Ok(Session { volume: tx, device })

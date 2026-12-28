@@ -135,6 +135,11 @@ fn cancel_links(rows: &mut [Value], dev: &str) {
         }
     }
 }
+// An orphaned admin profile still needs an admin to authorize access.
+fn needs_approver(row: &Value) -> bool {
+    row["role"] == "admin" || row["devices"].as_array().is_none_or(|d| !d.is_empty())
+}
+
 fn bind_device(rows: &mut [Value], idx: usize, dev: &str, name: &str, local: bool) -> Result<()> {
     cancel_links(rows, dev);
     for row in rows.iter_mut() {
@@ -238,6 +243,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
     let admin = linked_admin || (c["admin"] == true && (c["local"] == true || own.is_none()));
     // The server itself, or a device whose admin session the server has unlocked and whose
     // profile is an admin: both may set roles and parental controls (#337).
+    let child_device = own.is_some_and(|r| r["child"] == true && r["provisional"] != true);
     let steward = server || (c["admin"] == true && linked_admin);
     // Only the server engine can dispatch these operations. Neither is on the wire allowlist.
     if m == "restrict_pair" || m == "unlock_pair" {
@@ -385,6 +391,12 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                     .try_exists()
                     .map_err(|_| failed())?
             );
+            out["needs_approval"] = json!(
+                !admin && out["has_password"] == false && (child_device || needs_approver(r))
+            );
+            if out["needs_approval"] == false && out["link_status"] == "pending" {
+                out.as_object_mut().unwrap().remove("link_status");
+            }
             if server || r["id"] == me {
                 out["pending"] = r["pending"].clone()
             }
@@ -523,8 +535,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                     now_ms() / 1000,
                 )?
             }
-        }
-        if !admin {
+        } else if !admin && (child_device || needs_approver(&rows[idx])) {
             if let Some(existing) = rows[idx]["links"]
                 .as_array()
                 .and_then(|links| links.iter().find(|v| v["device"] == dev))
@@ -735,6 +746,15 @@ mod tests {
             assert!(deadline(name) > 130_000);
         }
         assert_eq!(deadline("profile_dispatch"), 5000);
+    }
+
+    #[test]
+    fn only_empty_regular_profiles_can_skip_passwordless_approval() {
+        assert!(!needs_approver(&json!({"role":"user","devices":[]})));
+        assert!(needs_approver(&json!({"role":"admin","devices":[]})));
+        assert!(needs_approver(
+            &json!({"role":"user","devices":[{"id":"one"}]})
+        ));
     }
 
     #[tokio::test]
@@ -995,15 +1015,8 @@ mod tests {
             false
         );
         let request = send("phone", "profile_link", json!({"profile":kid})).unwrap();
-        assert_eq!(request["pending"], true);
-        let link =
-            send("host", "profiles", json!({})).unwrap()[0]["link_requests"][0]["request"].clone();
-        send(
-            "host",
-            "profile_answer_link",
-            json!({"profile":kid,"request":link,"allow":true}),
-        )
-        .unwrap();
+        assert_eq!(request["profile"], kid);
+        assert!(request.get("pending").is_none());
         send("phone", "handshake", json!({})).unwrap();
         assert_eq!(
             send("phone", "profile_link", json!({"profile":adult})).unwrap()["pending"],
@@ -1029,8 +1042,8 @@ mod tests {
             "all"
         );
         assert_eq!(
-            send("other", "profile_link", json!({"profile":adult})).unwrap()["pending"],
-            true
+            send("other", "profile_link", json!({"profile":adult})).unwrap()["profile"],
+            adult
         );
         unlocked.set(true);
         send("other", "profile_link", json!({"profile":adult})).unwrap();
@@ -1068,14 +1081,7 @@ mod tests {
             json!({"profile":kid,"password":"test-only"}),
         )
         .unwrap();
-        let link =
-            send("phone", "profiles", json!({})).unwrap()[0]["link_requests"][0]["request"].clone();
-        send(
-            "phone",
-            "profile_answer_link",
-            json!({"profile":kid,"request":link,"allow":true}),
-        )
-        .unwrap();
+        assert_eq!(send("new", "profiles", json!({})).unwrap()[0]["me"], true);
         send("new", "handshake", json!({})).unwrap();
         let rename = |name: &str| json!({"device":"new","name":name});
         assert!(send("phone", "device_rename", rename("  ")).is_err());

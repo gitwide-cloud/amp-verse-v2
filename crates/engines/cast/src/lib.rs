@@ -90,6 +90,23 @@ impl Drop for Feed {
         self.task.abort()
     }
 }
+// Google may wait for PCM before acknowledging LOAD. The player tap starts
+// only after that acknowledgement. Prime at 48 kHz until the first real frame.
+async fn prime_google(
+    out: &mut (impl tokio::io::AsyncWrite + Unpin),
+    rx: &broadcast::Receiver<(usize, Arc<[u8]>)>,
+) -> std::io::Result<()> {
+    let mut clock = tokio::time::interval(Duration::from_millis(20));
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        clock.tick().await;
+        if !rx.is_empty() || rx.is_closed() {
+            return Ok(());
+        }
+        out.write_all(&[0; 3840]).await?;
+    }
+}
+
 fn header() -> Vec<u8> {
     let mut h = b"RIFF".to_vec();
     h.extend(u32::MAX.to_le_bytes());
@@ -161,6 +178,7 @@ impl Feed {
                 }else{s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").await?;
                 }
                 s.write_all(&header()).await?;
+                if cast_receiver { prime_google(&mut s, &rx).await?; }
                 let mut applied=0;while let Ok((lag,chunk))=rx.recv().await{
                 if lag>applied{s.write_all(&vec![0;lag-applied]).await?;applied=lag;}
                 let skip=(applied-lag).min(chunk.len());applied-=skip;s.write_all(&chunk[skip..]).await?}

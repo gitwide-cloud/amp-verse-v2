@@ -348,6 +348,7 @@
       if (isLink(q)) {
         const source = await sourceForLink(q, providers)
         if (token !== request) return
+        detectionFailed = false
         detected = source
         if (!source) return
         provider = source
@@ -365,7 +366,13 @@
       if (token !== request) return
       const rows = await call<Result[]>('downloader', 'search', { provider, query: q })
       if (token === request) { results = rows; searched = q }
-    } catch { if (token === request) { results = []; searched = q; say('Could not open that link or search. Check the source and try again.') } }
+    } catch (error) {
+      if (token === request) {
+        results = []; searched = ''
+        if (isLink(q) && !detected) detectionFailed = true
+        else say(error instanceof EngineError ? error.message : 'Could not open that link or search. Check the source and try again.')
+      }
+    }
     finally { if (token === request) looking = false }
   }
   async function download(item: string, name: string, providerName = playlist?.provider ?? provider) {
@@ -424,16 +431,18 @@
   // Issue 360: the source is picked from the pasted link; summary of the queue; finished downloads
   // get Preview and temporary tags that help Genius identify the song.
   const rain = rainColumns()
+  let detectionFailed = $state(false)
   let detected: string | null | undefined = $state(undefined)
   $effect(() => {
     const v = input.trim()
     const sources = providers
+    detectionFailed = false
     if (!isLink(v) || !sources.length) { detected = undefined; return }
     let live = true
     const t = setTimeout(() => {
       sourceForLink(v, sources)
-        .then(source => { if (!live) return; detected = source; if (source) provider = source })
-        .catch(() => { if (live) detected = undefined })
+        .then(source => { if (!live) return; detectionFailed = false; detected = source; if (source) provider = source })
+        .catch(() => { if (live && !detected) detectionFailed = true })
     }, 150)
     return () => { live = false; clearTimeout(t) }
   })
@@ -514,7 +523,8 @@
 
     <div class="sources">
       <span class="amp-label">Source:</span>
-      {#if detected === null}<span class="srcpill none">NONE</span><span class="meta bad">// no source handles this link</span>
+      {#if detectionFailed}<span class="meta bad" role="alert">Couldn’t detect the source. Update Downloader in Manage add-ons, then try again.</span>
+      {:else if detected === null}<span class="srcpill none">NONE</span><span class="meta bad">// no source handles this link</span>
       {:else if provider}<span class="srcpill">♪ {provider}{#if detected}<em>AUTO</em>{/if}</span><span class="meta">{detected ? '// detected from the link' : isLink(input) ? '// checking the link…' : '// paste a link and the source is picked for you'}</span>
       {:else}<span class="meta">// no sources yet</span>{/if}
       <span class="grow"></span>

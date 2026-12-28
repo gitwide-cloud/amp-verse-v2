@@ -97,6 +97,16 @@
       "callers": []
     },
     {
+      "name": "detect",
+      "params": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {"url": {"type": "string", "maxLength": 4096}}
+      },
+      "reply": {"type": "object"},
+      "callers": []
+    },
+    {
       "name": "providers",
       "params": {
         "properties": {"details":{"type":"boolean"}},

@@ -77,6 +77,51 @@ async fn provider_selection_and_cancel() {
 }
 
 #[tokio::test]
+async fn packaged_detector_matches_music_subdomain_after_source_removal() {
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../addons/downloader/addon.json")).unwrap();
+    assert!(
+        manifest["exports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "detect")
+    );
+    let d = tempfile::tempdir().unwrap();
+    let ctx = context(d.path());
+    let dir = d.path().join("providers");
+    for (name, host) in [
+        ("all", "*"),
+        ("songs", "*.youtube.com"),
+        ("other", "other.invalid"),
+    ] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        std::fs::write(
+            dir.join(name).join("provider.json"),
+            json!({"name":name,"hosts":[host],"run":["unused"]}).to_string(),
+        )
+        .unwrap();
+    }
+    let mut dl = Downloader::trusted(dir.clone());
+    for attempt in 0..2 {
+        if attempt == 1 {
+            std::fs::remove_file(dir.join("other/provider.json")).unwrap();
+            std::fs::remove_dir(dir.join("other")).unwrap();
+        }
+        assert_eq!(
+            dl.run(
+                "detect",
+                json!({"url":"https://music.youtube.com/watch?v=fixture&drli=1"}),
+                &ctx
+            )
+            .await
+            .unwrap()["provider"],
+            "songs"
+        );
+    }
+}
+
+#[tokio::test]
 async fn fake_fetch_and_search() {
     let d = tempfile::tempdir().unwrap();
     let ctx = context(d.path());

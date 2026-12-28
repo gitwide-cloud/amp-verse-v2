@@ -18,6 +18,7 @@
     manage?: boolean, this_device?: boolean,
     // Changes the server has accepted but not applied yet (role, child, parents, limits).
     pending?: Partial<{ role: 'admin' | 'user', child: boolean, parents: string[], max_rating: Rating, allow_unrated: boolean }> | null, can_bypass?: boolean
+    needs_approval?: boolean
     link_status?: 'pending' | 'approved'
     link_requests?: { request: string, name: string, expires: number }[]
   }
@@ -368,13 +369,13 @@
   {:else}
     <p>This device's progress, lists and notes will be {linkTo?.name}'s.</p>
   {/if}
-  {#if !linkTo?.can_bypass && !linkTo?.manage}
+  {#if !linkTo?.can_bypass && !linkTo?.manage && linkTo?.needs_approval !== false}
     <p class="amp-help">Approve on a device already linked to this profile or ask a server admin. Then tap Sync here within 10 minutes.</p>
   {/if}
   {#if note && dialog}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
-    <button class="amp-btn primary" disabled={busy || (!!linkTo?.has_password && !linkTo?.manage && !linkTo?.can_bypass && !passwordField)} onclick={link}>{linkTo?.can_bypass || linkTo?.manage ? 'Link' : 'Request link'}</button>
+    <button class="amp-btn primary" disabled={busy || (!!linkTo?.has_password && !linkTo?.manage && !linkTo?.can_bypass && !passwordField)} onclick={link}>{linkTo?.can_bypass || linkTo?.manage || linkTo?.needs_approval === false ? 'Link' : 'Request link'}</button>
   {/snippet}
 </Dialog>
 

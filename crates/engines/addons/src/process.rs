@@ -203,6 +203,10 @@ impl Process {
                 .current_dir(root)
                 .env_clear()
                 .env("AMP_ADDON_ID", package.id.as_str())
+                // SQLite spills large Bookshelf syncs to disk. Without TMP or TEMP,
+                // Windows falls back to a system folder the add-on cannot write.
+                .env("TMP", &data)
+                .env("TEMP", &data)
                 .env("AMP_ADDON_DATA", data)
                 .env("AMP_ADDON_API", API.to_string())
                 .stdin(Stdio::piped())

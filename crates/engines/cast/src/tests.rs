@@ -4,6 +4,25 @@ fn context(dir: &std::path::Path) -> Ctx {
     Arc::new(FakeCore::default()).ctx("cast".parse().unwrap(), dir.to_path_buf())
 }
 #[tokio::test]
+async fn google_primes_before_load_ack_without_consuming_audio() {
+    let (tx, mut rx) = broadcast::channel(16);
+    let (mut out, mut speaker) = tokio::io::duplex(8192);
+    let receive = async {
+        let mut frame = [1; 3840];
+        speaker.read_exact(&mut frame).await.unwrap();
+        assert_eq!(frame, [0; 3840]);
+        tx.send((0, Arc::from([7u8; 4]))).unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (result, ()) = tokio::join!(prime_google(&mut out, &rx), receive);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(&*rx.recv().await.unwrap().1, &[7; 4]);
+}
+
+#[tokio::test]
 async fn two_receivers_and_signed_offsets() {
     let tmp = tempfile::tempdir().unwrap();
     let ctx = context(tmp.path());

@@ -48,6 +48,28 @@ fn setup() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
     (dir, core, ctx)
 }
 #[tokio::test]
+async fn live_vibe_preserves_song_and_queue() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    let before = (ai.current.clone(), ai.remaining.clone());
+    ai.run(&ctx, request("set_vibe", json!({"energy_style":"chill"})))
+        .await
+        .unwrap();
+    assert_eq!(ai.style, "chill");
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"transitioning":true}),
+    );
+    ai.run(&ctx, request("set_vibe", json!({"energy_style":"hype"})))
+        .await
+        .unwrap();
+    assert_eq!(ai.style, "hype");
+    assert_eq!(ai.current, before.0);
+    assert_eq!(ai.remaining, before.1);
+}
+#[tokio::test]
 async fn busy_hold_preserves_plan_and_skip_follows_the_planned_song() {
     let (_dir, core, ctx) = setup();
     let mut ai = DjAi::default();
