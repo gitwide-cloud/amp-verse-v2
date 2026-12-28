@@ -28,7 +28,9 @@ pub(super) fn handle(
     let me = &actor.id;
     let action = p["action"].as_str().ok_or_else(bad)?;
     let tx = db.unchecked_transaction().map_err(failed)?;
-    let owner = if matches!(action, "open" | "read") {
+    let owner = if action == "open"
+        || (action == "read" && (peer.is_some() || !p["link"].is_null()))
+    {
         let other = peer.ok_or_else(denied)?;
         let link = p["link"].as_i64().ok_or_else(denied)?;
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM folder_links WHERE message=? AND contact=? AND owner=?)",params![link,contact,other],|r|r.get::<_,bool>(0)).map_err(failed)?{return Err(denied())}
@@ -37,6 +39,25 @@ pub(super) fn handle(
         me.as_str()
     };
     let value = match action {
+        "received" if peer.is_none() => {
+            // No filenames here. Opening a link rechecks both profiles' current approvals.
+            let mut q = tx
+                .prepare(
+                    "SELECT l.owner,l.message FROM folder_links l
+                JOIN contacts c ON c.id=l.contact WHERE c.accepted=1 AND
+                ((c.sender=?1 AND c.recipient=l.owner) OR (c.recipient=?1 AND c.sender=l.owner))
+                AND l.message>?2 ORDER BY l.message LIMIT 100",
+                )
+                .map_err(failed)?;
+            let folders = q
+                .query_map(params![me, p["after"].as_i64().unwrap_or(0)], |row| {
+                    Ok(json!({"owner":row.get::<_,String>(0)?,"link":row.get::<_,i64>(1)?}))
+                })
+                .map_err(failed)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(failed)?;
+            json!({"folders":folders})
+        }
         "list" | "open" => {
             let mut q=tx.prepare("SELECT id,name,size,used FROM hosted WHERE owner=? AND (size=used OR owner=?) ORDER BY id DESC").map_err(failed)?;
             let files=q.query_map(params![owner,me],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"size":r.get::<_,i64>(2)?,"used":r.get::<_,i64>(3)?}))).map_err(failed)?.collect::<rusqlite::Result<Vec<_>>>().map_err(failed)?;

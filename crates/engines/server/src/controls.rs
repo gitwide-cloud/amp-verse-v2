@@ -254,6 +254,7 @@ impl Server {
             }
             "set_admin" => {
                 access::Guard::set(&ctx.data_dir(), &parse::<Admin>(p)?.password)?;
+                self.share_unlocks.clear();
                 Ok(Value::Null)
             }
             "set_remote" => {

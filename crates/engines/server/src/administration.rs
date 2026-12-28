@@ -104,6 +104,8 @@ impl Server {
                 let name = self.registry()?.device_name(device)?;
                 ok(ctx.ask("remote","profile_dispatch",json!({"method":"unlock_pair","device":device,"name":name,"admin":true,"params":{}})).await)?;
                 self.sessions.insert(device.into());
+                self.share_unlocks
+                    .insert(device.into(), std::time::Instant::now());
                 return Ok(Value::Null);
             }
             "admin" => {
@@ -175,6 +177,7 @@ impl Server {
                 self.registry()?
                     .set_role(id, p["role"].as_str().ok_or_else(bad)?)?;
                 self.sessions.remove(id);
+                self.share_unlocks.remove(id);
                 if let Some(web) = &self.web {
                     web.revoke(id);
                 }
@@ -202,6 +205,7 @@ impl Server {
                 }
                 self.collections.uploads.cancel(&device);
                 self.sessions.remove(&device);
+                self.share_unlocks.remove(&device);
                 self.commands.revoke(&device);
                 if let Some(web) = &self.web {
                     web.revoke(&device);

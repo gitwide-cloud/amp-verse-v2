@@ -8,6 +8,7 @@ mod controls;
 mod delivery;
 mod gateway;
 mod hitlist;
+mod server_shares;
 mod social;
 use accounts::{check_genius_catalog, profile_identity, profile_limits};
 use analysis::relay;
@@ -195,6 +196,7 @@ pub struct Server {
     cache: discovery::Cache,
     sessions: std::collections::HashSet<String>,
     has_acoustid_key: Option<bool>,
+    share_unlocks: std::collections::HashMap<String, std::time::Instant>,
     admin: access::Guard,
     peer: Option<Peer>,
     web: Option<web_server::Gateway>,
@@ -650,6 +652,7 @@ impl Engine for Server {
         self.poller = None;
         self.advertisement = None;
         self.sessions.clear();
+        self.share_unlocks.clear();
         self.web = None;
         self.listener = None;
         self.advisories = Default::default();

@@ -164,7 +164,11 @@ impl Server {
             } else {
                 String::new()
             };
-            return self.collections.uploads.receive(ctx, &device, &name, p).await;
+            return self
+                .collections
+                .uploads
+                .receive(ctx, &device, &name, p)
+                .await;
         }
         if method == "profile_call" {
             if (!local && !internet)
@@ -219,7 +223,10 @@ impl Server {
                 return Err(denied());
             }
             return if method == "playlist_backup" {
-                let ack = self.collections.playlist_transfers.accept(ctx, &device, &p)?;
+                let ack = self
+                    .collections
+                    .playlist_transfers
+                    .accept(ctx, &device, &p)?;
                 if ack["changed"].is_boolean() {
                     Self::register_snapshot(ctx, &device).await?;
                 }
@@ -247,6 +254,22 @@ impl Server {
                 || !self.registry()?.controller_media(&device)?
             {
                 return Err(denied());
+            }
+            if p["op"] == "shares" {
+                use server_shares::Access;
+                let access =
+                    if !local || !(peer.ip().is_loopback() || discovery::same_lan(peer.ip())) {
+                        Access::Paired
+                    } else if self
+                        .share_unlocks
+                        .get(&device)
+                        .is_some_and(|t| t.elapsed().as_secs() < 900)
+                    {
+                        Access::Unlocked
+                    } else {
+                        Access::Locked
+                    };
+                return icq::dispatch(ctx, &device, &p, access).await;
             }
             return self.icq_request(ctx, &device, &p, false).await;
         }

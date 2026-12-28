@@ -6,6 +6,7 @@
   import Profiles from '../remote/Profiles.svelte'
   let notice = $state('')
   import Conversation from './Conversation.svelte'
+  import Files from './Files.svelte'
   import PhotoBooks from './PhotoBooks.svelte'
 
   let { directory, disable }: { directory: Directory, disable: () => Promise<void> } = $props()
@@ -50,7 +51,7 @@
   function open(card: Card, toggle = false) {
     more = false
     focus = card
-    full = card === 'Accounts' && !narrow && !(toggle && opened.includes(card)) ? card : undefined
+    full = (card === 'Accounts' || card === 'Files') && !narrow && !(toggle && opened.includes(card)) ? card : undefined
     if (narrow) return
     if (opened.includes(card)) {
       if (toggle && opened.length > 1) opened = opened.filter(c => c !== card)
@@ -210,10 +211,8 @@
               {:else}<button class="amp-btn" onclick={() => confirmOff = true}>Disable ICQ…</button>{/if}
             {/if}
           </div>
-        {:else if card === 'Boards' && me.child}
-          <p class="content">Boards are for adults. Use Chats to message approved contacts.</p>
-        {:else if card === 'Files' && !peer}
-          <Conversation card="Files" {notify} me={me.id} />
+        {:else if card === 'Files'}
+          <Files {directory} {peers} />
         {:else if card !== 'Boards' && !peer}
           <div class="content"><p>Choose an approved contact to {card === 'Chats' ? 'chat' : 'view file requests'}.</p>
             <button class="amp-btn" onclick={() => open('Contacts')}>Open contacts</button>

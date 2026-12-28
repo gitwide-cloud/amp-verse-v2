@@ -10,11 +10,12 @@
     } catch(e) { error = errorText(e) }
   }
   import { onMount, tick } from 'svelte'
+  import { downloadFile, sendFile } from './transfer'
   import { Icon } from '@amp/kit'
   import { errorText, icq, type Message } from './api'
 
   let { card, me, peer, notify, draft = $bindable() }: {
-    card: 'Chats' | 'Boards' | 'Files' | 'Transfers', me: string, peer?: string,
+    card: 'Chats' | 'Boards' | 'Transfers', me: string, peer?: string,
     notify: boolean, draft?: string
   } = $props()
   let messages = $state<Message[]>([])
@@ -26,7 +27,6 @@
   let file = $state<File>()
   type Hosted = { id:number, name:string, size:number, used:number }
   type Listing = { files: Hosted[], linked:boolean }
-  let mine = $state<Listing>()
   let shared = $state<Record<number,Hosted[]>>({})
   let now = $state(Date.now())
   function remaining(m:Message) {
@@ -34,65 +34,26 @@
     if (ms <= 0 || m.transfer === 'expired') return 'Expired'
     return ms > 86400000 ? Math.ceil(ms/86400000)+' days until deletion' : ms > 3600000 ? Math.ceil(ms/3600000)+' hours until deletion' : Math.ceil(ms/60000)+' min until deletion'
   }
-  async function folder(action:string, id?:number, selected?:File) {
+  async function openFolder(id:number) {
     if (busy) return
     busy = true
     try {
-      if (action === 'open' && id) {
-        delete shared[id]
-        shared[id] = (await icq<Listing>('folder',{action,link:id},peer)).files
-      } else {
-        if (selected) {
-          const result = await icq<{id:number}>('folder',{action:'create',name:selected.name,size:selected.size})
-          await sendFile(result.id,selected,undefined)
-        } else if(action !== 'list') await icq('folder',{action,id},peer)
-        mine = await icq<Listing>('folder',{action:'list'},peer)
-        if(action === 'share') await refresh(true)
-      }
+      delete shared[id]
+      shared[id] = (await icq<Listing>('folder',{action:'open',link:id},peer)).files
       error = ''
-    } catch(e) {
-      error = errorText(e)
-      mine = await icq<Listing>('folder',{action:'list'},peer).catch(()=>undefined)
-    } finally { busy = false; progress = '' }
+    } catch(e) { error = errorText(e) }
+    finally { busy = false }
   }
   let receipts = $state<Record<number,string>>({})
   let progress = $state('')
   let active = true
-  async function sendFile(id: number, selected: File, target: string | undefined) {
-    let at = 0
-    do {
-      const block = new Uint8Array(await selected.slice(at,at + 24576).arrayBuffer())
-      const data = btoa(String.fromCharCode(...block))
-      const result = await icq<{next:number}>(target ? 'upload' : 'folder',{ action:'write', id, at, data },target)
-      if (result.next !== at + block.length) throw new Error('Upload interrupted.')
-      at = result.next
-      progress = 'Sending ' + Math.round(100 * at / (selected.size || 1)) + '%'
-    } while (at < selected.size)
-  }
-
   async function download(m: Pick<Message,"bytes"|"id"|"body">,link?:number) {
     if (busy || !peer || m.bytes === null) return
     busy = true
     const target = peer
     try {
-      const chunks: BlobPart[] = []
-      let at = 0
-      let receipt = ''
-      do {
-        const result = await icq<{data:string,receipt?:string}>(link ? 'folder' : 'download',{action:'read', link,id:m.id,at},target)
-        const bytes = Uint8Array.from(atob(result.data), c => c.charCodeAt(0))
-        if (bytes.length !== Math.min(24576,m.bytes-at)) throw new Error('Incomplete file. Try downloading again.')
-        chunks.push(bytes.buffer)
-        at += bytes.length
-        receipt = result.receipt || ''
-        progress = 'Downloading ' + Math.round(100 * at / (m.bytes || 1)) + '%'
-      } while (at < m.bytes)
-      if ((!receipt && !link) || !active || peer !== target) return
-      const anchor = document.createElement('a')
-      anchor.href = URL.createObjectURL(new Blob(chunks,{ type:'application/octet-stream' }))
-      anchor.download = m.body
-      anchor.click()
-      setTimeout(() => URL.revokeObjectURL(anchor.href),60000)
+      const receipt = await downloadFile({ ...m, bytes: m.bytes }, target, link !== undefined, link, text => progress = text, () => active && peer === target)
+      if (!receipt) return
       if (!link) receipts[m.id] = receipt
       error = ''
     } catch(e) { error = errorText(e) }
@@ -101,8 +62,8 @@
   let version = 0
   let reading = false
   let audio: AudioContext | undefined
-  const files = $derived(card === 'Files' || card === 'Transfers')
-  const rows = $derived(messages.filter(m => !files || (m.bytes !== null && (card !== 'Transfers' || m.accepted === true))))
+  const files = $derived(card === 'Transfers')
+  const rows = $derived(messages.filter(m => !files || m.bytes !== null))
   const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' })
 
   function chime() {
@@ -122,7 +83,6 @@
   }
 
   async function refresh(scroll = false) {
-    if (!peer && card === 'Files') { loading = false; return }
     const id = ++version
     const last = messages.at(-1)?.id ?? 0
     // An unanswered offer can change in place. Refresh from that row.
@@ -155,7 +115,7 @@
         const selected = file
         const target = peer
         const result = await icq<{id:number}>(op, input, target)
-        if (op === 'offer' && selected && target) await sendFile(result.id,selected,target)
+        if (op === 'offer' && selected && target) await sendFile(result.id,selected,target,text => progress = text)
         if (op === 'send') draft = ''
         if (op === 'offer') file = undefined
       }
@@ -166,31 +126,14 @@
   }
 
   onMount(() => {
-    if (card === 'Files') void folder('list').then(()=>run())
-    else void run()
+    void run()
     const timer = setInterval(() => { now = Date.now(); if (!document.hidden && !error && !busy) void run() }, 4000)
     return () => { active = false; clearInterval(timer); void audio?.close() }
   })
 </script>
 
-{#if card === 'Boards'}<p>Server board · All adult profiles can read and post.</p>
-{:else if card === 'Files'}<p>File requests for this chat. Only the selected file is shared.</p>
+{#if card === 'Boards'}<p>Public board · All paired profiles can read and post.</p>
 {:else if card === 'Transfers'}<p>Confirm only after the download has saved. Confirmation removes the temporary server copy.</p>{/if}
-{#if card === 'Files' && mine}
-  <details open>
-    <summary>My shared folder · {(mine.files.reduce((n,f)=>n+f.size,0)/1000000).toFixed(2)} of 250 MB</summary>
-    <p>Links include all files here, including future uploads. Files stay until you remove them.</p>
-    <input aria-label="Upload to shared folder" type="file" disabled={busy} onchange={e=>{const f=e.currentTarget.files?.[0]; if(f) void folder('create',undefined,f); e.currentTarget.value=''}}/>
-    {#each mine.files as f}
-      <p>{f.name} {f.used < f.size ? '(incomplete)' : ''}
-        <button class="amp-btn small" disabled={busy} onclick={()=>folder('remove',f.id)}>Remove</button>
-      </p>
-    {/each}
-    {#if peer}
-      <button class="amp-btn" disabled={busy} onclick={()=>folder(mine?.linked ? 'revoke':'share')}>{mine.linked ? 'Revoke this contact’s link' : 'Send folder link in this chat'}</button>
-    {:else}<p>Add an approved contact to share a link.</p>{/if}
-  </details>
-{/if}
 {#if progress}<p role="status">{progress}</p>{/if}
 <div class="stream" role="log" aria-label="{card} history" bind:this={stream}>
   {#each rows as m (m.id)}
@@ -217,7 +160,7 @@
           </div>
         {/if}
       {:else if m.folder && m.sender !== me}
-        <button class="amp-btn small" disabled={busy} onclick={()=>folder('open',m.id)}>Open shared folder</button>
+        <button class="amp-btn small" disabled={busy} onclick={()=>openFolder(m.id)}>Open shared folder</button>
         {#each shared[m.id] ?? [] as f}
           <button class="amp-btn small" disabled={busy} onclick={()=>download({id:f.id,bytes:f.size,body:f.name},m.id)}>Download {f.name}</button>
         {/each}
@@ -242,7 +185,7 @@
     <button class="amp-btn primary" disabled={busy || file.size > 256 * 1024 * 1024} onclick={() => file && run('offer', { filename: file.name, bytes: file.size })}>Request</button>
     <button class="amp-btn" disabled={busy} onclick={() => file = undefined}>Cancel</button>
   </div>
-{:else if card !== 'Transfers' && (peer || card === 'Boards')}
+{:else if peer || card === 'Boards'}
   <form class="compose" onsubmit={e => { e.preventDefault(); if (!files && draft?.trim()) void run('send', { text: draft, board: !peer }) }}>
     {#if peer}
       <input type="file" hidden bind:this={picker} onchange={e => { file = e.currentTarget.files?.[0]; e.currentTarget.value = '' }} />

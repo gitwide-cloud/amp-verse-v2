@@ -2,7 +2,10 @@ use super::*;
 
 // Only the authenticated transport supplies device. The UI supplies IDs, never roles.
 fn social_enabled(ctx: &Ctx) -> bool {
-    ctx.settings().get().get("icq_enabled").is_none_or(|v| v == true)
+    ctx.settings()
+        .get()
+        .get("icq_enabled")
+        .is_none_or(|v| v == true)
 }
 
 impl Server {
@@ -57,6 +60,26 @@ impl Server {
 }
 
 pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value, host: bool) -> Result<Value> {
+    dispatch(
+        ctx,
+        device,
+        p,
+        if host {
+            server_shares::Access::Host
+        } else {
+            server_shares::Access::Paired
+        },
+    )
+    .await
+}
+
+pub(super) async fn dispatch(
+    ctx: &Ctx,
+    device: &str,
+    p: &Value,
+    access: server_shares::Access,
+) -> Result<Value> {
+    let host = matches!(access, server_shares::Access::Host);
     let op = p["op"].as_str().ok_or_else(bad)?;
     // Included with the server. Pairing must never override an administrator's explicit opt-out.
     let mut enabled = social_enabled(ctx);
@@ -65,7 +88,7 @@ pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value, host: bool) -> Re
         "enable" if host => (),
         "request" | "accept" | "decline" | "approve" | "contacts" | "send" | "history"
         | "offer" | "respond" | "upload" | "download" | "received" | "folder" | "integrations"
-        | "albums" | "album_add" | "album_remove"
+        | "albums" | "album_add" | "album_remove" | "shares"
             if enabled =>
         {
             ()
@@ -85,6 +108,9 @@ pub(super) async fn handle(ctx: &Ctx, device: &str, p: &Value, host: bool) -> Re
         profiles.iter().find(|r| r["id"] == key).ok_or_else(denied)
     };
     let actor = resolve(&roster["me"])?;
+    if op == "shares" {
+        return server_shares::request(ctx, access, actor, profiles, &p["input"]).await;
+    }
     if op == "enable" {
         if actor["admin"] != true || actor["child"] != false {
             return Err(denied());
@@ -167,8 +193,18 @@ async fn icq_paired_default_respects_opt_out_and_authoritative_envelope() {
     );
     assert!(handle(&ctx, "phone", &msg, false).await.is_err());
     let mut disabled = Server::new(true);
-    for op in ["page", "recommend", "m3u", "folder", "download", "send"] {
-        let result = disabled.icq_request(&ctx, "phone", &json!({"op":op}), false).await;
+    for op in [
+        "page",
+        "recommend",
+        "m3u",
+        "folder",
+        "download",
+        "send",
+        "shares",
+    ] {
+        let result = disabled
+            .icq_request(&ctx, "phone", &json!({"op":op}), false)
+            .await;
         assert!(matches!(result, Err(e) if e.code == ErrorCode::Denied));
     }
     set_actor("dad");

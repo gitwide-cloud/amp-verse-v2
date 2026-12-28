@@ -256,7 +256,7 @@ impl Icq {
             }
             Some(id)
         } else {
-            if actor.child || input["board"] != true || !matches!(method, "send" | "history") {
+            if input["board"] != true || !matches!(method, "send" | "history") {
                 return Err(denied());
             }
             None
@@ -390,11 +390,18 @@ mod tests {
             json!({"action":"write","id":id,"at":0,"data":"YWJj"}),
         )
         .unwrap();
+        let own = json!({"action":"read","id":id,"at":0});
+        assert_eq!(folder("a", "", own.clone()).unwrap()["data"], "YWJj");
+        assert!(folder("b","",own).is_err());
+        let received = |who| folder(who,"",json!({"action":"received"})).unwrap()["folders"].clone();
         let read = json!({"action":"read","link":1,"id":id,"at":0});
         assert!(folder("b", "a", read.clone()).is_err());
         folder("a", "b", json!({"action":"share"})).unwrap();
+        assert_eq!(received("b"),json!([{"owner":"a","link":1}]));
+        assert_eq!(received("a"),json!([]));
         assert_eq!(folder("b", "a", read.clone()).unwrap()["data"], "YWJj");
         folder("a", "b", json!({"action":"revoke"})).unwrap();
+        assert_eq!(received("b"),json!([]));
         assert!(folder("b", "a", read).is_err());
         assert!(folder("b", "a", json!({"action":"remove","id":id})).is_err());
         folder("a", "", json!({"action":"remove","id":id})).unwrap();
@@ -487,6 +494,8 @@ mod tests {
             .unwrap();
         assert_eq!(board["messages"].as_array().unwrap().len(), 1);
         assert_eq!(board["messages"][0]["body"], "hi");
+        let public = db.dispatch(request("history", "kid", "", json!({"board":true}))).unwrap();
+        assert_eq!(public, board);
     }
 
     #[test]
@@ -503,10 +512,8 @@ mod tests {
             json!({"filename":"item.zip","bytes":50}),
         );
         assert!(db.dispatch(offer.clone()).is_err());
-        assert!(
-            db.dispatch(request("history", "kid", "", json!({"board":true})))
-                .is_err()
-        );
+
+        db.dispatch(request("send", "kid", "", json!({"board":true,"text":"hello"}))).unwrap();
         assert!(
             db.dispatch(request("approve", "b", "a", json!({"id":1})))
                 .is_err()
