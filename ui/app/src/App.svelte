@@ -14,6 +14,7 @@
   import { dj } from './lib/dj.svelte'
   import Addons from './screens/Addons.svelte'
   import Cast from './screens/Cast.svelte'
+  import Icq from './screens/Icq.svelte'
   import Remote from './screens/Remote.svelte'
   import Downloader from './screens/Downloader.svelte'
   import { sharedAudioLink } from './lib/downloader-link'
@@ -39,13 +40,14 @@
 
   // The menu lists modules: Player and Library always, then Cast, Remote and DJ if this edition has
   // them, then add-ons the user installed. Nothing that isn't installed shows up.
-  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'podcasts' | 'bookshelf' | 'lab' | 'downloader' | 'addons' | 'settings' | 'addon'
+  type Route = 'music' | 'library' | 'dj' | 'cast' | 'remote' | 'icq' | 'podcasts' | 'bookshelf' | 'lab' | 'downloader' | 'addons' | 'settings' | 'addon'
   interface Item { id: Route, name: string, title: string, icon?: IconName, waiting?: string, href?: string, key?: string }
   const catalog: Record<Route, Item> = {
     music: { id: 'music', name: 'Music', title: 'PLAYER', icon: 'music' },
     library: { id: 'library', name: 'Library', title: 'LIBRARY', icon: 'library' },
     dj: { id: 'dj', name: 'DJ', title: 'DJ', icon: 'dj' },
     cast: { id: 'cast', name: 'Cast', title: 'CAST', icon: 'mic' },
+    icq: { id: 'icq', name: 'ICQ', title: 'ICQ', icon: 'icq' },
     remote: { id: 'remote', name: 'Remote', title: 'REMOTE', icon: 'remote' },
     podcasts: { id: 'podcasts', name: 'Podcasts', title: 'PODCASTS', icon: 'podcast' },
     bookshelf: { id: 'bookshelf', name: 'Bookshelf', title: 'BOOKSHELF', icon: 'book' },
@@ -63,7 +65,9 @@
     id: 'addon', key: m.id, href: `#/addon/${m.id}`, name: m.name, title: m.title.length > 12 ? 'ADD-ON' : m.title,
     waiting: `${m.name} is installed and running. It doesn't have a screen in this version of AMP Verse yet.`,
   })))
-  const addons = $derived([...installed.addons.map(a => catalog[a]), ...others])
+  const canChat = $derived(installed.engines.has('server') &&
+    (installed.edition === 'server' || installed.list.some(m => m.id === 'remote' && m.state === 'running')))
+  const addons = $derived([...installed.addons.map(a => catalog[a]), ...(canChat ? [catalog.icq] : []), ...others])
   const all = Object.values(catalog)
 
   // #/library/playlists → Library on its Playlists tab. Old #/playlists and #/podcasts links still work.
@@ -138,7 +142,7 @@
   </a>
 {/snippet}
 
-<div class="app" data-part="app" class:no-bar={route === 'music' || route === 'dj'}>
+<div class={['app', { messenger: route === 'icq' && canChat, 'no-bar': route === 'music' || route === 'dj' }]} data-part="app">
   <div class="shell">
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
@@ -194,6 +198,8 @@
         <Lab />
       {:else if route === 'downloader'}
         <Downloader bind:sharedLink />
+      {:else if route === 'icq'}
+        {#if canChat}<Icq />{:else if installed.loaded}<Placeholder title="ICQ" message="Enable Remote and connect to an AMP server to chat." />{/if}
       {:else if route === 'remote'}
         <Remote />
       {:else if route === 'cast'}
@@ -227,6 +233,18 @@
 </div>
 
 <style>
+  .app.messenger { height: 100dvh; min-height: 0; box-sizing: border-box; }
+  .messenger .shell { min-height: 0; flex-wrap: nowrap; }
+  .messenger .main, .messenger .main > :global(.stage) { min-height: 0; flex: 1 1 0; }
+  .messenger :global(.stage) { grid-template-rows: minmax(0, 1fr); }
+  .messenger :global(.scene) { min-height: 0; }
+  @media (min-width: 721px) {
+    .messenger nav, .messenger .rail { min-height: 0; align-self: stretch; overflow-y: auto; }
+  }
+  @media (max-width: 720px) {
+    .app.messenger { padding-bottom: calc(60px + var(--amp-safe-bottom)); }
+    .messenger > :global([data-part="player-bar"]) { --amp-safe-bottom: 0px; position: static; }
+  }
   .loading-list { position: fixed; z-index: 100; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(80vw, 320px); padding: 20px; background: var(--amp-raised); color: var(--amp-text); border-radius: var(--amp-radius-lg); box-shadow: var(--amp-shadow-menu); }
   .loading-list progress { display: block; width: 100%; margin-top: 12px; accent-color: var(--amp-accent); }
   /* Without the player bar (the Music screen), the page itself keeps clear of the phone's navigation bar. */

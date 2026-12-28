@@ -257,6 +257,7 @@ dependencies = [
  "amp-genius",
  "amp-genius-deep",
  "amp-genius-quick",
+ "amp-icq",
  "amp-lab",
  "amp-library",
  "amp-player",
@@ -491,6 +492,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "url",
 ]
 
 [[package]]

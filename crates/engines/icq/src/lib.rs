@@ -1,6 +1,7 @@
 //! Private server-side messaging. Only the server may assemble the envelope
 //! from its authenticated session and current AMP profile records. Forward only
 //! the client's input field. Never pass client-supplied profiles to this engine.
+mod albums;
 use amp_engine_sdk::*;
 use async_trait::async_trait;
 use rusqlite::{Connection, params};
@@ -18,6 +19,8 @@ struct Profile {
     parents: Vec<String>,
     #[serde(default)]
     provisional: bool,
+    #[serde(default)]
+    admin: bool,
 }
 
 impl Profile {
@@ -54,7 +57,7 @@ impl Engine for Icq {
         Manifest {
             id: "icq".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
-            methods: "request accept decline approve contacts send history offer respond"
+            methods: "request accept decline approve contacts send history offer respond integrations albums album_add album_remove"
                 .split_whitespace()
                 .map(|name| {
                     let mut spec = MethodSpec::local(name);
@@ -90,6 +93,14 @@ impl Engine for Icq {
 fn install(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("
     PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS integrations(
+      id INTEGER PRIMARY KEY CHECK(id=1), immich INTEGER NOT NULL, origin TEXT NOT NULL,
+      google INTEGER NOT NULL, allow_share INTEGER NOT NULL);
+    INSERT OR IGNORE INTO integrations VALUES(1,0,'',0,0);
+    CREATE TABLE IF NOT EXISTS albums(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, title TEXT NOT NULL,
+      url TEXT NOT NULL, provider TEXT NOT NULL, origin TEXT NOT NULL,
+      created INTEGER NOT NULL DEFAULT(unixepoch()));
     CREATE TABLE IF NOT EXISTS contacts(
       id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL,
       accepted INTEGER NOT NULL DEFAULT 0, sender_parent TEXT, recipient_parent TEXT);
@@ -125,6 +136,12 @@ impl Icq {
         let db = self.0.as_ref().ok_or_else(denied)?;
         let me = &actor.id;
         let method = req.method.as_str();
+        if matches!(
+            method,
+            "integrations" | "albums" | "album_add" | "album_remove"
+        ) {
+            return albums::handle(db, &actor, method, input);
+        }
         if method == "contacts" {
             let owner = match child {
                 Some(c) if c.valid() && c.child && !actor.child && c.parents.contains(me) => c.id,
@@ -417,5 +434,86 @@ mod tests {
         assert!(call("send", "kid2", "kid", "kid").is_err());
         call("approve", "other", "kid", "kid2").unwrap();
         call("send", "kid2", "kid", "kid").unwrap();
+    }
+
+    #[test]
+    fn albums_follow_provider_permissions_and_survive_restarts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("albums.sqlite");
+        let db = open(&file);
+        let call = |engine: &Icq, method: &str, user: &str, input: Value| {
+            let mut req = request(method, user, "", input);
+            req.params["actor"]["admin"] = json!(user == "admin");
+            engine.dispatch(req)
+        };
+        let mut settings = json!({"immich":true,"origin":"https://photos.test:8443/","google":true,"allow_share":false});
+        let immich = json!({"title":"Weekend","url":"https://photos.test:8443/share/pictures_1"});
+        assert!(call(&db, "integrations", "adult", settings.clone()).is_err());
+        assert!(call(&db, "album_add", "admin", immich.clone()).is_err());
+        call(&db, "integrations", "admin", settings.clone()).unwrap();
+        assert!(call(&db, "album_add", "adult", immich.clone()).is_err());
+        settings["allow_share"] = json!(true);
+        call(&db, "integrations", "admin", settings.clone()).unwrap();
+        assert!(call(&db, "album_add", "kid", immich.clone()).is_err());
+        let id = call(&db, "album_add", "adult", immich).unwrap();
+        for url in [
+            "https://photos.app.goo.gl/ABC123",
+            "https://photos.google.com/share/album?key=secret",
+        ] {
+            call(&db, "album_add", "admin", json!({"title":"Trip","url":url})).unwrap();
+        }
+        drop(db);
+        let db = open(&file);
+        let count = || {
+            call(&db, "albums", "adult", json!({})).unwrap()["albums"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(), 3);
+        assert!(call(&db, "albums", "kid", json!({})).is_err());
+        settings["google"] = json!(false);
+        call(&db, "integrations", "admin", settings.clone()).unwrap();
+        assert_eq!(count(), 1);
+        settings["origin"] = json!("https://replacement.test");
+        call(&db, "integrations", "admin", settings).unwrap();
+        assert_eq!(count(), 0);
+        assert!(call(&db, "album_remove", "other", id.clone()).is_err());
+        call(&db, "album_remove", "adult", id).unwrap();
+    }
+
+    #[test]
+    fn rejects_non_share_links_and_credentials() {
+        let db = open(std::path::Path::new(":memory:"));
+        let mut req = request(
+            "integrations",
+            "admin",
+            "",
+            json!({"immich":true,"origin":"https://server.test","google":true,"allow_share":true}),
+        );
+        req.params["actor"]["admin"] = json!(true);
+        db.dispatch(req).unwrap();
+        for url in [
+            "http://server.test/share/abc",
+            "https://server.test:8443/share/abc",
+            "https://server.test/admin",
+            "https://server.test/share/",
+            "https://server.test/share/path%2Fadmin",
+            "https://user:pw@server.test/share/abc",
+            "https://photos.app.goo.gl.evil.test/abc",
+            "https://photos.google.com/share/abc?redirect=https://evil.test",
+            "https://photos.google.com/share/abc#fragment",
+            "https://photos.google.com/album/abc",
+        ] {
+            assert!(
+                db.dispatch(request(
+                    "album_add",
+                    "adult",
+                    "",
+                    json!({"title":"Trip","url":url})
+                ))
+                .is_err()
+            );
+        }
     }
 }

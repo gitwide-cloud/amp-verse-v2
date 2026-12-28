@@ -14,6 +14,11 @@
     speaker: 'M7 3h10a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM12 11a3 3 0 1 0 0 6a3 3 0 1 0 0-6M12 6.5v.01',
     tv: 'M3 5h18v11H3zM8 20h8M12 16v4',
     server: 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
+    icq: 'M9 5a3 3 0 0 1 6 0 3.1 3.1 0 0 1 4.2 4.2 3 3 0 0 1 0 5.6A3.1 3.1 0 0 1 15 19a3 3 0 0 1-6 0 3.1 3.1 0 0 1-4.2-4.2 3 3 0 0 1 0-5.6A3.1 3.1 0 0 1 9 5Z',
+    contacts: 'M9 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M2 19v-1a7 5 0 0 1 14 0v1M16 4a3 3 0 0 1 0 6M18 13a5 5 0 0 1 4 5v1',
+    photos: 'M3 4h18v16H3zM3 16l5-5 4 4 4-4 5 5M15 8h.01',
+    folder: 'M2 5h8l2 3h10v12H2z',
+    boards: 'M3 4h18v16H3zM7 9h10M7 14h6',
     chat: 'M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 3v-3H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM9 10.5h.01M15 10.5h.01',
     stream: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M10 8.5v7l6-3.5z',
     shuffle: 'M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3',
@@ -47,4 +52,5 @@
 <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
   stroke-width={stroke} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d={icons[name]} />
+  {#if name === 'icq'}<path d="M14 5 7.5 13h4L10 19l6.5-8h-4Z" fill="currentColor" stroke="none" />{/if}
 </svg>

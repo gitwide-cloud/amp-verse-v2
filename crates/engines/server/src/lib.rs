@@ -11,6 +11,7 @@ mod commands;
 mod companion;
 mod desktop;
 mod discovery;
+mod icq;
 mod jellyfin;
 mod key_link;
 mod manual_pair;
@@ -106,7 +107,7 @@ const IROH_PEER: SocketAddr = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNS
 fn away_method(packet: &Value) -> bool {
     match packet["method"].as_str() {
         Some(
-            "sync" | "stream" | "bookshelf" | "podcast_state" | "playback_sessions"
+            "sync" | "stream" | "bookshelf" | "podcast_state" | "playback_sessions" | "icq"
             | "device_playlists" | "renew_start" | "renew_finish",
         ) => true,
         Some("profile_call") => matches!(
@@ -820,6 +821,16 @@ impl Server {
             let name = self.registry()?.device_name(&device)?;
             return music_upload::blocks::receive(ctx, &device, &name, p).await;
         }
+        if method == "icq" {
+            if !self.host
+                || (!local && !internet)
+                || role.is_none()
+                || !self.registry()?.controller_media(&device)?
+            {
+                return Err(denied());
+            }
+            return icq::handle(ctx, &device, &p, false).await;
+        }
         if method == "playback_sessions" {
             if !self.host || (!local && !internet) {
                 return Err(denied());
@@ -1278,6 +1289,15 @@ impl Server {
                 return Err(denied());
             }
             return self.dj_sources(ctx, &p);
+        }
+        if m == "icq" {
+            if !matches!(r.origin, Origin::LocalUi) {
+                return Err(denied());
+            }
+            if self.host {
+                return icq::handle(ctx, "host", &p, true).await;
+            }
+            return self.send(ctx, m, p).await;
         }
         if m == "playback_sessions" {
             if !matches!(r.origin, Origin::LocalUi) {
@@ -2094,6 +2114,7 @@ impl Engine for Server {
                 "bookshelf",
                 "podcast_state",
                 "playback_sessions",
+                "icq",
                 "dj_sources",
                 "uploads",
                 "delete_upload",

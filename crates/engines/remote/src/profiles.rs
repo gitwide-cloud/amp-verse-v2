@@ -205,6 +205,31 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
     let linked_admin = own.is_some_and(|r| {
         r["role"] == "admin" && r["child"] != true && r["pending"]["role"] != "user"
     });
+    // Internal profile_dispatch only. Resolve everyone against one snapshot.
+    if m == "icq_roster" {
+        let actor = own
+            .filter(|r| r["provisional"] != true && !me.is_empty())
+            .ok_or_else(forbidden)?;
+        let profiles: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r["provisional"] != true
+                    && (r["visibility"] != "unlisted"
+                        || linked_admin
+                        || why(r, &me, false).is_some()
+                        || parent(actor, r["id"].as_str().unwrap_or_default()))
+            })
+            .map(|r| {
+                json!({
+                    "id":r["id"], "name":r["name"], "child":r["child"] == true,
+                    "parents":r["parents"].as_array().cloned().unwrap_or_default(),
+                    "admin":r["id"] == me && linked_admin,
+                    "mine":parent(r,&me)
+                })
+            })
+            .collect();
+        return Ok(json!({"me":me,"profiles":profiles}));
+    }
     if m == "admin_authority" {
         return Ok(
             json!({"linked":own.is_some(),"admin":linked_admin,"configured":!rows.is_empty()}),
@@ -666,6 +691,35 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn icq_roster_requires_a_real_link_and_ignores_claimed_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), dir.path().into());
+        let mut rows = vec![
+            json!({"id":"kid","name":"Kid","devices":[{"id":"phone"}],"parents":["dad"],"child":true,"role":"admin"}),
+            json!({"id":"dad","name":"Dad","devices":[{"id":"host"}],"role":"admin"}),
+            json!({"id":"new","name":"New","devices":[{"id":"tablet"}],"provisional":true}),
+        ];
+        let mut read = |dev: &str| {
+            apply(
+                &ctx,
+                &mut access::Guard::default(),
+                &json!({"method":"icq_roster","device":dev,"admin":true,"params":{"as_profile":"dad"}}),
+                &mut rows,
+            )
+        };
+        assert!(read("tablet").is_err());
+        assert!(read("guest").is_err());
+        let kid = read("phone").unwrap();
+        assert_eq!(kid["me"], "kid");
+        assert_eq!(kid["profiles"].as_array().unwrap().len(), 2);
+        assert_eq!(kid["profiles"][0]["admin"], false);
+        let dad = read("host").unwrap();
+        assert_eq!(dad["profiles"][0]["mine"], true);
+        assert_eq!(dad["profiles"][1]["admin"], true);
+    }
+
     #[tokio::test]
     async fn profile_deadlines_cover_server_calls_without_extending_internal_dispatch() {
         let manifest = Remote::default().manifest();

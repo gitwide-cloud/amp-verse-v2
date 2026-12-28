@@ -227,6 +227,9 @@ async fn start_inner(
         any(feature = "server", feature = "desktop-host")
     ))]
     if matches!(host, Host::Server) || desktop_version.is_some() {
+        core.install(amp_icq::Icq::default)
+            .await
+            .map_err(|_| io::Error::other("ICQ failed to start"))?;
         core.install(|| amp_server_engine::circles::Circles)
             .await
             .map_err(|_| io::Error::other("Circles failed to start"))?;

@@ -6,7 +6,7 @@ edition = "2024"
 
 [features]
 default = ["full"]
-desktop-host = ["dep:amp-server-engine"]
+desktop-host = ["dep:amp-server-engine", "dep:amp-icq"]
 lite = ["dep:amp-demo", "dep:amp-library", "dep:amp-player", "dep:amp-playlists", "dep:amp-ui", "dep:amp-skins", "dep:amp-stems", "dep:amp-genius", "dep:amp-genius-quick", "dep:amp-genius-deep"]
 dj = ["lite", "dep:amp-dj", "dep:amp-dj-ai"]
 lab = ["lite", "dep:amp-lab"]
@@ -14,7 +14,7 @@ cast = ["lite", "dep:amp-cast", "dep:amp-discord"]
 remote = ["lite", "dep:amp-remote", "dep:amp-discord"]
 downloader = ["lite", "dep:amp-downloader"]
 podcasts = ["lite", "dep:amp-podcasts"]
-server = ["cast", "remote", "dep:amp-server-engine"]
+server = ["cast", "remote", "dep:amp-server-engine", "dep:amp-icq"]
 full = ["server", "dj"]
 mobile = ["lite", "dep:amp-server-engine"]
 mobile-full = ["mobile", "cast", "remote", "podcasts"]
@@ -45,6 +45,7 @@ amp-lab = {path="../../crates/engines/lab",optional=true}
 amp-downloader = {path="../../crates/engines/downloader",optional=true}
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+amp-icq={path="../../crates/engines/icq",optional=true}
 amp-addons = { path = "../../crates/engines/addons" }
 amp-genius-quick = { path = "../../crates/amp-genius-quick", optional = true }
 amp-discord = {path="../../crates/engines/discord",optional=true}
