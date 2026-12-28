@@ -87,7 +87,7 @@
 </script>
 
 {#if !available}
-  <section class="panel"><h2>Analysis</h2><p class="amp-help">Song analysis (Genius) isn't in this build. AMP Verse Full and the server have it; on a phone, analysis runs on your server.</p></section>
+  <section class="panel"><h2>Analysis</h2><p class="amp-help">Genius is unavailable. On a phone, connect to your server for analysis.</p></section>
 {:else}
   <div class="grid">
     <section class="panel library">

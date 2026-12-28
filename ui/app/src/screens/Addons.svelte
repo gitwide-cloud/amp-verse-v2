@@ -19,6 +19,7 @@
   let catalog = $state<Catalog | null>(null)
   let catalogPhase: 'idle' | 'loading' | 'ready' | 'error' = $state('idle')
   let busy: Record<string, string> = $state({})
+  let failures: Record<string, string> = $state({})
   let note = $state('')
   let sel: string | null = $state(null)
   // Review before something changes: install from the list, import a file, or approve an update's new permissions.
@@ -73,12 +74,19 @@
   function say(text: string) { note = text; clearTimeout(noteTimer); noteTimer = setTimeout(() => (note = ''), 8000) }
   async function run(id: string, what: string, job: () => Promise<unknown>) {
     busy[id] = what
-    try { await job(); return true } catch (e) { say((e as Error).message || 'That didn\'t work.'); return false }
+    delete failures[id]
+    try { await job(); return true } catch (e) {
+      const message = (e as Error)?.message || (typeof e === 'string' && e) || "That didn't work."
+      failures[id] = message
+      say(message)
+      return false
+    }
     finally { delete busy[id]; load(); installed.refresh() }
   }
 
   const listedIds = $derived(new Set(list.map(a => a.id)))
-  const builtIn = (id: string) => installed.engines.has(id) && !listedIds.has(id)
+  // Lite's server client is present even when desktop hosting isn't installed.
+  const builtIn = (id: string) => id !== 'server' && installed.engines.has(id) && !listedIds.has(id)
   // Add-ons that came with this build (Podcasts, Lab, Downloader on Full): shown, not removable here.
   const bundled = $derived(installed.list.filter(m => m.kind === 'addon' && !listedIds.has(m.id)))
   const count = $derived(list.length + bundled.length)
@@ -154,7 +162,7 @@
   async function startInstall(e: Entry) {
     await run(e.id, 'Checking…', async () => {
       const info = await call<AddonInfo>('addons', 'inspect', { id: e.id })
-      review = { kind: 'install', info, turnOn: true }
+      review = { kind: 'install', info, turnOn: e.id !== 'server' }
     })
   }
   async function pickApk() {
@@ -212,7 +220,7 @@
         ? await call<InstallResult>('addons', 'install', { id: info.id })
         : await call<AddonInfo>('addons', 'import', { path: path.trim() })
       const needs = missing(r)
-      if (needs) { say(`${info.name} needs ${needs.join(', ')}. Install that first.`); return }
+      if (needs?.length) throw new Error(`${info.name} needs ${needs.join(', ')}. Install that first.`)
       if (turnOn) {
         for (const p of info.permissions) await call('addons', 'grant', { id: info.id, permission: p.name, on: true })
         await call('addons', 'enable', { id: info.id })
@@ -418,6 +426,7 @@
               <span class="tag official">Official</span>
             </div>
             <p class="about">{e.provides.length ? `Adds ${e.provides.join(', ')}.` : 'An official add-on.'} Version {e.version}{e.size ? ` · ${size(e.size)}` : ''}.</p>
+            {#if failures[e.id]}<p class="note" role="alert">{failures[e.id]}</p>{/if}
             <div class="sfoot">
               <span class="meta">{asks(e)}</span>
               {#if listedIds.has(e.id)}<button class="amp-btn small" onclick={() => { tab = 'installed'; sel = e.id }}>Installed</button>

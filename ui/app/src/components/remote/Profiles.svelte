@@ -455,6 +455,7 @@
   .block { display: flex; flex-direction: column; gap: 8px; }
   .block.admin { padding: 12px; border-radius: var(--amp-radius); background: var(--amp-field); border: 1px solid var(--amp-border); }
   h3 { margin: 4px 0 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .dev > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .dev { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
   .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: var(--amp-radius); background: var(--amp-field); border: 1px solid var(--amp-border); }
   .seg button { min-height: 40px; border: 0; border-radius: 8px; background: transparent; color: var(--amp-text-muted); font: inherit; font-weight: 600; cursor: pointer; }

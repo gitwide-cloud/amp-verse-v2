@@ -287,6 +287,12 @@ pub(crate) fn ready(
         .unwrap_or_default()
 }
 
+pub(crate) struct Reviewed {
+    id: String,
+    digest: String,
+    file: std::fs::File,
+}
+
 impl Catalog {
     pub(crate) fn for_host(mut self, desktop: Option<&str>) -> Self {
         self.addons.retain(|item| item.id != "server");
@@ -324,10 +330,24 @@ impl Catalog {
         id: &str,
         profile: &Path,
         ctx: &Ctx,
+        reviewed: Option<Reviewed>,
     ) -> Result<(crate::package::Package, tempfile::TempDir), &'static str> {
         let entry = self.addons.iter().find(|e| e.id == id).ok_or(BAD)?;
         let platform = crate::process::platform()?;
-        let file = self.download(id, platform, Some(ctx)).await?;
+        let file = match reviewed {
+            Some(mut review) if review.id == id => {
+                if entry
+                    .platforms
+                    .get(platform)
+                    .is_none_or(|asset| asset.sha256 != review.digest)
+                {
+                    return Err("The package changed. Review it again before installing.");
+                }
+                review.file.rewind().map_err(|_| SAVE)?;
+                review.file
+            }
+            _ => self.download(id, platform, Some(ctx)).await?,
+        };
         progress(ctx, id, "unpack", 0);
         let expected = entry.id.clone();
         let parent = profile.to_owned();
@@ -343,7 +363,10 @@ impl Catalog {
         Ok((p, dir))
     }
 
-    pub(crate) async fn inspect(&self, id: &str) -> Result<crate::package::Package, &'static str> {
+    pub(crate) async fn inspect(
+        &self,
+        id: &str,
+    ) -> Result<(crate::package::Package, Reviewed), &'static str> {
         let entry = self
             .addons
             .iter()
@@ -355,6 +378,11 @@ impl Catalog {
             })?;
         let platform = crate::process::platform()?;
         let file = self.download(id, platform, None).await?;
+        let review = Reviewed {
+            id: id.to_owned(),
+            digest: entry.platforms.get(platform).ok_or(BAD)?.sha256.clone(),
+            file: file.try_clone().map_err(|_| SAVE)?,
+        };
         let expected = entry.id.clone();
         let package =
             tokio::task::spawn_blocking(move || crate::archive::inspect_verified(file, &expected))
@@ -363,7 +391,7 @@ impl Catalog {
         if !entry.matches(&package, platform) {
             return Err(MISMATCH);
         }
-        Ok(package)
+        Ok((package, review))
     }
 
     /// Only select URLs from the verified index. Keep the same open file for ZIP validation.
@@ -687,10 +715,17 @@ mod tests {
         let mut checked = 0;
         for entry in &catalog.addons {
             if entry.id != "server" && entry.platforms.contains_key(platform) {
-                catalog
+                let (_, review) = catalog
                     .inspect(&entry.id)
                     .await
                     .unwrap_or_else(|e| panic!("{}: {e}", entry.id));
+                let fake = std::sync::Arc::new(amp_engine_sdk::FakeCore::default());
+                let ctx = fake.ctx("addons".parse().unwrap(), dir.path().into());
+                let (package, staged) = catalog
+                    .stage(&entry.id, dir.path(), &ctx, Some(review))
+                    .await
+                    .unwrap();
+                crate::registry::commit(dir.path(), package, staged).unwrap();
                 println!("verified {}", entry.id);
                 checked += 1;
             }

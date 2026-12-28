@@ -202,7 +202,7 @@ playlists.list, podcasts.list, podcasts.episodes and podcasts.downloads accept a
 
 ## Genius (alpha.9, issue #10)
 
-Desktop Full and server load genius, quick and deep. Android Full loads the basic genius manager only. Lite omits Genius under issue #21. See ui/api/genius.ts for generated types. All calls below have a 125 s timeout unless stated otherwise. Genius handles local UI and engine requests. The on-device manager owns the queue, the active server owns learning when paired.
+Desktop Lite, Desktop Full and Server load Genius, Quick and Deep under Library. Android loads the basic Genius manager only. Desktop Lite requires an enabled Remote add-on to pair, sync and stream from another server. Hosting is separately opt-in through Server. See ui/api/genius.ts for generated types. All calls below have a 125 s timeout unless stated otherwise. Genius handles local UI and engine requests. The on-device manager owns the queue, the active server owns learning when paired.
 
 | genius method | Input | Result |
 | --- | --- | --- |
@@ -360,7 +360,7 @@ See COMPANION.md for the action table. The signed companion packet wraps an API 
 
 ## Local Full builds with independent engines
 
-Full and Server include Cast, Discord and Remote. Full also includes DJ. The browser test host explicitly enables DJ, Lab, Downloader and Podcasts for integration coverage. Lab, Downloader and Podcasts are excluded from default editions. Android Full omits Discord. Companion remains external. Lite includes slow background stems. Lite omits Genius. Android Full has the Genius manager only. See [server catalog and fallback](SERVER_PROGRESS.md), [DJ timing](DJ_PROGRESS.md), [Genius](GENIUS_PROGRESS.md) and [local model setup](STEMS_MODELS.md).
+Full and Server include Cast, Discord and Remote. Full also includes DJ. The browser test host explicitly enables DJ, Lab, Downloader and Podcasts for integration coverage. Lab, Downloader and Podcasts are excluded from default editions. Android Full omits Discord. Companion remains external. Lite includes slow background stems. Desktop Lite includes Genius in Library. Android has the Genius manager only. See [server catalog and fallback](SERVER_PROGRESS.md), [DJ timing](DJ_PROGRESS.md), [Genius](GENIUS_PROGRESS.md) and [local model setup](STEMS_MODELS.md).
 
 The following methods take LocalUi requests with 5,000 ms timeouts unless noted. Empty inputs use {}. The only topics in these five manifests are cast.outputs and cast.state. Both carry output lists.
 

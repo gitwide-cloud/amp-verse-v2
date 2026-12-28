@@ -165,6 +165,8 @@ pub struct Server {
     poller: Option<companion::Poll>,
     host: bool,
     desktop: bool,
+    remote_enabled: Option<Box<dyn Fn() -> bool + Send + std::marker::Sync>>,
+    local_only: bool,
     auth: Option<auth::Auth>,
     #[cfg(not(target_os = "android"))]
     partners: Option<auth::Auth>,
@@ -1221,6 +1223,16 @@ impl Server {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
+        self.refresh_remote(ctx)?;
+        if m == "desktop_host" && caller == "addons" && self.desktop {
+            return self.desktop_host(ctx, p).await;
+        }
+        if self.local_only && !self.host && m != "library_host" {
+            return Err(ApiError::new(
+                ErrorCode::NotInstalled,
+                "Turn on Remote to connect to a server.",
+            ));
+        }
         if m == "downloader_ready" {
             if caller != "addons" {
                 return Err(denied());
@@ -1352,9 +1364,6 @@ impl Server {
                 return Err(denied());
             }
             return partner_mirror::tick(ctx, &mut self.partner_jobs, p, now() * 1000);
-        }
-        if m == "desktop_host" && caller == "addons" && self.desktop {
-            return self.desktop_host(ctx, p).await;
         }
         if m == "web_admin" && caller == "server" && self.host {
             let device = p["device"].as_str().ok_or_else(denied)?.to_owned();
@@ -2289,22 +2298,14 @@ impl Engine for Server {
             {
                 self.listen(&ctx).await?;
             }
-        } else if !ctx.settings().get()["peer"].is_null() {
-            let peer: Peer = parse(ctx.settings().get()["peer"].clone())?;
-            #[cfg(all(not(test), not(target_os = "android")))]
-            if let Ok(bytes) = vault(&peer)?.get_secret() {
-                self.key = Some(SigningKey::from_bytes(
-                    &bytes.try_into().map_err(|_| failed())?,
-                ));
+        } else {
+            self.local_only = self
+                .remote_enabled
+                .as_ref()
+                .is_some_and(|enabled| !enabled());
+            if !self.local_only {
+                self.restore_peer(&ctx)?;
             }
-            #[cfg(target_os = "android")]
-            {
-                let Ok(key) = mobile_key(&peer, None) else {
-                    return Ok(());
-                };
-                self.key = Some(key);
-            }
-            self.peer = Some(peer);
         }
         // A port conflict must not prevent desktop playback or access to settings.
         if self.desktop

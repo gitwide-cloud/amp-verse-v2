@@ -24,6 +24,7 @@ pub struct Manager {
     failed: BTreeSet<EngineId>,
     background: tokio::task::JoinSet<()>,
     upload: Option<tempfile::NamedTempFile>,
+    reviewed: Option<crate::catalog::Reviewed>,
 }
 
 fn bad() -> ApiError {
@@ -65,6 +66,7 @@ impl Manager {
             failed: Default::default(),
             background: Default::default(),
             upload: None,
+            reviewed: None,
         }
     }
     pub fn desktop_server(mut self, version: Option<&'static str>) -> Self {
@@ -74,7 +76,6 @@ impl Manager {
     fn needs(core: &Core, p: &Package) -> Vec<EngineId> {
         p.uses
             .iter()
-            // Lab and Bookshelf work independently. Core checks optional targets at call time.
             .filter(|(id, _)| !(p.id.as_str() == "lab" && id.as_str() == "bookshelf"))
             .filter(|(id, _)| !(p.id.as_str() == "bookshelf" && id.as_str() == "podcasts"))
             .filter(|(id, range)| {
@@ -138,6 +139,15 @@ impl Manager {
             }
         })
     }
+    async fn refresh_remote(&self, id: &EngineId, ctx: &Ctx) {
+        if id.as_str() == "remote"
+            && self.desktop_server.is_some()
+            && matches!(self.edition, Edition::Lite)
+        {
+            ctx.ask("server", "desktop_host", json!({"method":"status"}))
+                .await;
+        }
+    }
     async fn enable(&mut self, id: &EngineId, item: &Installed, ctx: &Ctx) -> Result<(), ApiError> {
         let p = approved(item, id)?;
         if !Self::needs(&self.core, &p).is_empty() {
@@ -177,6 +187,7 @@ impl Manager {
                 }
                 self.failed.remove(id);
                 self.live.insert(id.clone(), sender);
+                self.refresh_remote(id, ctx).await;
                 if id.as_str() == "downloader" && !matches!(self.edition, Edition::Server) {
                     let context = ctx.clone();
                     self.background.spawn(async move {
@@ -337,7 +348,7 @@ impl Manager {
                 .check(&self.profile, ctx, self.desktop_server)
                 .await;
             let (p, dir) = catalog
-                .stage(id.as_str(), &self.profile, ctx)
+                .stage(id.as_str(), &self.profile, ctx, self.reviewed.take())
                 .await
                 .map_err(failed)?;
             let needs = Self::needs(&self.core, &p);
@@ -357,7 +368,9 @@ impl Manager {
                     .checks
                     .check(&self.profile, ctx, self.desktop_server)
                     .await;
-                let package = catalog.inspect(id.as_str()).await.map_err(failed)?;
+                self.reviewed = None;
+                let (package, reviewed) = catalog.inspect(id.as_str()).await.map_err(failed)?;
+                self.reviewed = Some(reviewed);
                 return Ok(self.info(&package, records.get(&id)));
             }
             let name = match self.edition {
@@ -401,7 +414,7 @@ impl Manager {
                     .check(&self.profile, ctx, self.desktop_server)
                     .await;
                 let (next, dir) = catalog
-                    .stage(id.as_str(), &self.profile, ctx)
+                    .stage(id.as_str(), &self.profile, ctx, self.reviewed.take())
                     .await
                     .map_err(failed)?;
                 let needs = Self::needs(&self.core, &next);
@@ -472,6 +485,7 @@ impl Manager {
                     self.core.remove(&id).await?;
                 }
                 self.live.remove(&id);
+                self.refresh_remote(&id, ctx).await;
                 if let Some(keep) = keep_data {
                     registry::uninstall(&self.profile, &id, &item.version, keep).map_err(failed)?;
                 }
@@ -752,6 +766,26 @@ mod tests {
                 .contains("player.control")
         );
         manager.core.stop().await;
+    }
+
+    #[tokio::test]
+    async fn lite_addons_only_require_lite_engines() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(dir.path().to_owned()).unwrap();
+        for manifest in [
+            include_str!("../../../../addons/dj/addon.json"),
+            include_str!("../../../../addons/lab/addon.json"),
+        ] {
+            let package: Package = serde_json::from_str(manifest).unwrap();
+            let needs = Manager::needs(&core, &package);
+            assert!(needs.iter().any(|id| id.as_str() == "library"));
+            assert!(
+                needs
+                    .iter()
+                    .all(|id| matches!(id.as_str(), "library" | "player" | "playlists" | "genius"))
+            );
+        }
+        core.stop().await;
     }
 
     #[tokio::test]

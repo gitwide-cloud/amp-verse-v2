@@ -46,7 +46,10 @@ jobs:
         run: |
           node tools/check-android.mjs
           cargo tree --locked -p amp-desktop --no-default-features --features lite -e normal,build --prefix none > "$RUNNER_TEMP/lite.txt"
-          if grep -E '^amp-(genius(-quick|-deep)?|cast|discord|remote|lab|downloader|podcasts|dj(-ai)?) ' "$RUNNER_TEMP/lite.txt"; then
+          for engine in amp-genius amp-genius-quick amp-genius-deep; do
+            grep -q "^$engine " "$RUNNER_TEMP/lite.txt" || exit 1
+          done
+          if grep -E '^amp-(cast|discord|remote|lab|downloader|podcasts|dj(-ai)?) ' "$RUNNER_TEMP/lite.txt"; then
             exit 1
           fi
           for host in amp-desktop amp-server; do

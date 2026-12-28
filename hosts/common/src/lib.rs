@@ -135,7 +135,7 @@ async fn start_inner(
     core.install(|| amp_ui::Ui)
         .await
         .map_err(|_| io::Error::other("UI engine failed to start"))?;
-    #[cfg(all(feature = "server", not(target_os = "android")))]
+    #[cfg(all(feature = "lite", not(target_os = "android")))]
     {
         core.install(amp_genius_quick::Quick::default)
             .await
@@ -144,7 +144,7 @@ async fn start_inner(
             .await
             .map_err(|_| io::Error::other("Deep analysis failed to start"))?;
     }
-    #[cfg(any(feature = "server", feature = "mobile"))]
+    #[cfg(feature = "lite")]
     core.install(move || {
         #[cfg(target_os = "android")]
         let role = amp_genius::Role::Phone;
@@ -202,9 +202,20 @@ async fn start_inner(
             .map_err(|_| io::Error::other("Automatic DJ failed to start"))?;
     }
     #[cfg(any(feature = "server", feature = "mobile", feature = "desktop-host"))]
+    let clients = core.clone();
+    #[cfg(any(feature = "server", feature = "mobile", feature = "desktop-host"))]
     core.install(move || {
         if desktop_version.is_some() && matches!(host, Host::Desktop) {
-            amp_server_engine::Server::desktop()
+            if cfg!(feature = "remote") {
+                return amp_server_engine::Server::desktop();
+            }
+            let clients = clients.clone();
+            let remote = "remote".parse().unwrap();
+            amp_server_engine::Server::lite_desktop(move || {
+                clients
+                    .engine_status(&remote)
+                    .is_some_and(|(_, state)| state == "running")
+            })
         } else {
             amp_server_engine::Server::new(matches!(host, Host::Server))
         }
@@ -358,7 +369,7 @@ async fn build_manifest_and_private_calls() {
         panic!("missing manifest")
     };
     let hosting = cfg!(feature = "server");
-    let client = hosting || cfg!(feature = "mobile");
+    let client = hosting || cfg!(any(feature = "mobile", feature = "desktop-host"));
     let local = !cfg!(target_os = "android");
     for (id, expected) in [
         ("stems", true),
@@ -367,7 +378,7 @@ async fn build_manifest_and_private_calls() {
         ("podcasts", cfg!(feature = "podcasts")),
         ("dj", cfg!(feature = "dj")),
         ("dj.ai", cfg!(feature = "dj")),
-        ("genius", client),
+        ("genius", true),
         ("cast", cfg!(feature = "cast")),
         ("remote", cfg!(feature = "remote")),
         ("lab", cfg!(feature = "lab")),
@@ -377,8 +388,8 @@ async fn build_manifest_and_private_calls() {
             "discord",
             cfg!(any(feature = "cast", feature = "remote")) && local,
         ),
-        ("quick", hosting && local),
-        ("deep", hosting && local),
+        ("quick", local),
+        ("deep", local),
     ] {
         assert_eq!(
             rows.as_array()
@@ -456,14 +467,14 @@ async fn build_manifest_and_private_calls() {
     for id in ["library", "playlists"] {
         assert!(engines.iter().any(|e| e == id));
     }
-    assert_eq!(engines.iter().any(|e| e == "genius"), client);
-    if hosting {
+    assert!(engines.iter().any(|e| e == "genius"));
+    {
         assert!(matches!(
             call("genius", "queue").await.outcome,
             Outcome::Ok(_)
         ));
     }
-    if hosting && local {
+    if local {
         for (id, m) in [("quick", "scan"), ("deep", "analyze")] {
             assert!(
                 matches!(call(id,m).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
