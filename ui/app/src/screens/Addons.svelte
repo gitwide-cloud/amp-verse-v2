@@ -357,11 +357,6 @@
             {/each}
           </ul>
           <p class="fine">Turning one off stops it right away. Its settings stay until you remove it.</p>
-          {#if installed.edition === 'server' && installed.has('lab')}
-            <label class="check"><input type="checkbox" checked={installed.serverEditor} onchange={e => installed.setEditor(e.currentTarget.checked)} /> Show Lab editor on server</label>
-            <p class="fine">Hiding the editor keeps Lab available for background processing.</p>
-            {#if installed.editorError}<p role="alert">{installed.editorError}</p>{/if}
-          {/if}
           <p class="fine">{NOT_SANDBOXED}</p>
         </section>
 
@@ -396,6 +391,16 @@
 
             <h3 class="amp-label">What it can do</h3>
             <Permissions permissions={a.permissions} ongrant={(p, on) => grant(a, p, on)} busy={grantBusy} />
+            {#if a.id === 'lab' && installed.edition === 'server' && installed.has('lab')}
+              <div class="dhead">
+                <div class="titles">
+                  <b>Show Lab editor on server</b>
+                  <span class="meta">Lab can still process audio in the background when the editor is hidden.</span>
+                </div>
+                <Toggle label="Show Lab editor on server" on={installed.serverEditor} disabled={!!busy[a.id]} onchange={on => installed.setEditor(on)} />
+              </div>
+              {#if installed.editorError}<p role="alert">{installed.editorError}</p>{/if}
+            {/if}
             {#if Object.keys(a.uses).length || a.needs.length}
               <p class="fine">Works with {[...Object.keys(a.uses), ...a.needs.map(n => `${n} (install it first)`)].join(', ')}.</p>
             {/if}

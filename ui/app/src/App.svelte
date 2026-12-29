@@ -22,6 +22,7 @@
   import { inApp } from '@amp/api'
   import Lab from './screens/Lab.svelte'
   import Placeholder from './screens/Placeholder.svelte'
+  import PlayerHandle from './components/PlayerHandle.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
   import { onMount } from 'svelte'
   import { Logo, Stage, focusStage, Icon, GeniusWorking, type IconName } from '@amp/kit'
@@ -85,6 +86,7 @@
   let route: Route = $state(parse().route)
   const hasBar = $derived(route !== 'music' && route !== 'dj')
   const mobileChat = $derived(phone.current && route === 'icq' && canChat)
+  let barHeight = $state(0)
   let barVisible = $state(true)
   let chatHeight = $state<number>()
   let chatTop = $state(0)
@@ -218,15 +220,6 @@
   </a>
 {/snippet}
 
-{#snippet barToggle()}
-  {#if hasBar}
-    <button class="player-toggle" class:playing={player.status === 'playing'}
-      aria-label={barOpen ? 'Hide player' : 'Show player'} aria-expanded={barOpen}
-      title={barOpen ? 'Hide player' : 'Show player'} onclick={toggleBar}>
-      <span></span><span></span><span></span><span></span>
-    </button>
-  {/if}
-{/snippet}
 
 <div class:typing={!!chatHeight} style:top={chatHeight ? chatTop + "px" : undefined} style:height={chatHeight ? chatHeight + "px" : undefined} class:barOpen class={['app', { messenger: route === 'icq' && canChat, 'no-bar': !hasBar || (!barOpen && !mobileChat) }]} data-part="app">
   <div class="shell">
@@ -236,7 +229,6 @@
         <svg class="chevron" class:open={menuOpen} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
       <span class="here"><MeBadge size={34} /></span>
-      {@render barToggle()}
       <CastButton />
     </header>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
@@ -268,10 +260,9 @@
 
     <div class="main">
     <!-- Desktop: a slim strip so the Cast icon sits top right without covering a screen's own buttons. -->
-    {#if hasBar || installed.has('cast')}
+    {#if installed.has('cast')}
       <div class="corner">
-        {@render barToggle()}
-        {#if installed.has('cast')}<CastButton />{/if}
+        <CastButton />
       </div>
     {/if}
     <Stage scene={route === 'addon' ? `addon:${addon}` : route}>
@@ -305,7 +296,12 @@
     </Stage>
     </div>
   </div>
-  {#if hasBar}<PlayerBar />{/if}
+  {#if hasBar}
+    <PlayerBar bind:barHeight />
+    {#if !chatHeight}
+      <PlayerHandle open={barOpen} playing={player.status === 'playing'} height={barHeight} chat={mobileChat} toggle={toggleBar} />
+    {/if}
+  {/if}
 <OpenedFile />
 <EditSong />
 <StationDialog />
@@ -349,17 +345,6 @@
     .messenger .topbar { flex: none; gap: 4px; }
   }
   .app:not(.barOpen) > :global([data-part="player-bar"]) { display: none; }
-  .player-toggle { flex: none; cursor: pointer; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; gap: 3px; background: transparent; border: 0; border-radius: 10px; color: var(--amp-text-soft); }
-  .player-toggle[aria-expanded=true], .player-toggle.playing { color: var(--amp-accent); }
-  .player-toggle[aria-expanded=true] { background: var(--amp-raised); }
-  .player-toggle span { width: 3px; height: 11px; border-radius: 2px; background: currentColor; }
-  .player-toggle span:nth-child(2) { height: 22px; animation-delay: -.4s; }
-  .player-toggle span:nth-child(3) { height: 16px; animation-delay: -.8s; }
-  .player-toggle span:last-child { height: 8px; animation-delay: -.2s; }
-  @media (prefers-reduced-motion: no-preference) {
-    .player-toggle.playing span { animation-name: levels; animation-duration: .58s; animation-iteration-count: infinite; animation-direction: alternate; }
-  }
-  @keyframes levels { to { transform: scaleY(.35); } }
   .loading-list { position: fixed; z-index: 100; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(80vw, 320px); padding: 20px; background: var(--amp-raised); color: var(--amp-text); border-radius: var(--amp-radius-lg); box-shadow: var(--amp-shadow-menu); }
   .loading-list progress { display: block; width: 100%; margin-top: 12px; accent-color: var(--amp-accent); }
   /* Without the player bar (the Music screen), the page itself keeps clear of the phone's navigation bar. */

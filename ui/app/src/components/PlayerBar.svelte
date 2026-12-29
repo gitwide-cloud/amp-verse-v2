@@ -9,6 +9,8 @@
   import OutputPicker from './OutputPicker.svelte'
   import { desktopApp, openPlayerWindow } from '../lib/desktop-player.svelte'
 
+  let { barHeight = $bindable(0) }: { barHeight?: number } = $props()
+
   // "Skipped ad · 0:45 · Undo" when the Player jumps over an ad (Podcasts, off by default).
   onMount(() => likes.start())
   let skipped: { start: number, end: number } | null = $state(null)
@@ -36,7 +38,7 @@
 
 {#if likes.error}<div class="skipped" data-part="toast" role="alert">{likes.error}<button onclick={() => likes.error = ''}>Dismiss</button></div>
 {:else if skipped}<div class="skipped" data-part="toast" role="status">Skipped ad · {clock(skipped.end - skipped.start)} <button onclick={undoSkip}>Undo</button></div>{/if}
-<section class="bar" data-part="player-bar" aria-label="Player" class:idle>
+<section bind:offsetHeight={barHeight} class="bar" data-part="player-bar" aria-label="Player" class:idle>
   <div class="now">
     <span class="art-slot" data-part="art">{#if player.now?.art}<img style:object-fit={player.now.kind === 'book' ? 'contain' : undefined} src={player.now.art} alt="" data-amp-bind="art" />{:else}<span class="tile" aria-hidden="true">{player.now?.kind === 'book' ? '📖' : '♪'}</span>{/if}</span>
     <div class="text">

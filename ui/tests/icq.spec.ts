@@ -127,7 +127,16 @@ test('ICQ phone allows children to reply in public topics without admin controls
   const tabs = (await toolbar.boundingBox())!
   expect(player.y + player.height).toBeLessThanOrEqual(tabs.y + 1)
   expect(tabs.y + tabs.height).toBeLessThanOrEqual(845)
-  await page.getByRole('button', { name:'Hide player', exact:true }).click()
+  const handle = page.getByRole('button', { name:'Hide player', exact:true })
+  const dock = (await handle.boundingBox())!
+  expect(Math.abs(dock.y + dock.height - player.y)).toBeLessThan(2)
+  await page.mouse.move(dock.x + 22, dock.y + 22)
+  await page.mouse.down()
+  await page.mouse.move(95, 220, { steps: 5 })
+  await page.mouse.up()
+  await expect(handle).toBeVisible()
+  expect((await handle.boundingBox())!.x).toBeCloseTo(73, 0)
+  await handle.click()
   await toolbar.getByText('Boards').click()
   await page.getByText('Party playlist').click()
   await expect(page.getByText('Any requests?')).toBeVisible()
