@@ -114,6 +114,11 @@
 <svelte:window onresize={() => narrow = window.innerWidth <= 1000} />
 {#if viewing}
   <Dialog open={true} title={viewing.name + (viewing.uin ? ' · #' + viewing.uin : '')} onclose={() => profileId = ''}>
+    {#if peers.some(p => p.id === profileId)}
+      <button class="amp-btn small" onclick={() => { selected = profileId; profileId = ''; open('Chats') }}>
+        <Icon name="chat" /> Chat with {viewing.name}
+      </button>
+    {/if}
     {#key viewing.id}<ProfilePage owner={viewing.id} mine={viewing.id === me.id} />{/key}
   </Dialog>
 {/if}

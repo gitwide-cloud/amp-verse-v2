@@ -4,8 +4,9 @@
   import { tracks, type Manifest, type Page, type List } from './profilePage'
   import { songInfos, type SongInfo } from '../../lib/songs'
   import { player } from '../../lib/player.svelte'
-  import { call } from '../../lib/engine'
+  import { call, EngineError } from '../../lib/engine'
   let { owner, mine }: {owner:string, mine:boolean} = $props()
+  let restricted = $state(false)
   let page = $state<Page>()
   let error = $state('')
   let busy = $state(false)
@@ -29,6 +30,7 @@
   onMount(() => { void load(); return () => { active = false } })
   async function load() {
     error = ''
+    restricted = false
     try {
       page = await icq<Page>('page',{owner})
       // Resolve only books the viewer can open. Never request the owner's reading history.
@@ -37,7 +39,10 @@
         const result = await call<{book:{title:string,author?:string}}>('bookshelf','get',{id}).catch(() => null)
         if (result?.book) books.push({id,title:result.book.title,author:result.book.author})
       }
-    } catch(e) { error = errorText(e) }
+    } catch(e) {
+      if (!mine && e instanceof EngineError && e.code === 'denied') restricted = true
+      else error = errorText(e)
+    }
   }
   async function expand(item:List, more=false) {
     error = ''
@@ -115,7 +120,11 @@
       {/each}
     </div>
   {:else if !page.lists.length}<p>No public lists or available recommendations.</p>{/if}
-{:else if !error}<p role="status">Loading profile…</p>{/if}
+{:else if restricted}
+  <p role="status">This profile’s lists and recommendations aren’t available to you.</p>
+{:else if error}
+  <button class="amp-btn small" onclick={load}>Try again</button>
+{:else}<p role="status">Loading profile…</p>{/if}
 
 <style>
   .actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
