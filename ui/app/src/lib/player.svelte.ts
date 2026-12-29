@@ -140,10 +140,14 @@ class PlayerStore {
     }
     try {
       const song = await call<{ title: string, tags: { artist?: string | null } }>('library', 'song', { id })
-      let art: string | null = null
-      try { art = await call<string>('library', 'artwork', { id, size: 96 }) } catch { /* no artwork */ }
-      const item: NowPlaying = { id, title: song.title, artist: song.tags.artist ?? 'Unknown artist', art, kind: 'song' }
+      const item: NowPlaying = { id, title: song.title, artist: song.tags?.artist ?? 'Unknown artist', art: null, kind: 'song' }
       this.titles.set(id, item)
+      void call<string | null>('library', 'artwork', { id, size: 96 }).then(art => {
+        if (!art || this.titles.get(id) !== item) return
+        const updated = { ...item, art }
+        this.titles.set(id, updated)
+        if (this.song === id) this.now = updated
+      }).catch(() => {})
       return item
     } catch (e) {
       if (id.startsWith('server:') && retries > 0 && e instanceof EngineError && ['timeout', 'busy'].includes(e.code)) {

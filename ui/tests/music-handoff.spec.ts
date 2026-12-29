@@ -28,6 +28,7 @@ for (const kind of ['playlist','smart','crate']) {
     }))
     await page.goto('http://127.0.0.1:18790/#/library/' + (kind==='crate'?'crates':'playlists'))
     await page.getByRole('button',{name:'Play Edm',exact:true}).click()
+    await expect(page.getByTestId('now-title')).toHaveText('Glow')
     await expect(page.getByLabel('DJ AI vibe').locator('option')).toHaveCount(6)
     await page.getByLabel('DJ AI vibe').selectOption('festival')
     await page.getByRole('button',{name:'Send to DJ AI',exact:true}).click()

@@ -97,8 +97,7 @@ fn pack(dir: &Path, name: &str, out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-fn backup(dir: &Path, path: &Path, key: SecretString) -> io::Result<()> {
-    check(dir)?;
+pub fn backup_destination<'a>(dir: &Path, path: &'a Path) -> io::Result<&'a Path> {
     let parent = path.parent().unwrap_or(Path::new("."));
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
@@ -110,6 +109,18 @@ fn backup(dir: &Path, path: &Path, key: SecretString) -> io::Result<()> {
             "Choose a location outside the server profile.",
         ));
     }
+    if path.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Choose a new filename. AMP keeps existing backups.",
+        ));
+    }
+    Ok(parent)
+}
+
+fn backup(dir: &Path, path: &Path, key: SecretString) -> io::Result<()> {
+    check(dir)?;
+    let parent = backup_destination(dir, path)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     let mut out = age::Encryptor::with_user_passphrase(key).wrap_output(tmp.as_file_mut())?;
     out.write_all(MAGIC)?;
@@ -291,7 +302,13 @@ mod tests {
                 fs::write(p, if root == a.path() { name } else { "original" }).unwrap();
             }
         }
+        assert!(backup_destination(a.path(), &a.path().join("inside.age")).is_err());
+        assert_eq!(backup_destination(a.path(), &path).unwrap(), out.path());
         run(a.path(), &path, key(), false, "").unwrap();
+        assert_eq!(
+            backup_destination(a.path(), &path).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         assert!(run(b.path(), &path, "wrong passphrase".into(), true, "").is_err());
         assert_eq!(
             fs::read_to_string(b.path().join("settings.json")).unwrap(),

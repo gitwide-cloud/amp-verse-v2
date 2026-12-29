@@ -270,6 +270,10 @@ pub fn run(shared: Arc<Shared>) -> io::Result<()> {
                 let picker=rfd::FileDialog::new().add_filter("AMP server backup",&["age"]);
                 let path=if restore{picker.pick_file()}else{picker.set_file_name("AMP-server.age").save_file()};
                 let Some(path)=path else{continue};
+                if !restore && let Err(error)=crate::migration::backup_destination(&shared.profile,&path){
+                    rfd::MessageDialog::new().set_title(TITLE).set_description(format!("Cannot save backup. {error}")).show();
+                    continue
+                }
                 let prompt=if restore{"Stop this server and replace its data from this trusted backup? The previous data stays on disk. Keep the source server stopped."}else{"Stop this server and save an encrypted backup including private keys and linked devices? Keep your passphrase safe."};
                 if rfd::MessageDialog::new().set_title(TITLE).set_description(prompt).set_buttons(rfd::MessageButtons::OkCancel).show()==rfd::MessageDialogResult::Ok{
                     let Ok([password,maps])=serde_json::from_str::<[String;2]>(password) else{continue};
