@@ -638,11 +638,24 @@ impl Podcasts {
             }
             "suggested" => return Ok(json!(self.suggested().await?)),
             "list" => {
+                let preview = p["preview"] == true;
                 let query = parse::<Option<List>>(p)?.and_then(|v| v.query);
                 return Ok(json!(
                     ranked(self.data.feeds.iter(), query, |(_, f)| document(f, None))
                         .into_iter()
-                        .map(|(id, f)| summary(id, f))
+                        .map(|(id, f)| {
+                            let mut row = json!(summary(id, f));
+                            if preview {
+                                let items: Vec<_> = f
+                                    .episodes
+                                    .iter()
+                                    .take(10)
+                                    .map(|e| self.item(ctx, e))
+                                    .collect();
+                                row["recent"] = json!(items);
+                            }
+                            row
+                        })
                         .collect::<Vec<_>>()
                 ));
             }
@@ -1081,7 +1094,16 @@ async fn opening_list_pulls_new_follows_and_replays_prelink_feeds() {
         params: json!({}),
         origin: Origin::LocalUi,
     };
-    let shows = pod.run(list(), &ctx).await.unwrap();
+    let mut request = list();
+    request.params = json!({"preview":true});
+    let shows = pod.run(request, &ctx).await.unwrap();
+    let local = shows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == local_id)
+        .unwrap();
+    assert!(!local["recent"].as_array().unwrap().is_empty());
     assert!(shows.as_array().unwrap().iter().any(|row| row["id"] == id));
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while core.calls.lock().unwrap().len() < 2 {

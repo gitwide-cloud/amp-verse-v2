@@ -65,17 +65,40 @@
   const notYet = (e: unknown) => e instanceof EngineError && (e.code === 'not_implemented' || e.code === 'not_found' || e.code === 'bad_params')
   const subById = (id: string) => subs.find(s => s.id === id)
 
-  async function loadSubs() {
-    try { subs = await call<Sub[]>('podcasts', 'list'); phase = 'ready' }
-    catch (e) { if (e instanceof EngineError && e.missing) phase = 'missing'; else { phase = 'error'; note = (e as Error).message } }
-  }
-  // "New": the latest unplayed episodes across every show, newest first.
-  async function loadFresh() {
-    const lists = await Promise.all(subs.map(async s => (await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => [])).slice(0, 10).map(it => ({ ...it, show: s }))))
-    all = lists.flat()
-    fresh = all.filter(isNew).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)).slice(0, 60)
-    if (!show && subs.length && view === 'show') void openShow(subs[0])
-    if (!subs.length) { view = 'discover'; tab = 'discover' }
+  let refreshError = $state('')
+  let refreshId = 0
+  async function refreshAll(cachedFirst = false) {
+    const id = ++refreshId
+    refreshError = ''
+    for (const cached of cachedFirst ? [true, false] : [false]) {
+      try {
+        // An empty search reads all subscriptions through the local profile mirror.
+        const rows = await call<(Sub & {recent?: Item[]})[]>('podcasts', 'list', cached ? {query: '', preview: true} : {preview: true})
+        if (id !== refreshId) return
+        if (cached && !rows.length) continue
+        const lists = await Promise.all(rows.map(async ({ recent, ...s }) =>
+          (recent ?? await call<Item[]>('podcasts', 'episodes', { id: s.id })).slice(0, 10).map(it => ({ ...it, show: s }))))
+        if (id !== refreshId) return
+        subs = rows
+        all = lists.flat()
+        fresh = all.filter(isNew).sort((a, b) => Date.parse(b.episode.date) - Date.parse(a.episode.date)).slice(0, 60)
+        phase = 'ready'
+        if (show && !subs.some(s => s.id === show?.id)) { show = null; showItems = [] }
+        if (!show && subs.length && view === 'show') void openShow(subs[0])
+        if (!subs.length) { view = 'discover'; tab = 'discover' }
+        await loadDownloads()
+        if (id !== refreshId) return
+      } catch (e) {
+        if (id !== refreshId) return
+        if (e instanceof EngineError && e.missing) { phase = 'missing'; return }
+        if (cached) continue
+        if (e instanceof EngineError && e.code === 'denied') {
+          subs = []; fresh = []; all = []; downloads = []; show = null; showItems = []
+        }
+        phase = 'error'
+        refreshError = (e as Error).message
+      }
+    }
   }
   async function loadDownloads() { downloads = await call<Item[]>('podcasts', 'downloads').catch(() => []) }
   async function openShow(s: Sub) { show = s; view = 'show'; void loadShowSkip(s.id); showItems = await call<Item[]>('podcasts', 'episodes', { id: s.id }).catch(() => []) }
@@ -88,13 +111,12 @@
     try { found = await call<Found[]>('podcasts', 'search', { query: q }); discoverNote = '' }
     catch (e) { found = []; if (notYet(e)) discoverNote = 'Search arrives with the next Podcasts update. Meanwhile, add a show by its RSS link.'; else discoverNote = (e as Error).message }
   }
-  async function refreshAll() { await loadSubs(); await Promise.all([loadFresh(), loadDownloads()]) }
 
   onMount(() => {
-    void refreshAll().then(loadSuggested); void loadSettings()
+    void refreshAll(true).then(loadSuggested); void loadSettings()
     const a = listen(['podcasts.changed', 'podcasts.new'], () => { void refreshAll(); if (show) void openShow(show) })
     const b = listen(['podcasts.download'], ev => { const d = ev.data as { episode: string, bytes: number, total: number | null }; progress[d.episode] = d.total ? d.bytes / d.total : null })
-    return () => { a(); b() }
+    return () => { refreshId++; a(); b() }
   })
   $effect(() => { query; const t = setTimeout(search, 300); return () => clearTimeout(t) })
 
@@ -114,8 +136,8 @@
     it.downloaded
       ? { label: 'Delete download', danger: true, divider: true, onselect: () => act(() => call('podcasts', 'delete_download', { episode: it.episode.id }).then(loadDownloads)) }
       : { label: 'Download', divider: true, onselect: () => download(it) },
-    { label: 'Mark as played', onselect: () => act(() => call('podcasts', 'set_progress', { episode: it.episode.id, seconds: 1e7 }).then(refreshAll)) },
-    { label: 'Start over', onselect: () => act(() => call('podcasts', 'set_progress', { episode: it.episode.id, seconds: 0 }).then(refreshAll)) },
+    { label: 'Mark as played', onselect: () => act(() => call('podcasts', 'set_progress', { episode: it.episode.id, seconds: 1e7 }).then(() => refreshAll())) },
+    { label: 'Start over', onselect: () => act(() => call('podcasts', 'set_progress', { episode: it.episode.id, seconds: 0 }).then(() => refreshAll())) },
   ]
   const showMenu = (): MenuItem[] => [
     { label: 'Check for new episodes', onselect: () => act(() => call('podcasts', 'refresh', { id: show!.id }).then(() => openShow(show!)), 'Up to date.') },
@@ -147,7 +169,7 @@
     { label: 'Add by RSS link…', onselect: () => { url = ''; dialog = 'url' } },
     { label: 'Discover podcasts', onselect: () => { view = 'discover'; show = null } },
     { label: 'Downloads', hint: downloads.length ? `${downloads.length}` : undefined, onselect: () => { view = 'downloads'; show = null } },
-    { label: 'Check all for new episodes', divider: true, onselect: () => act(() => call('podcasts', 'refresh', {}).then(refreshAll), 'Up to date.') },
+    { label: 'Check all for new episodes', divider: true, onselect: () => act(() => call('podcasts', 'refresh', {}).then(() => refreshAll()), 'Up to date.') },
     { label: 'Settings…', onselect: () => { void loadSettings(); dialog = 'settings' } },
   ]
   // Issue 360 layout: Overview (hero, Continue row, New | Downloaded) plus a tab per list.
@@ -215,6 +237,8 @@
   {#if player.now?.kind === 'episode'}<BookNotes />{/if}
   {#if phase === 'ready'}<ResumePlayback owner="podcasts" title={id => all.find(it => it.episode.id === id)?.episode.title} />{/if}
   {#if note}<p class="amp-help" role="status">{note}</p>{/if}
+  {#if phase === 'loading'}<p role="status">Loading podcasts…</p>{/if}
+  {#if refreshError}<p role="alert">{refreshError} {subs.length ? 'Showing saved episodes.' : ''} <button class="link" onclick={() => refreshAll(true)}>Try again</button></p>{/if}
   {#if phase === 'missing'}<p class="calm">The Podcasts add-on isn't installed.</p>{/if}
 
   {#if tab === 'overview'}
@@ -257,12 +281,12 @@
     <div class="cols">
       <section class="panel col" aria-label="New episodes">
         <div class="rowhead"><h3>New episodes</h3><button class="link" onclick={() => goTab('new')}>View all ›</button></div>
-        {#if !fresh.length}<p class="calm">Nothing new. {subs.length ? 'Shows are checked for new episodes on their own.' : 'Follow some shows in Discover.'}</p>{/if}
+        {#if phase === 'ready' && !fresh.length}<p class="calm">Nothing new. {subs.length ? 'Shows are checked for new episodes on their own.' : 'Follow some shows in Discover.'}</p>{/if}
         <ul class="list">{#each fresh.slice(0, 6) as it (it.episode.id)}{@render episode(it, true)}{/each}</ul>
       </section>
       <section class="panel col" aria-label={expiring.length ? 'Expiring soon' : 'Downloads'}>
         <div class="rowhead"><h3>{expiring.length ? 'Expiring soon' : 'Downloads'}</h3><button class="link" onclick={() => goTab('downloads')}>View all ›</button></div>
-        {#if !downloads.length}<p class="calm">Nothing downloaded. Choose Download from an episode's ☰ menu.</p>{/if}
+        {#if phase === 'ready' && !downloads.length}<p class="calm">Nothing downloaded. Choose Download from an episode's ☰ menu.</p>{/if}
         <ul class="list">{#each (expiring.length ? expiring : downloads).slice(0, 6) as it (it.episode.id)}{@render episode({ ...it, show: it.show ?? subById((it as Item & { show_id?: string }).show_id ?? '') }, true)}{/each}</ul>
       </section>
     </div>
@@ -271,7 +295,7 @@
     {/if}
   {:else if tab === 'new'}
     <section class="panel right" aria-label="New episodes">
-      {#if !fresh.length}<p class="calm">No new episodes.</p>{/if}
+      {#if phase === 'ready' && !fresh.length}<p class="calm">No new episodes.</p>{/if}
       <ul class="list" data-part="list">{#each fresh as it (it.episode.id)}{@render episode(it, true)}{/each}</ul>
     </section>
   {:else}
@@ -307,7 +331,7 @@
         <ul class="list" data-part="list">{#each showItems as it (it.episode.id)}{@render episode(it, false)}{/each}</ul>
       {:else if view === 'downloads'}
         <div class="rhead"><div class="t"><h2>Downloads</h2><div class="sub">Episodes kept for offline</div></div><button class="amp-btn small" onclick={() => { view = 'show'; if (subs[0]) void openShow(subs[0]) }}>Done</button></div>
-        {#if !downloads.length}<p class="calm">Nothing downloaded. Choose Download from an episode's ☰ menu.</p>{/if}
+        {#if phase === 'ready' && !downloads.length}<p class="calm">Nothing downloaded. Choose Download from an episode's ☰ menu.</p>{/if}
         <ul class="list" data-part="list">{#each downloads as it (it.episode.id)}{@render episode({ ...it, show: undefined }, false)}{/each}</ul>
       {:else}
         <div class="rhead"><div class="t"><h2>Discover</h2><div class="sub">Find shows to follow</div></div>{#if subs.length}<button class="amp-btn small" onclick={() => { if (subs[0]) void openShow(subs[0]) }}>Done</button>{/if}</div>
