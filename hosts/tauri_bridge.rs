@@ -23,7 +23,7 @@ async fn pick_folder(app: tauri::AppHandle, title: String, start: Option<String>
 
 #[cfg(not(target_os = "android"))]
 #[tauri::command]
-async fn pick_source(app: tauri::AppHandle, folder: bool) -> Result<Option<String>, &'static str> {
+async fn pick_source(app: tauri::AppHandle, folder: bool, document: Option<bool>) -> Result<Option<String>, &'static str> {
     use tauri_plugin_dialog::DialogExt;
     let downloads = app.path().download_dir().ok();
     if folder {
@@ -31,12 +31,17 @@ async fn pick_source(app: tauri::AppHandle, folder: bool) -> Result<Option<Strin
             downloads.and_then(|p| p.into_os_string().into_string().ok())).await;
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = app.dialog().file().set_title("Choose a source ZIP").add_filter("ZIP archives", &["zip"]);
+        let mut dialog = if document == Some(true) {
+            app.dialog().file().set_title("Choose a book or document")
+                .add_filter("Books and documents", &["pdf", "epub", "docx", "txt", "md", "markdown"])
+        } else {
+            app.dialog().file().set_title("Choose a source ZIP").add_filter("ZIP archives", &["zip"])
+        };
         if let Some(path) = downloads { dialog = dialog.set_directory(path); }
         dialog.blocking_pick_file().map(|p| p.into_path().ok()
             .filter(|p| p.is_absolute() && p.is_file())
             .and_then(|p| p.into_os_string().into_string().ok())
-            .ok_or("Choose a local ZIP file.")).transpose()
+            .ok_or("Choose an accessible file.")).transpose()
     }).await.map_err(|_| "Couldn't open the file picker.")?
 }
 
