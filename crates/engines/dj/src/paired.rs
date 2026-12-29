@@ -28,14 +28,36 @@ pub(super) async fn decode(ctx: &Ctx, song: &str, local: bool) -> Result<Vec<f32
     let mut query = json!({"song":song,"offset":0,"local":local});
     let mut bytes = Vec::new();
     loop {
-        let part = read(ctx, &query).await?;
+        let mut part = read(ctx, &query).await?;
+        // An original (including an offline copy) may be a large lossless file.
+        // Start a new compact stream before consuming any bytes. Never splice
+        // representations or relax the compressed/decompressed memory limits.
+        if bytes.is_empty()
+            && song.starts_with("server:")
+            && part["length"].as_u64().is_some_and(|n| n > MAX_COMPRESSED)
+            && (local || part["variant"] == "original")
+        {
+            let scope = part["scope"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(failed)?;
+            query = json!({"song":song,"offset":0,"local":false,"compact":true,"scope":scope});
+            let retry = match read(ctx, &query).await {
+                Err(e) if e.code == ErrorCode::Busy => read(ctx, &query).await?,
+                result => result?,
+            };
+            if retry["scope"] != scope {
+                return Err(ApiError::new(ErrorCode::Denied, "The DJ profile changed."));
+            }
+            part = retry;
+        }
         let length = part["length"]
             .as_u64()
             .filter(|n| (1..=MAX_COMPRESSED).contains(n))
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::Failed,
-                    "This track exceeds the DJ transfer limit of 64 MiB.",
+                    "No playable DJ copy fits in memory. Try a shorter or compressed version.",
                 )
             })?;
         if bytes.is_empty() {
@@ -105,12 +127,17 @@ mod tests {
             assert_eq!(engine.as_str(), "player");
             assert_eq!(method, "dj_audio");
             let offset = p["offset"].as_u64().unwrap() as usize;
+            if p["song"].as_str().unwrap().ends_with(":large") && p["compact"] != true {
+                return Outcome::Ok(
+                    json!({"scope":"one","variant":"original","length":MAX_COMPRESSED+1,"offset":0,"data":"//8="}),
+                );
+            }
             if self.1 && offset == self.0.len() {
                 return Outcome::error(ErrorCode::Denied, "Profile changed");
             }
             let end = self.0.len().min(offset + 4096);
             Outcome::Ok(
-                json!({"scope":"one","variant":"original","length":self.0.len(),
+                json!({"scope":"one","variant":if p["compact"] == true {"opus-compact"} else {"original"},"length":self.0.len(),
                 "offset":offset,"data":STANDARD.encode(&self.0[offset..end])}),
             )
         }
@@ -136,6 +163,20 @@ mod tests {
             decode(&ctx(true), &song, false).await.unwrap_err().code,
             ErrorCode::Denied
         );
+        let large = format!("server:{}:large", "a".repeat(64));
+        let mut compact = Vec::new();
+        let samples = amp_pcm::decode(file.path()).unwrap();
+        amp_pcm::write_opus(&mut compact, 96, 2, |emit| emit(&samples)).unwrap();
+        let expected =
+            amp_pcm::decode_source(Box::new(Cursor::new(compact.clone())), None).unwrap();
+        let linked = Ctx::new(
+            "dj".parse().unwrap(),
+            dir.path().into(),
+            Arc::new(Fixture(compact, false)),
+        );
+        for offline in [true, false] {
+            assert_eq!(decode(&linked, &large, offline).await.unwrap(), expected);
+        }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

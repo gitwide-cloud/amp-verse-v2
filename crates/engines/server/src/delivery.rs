@@ -44,6 +44,9 @@ impl Server {
                 params["variant"] = p["variant"].clone();
                 params["low_bandwidth"] = p["low_bandwidth"].clone();
                 params["accept_opus"] = json!(p["accept_opus"] == true);
+                if p["require_opus"] == true {
+                    params["require_opus"] = json!(true);
+                }
                 params["prefetch"] = json!(p["prefetch"] == true);
             }
             let result = self.delivery(ctx, params).await;

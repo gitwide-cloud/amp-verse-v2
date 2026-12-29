@@ -320,6 +320,7 @@ impl Server {
 
     pub(super) async fn delivery(&mut self, ctx: &Ctx, mut params: Value) -> Result<Value> {
         if self.delivery.jellyfin.is_none()
+            || params["require_opus"] == true
             || params["playback"] != true
             || (!params["variant"].is_null() && params["variant"] != "original")
         {

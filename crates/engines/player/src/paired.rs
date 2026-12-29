@@ -55,7 +55,8 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
         Outcome::Ok(v) if v.as_str().is_some_and(|s| !s.is_empty()) => v,
         _ => return Err(denied()),
     };
-    if offset != 0 && p["scope"] != scope {
+    let compact = p["compact"] == true;
+    if (offset != 0 || compact) && p["scope"] != scope {
         return Err(denied());
     }
     if p["local"] == true {
@@ -77,10 +78,10 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
                 .into(),
         );
     }
-    let hit = cache.read(&mut reader);
+    let hit = !compact && cache.read(&mut reader);
     let offset = if hit { reader.length } else { reader.offset };
     let query = json!({"source":reader.source,"id":reader.id,"offset":offset,"bytes":CHUNK,
-        "variant":reader.variant,"playback":true,"accept_opus":true,"low_bandwidth":reader.variant.as_deref().map_or(reader.low_bandwidth,|v|v!="original")});
+        "variant":reader.variant,"playback":true,"accept_opus":true,"require_opus":compact,"low_bandwidth":compact || reader.variant.as_deref().map_or(reader.low_bandwidth,|v|v!="original")});
     let mut reply = match ctx.ask("server", "stream_read", query).await {
         Outcome::Ok(v) => v,
         Outcome::Error(e) => {
@@ -556,6 +557,18 @@ mod tests {
             .lock()
             .unwrap()
             .insert("server.dj_scope".into(), Outcome::Ok(json!("child")));
+        let restart = json!({"song":song,"offset":0,"compact":true,"scope":"child"});
+        core.replies.lock().unwrap().insert(
+            "server.stream_read".into(),
+            Outcome::Ok(json!({"data":"Ag==","offset":0,"length":1,"variant":"opus-compact"})),
+        );
+        assert_eq!(
+            dj_audio(&ctx, cache.clone(), restart).await.unwrap()["data"],
+            "Ag=="
+        );
+        let q = core.calls.lock().unwrap().last().unwrap().params.clone();
+        assert_eq!(q["offset"], 0);
+        assert_eq!(q["require_opus"], true);
         let next =
             json!({"song":song,"offset":1,"length":3,"variant":"original","scope":first["scope"]});
         assert_eq!(
