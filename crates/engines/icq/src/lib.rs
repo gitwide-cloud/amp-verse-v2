@@ -3,6 +3,7 @@
 //! the client's input field. Never pass client-supplied profiles to this engine.
 mod albums;
 mod folder;
+mod forum;
 mod transfer;
 use amp_engine_sdk::*;
 use async_trait::async_trait;
@@ -59,7 +60,7 @@ impl Engine for Icq {
         Manifest {
             id: "icq".parse().unwrap(),
             version: env!("CARGO_PKG_VERSION").into(),
-            methods: "request accept decline approve contacts send history offer respond upload download received folder integrations albums album_add album_remove"
+            methods: "request accept decline approve contacts send history forum offer respond upload download received folder integrations albums album_add album_remove"
                 .split_whitespace()
                 .map(|name| {
                     let mut spec = MethodSpec::local(name);
@@ -137,7 +138,8 @@ fn install(db: &Connection) -> rusqlite::Result<()> {
       profile TEXT NOT NULL, thread INTEGER NOT NULL, last INTEGER NOT NULL,
       PRIMARY KEY(profile,thread));
     CREATE INDEX IF NOT EXISTS thread ON messages(board,contact,id);
-    ")
+    ")?;
+    forum::install(db)
 }
 
 impl Icq {
@@ -167,16 +169,21 @@ impl Icq {
         ) {
             return albums::handle(db, &actor, method, input);
         }
+        if method == "forum" {
+            return forum::handle(db, &actor, &input);
+        }
         if method == "contacts" && input["unread"] == true && child.is_none() {
             let mut stmt = db.prepare(
-                "SELECT m.sender,m.board,m.bytes IS NOT NULL,count(*) FROM messages m
+                "SELECT m.sender,m.board<>0,m.bytes IS NOT NULL,count(*) FROM messages m
                  LEFT JOIN contacts c ON c.id=m.contact
-                 LEFT JOIN seen s ON s.profile=?1 AND s.thread=coalesce(m.contact,0)
+                 LEFT JOIN forum_threads t ON t.id=m.board
+                 LEFT JOIN forum_topics f ON f.id=t.topic
+                 LEFT JOIN seen s ON s.profile=?1 AND s.thread=coalesce(m.contact,1-m.board)
                  WHERE m.sender<>?1 AND m.id>coalesce(s.last,0)
-                 AND (m.board=1 OR (c.accepted=1 AND (c.sender=?1 OR c.recipient=?1)
+                 AND ((f.id IS NOT NULL AND (f.members IS NULL OR ?1 IN (SELECT value FROM json_each(f.members)))) OR (c.accepted=1 AND (c.sender=?1 OR c.recipient=?1)
                    AND (?2=0 OR (CASE WHEN c.sender=?1 THEN c.sender_parent ELSE c.recipient_parent END) IS NOT NULL)))
                  AND (m.bytes IS NULL OR m.created+259200>unixepoch())
-                 GROUP BY m.sender,m.board,m.bytes IS NOT NULL"
+                 GROUP BY m.sender,m.board<>0,m.bytes IS NOT NULL"
             ).map_err(failed)?;
             let counts = stmt.query_map(params![me,actor.child], |r| Ok(json!({
                 "sender":r.get::<_,String>(0)?, "board":r.get::<_,bool>(1)?,
@@ -279,6 +286,7 @@ impl Icq {
             if input["board"] != true || !matches!(method, "send" | "history") {
                 return Err(denied());
             }
+            forum::authorize(db, me, 1)?;
             None
         };
         match method {

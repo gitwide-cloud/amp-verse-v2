@@ -88,7 +88,7 @@ pub(super) async fn dispatch(
         "enable" if host => (),
         "request" | "accept" | "decline" | "approve" | "contacts" | "send" | "history"
         | "offer" | "respond" | "upload" | "download" | "received" | "folder" | "integrations"
-        | "albums" | "album_add" | "album_remove" | "shares"
+        | "albums" | "album_add" | "album_remove" | "shares" | "forum"
             if enabled =>
         {
             ()
@@ -110,6 +110,16 @@ pub(super) async fn dispatch(
     let actor = resolve(&roster["me"])?;
     if op == "shares" {
         return server_shares::request(ctx, access, actor, profiles, &p["input"]).await;
+    }
+    if op == "forum" && p["input"]["action"] == "save_topic"
+        && let Some(members) = p["input"]["members"].as_array()
+    {
+        if members.len() > profiles.len() {
+            return Err(bad());
+        }
+        for id in members {
+            resolve(id)?;
+        }
     }
     if op == "enable" {
         if actor["admin"] != true || actor["child"] != false {
@@ -198,6 +208,7 @@ async fn icq_paired_default_respects_opt_out_and_authoritative_envelope() {
         "recommend",
         "m3u",
         "folder",
+        "forum",
         "download",
         "send",
         "shares",
@@ -232,6 +243,15 @@ async fn icq_paired_default_respects_opt_out_and_authoritative_envelope() {
         .lock()
         .unwrap()
         .insert("icq.send".into(), Outcome::Ok(Value::Null));
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("icq.forum".into(), Outcome::Ok(Value::Null));
+    let index = json!({"op":"forum","actor":{"admin":true},"input":{"action":"index"}});
+    handle(&ctx, "phone", &index, false).await.unwrap();
+    assert_eq!(core.calls.lock().unwrap().last().unwrap().params["actor"]["admin"], false);
+    let unknown = json!({"op":"forum","input":{"action":"save_topic","members":["unpaired"]}});
+    assert!(handle(&ctx, "phone", &unknown, false).await.is_err());
     let mut server = Server::new(true);
     server.auth = Some(auth::Auth::open(&ctx.data_dir()).unwrap());
     let key = auth::device_key().unwrap();

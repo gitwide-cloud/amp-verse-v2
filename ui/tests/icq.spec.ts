@@ -5,6 +5,7 @@ async function fixture(page: Page, child = false) {
   const me = { id: 'a', name: 'Alex', admin: !child, child }
   const profiles = [{ id: 'b', name: 'Jade', child: false }, { id: 'c', name: 'Sam', child: true, mine: !child }]
   const messages = [{ id: 1, sender: 'b', name: 'Jade', body: 'Coffee tomorrow?', created: 1793400974, bytes: null, accepted: null }]
+  const posts = [{ id: 1, name: 'Jade', body: 'Any requests?', created: 1793400974 }]
   let enabled = child
   let integrations = { immich: false, origin: '', google: false, allow_share: false }
   let albums: object[] = []
@@ -32,6 +33,15 @@ async function fixture(page: Page, child = false) {
       if (op === 'contacts') return reply({ contacts: r.params.child
         ? [{ id: 7, sender: 'c', recipient: 'b', accepted: false, sender_approved: false }]
         : [{ id: 4, sender: 'a', recipient: 'b', accepted: true, sender_approved: true }] })
+      if (op === 'forum') {
+        const topics = [{ id: 1, name: 'Music', members: null }]
+        if (input.action === 'index') return reply({ topics, more: false, threads: [{
+          id: 1, topic: 1, title: 'Party playlist', author: 'Jade', last: 'Jade', posts: posts.length, created: 1793400974
+        }] })
+        if (input.action === 'manage') return reply({ topics })
+        if (input.action === 'posts') return reply({ posts: posts.filter(p => p.id > input.after), more: false })
+        if (input.action === 'reply') posts.push({ id: posts.length + 1, name: me.name, body: input.text, created: 1793400999 })
+      }
       if (op === 'history') return reply({ messages: input.board ? [] : messages.filter(m => m.id > input.after) })
       if (op === 'send') messages.push({ ...messages[0], id: 2, sender: 'a', name: 'Alex', body: input.text })
       if (op === 'integrations') {
@@ -57,6 +67,14 @@ test('ICQ desktop cards, authorization, chat and album links', async ({ page }) 
   const region = (name: string) => page.getByRole('region', { name, exact: true })
   const toolbar = page.getByRole('navigation', { name: 'ICQ panels' })
   await expect(region('Boards')).toBeVisible()
+  await region('Boards').getByText('Manage topics').click()
+  const manager = page.getByRole('dialog')
+  await manager.getByText('Edit', { exact:true }).click()
+  await manager.getByText('Selected profiles only').click()
+  await manager.getByLabel('Jade').check()
+  await manager.getByText('Save changes').click()
+  await expect.poll(() => calls.some(c => c.op === 'forum' && (c.input as {action:string}).action === 'save_topic')).toBe(true)
+  await page.keyboard.press('Escape')
   await expect(page.locator('.icq header svg').first().locator('path')).toHaveCount(2)
   await page.getByRole('button', { name: 'View profile for Jade' }).click()
   await page.getByRole('dialog').getByText('Night drive').click()
@@ -88,7 +106,7 @@ test('ICQ desktop cards, authorization, chat and album links', async ({ page }) 
   }
 })
 
-test('ICQ phone keeps playback above five tabs and restricts child access', async ({ page }) => {
+test('ICQ phone allows children to reply in public topics without admin controls', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const calls = await fixture(page, true)
   const toolbar = page.getByRole('navigation', { name: 'ICQ panels' })
@@ -100,12 +118,19 @@ test('ICQ phone keeps playback above five tabs and restricts child access', asyn
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Chat with Jade' }).click()
   await expect(page.getByText('Coffee tomorrow?')).toBeVisible()
+  await page.getByRole('button', { name:'Show player', exact:true }).click()
   const player = (await page.locator('[data-part=player-bar]').boundingBox())!
   const tabs = (await toolbar.boundingBox())!
   expect(player.y + player.height).toBeLessThanOrEqual(tabs.y + 1)
   expect(tabs.y + tabs.height).toBeLessThanOrEqual(845)
+  await page.getByRole('button', { name:'Hide player', exact:true }).click()
   await toolbar.getByText('Boards').click()
-  await expect(page.getByText(/Boards are for adults/)).toBeVisible()
+  await page.getByText('Party playlist').click()
+  await expect(page.getByText('Any requests?')).toBeVisible()
+  await expect(page.getByText('Pin thread')).toHaveCount(0)
+  await page.getByLabel('Reply').fill('Play some jazz')
+  await page.getByRole('button', { name:'Post', exact:true }).click()
+  await expect(page.getByText('Play some jazz')).toBeVisible()
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await expect(page.getByText('Settings', { exact: true }).last()).toBeVisible()
   await expect(page.getByText('Server Admin')).toHaveCount(0)

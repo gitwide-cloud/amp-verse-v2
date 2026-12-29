@@ -6,6 +6,7 @@
   import Profiles from '../remote/Profiles.svelte'
   let notice = $state('')
   import { countFor } from './unread.svelte'
+  import Boards from './Boards.svelte'
   import Conversation from './Conversation.svelte'
   import Files from './Files.svelte'
   import PhotoBooks from './PhotoBooks.svelte'
@@ -236,7 +237,9 @@
           </div>
         {:else if card === 'Files'}
           <Files {directory} {peers} />
-        {:else if card !== 'Boards' && !peer}
+        {:else if card === 'Boards'}
+          <Boards {directory} bind:drafts />
+        {:else if !peer}
           <div class="content"><p>Choose an approved contact to {card === 'Chats' ? 'chat' : 'view file requests'}.</p>
             <button class="amp-btn" onclick={() => open('Contacts')}>Open contacts</button>
           </div>
@@ -253,13 +256,13 @@
                 </button>
               {/each}
             </div>
-          {:else if card !== 'Boards'}
+          {:else}
             <select class="amp-field" aria-label="{card} contact" value={peer.id} onchange={e => selected = e.currentTarget.value}>
               {#each peers as p}<option value={p.id}>{p.name}</option>{/each}
             </select>
           {/if}
-          {#key card === 'Boards' ? 'board' : peer.id}
-            <Conversation bind:draft={drafts[card === 'Boards' ? 'board' : 'dm:' + peer.id]} {card} {notify} me={me.id} peer={card === 'Boards' ? undefined : peer.id} />
+          {#key peer.id}
+            <Conversation bind:draft={drafts['dm:' + peer.id]} {card} {notify} me={me.id} peer={peer.id} />
           {/key}
         {/if}
       </section>
