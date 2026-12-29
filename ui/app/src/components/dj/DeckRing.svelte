@@ -7,13 +7,14 @@
   interface Props { deck: 'a' | 'b', badge: string, size?: number }
   let { deck, badge, size = 250 }: Props = $props()
   const s = $derived(dj.deck(deck))
+  const songId = $derived(s?.song)
   const info = $derived(s?.song ? dj.songs[s.song] : undefined)
   const dur = $derived(s?.duration ?? 0)
   const at = $derived(dur ? Math.min(1, (s?.seconds ?? 0) / dur) : 0)
   // The song's cover in the middle of the ring (issue 360), under a dark fade.
   let art: string | null = $state(null)
   $effect(() => {
-    const id = s?.song; art = null
+    const id = songId; art = null
     if (!id) return
     let live = true
     call<string>('library', 'artwork', { id, size: 256 }).then(a => { if (live) art = a }).catch(() => {})
@@ -33,11 +34,74 @@
   })
   const left = $derived(dur ? `−${time(Math.max(0, dur - (s?.seconds ?? 0)))}` : '–:––')
   const where = $derived(s?.song ? (s.playing ? section(info, s.seconds, s.bpm ? s.bpm * s.rate : null) : `${section(info, s.seconds, null).split(' · ')[0] || 'READY'} · cued`) : 'EMPTY')
+
+  let held = $state(false)
+  let turn = $state(0)
+  let finish: (() => void) | undefined
+  let pending = Promise.resolve()
+  $effect(() => {
+    const id = songId
+    turn = 0
+    return () => { if (id) finish?.() }
+  })
+  function grab(e: PointerEvent) {
+    const song = songId
+    if (!song || held || e.button !== 0) return
+    const el = e.currentTarget as HTMLElement
+    const box = el.getBoundingClientRect()
+    const angle = (p: PointerEvent) => {
+      const x = p.clientX - box.left - box.width / 2
+      const y = p.clientY - box.top - box.height / 2
+      return Math.hypot(x, y) < 8 ? null : Math.atan2(y, x)
+    }
+    el.setPointerCapture(e.pointerId)
+    held = true
+    let last = angle(e), delta = 0, frame = 0
+    const send = (release = false) => {
+      const data = { deck, song, delta, release }
+      delta = 0
+      pending = pending.then(() => call('dj', 'scratch', data)).then(() => {}, () => { if (finish === up) up() })
+    }
+    const move = (p: PointerEvent) => {
+      if (p.pointerId !== e.pointerId) return
+      const next = angle(p)
+      if (next !== null && last !== null) {
+        const diff = next - last
+        const radians = Math.atan2(Math.sin(diff), Math.cos(diff))
+        turn += radians
+        delta += radians * 1.8 / (2 * Math.PI)
+        if (!frame) frame = requestAnimationFrame(() => { frame = 0; send() })
+      }
+      last = next
+    }
+    const keep = setInterval(() => send(), 600)
+    const up = (p?: PointerEvent) => {
+      if (p && p.pointerId !== e.pointerId) return
+      clearInterval(keep)
+      cancelAnimationFrame(frame)
+      el.removeEventListener('pointermove', move)
+      el.removeEventListener('lostpointercapture', up)
+      window.removeEventListener('blur', upOnBlur)
+      held = false
+      finish = undefined
+      send(true)
+    }
+    const upOnBlur = () => up()
+    finish = up
+    el.addEventListener('pointermove', move)
+    el.addEventListener('lostpointercapture', up)
+    window.addEventListener('blur', upOnBlur)
+    send()
+  }
 </script>
 
-<div data-part="jog" class="ring" class:small={size < 160} class:playing={s?.playing} style:--c="var(--amp-deck-{deck})" style:--on="var(--amp-on-deck-{deck})" style:--size="{size}px" style:background={ring}>
-  <div class="face" role="img" aria-label="{info?.title ?? 'No song'} cover art">
+<div data-part="jog" class="ring" class:small={size < 160} class:playing={s?.playing} style:--c="var(--amp-deck-{deck})" style:--on="var(--amp-on-deck-{deck})" style:--size="{size}px" class:held class:loaded={!!songId} onpointerdown={grab}>
+  {#key songId}
+  <div class="vinyl" style:background={ring} style:rotate="{turn}rad">
     {#if art}<span class="cover" style:background-image="url({art})"></span>{:else}<span class="cover blank"></span>{/if}
+  </div>
+  {/key}
+  <div class="face" role="img" aria-label="{info?.title ?? 'No song'} cover art">
     <span class="fade"></span>
     <span class="left">{left}</span>
     <span class="where">{where}</span>
@@ -49,9 +113,18 @@
   /* Issue 360 mockup: ring 250 (Simple) or 200 (Pro), art face, time in Space Grotesk. */
   .ring { position: relative; width: var(--size); height: var(--size); border-radius: 50%; flex: none; transition: box-shadow 300ms; }
   .ring.playing { box-shadow: 0 0 calc(var(--size) / 4) color-mix(in srgb, var(--c) 28%, transparent); }
-  .face { position: absolute; inset: calc(var(--size) * .056); border-radius: 50%; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; padding-bottom: calc(var(--size) * .136); box-sizing: border-box; background: var(--amp-bg-deep); }
-  .cover { position: absolute; inset: 0; border-radius: 50%; background-size: cover; background-position: center; }
-  .cover.blank { background: radial-gradient(circle at 50% 40%, color-mix(in srgb, var(--c) 55%, var(--amp-panel)) 0 18%, transparent 19%), linear-gradient(180deg, color-mix(in srgb, var(--c) 18%, var(--amp-bg-deep)), var(--amp-bg-deep)); }
+  .face { position: absolute; inset: calc(var(--size) * .056); border-radius: 50%; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; padding-bottom: calc(var(--size) * .136); box-sizing: border-box; }
+  .loaded { touch-action: none; user-select: none; cursor: grab; }
+  .held { cursor: grabbing; }
+  .vinyl { position: absolute; inset: 0; border-radius: 50%; }
+  @media (prefers-reduced-motion: no-preference) {
+    .vinyl { animation: spin 1.8s linear infinite paused; }
+    .playing:not(.held) .vinyl { animation-play-state: running; }
+  }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  .small .cover { inset: 8px; }
+  .cover { position: absolute; inset: calc(var(--size) * .056); background-color: var(--amp-bg-deep); border-radius: 50%; background-size: cover; background-position: center; }
+  .cover.blank { background: conic-gradient(from 25deg, transparent, color-mix(in srgb, var(--c) 30%, transparent) 20deg, transparent 50deg), repeating-radial-gradient(circle, transparent 0 3px, var(--amp-scrim) 4px), radial-gradient(circle at center, color-mix(in srgb, var(--c) 55%, var(--amp-panel)) 0 18%, transparent 19%), linear-gradient(180deg, color-mix(in srgb, var(--c) 18%, var(--amp-bg-deep)), var(--amp-bg-deep)); }
   .fade { position: absolute; inset: 0; border-radius: 50%; background: linear-gradient(to bottom, transparent 35%, color-mix(in srgb, var(--amp-on-accent) 85%, transparent) 80%); }
   .left { position: relative; font-family: var(--amp-font-time); font-weight: 700; font-size: calc(var(--size) * .125); color: var(--c); font-variant-numeric: tabular-nums; text-shadow: 0 2px 10px black; line-height: 1.1; }
   .where { position: relative; font-size: 12px; color: var(--amp-text); font-weight: 700; max-width: 80%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

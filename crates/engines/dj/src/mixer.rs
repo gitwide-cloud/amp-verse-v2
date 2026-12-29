@@ -211,7 +211,14 @@ impl Delay {
     }
 }
 
+struct Scratch {
+    target: f64,
+    remaining: u32,
+    touched: std::time::Instant,
+}
+
 pub struct Voice {
+    scratch: Option<Scratch>,
     pub audio: Option<Audio>,
     pub playing: bool,
     brake_left: u32,
@@ -235,6 +242,7 @@ impl Default for Voice {
         Self {
             audio: None,
             playing: false,
+            scratch: None,
             brake_left: 0,
             brake_total: 0,
             pos: 0.,
@@ -276,12 +284,37 @@ impl Voice {
         }
         Ok(())
     }
+    // Keep transport intent intact, including on a cued deck or during auto mix.
+    pub fn scratch(&mut self, delta: f64, release: bool) {
+        let end = self
+            .audio
+            .as_ref()
+            .map_or(0, Audio::frames)
+            .saturating_sub(1) as f64;
+        let target =
+            (self.scratch.as_ref().map_or(self.pos, |s| s.target) + delta * RATE).clamp(0., end);
+        if release {
+            if self.scratch.take().is_some() {
+                self.pos = target;
+            }
+            return;
+        }
+        self.stretch = Stretch::default();
+        self.brake_left = 0;
+        self.scratch = Some(Scratch {
+            target,
+            remaining: (RATE / 60.) as u32,
+            touched: std::time::Instant::now(),
+        });
+    }
     pub fn pause(&mut self) {
+        self.scratch = None;
         self.playing = false;
         self.brake_left = 0;
     }
     pub fn seek(&mut self, pos: f64) {
         self.brake_left = 0;
+        self.scratch = None;
         self.pos = pos;
         self.low = [0.; 2];
         self.high = [0.; 2];
@@ -357,6 +390,15 @@ impl Voice {
         (peak * self.fader).min(1.)
     }
     fn frame(&mut self) -> [f32; 2] {
+        if let Some(s) = &mut self.scratch {
+            if s.remaining == 0 || s.target == self.pos {
+                return [0.; 2];
+            }
+            let sample = self.audio.as_ref().map_or([0.; 2], |a| a.read(self.pos));
+            self.pos += (s.target - self.pos) / f64::from(s.remaining);
+            s.remaining -= 1;
+            return sample;
+        }
         if !self.playing {
             return [0.; 2];
         }
@@ -409,7 +451,7 @@ impl Voice {
             .map_err(|_| bad())
     }
     fn filtered(&mut self, g: Gains) -> [f32; 2] {
-        if !self.playing {
+        if !self.playing && self.scratch.is_none() {
             return [0.; 2];
         }
         // Fade the last 5 ms including delay tails.
@@ -539,6 +581,9 @@ impl Mixer {
         Ok(())
     }
     fn advance(&mut self) {
+        if self.decks.iter().any(|d| d.scratch.is_some()) {
+            return;
+        }
         let Some(f) = self.fade.as_mut() else { return };
         let incoming = f.incoming;
         let from = 1 - incoming;
@@ -599,6 +644,16 @@ impl Mixer {
         }
     }
     pub fn render(&mut self, buf: &mut [f32]) {
+        // Recover if the client disappears with a finger down.
+        for deck in &mut self.decks {
+            if deck
+                .scratch
+                .as_ref()
+                .is_some_and(|s| s.touched.elapsed().as_secs() >= 2)
+            {
+                deck.scratch = None;
+            }
+        }
         let gains = self.decks.each_ref().map(Voice::gains);
         for pair in buf.as_chunks_mut::<2>().0 {
             self.advance();
@@ -606,6 +661,7 @@ impl Mixer {
             for (d, l) in self.decks.iter_mut().zip(self.deck_loop) {
                 if let Some((start, end, _)) = l
                     && d.playing
+                    && d.scratch.is_none()
                     && d.pos >= end
                 {
                     d.seek(start);
@@ -653,6 +709,40 @@ pub fn preview_block(voice: &mut Voice, buf: &mut [f32]) {
 
 #[cfg(test)]
 mod peak_tests {
+    #[test]
+    fn scratch_moves_both_ways_and_preserves_transport() {
+        use super::*;
+        let mut d = Voice::default();
+        d.load(Audio {
+            parts: None,
+            song: "test".into(),
+            samples: Arc::new((0..96000).map(|i| i as f32 / 96000.).collect()),
+            key: None,
+            bpm: None,
+            cues: vec![],
+        });
+        d.playing = true;
+        d.seek(RATE / 2.);
+        d.scratch(0., false);
+        assert_eq!(d.frame(), [0.; 2]);
+        d.scratch(-0.25, false);
+        let first = d.frame()[0];
+        for _ in 1..799 {
+            d.frame();
+        }
+        assert!(d.frame()[0] < first);
+        d.scratch(0., true);
+        assert_eq!(d.pos, RATE / 4.);
+        assert!(d.playing);
+        d.pause();
+        d.scratch(0.25, false);
+        let first = d.frame()[0];
+        assert!(d.frame()[0] > first);
+        d.scratch(0., true);
+        assert_eq!(d.pos, RATE / 2.);
+        assert!(!d.playing);
+    }
+
     #[test]
     fn peaks_split_the_song_into_buckets() {
         let s: Vec<f32> = (0..800).map(|i| if i < 400 { 0.5 } else { -1. }).collect();

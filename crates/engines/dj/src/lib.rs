@@ -649,7 +649,7 @@ impl Dj {
             "side_load" => Some(load(ctx, parse::<SideLoad>(p.clone())?.song).await?),
             _ => None,
         };
-        if matches!(method, "play" | "sample_trigger" | "side_play")
+        if matches!(method, "play" | "scratch" | "sample_trigger" | "side_play")
             && self.main.as_ref().is_none_or(output::Output::failed)
         {
             self.open(
@@ -780,6 +780,20 @@ impl Dj {
                     }
                     m.deck_loop[i] = Some((d.pos, d.pos + len, beats));
                 }
+            }
+            "scratch" => {
+                let delta = p["delta"]
+                    .as_f64()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(bad)?;
+                let release = p["release"].as_bool().ok_or_else(bad)?;
+                let Load { deck, song } = parse(p)?;
+                let d = &mut m.decks[deck as usize];
+                if d.audio.as_ref().is_none_or(|a| a.song != song) {
+                    return Err(bad());
+                }
+                d.scratch(delta, release);
+                return Ok(Value::Null);
             }
             "jump" => {
                 let DeckJump { deck, beats } = parse(p)?;
@@ -1146,6 +1160,7 @@ impl Engine for Dj {
             "listen",
             "loop",
             "jump",
+            "scratch",
             "side_load",
             "side_play",
             "side_pause",
