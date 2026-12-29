@@ -183,7 +183,7 @@
   const resetPassword = (p: Profile) => act(() => call('remote', 'profile_reset_password', { profile: p.id }), `${p.name}'s password was reset.`)
   const remove = (p: Profile) => act(() => call('remote', 'profile_remove', { profile: p.id }), `${p.name}'s profile was removed.`)
   let viewing = $state('')
-  const visitor = $derived(profiles.find(p => p.id === viewing && (p.me || p.this_device || p.visibility === 'public')))
+  const visitor = $derived(profiles.find(p => p.id === viewing))
 </script>
 
 <div class="split">
@@ -260,9 +260,7 @@
               </span>
             </span>
           </button>
-          {#if p.visibility === 'public' || p.me || p.this_device}
-            <button class="amp-btn small view" class:parent={p.why === 'parent' || p.why === 'server_admin'} onclick={() => viewing = p.id}>View profile</button>
-          {/if}
+          <button class="amp-btn small view" class:parent={p.why === 'parent' || p.why === 'server_admin'} onclick={() => viewing = p.id}>View profile</button>
 
         </li>
       {/each}

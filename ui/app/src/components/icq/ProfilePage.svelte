@@ -6,7 +6,6 @@
   import { player } from '../../lib/player.svelte'
   import { call, EngineError } from '../../lib/engine'
   let { owner, mine }: {owner:string, mine:boolean} = $props()
-  let restricted = $state(false)
   let page = $state<Page>()
   let error = $state('')
   let busy = $state(false)
@@ -30,7 +29,6 @@
   onMount(() => { void load(); return () => { active = false } })
   async function load() {
     error = ''
-    restricted = false
     try {
       page = await icq<Page>('page',{owner})
       // Resolve only books the viewer can open. Never request the owner's reading history.
@@ -40,7 +38,7 @@
         if (result?.book) books.push({id,title:result.book.title,author:result.book.author})
       }
     } catch(e) {
-      if (!mine && e instanceof EngineError && e.code === 'denied') restricted = true
+      if (!mine && e instanceof EngineError && e.code === 'denied') page = { lists: [], books: [] }
       else error = errorText(e)
     }
   }
@@ -81,8 +79,8 @@
 {#if page}
   {#each ['Playlists','Crates','Stations'] as group}
     {@const items = page.lists.filter(i => (i.smart ? 'Stations' : i.kind === 'crate' ? 'Crates' : 'Playlists') === group)}
+    <h3>{group}</h3>
     {#if items.length}
-      <h3>{group}</h3>
       {#each items as item (item.id)}
         <section>
           <button class="summary" disabled={busy || copying} aria-expanded={selected===item.id} onclick={() => expand(item)}>
@@ -108,10 +106,12 @@
           {/if}
         </section>
       {/each}
+    {:else}
+      <p>No {group.toLowerCase()} shared.</p>
     {/if}
   {/each}
+  <h3>Recommendations</h3>
   {#if books.length}
-    <h3>Recommendations</h3>
     <div class="shelf">
       {#each books as book (book.id)}
         <div><button class="book" onclick={() => bookAction(book.id)}>{book.title}<small>{book.author ?? ''}</small></button>
@@ -119,9 +119,8 @@
         </div>
       {/each}
     </div>
-  {:else if !page.lists.length}<p>No public lists or available recommendations.</p>{/if}
-{:else if restricted}
-  <p role="status">This profile’s lists and recommendations aren’t available to you.</p>
+  {:else if !page.books.length}<p>No book recommendations shared.</p>
+  {:else}<p>No recommendations available.</p>{/if}
 {:else if error}
   <button class="amp-btn small" onclick={load}>Try again</button>
 {:else}<p role="status">Loading profile…</p>{/if}
