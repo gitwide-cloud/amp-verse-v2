@@ -1,4 +1,4 @@
-//! Private Bookshelf Binder and standalone pipe framing. The host returns one normal reply to the UI.
+//! Bounded Bookshelf and Android DJ framing. Each reader reconstructs one normal reply.
 use super::*;
 use serde_json::json;
 
@@ -10,6 +10,10 @@ const PART: usize = 224 * 1024;
 
 pub fn supported(r: &Request) -> bool {
     r.engine.as_str() == "bookshelf" && matches!(r.method.as_str(), "list" | "server_list")
+}
+
+pub fn dj_list(r: &Request) -> bool {
+    r.engine.as_str() == "playlists" && r.method == "get" && r.params["dj_scope"] == true
 }
 
 #[derive(Default)]
@@ -114,6 +118,35 @@ mod tests {
         assert!(supported(&req));
         let book = json!({"title":"Long \"title\" 📚".repeat(10),"id":"a".repeat(64)});
         let data = json!({"name":"Office","books":vec![book;3600]});
+        round_trip(req, data);
+    }
+
+    #[test]
+    fn android_dj_large_station_keeps_scope_and_track_order() {
+        let mut req = Request {
+            id: 45,
+            method: "get".into(),
+            params: json!({"id":"station", "dj_scope":true}),
+            engine: "playlists".parse().unwrap(),
+            origin: Origin::Addon {
+                id: "dj".parse().unwrap(),
+            },
+        };
+        assert!(dj_list(&req));
+        req.params["dj_scope"] = json!(false);
+        assert!(!dj_list(&req));
+        req.params["dj_scope"] = json!(true);
+        let source = "a".repeat(64);
+        let ids: Vec<_> = (0..9549)
+            .map(|i| format!("server:{source}:{i:016x}"))
+            .collect();
+        round_trip(
+            req,
+            json!({"song_ids":ids, "dj_scope":"home", "playlist":{"kind":"smart"}}),
+        );
+    }
+
+    fn round_trip(req: Request, data: Value) {
         let wire = serde_json::to_vec(&Envelope::Reply(Reply {
             id: req.id,
             outcome: Outcome::Ok(data.clone()),
@@ -123,8 +156,8 @@ mod tests {
         let mut pages = Pages::default();
         let mut reader = Reader::default();
         let mut chunk = pages.start(req.id, wire).unwrap();
-        assert!(pages.page(44, 0).is_none());
-        assert!(pages.page(43, PART).is_none());
+        assert!(pages.page(req.id, 0).is_none());
+        assert!(pages.page(req.id + 1, PART).is_none());
         loop {
             assert!(chunk.len() <= LIMIT);
             let Envelope::Reply(r) = serde_json::from_slice(&chunk).unwrap() else {

@@ -57,6 +57,6 @@ test('Turning on Bookshelf transcript sharing asks first, then sends the confirm
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
   delayed.shift()?.()
   await page.getByRole('tab', { name: 'Browse' }).click()
-  await page.getByRole('tab', { name: /Installed/ }).click()
+  await page.getByRole('tab', { name: /^Add-ons/ }).click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
 })

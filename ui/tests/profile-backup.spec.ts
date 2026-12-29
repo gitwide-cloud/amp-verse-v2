@@ -10,6 +10,7 @@ test('profile chooses which folders are backed up and which stay private', async
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.method === 'icq' && r.params.op === 'directory') return reply({ enabled: false, host: true, me: profiles[0], profiles })
       if (r.kind === 'request' && r.engine === 'remote' && r.method === 'profiles') return reply(profiles)
       if (r.kind === 'request' && r.engine === 'remote' && r.method === 'requests') return reply([])
       if (r.kind === 'request' && r.engine === 'library') {
@@ -22,11 +23,8 @@ test('profile chooses which folders are backed up and which stay private', async
     })
     server.onMessage(m => ws.send(m))
   })
-  await page.goto('http://127.0.0.1:18790/#/remote')
-  const toggle = page.getByRole('button', { name: 'Profiles', exact: true })
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await toggle.click()
-  const list = page.locator('.remote .split')
+  await page.goto('http://127.0.0.1:18790/#/icq')
+  const list = page.locator('.split')
   await list.getByRole('button', { name: /Dad/ }).first().click()
   await expect(list.locator('.dev').getByText(/This device/)).toHaveCount(1)
   await expect(list.getByText('Backup from this device')).toBeVisible()

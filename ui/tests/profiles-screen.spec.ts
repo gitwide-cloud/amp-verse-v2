@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
 // Remote › Profiles with faked replies (issue 301), so it runs before the engine ships profiles.
-test('Remote lists profiles, answers a request, and shows parental controls only where the server allows', async ({ page }) => {
+test('ICQ lists profiles, answers a request, and shows parental controls only where the server allows', async ({ page }) => {
   const profiles = [
     { id: 'p', name: 'Pedro', color: '#ffd229', visibility: 'public', devices: [{ id: 'd1', name: 'Pixel' }], this_device: true, role: 'admin', manage: true, link_requests: [{ request: 'link1', name: 'New tablet', expires: Date.now() + 600000 }] },
     { id: 'k', name: 'Kenny', color: '#3ddc84', visibility: 'private', devices: [{ id: 'd2', name: "Kenny's phone" }], child: true, parents: ['p'], max_rating: 'teen', has_password: true, can_view: true, why: 'parent', manage: true },
@@ -14,6 +14,7 @@ test('Remote lists profiles, answers a request, and shows parental controls only
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.method === 'icq' && r.params.op === 'directory') return reply({ enabled: false, host: true, me: profiles[0], profiles })
       if (r.kind !== 'request' || r.engine !== 'remote') return server.send(m)
       if (r.method === 'profiles') return reply(profiles)
       if (r.method === 'requests') return reply(requests)
@@ -24,7 +25,7 @@ test('Remote lists profiles, answers a request, and shows parental controls only
     })
     server.onMessage(m => ws.send(m))
   })
-  await page.goto('http://127.0.0.1:18790/#/remote')
+  await page.goto('http://127.0.0.1:18790/#/icq')
 
   await expect(page.getByRole('link', { name: '2 devices linked', exact: true })).toHaveAttribute('href', '#/remote')
   await expect(page.getByRole('link', { name: /Pedro ▾/ })).toBeVisible()
@@ -34,15 +35,12 @@ test('Remote lists profiles, answers a request, and shows parental controls only
   expect(asked.grant).toEqual({ request: 'r1' })
   await expect(page.getByText('Wife requested Edm')).toHaveCount(0)
 
-  const toggle = page.getByRole('button', { name: 'Profiles', exact: true })
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await toggle.click()
-  const list = page.locator('.remote .split')
+  const list = page.locator('.split')
   await expect(list.getByText('THIS DEVICE', { exact: true })).toBeVisible()
   await list.getByRole('button', { name: 'Allow' }).click()
   expect(asked.link).toEqual({ profile: 'p', request: 'link1', allow: true })
   await expect(list.getByText('New tablet')).toHaveCount(0)
-  await expect(list.getByRole('button', { name: 'View (parent)' })).toBeVisible()
+  await expect(list.locator('li').filter({ hasText: 'Kenny' }).getByRole('button', { name: 'View profile' })).toBeVisible()
   await list.getByRole('button', { name: /^K\s*Kenny/ }).click()
   await expect(list.getByText('Parental controls')).toBeVisible()
   await list.getByRole('radio', { name: /Explicit \(R\)/ }).check()

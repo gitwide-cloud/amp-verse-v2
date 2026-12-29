@@ -13,6 +13,9 @@ use std::{
 use tauri::{Wry, plugin::PluginHandle};
 
 const LIMIT: usize = 512 * 1024;
+// The DJ service serializes host calls. Keep one authorized station snapshot
+// while its IDs cross Binder, without regenerating the station on every page.
+static DJ_LIST: Mutex<Option<shelf_pages::Pages>> = Mutex::new(None);
 static HOST: OnceLock<Core> = OnceLock::new();
 static EVENTS: Mutex<BTreeMap<EngineId, Ctx>> = Mutex::new(BTreeMap::new());
 
@@ -32,9 +35,26 @@ pub extern "system" fn Java_cloud_gitwide_ampverse_v2_UpdatesPlugin_route(
         }
         match serde_json::from_slice(&bytes).ok()? {
             Envelope::Request(r) => {
+                if name == "dj" && r.engine.as_str() == "playlists" && r.method == shelf_pages::NEXT
+                {
+                    let offset = usize::try_from(r.params["offset"].as_u64()?).ok()?;
+                    let data = DJ_LIST.lock().ok()?.as_mut()?.page(r.id, offset)?;
+                    return Some(env.byte_array_from_slice(&data).ok()?.into_raw());
+                }
+                let paged = name == "dj" && shelf_pages::dj_list(&r);
+                let request_id = r.id;
                 let reply =
                     tauri::async_runtime::block_on(HOST.get()?.request(r, Origin::Addon { id }));
                 let data = serde_json::to_vec(&Envelope::Reply(reply)).ok()?;
+                let data = if paged {
+                    DJ_LIST
+                        .lock()
+                        .ok()?
+                        .get_or_insert_with(Default::default)
+                        .start(request_id, data)?
+                } else {
+                    data
+                };
                 if data.len() > LIMIT {
                     return None;
                 }

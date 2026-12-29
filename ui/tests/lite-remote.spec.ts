@@ -10,7 +10,7 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
       if (r.kind !== 'request') return
       const modules = ['remote', 'custom'].map(id => ({
         id, name: id, title: id, edition: 'lite', kind: 'addon', state: 'running',
-        engines: [id], menu: { group: 'addons', order: 100 },
+        engines: id === 'remote' ? [id, 'server'] : [id], menu: { group: 'addons', order: 100 },
       }))
       if (r.method === 'profile_rename') {
         if (r.params.name === 'Blocked') {
@@ -27,6 +27,10 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
         { id: 'p', name, color: '#ffd229', visibility: 'public',
         this_device: true, role: 'adult', manage: false,
         devices: ["Dad's phone", 'ROG', 'Yellow Phone'].map((name, i) => ({ name, id: String(i), this: !i })) }]
+      if (r.method === 'icq' && r.params.op === 'directory') {
+        ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: { enabled: false, host: false, me: profiles[1], profiles } }))
+        return
+      }
       if (r.method === 'share_items') {
         const lists = [{ id: 'pc:1', kind: 'playlist', name: 'Saved tunes', can_copy: true }]
         if (r.params.refresh) lists.push({ ...lists[0], id: 'pc:2', name: 'Fresh tunes' })
@@ -47,8 +51,8 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
   await expect(screen).toBeVisible()
   await expect(page.getByText(/doesn't have a screen/)).toHaveCount(0)
   await page.setViewportSize({ width: 390, height: 844 })
-  const toggle = page.getByRole('button', { name: 'Profiles', exact: true })
-  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+  await expect(page.getByRole('button', { name: 'Profiles', exact: true })).toHaveCount(0)
+  await page.goto('http://127.0.0.1:18790/#/icq')
   const rows = page.locator('.dev').filter({ hasText: 'Rename' })
   await expect(rows).toHaveCount(3)
   for (const row of await rows.all()) {
@@ -56,14 +60,13 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
     const unlink = await row.getByRole('button', { name: 'Unlink' }).boundingBox()
     expect(unlink!.x - rename!.x - rename!.width).toBeCloseTo(8, 0)
   }
-  await page.getByRole('button', { name: 'View (parent)' }).click()
+  await page.locator('button.row').filter({ hasText: 'Junior' }).click()
   const junior = page.getByRole('complementary', { name: 'Junior' })
   await expect(junior).toBeVisible()
-  await expect(page).toHaveURL(/#\/addon\/remote$/)
   const before = reads
   await page.goto('http://127.0.0.1:18790/#/library')
-  await expect(screen).toBeHidden()
-  await page.goto('http://127.0.0.1:18790/#/remote')
+  await expect(junior).toBeHidden()
+  await page.goto('http://127.0.0.1:18790/#/icq')
   await expect(junior).toBeVisible()
   expect(reads).toBe(before)
   await page.locator('button.row').filter({ hasText: 'Dad' }).click()
@@ -81,6 +84,6 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
   await expect(page.getByRole('complementary', { name: 'Papa' })).toBeVisible()
   await page.goto('http://127.0.0.1:18790/#/library/playlists')
   await expect(page.getByText('Saved tunes', { exact: true })).toBeVisible()
-  const fresh = page.locator('li').filter({ hasText: 'Fresh tunes' })
+  const fresh = page.locator('.entry').filter({ hasText: 'Fresh tunes' })
   await expect(fresh.getByText('New', { exact: true })).toBeVisible()
 })

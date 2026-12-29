@@ -26,6 +26,7 @@ test('Manage add-ons: installed list with details, Browse, Updates, and a file i
   await expect(page.getByRole('region', { name: 'Add-on updates' })).toBeVisible()
   await expect(page.getByText(/up to date|updates with its own installer|is out|Couldn't read/).first()).toBeVisible()
 
+  await page.getByRole('tab', { name: /^Add-ons/ }).click()
   await page.getByRole('button', { name: 'Import add-on (.ampaddon)…' }).click()
   const check = page.getByRole('button', { name: 'Check package' })
   await expect(check).toBeDisabled()

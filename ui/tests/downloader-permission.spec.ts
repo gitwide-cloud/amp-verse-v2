@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { desktopDownloader } from './downloader-fixture'
 
 // A missing add-on permission shows an Allow button that grants it (faked replies).
 test('Downloader offers Allow when it lacks playlists.write', async ({ page }) => {
@@ -9,6 +10,7 @@ test('Downloader offers Allow when it lacks playlists.write', async ({ page }) =
       const r = JSON.parse(String(m))
       if (r.kind === 'request' && r.engine === 'addons' && r.method === 'grant') { granted = r.params; return ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: { granted: true } })) }
       const ok = (v: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: v }))
+      if (r.kind === 'request' && r.engine === 'core' && r.method === 'modules') return ok(desktopDownloader)
       if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'providers') return ok(['youtube'])
       if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'detect') return ok({ provider: 'youtube' })
       if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'resolve') return ok({ title: 'Mix', provider: 'youtube', kind: 'playlist', art: null, tracks: [] })
@@ -19,8 +21,7 @@ test('Downloader offers Allow when it lacks playlists.write', async ({ page }) =
     server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/downloader')
-  const field = page.getByRole('textbox').first()
-  test.skip(!(await field.waitFor({ timeout: 8000 }).then(() => true, () => false)), 'This build has no Downloader')
+  const field = page.getByLabel('Playlist link or search')
   await field.fill('https://example.com/playlist/1')
   await page.getByRole('button', { name: 'Open' }).click()
   await page.getByRole('button', { name: 'Import playlist' }).click()

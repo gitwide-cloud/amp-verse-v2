@@ -851,9 +851,7 @@
     padding: 8px 10px; border-radius: var(--amp-radius-lg); background: var(--amp-raised); box-shadow: var(--amp-shadow-menu); animation: rise var(--amp-dur) var(--amp-ease-out);
   }
   .pickbar .count { font-weight: 700; padding: 0 6px; }
-  :global(.app) { --amp-phone-bar: calc(84px + var(--amp-safe-bottom, 0px)); }
   @media (max-width: 720px) {
-    :global(.app) { --amp-phone-bar: calc(clamp(76px, 11vh, 120px) + var(--amp-safe-bottom, 0px)); }
     main { flex: 1 1 100%; padding: 12px; }
     aside, aside.target { display: none; }
     /* The sheet stops above the player bar, so nothing in it is hidden behind the bar. */

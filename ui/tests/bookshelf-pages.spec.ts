@@ -74,15 +74,15 @@ test('Bookshelf pages the local and paired grids and searches beyond the first p
   await page.getByRole('button', { name: 'show more', exact: true }).click()
   await expect(books).toHaveCount(86)
   await expect(remote).toHaveCount(86)
-  expect(requests).toContainEqual({ offset: 80, limit: 80, query: '', kind: 'all', exclude_local: true })
+  expect(requests).toContainEqual({ offset: 80, limit: 80, query: '', kind: 'all', status: 'any', exclude_local: true })
   await toggle.click()
   await expect(books).toHaveCount(0)
   await expect(toggle).toContainText('Show all books')
 })
 
 test('Bookshelf previews two server books and routes stream and download independently', async ({ page }) => {
-  const books = ['One', 'Two', 'Three'].map(title => ({
-    id: title.toLowerCase(), title, author: 'Fixture', kind: 'audiobook', position: 0, duration: 60,
+  const books = ['One', 'Two', 'Three'].map((title, index) => ({
+    id: title.toLowerCase(), title, added: 3 - index, author: 'Fixture', kind: 'audiobook', position: 0, duration: 60,
     locked: false, finished: false, here: false, offline: 'none', size: 2000000, got: 0,
   }))
   const actions: unknown[] = []

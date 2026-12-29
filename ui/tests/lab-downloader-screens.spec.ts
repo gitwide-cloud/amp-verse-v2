@@ -1,20 +1,25 @@
 import { test, expect, type Page } from '@playwright/test'
+import { desktopDownloader } from './downloader-fixture'
 
 // Lab records Chromium's fake microphone (a test tone), never a real device.
 test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }, permissions: ['microphone'] })
 
-async function has(page: Page, id: string) {
-  const modules: { id: string }[] = await page.evaluate(() => new Promise((resolve, reject) => {
-    const s = new WebSocket('/api')
-    s.onopen = () => s.send(JSON.stringify({ kind: 'request', id: 1, engine: 'core', method: 'modules', params: null }))
-    s.onmessage = e => { const m = JSON.parse(e.data); if (m.kind === 'reply') { s.close(); m.ok ? resolve(m.ok) : reject(new Error('modules')) } }
-  }))
-  return modules.some(m => m.id === id)
+async function showEditor(page: Page, screen: 'lab' | 'downloader') {
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      const target = screen === 'lab' ? 'server.lab_editor' : 'core.modules'
+      if (r.kind !== 'request' || r.engine + '.' + r.method !== target) return server.send(m)
+      ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: screen === 'lab' ? true : desktopDownloader }))
+    })
+    server.onMessage(m => ws.send(m))
+  })
+  await page.goto('http://127.0.0.1:18790/#/' + screen)
 }
 
 test('Lab records the microphone, builds a project, splits a clip and renders with echo', async ({ page }) => {
-  await page.goto('http://127.0.0.1:18790/#/lab')
-  test.skip(!(await has(page, 'lab')), 'This build has no Lab')
+  await showEditor(page, 'lab')
   const names = page.getByRole('textbox', { name: 'Recording name' })
   const values = async () => Promise.all((await names.all()).map(n => n.inputValue()))
   await page.waitForTimeout(500)
@@ -67,10 +72,9 @@ test('Lab records the microphone, builds a project, splits a clip and renders wi
 })
 
 test('Downloader explains that no sources are set up and shows an empty queue', async ({ page }) => {
-  await page.goto('http://127.0.0.1:18790/#/downloader')
-  test.skip(!(await has(page, 'downloader')), 'This build has no Downloader')
+  await showEditor(page, 'downloader')
   const link = page.getByRole('tab', { name: /Playlist link/ })
-  await page.getByRole('tab', { name: /Wanted from Library/ }).click()
+  await page.getByRole('tab', { name: /Wanted/ }).click()
   await expect(link).toHaveAttribute('aria-selected', 'false')
   await link.click()
   await expect(link).toHaveAttribute('aria-selected', 'true')

@@ -68,7 +68,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
 
   await page.getByRole('link', { name: 'Playlists', exact: true }).click()
   for (const choice of ['Playlist', 'Station', 'Crate']) {
-    await page.getByRole('button', { name: 'New playlist', exact: true }).click()
+    await page.getByRole('button', { name: '+ New', exact: true }).click()
     await page.getByRole('button', { name: choice, exact: true }).click()
     await expect(page.getByRole('heading', { name: 'New ' + choice.toLowerCase(), exact: true })).toBeVisible()
     if (choice === 'Station') {
@@ -80,9 +80,11 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
     }
     await page.keyboard.press('Escape')
   }
-  await page.getByRole('complementary', { name: 'Playlists' }).getByRole('button', { name: 'Screen test' }).click()
-  await expect(page.getByRole('heading', { name: 'Screen test' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Make station', exact: true })).toBeVisible()
+  await page.getByRole('complementary', { name: 'Browse lists' }).getByRole('button', { name: 'Edit Screen test' }).click()
+  const detail = page.getByRole('region', { name: 'Screen test' })
+  await detail.getByRole('button', { name: 'More options for Screen test' }).click()
+  await expect(page.getByRole('menuitem', { name: 'Make station' })).toBeVisible()
+  await page.keyboard.press('Escape')
   await expect(page.getByText('Edits save automatically.', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
   await expect(page.getByText('1 song', { exact: true })).toBeVisible()
@@ -94,7 +96,8 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await expect(page.getByText(dir, { exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Analysis' }).click()
   await expect(page.getByRole('heading', { name: 'Identify songs online' })).toBeVisible()
-  await page.getByRole('link', { name: 'Settings' }).click()
+  await page.getByRole('link', { name: 'Manager', exact: true }).click()
+  await page.getByRole('tab', { name: 'Settings' }).click()
   await page.getByRole('radio', { name: /Modern black/ }).click()
   await expect(page.getByRole('radio', { name: /Modern black/ })).toHaveAttribute('aria-checked', 'true')
   await page.reload()
@@ -137,8 +140,8 @@ test('the menu shows only what this install has', async ({ page }) => {
   for (const [id, name] of [['dj', 'DJ'], ['cast', 'Cast'], ['remote', 'Remote'], ['podcasts', 'Podcasts'], ['lab', 'Lab'], ['downloader', 'Downloader']]) {
     await expect(nav.getByRole('link', { name, exact: true })).toHaveCount(has.has(id) ? 1 : 0)
   }
-  await nav.getByRole('link', { name: 'Manage add-ons' }).click()
-  await expect(page.getByRole('tablist', { name: 'Add-ons' })).toBeVisible()
+  await nav.getByRole('link', { name: 'Manager', exact: true }).click()
+  await expect(page.getByRole('tablist', { name: 'Manager' })).toBeVisible()
 })
 
 test('Add a music folder has a Browse button that explains itself until the engine can list folders', async ({ page }) => {

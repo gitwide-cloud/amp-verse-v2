@@ -66,7 +66,7 @@ test('phone manual mixer loads playlists from local mirror and advances past ski
     server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/dj')
-  await page.getByRole('radio', { name: 'I mix' }).click()
+  await page.getByRole('radio', { name: 'I mix', exact: true }).click()
   const browser = page.getByRole('region', { name: 'Song browser' })
   await browser.getByRole('button', { name: 'Playlists', exact: true }).click()
   await browser.getByRole('button', { name: /EDM · Office/ }).click()

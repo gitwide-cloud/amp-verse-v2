@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { desktopDownloader } from './downloader-fixture'
 
 test('Downloader reports a missing detector and retries YouTube Music', async ({page}) => {
   let available = false
@@ -6,7 +7,7 @@ test('Downloader reports a missing detector and retries YouTube Music', async ({
     ws.onMessage(message => {
       const r = JSON.parse(String(message))
       if (r.kind !== 'request') return
-      const ok = r.method === 'modules' ? [{ id:'downloader', name:'Downloader', edition:'full', kind:'addon', state:'running', engines:['downloader'], menu:{group:'addons',order:1}}]
+      const ok = r.method === 'modules' ? desktopDownloader
         : r.method === 'providers' ? ['youtube']
         : r.method === 'detect' ? {provider:'youtube'}
         : r.method === 'resolve' ? {title:'Test', tracks:[], provider:'youtube'} : []

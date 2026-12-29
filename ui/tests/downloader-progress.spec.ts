@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { desktopDownloader } from './downloader-fixture'
 
 // A playlist track shows its download, then "Analysing…", then "In library" once the source sees it (faked replies).
 test('Downloaded tracks move from Missing to Analysing to In library, and do not offer Download again', async ({ page }) => {
@@ -8,6 +9,7 @@ test('Downloaded tracks move from Missing to Analysing to In library, and do not
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
       const ok = (v: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: v }))
+      if (r.kind === 'request' && r.engine === 'core' && r.method === 'modules') return ok(desktopDownloader)
       if (r.kind !== 'request' || r.engine !== 'downloader') return server.send(m)
       if (r.method === 'providers') return ok(['youtube'])
       if (r.method === 'detect') return ok({ provider: 'youtube' })
@@ -20,8 +22,7 @@ test('Downloaded tracks move from Missing to Analysing to In library, and do not
     server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/downloader')
-  const field = page.getByRole('textbox').first()
-  test.skip(!(await field.waitFor({ timeout: 8000 }).then(() => true, () => false)), 'This build has no Downloader')
+  const field = page.getByLabel('Playlist link or search')
   await page.evaluate(() => localStorage.removeItem('amp.downloader.started'))
   await field.fill('https://example.com/playlist/1')
   await page.getByRole('button', { name: 'Open' }).click()

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { desktopDownloader } from './downloader-fixture'
 
 // The audio stream to fetch is chosen apart from the saved format, and both go to downloader.download (faked replies).
 test('Downloader sends the chosen stream and the save-as format', async ({ page }) => {
@@ -8,6 +9,7 @@ test('Downloader sends the chosen stream and the save-as format', async ({ page 
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
       const ok = (v: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: v }))
+      if (r.kind === 'request' && r.engine === 'core' && r.method === 'modules') return ok(desktopDownloader)
       if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'providers') return ok(['youtube'])
       if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'detect') return ok({ provider: 'youtube' })
       if (r.kind === 'request' && r.engine === 'downloader' && r.method === 'resolve')
@@ -22,8 +24,7 @@ test('Downloader sends the chosen stream and the save-as format', async ({ page 
     server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/downloader')
-  const field = page.getByRole('textbox').first()
-  test.skip(!(await field.waitFor({ timeout: 8000 }).then(() => true, () => false)), 'This build has no Downloader')
+  const field = page.getByLabel('Playlist link or search')
   await page.getByRole('group', { name: 'Audio stream to fetch' }).getByRole('button', { name: 'Opus' }).click()
   await page.getByRole('button', { name: 'MP3', exact: true }).last().click()
   await field.fill('https://example.com/playlist/1')

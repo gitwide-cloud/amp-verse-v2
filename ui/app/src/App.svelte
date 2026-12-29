@@ -261,7 +261,7 @@
 {/snippet}
 
 
-<div class:typing={!!chatHeight} style:top={chatHeight ? chatTop + "px" : undefined} style:height={chatHeight ? chatHeight + "px" : undefined} class:barOpen class={['app', { messenger: route === 'icq' && canChat, 'no-bar': !hasBar || (!barOpen && !mobileChat) }]} data-part="app">
+<div class:typing={!!chatHeight} style:top={chatHeight ? chatTop + "px" : undefined} style:height={chatHeight ? chatHeight + "px" : undefined} class:barOpen style:--amp-phone-bar={hasBar && barOpen ? barHeight + "px" : "var(--amp-safe-bottom, 0px)"} class={['app', { messenger: route === 'icq' && canChat, 'no-bar': !hasBar || (!barOpen && !mobileChat) }]} data-part="app">
   <div class="shell">
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>

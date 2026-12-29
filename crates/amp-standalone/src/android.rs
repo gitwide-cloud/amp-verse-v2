@@ -130,7 +130,7 @@ pub fn boot(
                     Err(_) => break,
                 }
             };
-            let send = || -> Option<Outcome> {
+            let send = |msg: &Envelope| -> Option<Reply> {
                 let bytes = serde_json::to_vec(&msg).ok()?;
                 if bytes.len() > LIMIT {
                     return None;
@@ -149,9 +149,25 @@ pub fn boot(
                 let Envelope::Reply(r) = serde_json::from_slice(&data).ok()? else {
                     return None;
                 };
-                Some(r.outcome)
+                Some(r)
             };
-            let result = send();
+            let result = (|| {
+                let first = send(&msg)?;
+                let Envelope::Request(req) = &msg else {
+                    return None;
+                };
+                if !shelf_pages::dj_list(req) {
+                    return Some(first.outcome);
+                }
+                let mut reader = shelf_pages::Reader::default();
+                let mut reply = first;
+                loop {
+                    match reader.accept(req, reply)? {
+                        shelf_pages::Step::Done(outcome) => return Some(outcome),
+                        shelf_pages::Step::Next(next) => reply = send(&Envelope::Request(next))?,
+                    }
+                }
+            })();
             if let Some(tx) = reply {
                 let _ = tx.send(
                     result
