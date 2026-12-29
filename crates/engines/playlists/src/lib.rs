@@ -771,10 +771,14 @@ async fn set_options(engine: Playlists, ctx: &Ctx, req: Request) -> Result<Value
         shuffle,
         repeat,
     } = parse(req.params)?;
-    if energy_style.is_some()
-        && (from_player || !matches!(energy_style.as_deref(), Some("hype" | "steady" | "chill")))
-    {
-        return Err(bad());
+    if let Some(style) = energy_style.as_deref() {
+        static VIBES: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../../ui/app/src/lib/vibes.json"))
+                .expect("invalid DJ vibe catalogue")
+        });
+        if from_player || !VIBES.iter().any(|v| v["id"] == style) {
+            return Err(bad());
+        }
     }
     if shuffle.is_none() && repeat.is_none() && energy_style.is_none() {
         return Err(bad());

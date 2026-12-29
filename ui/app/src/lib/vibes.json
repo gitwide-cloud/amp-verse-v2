@@ -1,0 +1,8 @@
+[
+  {"id":"hype","name":"Hype","about":"Quick, punchy mixes on the drop","group":"Energy","default":false,"stems":false},
+  {"id":"steady","name":"Steady","about":"Smooth mixes on the phrase","group":"Energy","default":true,"stems":false},
+  {"id":"chill","name":"Chill","about":"Long, gentle fades, softer highs","group":"Energy","default":false,"stems":false},
+  {"id":"basic","name":"Basic","about":"Whole songs, beat-matched fades","group":"Amped","default":false,"stems":false},
+  {"id":"mashup","name":"Mashup","about":"Vocals over a beat when stems allow","group":"Amped","default":false,"stems":true},
+  {"id":"festival","name":"Festival","about":"Matches drops, short vocal calls","group":"Amped","default":false,"stems":true}
+]

@@ -19,8 +19,8 @@
   type Kind = 'playlist' | 'smart' | 'crate'
   interface Summary { station?: Smart['station'], id: string, name: string, smart: boolean, folder: string, kind?: Kind }
   type Repeat = 'off' | 'all' | 'one'
-  type Energy = 'steady' | 'chill' | 'hype'
-  interface Options { shuffle: boolean, repeat: Repeat, energy_style?: Energy }
+  import { vibeFor, vibeGroups, type Style } from '../lib/vibes'
+  interface Options { shuffle: boolean, repeat: Repeat, energy_style?: Style }
   interface CrateInfo { entries: { type: 'Song' | 'Playlist', id: string, name?: string }[], played: Record<string, number>, play_limit: number, auto_reset: AutoReset, remaining: number, total: number }
   const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
   interface Details { generated_at?:number|null, generation_pending?:boolean, source_folders?:string[], station?: Smart['station'], songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
@@ -283,7 +283,13 @@
     await dj.openManual(selected)
   })
   const sendToAi = () => act(async () => {
-    if (selected) await dj.openAi(selected.id, kindOf(selected), opts.energy_style ?? 'steady')
+    const list = selected
+    if (!list) return
+    // The row menu can open before its options have replaced the previous selection.
+    const settings = details?.playlist.id === list.id
+      ? opts
+      : (await call<Details>('playlists', 'get', { id: list.id })).options
+    await dj.openAi(list.id, kindOf(list), vibeFor(settings?.energy_style).id)
   })
   const VIS: Record<string, string> = { private: '🔒 Private', unlisted: 'Unlisted', public: 'Public' }
 
@@ -701,18 +707,22 @@
 </Dialog>
 
 {#snippet energyPicker()}
-  <label class="energy">DJ energy
-    <select class="ob" disabled={busy} value={opts.energy_style ?? 'steady'} onchange={e => {
-      const energy_style = e.currentTarget.value as Energy
+  <label class="energy">DJ vibe
+    <select class="ob" disabled={busy} value={vibeFor(opts.energy_style).id} onchange={e => {
+      const energy_style = vibeFor(e.currentTarget.value).id
       const id = selectedId
       void act(async () => {
         const saved = await call<Options>('playlists', 'set_options', { id, energy_style })
         if (selectedId === id) opts = saved
       })
     }}>
-      <option value="chill">Chill</option>
-      <option value="steady">Steady</option>
-      <option value="hype">Hype</option>
+      {#each vibeGroups as group}
+        <optgroup label={group.name}>
+          {#each group.vibes as vibe}
+            <option value={vibe.id}>{vibe.name}</option>
+          {/each}
+        </optgroup>
+      {/each}
     </select>
   </label>
 {/snippet}

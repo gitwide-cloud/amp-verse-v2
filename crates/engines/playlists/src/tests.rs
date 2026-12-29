@@ -159,7 +159,10 @@ async fn edit_play_and_learn() {
     let result = call(&c, "get", key.clone()).await;
     assert_eq!(result["playlist"]["name"], "New");
     assert_eq!(result["options"], json!({"shuffle":false,"repeat":"off"}));
-    call(&c, "set_options", json!({"id":id,"energy_style":"hype"})).await;
+    for style in ["basic", "mashup", "festival", "hype"] {
+        call(&c, "set_options", json!({"id":id,"energy_style":style})).await;
+        assert_eq!(call(&c, "get", key.clone()).await["options"]["energy_style"], style);
+    }
     call(
         &c,
         "set_options",

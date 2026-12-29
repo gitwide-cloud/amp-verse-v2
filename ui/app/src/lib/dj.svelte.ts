@@ -8,7 +8,8 @@ import type { Song } from '@amp/api/library'
 import { call, listen, EngineError } from './engine'
 
 export type View = 'simple' | 'pro'
-export type Style = 'hype' | 'steady' | 'chill' | 'basic' | 'mashup' | 'festival'
+import { vibeFor, type Style } from './vibes'
+export type { Style } from './vibes'
 export type SourceKind = 'playlist' | 'smart' | 'crate'
 export interface Prefs { view: View, six: boolean, style: Style, playlist: string, sourceType?: SourceKind }
 const PREFS = 'amp.dj.prefs'
@@ -16,8 +17,11 @@ const PADS = 'amp.dj.samplerPads'
 const VOLUME = 'amp.dj.samplerVolume'
 function readVolume(): number { try { const v = Number(localStorage.getItem(VOLUME)); return Number.isFinite(v) && localStorage.getItem(VOLUME) !== null ? Math.min(1, Math.max(0, v)) : 1 } catch { return 1 } }
 function readPrefs(): Prefs {
-  const base: Prefs = { view: 'simple', six: true, style: 'steady', playlist: '' }
-  try { return { ...base, ...JSON.parse(localStorage.getItem(PREFS) ?? '{}') } } catch { return base }
+  const base: Prefs = { view: 'simple', six: true, style: vibeFor().id, playlist: '' }
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREFS) ?? '{}')
+    return { ...base, ...saved, style: vibeFor(saved?.style).id }
+  } catch { return base }
 }
 export type Fx = 'echo' | 'filter' | 'robot' | 'auto_tune' | 'reverb' | 'flanger' | 'lofi' | 'brake'
 /** Effect pads: which engine method each uses (advanced ones need Lab). */
@@ -385,7 +389,7 @@ class DjStore {
     this.warming = true
     try {
       this.retryWarmup = null
-      const plan = await call<Plan & { ready?: boolean }>('dj.ai', 'start', { playlist_id: playlist, source_type: sourceType, energy_style: style, as_profile: backup?.owner, prepare_only: true })
+      const plan = await call<Plan & { ready?: boolean }>('dj.ai', 'start', { playlist_id: playlist, source_type: sourceType, energy_style: vibeFor(style).id, as_profile: backup?.owner, prepare_only: true })
       if (!plan.ready && !plan.running) throw new Error('DJ AI could not prepare this source.')
       this.plan = plan
       this.manualSource = null
@@ -415,7 +419,7 @@ class DjStore {
     this.note = ''
     try {
       const selected = this.prefs.playlist === playlist_id
-      const plan = await call<Plan>('dj.ai', 'start', { playlist_id, energy_style,
+      const plan = await call<Plan>('dj.ai', 'start', { playlist_id, energy_style: vibeFor(energy_style).id,
         as_profile: selected ? this.backup?.owner : undefined, source_type: selected ? this.prefs.sourceType : undefined })
       this.plan = typeof plan?.running === 'boolean' ? plan : await call<Plan>('dj.ai', 'plan')
       if (!this.plan.running || this.plan.manual) throw new Error('DJ AI didn’t start. Check that the playlist contains playable songs.')
