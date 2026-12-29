@@ -73,7 +73,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
     await expect(page.getByRole('heading', { name: 'New ' + choice.toLowerCase(), exact: true })).toBeVisible()
     if (choice === 'Station') {
       const type = page.getByRole('combobox', { name: 'Station type' })
-      await expect(type.locator('option')).toHaveText(['Genre', 'Artist', 'Mood', 'Energy', 'Similar-sounding music', 'Personal discovery', 'Custom rules'])
+      await expect(type.locator('option')).toHaveText(['Genius Sonic', 'Genre', 'Artist', 'Mood', 'Energy', 'Similar-sounding music', 'Personal discovery', 'Custom rules'])
       await type.selectOption('energy')
       await expect(page.getByLabel('Energy from')).toHaveValue('1')
       await expect(page.getByLabel('Energy to')).toHaveValue('10')
