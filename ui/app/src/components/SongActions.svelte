@@ -6,7 +6,7 @@
   import { editSongItems } from './EditSong.svelte'
   import { call } from '../lib/engine'
   import { likes } from '../lib/likes.svelte'
-  import { installed } from '../lib/modules.svelte'
+  import { libraryMenu } from '../lib/libraryActions'
 
   let { id, title, artist = '', size = 40, onsay }: { id: string, title: string, artist?: string, size?: 36 | 40 | 44, onsay?: (m: string) => void } = $props()
 
@@ -44,22 +44,13 @@
       picking = false; say(`Made ${kind === 'crate' ? 'crate' : 'playlist'} ${name} with ${title}`)
     } catch (e) { note = (e as Error).message } finally { busy = false }
   }
-  async function deck(d: 'a' | 'b') {
-    try { await call('dj', 'load', { deck: d, song: id }); say(`Loaded on deck ${d.toUpperCase()}`) }
-    catch (e) { say((e as Error).message || 'Couldn\'t load it on the deck.') }
-  }
   import { stationItem } from './StationDialog.svelte'
-  const hasDj = $derived(installed.has('dj'))
-  const items = (): MenuItem[] => [
+  const items = (): MenuItem[] => libraryMenu([
     { label: liked ? 'Unlike' : 'Like', disabled: likes.busy, onselect: heart },
     { label: 'Add to playlist or crate…', divider: true, onselect: openPicker },
     stationItem(id, title),
-    ...(hasDj ? [
-      { label: 'Load on DJ deck A', divider: true, onselect: () => deck('a') },
-      { label: 'Load on DJ deck B', onselect: () => deck('b') },
-    ] : []),
     ...editSongItems(id),
-  ]
+  ], { target: { song_id: id }, say, busy })
   const playlists = $derived(lists.filter(l => (l.kind ?? 'playlist') === 'playlist'))
   const crates = $derived(lists.filter(l => l.kind === 'crate'))
 </script>

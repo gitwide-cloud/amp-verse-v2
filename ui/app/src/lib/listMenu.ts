@@ -1,10 +1,11 @@
+import { libraryMenu, nativeListActions, type Selection } from './libraryActions'
 import type { MenuItem } from '@amp/kit'
 
 type Kind = 'playlist' | 'smart' | 'crate'
 type Action = 'play' | 'offline' | 'pin' | 'dj' | 'ai' | 'lab' | 'partner' | 'visibility' | 'station' | 'sources' | 'reset' | 'settings' | 'update' | 'rules' | 'rename' | 'remove' | 'copy'
 type Handlers = Partial<Record<Action, () => void>>
 
-export function listMenu(kind: Kind, handlers: Handlers, state: { busy: boolean, playable?: boolean, pinned?: boolean, generated?: boolean }) {
+export function listMenu(kind: Kind, handlers: Handlers, state: { busy: boolean, playable?: boolean, pinned?: boolean, generated?: boolean }, selection?: Selection) {
   const items: (MenuItem & { key: Action, onselect: () => void })[] = []
   function add(key: Action, label: string, extra: MenuItemExtras = {}) {
     const onselect = handlers[key]
@@ -13,9 +14,7 @@ export function listMenu(kind: Kind, handlers: Handlers, state: { busy: boolean,
   add('play', 'Play', { disabled: state.playable === false })
   add('offline', 'Save offline', { hint: 'Original quality for offline listening' })
   add('pin', state.pinned ? 'Stop keeping DJ analysis offline' : 'Keep DJ analysis offline', { hint: 'Analysis only. Audio downloads are separate.' })
-  add('dj', 'Send to DJ')
-  add('ai', 'Send to DJ AI')
-  add('lab', 'Send to Lab')
+  for (const { id, label } of nativeListActions) add(id, label)
   add('partner', 'Send to Partner…')
   add('copy', 'Copy')
   add('visibility', 'Visibility…')
@@ -32,7 +31,7 @@ export function listMenu(kind: Kind, handlers: Handlers, state: { busy: boolean,
   }
   add('rename', 'Rename…', { divider: true })
   add('remove', 'Delete ' + (kind === 'smart' ? 'station' : kind) + '…', { danger: true })
-  return items
+  return libraryMenu(items, selection && { ...selection, busy: state.busy })
 }
 
 type MenuItemExtras = Omit<MenuItem, 'label' | 'onselect'>

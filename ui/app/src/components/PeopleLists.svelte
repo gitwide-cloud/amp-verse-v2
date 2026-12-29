@@ -156,7 +156,8 @@
       remove: i.smart && !other && own && open?.id === own.id
         ? () => { if (own && !other) deleting = {id:i.id, name:i.name, profile:own.id} }
         : undefined,
-    }, { busy: !!busy })
+    }, { busy: !!busy }, i.can_copy && open && !unlisted(i)
+      ? { target: { playlist_id: i.id, source_type: kind, as_profile: open.id }, say } : undefined)
   }
 </script>
 

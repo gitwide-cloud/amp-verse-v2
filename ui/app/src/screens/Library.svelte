@@ -477,7 +477,8 @@
     soon('Download with the Downloader add-on', 'the Downloader add-on'),
     { label: 'Select songs…', hint: 'Or long-press a song', divider: true, onselect: () => startPicking() },
   ]
-  const songItems = (s: SongRow): MenuItem[] => ([
+  import { libraryMenu } from '../lib/libraryActions'
+  const songItems = (s: SongRow): MenuItem[] => libraryMenu(([
     { label: 'Play now', onselect: () => { const ids = skips.playable(shown.map(x => x.id), s.id); run(player.playSongs(ids, Math.max(0, ids.indexOf(s.id)))) } },
     { label: skips.has(s.id) ? 'Stop skipping this song' : 'Skip in Play all and Shuffle', onselect: () => skips.toggle(s.id) },
     { label: 'Play next', hint: 'After the current song', onselect: () => run(call('player', 'enqueue', { ids: [s.id], position: 'next' }), 'Plays next') },
@@ -496,12 +497,11 @@
         ? { label: `Sending to server… ${sending[s.id]}%`, divider: true, onselect: () => {} }
         : { label: 'Send to my server', hint: 'Your server keeps and analyses a copy', divider: true, onselect: () => void sendToServer([s.id]) },
     android && canSend && !isServer(s.id) ? { label: 'Check backup & free space…', onselect: () => void previewFiles([s.id], s.title) } : null,
-    { label: 'Load on DJ deck A', onselect: () => run(call('dj', 'load', { deck: 'a', song: s.id }), 'Loaded on deck A') },
-    { label: 'Load on DJ deck B', onselect: () => run(call('dj', 'load', { deck: 'b', song: s.id }), 'Loaded on deck B') },
     soon('Re-analyze', 'Genius'),
     soon('Edit cues & energy', 'Genius'),
     ...editSongItems(s.id),
-  ] as (MenuItem | null)[]).filter((x): x is MenuItem => !!x)
+  ] as (MenuItem | null)[]).filter((x): x is MenuItem => !!x), { target: { song_id: s.id }, say })
+  const bulkActions = $derived(picking && picked.size ? libraryMenu([], { target: { song_ids: [...picked] }, say }) : [])
   const subtitle = (s: SongRow) => [s.artist, s.bpm && `${Math.round(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')
   const art = (s: SongRow) => s.art ? `center/cover url("${s.art}")` : tileColor(s.id)
   const ANALYSIS_FILTERS: { id: AnalysisFilter, name: string }[] = [
@@ -622,6 +622,7 @@
       {#if [...picked].some(isServer)}<button class="amp-btn small" onclick={() => keepOffline([...picked])}>Keep on this device</button>{/if}
       {#if canSend && [...picked].some(id => !isServer(id))}<button class="amp-btn small" onclick={() => sendToServer([...picked])}>Send to server</button>{/if}
       <button class="amp-btn small" disabled={!picked.size} onclick={analysePicked}>Analyse</button>
+      {#if bulkActions.length}<MenuButton label="More actions for selected songs" title="Selected songs" items={bulkActions} />{/if}
       <button class="amp-btn small" onclick={stopPicking}>Done</button>
     </div>
   {/if}

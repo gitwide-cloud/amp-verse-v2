@@ -268,6 +268,22 @@ impl Manager {
             return crate::catalog::server::handle(version, &req, ctx).await;
         }
         let records = registry::load(&self.profile).map_err(failed)?;
+        if req.method == "library_actions" {
+            // Expose only the current process's approved declarations. A stopped
+            // package or a built-in with the same name must never inherit them.
+            let mut actions = Vec::new();
+            for (id, record) in &records {
+                if record.enabled
+                    && self.live.contains_key(id)
+                    && matches!(self.core.engine_status(id), Some((_, "running")))
+                    && let Ok(mut package) = approved(record, id)
+                    && let Some(items) = package.contributes.remove("library.actions")
+                {
+                    actions.extend(items);
+                }
+            }
+            return Ok(Value::Array(actions));
+        }
         if req.method == "list" {
             let updates = crate::catalog::ready(&self.profile, &records);
             let mut items = records
@@ -550,6 +566,7 @@ impl Engine for Manager {
             version: env!("CARGO_PKG_VERSION").into(),
             methods: [
                 "list",
+                "library_actions",
                 "catalog",
                 "install",
                 "inspect",

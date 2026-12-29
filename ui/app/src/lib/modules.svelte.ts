@@ -2,7 +2,7 @@
 // Music and Library are always there. Cast, Remote and DJ come with the Server or Full edition and
 // can't be removed. Podcasts, Lab, Downloader and the rest are add-ons the user installed later.
 // Older servers without core.modules: fall back to guessing from core.manifest engine ids.
-import type { ModuleInfo } from '@amp/api/types'
+import type { ModuleInfo, LibraryAction } from '@amp/api/types'
 import { call, listen } from './engine'
 
 export type ModuleId = 'dj' | 'cast' | 'remote'
@@ -17,6 +17,13 @@ const usable = (state: string) => state !== 'failed' && state !== 'removed'
 class Installed {
   list: ModuleInfo[] = $state([])
   engines: Set<string> = $state(new Set())
+  libraryActions: LibraryAction[] = $state([])
+  private actionVersion = 0
+  private async refreshActions() {
+    const version = ++this.actionVersion
+    const actions = await call<LibraryAction[]>('addons', 'library_actions').catch(() => [])
+    if (version === this.actionVersion) this.libraryActions = Array.isArray(actions) ? actions : []
+  }
   loaded = $state(false)
   serverEditor = $state(false)
 
@@ -45,11 +52,14 @@ class Installed {
     this.started = true
     void this.refresh()
     listen(['core.engines'], () => void this.refresh())
+    listen(['addons.changed', 'addons.unavailable'], () => void this.refreshActions())
   }
   async refresh() {
     try {
       const manifest = await call<{ id: string, state?: string, module?: string | null }[]>('core', 'manifest')
       this.engines = new Set(manifest.filter(e => usable(e.state ?? 'running')).map(e => e.id))
+      if (this.engines.has('addons')) void this.refreshActions()
+      else { this.actionVersion++; this.libraryActions = [] }
       try { this.list = await call<ModuleInfo[]>('core', 'modules') }
       catch { this.list = guess(manifest) }
     } catch { /* keep what we had */ }

@@ -454,6 +454,7 @@
     await call('library', 'download_playlist', { playlist_id: selected.id })
     note = 'Saving server songs for offline listening.'
   })
+  import { libraryMenu } from '../lib/libraryActions'
   import { listMenu } from '../lib/listMenu'
   const listActions = $derived.by(() => listMenu(kind, {
     play,
@@ -472,7 +473,8 @@
     rules: editSmart,
     rename: () => { nameField = selected?.name ?? ''; dialog = 'rename' },
     remove: () => { dialog = 'delete' },
-  }, { busy, generated, playable: !!details?.song_ids.length && details.crate?.remaining !== 0, pinned: offlineDj?.offline }))
+  }, { busy, generated, playable: !!details?.song_ids.length && details.crate?.remaining !== 0, pinned: offlineDj?.offline },
+    selected ? { target: { playlist_id: selected.id, source_type: kind }, say: msg => note = msg } : undefined))
   let picking = $state<{list:string, index:number, song:typeof rows[number]} | null>(null)
   // A crate can expand one playlist into many rows. Only direct song entries
   // can safely use the displayed row index as a replace_song position.
@@ -491,7 +493,7 @@
       if (selected?.id === slot.list) await loadDetails(slot.list)
     }, 'Version updated.')
   }
-  const rowMenu = (i: number): MenuItem[] => [
+  const rowMenu = (i: number): MenuItem[] => libraryMenu([
     { label: details?.playlist.smart ? 'Start with this song' : 'Play from here', onselect: () => act(() => details!.playlist.smart
       ? call('playlists', 'play', { id: selected!.id, start_song: details!.song_ids[i] })
       : player.playSongs(details!.song_ids, i)) },
@@ -502,7 +504,7 @@
       { label: kind === 'crate' ? 'Remove from crate' : 'Remove from playlist', danger: true, divider: true, onselect: () => act(() => call('playlists', 'remove', { id: selected!.id, positions: [i] })) },
     ] satisfies MenuItem[]),
     ...(rows[i].missing ? [] : [stationItem(rows[i].id, rows[i].title), ...editSongItems(rows[i].id)]),
-  ]
+  ], rows[i].missing ? undefined : { target: { song_id: rows[i].id }, say: msg => note = msg, busy })
 </script>
 
 <main class="screen" class:split={editing && adding && editable}>
