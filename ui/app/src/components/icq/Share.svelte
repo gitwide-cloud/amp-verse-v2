@@ -3,11 +3,11 @@
   import { call } from '../../lib/engine'
   import { contacts, errorText, icq, type Directory, type Profile } from './api'
   import { encodeShare, type Share } from './share'
-  let { kind, title, id = '', text }: Omit<Share, 'id'> & { id?: string } = $props()
+  let { kind, title, id = '', text, owner, hidden = false }: Omit<Share, 'id'> & { id?: string, hidden?: boolean } = $props()
   let open = $state(false), busy = $state(false), status = $state(''), peer = $state('')
   let people = $state<Profile[]>([])
   let sender = '', message = ''
-  async function choose() {
+  export async function choose() {
     open = busy = true
     peer = status = ''
     people = []
@@ -22,12 +22,12 @@
       if (!people.length) throw Error('Add an approved contact in ICQ first.')
       let key = id
       if (kind === 'list') {
-        const items = await call<{id:string,kind:string}[]>('remote','share_items',{from_profile:sender,refresh:true,wait:true})
+        const items = await call<{id:string,kind:string}[]>('remote','share_items',{from_profile:owner ?? sender,refresh:true,wait:true})
         const matches = items.filter(i => ['playlist','crate'].includes(i.kind) && (i.id === id || i.id.endsWith(':' + id)))
-        if (matches.length !== 1) throw Error('Sync this list first, then share it from My backups.')
+        if (matches.length !== 1) throw Error('Sync this list first, then share it from My profile.')
         key = matches[0].id
       }
-      message = encodeShare({kind,title,id:key,text})
+      message = encodeShare({kind,title,id:key,text,owner})
     } catch(e) { people = []; status = errorText(e) }
     finally { busy = false }
   }
@@ -50,7 +50,7 @@
     finally { busy = false }
   }
 </script>
-<button class="amp-btn small" disabled={busy} onclick={choose}>Share via ICQ</button>
+{#if !hidden}<button class="amp-btn small" disabled={busy} onclick={choose}>Share via ICQ</button>{/if}
 <Dialog {open} title="Share via ICQ" onclose={() => open = false}>
   <strong>{title}</strong>
   {#if kind === 'book'}

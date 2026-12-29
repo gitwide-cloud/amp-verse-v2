@@ -1,9 +1,8 @@
 <script lang="ts">
-  import Share from '../components/icq/Share.svelte'
   import { player } from '../lib/player.svelte'
   import { onMount } from 'svelte'
   import { dj } from '../lib/dj.svelte'
-  import { Dialog, HoldButton, MenuButton, Pill, SearchField, type MenuItem } from '@amp/kit'
+  import { Dialog, HoldButton, MenuButton, type MenuItem } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { songInfos, type SongInfo, type SongLabel } from '../lib/songs'
   import { stationItem } from '../components/StationDialog.svelte'
@@ -24,8 +23,8 @@
   const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
   interface Details { station?: Smart['station'], songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
 
-  let playlistLocation = $state('all')
-  const showLocal = $derived(playlistLocation === 'all' || playlistLocation === 'local')
+  import PlaylistRow from '../components/library/PlaylistRow.svelte'
+  let editing = $state(false), adding = $state(false)
   import { libraryPreview } from '../lib/profiles'
   let lists: Summary[] = $state(($libraryPreview.lists as Summary[]) ?? [])
   let added = $state(new Set<string>())
@@ -99,7 +98,7 @@
       }
       lists = result
       status = 'ready'; listTries = 0
-      if (!selectedId || !visibleLists.some(l => l.id === selectedId)) selectedId = (visibleLists.find(l => !isDemo(l)) ?? visibleLists[0])?.id ?? null
+      if (selectedId && !visibleLists.some(l => l.id === selectedId)) { selectedId = null; editing = adding = false }
     } catch (e) {
       if (version !== listVersion) return
       if (e instanceof EngineError && e.code === 'denied') lists = []
@@ -228,7 +227,7 @@
     for (let i = 0; i < 40 && details?.playlist.id !== id; i++) await new Promise(res => setTimeout(res, 150))
     return details?.playlist.id === id ? details : null
   }
-  $effect(() => { void loadSugg(selectedId) })
+  $effect(() => { void loadSugg(editing ? selectedId : null) })
   const addSugg = (song: string) => selected && act(async () => {
     await call('playlists', 'add', { id: selected.id, song_ids: [song] })
     sugg = sugg.filter(x => x.song_id !== song)
@@ -265,12 +264,6 @@
     const songs = e.dataTransfer?.getData('application/x-amp-songs')
     if (songs) void addSongs(JSON.parse(songs))
   }
-  interface Backup { state?: string, verified?: number, pending?: number, playlists?: number, id?: string }
-  let backup = $state<Backup | null>(null)
-  onMount(() => {
-    void call<Backup>('library', 'backup_status').then(b => { backup ??= b }).catch(() => {})
-    return listen(['library.backup'], a => { backup = a.data as Backup })
-  })
   const sendToDj = () => act(async () => {
     if (!selected) return
     await dj.openManual(selected)
@@ -283,7 +276,7 @@
   async function createCrate() {
     const name = nameField.trim(); if (!name) return
     await act(async () => {
-      try { const r = await call<{ id: string }>('playlists', 'create_crate', { name }); selectedId = r.id; dialog = null; await loadLists() }
+      try { const r = await call<{ id: string }>('playlists', 'create_crate', { name }); query = ''; editing = true; adding = false; selectedId = r.id; dialog = null; await loadLists() }
       catch (e) { if (/unknown|method/i.test((e as Error).message)) throw new Error('Crates come with the next Playlists update.'); throw e }
     })
   }
@@ -300,10 +293,10 @@
     smartEdit = { id: selected.id, value: { name: selected.name, station: details.station ?? details.playlist.station, source: details.source ?? { type: 'All' }, filters: details.filters ?? [], sort: details.sort ?? 'Auto', start: details.start ?? { type: 'Shuffle' } } }
     smartOpen = true
   }
-  async function smartSaved(id: string) { smartOpen = false; smartEdit = null; selectedId = id; await loadLists(); void loadDetails(id) }
+  async function smartSaved(id: string) { smartOpen = false; smartEdit = null; query = ''; editing = true; selectedId = id; await loadLists(); void loadDetails(id) }
   async function create() {
     const name = nameField.trim(); if (!name) return
-    await act(async () => { const r = await call<{ id: string }>('playlists', 'create', { name }); selectedId = r.id; dialog = null; await loadLists() })
+    await act(async () => { const r = await call<{ id: string }>('playlists', 'create', { name }); query = ''; editing = true; adding = false; selectedId = r.id; dialog = null; await loadLists() })
   }
   // The sample station the library starts with. Opening it asks for a real name or removes it.
   const isDemo = (l: { id: string, name: string }) => (l.id === 'demo' || l.id.endsWith(':smart:demo')) && l.name === 'Demo'
@@ -316,7 +309,7 @@
     const name = nameField.trim(); if (!name || !selected) return
     await act(async () => { await call('playlists', 'rename', { id: selected.id, name }); dialog = null; await loadLists() })
   }
-  function demoLater() { dialog = null; selectedId = lists.find(l => !isDemo(l))?.id ?? null }
+  function demoLater() { dialog = null; editing = false; selectedId = null }
   async function rename() {
     const name = nameField.trim(); if (!name || !selected) return
     await act(async () => { await call('playlists', 'rename', { id: selected.id, name }); dialog = null; await loadLists() })
@@ -324,7 +317,7 @@
   let deleteAttempt = $state(0)
   async function remove() {
     if (!selected || busy) { deleteAttempt++; return }
-    await act(async () => { await call('playlists', 'delete', { id: selected.id }); dialog = null; selectedId = null; await loadLists() })
+    await act(async () => { await call('playlists', 'delete', { id: selected.id }); dialog = null; editing = adding = false; selectedId = null; await loadLists() })
     deleteAttempt++
   }
   type Target = { id:string, name:string }
@@ -449,73 +442,42 @@
   ]
 </script>
 
-<main class="screen">
-  <aside class="lists" aria-label="Playlists">
-    <div class="side-head"><span class="amp-label">{crates ? 'Your crates' : 'Your playlists'}</span>
-      <button class="plus" aria-label="New playlist" aria-haspopup="dialog" onclick={() => { if (!showLocal) playlistLocation = 'local'; nameField = ''; dialog = 'choose' }}>+</button></div>
-    {#if showLocal}
-    {#if status === 'missing'}
-      <p class="calm">The Playlists engine isn't in this build.</p>
-    {:else if status === 'slow'}
-      <p class="calm">Still loading playlists…</p>
-    {:else if status === 'error'}
-      <p class="amp-error">{problem} <button class="link" onclick={() => { listTries = 0; status = 'loading'; loadLists() }}>Try again</button></p>
-    {:else if status === 'ready' && visibleLists.length === 0}
-      <div class="calm"><b>No {crates ? 'crates' : 'playlists'} yet.</b><p>Press + to make one.</p></div>
-    {/if}
-    <ul data-part="list">
+<main class="screen" class:split={editing && adding && editable}>
+  <aside class="lists" hidden={editing && !!selected} aria-label="Browse lists">
+    <div class="searchbar">
+      <input type="search" class="amp-field" placeholder={crates ? 'Search crates' : 'Search playlists'} aria-label="Search lists" bind:value={query}/>
+      <button class="amp-btn primary" onclick={() => { nameField = ''; dialog = crates ? 'crate' : 'choose' }}>+ New</button>
+    </div>
+    <PeopleLists {crates} oncopy={() => void loadLists()} localIds={visibleLists.map(l => l.id)} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')}>
+      {#if status === 'missing'}<p>Playlists are unavailable.</p>
+      {:else if status === 'slow'}<p>Loading playlists…</p>
+      {:else if status === 'error'}<p class="amp-error">{problem} <button class="link" onclick={() => { listTries = 0; loadLists() }}>Try again</button></p>
+      {/if}
       {#each visibleLists as l (l.id)}
-        <li><button class:current={l.id === selectedId} aria-current={l.id === selectedId ? 'true' : undefined} onclick={() => pick(l)}>
-          <SongArt id={l.id} title={l.name} size={44} />
-          <span class="name">{l.name}</span>{#if added.has(l.id)}<span class="tag">New</span>{/if}{#if kindOf(l) === 'smart'}<span class="tag smart">Station</span>{:else if /^likes?$/i.test(l.name)}<span class="tag like">♥</span>{/if}
-        </button>
-        {#if l.id === selectedId}
-          <div class="phone-actions">
-            {#if note && !dialog}<span role="status">{note}</span>{/if}
-            <MenuButton label="Playlist options" title={l.name} items={listActions} size={36} tone="ghost" />
-            {#if canDj}{@render energyPicker()}{/if}
-            {#each listActions.filter(item => ['play','offline','dj','ai'].includes(item.key)) as item (item.key)}
-              <button class={['amp-btn', { primary: item.key === 'ai' }]} disabled={item.disabled} onclick={() => item.onselect()}>{item.label}</button>
-            {/each}
-          </div>
-        {/if}
-        </li>
+        <PlaylistRow id={l.id} name={l.name} source={kindOf(l) === 'smart' ? 'Station · This device' : 'This device'}
+          badge={crates ? 'C' : 'P'} fresh={added.has(l.id)} disabled={busy}
+          empty={details?.playlist.id === l.id && !details.song_ids.length}
+          play={() => act(() => player.playList({ id:l.id }))}
+          edit={() => { pick(l); editing = true; adding = false }}
+          prepare={() => { selectedId = l.id }}
+          more={selectedId === l.id ? listActions.filter(a => a.key !== 'play') : []}/>
       {/each}
-    </ul>
-    {/if}
-    <PeopleLists bind:location={playlistLocation} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')} />
-    {#if backup?.state && (backup.id || backup.verified || backup.pending || backup.playlists)}
-      {@const good = backup.state === 'complete' || backup.state === 'up_to_date' || backup.state === 'done' || backup.state === 'ok'}
-      <div class="backup" class:good role="status">
-        <span class="dot" aria-hidden="true">{good ? '✓' : '…'}</span>
-        <span><b>{good ? 'Backup up to date' : backup.state === 'uploading' ? 'Backing up' : backup.state === 'analyzing' ? 'Server analysing songs' : backup.state === 'checking' ? 'Checking backups' : 'Backup waiting for the server'}</b>
-          {#if backup.verified}<small>{backup.verified.toLocaleString()} songs saved</small>{/if}</span>
-      </div>
-    {/if}
+    </PeopleLists>
+    {#if note && !dialog}<p role="status">{note}</p>{/if}
   </aside>
-
-  {#if showLocal}
-    <SongPicker last={lastSong} disabled={busy || !editable} onadd={ids => addSongs(ids)} />
-  {/if}
-
-  <section class="detail" data-part="detail" aria-label={selected?.name ?? 'Playlist'}>
-    {#if !showLocal}
-      <p class="calm">Play a backed-up playlist or copy it here to edit it.</p>
-    {:else if selected}
-      <header class="hero" style:--tile={`var(--amp-raised)`}>
-        <div class="hero-art" aria-hidden="true"><SongArt id={selected.id} title={selected.name} size={300} /></div>
-        <div class="head">
-          <h1>{selected.name}</h1>
-        </div>
-      </header>
+  {#if editing && selected}
+  <section class="detail" data-part="detail" aria-label={selected.name}>
+    <button class="back" onclick={() => { editing = adding = false; selectedId = null }}>← {crates ? 'Crates' : 'Playlists'}</button>
+    <PlaylistRow id={selected.id} name={selected.name} source="My profile" badge={crates ? 'C' : 'P'}
+      disabled={busy} empty={!details?.song_ids.length || details?.crate?.remaining === 0}
+      play={play} edit={() => { nameField = selected?.name ?? ''; dialog = 'rename' }}
+      more={listActions.filter(a => a.key !== 'play' && a.key !== 'rename')}/>
       <div class="meta">{details?.crate ? `${details.crate.remaining.toLocaleString()} of ${details.crate.total.toLocaleString()} left to play` : details ? `${details.song_ids.length.toLocaleString()} ${details.song_ids.length === 1 ? 'song' : 'songs'}` : note ? '' : 'Loading…'}</div>
       {#if kind === 'crate'}<div class="smart-how">Plays in order and marks each song played. Stops when every song has played.</div>{/if}
       <div class="actions">
         {#if visibility}<button class="ob" onclick={() => (dialog = 'visibility')}>{VIS[visibility] ?? visibility} ▾</button>{/if}
-        {#if kind !== 'smart'}<button class="ob" onclick={stationFromList}>Make station</button>{/if}
-        <button class="ob" disabled={busy || !details?.song_ids.length || details?.crate?.remaining === 0} onclick={() => play()} aria-label="Play {selected.name}">▶</button>
-        {#if canDj}<div class="wide-energy">{@render energyPicker()}</div>{/if}
-        <span class="wide-energy"><MenuButton label="Playlist options" title={selected.name} items={listActions} size={36} tone="ghost" /></span>
+        {#if editable}<button class="amp-btn primary" onclick={() => adding = !adding}>{adding ? "Close picker" : "+ Add songs"}</button>{/if}
+        {#if details}<div class="wide-energy">{@render energyPicker()}</div>{/if}
         {#if details && editable}<span class="autosave">Edits save automatically.</span>{/if}
       </div>
       {#if rows.some(row => row.missing || row.pending)}
@@ -575,17 +537,16 @@
           </ul>
         </div>
       {/if}
-      <footer class="foot">
-        <Share kind="list" id={selected.id} title={selected.name} />
-        {#if targets.length}<button class="amp-btn" onclick={() => { target = null; preview = null; dialog = 'partner' }}>Share</button>{/if}
-        {#each listActions.filter(item => ['dj','ai'].includes(item.key)) as item (item.key)}
-          <button class={['amp-btn', { primary: item.key === 'ai' }]} disabled={item.disabled} onclick={() => item.onselect()}>{item.label}</button>
-        {/each}
-      </footer>
-    {:else if status === 'ready' && visibleLists.length}
-      <p class="calm">Pick a playlist.</p>
-    {/if}
+
   </section>
+  {#if adding && editable}
+    <section class="pickerbox">
+      {#if note}<p role="status">{note}</p>{/if}
+      <div class="searchbar"><strong>Add songs to “{selected.name}”</strong><button class="amp-btn" aria-label="Close song picker" onclick={() => adding = false}>×</button></div>
+      <SongPicker last={lastSong} disabled={busy || !editable} onadd={ids => addSongs(ids)} />
+    </section>
+  {/if}
+  {/if}
 </main>
 
 <Dialog open={dialog === 'visibility'} title="Visibility" onclose={() => (dialog = null)}>
@@ -699,58 +660,24 @@
 
 <style>
   .energy { display: flex; align-items: center; gap: 8px; }
-  @media (max-width: 720px) { .wide-energy { display: none; } .energy { flex-basis: 100%; } }
+  @media (max-width: 720px) { .energy { flex-basis: 100%; } }
   /* Issue 360 Library mockup, Playlists tab. */
-  .tag { font-size: 12px; font-weight: 700; }
-  .tag.smart { color: var(--amp-info-soft, var(--amp-info)); }
-  .tag.like { color: var(--amp-danger); }
-  .hero { height: 170px; border-radius: 14px; background: linear-gradient(0deg, var(--amp-bg) 0%, color-mix(in srgb, var(--amp-bg) 20%, transparent) 55%), linear-gradient(135deg, var(--amp-accent), color-mix(in srgb, var(--amp-danger) 70%, var(--amp-accent-pink)) 70%, var(--amp-bg-deep)) !important; display: flex !important; align-items: flex-end; padding: 16px !important; box-sizing: border-box; overflow: hidden; position: relative; }
-  .hero .hero-art { position: absolute; inset: 0; opacity: .35; }
-  .hero .hero-art :global(img) { width: 100% !important; height: 100% !important; }
-  .hero .head { position: relative; }
-  .hero h1 { margin: 0; font-size: 36px !important; font-weight: 800; line-height: 1; }
   .meta { font-size: 15px; color: var(--amp-text-2); }
   .ob { height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--amp-text-2); background: transparent; color: var(--amp-text); font: inherit; font-weight: 600; cursor: pointer; }
   .autosave { margin-left: auto; color: var(--amp-text-soft); font-size: 13px; }
-  .foot :global(.amp-btn) { flex: 1; height: 44px; }
-  .screen { flex: 1 1 600px; min-width: 0; display: grid; grid-template-columns: 260px minmax(0, 1.25fr) minmax(320px, 1fr); align-items: start; gap: 20px; padding: 20px; }
-  @media (max-width: 1280px) { .screen { grid-template-columns: 240px minmax(0, 1fr); } .detail { grid-column: 1 / -1; } }
-  @media (max-width: 720px) { .screen { grid-template-columns: minmax(0, 1fr); padding: 12px; } }
-  .side-head { display: flex; align-items: center; justify-content: space-between; }
-  .phone-actions { display: none; }
-  @media (max-width: 720px) {
-    .phone-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 6px 0; }
-    .phone-actions button { flex: 1; white-space: nowrap; }
-  }
-  .plus { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--amp-border); background: none; color: var(--amp-text); font-size: 18px; cursor: pointer; }
-  .plus:hover { border-color: var(--amp-accent); color: var(--amp-accent); }
-  .people { margin-top: 10px; }
-  .backup { display: flex; gap: 10px; align-items: center; padding: 12px; border-radius: var(--amp-radius-md); background: var(--amp-panel); border: 1px solid var(--amp-line); font-size: 13px; }
-  .backup b { display: block; } .backup small { color: var(--amp-text-muted); }
-  .backup .dot { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--amp-raised); font-weight: 800; }
-  .backup.good .dot { background: color-mix(in srgb, var(--amp-ok) 22%, transparent); color: var(--amp-ok); }
-  .hero { position: relative; overflow: hidden; border-radius: var(--amp-radius-lg); min-height: 150px; display: flex; align-items: flex-end; padding: 18px; }
-  .hero-art { position: absolute; inset: 0; opacity: .35; filter: blur(2px) brightness(.6); }
-  .hero-art :global(*) { width: 100% !important; height: 100% !important; border-radius: 0; font-size: 0 !important; }
-  .hero .head { position: relative; }
-  .hero h1 { margin: 2px 0; font-size: 36px; font-weight: 800; line-height: 1.05; }
+  .screen{width:100%;min-width:0;box-sizing:border-box;padding:12px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr);align-items:start}
+  .lists[hidden]{display:none}
+  .lists{min-width:0;width:100%;max-width:980px;margin:auto}
+  .searchbar{display:flex;align-items:center;gap:10px;justify-content:space-between;overflow-wrap:anywhere}
+  .searchbar input{flex:1;min-width:0}
+  .back{align-self:flex-start;background:none;color:var(--amp-text);border:0;cursor:pointer;min-height:40px}
+  .pickerbox{grid-template-columns:minmax(0,1fr);min-width:0;display:grid;gap:12px;background:var(--amp-panel);padding:12px;border-radius:12px}
+  @media(min-width:900px){.screen.split{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+  @media(max-width:899px){.split .detail{display:none!important}.screen{padding:4px}.screen .detail{padding:10px}}
   .grip { width: 18px; color: var(--amp-text-dim); cursor: grab; text-align: center; }
   .rows li.over { box-shadow: inset 0 2px 0 var(--amp-accent); }
   .drop { padding: 18px; border: 2px dashed var(--amp-border); border-radius: var(--amp-radius-md); text-align: center; color: var(--amp-text-muted); font-size: 13px; }
   .drop.hot { border-color: var(--amp-accent); color: var(--amp-accent); }
-  .foot { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--amp-line); padding-top: 12px; }
-  .foot:empty { display: none; }
-  .lists { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-  .tools { display: flex; flex-wrap: wrap; gap: 8px; }
-  .tools :global(label) { flex: 1 1 180px; min-width: 0; }
-  ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  .lists ul > li > button {
-    width: 100%; display: flex; align-items: center; gap: 8px; padding: 11px 12px; border: 0; border-radius: var(--amp-radius);
-    background: none; color: var(--amp-text-soft); font: 600 15px var(--amp-font); text-align: left; cursor: pointer;
-  }
-  .lists ul > li > button:hover { background: var(--amp-raised-low); color: var(--amp-text); }
-  .lists ul > li > button.current { background: var(--amp-selected); color: var(--amp-text); }
-  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail { min-width: 0; background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 20px; display: flex; flex-direction: column; gap: 14px; }
   header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
   .cover { width: 88px; height: 88px; border-radius: 14px; display: grid; place-items: center; font: 800 36px var(--amp-font-display); color: var(--amp-on-accent); background: linear-gradient(135deg, var(--amp-accent), var(--amp-accent-violet)); }

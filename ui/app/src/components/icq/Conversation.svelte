@@ -6,7 +6,7 @@
     error = ''
     try {
       if (item.kind === 'book') await call('bookshelf','play',{id:item.id,from_server:true})
-      if (item.kind === 'list') await player.playList({id:item.id,as_profile:sender})
+      if (item.kind === 'list') await player.playList({id:item.id,as_profile:item.owner ?? sender})
     } catch(e) { error = errorText(e) }
   }
   import { onMount, tick } from 'svelte'

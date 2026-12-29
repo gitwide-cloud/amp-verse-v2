@@ -41,6 +41,7 @@
   let bpmOpen = $state(false)
   let bpmMin: number | null = $state(null)
   let bpmMax: number | null = $state(null)
+  let keyFilter = $state('')
   let rating = $state('any')
   let picked = $state(new Set<string>())
 
@@ -63,6 +64,7 @@
   $effect(() => { query; const t = setTimeout(load, 200); return () => clearTimeout(t) })
 
   const shown = $derived(pool.filter(r =>
+    (!keyFilter || r.key === keyFilter) &&
     (!fits || !last || (camelotFits(r.key, last.key) && bpmFits(r.bpm, last.bpm))) &&
     (!analysedOnly || r.analysis === 'done' || r.analysis === 'yours') &&
     (bpmMin == null || (r.bpm ?? 0) >= bpmMin) && (bpmMax == null || (r.bpm ?? 0) <= bpmMax) &&
@@ -70,7 +72,13 @@
   const bpmLabel = $derived(bpmMin != null || bpmMax != null ? `BPM ${bpmMin ?? '…'}–${bpmMax ?? '…'}` : 'BPM')
 
   function toggle(id: string) { const s = new Set(picked); if (s.has(id)) s.delete(id); else s.add(id); picked = s }
-  async function addPicked() { const ids = shown.filter(r => picked.has(r.id)).map(r => r.id); if (!ids.length) return; await onadd(ids); picked = new Set() }
+  const selected = $derived(shown.filter(r => picked.has(r.id)).map(r => r.id))
+  async function addPicked() {
+    const ids = selected
+    if (!ids.length) return
+    await onadd(ids)
+    picked = new Set([...picked].filter(id => !ids.includes(id)))
+  }
   function drag(e: DragEvent, r: Row) {
     const ids = picked.has(r.id) ? shown.filter(x => picked.has(x.id)).map(x => x.id) : [r.id]
     e.dataTransfer?.setData('application/x-amp-songs', JSON.stringify(ids))
@@ -83,7 +91,6 @@
 <section class="picker" aria-label="Songs to add">
   <header>
     <h2>Songs <span>· {shown.length.toLocaleString()} {shown.length === 1 ? 'song' : 'songs'}{#if total > pool.length} of {total.toLocaleString()}{/if}</span></h2>
-    <button class="amp-btn primary" disabled={disabled || !picked.size} onclick={addPicked}>+ Add selected{#if picked.size} ({picked.size}){/if}</button>
   </header>
   <SearchField bind:value={query} placeholder="Search songs to add" label="Search songs to add" />
   <div class="chips">
@@ -99,6 +106,10 @@
       {/if}
     </span>
     <button class="chip" class:on={analysedOnly} aria-pressed={analysedOnly} onclick={() => (analysedOnly = !analysedOnly)}>Analysed only</button>
+    <select class="chip" aria-label="Key" bind:value={keyFilter}>
+      <option value="">Key: any</option>
+      {#each [...new Set(pool.map(r => r.key).filter(Boolean))].sort() as key}<option value={key}>{key}</option>{/each}
+    </select>
     <select class="chip" class:on={rating !== 'any'} aria-label="Rating" bind:value={rating}>
       <option value="any">Rating: any</option><option value="all">All ages</option><option value="teen">Teen</option>
       <option value="explicit">Explicit</option><option value="adult">Adult</option><option value="unrated">Unrated</option>
@@ -126,11 +137,16 @@
       </div>
     {/each}
   </div>
+  <footer>
+    <span>{selected.length} selected</span>
+    <button class="amp-btn primary" disabled={disabled || !selected.length} onclick={addPicked}>✓ Add selected</button>
+  </footer>
 </section>
 
 <style>
-  .picker { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .picker { container-type: inline-size; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  footer {position:sticky;bottom:0;background:var(--amp-panel);padding:8px 0}
+  header,footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   h2 { margin: 0; font-size: 20px; font-weight: 800; }
   h2 span { font-size: 14px; font-weight: 500; color: var(--amp-text-muted); }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -140,8 +156,8 @@
   .bpm { position: relative; display: inline-flex; gap: 6px; align-items: center; }
   .range { display: inline-flex; gap: 6px; align-items: center; }
   .range input { width: 64px; height: 32px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--amp-border); background: var(--amp-field); color: var(--amp-text); }
-  .table { display: flex; flex-direction: column; border: 1px solid var(--amp-line); border-radius: var(--amp-radius-md); overflow: hidden; }
-  .row { display: grid; grid-template-columns: 26px minmax(120px, 1fr) 36px 34px 46px 62px 18px 32px; align-items: center; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--amp-line); font-size: 13px; }
+  .table { max-height:50dvh; display: flex; flex-direction: column; border: 1px solid var(--amp-line); border-radius: var(--amp-radius-md); overflow: hidden auto; }
+  .row { flex:none; display: grid; grid-template-columns: 26px minmax(120px, 1fr) 36px 34px 46px 62px 18px 32px; align-items: center; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--amp-line); font-size: 13px; }
   .row.head { border-top: 0; font: var(--amp-label); letter-spacing: var(--amp-label-spacing); color: var(--amp-text-dim); text-transform: uppercase; background: var(--amp-panel); }
   .row:not(.head):hover { background: var(--amp-raised-low); }
   .row.sel { background: color-mix(in srgb, var(--amp-accent) 10%, transparent); }
@@ -160,5 +176,5 @@
   .add:hover:not(:disabled) { border-color: var(--amp-accent); color: var(--amp-accent); }
   .calm { color: var(--amp-text-muted); margin: 0; }
   .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
-  @media (max-width: 720px) { .row { grid-template-columns: 30px minmax(120px, 1fr) 40px 40px 36px; } .row > :nth-child(5), .row > :nth-child(6), .row > :nth-child(7) { display: none; } }
+  @container (max-width: 480px) { .row { grid-template-columns: 26px minmax(0, 1fr) 36px 32px 32px; } .row > :nth-child(5), .row > :nth-child(6), .row > :nth-child(7) { display: none; } }
 </style>

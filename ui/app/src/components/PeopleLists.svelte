@@ -1,27 +1,32 @@
 <script lang="ts">
-  import Share from '../components/icq/Share.svelte'
+  import PlaylistRow from './library/PlaylistRow.svelte'
   import { player } from '../lib/player.svelte'
   // Playlists › People (issue 301, "AMP Verse Library mockup"): the other profiles at home and their playlists and
   // crates. Public ones can be played or copied. Unlisted ones show only their name with a Request button.
   // Private ones don't appear. Hidden on servers without profiles.
   import { onMount } from 'svelte'
   import { dj } from '../lib/dj.svelte'
-  import { Chip } from '@amp/kit'
+  import type { Snippet } from 'svelte'
   import { call, EngineError } from '../lib/engine'
 
-  interface Profile { devices?: { id: string, name: string }[], id: string, name: string, color?: string, avatar?: { kind: string, emoji?: string }, this_device?: boolean, me?: boolean, visibility?: string, can_view?: boolean, why?: string | null }
+  import type { Profile } from '../lib/profiles'
   interface Item { device?: string, id: string, name: string, kind: string, count?: number, can_copy?: boolean, requested?: string | boolean | null, visibility?: string }
 
-  let { canDj = false, onopened, location = $bindable('all'), query = '' }: { canDj?: boolean, onopened?: () => void, location?: string, query?: string } = $props()
+  let { children, crates, localIds, canDj = false, oncopy, query = '' }: { children: Snippet, crates: boolean, localIds: string[], canDj?: boolean, oncopy?: () => void, query?: string } = $props()
+  let location = $state('all')
   let own: Profile | undefined = $state()
   let serverName = $state('Server backups')
   let open = $state<Profile | null>(null)
   let items: Item[] = $state([])
   let ticket = 0
-  const backups = $derived(location !== 'all' && location !== 'local')
-  const visible = $derived((backups || (own && open?.id === own.id)) ? items.filter(i =>
-    (location === 'all' || location === 'server' || i.device === location) && i.name.toLowerCase().includes(query.trim().toLowerCase())
-  ) : items)
+  const other = $derived(!!open && open.id !== own?.id)
+  const local = $derived(!other && (location === 'all' || location === 'local'))
+  const localKeys = $derived(new Set(localIds))
+  const thisDevice = $derived(own?.devices?.find(d => d.this)?.id)
+  const visible = $derived(location === 'local' ? [] : items.filter(i =>
+    (i.kind === 'crate') === crates && (location === 'all' || location === 'server' || i.device === location) &&
+    i.name.toLowerCase().includes(query.trim().toLowerCase()) &&
+    !(local && (localKeys.has(i.id) || (thisDevice && i.id.startsWith(thisDevice + ':') && localKeys.has(i.id.slice(thisDevice.length + 1)))))))
   let msg = $state('')
   const say = (t: string) => { msg = t; setTimeout(() => { if (msg === t) msg = '' }, 6000) }
 
@@ -43,7 +48,8 @@
         open = null
         items = []
         serverName = 'Server backups'
-        if (own && location !== 'local') void show(own)
+        location = 'all'; loading = false; note = ''
+        if (own) void show(own)
         if (own) void call<{ name?: string, paired?: boolean }>('server', 'remote_status')
           .then(s => { if (s?.paired && s.name) serverName = s.name }).catch(() => {})
       } else if (open && !loading && !snapshot.error) void show(open, true)
@@ -55,15 +61,9 @@
   const unlisted = (i: Item) => i.can_copy === undefined && i.requested !== undefined
   const requested = (i: Item) => i.requested === true || i.requested === 'pending'
 
-  function choose(value: string) {
-    location = value
-    ticket++
-    open = null
-    if (value !== 'local' && own) void show(own)
-  }
   async function show(p: Profile, refresh = false) {
     const current = ++ticket
-    if (!refresh && open?.id === p.id) { open = null; return }
+    if (!refresh) location = 'all'
     if (!refresh) { items = []; added = new Set() }
     open = p; note = ''; loading = true
     try {
@@ -85,7 +85,7 @@
       } else note = 'Could not refresh lists. ' + (e as Error).message
     }
     loading = false
-    onopened?.()
+
   }
   async function request(i: Item) {
     if (!open) return
@@ -111,7 +111,7 @@
   async function copy(i: Item) {
     if (!open) return
     busy = i.id
-    try { await call('playlists', 'copy', { id: i.id, from_profile: open.id }); say(`Copied ${i.name} to your playlists.`) }
+    try { await call('playlists', 'copy', { id: i.id, from_profile: open.id }); oncopy?.(); say(`Copied ${i.name} to your playlists.`) }
     catch (e) { say(e instanceof EngineError && ['not_implemented', 'not_found', 'bad_params'].includes(e.code) ? 'Copying arrives with the next server update.' : (e as Error).message) }
     busy = null
   }
@@ -129,77 +129,55 @@
 </script>
 
 {#if $roster.error && !$roster.missing}<button class="amp-btn small" onclick={() => refreshProfiles(true)}>Retry profiles</button>{/if}
-{#if own}
-  <div class="row" role="group" aria-label="Playlist location">
-    <Chip selected={location === 'all'} onclick={() => choose('all')}>All devices</Chip>
-    <Chip selected={location === 'local'} onclick={() => choose('local')}>This device</Chip>
-    <Chip selected={location === 'server'} onclick={() => choose('server')}>{serverName}</Chip>
-    {#each own.devices ?? [] as d (d.id)}
-      <Chip selected={location === d.id} onclick={() => choose(d.id)}>{d.name}</Chip>
+<div class="filters">
+  <select class="amp-field" aria-label="Device" bind:value={location}>
+    <option value="all">All devices</option>
+    {#if !other}<option value="local">This device</option>{#if own}<option value="server">{serverName}</option>{/if}{/if}
+    {#each open?.devices?.filter(d => !d.this) ?? [] as d (d.id)}<option value={d.id}>{d.name}</option>{/each}
+  </select>
+  {#if own && people.length}
+    <div class="switch">
+      <button aria-pressed={!other} onclick={() => own && other && show(own)}>My profile</button>
+      <button aria-pressed={other} onclick={() => !other && show(people[0])}>Other profiles</button>
+    </div>
+  {/if}
+</div>
+{#if other}
+  <div class="profiles">
+    {#each people as p (p.id)}
+      <button aria-pressed={open?.id === p.id} onclick={() => show(p)}>
+        <span style:background={p.color}>{letter(p)}</span>{p.name}
+      </button>
     {/each}
   </div>
 {/if}
-{#if (location === 'all' && (people.length || own)) || backups}
-  <section class="people" aria-label={backups ? 'Playlist backups' : 'People'}>
-    {#if !backups}
-    <h2 id="people-h">People</h2>
-    <div class="row">
-      {#if own}
-        {@const profile = own}
-        <button class="who" class:on={open?.id === profile.id} aria-expanded={open?.id === profile.id} onclick={() => show(profile)}>My backups</button>
-      {/if}
-      {#each people as p (p.id)}
-        <button class="who" class:on={open?.id === p.id} aria-expanded={open?.id === p.id} onclick={() => show(p)}>
-          <span class="ava" style:background={p.color}>{letter(p)}</span><span class="nm">{p.name}</span>
-        </button>
-      {/each}
-    </div>
-    {/if}
-    {#if open}
-      <div class="theirs" aria-live="polite">
-        <div class="head">{open.name}'s lists{open.why === 'parent' ? " · you're a parent" : ''}</div>
-        {#if loading && !items.length}<p class="dim">Loading…</p>
-        {:else if note}<p class="dim">{note}</p>
-        {:else if !visible.length}<p class="dim">{backups ? 'No matching backed-up playlists.' : 'Nothing shared yet.'}</p>{/if}
-        <ul>
-          {#each visible as i (i.kind + i.id)}
-            <li>
-              {#if added.has(i.id)}<b>New</b>{/if}{#if unlisted(i)}
-                <span class="mark u" aria-label="Unlisted">U</span><span class="nm">{i.name}</span>
-                {#if requested(i)}<span class="dim">Requested</span>
-                {:else}<button class="amp-btn small warn" disabled={busy === i.id} onclick={() => request(i)}>Request</button>{/if}
-              {:else}
-                <span class="mark p" aria-hidden="true">{i.kind === 'crate' ? 'C' : 'P'}</span><span class="nm">{i.name}{#if i.count != null}<span class="dim"> · {i.count}</span>{/if}</span>
-                {#if open?.id === own?.id}<Share kind="list" id={i.id} title={i.name} />{/if}
-                {#each sharedActions(i) as item (item.key)}
-                  <button class="amp-btn small" disabled={item.disabled} onclick={() => item.onselect()}>{item.label}</button>
-                {/each}
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      </div>
-    {/if}
-    {#if msg}<p class="dim" role="status">{msg}</p>{/if}
-  </section>
+<strong>{other ? open?.name + '’s' : 'My'} {crates ? 'crates' : 'playlists'} · {(local ? localIds.length : 0) + visible.length}</strong>
+{#if local}{@render children()}{/if}
+{#if open && location !== 'local'}
+  {@const profile = open}
+  {#each visible as i (i.kind + i.id)}
+    <PlaylistRow id={i.id} name={i.name} owner={profile.id} mine={!other} fresh={added.has(i.id)}
+      source={profile.name + ' · ' + (unlisted(i) ? 'Unlisted' : profile.devices?.find(d => d.id === i.device)?.name ?? serverName)}
+      badge={crates ? 'C' : 'P'} locked={unlisted(i)} pending={requested(i)} request={() => request(i)}
+      play={() => play(i)} edit={() => copy(i)} disabled={!!busy} empty={i.count === 0}
+      more={sharedActions(i).filter(a => a.key !== 'copy' && a.key !== 'play')}/>
+  {/each}
+  {#if note}<p role="status">{note}</p>
+  {:else if loading && !items.length}<p role="status">Loading shared lists…</p>
+  {/if}
 {/if}
-
+{#if !loading && !note && !visible.length && (!local || !localIds.length)}<p>No matching lists.</p>{/if}
+{#if msg}<p role="status">{msg}</p>{/if}
 <style>
-  .people { display: flex; flex-direction: column; gap: 8px; }
-  h2 { margin: 0; font-size: 13px; letter-spacing: .4px; text-transform: uppercase; color: var(--amp-text-dim); }
-  .row[role="group"] { flex-wrap: wrap; }
-  .row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 2px; }
-  .who { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 56px; padding: 4px; border: 0; border-radius: var(--amp-radius); background: transparent; color: inherit; font: inherit; cursor: pointer; }
-  .who.on { background: var(--amp-selected); }
-  .ava { width: 40px; height: 40px; border-radius: 50%; background: var(--amp-accent); color: var(--amp-on-accent); display: grid; place-items: center; font-weight: 800; }
-  .nm { font-size: 12.5px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .theirs { border: 1px solid var(--amp-line); border-radius: var(--amp-radius); padding: 10px; display: flex; flex-direction: column; gap: 6px; }
-  .head { font-weight: 700; font-size: 13.5px; }
-  ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-  li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  li .nm { flex: 1 1 90px; font-size: 14px; }
-  .mark { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 1.5px solid currentColor; display: grid; place-items: center; font-size: 11px; font-weight: 800; }
-  .mark.u { color: var(--amp-warn); } .mark.p { color: var(--amp-ok); }
-  .dim { color: var(--amp-text-dim); font-size: 12.5px; margin: 0; }
-  .warn { border-color: var(--amp-warn); color: var(--amp-warn-soft); }
+  .filters,.switch,.profiles{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .filters{justify-content:space-between;margin:12px 0}
+  select.amp-field{width:auto;max-width:40%;font-size:13px}
+  .switch{border:1px solid var(--amp-line);border-radius:24px;padding:2px}
+  button{border:0;color:var(--amp-text);background:none;padding:8px;min-height:36px;border-radius:20px;font-weight:600;cursor:pointer}
+  .switch [aria-pressed=true]{background:var(--amp-accent);color:var(--amp-bg)}
+  .profiles{overflow-x:auto;flex-wrap:nowrap;margin-bottom:12px}
+  .profiles button{min-width:74px;overflow-wrap:anywhere}
+  .profiles span{display:grid;place-items:center;margin:0 auto 6px;border-radius:50%;width:46px;height:46px;color:var(--amp-bg);background:var(--amp-accent);font-size:20px}
+  .profiles [aria-pressed=true] span{outline:2px solid var(--amp-accent);outline-offset:3px}
+  strong{display:block;border-bottom:1px solid var(--amp-line);padding:10px 0}
 </style>
