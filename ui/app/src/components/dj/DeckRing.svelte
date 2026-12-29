@@ -44,6 +44,20 @@
     turn = 0
     return () => { if (id) finish?.() }
   })
+  function nudge(e: KeyboardEvent) {
+    const song = songId
+    if (!song || held) return
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1
+      : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0
+    if (!step) return
+    e.preventDefault()
+    const delta = step * 0.1
+    turn += delta * 2 * Math.PI / 1.8
+    pending = pending.then(async () => {
+      await call('dj', 'scratch', { deck, song, delta, release: false })
+      await call('dj', 'scratch', { deck, song, delta: 0, release: true })
+    }).catch(() => {})
+  }
   function grab(e: PointerEvent) {
     const song = songId
     if (!song || held || e.button !== 0) return
@@ -95,7 +109,10 @@
   }
 </script>
 
-<div data-part="jog" class="ring" class:small={size < 160} class:playing={s?.playing} style:--c="var(--amp-deck-{deck})" style:--on="var(--amp-on-deck-{deck})" style:--size="{size}px" class:held class:loaded={!!songId} onpointerdown={grab}>
+<div data-part="jog" class={['ring', { small: size < 160, playing: s?.playing, held, loaded: !!songId }]}
+  role="slider" aria-label="{badge} vinyl" aria-valuemin={0} aria-valuemax={dur}
+  aria-valuenow={at * dur} aria-valuetext={left} aria-disabled={!songId} tabindex={songId ? 0 : -1}
+  onkeydown={nudge} style:--c="var(--amp-deck-{deck})" style:--on="var(--amp-on-deck-{deck})" style:--size="{size}px" onpointerdown={grab}>
   {#key songId}
   <div class="vinyl" style:background={ring} style:rotate="{turn}rad">
     {#if art}<span class="cover" style:background-image="url({art})"></span>{:else}<span class="cover blank"></span>{/if}
@@ -114,6 +131,7 @@
   .ring { position: relative; width: var(--size); height: var(--size); border-radius: 50%; flex: none; transition: box-shadow 300ms; }
   .ring.playing { box-shadow: 0 0 calc(var(--size) / 4) color-mix(in srgb, var(--c) 28%, transparent); }
   .face { position: absolute; inset: calc(var(--size) * .056); border-radius: 50%; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; padding-bottom: calc(var(--size) * .136); box-sizing: border-box; }
+  .loaded:focus-visible { outline: 2px solid var(--c); outline-offset: 3px; }
   .loaded { touch-action: none; user-select: none; cursor: grab; }
   .held { cursor: grabbing; }
   .vinyl { position: absolute; inset: 0; border-radius: 50%; }
