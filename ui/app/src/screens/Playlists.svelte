@@ -10,6 +10,7 @@
   import { editSongItems, edits } from '../components/EditSong.svelte'
   import SmartEditor, { type Smart } from '../components/SmartEditor.svelte'
   import { librarySongs, markSeen, newSongIds, scoreSuggestions } from '../lib/suggest'
+  import CrateSources from '../components/CrateSources.svelte'
   import CrateSettings, { type AutoReset } from '../components/CrateSettings.svelte'
   import PeopleLists from '../components/PeopleLists.svelte'
   import SongPicker from '../components/library/SongPicker.svelte'
@@ -22,7 +23,7 @@
   interface Options { shuffle: boolean, repeat: Repeat, energy_style?: Energy }
   interface CrateInfo { entries: { type: 'Song' | 'Playlist', id: string, name?: string }[], played: Record<string, number>, play_limit: number, auto_reset: AutoReset, remaining: number, total: number }
   const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
-  interface Details { station?: Smart['station'], songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
+  interface Details { generated_at?:number|null, generation_pending?:boolean, source_folders?:string[], station?: Smart['station'], songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
 
   import PlaylistRow from '../components/library/PlaylistRow.svelte'
   let editing = $state(false), adding = $state(false)
@@ -33,6 +34,15 @@
   let retry: ReturnType<typeof setTimeout>
   onMount(() => {
     let first = true
+    const crateLink = '#/library/crates/'
+    if (crates && location.hash.startsWith(crateLink)) {
+      const id = location.hash.slice(crateLink.length)
+      if (/^crate%3A[\w-]+$/i.test(id)) {
+        selectedId = decodeURIComponent(id)
+        editing = true
+        history.replaceState(history.state, '', '#/library/crates')
+      }
+    }
     const stop = libraryPreview.subscribe(data => {
       if (first) { first = false; return }
       if (!data.lists && !data.songs) { lists = []; selectedId = null; added = new Set(); void loadLists() }
@@ -246,7 +256,9 @@
   })
   const editable = $derived(!!selected && kind !== 'smart')
   const addSongs = (ids: string[]) => selected && editable ? act(async () => {
-    await call('playlists', 'add', { id: selected.id, song_ids: ids })
+    const id = selected.id
+    await call('playlists', 'add', { id, song_ids: ids })
+    if (crates && selectedId === id) await loadDetails(id)
     note = ids.length === 1 ? 'Added 1 song.' : `Added ${ids.length} songs.`
   }) : undefined
   let dragFrom: number | null = $state(null)
@@ -256,6 +268,7 @@
     e.preventDefault(); dropAt = null; dropping = false
     const songs = e.dataTransfer?.getData('application/x-amp-songs')
     if (songs) { void addSongs(JSON.parse(songs)); return }
+    if (!canReplace) return
     const from = dragFrom; dragFrom = null
     if (from == null || from === to || !selected) return
     void act(() => call('playlists', 'move', { id: selected.id, from, to }))
@@ -277,11 +290,36 @@
   async function createCrate() {
     const name = nameField.trim(); if (!name) return
     await act(async () => {
-      try { const r = await call<{ id: string }>('playlists', 'create_crate', { name }); query = ''; editing = true; adding = false; selectedId = r.id; dialog = null; await loadLists() }
+      try {
+        const r = await call<{ id: string }>('playlists', 'create_crate', { name })
+        dialog = null
+        if (!crates) {
+          location.hash = '#/library/crates/' + encodeURIComponent(r.id)
+          return
+        }
+        query = ''; editing = true; adding = false; selectedId = r.id
+        await loadLists()
+      }
       catch (e) { if (/unknown|method/i.test((e as Error).message)) throw new Error('Crates come with the next Playlists update.'); throw e }
     })
   }
-  const addList = (playlist_id: string) => selected && act(async () => { await call('playlists', 'crate_add_playlist', { id: selected.id, playlist_id }); dialog = null }, 'Added.')
+  const generated = $derived(details?.generated_at != null)
+  const hasSources = $derived(!!(details?.crate?.entries.length || details?.source_folders?.length))
+  let generating = $state(false)
+  async function generateCrate() {
+    if (!selected || !details?.crate || busy) return
+    const id = selected.id
+    const updating = generated
+    generating = true
+    try {
+      await act(async () => {
+        const result = await call<{total:number}>('playlists','crate_generate',{id})
+        if (selectedId !== id) return
+        await loadDetails(id)
+        if (selectedId === id && !note) note = (updating ? 'Updated' : 'Generated') + ' · ' + result.total.toLocaleString() + (result.total === 1 ? ' song' : ' songs')
+      })
+    } finally { generating = false }
+  }
   const resetPlays = () => selected && act(() => call('playlists', 'crate_reset', { id: selected.id }), 'Plays reset. Every song can play again.')
   function stationFromList() {
     if (!selected || kind === 'smart') return
@@ -424,18 +462,18 @@
     sources: kind === 'crate' ? () => { dialog = 'addlist' } : details ? editSmart : undefined,
     reset: resetPlays,
     settings: () => { dialog = 'crateset' },
-    update: smartUpdate,
+    update: kind !== 'crate' ? smartUpdate : (generated || hasSources) ? generateCrate : undefined,
     rules: editSmart,
     rename: () => { nameField = selected?.name ?? ''; dialog = 'rename' },
     remove: () => { dialog = 'delete' },
-  }, { busy, playable: !!details?.song_ids.length && details.crate?.remaining !== 0, pinned: offlineDj?.offline }))
+  }, { busy, generated, playable: !!details?.song_ids.length && details.crate?.remaining !== 0, pinned: offlineDj?.offline }))
   let picking = $state<{list:string, index:number, song:typeof rows[number]} | null>(null)
   // A crate can expand one playlist into many rows. Only direct song entries
   // can safely use the displayed row index as a replace_song position.
   function directSongSlots(list: Details | null): boolean {
     if (!list) return false
-    return !list.crate || (list.crate.entries.length === list.song_ids.length &&
-      list.crate.entries.every(entry => entry.type === 'Song'))
+    return !list.crate || (list.generated_at == null && !list.source_folders?.length && list.crate.entries.length === list.song_ids.length &&
+      list.crate.entries.every((entry,i) => entry.type === 'Song' && entry.id === list.song_ids[i]))
   }
   const canReplace = $derived(editable && directSongSlots(details))
   function chooseVersion(song_id:string) {
@@ -452,7 +490,7 @@
       ? call('playlists', 'play', { id: selected!.id, start_song: details!.song_ids[i] })
       : player.playSongs(details!.song_ids, i)) },
     { label: 'Play next', onselect: () => act(() => call('player', 'enqueue', { ids: [details!.song_ids[i]], position: 'next' })) },
-    ...(kind === 'smart' ? [] : [
+    ...(!canReplace ? [] : [
       { label: 'Move up', divider: true, onselect: () => i > 0 && act(() => call('playlists', 'move', { id: selected!.id, from: i, to: i - 1 })) },
       { label: 'Move down', onselect: () => i < rows.length - 1 && act(() => call('playlists', 'move', { id: selected!.id, from: i, to: i + 1 })) },
       { label: kind === 'crate' ? 'Remove from crate' : 'Remove from playlist', danger: true, divider: true, onselect: () => act(() => call('playlists', 'remove', { id: selected!.id, positions: [i] })) },
@@ -494,12 +532,26 @@
       play={play} edit={() => { nameField = selected?.name ?? ''; dialog = 'rename' }}
       more={listActions.filter(a => a.key !== 'play' && a.key !== 'rename')}/>
       <div class="meta">{details?.crate ? `${details.crate.remaining.toLocaleString()} of ${details.crate.total.toLocaleString()} left to play` : details ? `${details.song_ids.length.toLocaleString()} ${details.song_ids.length === 1 ? 'song' : 'songs'}` : note ? '' : 'Loading…'}</div>
-      {#if kind === 'crate'}<div class="smart-how">Plays in order and marks each song played. Stops when every song has played.</div>{/if}
+      {#if kind === 'crate'}
+        <div class="smart-how" role="status">
+          {#if generating}Building the crate from its sources…
+          {:else if details?.generation_pending}Sources changed. Update to refresh the playable songs.
+          {:else if details?.generated_at}Last generated {new Date(details.generated_at * 1000).toLocaleString()}. Update to check for new music.
+          {:else if hasSources}Preview · Generate to save this selection.
+          {:else if details}Choose files, folders, playlists or stations to build the crate.{/if}
+        </div>
+      {/if}
       <div class="actions">
         {#if visibility}<button class="ob" onclick={() => (dialog = 'visibility')}>{VIS[visibility] ?? visibility} ▾</button>{/if}
-        {#if editable}<button class="amp-btn primary" onclick={() => adding = !adding}>{adding ? "Close picker" : "+ Add songs"}</button>{/if}
+        {#if kind === 'crate'}
+          <button class="amp-btn" disabled={busy || !details?.crate} onclick={() => dialog = 'addlist'}>Sources</button>
+          <button class="amp-btn primary" disabled={busy || !details?.crate || (!generated && !hasSources)} onclick={generateCrate}>
+            {generated ? 'Update' : 'Generate'}
+          </button>
+        {/if}
+        {#if editable}<button class="amp-btn" class:primary={kind !== 'crate'} onclick={() => adding = !adding}>{adding ? "Close picker" : "+ Add songs"}</button>{/if}
         {#if details}<div class="wide-energy">{@render energyPicker()}</div>{/if}
-        {#if details && editable}<span class="autosave">Edits save automatically.</span>{/if}
+        {#if details && editable && !crates}<span class="autosave">Edits save automatically.</span>{/if}
       </div>
       {#if rows.some(row => row.missing || row.pending)}
         <button class="amp-btn small" disabled={matching} onclick={matchRows}>{matching ? 'Checking catalog…' : 'Refresh track details'}</button>
@@ -524,10 +576,10 @@
         {#each rows as r, i (i + r.id)}
           {@const plays = details?.crate?.played[r.id] ?? 0}
           <li class:missing={r.missing} class:played={details?.crate && plays >= details.crate.play_limit} class:over={dropAt === i}
-            draggable={editable} ondragstart={e => { dragFrom = i; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', r.title) } }}
-            ondragover={e => { if (editable) { e.preventDefault(); dropAt = i } }} ondragleave={() => { if (dropAt === i) dropAt = null }}
+            draggable={canReplace} ondragstart={e => { dragFrom = i; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', r.title) } }}
+            ondragover={e => { if (canReplace) { e.preventDefault(); dropAt = i } }} ondragleave={() => { if (dropAt === i) dropAt = null }}
             ondrop={e => rowDrop(e, i)} ondragend={() => { dragFrom = null; dropAt = null }}>
-            {#if editable}<span class="grip" aria-hidden="true">⠿</span>{:else}<span class="n">{i + 1}</span>{/if}
+            {#if canReplace}<span class="grip" aria-hidden="true">⠿</span>{:else}<span class="n">{i + 1}</span>{/if}
             <SongArt id={r.id} title={r.title} size={38} />
             {#if selected && canReplace && !r.missing && !r.pending}
               <button class="t version" disabled={busy} aria-label="Choose a version of {r.title}" onclick={() => picking = {list:selected!.id,index:i,song:r}}><span class="title">{r.title}</span><span class="artist">{r.artist} · Versions ›</span></button>
@@ -566,8 +618,8 @@
   {#if adding && editable}
     <section class="pickerbox">
       {#if note}<p role="status">{note}</p>{/if}
-      <div class="searchbar"><strong>Add songs to “{selected.name}”</strong><button class="amp-btn" aria-label="Close song picker" onclick={() => adding = false}>×</button></div>
-      <SongPicker last={lastSong} disabled={busy || !editable} onadd={ids => addSongs(ids)} />
+      <div class="searchbar"><strong>{crates ? "Add library files" : "Add songs"} to “{selected.name}”</strong><button class="amp-btn" aria-label="Close song picker" onclick={() => adding = false}>×</button></div>
+      <SongPicker files={crates} last={lastSong} disabled={busy || !editable} onadd={ids => addSongs(ids)} />
     </section>
   {/if}
   {/if}
@@ -602,7 +654,7 @@
   <label class="amp-help" for="pl-name">Name</label>
   <input id="pl-name" class="amp-field" bind:value={nameField} maxlength="120"
     onkeydown={e => e.key === 'Enter' && (dialog === 'new' ? create() : dialog === 'crate' ? createCrate() : rename())} />
-  {#if dialog === 'crate'}<p class="amp-help">A crate holds songs and whole playlists. It plays them in order, marks each one played, and stops when they've all played.</p>{/if}
+  {#if dialog === 'crate'}<p class="amp-help">Choose files, folders, playlists and stations, then generate a crate. It tracks plays and stops when all songs have played.</p>{/if}
   {#if note && dialog}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}
     <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
@@ -613,32 +665,15 @@
 <SmartEditor open={smartOpen} initial={smartEdit?.value ?? null} editId={smartEdit?.id ?? null} {lists}
   onclose={() => { smartOpen = false; smartEdit = null }} onsaved={smartSaved} />
 
-<Dialog open={dialog === 'addlist'} title="Crate sources" onclose={() => (dialog = null)}>
-  {#if details?.crate?.entries?.some(e => e.type === 'Playlist')}
-    <ul class="pick">
-      {#each details.crate.entries as entry, index}
-        {#if entry.type === 'Playlist'}
-          <li>{lists.find(l => l.id === entry.id)?.name ?? entry.name ?? 'Unavailable'}
-            <button class="amp-btn small" disabled={busy} onclick={() => act(async () => {
-              if (!selected) return
-              await call('playlists', 'remove', { id: selected.id, positions: [index] })
-              dialog = null
-            })}>Remove from crate</button>
-          </li>
-        {/if}
-      {/each}
-    </ul>
-  {/if}
-  <h3>Add a source</h3>
-  <p class="amp-help">The crate plays the playlist's songs in order. Songs added to that playlist later are in the crate too.</p>
-  <ul class="pick">
-    {#each lists.filter(l => kindOf(l) !== 'crate') as l (l.id)}
-      <li><button class="amp-btn" disabled={busy} onclick={() => addList(l.id)}>{l.name}{#if kindOf(l) === 'smart'} · Station{/if}</button></li>
-    {:else}<li class="amp-help">No playlists yet.</li>{/each}
-  </ul>
-  {#if note}<p class="amp-error">{note}</p>{/if}
-  {#snippet actions()}<button class="amp-btn" onclick={() => (dialog = null)}>Done</button>{/snippet}
-</Dialog>
+{#if dialog === 'addlist' && selected && kind === 'crate'}
+  {@const id = selected.id}
+  {#key id}
+    <CrateSources {id} entries={details?.crate?.entries} folders={details?.source_folders ?? []}
+      pending={!!details?.generation_pending} {generated} error={note} refresh={async () => { if (selectedId === id) await loadDetails(id) }}
+      onfiles={() => { dialog = null; editing = true; adding = true }}
+      onclose={() => { dialog = null; editing = true }} />
+  {/key}
+{/if}
 
 {#if selected && kind === 'crate'}
   <CrateSettings open={dialog === 'crateset'} id={selected.id} limit={details?.crate?.play_limit ?? 1} reset={details?.crate?.auto_reset ?? 'Off'}
@@ -715,8 +750,6 @@
   .opt.on { border-color: var(--amp-accent); color: var(--amp-text); }
   .rows li.played .title, .rows li.played .artist { color: var(--amp-text-dim); }
   .plays { font-size: 12px; color: var(--amp-text-muted); white-space: nowrap; }
-  .pick { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; }
-  .pick button { width: 100%; text-align: left; }
   .banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: var(--amp-radius); background: var(--amp-raised-low); border: 1px solid var(--amp-accent); }
   .sugg { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
   .sugg ul { list-style: none; margin: 0; padding: 0; }

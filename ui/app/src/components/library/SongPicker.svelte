@@ -10,9 +10,9 @@
   import RatingChip from './RatingChip.svelte'
   import SongArt from './SongArt.svelte'
 
-  type Row = SongRow & { rating?: string }
-  let { last = null, disabled = false, onadd }: {
-    last?: { bpm: number | null, key: string | null } | null, disabled?: boolean, onadd: (ids: string[]) => Promise<void> | void,
+  type Row = SongRow & { rating?: string, filename?:string }
+  let { files = false, last = null, disabled = false, onadd }: {
+    files?: boolean, last?: { bpm: number | null, key: string | null } | null, disabled?: boolean, onadd: (ids: string[]) => Promise<void> | void,
   } = $props()
 
   let query = $state('')
@@ -52,7 +52,7 @@
     try {
       const page = await call<{ songs: Record<string, unknown>[], total: number }>('library', 'songs', { query: query.trim() || undefined, offset: 0, limit: 400 })
       if (request !== version || search !== query.trim()) return
-      pool = page.songs.map(s => ({ ...toRow(s), rating: typeof s.rating === 'string' ? s.rating : undefined }))
+      pool = page.songs.map(s => ({ ...toRow(s), filename:typeof s.path === 'string' ? s.path.split(/[\\/]/).pop() : undefined, rating: typeof s.rating === 'string' ? s.rating : undefined }))
       total = page.total; phase = 'ready'
       if (!search) libraryPreview.update(data => ({ ...data, songs: pool, total }))
     } catch (e) {
@@ -127,7 +127,7 @@
     {#each shown as r (r.id)}
       <div class="row" role="row" class:sel={picked.has(r.id)} draggable="true" ondragstart={e => drag(e, r)}>
         <span role="cell" class="ck"><input type="checkbox" aria-label="Select {r.title}" checked={picked.has(r.id)} onchange={() => toggle(r.id)} /></span>
-        <span role="cell" class="track"><SongArt id={r.id} title={r.title} art={r.art} size={40} /><span class="t"><b>{r.title}</b><small>{r.artist}</small></span></span>
+        <span role="cell" class="track"><SongArt id={r.id} title={r.title} art={r.art} size={40} /><span class="t"><b>{r.title}</b><small>{files && r.filename ? r.filename : r.artist}</small></span></span>
         <span role="cell" class="num">{r.bpm ? Math.round(r.bpm) : '–'}</span>
         <span role="cell" class="num">{r.key ?? '–'}</span>
         <span role="cell"><Energy5 value={r.energy} /></span>

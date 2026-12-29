@@ -4,7 +4,7 @@ type Kind = 'playlist' | 'smart' | 'crate'
 type Action = 'play' | 'offline' | 'pin' | 'dj' | 'ai' | 'lab' | 'partner' | 'visibility' | 'station' | 'sources' | 'reset' | 'settings' | 'update' | 'rules' | 'rename' | 'remove' | 'copy'
 type Handlers = Partial<Record<Action, () => void>>
 
-export function listMenu(kind: Kind, handlers: Handlers, state: { busy: boolean, playable?: boolean, pinned?: boolean }) {
+export function listMenu(kind: Kind, handlers: Handlers, state: { busy: boolean, playable?: boolean, pinned?: boolean, generated?: boolean }) {
   const items: (MenuItem & { key: Action, onselect: () => void })[] = []
   function add(key: Action, label: string, extra: MenuItemExtras = {}) {
     const onselect = handlers[key]
@@ -22,6 +22,7 @@ export function listMenu(kind: Kind, handlers: Handlers, state: { busy: boolean,
   if (kind !== 'smart') add('station', 'Make station')
   if (kind !== 'playlist') add('sources', 'Sources…', { divider: true })
   if (kind === 'crate') {
+    add('update', state.generated ? 'Update' : 'Generate')
     add('reset', 'Reset plays')
     add('settings', 'Crate settings…')
   }
