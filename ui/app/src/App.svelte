@@ -66,7 +66,17 @@
     id: 'addon', key: m.id, href: `#/addon/${m.id}`, name: m.name, title: m.title.length > 12 ? 'ADD-ON' : m.title,
     waiting: `${m.name} is installed and running. It doesn't have a screen in this version of AMP Verse yet.`,
   })))
+  import { MediaQuery } from 'svelte/reactivity'
+  const phone = new MediaQuery('(max-width: 720px)')
+  const hasBar = $derived(route !== 'music' && route !== 'dj')
+  const mobileChat = $derived(phone.current && route === 'icq' && canChat)
+  let barVisible = $state(true)
   let icqPlayerOpen = $state(false)
+  const barOpen = $derived(mobileChat ? icqPlayerOpen : barVisible)
+  function toggleBar() {
+    if (mobileChat) icqPlayerOpen = !icqPlayerOpen
+    else barVisible = !barVisible
+  }
   $effect(() => { if (route !== 'icq') icqPlayerOpen = false })
   const canChat = $derived(installed.engines.has('server') &&
     (installed.edition === 'server' || installed.list.some(m => m.id === 'remote' && m.state === 'running')))
@@ -153,7 +163,17 @@
   </a>
 {/snippet}
 
-<div class:icqPlayerOpen class={['app', { messenger: route === 'icq' && canChat, 'no-bar': route === 'music' || route === 'dj' }]} data-part="app">
+{#snippet barToggle()}
+  {#if hasBar}
+    <button class="player-toggle" class:playing={player.status === 'playing'}
+      aria-label={barOpen ? 'Hide player' : 'Show player'} aria-expanded={barOpen}
+      title={barOpen ? 'Hide player' : 'Show player'} onclick={toggleBar}>
+      <span></span><span></span><span></span><span></span>
+    </button>
+  {/if}
+{/snippet}
+
+<div class:barOpen class={['app', { messenger: route === 'icq' && canChat, 'no-bar': !hasBar || (!barOpen && !mobileChat) }]} data-part="app">
   <div class="shell">
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
@@ -161,13 +181,7 @@
         <svg class="chevron" class:open={menuOpen} viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
       <span class="here"><MeBadge size={34} /></span>
-      {#if route === 'icq' && canChat}
-        <button class="icq-player" class:playing={player.status === 'playing'}
-          aria-label={icqPlayerOpen ? 'Hide player' : 'Show player'} aria-expanded={icqPlayerOpen}
-          onclick={() => icqPlayerOpen = !icqPlayerOpen}>
-          <span></span><span></span><span></span><span></span>
-        </button>
-      {/if}
+      {@render barToggle()}
       <CastButton />
     </header>
     {#if menuOpen}<button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (menuOpen = false)}></button>{/if}
@@ -199,7 +213,12 @@
 
     <div class="main">
     <!-- Desktop: a slim strip so the Cast icon sits top right without covering a screen's own buttons. -->
-    {#if installed.has('cast')}<div class="corner"><CastButton /></div>{/if}
+    {#if hasBar || installed.has('cast')}
+      <div class="corner">
+        {@render barToggle()}
+        {#if installed.has('cast')}<CastButton />{/if}
+      </div>
+    {/if}
     <Stage scene={route === 'addon' ? `addon:${addon}` : route}>
       {#if route === 'music'}
         <Music {tab} onstats={s => (waiting = s.waiting || null)} />
@@ -231,7 +250,7 @@
     </Stage>
     </div>
   </div>
-  {#if route !== 'music' && route !== 'dj'}<PlayerBar />{/if}
+  {#if hasBar}<PlayerBar />{/if}
 <OpenedFile />
 <EditSong />
 <StationDialog />
@@ -264,22 +283,22 @@
   }
   @media (max-width: 720px) {
     .app.messenger { padding-bottom: calc(60px + var(--amp-safe-bottom)); }
-    .messenger:not(.icqPlayerOpen) > :global([data-part="player-bar"]) { display: none; }
     .messenger > :global([data-part="player-bar"]) { --amp-safe-bottom: 0px; position: relative; flex: none; }
     .messenger > :global([data-part="player-bar"] .right) { display:none }
     .messenger .topbar { flex: none; gap: 4px; }
-    .icq-player { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; gap: 3px; background: transparent; border: 0; border-radius: 10px; color: var(--amp-text-soft); }
-    .icq-player[aria-expanded=true], .icq-player.playing { color: var(--amp-accent); }
-    .icq-player[aria-expanded=true] { background: var(--amp-raised); }
-    .icq-player span { width: 3px; height: 11px; border-radius: 2px; background: currentColor; }
-    .icq-player span:nth-child(2) { height: 22px; animation-delay: -.4s; }
-    .icq-player span:nth-child(3) { height: 16px; animation-delay: -.8s; }
-    .icq-player span:last-child { height: 8px; animation-delay: -.2s; }
-    @media (prefers-reduced-motion: no-preference) {
-      .icq-player.playing span { animation-name: levels; animation-duration: .58s; animation-iteration-count: infinite; animation-direction: alternate; }
-    }
-    @keyframes levels { to { transform: scaleY(.35); } }
   }
+  .app:not(.barOpen) > :global([data-part="player-bar"]) { display: none; }
+  .player-toggle { flex: none; cursor: pointer; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; gap: 3px; background: transparent; border: 0; border-radius: 10px; color: var(--amp-text-soft); }
+  .player-toggle[aria-expanded=true], .player-toggle.playing { color: var(--amp-accent); }
+  .player-toggle[aria-expanded=true] { background: var(--amp-raised); }
+  .player-toggle span { width: 3px; height: 11px; border-radius: 2px; background: currentColor; }
+  .player-toggle span:nth-child(2) { height: 22px; animation-delay: -.4s; }
+  .player-toggle span:nth-child(3) { height: 16px; animation-delay: -.8s; }
+  .player-toggle span:last-child { height: 8px; animation-delay: -.2s; }
+  @media (prefers-reduced-motion: no-preference) {
+    .player-toggle.playing span { animation-name: levels; animation-duration: .58s; animation-iteration-count: infinite; animation-direction: alternate; }
+  }
+  @keyframes levels { to { transform: scaleY(.35); } }
   .loading-list { position: fixed; z-index: 100; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(80vw, 320px); padding: 20px; background: var(--amp-raised); color: var(--amp-text); border-radius: var(--amp-radius-lg); box-shadow: var(--amp-shadow-menu); }
   .loading-list progress { display: block; width: 100%; margin-top: 12px; accent-color: var(--amp-accent); }
   /* Without the player bar (the Music screen), the page itself keeps clear of the phone's navigation bar. */
@@ -322,7 +341,7 @@
   /* Cast, top right on desktop (the phone has it in the top bar). */
   .main { flex: 1 1 600px; min-width: 0; display: flex; flex-direction: column; }
   .main > :global(.stage) { flex: 1 1 auto; }
-  .corner { display: flex; justify-content: flex-end; padding: 6px 14px 0; height: 38px; box-sizing: content-box; }
+  .corner { display: flex; align-items: center; gap: 4px; justify-content: flex-end; padding: 6px 14px 0; height: 38px; box-sizing: content-box; }
 
   @media (max-width: 720px) {
     .corner { display: none; }
@@ -332,7 +351,7 @@
     nav.folded { display: flex; }
     .rail a { display: none; }
     .topbar {
-      display: flex; align-items: center; gap: 12px; position: sticky; top: 0; z-index: 31; height: calc(var(--amp-topbar-h) + var(--amp-safe-top));
+      display: flex; align-items: center; gap: 4px; position: sticky; top: 0; z-index: 31; height: calc(var(--amp-topbar-h) + var(--amp-safe-top));
       box-sizing: border-box; padding: calc(10px + var(--amp-safe-top)) 14px 10px; background: var(--amp-panel); border-bottom: 1px solid var(--amp-line);
     }
     .menu-button { display: flex; align-items: center; gap: 6px; padding: 6px 8px; margin-left: -8px; border: 0; border-radius: 10px; background: none; color: inherit; cursor: pointer; }
