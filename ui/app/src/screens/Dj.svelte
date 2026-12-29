@@ -265,7 +265,7 @@
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .pro .bar { gap: 8px; }
   .bar h1 { margin: 0 10px 0 0; font-size: 40px; font-weight: 800; line-height: 1; }
-  .bar h1 img { display: block; width: 3.75em; height: auto; filter: drop-shadow(0 1px 2px #0009); }
+  .bar h1 img { display: block; width: 3.75em; height: auto; filter: drop-shadow(0 1px 2px var(--amp-scrim)); }
   .pro .bar h1 { margin-right: 8px; font-size: 34px; }
   .grow { flex: 1; }
   .seg { display: flex; padding: 3px; border-radius: 9px; border: 1px solid var(--amp-edge); }
