@@ -23,6 +23,18 @@ impl Downloader {
         if m == "queue" {
             return Ok(json!(self.jobs()));
         }
+        if m == "retry_failed" {
+            let fields = p
+                .as_object()
+                .filter(|fields| fields.len() == 1)
+                .ok_or_else(bad)?;
+            let target = if fields.get("all") == Some(&Value::Bool(true)) {
+                None
+            } else {
+                Some(parse::<Cancel>(p)?.job)
+            };
+            return Ok(json!({"retried": self.queue.retry_failed(target)}));
+        }
         if m == "cancel" {
             let id = parse::<Cancel>(p)?.job;
             if !self.jobs().iter().any(|j| j.job == id) {

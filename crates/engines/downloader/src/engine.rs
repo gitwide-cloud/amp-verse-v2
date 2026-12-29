@@ -13,6 +13,7 @@ pub enum Format {
     Flac,
 }
 pub struct Options {
+    pub track: std::sync::OnceLock<(String, Option<String>)>,
     pub input_container: std::sync::OnceLock<String>,
     pub audio_stream: crate::AudioStream,
     pub completed: Option<std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>>,
@@ -90,6 +91,9 @@ async fn one(raw: &str, opts: &Options, registry: &Registry, out: &Path) -> Resu
     let url = url::Url::parse(raw)?;
     let provider = registry.find(&url)?;
     let resolved = provider::process::resolve(provider, raw, opts.audio_stream).await?;
+    let _ = opts
+        .track
+        .set((resolved.title.clone(), resolved.artist.clone()));
     let id = sanitize(&resolved.id.chars().take(24).collect::<String>());
     let stream_suffix = match opts.audio_stream {
         crate::AudioStream::Auto => "",

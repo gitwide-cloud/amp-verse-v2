@@ -58,6 +58,12 @@ pub struct Failure {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
+    // Display metadata is separate from Spec: its title selects the provider and
+    // participates in deduplication, import receipts and delivery IDs.
+    #[serde(default)]
+    pub track_title: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
     #[serde(default)]
     pub stream: Option<String>,
     #[serde(default = "transfer_id")]
@@ -75,6 +81,97 @@ pub struct Record {
     #[serde(default)]
     pub failures: Vec<Failure>,
 }
+fn display_label(value: Option<String>) -> Option<String> {
+    let label: String = value?
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
+    (!label.is_empty() && !label.contains("://") && label != "Untitled track").then_some(label)
+}
+
+impl Record {
+    fn retryable(&self) -> bool {
+        self.phase == "Failed"
+            && self.files.is_empty()
+            && self.completions.is_empty()
+            && self.spec.local.is_none()
+            && self.spec.urls.len() == 1
+    }
+
+    fn source_url(&self) -> Option<String> {
+        let mut url = url::Url::parse(self.spec.urls.first()?).ok()?;
+        if !matches!(url.scheme(), "https" | "http")
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+        // Keep public YouTube video IDs. Other query fields can contain credentials.
+        let video = url
+            .domain()
+            .filter(|d| *d == "youtube.com" || d.ends_with(".youtube.com"))
+            .and_then(|_| {
+                url.query_pairs()
+                    .find(|(k, _)| k == "v")
+                    .map(|(_, v)| v.into_owned())
+            });
+        url.set_query(None);
+        url.set_fragment(None);
+        if let Some(id) = video.filter(|v| {
+            v.len() == 11
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }) {
+            url.query_pairs_mut().append_pair("v", &id);
+        }
+        Some(url.into())
+    }
+
+    // Provider diagnostics can include local paths and signed URLs.
+    fn public_detail(&self) -> String {
+        if self.phase != "Failed" && self.failed == 0 {
+            return self.detail.clone();
+        }
+        let error = self.detail.to_ascii_lowercase();
+        if error.contains("source changed") {
+            "The selected source changed. Check your providers."
+        } else if error.contains("timed out") || error.contains("timeout") {
+            "The source timed out."
+        } else if error.contains("403") || error.contains("sign in") || error.contains("forbidden")
+        {
+            "The source denied access."
+        } else if error.contains("404") || error.contains("unavailable") {
+            "This track is unavailable from the source."
+        } else if error.contains("converter")
+            || error.contains("ffmpeg")
+            || error.contains("transcod")
+        {
+            "Audio conversion failed. Check the converter and output format."
+        } else if error.contains("disk full") || error.contains("no space") {
+            "The destination is out of space."
+        } else if error.contains("permission denied") {
+            "Check folder permissions."
+        } else if error.contains("cannot start source") {
+            "The provider could not start. Check its installation."
+        } else if error.contains("exited unsuccessfully") {
+            "The provider stopped before the download finished."
+        } else if error.contains("provider declined") {
+            "The provider declined this track."
+        } else if error.contains("invalid provider response")
+            || error.contains("response has no id")
+        {
+            "The provider returned incomplete track information."
+        } else if error.contains("task stopped") {
+            "The download stopped unexpectedly."
+        } else {
+            "The provider could not finish the download."
+        }
+        .into()
+    }
+}
+
 fn transfer_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -151,15 +248,20 @@ impl Queue {
             .iter()
             .map(|item| {
                 let r = &item.record;
-                let mut title = r.spec.title.clone();
-                if let Some(mut link) = r.spec.urls.first().and_then(|u| url::Url::parse(u).ok()) {
-                    link.set_query(None);
-                    link.set_fragment(None);
-                    if link.username().is_empty() && link.password().is_none() {
-                        title = format!("{title} — {link}");
-                    }
-                }
+                let title = r
+                    .track_title
+                    .clone()
+                    .or_else(|| {
+                        display_label(Some(
+                            r.files.first()?.file_stem()?.to_string_lossy().into_owned(),
+                        ))
+                    })
+                    .unwrap_or_else(|| format!("Download {}", r.id));
                 crate::Job {
+                    artist: r.artist.clone(),
+                    provider: display_label(Some(r.spec.title.clone())),
+                    source_url: r.source_url(),
+                    retryable: r.retryable(),
                     stream: r.stream.clone(),
                     transfer_id: r.transfer_id.clone(),
                     destination: r.spec.destination,
@@ -167,12 +269,7 @@ impl Queue {
                     job: r.id as u32,
                     title,
                     phase: r.phase.clone(),
-                    // Provider errors may include local paths or signed URLs.
-                    detail: if r.failed > 0 {
-                        format!("{} song(s) failed", r.failed)
-                    } else {
-                        r.detail.clone()
-                    },
+                    detail: r.public_detail(),
                     files: r.files.len(),
                     done: r.done,
                     total: r.total,
@@ -231,6 +328,14 @@ impl Queue {
             .collect()
     }
     pub fn enqueue(&self, spec: Spec) -> Result<u64, String> {
+        self.enqueue_track(spec, None, None)
+    }
+    pub(super) fn enqueue_track(
+        &self,
+        spec: Spec,
+        title: Option<String>,
+        artist: Option<String>,
+    ) -> Result<u64, String> {
         if spec.local.is_none() && spec.urls.is_empty() {
             return Err("Choose at least one song.".into());
         }
@@ -283,16 +388,18 @@ impl Queue {
                         .max(1)
                         .saturating_mul(spec.out.to_string_lossy().len() + 260),
                 )
-                .saturating_add(1024)
+                .saturating_add(1024 + 2 * 160 * 4)
         };
         let used = inner
             .items
             .iter()
             .map(|i| {
-                if matches!(
-                    i.record.phase.as_str(),
-                    "Queued" | "Downloading" | "Converting" | "Canceling"
-                ) {
+                if i.record.retryable()
+                    || matches!(
+                        i.record.phase.as_str(),
+                        "Queued" | "Downloading" | "Converting" | "Canceling"
+                    )
+                {
                     budget(&i.record.spec)
                 } else {
                     // Finished/interrupted jobs cannot create more output paths.
@@ -313,6 +420,8 @@ impl Queue {
         };
         inner.items.push(Item {
             record: Record {
+                track_title: display_label(title),
+                artist: display_label(artist),
                 stream: None,
                 transfer_id: transfer_id(),
                 completions: Vec::new(),
@@ -332,19 +441,49 @@ impl Queue {
             }),
         });
         self.announce(id, "Queued");
-        let start = !inner.running;
-        if start {
-            inner.running = true;
+        self.start_worker(&mut inner);
+        Ok(id)
+    }
+    pub(super) fn retry_failed(&self, job: Option<u32>) -> usize {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut retried = 0;
+        for index in 0..inner.items.len() {
+            let record = &inner.items[index].record;
+            if !record.retryable()
+                || job.is_some_and(|j| u64::from(j) != record.id)
+                || inner.items.iter().any(|i| {
+                    i.record.spec == record.spec
+                        && matches!(
+                            i.record.phase.as_str(),
+                            "Queued" | "Downloading" | "Converting" | "Canceling"
+                        )
+                })
+            {
+                continue;
+            }
+            let record = &mut inner.items[index].record;
+            record.phase = "Queued".into();
+            record.done = 0;
+            record.failed = 0;
+            record.failures.clear();
+            record.stream = None;
+            record.detail = "Waiting to start".into();
+            self.announce(record.id, "Queued");
+            retried += 1;
         }
-        drop(inner);
-        if start {
+        if retried > 0 {
+            self.start_worker(&mut inner);
+        }
+        retried
+    }
+    fn start_worker(&self, inner: &mut Inner) {
+        if !inner.running {
+            inner.running = true;
             let queue = self.clone();
             tokio::spawn(async move {
                 queue.run().await;
             });
         }
-
-        Ok(id)
     }
     pub fn cancel(&self, id: u64) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -517,6 +656,7 @@ impl Queue {
         let spec = record.spec;
         let errors = Arc::new(Mutex::new(Vec::new()));
         let opts = Options {
+            track: Default::default(),
             input_container: Default::default(),
             audio_stream: spec.audio_stream,
             completed: Some(completed.clone()),
@@ -572,20 +712,18 @@ impl Queue {
         };
         // A different source installed while this job waited must never take
         // over a reviewed direct URL or turn it into a subprocess request.
-        if (spec.direct || spec.providers.as_os_str().is_empty())
-            && !spec.urls.iter().all(|raw| {
-                url::Url::parse(raw).is_ok_and(|url| {
-                    registry.find(&url).is_ok_and(|p| {
-                        p.name() == spec.title
-                            && if spec.direct {
-                                p.direct()
-                            } else {
-                                p.extractor()
-                            }
-                    })
+        if !spec.urls.iter().all(|raw| {
+            url::Url::parse(raw).is_ok_and(|url| {
+                registry.find(&url).is_ok_and(|p| {
+                    p.name() == spec.title
+                        && if spec.direct {
+                            p.direct()
+                        } else {
+                            p.extractor() || (!spec.providers.as_os_str().is_empty() && !p.direct())
+                        }
                 })
             })
-        {
+        }) {
             self.update(record.id, |r| {
                 r.failed = r.total;
                 r.done = r.total;
@@ -608,6 +746,14 @@ impl Queue {
                 }
             };
             self.update(record.id, |r| {
+                if let Some((title, artist)) = opts.track.get() {
+                    if r.track_title.is_none() {
+                        r.track_title = display_label(Some(title.clone()));
+                    }
+                    if r.artist.is_none() {
+                        r.artist = display_label(artist.clone());
+                    }
+                }
                 r.stream = opts.input_container.get().cloned();
                 r.done = index + 1;
                 r.failed += failed;
@@ -674,4 +820,53 @@ fn queue_accepts_200_distinct_jobs_and_restores_all_of_them() {
     queue.cancel(1);
     assert_eq!(queue.enqueue(spec(201)).unwrap(), 201);
     assert_eq!(queue.jobs().len(), 200);
+}
+
+#[test]
+fn retry_only_failed_tracks_in_place() {
+    let queue = Queue::default();
+    queue.inner.lock().unwrap().running = true;
+    for id in 1..=5 {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "title":"youtube","urls":[format!("https://music.youtube.com/watch?v=abcdefghij{id}&token=private#secret")],
+            "out":"downloads","providers":"providers","converter":"","format":"MP3","bitrate":"256","destination":"library"
+        })).unwrap();
+        let title = format!("Title {id}");
+        queue
+            .enqueue_track(spec.clone(), Some(title), Some("Artist".into()))
+            .unwrap();
+        assert_eq!(queue.enqueue(spec).unwrap(), id);
+    }
+    let mut state = queue.snapshot();
+    for (i, phase) in ["Failed", "Finished", "Failed", "Canceled", "Failed"]
+        .iter()
+        .enumerate()
+    {
+        state[i]["phase"] = serde_json::json!(phase);
+        state[i]["failed"] = serde_json::json!(1);
+        state[i]["detail"] = serde_json::json!("403 https://host.invalid/secret");
+    }
+    state[4]["files"] = serde_json::json!(["completed.wav"]);
+    let queue = Queue::restore(&state);
+    queue.inner.lock().unwrap().running = true;
+    let j = &queue.jobs()[0];
+    assert_eq!(j.title, "Title 1");
+    assert_eq!(j.artist.as_deref(), Some("Artist"));
+    assert_eq!(
+        j.source_url.as_deref(),
+        Some("https://music.youtube.com/watch?v=abcdefghij1")
+    );
+    assert_eq!(j.detail, "The source denied access.");
+    assert_eq!(queue.retry_failed(Some(1)), 1);
+    assert_eq!(queue.retry_failed(Some(1)), 0);
+    assert_eq!(queue.retry_failed(None), 1);
+    assert_eq!(queue.retry_failed(None), 0);
+    let after = queue.snapshot();
+    assert_eq!(after[0]["spec"], state[0]["spec"]);
+    assert_eq!(after[0]["id"], state[0]["id"]);
+    assert_eq!(after[0]["failed"], 0);
+    assert_eq!(after[2]["phase"], "Queued");
+    for i in [1, 3, 4] {
+        assert_eq!(after[i], state[i]);
+    }
 }

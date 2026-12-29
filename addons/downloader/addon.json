@@ -152,6 +152,8 @@
         "properties": {
           "provider": { "type": "string" },
           "item": { "type": "string" },
+          "title": { "type": "string" },
+          "artist": { "type": "string" },
           "audio_stream": {"enum":["auto","aac","opus","mp3"]},
           "stream": {"enum":["opus","m4a","mp3"]},
           "format": { "enum": ["Original", "MP3", "Opus", "FLAC", "M4A", null] },
@@ -176,6 +178,14 @@
         "type": "object"
       },
       "reply": {},
+      "callers": []
+    },
+    {
+      "name": "retry_failed",
+      "params": { "type": "object", "properties": {
+        "job": { "type": "integer" }, "all": { "type": "boolean" }
+      } },
+      "reply": { "type": "object" },
       "callers": []
     },
     {

@@ -75,6 +75,10 @@ pub struct Search {
 #[derive(Deserialize, TS)]
 pub struct Download {
     #[ts(optional)]
+    pub title: Option<String>,
+    #[ts(optional)]
+    pub artist: Option<String>,
+    #[ts(optional)]
     pub stream: Option<PreferredStream>,
     #[ts(optional)]
     pub audio_stream: Option<AudioStream>,
@@ -121,6 +125,16 @@ pub struct Cancel {
 pub struct Job {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    pub retryable: bool,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<String>,
     pub transfer_id: String,
     #[ts(optional)]
@@ -159,7 +173,9 @@ impl Downloader {
     async fn run(&mut self, m: &str, p: Value, ctx: &Ctx) -> Result<Value, ApiError> {
         match m {
             "imports" => Ok(self.imports.recent()),
-            "read_completed" | "queue" | "cancel" => self.transfer(m, p, ctx).await,
+            "read_completed" | "queue" | "cancel" | "retry_failed" => {
+                self.transfer(m, p, ctx).await
+            }
             "upload_source" | "remove_source" | "inspect_source" | "add_source"
             | "sync_sources" => self.manage_provider(m, p, ctx).await,
             _ => self.provider_request(m, p, ctx).await,
@@ -210,6 +226,7 @@ impl Engine for Downloader {
                 MethodSpec::local("imports"),
                 MethodSpec::local("read_completed"),
                 MethodSpec::local("cancel"),
+                MethodSpec::local("retry_failed"),
             ],
             topics: vec![
                 "downloader.queue".into(),

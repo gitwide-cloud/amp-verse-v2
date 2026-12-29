@@ -48,7 +48,7 @@ async fn provider_selection_and_cancel() {
     let job = dl
         .run(
             "download",
-            json!({"provider":"fixture","item":url,"destination":"folder","folder":"selected"}),
+            json!({"provider":"fixture","item":url,"destination":"folder","folder":"selected","title":"Real Song","artist":"Song Artist"}),
             &ctx,
         )
         .await
@@ -65,6 +65,9 @@ async fn provider_selection_and_cancel() {
         ErrorCode::Busy
     );
     let row = dl.run("queue", json!({}), &ctx).await.unwrap();
+    assert_eq!(row[0]["title"], "Real Song");
+    assert_eq!(row[0]["artist"], "Song Artist");
+    assert_eq!(row[0]["provider"], "fixture");
     assert_eq!(row[0]["destination"], "folder");
     assert_eq!(row[0]["folder"], "selected");
     dl.run("cancel", job.clone(), &ctx).await.unwrap();
@@ -193,11 +196,7 @@ async fn fake_fetch_and_search() {
             let jobs = dl.jobs();
             assert_ne!(jobs[0].phase, "Failed");
             if jobs[0].phase == "Finished" {
-                assert!(
-                    jobs[0]
-                        .title
-                        .starts_with("fixture — https://audio.invalid/")
-                );
+                assert_eq!(jobs[0].title, "Fixture");
                 assert_eq!(jobs[0].detail, "Ready in the output folder");
                 assert_eq!(jobs[0].files, 1);
                 break;

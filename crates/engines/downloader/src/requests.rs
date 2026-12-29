@@ -75,7 +75,7 @@ impl Downloader {
                         if !valid(link) {
                             return None;
                         }
-                        Some(json!({"item":link,"title":i["title"].as_str().unwrap_or_default()}))
+                        Some(json!({"item":link,"title":i["title"].as_str().unwrap_or_default(),"artist":i["artist"].as_str().unwrap_or_default()}))
                     })
                     .collect::<Vec<_>>();
                 Ok(json!(results))
@@ -133,7 +133,7 @@ impl Downloader {
                 };
                 let job = self
                     .queue
-                    .enqueue(spec)
+                    .enqueue_track(spec, d.title, d.artist)
                     .map_err(|_| ApiError::new(ErrorCode::Busy, "Download queue is full."))?;
                 Ok(json!({"job":job}))
             }
