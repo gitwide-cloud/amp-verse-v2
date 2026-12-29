@@ -159,7 +159,12 @@ test('phone DJ AI reloads local stations, playlists and crates after the first l
         if (!synced) return ws.send(JSON.stringify({ kind: 'reply', id: r.id, error: { code: 'failed', message: 'Waiting for Library' } }))
         return reply(lists)
       }
-      if (r.engine === 'dj.ai' && r.method === 'start') { start = r.params; return reply({ ready: !!r.params.prepare_only }) }
+      if (r.engine === 'dj.ai' && r.method === 'start') {
+        const retrying = !!start
+        start = r.params
+        if (!retrying) return ws.send(JSON.stringify({kind:'reply',id:r.id,error:{code:'failed',message:'Song unavailable'}}))
+        return reply({running:true,manual:false,current:'one',next:[]})
+      }
       server.send(m)
     })
     server.onMessage(m => ws.send(m))
@@ -178,4 +183,9 @@ test('phone DJ AI reloads local stations, playlists and crates after the first l
   await source.selectOption('edm')
   await picker.getByRole('button', { name: 'Start DJ⚡Ai' }).click()
   await expect.poll(() => start).toMatchObject({ playlist_id: 'edm', source_type: 'playlist' })
+  await expect(picker.getByRole('alert')).toHaveText('Song unavailable')
+  await expect(source).toHaveValue('edm')
+  await picker.getByRole('button',{name:'Start DJ⚡Ai'}).click()
+  await expect(picker).toBeHidden()
+  await expect(open).toHaveAttribute('aria-checked','true')
 })

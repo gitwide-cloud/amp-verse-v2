@@ -285,7 +285,8 @@
   .chat-strip small { display:block; margin-top:5px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
   .chat-strip b { position:absolute; right:-8px; top:-6px; background:var(--amp-accent); color:var(--amp-on-accent); min-width:17px; border-radius:12px; font:700 11px/17px system-ui }
 
-  .icq { width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 10px 20px 12px; gap: 12px; overflow: hidden; }
+  /* The stage wraps scenes. Bound long histories to one screen so the history scrolls inside it. */
+  .icq { width: 100%; height: 100%; box-sizing: border-box; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 10px 20px 12px; gap: 12px; overflow: hidden; }
   header, h2, .buddy, nav, .server, button { display: flex; align-items: center; gap: 8px; }
   header { position: relative; }
   button { color: inherit; background: none; border: 0; font: inherit; cursor: pointer; justify-content: center; }

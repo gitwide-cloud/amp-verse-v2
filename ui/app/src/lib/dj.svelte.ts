@@ -290,8 +290,7 @@ class DjStore {
   /** Hand back: DJ⚡Ai starts again from the chosen playlist (the engine has no resume yet). */
   async handBack() {
     if (!this.prefs.playlist) { this.say('Pick a playlist under Vibe first.'); return false }
-    await this.startAi(this.prefs.playlist, this.prefs.style)
-    return true
+    return this.startAi(this.prefs.playlist, this.prefs.style)
   }
   /** "I mix": DJ⚡Ai stops; the decks keep playing. */
   async takeOver() { if (this.plan?.running) await this.stopAi() }
@@ -409,8 +408,25 @@ class DjStore {
     else await this.stopAi()
   }
 
+  starting = $state(false)
   async startAi(playlist_id: string, energy_style: string) {
-    if (await this.act('dj.ai', 'start', { playlist_id, energy_style, as_profile: this.prefs.playlist === playlist_id ? this.backup?.owner : undefined, source_type: this.prefs.playlist === playlist_id ? this.prefs.sourceType : undefined })) this.plan = await call<Plan>('dj.ai', 'plan').catch(() => this.plan)
+    if (this.starting) return false
+    this.starting = true
+    this.note = ''
+    try {
+      const selected = this.prefs.playlist === playlist_id
+      const plan = await call<Plan>('dj.ai', 'start', { playlist_id, energy_style,
+        as_profile: selected ? this.backup?.owner : undefined, source_type: selected ? this.prefs.sourceType : undefined })
+      this.plan = typeof plan?.running === 'boolean' ? plan : await call<Plan>('dj.ai', 'plan')
+      if (!this.plan.running || this.plan.manual) throw new Error('DJ AI didn’t start. Check that the playlist contains playable songs.')
+      // The start reply can arrive before the mixer publishes its next state.
+      if (this.state?.manual) this.state = { ...this.state, manual: false }
+      this.fetchSongs()
+      return true
+    } catch (e) {
+      this.say(explain('start', (e as Error).message))
+      return false
+    } finally { this.starting = false }
   }
   stopAi() { return this.act('dj.ai', 'stop') }
   skip() { return this.act('dj.ai', 'skip', {}, 'Couldn\'t skip: DJ⚡Ai has nothing ready to mix in yet.') }

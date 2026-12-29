@@ -86,6 +86,61 @@
   const hasBar = $derived(route !== 'music' && route !== 'dj')
   const mobileChat = $derived(phone.current && route === 'icq' && canChat)
   let barVisible = $state(true)
+  let chatHeight = $state<number>()
+  let chatTop = $state(0)
+  $effect(() => {
+    if (!mobileChat) return
+    // Chrome shrinks the visual viewport. Some Android hosts resize the entire
+    // window, so retain the unfocused height until the keyboard goes away.
+    const viewport = window.visualViewport
+    const keyboard = (navigator as Navigator & {
+      virtualKeyboard?: EventTarget & { boundingRect: DOMRectReadOnly }
+    }).virtualKeyboard
+    let fullHeight = window.innerHeight
+    let width = window.innerWidth
+    let release: ReturnType<typeof setTimeout> | undefined
+    const editor = '.icq input:not([type=file]), .icq textarea, .icq [contenteditable=true]'
+    function resizeChat() {
+      const typing = document.activeElement?.matches(editor)
+      if (width !== window.innerWidth || (!typing && !release)) {
+        width = window.innerWidth
+        fullHeight = window.innerHeight
+      }
+      const top = Math.max(0, viewport?.offsetTop ?? 0)
+      const rect = keyboard?.boundingRect
+      const height = Math.min(viewport?.height ?? window.innerHeight,
+        rect?.height ? rect.top - top : window.innerHeight)
+      const reduced = Math.max(fullHeight, window.innerHeight) - height > 100
+      chatHeight = (typing || release) && height > 0 && (reduced || height < 500) ? Math.floor(height) : undefined
+      chatTop = Math.floor(top)
+    }
+    function focusChanged(event: FocusEvent) {
+      if (!(event.target instanceof Element && event.target.matches(editor))) return
+      clearTimeout(release)
+      // A tap on Send blurs the field before the click. Keep the button in place.
+      release = event.type === 'focusout'
+        ? setTimeout(() => { release = undefined; resizeChat() }, 300)
+        : undefined
+      resizeChat()
+    }
+    resizeChat()
+    viewport?.addEventListener('resize', resizeChat)
+    viewport?.addEventListener('scroll', resizeChat)
+    keyboard?.addEventListener('geometrychange', resizeChat)
+    window.addEventListener('resize', resizeChat)
+    document.addEventListener('focusin', focusChanged)
+    document.addEventListener('focusout', focusChanged)
+    return () => {
+      clearTimeout(release)
+      viewport?.removeEventListener('resize', resizeChat)
+      viewport?.removeEventListener('scroll', resizeChat)
+      keyboard?.removeEventListener('geometrychange', resizeChat)
+      window.removeEventListener('resize', resizeChat)
+      document.removeEventListener('focusin', focusChanged)
+      document.removeEventListener('focusout', focusChanged)
+      chatHeight = undefined
+    }
+  })
   let icqPlayerOpen = $state(false)
   const barOpen = $derived(mobileChat ? icqPlayerOpen : barVisible)
   function toggleBar() {
@@ -173,7 +228,7 @@
   {/if}
 {/snippet}
 
-<div class:barOpen class={['app', { messenger: route === 'icq' && canChat, 'no-bar': !hasBar || (!barOpen && !mobileChat) }]} data-part="app">
+<div class:typing={!!chatHeight} style:top={chatHeight ? chatTop + "px" : undefined} style:height={chatHeight ? chatHeight + "px" : undefined} class:barOpen class={['app', { messenger: route === 'icq' && canChat, 'no-bar': !hasBar || (!barOpen && !mobileChat) }]} data-part="app">
   <div class="shell">
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
@@ -282,6 +337,12 @@
     .messenger nav, .messenger .rail { min-height: 0; align-self: stretch; overflow-y: auto; }
   }
   @media (max-width: 720px) {
+    .app.messenger.typing { position:fixed; left:0; right:0; padding:var(--amp-safe-top) 0 0; }
+    .messenger.typing :global(.scene) { flex-wrap:nowrap; }
+    .messenger.typing :global(.icq .chat-strip) { display:none; }
+    .messenger.typing .topbar, .messenger.typing > :global([data-part="player-bar"]),
+    .messenger.typing :global(.icq > nav), .messenger.typing :global(.icq > header) { display:none; }
+    .messenger.typing :global(.icq .panes) { min-height:0; }
     .app.messenger { padding-bottom: calc(60px + var(--amp-safe-bottom)); }
     .messenger > :global([data-part="player-bar"]) { --amp-safe-bottom: 0px; position: relative; flex: none; }
     .messenger > :global([data-part="player-bar"] .right) { display:none }

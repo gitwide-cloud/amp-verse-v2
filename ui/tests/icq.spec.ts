@@ -1,11 +1,15 @@
 import { test, expect, type Page } from '@playwright/test'
 
-async function fixture(page: Page, child = false) {
+async function fixture(page: Page, child = false, history = 1) {
   const calls: Record<string, unknown>[] = []
   const me = { id: 'a', name: 'Alex', admin: !child, child }
   const profiles = [{ id: 'b', name: 'Jade', child: false }, { id: 'c', name: 'Sam', child: true, mine: !child }]
   const messages = [{ id: 1, sender: 'b', name: 'Jade', body: 'Coffee tomorrow?', created: 1793400974, bytes: null, accepted: null }]
   const posts = [{ id: 1, name: 'Jade', body: 'Any requests?', created: 1793400974 }]
+  for (let id=2; id<=history; id++) {
+    messages.push({...messages[0],id})
+    posts.push({...posts[0],id})
+  }
   let enabled = child
   let integrations = { immich: false, origin: '', google: false, allow_share: false }
   let albums: object[] = []
@@ -43,7 +47,7 @@ async function fixture(page: Page, child = false) {
         if (input.action === 'reply') posts.push({ id: posts.length + 1, name: me.name, body: input.text, created: 1793400999 })
       }
       if (op === 'history') return reply({ messages: input.board ? [] : messages.filter(m => m.id > input.after) })
-      if (op === 'send') messages.push({ ...messages[0], id: 2, sender: 'a', name: 'Alex', body: input.text })
+      if (op === 'send') messages.push({ ...messages[0], id: messages.length + 1, sender: 'a', name: 'Alex', body: input.text })
       if (op === 'integrations') {
         if ('google' in input) integrations = input
         return reply(integrations)
@@ -136,4 +140,50 @@ test('ICQ phone allows children to reply in public topics without admin controls
   await expect(page.getByText('Server Admin')).toHaveCount(0)
   await expect(page.getByText('PhotoBooks')).toHaveCount(0)
   expect(calls.some(c => (c.input as { board?: boolean }).board)).toBe(false)
+})
+
+test('ICQ editors and send controls stay above the Android keyboard', async ({page}) => {
+  const width = 575
+  await page.setViewportSize({ width, height:1280 })
+  await fixture(page, true, 30)
+  const tabs = page.getByRole('navigation',{name:'ICQ panels'})
+  await tabs.getByText('Chats').click()
+  for (const name of ['Private message','Reply']) {
+    if (name === 'Reply') {
+      await tabs.getByText('Boards').click()
+      await page.getByText('Party playlist').click()
+    }
+    const field = page.getByLabel(name, {exact:true})
+    const send = page.getByRole('button', {name:name === 'Reply' ? 'Post' : 'Send message', exact:true})
+    const before = (await field.boundingBox())!
+    expect(before.y + before.height).toBeLessThanOrEqual((await tabs.boundingBox())!.y)
+    await field.click()
+    await field.fill('Testing the keyboard')
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport, 'height', { configurable:true, value:720 })
+      window.visualViewport!.dispatchEvent(new Event('resize'))
+    })
+    await expect(tabs).toBeHidden()
+    for (const el of [field, send]) {
+      const box = (await el.boundingBox())!
+      expect(box.y).toBeGreaterThanOrEqual(0)
+      expect(box.y + box.height).toBeLessThanOrEqual(720)
+    }
+    await send.click()
+    await expect(field).toHaveValue('')
+    await page.evaluate(() => {
+      Reflect.deleteProperty(window.visualViewport!, 'height')
+      window.visualViewport!.dispatchEvent(new Event('resize'))
+    })
+    await expect(tabs).toBeVisible()
+    // WebViews can also resize the layout viewport along with the keyboard.
+    await field.focus()
+    await page.setViewportSize({ width, height:720 })
+    await expect(tabs).toBeHidden()
+    const box = (await field.boundingBox())!
+    expect(box.y + box.height).toBeLessThanOrEqual(720)
+    await page.setViewportSize({ width, height:1280 })
+    await field.blur()
+    await expect(tabs).toBeVisible()
+  }
 })

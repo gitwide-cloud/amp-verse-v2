@@ -84,7 +84,14 @@
     page = 1
     if (dj.status === 'missing' || dj.status === 'error') clearManual()
   })
+  let startError = $state('')
+  async function beginMix() {
+    startError = ''
+    if (await dj.handBack()) vibe = false
+    else startError = dj.note || 'The mix could not start. Try again.'
+  }
   function openMixing() {
+    startError = ''
     vibe = true
     void loadLists()
   }
@@ -219,9 +226,11 @@
   {#snippet actions()}<button class="amp-btn primary" onclick={() => (outsOpen = false)}>Done</button>{/snippet}
 </Dialog>
 
-<Dialog open={vibe} title="DJ⚡Ai mixing" onclose={() => (vibe = false)} width={520}>
+<Dialog open={vibe} title="DJ⚡Ai mixing" onclose={() => { if (!dj.starting) vibe = false }} width={520}>
+  {#if startError}<p class="amp-error" role="alert">{startError}</p>{/if}
+  {#if dj.starting}<progress aria-label="DJ warming up"></progress>{/if}
   <label class="field"><span>Station, playlist or crate</span>
-    <select disabled={!lists.length && !dj.backup} value={hasSelection ? dj.prefs.playlist : ''} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
+    <select disabled={dj.starting || (!lists.length && !dj.backup)} value={hasSelection ? dj.prefs.playlist : ''} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
       {#if dj.backup && !lists.some(s => s.id === dj.prefs.playlist)}<option value={dj.prefs.playlist}>{dj.backup.name}</option>
       {:else if !lists.length}<option value="">{listsState === 'loading' ? 'Loading your lists…' : listsState === 'failed' ? 'Lists unavailable' : 'No stations, playlists or crates yet'}</option>{/if}
       {#each lists as l}<option value={l.id}>{l.name} · {l.kind === 'crate' ? 'Crate' : l.smart || l.kind === 'smart' ? 'Station' : 'Playlist'}</option>{/each}
@@ -233,19 +242,19 @@
   {/if}
   <div class="styles" role="radiogroup" aria-label="Mixing mode">
     {#each STYLES as s}
-      <button role="radio" aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
+      <button role="radio" disabled={dj.starting} aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
     {/each}
     <span class="amp-label adv">Amped<span class="bolt">⚡</span></span>
     {#each AMPED as s}
-      <button role="radio" aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
+      <button role="radio" disabled={dj.starting} aria-checked={dj.prefs.style === s.id} class:on={dj.prefs.style === s.id} onclick={() => setVibe({ style: s.id })}><b>{s.name}</b><small>{s.about}</small></button>
     {/each}
   </div>
   {#if dj.prefs.style === 'mashup' || dj.prefs.style === 'festival'}
     <p class="amp-help">Uses stems when both songs have them. Without stems you hear the original vocals, with a fade when needed.</p>
   {/if}
   {#snippet actions()}
-    {#if !dj.auto}<button class="amp-btn primary" disabled={!hasSelection} onclick={async () => { vibe = false; await dj.handBack() }}>Start DJ⚡Ai</button>{/if}
-    <button class="amp-btn" onclick={() => (vibe = false)}>Done</button>
+    {#if !dj.auto || dj.starting}<button class="amp-btn primary" disabled={!hasSelection || dj.starting} onclick={beginMix}>{dj.starting ? 'DJ warming up…' : 'Start DJ⚡Ai'}</button>{/if}
+    <button class="amp-btn" disabled={dj.starting} onclick={() => (vibe = false)}>Done</button>
   {/snippet}
 </Dialog>
 

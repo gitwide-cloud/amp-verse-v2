@@ -265,6 +265,7 @@
   .forum { padding:12px; flex:1 }
   .bar, .topics { display:flex; gap:6px; align-items:center; flex-wrap:wrap; flex:none }
   .bar { justify-content:space-between }
+  form.bar { flex-wrap:nowrap }
   .bar input, .name { flex:1; min-width:0 }
   .topics { flex-wrap:nowrap; overflow-x:auto; padding-bottom:4px }
   .topics button { white-space:nowrap; padding:9px 12px; border:1px solid var(--amp-line); border-radius:20px }

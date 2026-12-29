@@ -216,6 +216,7 @@
   small { color: var(--amp-text-soft); }
   .actions { margin-top: 8px; }
   .compose { padding: 12px; border-top: 1px solid var(--amp-line); }
+  form.compose { flex:none; flex-wrap:nowrap; }
   .compose p { margin: 0; width: 100%; }
   .compose button { padding: 0 12px; }
   .compose .amp-field { min-width: 0; flex: 1; }
