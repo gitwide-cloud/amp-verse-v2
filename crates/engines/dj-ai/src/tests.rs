@@ -620,10 +620,14 @@ async fn station_handoff_prepares_local_and_linked_songs() {
         if linked {
             req.params["as_profile"] = json!("dad");
             list["playlist"] = json!({"kind":"playlist","smart":true});
-            list["song_ids"] = json!(["server:abc:a1","server:abc:b1"]);
+            list["song_ids"] = json!(["server:abc:a1", "server:abc:b1"]);
         }
         reply(&core, "playlists.get", list.clone());
-        reply(&core, "dj.state", json!({"manual":false,"a":{"song":list["song_ids"][0],"playing":false,"seconds":0.0,"duration":120.0},"b":{"playing":false}}));
+        reply(
+            &core,
+            "dj.state",
+            json!({"manual":false,"a":{"song":list["song_ids"][0],"playing":false,"seconds":0.0,"duration":120.0},"b":{"playing":false}}),
+        );
         let mut ai = DjAi::default();
         let result = ai.run(&ctx, req).await.unwrap();
         assert_eq!(result["ready"], true);

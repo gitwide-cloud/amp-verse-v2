@@ -64,7 +64,8 @@ fn source_scope(list: &Value, id: &str, kind: Option<&str>) -> Result<Option<Str
     };
     // Older shared-list menus used the transport kind ("playlist") for stations.
     // Keep the verified smart scope even for those clients.
-    let legacy_station = actual == "smart" && playlist["owner"].is_string() && kind == Some("playlist");
+    let legacy_station =
+        actual == "smart" && playlist["owner"].is_string() && kind == Some("playlist");
     if !matches!(actual, "smart" | "crate" | "playlist")
         || (kind.is_some_and(|k| k != actual) && !legacy_station)
     {
@@ -393,7 +394,10 @@ impl DjAi {
         }
         let mut first = songs.pop_front().ok_or_else(|| {
             if list["playlist"]["kind"] == "smart" || list["playlist"]["smart"] == true {
-                ApiError::new(ErrorCode::NotFound, "No songs matched this station. Check its sources and filters.")
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    "No songs matched this station. Check its sources and filters.",
+                )
             } else {
                 bad()
             }

@@ -129,7 +129,7 @@ def check(path):
             data = archive.read(member)
             actual = hashlib.sha256(data).hexdigest()
             require(manifest["files"][member] == "sha256:" + actual, "Incorrect file hash")
-            require(expected is None or actual == expected, "Unexpected voice asset")
+            require(expected is None or actual == expected, f"Unexpected voice asset: {name}")
             target = Path(folder, name)
             target.write_bytes(data)
             if name in (helper, separator) and os.name != "nt":

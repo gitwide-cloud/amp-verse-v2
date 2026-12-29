@@ -611,7 +611,11 @@ impl Player {
     ) -> Result<Value, ApiError> {
         let (mut index, len, wrap) = {
             let m = self.mixer.lock().unwrap();
-            (p.queue_index.unwrap_or(m.index), m.ids.len(), m.settings.repeat == Repeat::All || m.smart)
+            (
+                p.queue_index.unwrap_or(m.index),
+                m.ids.len(),
+                m.settings.repeat == Repeat::All || m.smart,
+            )
         };
         let mut attempts = 0;
         loop {
@@ -620,8 +624,16 @@ impl Player {
                 return Ok(Value::Null);
             };
             attempts += 1;
-            if !queued || e.code != ErrorCode::NotFound || attempts >= len
-                || !self.mixer.lock().unwrap().ids.get(index).is_some_and(|id| id.starts_with("server:"))
+            if !queued
+                || e.code != ErrorCode::NotFound
+                || attempts >= len
+                || !self
+                    .mixer
+                    .lock()
+                    .unwrap()
+                    .ids
+                    .get(index)
+                    .is_some_and(|id| id.starts_with("server:"))
             {
                 return Err(e);
             }
@@ -633,7 +645,10 @@ impl Player {
                 (false, _) if wrap => 0,
                 _ => return Err(e),
             };
-            p = Play { song: None, queue_index: Some(index) };
+            p = Play {
+                song: None,
+                queue_index: Some(index),
+            };
         }
     }
 
@@ -1020,7 +1035,9 @@ impl Player {
                     // Skip preferences are optional. The host authorizes each stream.
                     match tokio::time::timeout(Duration::from_millis(150), lookup).await {
                         Err(_) => Outcome::Ok(json!([])),
-                        Ok(Outcome::Error(e)) if matches!(e.code, ErrorCode::Timeout | ErrorCode::Busy) => {
+                        Ok(Outcome::Error(e))
+                            if matches!(e.code, ErrorCode::Timeout | ErrorCode::Busy) =>
+                        {
                             Outcome::Ok(json!([]))
                         }
                         Ok(reply) => reply,

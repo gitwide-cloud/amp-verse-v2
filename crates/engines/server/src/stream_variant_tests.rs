@@ -121,7 +121,11 @@ async fn source_smaller_than_target_and_unsupported_input_stay_original() {
         assert_eq!(selected["variant"], "original");
         assert_eq!(selected["path"], json!(tone.path()));
         if bytes == b"unrecognized" {
-            assert!(select(&ctx, json!({"path":tone.path(),"require_opus":true})).await.is_err());
+            assert!(
+                select(&ctx, json!({"path":tone.path(),"require_opus":true}))
+                    .await
+                    .is_err()
+            );
         }
     }
 }

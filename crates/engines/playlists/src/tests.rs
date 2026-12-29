@@ -161,7 +161,10 @@ async fn edit_play_and_learn() {
     assert_eq!(result["options"], json!({"shuffle":false,"repeat":"off"}));
     for style in ["basic", "mashup", "festival", "hype"] {
         call(&c, "set_options", json!({"id":id,"energy_style":style})).await;
-        assert_eq!(call(&c, "get", key.clone()).await["options"]["energy_style"], style);
+        assert_eq!(
+            call(&c, "get", key.clone()).await["options"]["energy_style"],
+            style
+        );
     }
     call(
         &c,
@@ -897,11 +900,21 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
     assert_eq!(shared["song_ids"], expected);
     assert_eq!(shared["playlist"]["name"], "Mix");
     let page = json!({"device":"sender","id":"mix","source":"abc","kind":"smart","song_ids":["one",null,"two","one"],"total":4});
-    let original = fake.replies.lock().unwrap().insert("server.device_playlists".into(), Outcome::Ok(page)).unwrap();
-    let station = dispatch(Playlists::default(), dj_get(), &ctx).await.unwrap();
+    let original = fake
+        .replies
+        .lock()
+        .unwrap()
+        .insert("server.device_playlists".into(), Outcome::Ok(page))
+        .unwrap();
+    let station = dispatch(Playlists::default(), dj_get(), &ctx)
+        .await
+        .unwrap();
     assert_eq!(station["playlist"]["kind"], "smart");
     assert_eq!(station["song_ids"], expected);
-    fake.replies.lock().unwrap().insert("server.device_playlists".into(), original);
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("server.device_playlists".into(), original);
     assert!(
         !fake
             .calls

@@ -71,7 +71,9 @@ fn pack(dir: &Path, name: &str, out: &mut impl Write) -> io::Result<()> {
                 .file_name()
                 .into_string()
                 .map_err(|_| io::Error::other("Invalid file name"))?;
-            if file.ends_with("-shm") || matches!(file.as_str(), "cache" | "tmp" | "stream-variants") {
+            if file.ends_with("-shm")
+                || matches!(file.as_str(), "cache" | "tmp" | "stream-variants")
+            {
                 continue;
             }
             let child = format!("{name}/{file}");

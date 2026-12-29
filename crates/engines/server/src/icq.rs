@@ -111,7 +111,8 @@ pub(super) async fn dispatch(
     if op == "shares" {
         return server_shares::request(ctx, access, actor, profiles, &p["input"]).await;
     }
-    if op == "forum" && p["input"]["action"] == "save_topic"
+    if op == "forum"
+        && p["input"]["action"] == "save_topic"
         && let Some(members) = p["input"]["members"].as_array()
     {
         if members.len() > profiles.len() {
@@ -249,7 +250,10 @@ async fn icq_paired_default_respects_opt_out_and_authoritative_envelope() {
         .insert("icq.forum".into(), Outcome::Ok(Value::Null));
     let index = json!({"op":"forum","actor":{"admin":true},"input":{"action":"index"}});
     handle(&ctx, "phone", &index, false).await.unwrap();
-    assert_eq!(core.calls.lock().unwrap().last().unwrap().params["actor"]["admin"], false);
+    assert_eq!(
+        core.calls.lock().unwrap().last().unwrap().params["actor"]["admin"],
+        false
+    );
     let unknown = json!({"op":"forum","input":{"action":"save_topic","members":["unpaired"]}});
     assert!(handle(&ctx, "phone", &unknown, false).await.is_err());
     let mut server = Server::new(true);

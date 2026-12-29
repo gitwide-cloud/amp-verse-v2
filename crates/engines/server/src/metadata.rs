@@ -359,7 +359,12 @@ pub(super) async fn export_sources(ctx: &Ctx, first: bool, manual: bool) -> Opti
 impl Server {
     // A disabled Downloader may have missed both a full sync and a revoke.
     pub(super) fn source_snapshot(&self, ctx: &Ctx) -> Value {
-        let scope = self.catalog_sync.mirror.scope.as_deref().unwrap_or_default();
+        let scope = self
+            .catalog_sync
+            .mirror
+            .scope
+            .as_deref()
+            .unwrap_or_default();
         let cached = if scope.is_empty() || self.host {
             None
         } else {
@@ -450,9 +455,9 @@ impl Server {
         } else if first {
             self.refresh_metadata(ctx, false);
         }
-        if first && let Some(rows) = result.as_object_mut().and_then(|o|o.remove("hitlist")) {
+        if first && let Some(rows) = result.as_object_mut().and_then(|o| o.remove("hitlist")) {
             // Optional metadata must never interrupt playback or catalog sync.
-            let _ = self.hitlist(ctx,Some(rows));
+            let _ = self.hitlist(ctx, Some(rows));
         }
         if let Some(sources) = result
             .as_object_mut()
@@ -481,7 +486,10 @@ impl Server {
         use sha2::{Digest, Sha256};
         let list = p.as_object().ok_or_else(bad)?.is_empty();
         let absent = || if list { Ok(json!([])) } else { Err(denied()) };
-        let (Some(scope), Some(peer)) = (self.catalog_sync.mirror.scope.as_deref(), self.peer.as_ref()) else {
+        let (Some(scope), Some(peer)) = (
+            self.catalog_sync.mirror.scope.as_deref(),
+            self.peer.as_ref(),
+        ) else {
             return absent();
         };
         if self.host || scope.is_empty() || ctx.settings().get()["metadata_revoked"] == true {
@@ -629,7 +637,10 @@ impl Server {
             generation: Arc::downgrade(&self.catalog_sync.catalog_generation),
             rows: Default::default(),
         };
-        self.catalog_sync.mirror.pulls.retain(|_, job| !job.is_finished());
+        self.catalog_sync
+            .mirror
+            .pulls
+            .retain(|_, job| !job.is_finished());
         let name = key.clone();
         let ctx = ctx.clone();
         let notify = ctx.clone();

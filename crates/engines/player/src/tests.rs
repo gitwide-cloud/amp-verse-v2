@@ -480,17 +480,38 @@ async fn server_queue_advances_only_for_confirmed_missing_tracks() {
     player.start(ctx.clone()).await.unwrap();
     let song = format!("server:{}:fixture", "a".repeat(64));
     let next = format!("server:{}:next", "a".repeat(64));
-    call(&mut player, &ctx, "set_queue", json!({"ids":[song,next],"start":0,"source":"single"})).await;
+    call(
+        &mut player,
+        &ctx,
+        "set_queue",
+        json!({"ids":[song,next],"start":0,"source":"single"}),
+    )
+    .await;
     for (code, expected) in [(ErrorCode::Denied, 1), (ErrorCode::NotFound, 2)] {
         core.replies.lock().unwrap().insert(
-            "server.stream_read".into(), Outcome::Error(ApiError::new(code, "test")),
+            "server.stream_read".into(),
+            Outcome::Error(ApiError::new(code, "test")),
         );
         core.calls.lock().unwrap().clear();
-        let result = player.play(&ctx, Play { song:None, queue_index: Some(0) },false,0.,false).await;
+        let result = player
+            .play(
+                &ctx,
+                Play {
+                    song: None,
+                    queue_index: Some(0),
+                },
+                false,
+                0.,
+                false,
+            )
+            .await;
         assert!(result.is_err());
         let calls = core.calls.lock().unwrap();
-        let ids = calls.iter().filter(|r| r.method=="stream_read" && r.params["prefetch"] != true)
-            .map(|r| r.params["id"].as_str().unwrap()).collect::<Vec<_>>();
+        let ids = calls
+            .iter()
+            .filter(|r| r.method == "stream_read" && r.params["prefetch"] != true)
+            .map(|r| r.params["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(ids, &["fixture", "next"][..expected]);
     }
 }

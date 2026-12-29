@@ -308,7 +308,8 @@ impl Server {
         let peer = self.peer.as_ref().ok_or_else(denied)?;
         let key = self.key.as_ref().ok_or_else(denied)?;
         let packet = auth::sign(key, &peer.device, "stream", params.clone(), now());
-        match self.delivery
+        match self
+            .delivery
             .media
             .read(peer.address, &peer.certificate, &packet)
             .await?

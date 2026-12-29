@@ -178,8 +178,18 @@ impl Stream {
         let input = match paired::Reader::open(ctx, &request.episode, cache).await {
             Ok(input) => input,
             Err(e) => {
-                if local.is_err() && let Outcome::Ok(Value::String(path)) = offline.await {
-                    return Self::decode(request, None, vec![(path.into(), seconds)], 1., None, None).await;
+                if local.is_err()
+                    && let Outcome::Ok(Value::String(path)) = offline.await
+                {
+                    return Self::decode(
+                        request,
+                        None,
+                        vec![(path.into(), seconds)],
+                        1.,
+                        None,
+                        None,
+                    )
+                    .await;
                 }
                 return Err(e);
             }

@@ -83,7 +83,12 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
             .filter(|n| *n <= 100000)
             .ok_or_else(failed)?;
         station |= page["kind"] == "smart" || page["smart"] == true;
-        let stamp = (total, page["source"].clone(), page["revision"].clone(), page["kind"].clone());
+        let stamp = (
+            total,
+            page["source"].clone(),
+            page["revision"].clone(),
+            page["kind"].clone(),
+        );
         if page["device"] != device
             || page["id"] != id
             || previous.as_ref().is_some_and(|s| *s != stamp)
