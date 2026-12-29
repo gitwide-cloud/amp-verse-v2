@@ -144,7 +144,7 @@
         <span class="pill small static">{bpm} BPM</span><MeBadge size={34} /></div>
     {/if}
     <header class="bar">
-      <h1>DJ</h1>
+      <h1><img src="/amp-dj.png" alt="AMP DJ" width="150" height="50" /></h1>
       {#if dj.aiInstalled}
         <div class="seg" role="radiogroup" aria-label="Who mixes">
           <button role="radio" aria-checked={dj.auto} class:on={dj.auto} aria-haspopup="dialog" onclick={openMixing}>DJ⚡Ai mixes</button>
@@ -265,6 +265,7 @@
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .pro .bar { gap: 8px; }
   .bar h1 { margin: 0 10px 0 0; font-size: 40px; font-weight: 800; line-height: 1; }
+  .bar h1 img { display: block; width: 3.75em; height: auto; filter: drop-shadow(0 1px 2px #0009); }
   .pro .bar h1 { margin-right: 8px; font-size: 34px; }
   .grow { flex: 1; }
   .seg { display: flex; padding: 3px; border-radius: 9px; border: 1px solid var(--amp-edge); }
@@ -320,7 +321,7 @@
   @media (max-width: 720px) {
     .dj { padding: 4px 14px 10px; gap: 10px; }
     .bar { gap: 10px; }
-    .bar h1 { font-size: 30px; margin-right: auto; }
+    .bar h1, .pro .bar h1 { font-size: clamp(24px, 7.5vw, 32px); margin-right: auto; }
     .bar .seg button { height: 32px; padding: 0 12px; font-size: 13px; }
   }
 </style>
