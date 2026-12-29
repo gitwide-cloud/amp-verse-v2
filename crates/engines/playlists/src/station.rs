@@ -14,6 +14,7 @@ pub(super) fn validate(value: &Value) -> Result<Option<Value>> {
     let ok = match value["kind"].as_str() {
         Some("genre" | "artist") => text(&value["terms"]),
         Some("similar") => text(&value["seed"]),
+        Some("sonic") => value["seed"].is_null() || text(&value["seed"]),
         Some("mood") => matches!(
             value["mood"].as_str(),
             Some("calm" | "upbeat" | "intense" | "mellow")
@@ -80,7 +81,7 @@ pub(super) async fn query(
                 {
                     return Err(missing());
                 }
-                for entry in crates::station_entries(ctx, key)? {
+                for entry in crates::station_entries(ctx, key, audience).await? {
                     match entry {
                         Entry::Song { id } => {
                             ids.insert(id);
@@ -126,5 +127,11 @@ fn station_sources_are_explicit() {
     assert_eq!(validate(&valid).unwrap(), Some(valid));
     assert!(validate(&json!({"kind":"similar","sources":[{"type":"All"}]})).is_err());
     assert!(validate(&json!({"kind":"custom","sources":[]})).is_err());
+    for seed in [Value::Null, json!("start")] {
+        let station =
+            json!({"kind":"sonic","seed":seed,"sources":[{"type":"Playlist","id":"test"}]});
+        assert_eq!(validate(&station).unwrap(), Some(station));
+    }
+    assert!(validate(&json!({"kind":"sonic","seed":"  ","sources":[{"type":"All"}]})).is_err());
     assert!(validate(&Value::Null).unwrap().is_none());
 }

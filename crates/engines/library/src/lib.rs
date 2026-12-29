@@ -1206,6 +1206,7 @@ impl LibraryEngine {
                     let row = self.index.row(i);
                     let source = &self.index.library.tracks[i];
                     let track = CatalogTrack {
+                        sonic: stations::descriptor(source.preparation.extensions.get("sonic")),
                         filename: source
                             .path
                             .to_string_lossy()

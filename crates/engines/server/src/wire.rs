@@ -88,6 +88,10 @@ pub struct Sync {
 }
 #[derive(Deserialize, Serialize, TS)]
 pub struct CatalogTrack {
+    /// Optional normalized Genius descriptor, compact enough for catalog paging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub sonic: Option<[u8; 12]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub filename: Option<String>,
