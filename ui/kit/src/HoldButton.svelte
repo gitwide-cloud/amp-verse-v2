@@ -2,6 +2,7 @@
   // Hold to confirm (deletes and other things you can't undo).
   // Press and hold: the fill sweeps across; let go early and it eases back.
   // Keyboard: hold Enter or Space the same way.
+  import { onDestroy } from 'svelte'
   import { HOLD_MS, reducedMotion } from './motion'
   interface Props {
     label: string             // "Hold to delete"
@@ -15,13 +16,18 @@
   let finished = $state(false)
   let raf = 0, start = 0, from = 0
 
+  onDestroy(() => cancelAnimationFrame(raf))
+
   function run(target: 0 | 1) {
     cancelAnimationFrame(raf)
     const total = target === 1 ? HOLD_MS : HOLD_MS / 3
-    from = progress; start = performance.now()
+    // Motion preferences affect only the fill. Every new press must last a full hold.
+    const quiet = reducedMotion()
+    from = target === 1 ? 0 : progress
+    start = performance.now()
     const step = (now: number) => {
-      const t = reducedMotion() ? 1 : Math.min(1, (now - start) / (total * Math.abs(target - from) || 1))
-      progress = from + (target - from) * t
+      const t = quiet && target === 0 ? 1 : Math.min(1, Math.max(0, now - start) / total)
+      progress = quiet && t < 1 ? 0 : from + (target - from) * t
       if (t < 1) raf = requestAnimationFrame(step)
       else if (target === 1) { finished = true; onconfirm() }
     }
@@ -36,9 +42,10 @@
   }
 </script>
 
-<button class={['hold', tone, { finished }]}
+<svelte:window onblur={up} />
+<button type="button" class={['hold', tone, { finished }]}
   aria-label={finished ? done : `${label}. Press and hold to confirm.`}
-  onpointerdown={down} onpointerup={up} onpointerleave={up} onpointercancel={up}
+  onblur={up} onpointerdown={e => { if (e.button === 0) down() }} onpointerup={up} onpointerleave={up} onpointercancel={up}
   onkeydown={e => key(e, true)} onkeyup={e => key(e, false)}
   style:--p={progress}>
   <span class="fill" aria-hidden="true"></span>

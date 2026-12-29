@@ -37,7 +37,7 @@ mod storage;
 pub use storage::set_book_tree;
 mod silence;
 mod transcript;
-const METHODS: &str = "advisory_candidates organize_transfer organize_sources server_list sync_catalog invalidate_catalog download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
+const METHODS: &str = "repair_copy advisory_candidates organize_transfer organize_sources server_list sync_catalog invalidate_catalog download download_series share read_track set_download_on_mobile_data find_chapters export settings set_auto_transcribe add_folder folders remove_folder list issues search transcript set_transcript get play set set_finished set_position set_chapter bookmark update_bookmark remove_bookmark remove";
 #[derive(Default)]
 pub struct Bookshelf {
     paired: paired::Client,
@@ -141,7 +141,7 @@ impl Engine for Bookshelf {
                     if matches!(name, "list" | "issues" | "share") {
                         spec.timeout_ms = 20_000;
                     }
-                    if name == "organize_transfer" {
+                    if matches!(name, "organize_transfer" | "repair_copy") {
                         spec.timeout_ms = 540000;
                     }
                     if matches!(name, "server_list" | "download" | "download_series") {
@@ -387,6 +387,19 @@ impl Bookshelf {
                 ErrorCode::Denied,
                 "This book is not available to this profile.",
             ));
+        }
+        if m == "repair_copy" {
+            if cfg!(target_os = "android") || self.scan.as_ref().is_some_and(|t| !t.is_finished()) {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "Use Bookshelf on the host after scanning finishes.",
+                ));
+            }
+            let result = organize::repair(db, &p)?;
+            if p["action"] != "preview" {
+                c.announce("bookshelf.changed", json!({"id":p["id"]}));
+            }
+            return Ok(result);
         }
         if m == "organize_transfer" {
             if self.scan.as_ref().is_some_and(|t| !t.is_finished()) {

@@ -1,4 +1,4 @@
-//! File sorting is routed only through Library. Never accept source paths from callers.
+//! Library sorting and local Bookshelf repairs. Never accept source paths from callers.
 use super::*;
 fn files(db: &Connection, id: &str) -> Result<(PathBuf, V, Vec<V>), ApiError> {
     let(owner,body,tracks):(String,String,String)=db.query_row("SELECT f.path,b.data,b.tracks FROM books b JOIN book_folders f ON b.id=f.book WHERE b.id=? ORDER BY f.path LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|missing())?;
@@ -14,6 +14,10 @@ fn files(db: &Connection, id: &str) -> Result<(PathBuf, V, Vec<V>), ApiError> {
     ))
 }
 fn source(db: &Connection, id: &str) -> Result<V, ApiError> {
+    source_entry(db, id, false)
+}
+
+fn source_entry(db: &Connection, id: &str, repairing: bool) -> Result<V, ApiError> {
     let (root, mut tags, tracks) = files(db, id)?;
     tags.as_object_mut().ok_or_else(bad)?.retain(|k, _| {
         matches!(
@@ -41,12 +45,15 @@ fn source(db: &Connection, id: &str) -> Result<V, ApiError> {
             path
         };
         let rel = path.strip_prefix(&root).map_err(fail)?.to_owned();
-        if rel.as_os_str().is_empty() || from.as_ref().is_some_and(|r| r != &rel) {
+        if (rel.as_os_str().is_empty() && !(repairing && group))
+            || from.as_ref().is_some_and(|r| r != &rel)
+        {
             return Err(bad());
         }
         from = Some(rel);
     }
-    let movable = !group
+    let movable = repairing
+        || !group
         || fs::read_dir(root.join(from.as_ref().ok_or_else(bad)?))
             .map_err(fail)?
             .count()
@@ -85,6 +92,8 @@ type ResultOf<T> = Result<T, ApiError>;
 pub(super) fn install(db: &Connection) -> ResultOf<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS organized_paths(path TEXT PRIMARY KEY,book TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS by_organized_book ON organized_paths(book);
+        CREATE TABLE IF NOT EXISTS book_repairs(book TEXT PRIMARY KEY,paths TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS repair_cleanup AFTER DELETE ON books BEGIN DELETE FROM book_repairs WHERE book=OLD.id; END;
         CREATE TABLE IF NOT EXISTS book_receipts(job TEXT, book TEXT, hashes TEXT NOT NULL, undone INTEGER NOT NULL, pending TEXT, PRIMARY KEY(job,book));
         CREATE TABLE IF NOT EXISTS book_staging(job TEXT,book TEXT,plan TEXT NOT NULL,path TEXT NOT NULL UNIQUE,stage TEXT NOT NULL,identity TEXT NOT NULL,PRIMARY KEY(job,book,path));
         CREATE TRIGGER IF NOT EXISTS staging_cleanup AFTER DELETE ON books BEGIN
@@ -105,7 +114,8 @@ pub(super) fn tracked(db: &Connection) -> ResultOf<std::collections::HashSet<Pat
         .map_err(fail)?;
     // A replacement file must still be discoverable on the next ordinary scan.
     let mut pending = db
-        .prepare("SELECT path,identity FROM book_staging")
+        .prepare("SELECT path,identity FROM book_staging UNION ALL
+            SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[3][0]') FROM book_repairs r,json_each(r.paths) j")
         .map_err(fail)?;
     let mut rows = pending.query([]).map_err(fail)?;
     while let Some(row) = rows.next().map_err(fail)? {
@@ -418,7 +428,289 @@ fn retire(db: &Connection, job: &str, id: &str) -> ResultOf<()> {
 
 // The source always comes from the current book, never from a client-provided path.
 // Only a registered Bookshelf root can receive the files.
+fn repair_error(message: &str) -> ApiError {
+    ApiError::new(ErrorCode::Failed, message)
+}
+
+fn component(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .take(90)
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = cleaned.trim_matches([' ', '.']);
+    if name.is_empty() {
+        "Unknown".into()
+    } else {
+        name.into()
+    }
+}
+
+fn download(path: &Path) -> bool {
+    path.to_string_lossy()
+        .to_ascii_lowercase()
+        .ends_with(".mp3.download")
+}
+
+pub(super) fn repair(db: &Connection, p: &V) -> ResultOf<V> {
+    use lofty::file::AudioFile;
+    let id = p["id"].as_str().ok_or_else(bad)?;
+    let action = p["action"].as_str().ok_or_else(bad)?;
+    let (root, tags, tracks) = files(db, id)?;
+    let saved: Option<String> = db
+        .query_row("SELECT paths FROM book_repairs WHERE book=?", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(fail)?;
+    if let Some(raw) = saved {
+        let paths: Vec<Cleanup> = serde_json::from_str(&raw).map_err(fail)?;
+        let token = format!("{:x}", Sha256::digest(&raw));
+        let originals: Vec<_> = paths
+            .iter()
+            .filter(|x| download(&x.0))
+            .map(|x| json!({"from":x.0,"to":x.1}))
+            .collect();
+        if originals.is_empty() {
+            return Err(repair_error(
+                "This book has already been repaired. No download originals remain.",
+            ));
+        }
+        if action == "preview" {
+            return Ok(json!({"purge":true,"files":originals,"token":token}));
+        }
+        if action != "purge" || p["token"] != token || p["confirm"] != true {
+            return Err(bad());
+        }
+        // Check the complete receipt before removing even the first original.
+        for (from, to, hash, keys) in &paths {
+            let (src, dst) = keys.as_ref().ok_or_else(bad)?;
+            if !to.starts_with(&root)
+                || !from.starts_with(&root)
+                || to.canonicalize().map_err(fail)? != *to
+                || !tracks
+                    .iter()
+                    .any(|t| t["path"].as_str().map(Path::new) == Some(to.as_path()))
+                || identity(to)? != *dst
+                || digest(to)? != *hash
+                || (from.try_exists().map_err(fail)?
+                    && (from.canonicalize().map_err(fail)? != *from
+                        || identity(from)? != *src
+                        || digest(from)? != *hash))
+            {
+                return Err(repair_error("A file changed. Original files were kept."));
+            }
+        }
+        for (from, to, hash, keys) in &paths {
+            if download(from) && from.try_exists().map_err(fail)? {
+                let (src, dst) = keys.as_ref().ok_or_else(bad)?;
+                if identity(from)? != *src
+                    || identity(to)? != *dst
+                    || digest(to)? != *hash
+                    || digest(from)? != *hash
+                {
+                    return Err(bad());
+                }
+                fs::remove_file(from).map_err(fail)?;
+            }
+        }
+        // A mixed set keeps its original ordinary MP3 chapters. Remember their
+        // identities so the next scan does not create a second, partial book.
+        let retained: Vec<_> = paths.iter().filter(|x| !download(&x.0)).collect();
+        if retained.is_empty() {
+            db.execute("DELETE FROM book_repairs WHERE book=?", [id])
+                .map_err(fail)?;
+        } else {
+            db.execute(
+                "UPDATE book_repairs SET paths=? WHERE book=?",
+                params![serde_json::to_string(&retained).map_err(fail)?, id],
+            )
+            .map_err(fail)?;
+        }
+        return Ok(V::Null);
+    }
+    let mut entry = source_entry(db, id, true)?;
+    let mut target = PathBuf::from("Sorted books").join(component(
+        tags["author"].as_str().unwrap_or("Unknown author"),
+    ));
+    if let Some(series) = tags["series"].as_str().filter(|s| !s.is_empty()) {
+        target.push(component(series));
+    }
+    let mut title = component(tags["title"].as_str().unwrap_or("Untitled"));
+    if let Some(n) = tags["series_index"].as_f64() {
+        title = format!("{n:02} - {title}");
+    }
+    let group = tracks.len() > 1;
+    target.push(if group { title } else { format!("{title}.mp3") });
+    let mut files = vec![];
+    let mut found = false;
+    for t in &tracks {
+        let from = Path::new(t["path"].as_str().ok_or_else(bad)?);
+        found |= download(from);
+        if !download(from)
+            && !from
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+        {
+            return Err(repair_error(
+                "Only MP3 books with .mp3.download files can be repaired here.",
+            ));
+        }
+        let to = repair_target(&root.join(&target), from, group)?;
+        if files.iter().any(|v: &V| {
+            v["to"]
+                .as_str()
+                .is_some_and(|x| x.eq_ignore_ascii_case(&to.to_string_lossy()))
+        }) {
+            return Err(repair_error("Two chapters have the same filename."));
+        }
+        files.push(json!({"from":from,"to":to}));
+    }
+    if !found {
+        return Err(repair_error("This book has no .mp3.download files."));
+    }
+    entry["to"] = json!(target);
+    entry["destination"] = json!(root);
+    entry["copy"] = json!(true);
+    let token = format!("{:x}", Sha256::digest(json!([entry, files]).to_string()));
+    if action == "preview" {
+        return Ok(json!({"files":files,"token":token,"purge":false}));
+    }
+    if action != "copy" || p["token"] != token {
+        return Err(bad());
+    }
+    for t in tracks {
+        let path = Path::new(t["path"].as_str().ok_or_else(bad)?);
+        let audio =
+            lofty::probe::Probe::new(std::io::BufReader::new(fs::File::open(path).map_err(fail)?))
+                .guess_file_type()
+                .map_err(fail)?;
+        if audio.file_type() != Some(lofty::file::FileType::Mpeg)
+            || !audio
+                .read()
+                .is_ok_and(|a| !a.properties().duration().is_zero())
+        {
+            return Err(repair_error(
+                "Could not verify MP3 audio. Original files were kept.",
+            ));
+        }
+    }
+    let result = transfer_inner(
+        db,
+        &json!({"entry":entry,"job":&token[..36],"undo":false}),
+        true,
+    )?;
+    if result["moved"] != true {
+        return Err(repair_error(
+            "Could not copy this book. Check the folder and try again.",
+        ));
+    }
+    Ok(V::Null)
+}
+
+fn repair_target(new: &Path, from: &Path, group: bool) -> ResultOf<PathBuf> {
+    if !group {
+        return Ok(new.to_owned());
+    }
+    let name = if download(from) {
+        from.file_stem()
+    } else {
+        from.file_name()
+    };
+    Ok(new.join(name.ok_or_else(bad)?))
+}
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn copy_then_confirm_purge() {
+    for (changed, group) in [(true, false), (false, false), (true, true), (false, true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE books(id TEXT PRIMARY KEY,data TEXT,tracks TEXT);CREATE TABLE folders(path TEXT PRIMARY KEY,added INTEGER);CREATE TABLE book_folders(book TEXT,path TEXT);").unwrap();
+        install(&db).unwrap();
+        db.execute("INSERT INTO folders VALUES(?,0)", [root.to_str().unwrap()])
+            .unwrap();
+        db.execute(
+            "INSERT INTO book_folders VALUES('b',?)",
+            [root.to_str().unwrap()],
+        )
+        .unwrap();
+        let src = root.join("old.mp3.download");
+        let mut mp3 = Vec::new();
+        for _ in 0..100 {
+            mp3.extend([0xff, 0xfb, 0x90, 0]);
+            mp3.extend([0; 413]);
+        }
+        fs::write(&src, &mp3).unwrap();
+        let other = root.join("other.mp3");
+        let mut tracks = vec![json!({"path":src})];
+        if group {
+            fs::write(&other, &mp3).unwrap();
+            tracks.push(json!({"path":other}));
+        }
+        db.execute(
+            "INSERT INTO books VALUES('b',?,?)",
+            params![
+                json!({"book":{"title":"Novel","author":"Writer","locked":false,"position":12}})
+                    .to_string(),
+                json!(tracks).to_string()
+            ],
+        )
+        .unwrap();
+        let preview = json!({"action":"preview","id":"b"});
+        let plan = repair(&db, &preview).unwrap();
+        let dst = root.join(if group {
+            "Sorted books/Writer/Novel/old.mp3"
+        } else {
+            "Sorted books/Writer/Novel.mp3"
+        });
+        repair(
+            &db,
+            &json!({"action":"copy","id":"b","token":plan["token"]}),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), mp3);
+        assert!(src.exists());
+        assert_eq!(files(&db, "b").unwrap().1["position"], 12);
+        let plan = repair(&db, &preview).unwrap();
+        let mut purge = json!({"action":"purge","id":"b","token":plan["token"]});
+        assert!(repair(&db, &purge).is_err());
+        purge["confirm"] = json!(true);
+        if changed {
+            fs::write(
+                if group {
+                    dst.with_file_name("other.mp3")
+                } else {
+                    dst.clone()
+                },
+                b"broken",
+            )
+            .unwrap();
+            assert!(repair(&db, &purge).is_err());
+            assert!(src.exists());
+            continue;
+        }
+        repair(&db, &purge).unwrap();
+        assert!(!src.exists());
+        if group {
+            assert_eq!(fs::read(&other).unwrap(), mp3);
+            assert!(tracked(&db).unwrap().contains(&other));
+            assert!(repair(&db, &preview).is_err());
+            assert_eq!(files(&db, "b").unwrap().2.len(), 2);
+        }
+        assert_eq!(fs::read(dst).unwrap(), mp3);
+    }
+}
 pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
+    transfer_inner(db, p, false)
+}
+fn transfer_inner(db: &Connection, p: &V, repairing: bool) -> ResultOf<V> {
     if cfg!(target_os = "android") {
         return Err(bad());
     }
@@ -445,7 +737,7 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
     if undo != receipt.is_some() {
         return Err(bad());
     }
-    let current = source(db, id)?;
+    let current = source_entry(db, id, repairing)?;
     if current["bytes"] != entry["bytes"]
         || ["root", "from"]
             .iter()
@@ -463,9 +755,10 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
         .join(current["from"].as_str().ok_or_else(bad)?);
     let relative = Path::new(entry["to"].as_str().ok_or_else(bad)?);
     let new = Path::new(dest).join(relative);
-    if new.starts_with(&old)
+    if (new.starts_with(&old) && !(repairing && group && old == Path::new(dest)))
         || old.starts_with(&new)
         || (!group
+            && !repairing
             && old
                 .extension()
                 .and_then(|v| v.to_str())
@@ -474,7 +767,7 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
         return Err(bad());
     }
     let existing = copy && undo;
-    if group && fs::read_dir(&old).map_err(fail)?.count() != tracks.len() {
+    if !repairing && group && fs::read_dir(&old).map_err(fail)?.count() != tracks.len() {
         return Ok(json!({"skipped":true}));
     }
     let mut paths = vec![];
@@ -482,7 +775,9 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
     let mut sources = vec![];
     for t in &mut tracks {
         let from = PathBuf::from(t["path"].as_str().ok_or_else(bad)?);
-        let to = if group {
+        let to = if repairing {
+            repair_target(&new, &from, group)?
+        } else if group {
             new.join(from.file_name().ok_or_else(bad)?)
         } else {
             new.clone()
@@ -530,14 +825,21 @@ pub(super) fn transfer(db: &Connection, p: &V) -> ResultOf<V> {
         )
         .map_err(fail)?;
     }
-    let pending = if !copy || undo {
+    let pending = if repairing || !copy || undo {
         let paths = paths
             .iter()
             .zip(&hashes)
             .zip(sources)
             .map(|(((from, to), hash), src)| Ok((from, to, hash, (src, identity(to)?))))
             .collect::<ResultOf<Vec<_>>>()?;
-        Some(serde_json::to_string(&paths).map_err(fail)?)
+        let raw = serde_json::to_string(&paths).map_err(fail)?;
+        if repairing {
+            tx.execute("INSERT INTO book_repairs VALUES(?,?)", params![id, raw])
+                .map_err(fail)?;
+            None
+        } else {
+            Some(raw)
+        }
     } else {
         None
     };

@@ -506,7 +506,7 @@
     try { await call('bookshelf', 'find_chapters', { id: book.id }); note = 'Looking for chapters in the background.' }
     catch (e) { note = notYet(e) ? soon('Finding chapters') : (e as Error).message }
   }
-  let dialog: 'align' | 'export' | 'edit' | 'remove' | 'transcribe-all' | null = $state(null)
+  let dialog: 'repair' | 'align' | 'export' | 'edit' | 'remove' | 'transcribe-all' | null = $state(null)
   let alignPath = $state('')
   async function align() {
     if (!book || !alignPath.trim()) return
@@ -560,11 +560,42 @@
     if (!book) return
     try { await call('bookshelf', 'remove', { id: book.id }); dialog = null; openId = null; void load() } catch (e) { note = (e as Error).message }
   }
+  type Repair = {purge: boolean, token: string, files: {from: string, to: string}[]}
+  let repairPlan = $state<Repair | null>(null)
+  let repairBusy = $state(false)
+  let repairMessage = $state('')
+  let repairBook = $state('')
+  let reviewPurge = $state(false)
+  async function repair(action: 'preview' | 'copy' | 'purge') {
+    if (!book || repairBusy) return
+    const id = book.id
+    if (action !== 'preview' && (dialog !== 'repair' || repairBook !== id || !repairPlan?.token || repairPlan.purge !== (action === 'purge'))) return
+    if (action === 'purge' && !reviewPurge) return
+    repairBook = id
+    reviewPurge = false
+    const token = action === 'preview' ? undefined : repairPlan?.token
+    dialog = 'repair'
+    repairBusy = true
+    repairPlan = null
+    repairMessage = ''
+    try {
+      const result = await call<Repair | null>('bookshelf','repair_copy',{id, action, token, confirm: action === 'purge'})
+      if (book?.id !== id) return
+      if (action === 'preview') repairPlan = result
+      else if (action === 'copy') {
+        repairMessage = 'Sorted copy verified. Your originals are still in place.'
+        const receipt = await call<Repair>('bookshelf','repair_copy',{id,action:'preview'})
+        if (book?.id === id) repairPlan = receipt
+      } else repairMessage = 'Original downloads removed. Bookshelf uses the sorted copy.'
+    } catch (e) { repairMessage = (e as Error).message }
+    finally { repairBusy = false }
+  }
   const bookMenu = (): MenuItem[] => book ? [
     { label: book.transcript === 'done' || book.transcript === 'aligned' ? 'Transcribe again' : 'Transcribe', hint: 'For read-along, search and export', onselect: transcribe },
     { label: 'Match with a text file…', hint: 'EPUB, TXT, PDF or Word. Exact and faster', onselect: () => { alignPath = ''; dialog = 'align' } },
     { label: 'Find chapters', onselect: findChapters },
     { label: 'Export…', hint: 'Transcript and notes, for NotebookLM and more', divider: true, onselect: () => { exportNote = ''; dialog = 'export' } },
+    ...(!android ? [{ label: 'Repair MP3 downloads…', hint: 'Copy and sort, or review originals', onselect: () => void repair('preview') }] : []),
     { label: 'Edit details…', divider: true, onselect: startEdit },
     { label: book.finished ? 'Mark not finished' : 'Mark finished', onselect: () => setFinished(!book.finished) },
     { label: 'Remove from Bookshelf…', danger: true, divider: true, onselect: () => (dialog = 'remove') },
@@ -935,6 +966,28 @@
   {#snippet actions()}
     <button class="amp-btn" onclick={toDrive}>Save to Google Drive</button>
     <button class="amp-btn primary" onclick={doExport}>Save file</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'repair'} title="Repair MP3 downloads" onclose={() => { if (!repairBusy) dialog = null }}>
+  {#if repairBusy}<p role="status">Checking book files…</p>{/if}
+  {#if repairMessage}<p role="status">{repairMessage}</p>{/if}
+  {#if repairPlan}
+    <p>{repairPlan.purge ? 'Optional cleanup. Purging permanently deletes only the original .mp3.download files below after verifying the copies again.' : 'Create sorted MP3 copies and use them in Bookshelf. The original files stay in place.'}</p>
+    {#if reviewPurge}<p role="alert">Permanently remove {repairPlan.files.length} original download files? The sorted copies will remain.</p>{/if}
+    {#each repairPlan.files as file}
+      <p style="overflow-wrap:anywhere">{file.from}<br />→ {file.to}</p>
+    {/each}
+  {/if}
+  {#snippet actions()}
+    <button class="amp-btn" disabled={repairBusy} onclick={() => dialog = null}>{repairPlan?.purge ? 'Keep originals' : 'Close'}</button>
+    {#if repairPlan?.purge && !reviewPurge}
+      <button class="amp-btn" onclick={() => reviewPurge = true}>Review purge</button>
+    {:else if repairPlan?.purge}
+      <HoldButton label="Hold to purge originals" done="Checking again…" onconfirm={() => void repair('purge')} />
+    {:else if repairPlan}
+      <button class="amp-btn primary" onclick={() => void repair('copy')}>Copy and sort</button>
+    {/if}
   {/snippet}
 </Dialog>
 
