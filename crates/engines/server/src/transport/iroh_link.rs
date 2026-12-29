@@ -141,17 +141,24 @@ struct Client {
     endpoint: OnceCell<Endpoint>,
     peers: Mutex<HashMap<EndpointId, Connection>>,
 }
+static CLIENT: LazyLock<Client> = LazyLock::new(Default::default);
+
+pub(super) fn connected(id: &str) -> bool {
+    id.parse().is_ok_and(|id| CLIENT.live(id).is_some())
+}
+
 impl Client {
-    async fn connect(&self, addr: EndpointAddr) -> Result<Connection, ApiError> {
-        let id = addr.id;
-        if let Some(connection) = self
-            .peers
+    fn live(&self, id: EndpointId) -> Option<Connection> {
+        self.peers
             .lock()
             .unwrap()
             .get(&id)
             .filter(|c| c.close_reason().is_none())
             .cloned()
-        {
+    }
+    async fn connect(&self, addr: EndpointAddr) -> Result<Connection, ApiError> {
+        let id = addr.id;
+        if let Some(connection) = self.live(id) {
             return Ok(connection);
         }
         let endpoint = self
@@ -193,7 +200,6 @@ impl Client {
 }
 
 pub(crate) async fn send(id: &str, packet: Value) -> Result<Value, ApiError> {
-    static CLIENT: LazyLock<Client> = LazyLock::new(Default::default);
     static ACTIVE: Semaphore = Semaphore::const_new(MAX_CONNECTIONS);
     let id = id.parse::<EndpointId>().map_err(|_| invalid())?;
     let _permit = ACTIVE
@@ -254,11 +260,13 @@ mod tests {
             .await;
         });
         timeout(Duration::from_secs(15), async {
+            assert!(client.live(addr.id).is_none());
             let data = json!({"request":1});
             assert_eq!(
                 client.exchange(addr.clone(), data.clone()).await.unwrap(),
                 data
             );
+            assert!(client.live(addr.id).is_some());
             assert_eq!(
                 client
                     .exchange(addr.clone(), json!({"deny":true}))

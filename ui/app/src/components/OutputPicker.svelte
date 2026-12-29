@@ -2,6 +2,7 @@
   // "This PC ▾" in the player bar (issue 360): where the audio plays. This computer's outputs come
   // from the Player; speakers, TVs and other AMP Verse devices come from Cast when it's installed.
   import { Dialog, Menu, type MenuItem } from '@amp/kit'
+  import { isAndroidApp } from '../lib/safe-area'
   import { call } from '../lib/engine'
   import { installed } from '../lib/modules.svelte'
 
@@ -31,7 +32,8 @@
   let casts: CastOut[] = $state([])
   let problem = $state('')
 
-  const label = (id: string) => id === 'default' ? 'This PC' : id === 'null' ? 'No sound' : outs.find(o => o.id === id)?.name ?? id
+  const localName = isAndroidApp() ? 'This phone' : 'This PC'
+  const label = (id: string) => id === 'default' ? localName : id === 'null' ? 'No sound' : outs.find(o => o.id === id)?.name ?? id
   const live = $derived(casts.filter(c => c.active))
   const shown = $derived(live.length ? (live.length === 1 ? live[0].name : `${live.length} devices`) : label(device))
 
@@ -55,7 +57,7 @@
     catch (e) { problem = (e as Error).message }
   }
   const items = (): MenuItem[] => [
-    ...outs.map((o, i) => ({ label: (device === o.id ? '✓ ' : '') + (o.id === 'default' ? 'This PC (system default)' : o.name), hint: i === 0 ? 'On this computer' : undefined, onselect: () => pick(o.id) })),
+    ...outs.map((o, i) => ({ label: (device === o.id ? '✓ ' : '') + (o.id === 'default' ? localName + ' (system default)' : o.name), hint: i === 0 ? localName : undefined, onselect: () => pick(o.id) })),
     ...casts.map((c, i) => ({ label: (c.active ? '✓ ' : '') + c.name, hint: i === 0 ? 'Cast to' : undefined, divider: i === 0, onselect: () => cast(c) })),
     ...(playbackSessions.available ? [{ label: sessionAction, divider: true, onselect: showSessions }] : []),
     ...(problem ? [{ label: problem, disabled: true, divider: true, onselect: () => {} }] : []),

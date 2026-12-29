@@ -36,6 +36,9 @@
   let lists: List[] = $state([])
   let showLists = $state(false)
   let lost = $state(false)
+  let checking = false
+  let nextCheck = 0
+  let lastRenewal = $state('')
   let adminOpen = $state(false)
   let pw1 = $state('')
   let pw2 = $state('')
@@ -44,13 +47,14 @@
   const paired = $derived(!!status?.paired)
   onMount(() => {
     load()
-    const t = setInterval(() => { if (paired) refresh() }, 2000)
+    const t = setInterval(() => { if (paired && !renewing && Date.now() >= nextCheck) void refresh() }, 2000)
     return () => clearInterval(t)
   })
   async function load() {
     try { status = await call<Status>('server', 'remote_status'); admin = !!status.admin } catch { status = null }
     if (status && !status.host && !status.paired) void discover()
-    if (status?.paired) { await refresh(); void loadLists() }
+    lastRenewal = ''
+    if (status?.paired) await refresh(true)
   }
 
   // Servers on this network announce themselves.
@@ -116,6 +120,7 @@
     renewing = true
     try {
       await call('server', 'renew_access')
+      lastRenewal = new Date().toLocaleTimeString()
       void refreshProfiles(true)
       say('Access renewed. Syncing your library.')
     } catch (e) {
@@ -130,13 +135,20 @@
   async function ctl<T>(engine: string, method: string, params: unknown = {}): Promise<T> {
     return call<T>('server', 'control', { engine, method, params })
   }
-  async function refresh() {
+  async function refresh(initial = false) {
+    if (checking) return
+    checking = true
     try {
       ;[st, pos] = await Promise.all([ctl<PlayerState>('player', 'state'), ctl<Pos>('player', 'position').catch(() => null)])
       requests = await ctl<Req[]>('dj.ai', 'requests').catch(() => [])
+      if (initial || lost) void loadLists()
       lost = false
+      nextCheck = 0
       for (const id of [st?.song, ...requests.map(r => r.song)]) if (id && !titles[id]) void title(id)
-    } catch { lost = true }
+    } catch {
+      lost = true
+      nextCheck = Date.now() + 30000
+    } finally { checking = false }
   }
   async function title(id: string) {
     try { const s = await ctl<{ title: string, artist?: string | null }>('library', 'song', { id }); titles[id] = s.artist ? `${s.title} · ${s.artist}` : s.title }
@@ -183,7 +195,7 @@
       <span class="ico"><Icon name="server" size={18} /></span>
       <div class="titles">
         <h2 id="srv">{paired ? status.name ?? 'Your AMP Verse server' : 'Your AMP Verse server'}</h2>
-        <span class="meta">{!paired ? 'Not paired' : lost ? 'Can\'t reach it right now' : admin ? 'Paired · admin' : 'Paired'}</span>
+        <span class="meta">{!paired ? 'Not paired' : lost ? 'Paired · Local controls unavailable' : admin ? 'Paired · admin' : 'Paired'}</span>
       </div>
       {#if paired}
         <button class="amp-btn small primary" disabled={opening || lost} onclick={() => openServer()}>{opening ? 'Opening…' : `Open ${status.name ?? 'server'}`}</button>
@@ -193,6 +205,8 @@
 
     {#if paired}
       <button class="amp-btn small" disabled={renewing} onclick={renewAccess}>{renewing ? 'Syncing…' : 'Sync'}</button>
+      {#if lastRenewal}<small role="status">Library access renewed at {lastRenewal}</small>{/if}
+      {#if lost}<small>Server controls need Wi-Fi or VPN. Use Sync to check library access over the internet.</small>{/if}
     {/if}
     {#if !paired}
       <div class="lhead"><span class="amp-label">On your Wi-Fi</span><button class="amp-btn small" disabled={looking || !!pairingWith} onclick={() => { manual = false; address = ''; void discover() }}>{looking ? 'Looking…' : 'Look again'}</button></div>

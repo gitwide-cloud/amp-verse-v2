@@ -543,6 +543,13 @@ pub(super) async fn send_paired(
     } else {
         None
     };
+    // The media reader already probes LAN. Avoid a second LAN timeout on every audio range.
+    if packet["method"] == "stream"
+        && let Some(id) = endpoint
+        && iroh_link::connected(id)
+    {
+        return iroh_link::send(id, packet).await;
+    }
     send_with_iroh(peer.address, &peer.certificate, alternate, packet, endpoint).await
 }
 
