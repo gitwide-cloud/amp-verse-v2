@@ -32,7 +32,9 @@
   let casts: CastOut[] = $state([])
   let problem = $state('')
 
-  const localName = isAndroidApp() ? 'This phone' : 'This PC'
+  let more = $state(false)
+  const android = isAndroidApp()
+  const localName = android ? 'This phone' : 'This PC'
   const label = (id: string) => id === 'default' ? localName : id === 'null' ? 'No sound' : outs.find(o => o.id === id)?.name ?? id
   const live = $derived(casts.filter(c => c.active))
   const shown = $derived(live.length ? (live.length === 1 ? live[0].name : `${live.length} devices`) : label(device))
@@ -56,10 +58,14 @@
     try { casts = o.active ? await call<CastOut[]>('cast', 'stop', { output: o.id }) : await call<CastOut[]>('cast', 'start', { outputs: [o.id] }) }
     catch (e) { problem = (e as Error).message }
   }
+  const primary = (o: Named) => !android || o.id === 'default' || o.id === device ||
+    o.name === 'Phone speaker' || o.name.includes('(Bluetooth)') || o.name.startsWith('USB audio:') || o.name.startsWith('Wired headphones')
+  const extra = $derived(outs.filter(o => !primary(o)))
   const items = (): MenuItem[] => [
-    ...outs.map((o, i) => ({ label: (device === o.id ? '✓ ' : '') + (o.id === 'default' ? localName + ' (system default)' : o.name), hint: i === 0 ? localName : undefined, onselect: () => pick(o.id) })),
-    ...casts.map((c, i) => ({ label: (c.active ? '✓ ' : '') + c.name, hint: i === 0 ? 'Cast to' : undefined, divider: i === 0, onselect: () => cast(c) })),
-    ...(playbackSessions.available ? [{ label: sessionAction, divider: true, onselect: showSessions }] : []),
+    ...outs.filter(primary).map((o, i) => ({ label: (device === o.id ? '✓ ' : '') + (o.id === 'default' ? android ? 'Automatic (Android)' : localName + ' (system default)' : o.name), hint: !android && i === 0 ? localName : undefined, onselect: () => pick(o.id) })),
+    ...(extra.length ? [{ label: 'More audio outputs…', onselect: () => (more = true) }] : []),
+    ...casts.map((c, i) => ({ label: (c.active ? '✓ ' : '') + c.name, hint: android ? 'Cast' : i === 0 ? 'Cast to' : undefined, divider: i === 0, onselect: () => cast(c) })),
+    ...(playbackSessions.available && !(android && showJoin) ? [{ label: android ? 'Join another device' : sessionAction, divider: true, onselect: showSessions }] : []),
     ...(problem ? [{ label: problem, disabled: true, divider: true, onselect: () => {} }] : []),
   ]
 </script>
@@ -69,7 +75,15 @@
 </button>
 {#if open && button}<Menu anchor={button} title="Play on" width={280} onclose={() => (open = false)} items={items()} />{/if}
 
-{#if showJoin && playbackSessions.available}
+{#if android}
+  <Dialog open={more} title="More audio outputs" onclose={() => (more = false)}>
+    <p class="amp-help">Additional routes reported by Android.</p>
+    {#each extra as o}
+      <button class="amp-btn" onclick={() => { more = false; void pick(o.id) }}>{o.name}</button>
+    {/each}
+  </Dialog>
+{/if}
+{#if showJoin && playbackSessions.available && (!android || playbackSessions.sessions.length > 0)}
   <button class="out join" aria-haspopup="dialog" onclick={showSessions}>{sessionAction}</button>
 {/if}
 <Dialog open={choosing} title="Playback on other devices" onclose={() => (choosing = false)}>
