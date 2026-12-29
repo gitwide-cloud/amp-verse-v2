@@ -191,6 +191,9 @@ impl Server {
             }
             let name = self.registry()?.device_name(&device)?;
             let method = p["method"].as_str().ok_or_else(bad)?;
+            if method == "share_delete_station" && !self.registry()?.controller_media(&device)? {
+                return Err(denied());
+            }
             if !(matches!(method, "profiles" | "device_rename")
                 || method.starts_with("profile_")
                 || matches!(
@@ -199,6 +202,7 @@ impl Server {
                         | "requests"
                         | "share_items"
                         | "share_request"
+                        | "share_delete_station"
                         | "share_grant"
                         | "share_decline"
                         | "share_grants"

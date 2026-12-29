@@ -26,6 +26,7 @@ pub(super) const METHODS: &[&str] = &[
     "share_decline",
     "share_revoke",
     "share_request",
+    "share_delete_station",
     "share_grants",
     "share_register",
     "share_check",

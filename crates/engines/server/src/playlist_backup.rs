@@ -441,20 +441,28 @@ impl Server {
         let mut items = vec![];
         let mut total = 0;
         for owner in owners {
-            let policy = if let Some(v) =
-                viewer.filter(|v| *v != owner || p["from_profile"].is_string())
+            let v = viewer.unwrap_or("host");
+            let own = viewer.is_none() || (v == owner && !p["from_profile"].is_string());
+            let mut policy = match ctx
+                .ask(
+                    "remote",
+                    "profile_dispatch",
+                    json!({"method":"playlist_access","device":v,"params":{"owner_device":owner}}),
+                )
+                .await
             {
-                match ctx.ask("remote","profile_dispatch",json!({"method":"playlist_access","device":v,"params":{"owner_device":owner}})).await{
-                    Outcome::Ok(policy)=>policy,
-                    Outcome::Error(e) if e.code==ErrorCode::NotInstalled=>{
-                        profile_identity(ctx,v,&Value::Null).await?;
-                        json!({"mode":"public"})
-                    },
-                    Outcome::Error(e)=>return Err(e)
+                Outcome::Ok(policy) => policy,
+                Outcome::Error(e) if e.code == ErrorCode::NotInstalled => {
+                    if !own {
+                        profile_identity(ctx, v, &Value::Null).await?;
+                    }
+                    json!({"mode":"public"})
                 }
-            } else {
-                json!({"mode":"all"})
+                Outcome::Error(e) => return Err(e),
             };
+            if own {
+                policy["mode"] = json!("all");
+            }
             if viewer.is_some()
                 && ((owner == "host" && !policy["owner"].is_string())
                     || (p["from_profile"].is_string() && p["from_profile"] != policy["owner"]))
@@ -494,6 +502,13 @@ impl Server {
             };
             for d in docs {
                 let key = format!("{owner}:{}", d.id);
+                if d.kind == "smart"
+                    && policy["deleted_stations"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|id| id == &key))
+                {
+                    continue;
+                }
                 let visibility = policy["overrides"][&key].as_str().unwrap_or(&d.visibility);
                 let granted = !all
                     && visibility == "unlisted"
@@ -802,6 +817,24 @@ mod tests {
             .unwrap();
         assert_eq!(public["song_ids"], json!(["S1", "S1"]));
         assert!(public.get("local_ids").is_none() && public.get("filters").is_none());
+        let mut station = doc("radio", "public");
+        station["kind"] = json!("smart");
+        *host.collections.host_lists.active.lock().unwrap() =
+            serde_json::to_vec(&vec![station, doc("keep", "public")]).unwrap();
+        fake.replies.lock().unwrap().insert("remote.profile_dispatch".into(),Outcome::Ok(json!({"limits":{"admin":true},"mode":"all","owner":"dad","deleted_stations":["host:radio"]})));
+        for viewer in [None, Some(b.as_str())] {
+            assert!(
+                host.device_playlists(&ctx, viewer, &json!({"device":"host","id":"radio"}))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                host.device_playlists(&ctx, viewer, &json!({"device":"host"}))
+                    .await
+                    .unwrap()["total"],
+                1
+            );
+        }
         *host.collections.host_lists.active.lock().unwrap() = data.clone();
         fake.replies.lock().unwrap().insert(
             "remote.profile_dispatch".into(),

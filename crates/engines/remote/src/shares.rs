@@ -137,7 +137,14 @@ pub(super) fn playlist_access(
         .filter(|i| i["device"] == device && i["override"].is_string())
         .filter_map(|i| Some((i["id"].as_str()?.to_owned(), i["override"].clone())))
         .collect::<serde_json::Map<_, _>>();
-    Ok(json!({"mode":mode,"owner":p["id"],"grants":grants,"overrides":overrides}))
+    let prefix = format!("{device}:");
+    let deleted_stations = rows(&p["station_tombstones"])
+        .iter()
+        .filter(|id| id.as_str().is_some_and(|id| id.starts_with(&prefix)))
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"mode":mode,"deleted_stations":deleted_stations,"owner":p["id"],"grants":grants,"overrides":overrides}),
+    )
 }
 pub(super) fn run(
     _ctx: &Ctx,
@@ -183,6 +190,11 @@ pub(super) fn run(
             if !matches!(i["kind"].as_str(), Some("crate" | "playlist")) || i["device"] != dev {
                 return Err(bad());
             }
+            // A periodic backup (including the host catalog) can still contain a
+            // station removed on a different device. Keep the original intact.
+            if i["smart"] == true && rows(&p["station_tombstones"]).contains(&i["id"]) {
+                continue;
+            }
             let mut entry = i.clone();
             entry["original"] = i["visibility"].clone();
             if let Some((_, level)) = overrides.iter().find(|(id, _)| **id == i["id"]) {
@@ -207,6 +219,33 @@ pub(super) fn run(
         return Err(denied());
     }
     match method {
+        "share_delete_station" => {
+            let owner = field(params, "from_profile")?;
+            let id = field(params, "id")?;
+            let (dev, _) = id.split_once(':').ok_or_else(bad)?;
+            let idx = device_owner(profiles, dev).ok_or_else(denied)?;
+            let profile = &mut profiles[idx];
+            if owner != me || profile["id"] != owner {
+                return Err(denied());
+            }
+            if !rows(&profile["station_tombstones"]).contains(&params["id"]) {
+                let items = array(profile, "items")?;
+                let pos = items
+                    .iter()
+                    .position(|r| {
+                        r["device"] == dev
+                            && r["kind"] == "playlist"
+                            && r["smart"] == true
+                            && r["id"] == id
+                    })
+                    .ok_or_else(denied)?;
+                items.remove(pos);
+                array(profile, "share_requests")?
+                    .retain(|r| !(r["device"] == dev && r["kind"] == "playlist" && r["id"] == id));
+                array(profile, "station_tombstones")?.push(params["id"].clone());
+            }
+            return Ok(json!({"deleted":true,"id":id}));
+        }
         "share_items" => {
             let owner = field(params, "from_profile")?;
             let p = profiles
@@ -375,6 +414,56 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use amp_engine_sdk::FakeCore;
+    #[test]
+    fn station_tombstone_is_owner_scoped_and_survives_stale_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), tmp.path().into());
+        for dev in ["host", "phone"] {
+            let key = format!("{dev}:radio");
+            let stale = json!({"device":dev,"snapshot":[
+                {"id":key,"device":dev,"kind":"playlist","smart":true,"visibility":"public"},
+                {"id":format!("{dev}:mix"),"device":dev,"kind":"playlist","smart":false,"visibility":"private"}
+            ]});
+            let mut profiles = vec![json!({"id":"a","devices":[{"id":dev}]}), json!({"id":"b"})];
+            let del = json!({"from_profile":"a","id":key});
+            run(&ctx, "share_register", &stale, "a", &mut profiles, false).unwrap();
+            assert!(run(&ctx, "share_delete_station", &del, "b", &mut profiles, true).is_err());
+            assert!(
+                run(
+                    &ctx,
+                    "share_delete_station",
+                    &json!({"from_profile":"a","id":format!("{dev}:mix")}),
+                    "a",
+                    &mut profiles,
+                    false
+                )
+                .is_err()
+            );
+            for _ in 0..2 {
+                run(
+                    &ctx,
+                    "share_delete_station",
+                    &del,
+                    "a",
+                    &mut profiles,
+                    false,
+                )
+                .unwrap();
+                run(&ctx, "share_register", &stale, "a", &mut profiles, false).unwrap();
+                assert_eq!(profiles[0]["items"].as_array().unwrap().len(), 1);
+                assert_eq!(profiles[0]["items"][0]["smart"], false);
+                assert_eq!(
+                    playlist_access("b", &profiles, false, &json!({"owner_device":dev})).unwrap()["deleted_stations"],
+                    json!([key])
+                );
+            }
+            profiles[0]["devices"] = json!([]);
+            profiles[1]["devices"] = json!([{"id":dev}]);
+            run(&ctx, "share_register", &stale, "b", &mut profiles, false).unwrap();
+            assert_eq!(profiles[1]["items"].as_array().unwrap().len(), 2);
+        }
+    }
     #[test]
     fn legacy_snapshot_needs_owner_in_child_household() {
         let params = json!({"owner_device":"old"});
