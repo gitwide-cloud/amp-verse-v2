@@ -141,10 +141,10 @@
   ]
   const showMenu = (): MenuItem[] => [
     { label: 'Check for new episodes', onselect: () => act(() => call('podcasts', 'refresh', { id: show!.id }).then(() => openShow(show!)), 'Up to date.') },
-    ...(['default', 'on', 'off'] as ShowSkip[]).map((v, i) => ({
-      label: `Skip ads: ${skipLabel(v)}${showSkip === v ? '  ✓' : ''}`, divider: i === 0,
+    { label: 'Skip ads', hint: skipLabel(showSkip), children: (['default', 'on', 'off'] as ShowSkip[]).map(v => ({
+      label: `${skipLabel(v)}${showSkip === v ? '  ✓' : ''}`,
       onselect: () => act(async () => { await call('podcasts', 'set_show_settings', { id: show!.id, skip_ads: v }); showSkip = v }, `Skip ads for this show: ${skipLabel(v)}.`),
-    })),
+    })) },
     { label: 'Unsubscribe…', danger: true, divider: true, onselect: () => (dialog = 'remove') },
   ]
   // Episode length in seconds from the feed's duration ("52:10", "1:04:00" or "3130").

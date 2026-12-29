@@ -1,9 +1,13 @@
 <script lang="ts" module>
+  import { installed } from '../lib/modules.svelte'
   export type Tab = 'songs' | 'playlists' | 'crates' | 'books' | 'analysis' | 'backups' | 'folders' | 'tools'
   export const tabs: { id: Tab, name: string }[] = [
     { id: 'songs', name: 'Songs' }, { id: 'playlists', name: 'Playlists' }, { id: 'crates', name: 'Crates' }, { id: 'books', name: 'Books' },
     { id: 'analysis', name: 'Analysis' }, { id: 'backups', name: 'Backups' }, { id: 'folders', name: 'Folders' }, { id: 'tools', name: 'Tools' },
   ]
+  export function libraryTabs() {
+    return tabs.filter(t => t.id !== 'books' || installed.has('bookshelf'))
+  }
 </script>
 
 <script lang="ts">
@@ -21,8 +25,6 @@
   import Tools from './Tools.svelte'
   import MeBadge from '../components/MeBadge.svelte'
   import { libSearch } from '../lib/lib-search.svelte'
-  import { installed } from '../lib/modules.svelte'
-
   import type { Snippet } from 'svelte'
   // The same Library everywhere (Pedro's rule): the Player shows this hub under Now Playing, with its
   // own tabs (Up next) added in front via `extra` and drawn by `children`.
@@ -32,7 +34,7 @@
   } = $props()
   // Books is the Bookshelf add-on's library (issue 360): shown when it's installed.
   // Music puts Up next last (issue 360 Music mockup).
-  const shown = $derived([...tabs.filter(t => !hide.includes(t.id) && (t.id !== 'books' || installed.has('bookshelf'))), ...extra])
+  const shown = $derived([...libraryTabs().filter(t => !hide.includes(t.id)), ...extra])
   let searchEl: HTMLInputElement | undefined = $state()
   function search(e: Event) {
     libSearch.q = (e.currentTarget as HTMLInputElement).value

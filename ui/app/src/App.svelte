@@ -4,7 +4,7 @@
   // The app shell: side menu, the current screen on the stage, and the player bar.
   // On phones the menu collapses behind the logo and drops down from the top.
   import Music from './screens/Music.svelte'
-  import LibraryHub, { tabs, type Tab } from './screens/LibraryHub.svelte'
+  import LibraryHub, { libraryTabs, tabs, type Tab } from './screens/LibraryHub.svelte'
   import Podcasts from './screens/Podcasts.svelte'
   import Bookshelf from './screens/Bookshelf.svelte'
   import Dj from './screens/Dj.svelte'
@@ -12,7 +12,7 @@
   import MeBadge from './components/MeBadge.svelte'
   import { player } from './lib/player.svelte'
   import { dj } from './lib/dj.svelte'
-  import Addons from './screens/Addons.svelte'
+  import Addons, { managerTabs } from './screens/Addons.svelte'
   import Cast from './screens/Cast.svelte'
   import Alerts from './components/icq/Alerts.svelte'
   import Icq from './screens/Icq.svelte'
@@ -83,6 +83,12 @@
     const tab = (tabs.some(t => t.id === second) || (first === 'music' && second === 'queue') ? second : 'songs') as Tab
     return { route, tab, addon: route === 'addon' ? decodeURIComponent(second ?? '') : '' }
   }
+  function readManagerTab() {
+    const id = location.hash.replace(/^#\/?/, '').split('/')[1]
+    return managerTabs.find(t => t.id === id)?.id ?? 'installed'
+  }
+  let managerTab = $state(readManagerTab())
+  let expanded = $state<Route>()
   let route: Route = $state(parse().route)
   const hasBar = $derived(route !== 'music' && route !== 'dj')
   const mobileChat = $derived(phone.current && route === 'icq' && canChat)
@@ -194,15 +200,37 @@
   const here = $derived(route === 'addon'
     ? others.find(o => o.key === addon) ?? { ...catalog.addon, waiting: 'That add-on isn\'t installed.' }
     : catalog[route])
-  const current = (item: Item) => route === item.id && (item.id !== 'addon' || addon === item.key)
+  const current = (item: Item) => (route === item.id || (item.id === 'addons' && route === 'settings')) && (item.id !== 'addon' || addon === item.key)
 
   $effect(() => {
     if (!menuOpen) return
+    if (!phone.current) { menuOpen = false; return }
     const release = focusStage()
     document.querySelector<HTMLElement>('#main-nav a')?.focus()
-    return release
+    return () => {
+      release()
+      document.querySelector<HTMLButtonElement>('.menu-button')?.focus({ preventScroll: true })
+    }
   })
 </script>
+
+{#snippet parent(item: Item, pages: readonly { id: string, name: string }[], selected: string)}
+  {@const open = expanded === item.id}
+  <div class="parent">
+    {@render link(item)}
+    <button class="branch" aria-expanded={open} aria-controls={item.id + '-sections'}
+      aria-label={item.name + ' sections'} onclick={() => expanded = open ? undefined : item.id}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+    </button>
+  </div>
+  <div class="children" id={item.id + '-sections'} hidden={!open}>
+    {#each pages as page}
+      {@const active = current(item) && selected === page.id}
+      <a href={'#/' + item.id + '/' + page.id} aria-current={active ? 'page' : undefined}
+        class:current={active} onclick={() => menuOpen = false}>{page.name}</a>
+    {/each}
+  </div>
+{/snippet}
 
 {#if $profileNotice}
   <div class="profile-notice" role="status">
@@ -212,13 +240,13 @@
 {/if}
 
 <svelte:window
-  onhashchange={() => { const p = parse(); route = p.route; tab = p.tab; addon = p.addon; menuOpen = false }}
+  onhashchange={() => { const p = parse(); route = p.route; tab = p.tab; addon = p.addon; managerTab = readManagerTab(); menuOpen = false }}
   onkeydown={e => { if (e.key === 'Escape' && menuOpen) menuOpen = false }}
 />
 
 {#snippet link(item: Item, small = false)}
   {@const working = item.id === 'library' && geniusBusy.busy}
-  <a data-part="nav-link" href={item.href ?? `#/${item.id}`} class:current={current(item)} class:small aria-current={current(item) ? 'page' : undefined}
+  <a data-part="nav-link" onclick={() => menuOpen = false} href={item.href ?? `#/${item.id}`} class:current={current(item)} class:small aria-current={current(item) && (expanded !== item.id || (folded && !phone.current)) ? 'page' : undefined}
     aria-label={working ? 'Library, Genius is working' : undefined} title={folded ? item.name : undefined}>
     <span class="ico">{#if working}<GeniusWorking size={22} />{:else}<Icon name={item.icon ?? 'puzzle'} size={22} stroke={1.8} />{/if}</span>
     <span class="name">{item.name}</span>
@@ -257,13 +285,16 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
         </button>
       </div>
-      {#each main as item}{@render link(item)}{/each}
-      <div class="amp-label group">Add-ons</div>
+      {#each main as item}
+        {#if item.id === 'library'}{@render parent(item, libraryTabs(), tab)}
+        {:else}{@render link(item)}{/if}
+      {/each}
+      {#if addons.length}<div class="amp-label group">Add-ons</div>{/if}
       {#each addons as item (item.key ?? item.id)}{@render link(item)}{/each}
       <span class="spacer"></span>
       <span class="navline"></span>
       <SyncLine />
-      {@render link(catalog.addons)}
+      {@render parent(catalog.addons, managerTabs, route === 'settings' ? 'settings' : managerTab)}
     </nav>
 
     <div class="main">
@@ -283,7 +314,7 @@
       {:else if route === 'bookshelf'}
         <Bookshelf />
       {:else if route === 'addons'}
-        <Addons />
+        <Addons tab={managerTab} />
       {:else if route === 'lab'}
         {#if installed.editorVisible}<Lab />{:else if installed.loaded}<Placeholder title="Lab" message="Processing is available. Enable the editor in Manager → Add-ons." />{/if}
       {:else if route === 'downloader'}
@@ -297,7 +328,7 @@
       {:else if route === 'dj'}
         <Dj />
       {:else if route === 'settings'}
-        <Addons start="settings" />
+        <Addons tab="settings" />
       {:else}
         <Placeholder title={here.name} message={here.waiting} />
       {/if}
@@ -360,6 +391,20 @@
   /* Room for the phone's status bar: the app draws edge to edge on Android (see lib/safe-area.ts). */
   .app { --amp-safe-top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); --amp-safe-bottom: var(--amp-user-safe-bottom, max(env(safe-area-inset-bottom, 0px), var(--amp-host-safe-bottom, 0px))); min-height: 100vh; display: flex; flex-direction: column; background: var(--amp-bg); }
   .shell { flex: 1; display: flex; flex-wrap: wrap; align-items: stretch; }
+  nav > *, .rail > * { flex-shrink: 0; }
+  .parent { display: flex; gap: 2px; }
+  nav .parent a { flex: 1; min-width: 0; gap: 8px; }
+  .branch { display: grid; place-items: center; width: 42px; min-height: 44px; flex: none; border-radius: var(--amp-radius); border: 0; color: var(--amp-text-muted); background: none; cursor: pointer; }
+  .branch:hover, .branch[aria-expanded="true"] { background: var(--amp-raised-low); color: var(--amp-text); }
+  .branch svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; }
+  .branch[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .children { margin: 0 0 4px 22px; padding-left: 8px; border-left: 1px solid var(--amp-line); }
+  nav .children a { font-size: 14px; font-weight: 500; color: var(--amp-text-muted); }
+  @media (min-width: 721px) {
+    nav, .rail { min-height: calc(100dvh - 74px); max-height: calc(100dvh - 74px); overflow-y: auto; }
+    .no-bar nav, .no-bar .rail { max-height: 100dvh; }
+    .parent .genius-tag { display: none; }
+  }
   .navline { height: 1px; background: var(--amp-line); margin: 8px 6px; }
   nav {
     flex: 0 0 220px; background: var(--amp-panel); padding: calc(20px + var(--amp-safe-top)) 14px 20px;
@@ -390,7 +435,7 @@
   .spacer { flex: 1; min-height: 18px; }
   .badge { font-size: 12px; color: var(--amp-accent); }
   .shell > :global(.stage) { flex: 1 1 0; }
-  .no-bar nav { min-height: 100vh; }
+  .no-bar nav { min-height: 100dvh; }
   .topbar, .scrim { display: none; }
   /* Cast, top right on desktop (the phone has it in the top bar). */
   .main { flex: 1 1 600px; min-width: 0; display: flex; flex-direction: column; }
@@ -403,6 +448,8 @@
     .brand { display: none; }
     .rail { display: none; }
     nav.folded { display: flex; }
+    nav a, .branch { min-height: 48px; box-sizing: border-box; }
+    .branch { width: 48px; }
     .rail a { display: none; }
     .topbar {
       display: flex; align-items: center; gap: 4px; position: sticky; top: 0; z-index: 31; height: calc(var(--amp-topbar-h) + var(--amp-safe-top));
@@ -413,6 +460,7 @@
     .chevron.open { transform: rotate(180deg); }
     .here { margin-left: auto; font-weight: 700; color: var(--amp-text-soft); }
     .scrim { display: block; position: fixed; inset: 0; z-index: 29; border: 0; background: var(--amp-scrim); animation: fade-in var(--amp-dur) var(--amp-ease-out); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
+    .no-bar nav { min-height: 0; }
     nav {
       position: fixed; top: calc(var(--amp-topbar-h) + var(--amp-safe-top)); left: 0; right: 0; z-index: 30; min-height: 0;
       max-height: calc(85vh - var(--amp-topbar-h) - var(--amp-safe-top)); overflow-y: auto; padding: 14px 14px 18px;

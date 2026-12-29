@@ -20,14 +20,26 @@ export interface Selection {
   busy?: boolean
 }
 
+export type LibraryItem = MenuItem & { key?: string }
+
+// Group only the commands actually offered by this installation and profile.
+export function groupFrom(items: LibraryItem[], start: number, key: string, label: string) {
+  if (items.length - start < 2) return
+  const children = items.splice(start)
+  const divider = children[0].divider
+  if (divider) children[0] = { ...children[0], divider: false }
+  items.push({ key, label, children, divider, disabled: children.every(child => child.disabled) })
+}
+
 // Native actions keep their navigation and permission checks. Packages can add
 // commands but cannot replace a native action or receive paths or media bytes.
-export function libraryMenu(native: (MenuItem & { key?: string })[], selection?: Selection) {
+export function libraryMenu(native: LibraryItem[], selection?: Selection) {
   if (!selection) return native
   const { target, say } = selection
   const type = 'song_id' in target ? 'song' : 'song_ids' in target ? 'songs' : 'playlist'
   const items = [...native]
   if ('song_id' in target && (installed.engines.has('dj') || installed.has('dj'))) {
+    const start = items.length
     for (const deck of ['a', 'b']) {
       const letter = deck.toUpperCase()
       items.push({
@@ -40,14 +52,17 @@ export function libraryMenu(native: (MenuItem & { key?: string })[], selection?:
         },
       })
     }
+    groupFrom(items, start, 'decks', 'Load on DJ deck')
   }
   if (!installed.libraryActions.length) return items
   const normalize = (s: string) => s.trim().toLowerCase().replace(/(…|\.\.\.)$/, '')
-  const labels = new Set(items.map(i => normalize(i.label)))
+  const labels = new Set(items.flatMap(i => [i, ...(i.children ?? [])]).map(i => normalize(i.label)))
   if (type === 'songs') {
     for (const label of ['Add to playlist', 'Skip', "Don't skip", 'Keep on this device', 'Send to server', 'Analyse']) labels.add(normalize(label))
   }
   for (const item of nativeListActions) labels.add(normalize(item.label))
+  labels.add(normalize('Add-ons'))
+  const start = items.length
   const methods = new Set<string>()
   for (const action of installed.libraryActions) {
     const { engine, method, label, applies_to, id } = action
@@ -70,5 +85,6 @@ export function libraryMenu(native: (MenuItem & { key?: string })[], selection?:
       },
     })
   }
+  groupFrom(items, start, 'addons', 'Add-ons')
   return items
 }

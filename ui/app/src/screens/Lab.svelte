@@ -111,7 +111,12 @@
   function reset() { selected = null; playhead = 0; inAt = outAt = null; history = []; extraTracks = 0 }
   const projectMenu = (): MenuItem[] => [
     { label: 'New project', onselect: newProject },
-    ...projects.map((p, i) => ({ label: nameOf(p, 'Project'), hint: project?.project === p ? 'Open' : undefined, divider: i === 0, onselect: () => open(p) })),
+    {
+      label: 'Open project', disabled: !projects.length,
+      children: projects.map(p => ({
+        label: nameOf(p, 'Project'), hint: project?.project === p ? 'Open' : undefined, onselect: () => open(p),
+      })),
+    },
   ]
 
   // Edits: each change is saved shortly after, and can be undone.

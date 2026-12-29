@@ -591,9 +591,11 @@
     finally { repairBusy = false }
   }
   const bookMenu = (): MenuItem[] => book ? [
-    { label: book.transcript === 'done' || book.transcript === 'aligned' ? 'Transcribe again' : 'Transcribe', hint: 'For read-along, search and export', onselect: transcribe },
-    { label: 'Match with a text file…', hint: 'EPUB, TXT, PDF or Word. Exact and faster', onselect: () => { alignPath = ''; dialog = 'align' } },
-    { label: 'Find chapters', onselect: findChapters },
+    { label: 'Transcript and chapters', children: [
+      { label: book.transcript === 'done' || book.transcript === 'aligned' ? 'Transcribe again' : 'Transcribe', hint: 'For read-along, search and export', onselect: transcribe },
+      { label: 'Match with a text file…', hint: 'EPUB, TXT, PDF or Word. Exact and faster', onselect: () => { alignPath = ''; dialog = 'align' } },
+      { label: 'Find chapters', onselect: findChapters },
+    ] },
     { label: 'Export…', hint: 'Transcript and notes, for NotebookLM and more', divider: true, onselect: () => { exportNote = ''; dialog = 'export' } },
     ...(!android ? [{ label: 'Repair MP3 downloads…', hint: 'Copy and sort, or review originals', onselect: () => void repair('preview') }] : []),
     { label: 'Edit details…', divider: true, onselect: startEdit },

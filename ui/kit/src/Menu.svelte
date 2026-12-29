@@ -1,6 +1,7 @@
 <script lang="ts" module>
   export interface MenuItem {
     label: string
+    children?: MenuItem[]
     hint?: string
     danger?: boolean
     disabled?: boolean
@@ -11,7 +12,7 @@
 
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { place, type Placement } from './anchor'
+  import { MARGIN, place, type Placement } from './anchor'
   import { DUR, POP_SCALE, easeOut, focusStage, reducedMotion } from './motion'
 
   // Closing mirrors opening: shrink back toward the ☰ to 0.95 and fade.
@@ -37,6 +38,33 @@
   let sheet: HTMLDivElement
   let p: Placement | undefined = $state()
 
+  let path = $state<string[]>([])
+  // Resolve against live items so revoked actions cannot survive in an open submenu.
+  const level = $derived.by(() => {
+    let rows = items
+    for (const label of path) {
+      const parent = rows.find(row => row.label === label && !row.disabled)
+      if (!parent?.children?.length) return { rows: items, depth: 0 }
+      rows = parent.children
+    }
+    return { rows, depth: path.length }
+  })
+  const heading = $derived(level.depth ? path[level.depth - 1] : title)
+  let list: HTMLDivElement
+  async function navigate(next: string[], restore?: string) {
+    path = next
+    await tick()
+    if (!list) return
+    list.scrollTop = 0
+    measure()
+    const buttons = [...list.querySelectorAll<HTMLButtonElement>('button:enabled')]
+    const target = buttons.find(b => b.dataset.label === restore) ?? buttons[0]
+    ;(target ?? sheet.querySelector<HTMLButtonElement>('header button'))?.focus()
+  }
+  function back() {
+    void navigate(path.slice(0, -1), heading)
+  }
+
   function measure() {
     if (!sheet || !anchor?.isConnected) return onclose()
     const r = anchor.getBoundingClientRect()
@@ -45,7 +73,7 @@
     const bottom = parseFloat(frame.paddingBottom)
     const next = place(
       { left: r.left, top: r.top - top, width: r.width, height: r.height },
-      { width, height: sheet.scrollHeight },
+      { width, height: sheet.offsetHeight + list.scrollHeight - list.clientHeight },
       { width: innerWidth, height: innerHeight - top - bottom },
     )
     p = { ...next, top: next.top + top }
@@ -59,6 +87,8 @@
 
   function choose(item: MenuItem) {
     if (item.disabled) return
+    if (item.children?.length) return void navigate([...path.slice(0, level.depth), item.label])
+    anchor?.focus()
     onclose()
     item.onselect?.()
   }
@@ -66,7 +96,9 @@
   function keys(e: KeyboardEvent) {
     const buttons = [...sheet.querySelectorAll<HTMLButtonElement>('[role=menuitem]:not([disabled])')]
     const at = buttons.indexOf(document.activeElement as HTMLButtonElement)
-    if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(at + 1) % buttons.length]?.focus() }
+    if (e.key === 'ArrowLeft' && level.depth) { e.preventDefault(); back() }
+    else if (e.key === 'ArrowRight' && buttons[at]?.hasAttribute('aria-haspopup')) { e.preventDefault(); buttons[at].click() }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(at + 1) % buttons.length]?.focus() }
     else if (e.key === 'ArrowUp') { e.preventDefault(); buttons[(at - 1 + buttons.length) % buttons.length]?.focus() }
     else if (e.key === 'Home') { e.preventDefault(); buttons[0]?.focus() }
     else if (e.key === 'End') { e.preventDefault(); buttons.at(-1)?.focus() }
@@ -78,6 +110,7 @@
     let frame = 0
     const follow = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure) }
     const observer = new ResizeObserver(follow)
+    observer.observe(sheet)
     observer.observe(anchor)
     observer.observe(sheet.parentElement!)
     observer.observe(document.documentElement)
@@ -87,7 +120,7 @@
     tick().then(measure).then(tick).then(() => {
       sheet?.querySelector<HTMLButtonElement>('[role=menuitem]:not([disabled])')?.focus()
     })
-    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); anchor?.focus(); onclose() } }
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); if (level.depth) back(); else { anchor?.focus(); onclose() } } }
     addEventListener('keydown', escape)
     const trigger = anchor
     trigger.setAttribute('aria-expanded', 'true')
@@ -115,7 +148,7 @@
     aria-label="{title} options"
     tabindex="-1"
     onkeydown={keys}
-    style:width="{width}px"
+    style:width="min({width}px, calc(100vw - {2 * MARGIN}px))"
     style:left="{p?.left ?? -9999}px"
     style:top="{p?.top ?? -9999}px"
     style:max-height={p ? `${p.maxHeight}px` : undefined}
@@ -124,21 +157,26 @@
   >
     <span class="notch" aria-hidden="true"></span>
     <header>
-      {#if swatch}<span class="swatch" style:background={swatch}></span>{/if}
+      {#if level.depth}
+        <button class="close" aria-label="Back to {path[level.depth - 2] ?? title}" onclick={back}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
+        </button>
+      {:else if swatch}<span class="swatch" style:background={swatch}></span>{/if}
       <div class="titles">
-        <div class="title">{title}</div>
-        {#if subtitle}<div class="subtitle">{subtitle}</div>{/if}
+        <div class="title">{heading}</div>
+        {#if level.depth || subtitle}<div class="subtitle">{level.depth ? title : subtitle}</div>{/if}
       </div>
       <button class="close" aria-label="Close" onclick={() => { anchor?.focus(); onclose() }}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </header>
-    <div class="items" data-part="menu" role="menu" aria-label={title}>
-      {#each items as item (item.label)}
+    <div bind:this={list} class="items" data-part="menu" role="menu" aria-label={heading}>
+      {#each level.rows as item}
         {#if item.divider}<div class="divider" role="separator"></div>{/if}
-        <button role="menuitem" class={{ danger: item.danger }} disabled={item.disabled} onclick={() => choose(item)}>
+        <button role="menuitem" data-label={item.label} aria-haspopup={item.children?.length ? "menu" : undefined} class={{ danger: item.danger }} disabled={item.disabled} onclick={() => choose(item)}>
           <span>{item.label}</span>
           {#if item.hint}<span class="hint">{item.hint}</span>{/if}
+          {#if item.children?.length}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>{/if}
         </button>
       {/each}
     </div>
@@ -173,13 +211,13 @@
   .swatch { width: 52px; height: 52px; border-radius: var(--amp-radius); flex: none; }
   .titles { flex: 1; min-width: 0; }
   .title { font: 700 19px var(--amp-font-display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .subtitle { font-size: 13px; color: var(--amp-text-muted); }
+  .subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--amp-text-muted); }
   .close {
     width: 40px; height: 40px; border-radius: var(--amp-radius); border: 0; flex: none;
     background: var(--amp-raised-low); color: var(--amp-text); cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
-  .items { padding: 8px; overflow-y: auto; border-radius: 0 0 var(--amp-radius-xl) var(--amp-radius-xl); }
+  .items { overscroll-behavior: contain; padding: 8px; overflow-y: auto; border-radius: 0 0 var(--amp-radius-xl) var(--amp-radius-xl); }
   .items button {
     width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px;
     text-align: left; border: 0; border-radius: var(--amp-radius); padding: 12px 14px;
@@ -188,6 +226,14 @@
   .items button:hover, .items button:focus-visible { background: var(--amp-raised); outline: none; }
   .items button.danger { color: var(--amp-danger-soft); }
   .items button:disabled { color: var(--amp-text-dim); cursor: default; }
+  .items span { overflow-wrap: anywhere; }
+  .items svg { flex: none; }
+  @media (pointer: coarse) {
+    .items button, .close { min-height: 48px; }
+    .close { width: 48px; }
+    header { padding: 8px; gap: 8px; }
+    .items button:has(.hint) { flex-direction: column; align-items: flex-start; gap: 3px; }
+  }
   .hint { color: var(--amp-text-dim); font-size: 13px; }
   .divider { height: 1px; background: var(--amp-line); margin: 6px 8px; }
   /* Origin aware: grows out of the ☰ (transform-origin is set to its center) from 0.95. */

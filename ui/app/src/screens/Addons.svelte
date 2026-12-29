@@ -1,3 +1,12 @@
+<script lang="ts" module>
+  export const managerTabs = [
+    { id: 'settings', name: 'Settings' }, { id: 'engines', name: 'Engines' },
+    { id: 'installed', name: 'Add-ons' }, { id: 'browse', name: 'Browse' },
+    { id: 'updates', name: 'Updates' },
+  ] as const
+  export type ManagerTab = typeof managerTabs[number]['id']
+</script>
+
 <script lang="ts">
   // Manage add-ons, laid out like the "Add-ons" mockup: Installed (list + the chosen add-on's panel),
   // Browse (the official list as cards) and Updates (AMP Verse itself and add-on updates).
@@ -13,10 +22,8 @@
   import { NOT_SANDBOXED, size, stateText, warnText } from '../lib/addons'
 
   import Settings from './Settings.svelte'
-  let { start = 'installed' }: { start?: 'settings'|'installed' } = $props()
-  type Tab = 'settings' | 'engines' | 'installed' | 'browse' | 'updates'
-  let tab: Tab = $state('installed')
-  $effect(() => { tab = start })
+  let { tab = 'installed' }: { tab?: ManagerTab } = $props()
+  function selectTab(id: ManagerTab) { location.hash = '#/addons/' + id }
   let list: AddonInfo[] = $state([])
   let phase: 'loading' | 'ready' | 'error' = $state('loading')
   let catalog = $state<Catalog | null>(null)
@@ -293,11 +300,10 @@
   </header>
 
   <div class="tabs" role="tablist" aria-label="Manager">
-    <button role="tab" aria-selected={tab === 'settings'} class:on={tab === 'settings'} onclick={() => (tab = 'settings')}>Settings</button>
-    <button role="tab" aria-selected={tab === 'engines'} class:on={tab === 'engines'} onclick={() => (tab = 'engines')}>Engines</button>
-    <button role="tab" aria-selected={tab === 'installed'} class:on={tab === 'installed'} onclick={() => (tab = 'installed')}>Add-ons{count ? ` · ${count}` : ''}</button>
-    <button role="tab" aria-selected={tab === 'browse'} class:on={tab === 'browse'} onclick={() => (tab = 'browse')}>Browse</button>
-    <button role="tab" aria-selected={tab === 'updates'} class:on={tab === 'updates'} onclick={() => (tab = 'updates')}>Updates{updates.length ? ` · ${updates.length}` : ''}</button>
+    {#each managerTabs as item}
+      {@const badge = item.id === 'installed' ? count : item.id === 'updates' ? updates.length : 0}
+      <button role="tab" aria-selected={tab === item.id} class:on={tab === item.id} onclick={() => selectTab(item.id)}>{item.name}{badge ? ` · ${badge}` : ''}</button>
+    {/each}
   </div>
 
   {#if note && !importing}<p class="note" role="status">{note}</p>{/if}
@@ -313,7 +319,7 @@
           <div class="txt"><b>{entry.name}</b><span class="desc">{entry.engines.join(', ')}</span></div>
           <span class="tag">{entry.state}</span>
           {#if list.some(a => a.id === entry.id)}
-            <button class="amp-btn small" onclick={() => { sel = entry.id; tab = 'installed' }}>Manage</button>
+            <button class="amp-btn small" onclick={() => { sel = entry.id; selectTab('installed') }}>Manage</button>
           {/if}
         </div>
       {/each}
@@ -325,7 +331,7 @@
       <div class="panel empty">
         <b>No add-ons yet</b>
         <span>Add Cast, Remote, Lab, Downloader, skins and more.</span>
-        <button class="amp-btn primary" onclick={() => (tab = 'browse')}>Browse add-ons</button>
+        <button class="amp-btn primary" onclick={() => selectTab('browse')}>Browse add-ons</button>
       </div>
       <p class="fine">{NOT_SANDBOXED}</p>
     {:else}
@@ -462,7 +468,7 @@
             {#if failures[e.id]}<p class="note" role="alert">{failures[e.id]}</p>{/if}
             <div class="sfoot">
               <span class="meta">{asks(e)}</span>
-              {#if listedIds.has(e.id)}<button class="amp-btn small" onclick={() => { tab = 'installed'; sel = e.id }}>Installed</button>
+              {#if listedIds.has(e.id)}<button class="amp-btn small" onclick={() => { selectTab('installed'); sel = e.id }}>Installed</button>
               {:else if builtIn(e.id)}<span class="meta">Included</span>
               {:else}<button class="amp-btn small primary" disabled={!!busy[e.id]} onclick={() => startInstall(e)}>{busy[e.id] ?? 'Get'}</button>{/if}
             </div>

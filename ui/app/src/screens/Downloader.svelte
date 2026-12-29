@@ -906,7 +906,6 @@
   .qhead h2 { font-family: var(--dl-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 1px; font-size: 14px; color: var(--dl-green, var(--amp-ok)); }
   /* Issue 360 Downloader mockup, second pass: smaller title line, underline mono tabs, segmented options in a side column. */
   .head { align-items: center; }
-  .head h1 { font-size: 40px !important; }
   .tabs { gap: 0 !important; border-bottom: 1px solid color-mix(in srgb, var(--dl-green, var(--amp-ok)) 25%, transparent); }
   .tabs button { border: 0 !important; border-radius: 0 !important; background: transparent !important; border-bottom: 2px solid transparent !important; height: 34px; padding: 0 14px !important; font-size: 12px !important; }
   .tabs button.on { border-bottom-color: currentColor !important; color: var(--dl-green, var(--amp-ok)) !important; }
@@ -934,7 +933,7 @@
   @keyframes rain { to { transform: translateY(140%) } }
   @media (prefers-reduced-motion: reduce) { .rain span { animation: none; top: 0; } }
   .brand { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
-  .dl h1 { font: 900 46px/1 Orbitron, var(--dl-mono); letter-spacing: 3px; text-transform: uppercase; background: var(--dl-title); -webkit-background-clip: text; background-clip: text; color: transparent; filter: var(--dl-glow); }
+  .dl h1 { font: 900 40px/1 Orbitron, var(--dl-mono); letter-spacing: 3px; text-transform: uppercase; background: var(--dl-title); -webkit-background-clip: text; background-clip: text; color: transparent; filter: var(--dl-glow); }
   @media (max-width: 720px) { .dl h1 { font-size: 28px; letter-spacing: 1.5px; } .sys { font-size: 11px; } }
   .pix { display: grid; grid-template-columns: repeat(3, 5px); gap: 3px; margin-top: 2px; }
   .pix i { width: 5px; height: 5px; background: var(--amp-accent); box-shadow: 0 0 6px var(--amp-accent); }
