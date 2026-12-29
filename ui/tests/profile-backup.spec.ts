@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 
-// Your own profile in Remote has "Backup from this device": each music folder is Back up or
+// Your own profile in ICQ has "Backup from this device": each music folder is Back up or
 // Private (stays on this device). Songs themselves have no privacy setting.
 test('profile chooses which folders are backed up and which stay private', async ({ page }) => {
   const profiles = [{ id: 'p', name: 'Dad', color: '#ffd229', visibility: 'public', devices: [{ id: 'd1', name: 'PEDROROG', this: true }], this_device: true, role: 'admin' }]

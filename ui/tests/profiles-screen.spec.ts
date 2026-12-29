@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 
-// Remote › Profiles with faked replies (issue 301), so it runs before the engine ships profiles.
+// ICQ › Accounts with faked replies (issue 301), so it runs before the engine ships profiles.
 test('ICQ lists profiles, answers a request, and shows parental controls only where the server allows', async ({ page }) => {
   const profiles = [
     { id: 'p', name: 'Pedro', color: '#ffd229', visibility: 'public', devices: [{ id: 'd1', name: 'Pixel' }], this_device: true, role: 'admin', manage: true, link_requests: [{ request: 'link1', name: 'New tablet', expires: Date.now() + 600000 }] },
@@ -20,7 +20,7 @@ test('ICQ lists profiles, answers a request, and shows parental controls only wh
       if (r.method === 'requests') return reply(requests)
       if (r.method === 'profile_answer_link') { asked.link = r.params; profiles[0].link_requests = []; return reply(null) }
       if (r.method === 'share_grant') { asked.grant = r.params; requests = []; return reply(null) }
-      if (r.method === 'profile_set_limits') { asked.limits = r.params; return reply(null) }
+      if (r.method === 'profile_set_limits') { asked.limits = r.params; profiles[1].max_rating = r.params.max_rating; return reply(null) }
       server.send(m)
     })
     server.onMessage(m => ws.send(m))
@@ -28,7 +28,7 @@ test('ICQ lists profiles, answers a request, and shows parental controls only wh
   await page.goto('http://127.0.0.1:18790/#/icq')
 
   await expect(page.getByRole('link', { name: '2 devices linked', exact: true })).toHaveAttribute('href', '#/remote')
-  await expect(page.getByRole('link', { name: /Pedro ▾/ })).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'Pedro' })).toBeVisible()
   const req = page.getByRole('region', { name: 'Requests' }).filter({ hasText: 'requested' })
   await expect(req.getByText('Wife requested Edm')).toBeVisible()
   await req.getByRole('button', { name: 'Allow' }).click()
@@ -48,7 +48,7 @@ test('ICQ lists profiles, answers a request, and shows parental controls only wh
   expect(asked.limits).toBeUndefined()
   await list.getByRole('button', { name: 'Save' }).click()
   await expect.poll(() => asked.limits).toEqual({ profile: 'k', max_rating: 'explicit', allow_unrated: false })
-  await expect(list.getByText('Saved ✓')).toBeVisible()
+  await expect(list.getByText('Changes saved', { exact: true })).toBeVisible()
 
   // Without manage, no parental controls.
   await list.getByRole('button', { name: /^W\s*Wife/ }).click()

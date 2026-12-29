@@ -9,10 +9,9 @@ for (const moving of [false, true]) {
     let started = false
     const transfers: unknown[] = []
     await page.routeWebSocket(/\/api$/, ws => {
-      const server = ws.connectToServer()
       ws.onMessage(m => {
         const r = JSON.parse(String(m))
-        if (r.kind !== 'request') return server.send(m)
+        if (r.kind !== 'request') return
         const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
         if (r.engine === 'server' && r.method === 'playback_sessions') {
           if (r.params?.transfer) transfers.push(r.params.transfer)
@@ -27,9 +26,9 @@ for (const moving of [false, true]) {
             return reply(null)
           }
         }
-        server.send(m)
+        if (r.engine === 'remote' && r.method === 'control_status') return reply({ on: true })
+        return reply([])
       })
-      server.onMessage(m => ws.send(m))
     })
     await page.goto('http://127.0.0.1:18790/#/music')
     const header = page.locator('main.music header.mhead')

@@ -103,28 +103,31 @@
     <Workspace directory={visible} preview={!directory} {cached} {save} connectionError={error} retry={() => refresh()} disable={() => refresh(false)} />
   {/key}
 {:else}
-  <div class="intro">
-    <h1><Icon name="icq" size={36} /> ICQ</h1>
-    {#if error}
-      <p role="alert">{error}</p>
-      <p>New device? Pair in Remote, then choose or create your account below.</p>
-      <button class="amp-btn primary" disabled={busy} onclick={() => refresh()}>Try again</button>
-      <a class="amp-btn" href="#/remote">Open Remote</a>
-    {:else if busy || !directory}
-      <p role="status">Connecting to ICQ… <progress aria-label="Connecting to ICQ"></progress></p>
-    {:else if directory.host && directory.me.admin && !directory.me.child}
-      <p>Enable ICQ for profiles on this server. Chat history stays here. Child profiles need a parent’s approval for each new contact.</p>
-      <button class="amp-btn primary" onclick={() => refresh(true)}>Enable ICQ</button>
-    {:else}
-      <p>ICQ is off. Ask the server administrator to enable it on the host.</p>
-      <button class="amp-btn" onclick={() => refresh()}>Refresh</button>
-    {/if}
+  <div class="account-scroll">
+    <div class="intro">
+      <h1><Icon name="icq" size={36} /> ICQ</h1>
+      {#if error}
+        <p role="alert">{error}</p>
+        <p>New device? Pair in Remote, then choose or create your account below.</p>
+        <button class="amp-btn primary" disabled={busy} onclick={() => refresh()}>Try again</button>
+        <a class="amp-btn" href="#/remote">Open Remote</a>
+      {:else if busy || !directory}
+        <p role="status">Connecting to ICQ… <progress aria-label="Connecting to ICQ"></progress></p>
+      {:else if directory.host && directory.me.admin && !directory.me.child}
+        <p>Enable ICQ for profiles on this server. Chat history stays here. Child profiles need a parent’s approval for each new contact.</p>
+        <button class="amp-btn primary" onclick={() => refresh(true)}>Enable ICQ</button>
+      {:else}
+        <p>ICQ is off. Ask the server administrator to enable it on the host.</p>
+        <button class="amp-btn" onclick={() => refresh()}>Refresh</button>
+      {/if}
+    </div>
+    {#if !busy}<Profiles accountsOnly />{/if}
   </div>
-  {#if !busy}<Profiles accountsOnly />{/if}
 {/if}
 
 <style>
-  .intro { padding: 24px; overflow: auto; max-width: 560px; }
+  .account-scroll { flex: 1; height: 100%; min-width: 0; overflow-y: auto; }
+  .intro { padding: 24px; max-width: 560px; }
   h1 { display: flex; align-items: center; gap: 10px; }
   h1 :global(svg) { color: var(--amp-accent); }
   p { line-height: 1.5; }

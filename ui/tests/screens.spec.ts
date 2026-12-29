@@ -131,13 +131,16 @@ test('the menu shows only what this install has', async ({ page }) => {
   // Its badge (songs waiting for analysis) is part of the link's name.
   await expect(nav.getByRole('link', { name: /^Library/ })).toBeVisible()
   // The menu matches core.modules: each edition module and add-on is listed only if this build has it.
-  const modules: { id: string, state: string }[] = await page.evaluate(() => new Promise((resolve, reject) => {
+  const modules: { id: string, state: string, edition: string }[] = await page.evaluate(() => new Promise((resolve, reject) => {
     const s = new WebSocket('/api')
     s.onopen = () => s.send(JSON.stringify({ kind: 'request', id: 1, engine: 'core', method: 'modules', params: null }))
     s.onmessage = e => { const m = JSON.parse(e.data); if (m.id === 1) { s.close(); m.ok ? resolve(m.ok) : reject(new Error(JSON.stringify(m))) } }
   }))
-  const has = new Set(modules.filter(m => m.state !== 'failed').map(m => m.id))
-  for (const [id, name] of [['dj', 'DJ'], ['cast', 'Cast'], ['remote', 'Remote'], ['podcasts', 'Podcasts'], ['lab', 'Lab'], ['downloader', 'Downloader']]) {
+  const server = modules[0]?.edition === 'server'
+  const has = new Set(modules.filter(m => m.state !== 'failed' && m.state !== 'removed').map(m => m.id))
+  // A fresh server keeps Lab available for processing with its editor hidden.
+  if (server) has.delete('lab')
+  for (const [id, name] of [['dj', 'DJ'], ['cast', 'Cast'], ['remote', 'Remote'], ['podcasts', 'Podcasts'], ['lab', 'Lab'], ['downloader', server ? 'Providers & hitlist' : 'Downloader']]) {
     await expect(nav.getByRole('link', { name, exact: true })).toHaveCount(has.has(id) ? 1 : 0)
   }
   await nav.getByRole('link', { name: 'Manager', exact: true }).click()

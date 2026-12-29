@@ -120,10 +120,9 @@ test('Send a profile backup to DJ without a local playlist or Player queue chang
   const starts: unknown[] = []
   const writes: string[] = []
   await page.routeWebSocket(/\/api$/, ws => {
-    const server = ws.connectToServer()
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
-      if (r.kind !== 'request') return server.send(m)
+      if (r.kind !== 'request') return
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
       if (r.engine === 'remote' && r.method === 'profiles') return reply([{ id: 'dad', name: 'Dad', this_device: true }])
       if (r.engine === 'remote' && r.method === 'share_items') return reply(r.params?.from_profile === 'dad'
@@ -133,9 +132,13 @@ test('Send a profile backup to DJ without a local playlist or Player queue chang
         writes.push(r.method)
         return reply({})
       }
-      server.send(m)
+      if (r.engine === 'core' && r.method === 'modules') return reply([{ id: 'dj', name: 'DJ', title: 'DJ', menu: { group: 'main', order: 2 }, engines: ['dj', 'dj.ai'], kind: 'built_in', state: 'running', edition: 'full' }])
+      if (r.engine === 'core' && r.method === 'manifest') return reply([
+        { id: 'dj', state: 'running', methods: [{ name: 'load' }] },
+        { id: 'dj.ai', state: 'running', methods: [{ name: 'start' }] },
+      ])
+      return reply([])
     })
-    server.onMessage(m => ws.send(m))
   })
   await page.goto('http://127.0.0.1:18790/#/library/playlists')
   await expect(page.getByRole('button', { name: 'Play Family mix', exact: true })).toBeVisible()
