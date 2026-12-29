@@ -44,7 +44,10 @@
       lists = next
       listsState = 'ready'
       if (!dj.backup) {
-        const source = next.find(x => x.id === dj.prefs.playlist) ?? next.find(x => /demo/i.test(x.name)) ?? next[0]
+        // A just-created station may not be in the local mirror yet.
+        const source = dj.prefs.playlist
+          ? next.find(x => x.id === dj.prefs.playlist && !x.owner)
+          : next[0]
         if (source) dj.selectSource(source)
       }
     } catch (e) {
@@ -220,6 +223,7 @@
     <select disabled={dj.starting || (!lists.length && !dj.backup)} value={hasSelection ? dj.prefs.playlist : ''} onchange={e => setVibe({ playlist: e.currentTarget.value })}>
       {#if dj.backup && !lists.some(s => s.id === dj.prefs.playlist)}<option value={dj.prefs.playlist}>{dj.backup.name}</option>
       {:else if !lists.length}<option value="">{listsState === 'loading' ? 'Loading your lists…' : listsState === 'failed' ? 'Lists unavailable' : 'No stations, playlists or crates yet'}</option>{/if}
+      {#if lists.length && !hasSelection}<option value="">Choose a source</option>{/if}
       {#each lists as l}<option value={l.id}>{l.name} · {l.kind === 'crate' ? 'Crate' : l.smart || l.kind === 'smart' ? 'Station' : 'Playlist'}</option>{/each}
     </select>
   </label>

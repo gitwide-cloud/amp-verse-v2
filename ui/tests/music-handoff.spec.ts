@@ -13,7 +13,7 @@ for (const kind of ['playlist','smart','crate']) {
       switch (r.engine + '.' + r.method) {
         case 'core.modules': return reply([{id:'dj', name:'DJ',title:'DJ',menu:{group:'main',order:2},engines:['dj','dj.ai'],kind:'built_in',state:'running',edition:'full'}])
         case 'core.manifest': return reply([{id:'library',state:'running',methods:[]}])
-        case 'playlists.list': return reply([list])
+        case 'playlists.list': return reply(start ? [{...list, id:'demo', name:'Demo'}] : [list])
         case 'playlists.get': return reply({playlist:list,song_ids:['s1'],songs:[]})
         case 'playlists.play': playing=true; return reply({song_ids:['s1']})
         case 'player.state': return reply({state:playing?'playing':'stopped',song:playing?'s1':null,queue_index:playing?0:null})
@@ -22,7 +22,7 @@ for (const kind of ['playlist','smart','crate']) {
         case 'player.settings': return reply({volume:1})
         case 'library.song': return reply({title:'Glow',tags:{artist:'Fixture'}})
         case 'library.artwork': return
-        case 'dj.ai.start': start=r.params; return reply({ready:true})
+        case 'dj.ai.start': start=r.params; return reply(r.params.prepare_only ? {ready:true} : {running:true})
         default: return reply([])
       }
     }))
@@ -33,5 +33,7 @@ for (const kind of ['playlist','smart','crate']) {
     await page.getByLabel('DJ AI vibe').selectOption('festival')
     await page.getByRole('button',{name:'Send to DJ AI',exact:true}).click()
     await expect.poll(()=>start).toMatchObject({playlist_id:'edm',source_type:kind,energy_style:'festival',prepare_only:true})
+    await page.getByRole('dialog',{name:'DJ is ready'}).getByRole('button',{name:'Start',exact:true}).click()
+    await expect.poll(()=>start).toEqual({playlist_id:'edm',source_type:kind,energy_style:'festival'})
   })
 }
