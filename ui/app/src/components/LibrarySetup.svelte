@@ -1,12 +1,10 @@
 <script lang="ts">
   import PlaybackFolder from '../components/PlaybackFolder.svelte'
-  import SpokenReview from '../components/SpokenReview.svelte'
   import { analyseWaiting } from '../lib/analyse'
   // "Set up your library": the four steps Pedro asked for, in order (issue #52).
   // 1 Import (list only)  2 Choose where the library lives  3 Ask to analyse, basic, in the background  4 Offer to sort.
   // Each step waits for the one before. Steps whose engine method isn't there yet say so calmly.
   import { onMount } from 'svelte'
-  import { Dialog } from '@amp/kit'
   import { call, listen, EngineError } from '../lib/engine'
   import { inApp } from '@amp/api'
   import { scans } from '../lib/scans.svelte'
@@ -15,8 +13,6 @@
   interface Stats { songs: number, waiting: number, unanalysed?: number }
   interface Home { path: string | null, free_bytes: number | null }
   interface Progress { job: string, done: number, total: number, current_title?: string, state: 'running' | 'paused' | 'done' | 'failed' | 'cancelled', identified?: number, not_found?: number, sortable?: number }
-  interface Move { id: string, from: string, to: string, rename: boolean }
-  interface Plan { moves: Move[], conflicts: { id: string, to: string, reason: string }[], unchanged: number, bytes: number }
 
   let stats = $state<Stats | null>(null)
   let folders: string[] = $state([])
@@ -25,10 +21,6 @@
   let job = $state<Progress | null>(null)
   let analyseMissing = $state(false)
   let sortable = $state<number | null>(null)
-  let sortMissing = $state(false)
-  let plan = $state<Plan | null>(null)
-  let planOpen = $state(false)
-  let writeTags = $state(true)
   let adding = $state(false)
   let picking = $state(false)
   let note = $state('')
@@ -51,7 +43,7 @@
     const a = listen(['library.changed', 'library.scan'], () => void load())
     const b = listen(['genius.progress'], ev => {
       job = ev.data as Progress
-      if (job.state === 'done') { sortable = job.sortable ?? null; void load() }
+      if (job.state === 'done') { sortable = job.sortable ?? job.done; void load() }
     })
     return () => { a(); b() }
   })
@@ -75,15 +67,6 @@
   async function control(m: 'pause' | 'resume' | 'cancel') {
     if (!job) return
     try { await call('genius', m, { job: job.job }) } catch (e) { note = (e as Error).message }
-  }
-  async function openPlan() {
-    note = ''
-    try { plan = await call<Plan>('genius', 'sort_plan', { scope: 'all' }); planOpen = true }
-    catch (e) { if (notYet(e)) { sortMissing = true; note = 'Sorting arrives with the next update.' } else note = (e as Error).message }
-  }
-  async function sort() {
-    try { await call('genius', 'sort', { scope: 'all', write_tags: writeTags, copy: false }); planOpen = false; sortable = 0; note = 'Sorting in the background. You can undo it from Library → Analysis.' }
-    catch (e) { note = (e as Error).message }
   }
   function hide() { hidden = true; try { localStorage.setItem(KEY, '1') } catch { /* storage off */ } }
   const n = (x: number) => x.toLocaleString()
@@ -139,8 +122,8 @@
       {/if}
 
     {:else if step === 4}
-      <p>Analysis is done. <b>{n(sortable ?? 0)} songs</b> can be sorted into <b title={home?.path ?? ''}>{home?.path ? short(home.path) : 'your library'}</b>, by artist and album. You'll see every move first, and you can undo it.</p>
-      <div class="row"><button class="amp-btn primary" onclick={openPlan}>Show what would move</button><button class="amp-btn ghost" onclick={hide}>Not now</button></div>
+      <p>Analysis is done. Review file names and folders before moving any music.</p>
+      <div class="row"><a class="amp-btn" href="#/library/analysis">Review sorting</a><button class="amp-btn ghost" onclick={hide}>Not now</button></div>
     {/if}
     {#if phone}<PlaybackFolder />{/if}
     {#if note}<p class="amp-help" role="status">{note}</p>{/if}
@@ -152,17 +135,7 @@
   title="Where should your library live?" label="Library folder" confirm="Use this folder"
   note="Sorted music goes here, in artist and album folders. Nothing moves until you say so. Pick a drive with room to spare." />
 
-<Dialog open={planOpen} title="Sort your music" onclose={() => (planOpen = false)}>
-  {#if planOpen}<SpokenReview />{/if}
-  {#if plan}
-    <p>{n(plan.moves.length)} songs move into your library{plan.conflicts.length ? `, ${n(plan.conflicts.length)} need a look` : ''}, {n(plan.unchanged)} are already in place.</p>
-    <ul class="moves">{#each plan.moves.slice(0, 60) as m (m.id)}<li><span class="from" title={m.from}>{short(m.from)}</span><span aria-hidden="true">→</span><span title={m.to}>{short(m.to)}</span></li>{/each}</ul>
-    {#if plan.moves.length > 60}<p class="amp-help">…and {n(plan.moves.length - 60)} more.</p>{/if}
-    <label class="check"><input type="checkbox" bind:checked={writeTags} /> Also write the corrected names and tags into the files</label>
-    <p class="amp-help">Playlists keep working: they follow the songs, not the file paths. You can undo the whole sort from Library → Analysis.</p>
-  {/if}
-  {#snippet actions()}<button class="amp-btn" onclick={() => (planOpen = false)}>Cancel</button><button class="amp-btn primary" onclick={sort}>Sort {plan ? n(plan.moves.length) : ''} songs</button>{/snippet}
-</Dialog>
+
 
 <style>
   .setup a { color: var(--amp-accent); font-weight: 600; }
@@ -181,9 +154,4 @@
   .muted { color: var(--amp-text-muted); font-size: 13px; }
   .progress { height: 6px; border-radius: 3px; background: var(--amp-raised); overflow: hidden; }
   .progress span { display: block; height: 100%; background: var(--amp-accent); transition: width var(--amp-dur) linear; }
-  .moves { list-style: none; margin: 8px 0; padding: 8px 10px; max-height: 240px; overflow: auto; background: var(--amp-field); border-radius: var(--amp-radius); font-size: 12px; }
-  .moves li { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; padding: 3px 0; }
-  .moves span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .from { color: var(--amp-text-muted); }
-  .check { display: flex; gap: 8px; align-items: center; font-size: 14px; margin: 6px 0; }
 </style>

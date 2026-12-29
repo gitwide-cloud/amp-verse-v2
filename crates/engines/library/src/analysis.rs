@@ -517,6 +517,9 @@ impl LibraryEngine {
         let id = loc.id.clone();
         let state = state(&track.preparation);
         if moved {
+            if method == "apply_analysis" {
+                self.auto_sorted += 1;
+            }
             self.cache_track(i);
             self.shared_order = None;
         } else {

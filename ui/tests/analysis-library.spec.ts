@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 
 test('Analysis opens the library with per-song status and pages on demand', async ({ page }) => {
+  const jobs: string[] = []
   const offsets: number[] = []
   await page.routeWebSocket(/\/api$/, ws => {
     const server = ws.connectToServer()
@@ -14,6 +15,20 @@ test('Analysis opens the library with per-song status and pages on demand', asyn
           id: String(i + offset), title: 'Track ' + (i + offset), analysis: ['waiting', 'running', 'done', 'failed'][i] ?? 'waiting',
         })) })
       }
+      if (r.engine === 'library' && r.method === 'spoken_review') return reply({ total: 0 })
+      if (r.engine === 'library' && r.method === 'organize_status') return reply({
+        auto_sorted: 0, stats: { analysed: 1, waiting: 48 },
+        sort: jobs.length ? { kind: 'music', done: 1, total: 1, skipped: 0, failed: 0, state: 'done' } : null,
+      })
+      if (r.engine === 'library' && r.method === 'organize_plan') {
+        expect(r.params.scope).toBe('analysed')
+        return reply({ job: 'preview', moves: 1, unchanged: 0, skipped: 0, conflicts: 0, unknown_tags: 0,
+          examples: [{ from: 'old.wav', to: 'Track 2.wav' }] })
+      }
+      if (r.engine === 'library' && r.method === 'organize_run') {
+        jobs.push(r.params.job)
+        return reply({ job: r.params.job })
+      }
       if (r.engine === 'library' && r.method === 'stats') return reply({ waiting: 48, analysed: 1 })
       if (r.engine === 'genius' && r.method === 'queue') return reply([{ id: '0', stage: 'quick' }, { id: '1', stage: 'deep' }])
       if (r.engine === 'genius') return reply({})
@@ -24,6 +39,19 @@ test('Analysis opens the library with per-song status and pages on demand', asyn
   await page.goto('http://127.0.0.1:18790/#/library/analysis')
   const list = page.getByRole('list', { name: 'Song analysis status' })
   for (const state of ['Queued', 'Running', 'Done', 'Failed', 'Waiting']) await expect(list).toContainText(state)
+  await expect(list.getByRole('link', { name: 'Edit Track 2', exact: true })).toHaveAttribute('href', '#/library/songs/edit/2')
+  await page.getByText('Sort analysed music and fix filenames').click()
+  const preview = page.getByRole('button', { name: 'Preview changes' })
+  await preview.click()
+  await expect(page.getByText('old.wav')).toBeVisible()
+  await page.getByLabel('File naming pattern').fill('Clean {title}')
+  const apply = page.getByRole('button', { name: /Apply 1 file/ })
+  await expect(apply).toHaveCount(0)
+  expect(jobs).toEqual([])
+  await preview.click()
+  await apply.click()
+  await expect(page.getByText(/1 of 1 processed/)).toBeVisible()
+  expect(jobs).toEqual(['preview'])
   expect(offsets).not.toContain(50)
   await page.locator('section').filter({ has: list }).getByRole('button', { name: 'Next', exact: true }).click()
   await expect(list).toContainText('Track 50')

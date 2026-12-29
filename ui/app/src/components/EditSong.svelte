@@ -51,6 +51,9 @@
   const original = $derived(song?.path.split(/[\\/]/).pop() ?? '')
   const renamed = $derived(filename.trim() !== original)
   const extension = $derived(original.match(/\.[^.]+$/)?.[0] ?? '')
+  const stem = $derived([draft.artist?.trim(), draft.title?.trim() || song?.title?.trim()]
+    .filter(Boolean).join(' - ').replace(/[<>:"\/\\|?*]/g, ' ').replace(/\s+/g, ' ').replace(/[. ]+$/, '').trim())
+  const suggestion = $derived(stem && extension ? stem + extension : '')
   const invalid = $derived(renamed && (!filename.trim() || /[\\/]/.test(filename)
     || !filename.trim().endsWith(extension) || filename.trim() === extension))
   const changes = $derived.by(() => {
@@ -119,9 +122,14 @@
       </label>
     {/if}
     <label>Filename<input class="amp-field" disabled={busy} bind:value={filename} aria-invalid={invalid} /></label>
+    {#if suggestion && suggestion !== filename}
+      <button class="amp-btn small" disabled={busy} onclick={() => filename = suggestion}>Use artist and title</button>
+    {/if}
+    {#if renamed}<button class="amp-btn small" disabled={busy} onclick={() => filename = original}>Reset filename</button>{/if}
+    <p class="amp-help">Tag edits are saved in AMP's library. Saving a new filename also renames the audio file.</p>
     {#if invalid}<span class="amp-error" role="alert">Use a filename without folders and keep the {extension} extension.</span>
     {:else if stopNeeded}<span class="amp-help">Renaming this file stops the current song. If the rename fails, playback stays stopped.</span>
-    {:else if renamed}<span class="amp-help">Saving renames the audio file in its current folder.</span>{/if}
+    {/if}
   {:else if !error}
     <p role="status">Loading song…</p>
   {/if}

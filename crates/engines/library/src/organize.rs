@@ -265,7 +265,11 @@ impl LibraryEngine {
             .ok_or_else(bad)?;
         let mut effective = rules[category].clone();
         let preview = m == "organize_preview";
-        if preview {
+        let analysed = !preview && category == "music" && p["scope"] == "analysed";
+        if analysed && !matches!(p["mode"].as_str(), Some("rename" | "sort")) {
+            return Err(bad());
+        }
+        if preview || analysed {
             for key in ["strip_junk", "fix_case", "fill_missing"] {
                 if let Some(v) = p.get(key) {
                     effective[key] = json!(v.as_bool().ok_or_else(bad)?);
@@ -278,7 +282,7 @@ impl LibraryEngine {
             }
         }
         let rule = &effective;
-        let mode = if preview {
+        let mode = if preview || analysed {
             p.get("mode").unwrap_or(&rule["mode"])
         } else {
             &rule["mode"]
@@ -287,7 +291,7 @@ impl LibraryEngine {
             .as_str()
             .filter(|s| matches!(*s, "sort" | "copy" | "rename" | "leave"))
             .ok_or_else(bad)?;
-        let pattern = if preview {
+        let pattern = if preview || analysed {
             p.get("pattern")
                 .unwrap_or(&rule["pattern"])
                 .as_str()
@@ -309,6 +313,7 @@ impl LibraryEngine {
         let mut selected = None;
         let ids: HashSet<String> = match scope {
             "all" => HashSet::new(),
+            "analysed" if analysed => HashSet::new(),
             "folder" => {
                 selected = Some(folder(p["folder"].as_str().ok_or_else(bad)?)?);
                 HashSet::new()
@@ -403,6 +408,11 @@ impl LibraryEngine {
         } else {
             for (loc, track) in self.index.locations.iter().zip(&self.index.library.tracks) {
                 if kind(track) != category
+                    || (analysed
+                        && !matches!(
+                            analysis::state(&track.preparation),
+                            Analysis::Done | Analysis::Yours | Analysis::NewCues
+                        ))
                     || (scope == "ids" && !ids.contains(&loc.id))
                     || selected.as_ref().is_some_and(|s| s != &loc.folder)
                 {
@@ -450,7 +460,16 @@ impl LibraryEngine {
 
         let job = data::coordination::token();
         let bytes = summary.moves.iter().map(|e| e.bytes).sum::<u64>();
-        let result = json!({"job":job,"moves":summary.moves.len(),"bytes":bytes,"unchanged":summary.unchanged,"conflicts":summary.conflicts,"skipped":summary.skipped});
+        let mut result = json!({"job":job,"moves":summary.moves.len(),"bytes":bytes,"unchanged":summary.unchanged,"conflicts":summary.conflicts,"skipped":summary.skipped});
+        if analysed {
+            result["examples"] = summary
+                .moves
+                .iter()
+                .take(40)
+                .map(|e| json!({"from":e.root.join(&e.from),"to":e.destination.join(&e.to)}))
+                .collect();
+            result["unknown_tags"] = json!(summary.unknown);
+        }
         self.organize_plan = Some(Plan {
             job,
             moves: summary.moves,

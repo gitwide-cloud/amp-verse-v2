@@ -1893,6 +1893,24 @@ async fn sort_run_verified_copy_keeps_identity_and_undo_restores_batch() {
         .privacy
         .folders
         .insert(dest.clone(), Visibility::Public);
+    e.index.library.tracks[0]
+        .preparation
+        .extensions
+        .insert("genius_state".into(), json!("done"));
+    let preview = call(
+        &mut e,
+        &c,
+        "organize_plan",
+        json!({"kind":"music","scope":"analysed","mode":"rename","pattern":"Clean {title}"}),
+    )
+    .await;
+    assert_eq!(preview["moves"], 1);
+    let example = &preview["examples"][0];
+    assert!(Path::new(example["from"].as_str().unwrap()).is_file());
+    let target = Path::new(example["to"].as_str().unwrap());
+    assert_eq!(target.parent().unwrap(), root);
+    assert!(!target.exists());
+    assert!(call(&mut e, &c, "organize_status", json!({})).await["sort"].is_null());
     let changed = call(
         &mut e,
         &c,
@@ -1941,6 +1959,9 @@ async fn sort_run_verified_copy_keeps_identity_and_undo_restores_batch() {
     );
     call(&mut e, &c, "organize_run", json!({"job":job})).await;
     e.sort_task.take().unwrap().await.unwrap();
+    let status = call(&mut e, &c, "organize_status", json!({})).await;
+    assert_eq!(status["sort"]["done"], 2);
+    assert_eq!(status["sort"]["job"], *job);
     assert_eq!(
         e.sort_step(&c, &json!({"job":job,"index":0}))
             .await

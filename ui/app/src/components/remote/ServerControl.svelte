@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MusicOrganizer from '../MusicOrganizer.svelte'
   // Control your AMP Verse PC or server from this device (the phone app, or another PC).
   // The server may have no screen of its own, so being on the same Wi-Fi is what pairing needs:
   // servers on the network show up by themselves, tap Pair, done. A paired device can play, pause, skip,
@@ -276,6 +277,9 @@
         {#if admin}<button class="amp-btn small" disabled={opening || lost} onclick={() => openServer('#/settings')}>{opening ? 'Opening…' : 'Server settings'}</button>
         {:else}<button class="amp-btn small" aria-expanded={adminOpen} onclick={() => (adminOpen = !adminOpen)}>{status.admin_set === false ? 'Become admin' : 'Unlock admin'}</button>{/if}
       </div>
+      {#if admin && !lost}
+        <MusicOrganizer remote openAnalysis={() => openServer('#/library/analysis')} />
+      {/if}
       {#if adminOpen && !admin}
         {#if status.admin_set === false}
           <p class="hint">Set the server's admin password. Anyone who wants to change its settings will need it, and this device stays admin.</p>

@@ -338,6 +338,8 @@ pub struct LibraryEngine {
     dj_job: Option<dj_preview::Job>,
     overrides: tag_policy::Tags,
     organize_plan: Option<organize::Plan>,
+    auto_sorted: usize,
+    sort_status: Option<tokio::sync::watch::Receiver<Value>>,
     sort_task: Option<tokio::task::JoinHandle<()>>,
     offline: offline::Offline,
     backup: client_backup::Worker,
@@ -648,6 +650,10 @@ impl LibraryEngine {
             && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="library")
         {
             return self.sort_step(ctx, &p).await;
+        }
+        if req.method == "organize_status" && matches!(req.origin, Origin::LocalUi) {
+            let sort = self.sort_status.as_ref().map(|rx| rx.borrow().clone());
+            return Ok(json!({"sort":sort,"stats":self.stats(),"auto_sorted":self.auto_sorted}));
         }
         if req.method == "organize_run" && matches!(req.origin, Origin::LocalUi) {
             return self.run_sort(ctx, &p);
@@ -1664,6 +1670,7 @@ impl Engine for LibraryEngine {
                 "dj_conflicts",
                 "dj_resolve",
                 "dj_import_undo",
+                "organize_status",
                 "organize_run",
                 "organize_step",
                 "tag_proposals",

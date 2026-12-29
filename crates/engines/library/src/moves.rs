@@ -572,11 +572,21 @@ impl LibraryEngine {
             plan.clone()
         };
         let total = plan.moves.len();
+        let (progress, status) = tokio::sync::watch::channel(
+            json!({"job":job,"kind":plan.kind,"done":0,"total":total,"state":"running","failed":0,"skipped":0}),
+        );
+        self.sort_status = Some(status);
+        let kind = plan.kind.clone();
         self.organize_plan = Some(plan);
         let job = job.to_string();
         let answer = json!({"job":job});
         let c = c.clone();
         self.sort_task = Some(tokio::spawn(async move {
+            let report = |mut value: Value| {
+                value["kind"] = json!(kind);
+                progress.send_replace(value.clone());
+                c.announce("library.organize", value);
+            };
             let mut skipped = 0;
             let mut errors = 0;
             for n in 0..total {
@@ -588,9 +598,13 @@ impl LibraryEngine {
                     Outcome::Ok(_) => (),
                     Outcome::Error(_) => errors += 1,
                 }
-                c.announce("library.organize",json!({"job":job,"done":n+1,"total":total,"state":"running","skipped":skipped,"failed":errors,"current":n+1}));
+                report(
+                    json!({"job":job,"done":n+1,"total":total,"state":"running","skipped":skipped,"failed":errors,"current":n+1}),
+                );
             }
-            c.announce("library.organize",json!({"job":job,"done":total,"total":total,"state":if errors==0{"done"}else{"failed"},"skipped":skipped,"failed":errors,"current":null}));
+            report(
+                json!({"job":job,"done":total,"total":total,"state":if errors==0{"done"}else{"failed"},"skipped":skipped,"failed":errors,"current":null}),
+            );
         }));
         Ok(answer)
     }
@@ -860,6 +874,7 @@ impl LibraryEngine {
         fs::remove_file(row).map_err(|_| failed())?;
         let _ = fs::remove_dir(dir);
         self.organize_plan = None;
+        self.sort_status = None;
         Ok(Some(json!({"job":plan.job,"undone":done})))
     }
     pub(super) fn guard_sort(&self) -> R<()> {

@@ -153,7 +153,10 @@ pub(super) fn run(
         let Some(idx) = device_owner(profiles, dev) else {
             return Ok(json!({"linked":false}));
         };
-        if dev != "host" && profiles[idx]["id"] != me {
+        if (!params["expected_profile"].is_null()
+            && params["expected_profile"] != profiles[idx]["id"])
+            || (dev != "host" && profiles[idx]["id"] != me)
+        {
             return Err(denied());
         }
         for (i, profile) in profiles.iter_mut().enumerate() {
@@ -229,6 +232,9 @@ pub(super) fn run(
                     if let Some(obj) = item.as_object_mut() {
                         obj.remove("override");
                         obj.remove("original");
+                        if owner != me {
+                            obj.remove("mirror_version");
+                        }
                     }
                     item["owner"] = json!(owner);
                     item["can_copy"] = json!(true);
@@ -452,7 +458,15 @@ mod tests {
             0
         );
         assert_eq!(
-            run(&ctx, "share_items", &json!({"from_profile":"a"}), "b", &mut profiles, true).unwrap(),
+            run(
+                &ctx,
+                "share_items",
+                &json!({"from_profile":"a"}),
+                "b",
+                &mut profiles,
+                true
+            )
+            .unwrap(),
             json!([])
         );
     }

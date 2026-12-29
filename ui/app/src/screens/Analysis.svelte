@@ -2,6 +2,7 @@
   import { analyseWaiting } from '../lib/analyse'
   // Genius: what's waiting, song identification setup, and what it has learned.
   import { onMount } from 'svelte'
+  import MusicOrganizer from '../components/MusicOrganizer.svelte'
   import { call, listen, EngineError } from '../lib/engine'
   import type { Page, SongRow } from '@amp/api/library'
 
@@ -86,6 +87,7 @@
   }, online && key.trim() ? 'Key works ✓' : 'Saved.')
 </script>
 
+<MusicOrganizer />
 {#if !available}
   <section class="panel"><h2>Analysis</h2><p class="amp-help">Genius is unavailable. On a phone, connect to your server for analysis.</p></section>
 {:else}
@@ -104,7 +106,8 @@
       {:else}
         <ul aria-label="Song analysis status">
           {#each page.songs as song (song.id)}
-            <li><span class="t">{song.title}{song.artist ? ' · ' + song.artist : ''}</span><span class="stage">{status(song)}</span></li>
+            <li><span class="t">{song.title}{song.artist ? ' · ' + song.artist : ''}</span><span class="stage">{status(song)}</span>
+              {#if !song.id.startsWith('server:')}<a class="link" href={'#/library/songs/edit/' + encodeURIComponent(song.id)} aria-label={'Edit ' + song.title}>Edit</a>{/if}</li>
           {/each}
         </ul>
         <div class="row">
