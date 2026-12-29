@@ -881,7 +881,7 @@ async fn dispatch_inner(engine: Playlists, mut req: Request, ctx: &Ctx) -> Resul
         && req.params["profile_edit"] == true
         && matches!(
             req.method.as_str(),
-            "get" | "rename" | "remove" | "move" | "add"
+            "get" | "rename" | "remove" | "move" | "add" | "replace_song"
         )
     {
         return people::use_shared(ctx, &req).await;

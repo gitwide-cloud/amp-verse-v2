@@ -3,6 +3,8 @@
   import { Dialog } from '@amp/kit'
   import { call } from '../../lib/engine'
   import { songInfos, type SongInfo } from '../../lib/songs'
+  import SongVersions from './SongVersions.svelte'
+  let picking = $state<number|null>(null)
   import SongPicker from './SongPicker.svelte'
 
   let { id, profile, close, saved }: { id: string, profile: string, close: () => void, saved: () => void } = $props()
@@ -44,7 +46,7 @@
   }
 </script>
 
-<Dialog open title="Edit playlist" onclose={close}>
+<Dialog open={picking === null} title="Edit playlist" onclose={close}>
   {#if busy}<p role="status">Syncing playlist…</p>{/if}
   {#if note}<p role="alert">{note}</p><button class="amp-btn" onclick={load} disabled={busy}>Reload</button>{/if}
   {#if revision}
@@ -58,7 +60,7 @@
     {:else}
       {#each rows.slice(0,count) as song, index}
         <div class="line">
-          <span>{index + 1}. {song.title}<small>{song.artist}</small></span>
+          <button class="version" disabled={busy || original !== name || !song.id} onclick={() => picking=index}>{index+1}. {song.title}<small>{song.artist}{song.id ? ' · Versions ›' : ''}</small></button>
           <button class="amp-btn" aria-label="Move {song.title} up" disabled={busy || original !== name || !index} onclick={() => change('move', { from:index, to:index-1 })}>↑</button>
           <button class="amp-btn" aria-label="Move {song.title} down" disabled={busy || original !== name || index + 1 === rows.length} onclick={() => change('move', { from:index, to:index+1 })}>↓</button>
           <button class="amp-btn" aria-label="Remove {song.title}" disabled={busy || original !== name} onclick={() => change('remove', { index })}>×</button>
@@ -69,9 +71,17 @@
   {/if}
 </Dialog>
 
+{#if picking !== null && rows[picking]}
+  <SongVersions current={rows[picking]} close={() => picking = null} choose={song => {
+    const index = picking
+    picking = null
+    void change('replace_song',{position:index,song_id:song})
+  }}/>
+{/if}
 <style>
+  .version { background:none; color:inherit; border:0; text-align:left; cursor:pointer; font:inherit; }
   .line{display:flex;align-items:center;gap:5px;margin-block:10px}
-  span,input{flex:1;min-width:0;overflow-wrap:anywhere}
+  .version,input{flex:1;min-width:0;overflow-wrap:anywhere}
   small{display:block;opacity:.75}
   button{min-width:36px}
 </style>

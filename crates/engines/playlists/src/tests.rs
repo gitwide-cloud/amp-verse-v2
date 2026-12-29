@@ -839,6 +839,24 @@ async fn playlist_backup_edit_preserves_missing_slots_and_passes_expected_revisi
                 && r.params["profile_edit"]["revision"] == "v1"
                 && r.params["profile_edit"]["index"] == 2)
     );
+    let mut replacement = req("replace_song");
+    replacement.params["position"] = json!(2);
+    replacement.params["song_id"] = json!("server:abc:new");
+    replacement.params.as_object_mut().unwrap().remove("index");
+    dispatch(Playlists::default(), replacement, &ctx)
+        .await
+        .unwrap();
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "device_playlists"
+                && r.params["profile_edit"]["action"] == "replace_song"
+                && r.params["profile_edit"]["revision"] == "v1"
+                && r.params["profile_edit"]["index"] == 2
+                && r.params["profile_edit"]["ids"] == json!(["server:abc:new"]))
+    );
 }
 
 #[tokio::test]

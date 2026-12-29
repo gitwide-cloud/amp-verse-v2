@@ -91,6 +91,10 @@ fn change(d: &mut Document, op: &Value, additions: Vec<String>) -> Result<()> {
             let pos = index("index")?;
             d.song_ids.remove(pos);
         }
+        Some("replace_song") if additions.len() == 1 => {
+            let pos = index("index")?;
+            d.song_ids[pos] = additions[0].clone();
+        }
         Some("add") if !additions.is_empty() => d.song_ids.extend(additions),
         _ => return Err(bad()),
     }
@@ -166,7 +170,7 @@ pub(super) async fn write(
     limits: &Value,
 ) -> Result<()> {
     let mut additions = Vec::new();
-    if op["action"] == "add" {
+    if op["action"] == "add" || op["action"] == "replace_song" {
         let ids = op["ids"]
             .as_array()
             .filter(|a| !a.is_empty() && a.len() <= 2000)
@@ -181,8 +185,20 @@ pub(super) async fn write(
                     .ok_or_else(bad)
             })
             .collect::<Result<_>>()?;
+        if local
+            .iter()
+            .any(|s| s.starts_with("server:") && !s.starts_with(&prefix))
+        {
+            return Err(ApiError::new(
+                ErrorCode::BadParams,
+                "Choose a version on this server.",
+            ));
+        }
         let local = if actor == "host" {
             local
+                .into_iter()
+                .map(|s| s.strip_prefix(&prefix).unwrap_or(&s).to_owned())
+                .collect::<Vec<_>>()
         } else {
             mapped(ctx, actor, source, &local)?
                 .into_iter()
@@ -223,6 +239,87 @@ pub(super) async fn write(
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[tokio::test]
+    async fn profile_mirror_replaces_one_slot_using_the_editing_devices_mapping() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), dir.path().into());
+        let owner = "a".repeat(64);
+        let actor = "b".repeat(64);
+        let raw=serde_json::to_vec(&json!([{"id":"mix","name":"Road","kind":"playlist","visibility":"private","song_ids":["a","b","a"],"public_song_ids":[],"options":{"shuffle":false,"repeat":"off"},"filters":[],"crate":null}])).unwrap();
+        save(&ctx, &owner, &raw).unwrap();
+        let db = Connection::open(ctx.data_dir().join("uploads.sqlite3")).unwrap();
+        db.execute_batch("CREATE TABLE backup_links(device TEXT,local_id TEXT,song TEXT)")
+            .unwrap();
+        db.execute(
+            "INSERT INTO backup_links VALUES(?,'a','original'),(?,'a','replacement')",
+            params![owner, actor],
+        )
+        .unwrap();
+        fake.replies.lock().unwrap().insert(
+            "remote.profile_dispatch".into(),
+            Outcome::Ok(json!({"profile":"one"})),
+        );
+        fake.replies
+            .lock()
+            .unwrap()
+            .insert("library.has_songs".into(), Outcome::Ok(json!([true])));
+        let doc = current(&ctx, &owner).unwrap().remove(0);
+        let mut op = json!({"action":"replace_song","index":2,"ids":["a"],"revision":revision(&doc).unwrap()});
+        write(
+            &ctx,
+            (&owner, &actor),
+            "one",
+            &doc,
+            &op,
+            "abc",
+            &Value::Null,
+        )
+        .await
+        .unwrap();
+        let edited = read(&ctx, &owner, Some("one")).unwrap().0.remove(0);
+        assert_eq!(edited.song_ids, ["a", "b", "server:abc:replacement"]);
+        assert_eq!(
+            mapped(&ctx, &owner, "abc", &edited.song_ids).unwrap(),
+            vec![
+                Some("original".to_owned()),
+                None,
+                Some("replacement".to_owned())
+            ]
+        );
+        op["revision"] = json!(revision(&edited).unwrap());
+        op["ids"] = json!(["server:other:unsafe"]);
+        assert!(
+            write(
+                &ctx,
+                (&owner, &actor),
+                "one",
+                &edited,
+                &op,
+                "abc",
+                &Value::Null
+            )
+            .await
+            .is_err()
+        );
+        op["ids"] = json!(["server:abc:studio"]);
+        write(
+            &ctx,
+            (&owner, &actor),
+            "one",
+            &edited,
+            &op,
+            "abc",
+            &Value::Null,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read(&ctx, &owner, Some("one")).unwrap().0[0].song_ids,
+            ["a", "b", "server:abc:studio"]
+        );
+    }
+
     #[test]
     fn profile_mirror_survives_reuploads_is_scoped_and_rejects_stale_edits() {
         let dir = tempfile::tempdir().unwrap();
@@ -233,6 +330,11 @@ mod tests {
         save(&ctx, &device, &raw).unwrap();
         let mut db = store(&ctx, &device, false).unwrap().unwrap();
         let rev = revision(&current(&ctx, &device).unwrap()[0]).unwrap();
+        let mut example = current(&ctx, &device).unwrap().remove(0);
+        let replacement = json!({"action":"replace_song","index":1});
+        change(&mut example, &replacement, vec!["c".into()]).unwrap();
+        assert_eq!(example.song_ids, ["a", "c", "a"]);
+        assert!(change(&mut example, &replacement, vec![]).is_err());
         let op = json!({"action":"remove","index":0,"revision":rev});
         save_edit(&mut db, "one", "mix", &op, vec![]).unwrap();
         assert!(save_edit(&mut db, "one", "mix", &op, vec![]).is_err());

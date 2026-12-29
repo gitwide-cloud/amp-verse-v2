@@ -39,7 +39,7 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
         && matches!(req.origin, Origin::LocalUi)
         && matches!(
             req.method.as_str(),
-            "get" | "rename" | "remove" | "move" | "add"
+            "get" | "rename" | "remove" | "move" | "add" | "replace_song"
         );
     let mut edit_revision = Value::Null;
     let mut title = Value::Null;
@@ -50,6 +50,12 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
         let mut query = json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200,"mirrored":item["mirrored"]==true,"mirror_version":item["mirror_version"]});
         if edit {
             query["profile_edit"] = json!({"action":req.method,"name":p["name"],"revision":p["revision"],"index":p["index"],"from":p["from"],"to":p["to"],"ids":p["ids"]});
+        }
+        if edit && req.method == "replace_song" {
+            // Both editors use the same single-slot replacement contract.
+            let replacement: ReplaceSong = parse(p.clone())?;
+            query["profile_edit"]["index"] = json!(replacement.position);
+            query["profile_edit"]["ids"] = json!([replacement.song_id]);
         }
         let page = ask(ctx, "server", "device_playlists", query).await?;
         if edit {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SongVersions from '../components/library/SongVersions.svelte'
   import { player } from '../lib/player.svelte'
   import { onMount } from 'svelte'
   import { dj } from '../lib/dj.svelte'
@@ -428,6 +429,24 @@
     rename: () => { nameField = selected?.name ?? ''; dialog = 'rename' },
     remove: () => { dialog = 'delete' },
   }, { busy, playable: !!details?.song_ids.length && details.crate?.remaining !== 0, pinned: offlineDj?.offline }))
+  let picking = $state<{list:string, index:number, song:typeof rows[number]} | null>(null)
+  // A crate can expand one playlist into many rows. Only direct song entries
+  // can safely use the displayed row index as a replace_song position.
+  function directSongSlots(list: Details | null): boolean {
+    if (!list) return false
+    return !list.crate || (list.crate.entries.length === list.song_ids.length &&
+      list.crate.entries.every(entry => entry.type === 'Song'))
+  }
+  const canReplace = $derived(editable && directSongSlots(details))
+  function chooseVersion(song_id:string) {
+    const slot = picking
+    picking = null
+    if (!slot || selected?.id !== slot.list || rows[slot.index]?.id !== slot.song.id || !canReplace) return
+    void act(async () => {
+      await call('playlists','replace_song',{id:slot.list,position:slot.index,song_id})
+      if (selected?.id === slot.list) await loadDetails(slot.list)
+    }, 'Version updated.')
+  }
   const rowMenu = (i: number): MenuItem[] => [
     { label: details?.playlist.smart ? 'Start with this song' : 'Play from here', onselect: () => act(() => details!.playlist.smart
       ? call('playlists', 'play', { id: selected!.id, start_song: details!.song_ids[i] })
@@ -510,7 +529,10 @@
             ondrop={e => rowDrop(e, i)} ondragend={() => { dragFrom = null; dropAt = null }}>
             {#if editable}<span class="grip" aria-hidden="true">⠿</span>{:else}<span class="n">{i + 1}</span>{/if}
             <SongArt id={r.id} title={r.title} size={38} />
-            <div class="t"><div class="title">{r.title}</div><div class="artist">{r.artist}</div></div>
+            {#if selected && canReplace && !r.missing && !r.pending}
+              <button class="t version" disabled={busy} aria-label="Choose a version of {r.title}" onclick={() => picking = {list:selected!.id,index:i,song:r}}><span class="title">{r.title}</span><span class="artist">{r.artist} · Versions ›</span></button>
+            {:else}
+            <div class="t"><div class="title">{r.title}</div><div class="artist">{r.artist}</div></div>{/if}
             {#if details?.crate && plays > 0}<span class="plays">{plays >= details.crate.play_limit ? '✓ Played' : `Played ${plays}×`}</span>{/if}
             <MenuButton label="Options for {r.title}" title={r.title} subtitle={r.artist} items={rowMenu(i)} size={36} tone="ghost" />
           </li>
@@ -660,7 +682,10 @@
   </label>
 {/snippet}
 
+{#if picking}<SongVersions current={picking.song} close={() => picking = null} choose={chooseVersion} />{/if}
 <style>
+  button.version { background:none; border:0; color:inherit; text-align:left; cursor:pointer; font:inherit; }
+  button.version span {display:block}
   .energy { display: flex; align-items: center; gap: 8px; }
   @media (max-width: 720px) { .energy { flex-basis: 100%; } }
   /* Issue 360 Library mockup, Playlists tab. */
