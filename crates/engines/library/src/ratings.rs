@@ -62,6 +62,12 @@ impl Index {
             Classification::Clean => ("all", "tag"),
             Classification::Explicit => ("explicit", "tag"),
             Classification::Unknown => {
+                if amp_library_data::music_annotations::lyric_label(
+                    &track.preparation,
+                    "Explicit language",
+                ) {
+                    return ("explicit", "genius");
+                }
                 if let Some((title, creator, rating)) = self.privacy.genius_songs.get(&loc.id) {
                     let (t, c) = self.advisory_identity(i);
                     if &t == title && &c == creator {
@@ -445,6 +451,11 @@ mod tests {
         e.index.privacy = visibility::Policy::load(&c).unwrap();
         assert_eq!(e.index.rating(i), ("all", "genius"));
         assert_eq!(e.run(catalog(json!({"max_rating":"all","allow_unrated":false,"unrated_as":"teen","admin":false})),&c).await.unwrap()["total"],2);
+        e.index.library.tracks[i].preparation.extensions.insert(
+            "genius".into(),
+            json!({"lyric_matches":{"value":["Explicit language"]}}),
+        );
+        assert_eq!(e.index.rating(i), ("explicit", "genius"));
         e.index.library.tracks[i]
             .preparation
             .extensions

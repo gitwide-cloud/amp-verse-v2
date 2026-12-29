@@ -6,6 +6,7 @@ pub use seasonal::presets as seasonal_presets;
 #[derive(ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Field {
     AiGenerated,
+    Primerica,
     Acappella,
     Instrumental,
     Clip,
@@ -59,6 +60,7 @@ impl Field {
         Self::Clean,
         Self::AvoidExplicit,
         Self::AiGenerated,
+        Self::Primerica,
         Self::Acappella,
         Self::Instrumental,
         Self::Clip,
@@ -102,6 +104,7 @@ impl Field {
             Self::Clean => "Clean / non-explicit (known clean only)",
             Self::AvoidExplicit => "Avoid explicit (allow unknown)",
             Self::AiGenerated => "Marked AI-generated",
+            Self::Primerica => "Marked Primerica",
             Self::Acappella => "Marked a cappella",
             Self::Instrumental => "Marked instrumental",
             Self::Clip => "Marked clip",
@@ -155,6 +158,7 @@ impl Field {
             Self::Clean
             | Self::AvoidExplicit
             | Self::AiGenerated
+            | Self::Primerica
             | Self::Acappella
             | Self::Instrumental
             | Self::Clip
@@ -327,6 +331,7 @@ fn flag(field: Field, p: &Preparation) -> bool {
     use crate::music_annotations::{Category, marked};
     match field {
         Field::AiGenerated => marked(p, Category::AiGenerated),
+        Field::Primerica => marked(p, Category::Primerica),
         Field::Acappella => marked(p, Category::Acappella),
         Field::Instrumental => marked(p, Category::Instrumental),
         Field::Clip => marked(p, Category::Clip),

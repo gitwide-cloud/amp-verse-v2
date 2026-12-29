@@ -6,6 +6,7 @@ pub(crate) fn document(track: &Track) -> Doc {
     let title = cell(track, "title");
     let filename = track.path.file_stem().unwrap_or_default().to_string_lossy();
     let path = format!("{} {} {}", filename, track.path.display(), track.title);
+    let labels = amp_library_data::music_annotations::labels(&track.preparation).join(" ");
     let extra = ["album_artist", "comment", "grouping", "year", "track"]
         .map(|key| cell(track, key))
         .join(" ");
@@ -14,7 +15,7 @@ pub(crate) fn document(track: &Track) -> Doc {
         &cell(track, "artist"),
         &cell(track, "album"),
         &cell(track, "genre"),
-        &format!("{path} {extra}"),
+        &format!("{path} {extra} {labels}"),
         track.preparation.bpm,
         crate::camelot(&track.preparation).as_deref(),
     )
@@ -132,6 +133,16 @@ mod browser {
                     tracks: vec![0, 1],
                 },
             }
+        }
+        #[test]
+        fn lyric_labels_are_searchable() {
+            let mut library = fixture();
+            let track = &mut library.tracks[0];
+            track.preparation.extensions.insert(
+                "genius".into(),
+                serde_json::json!({"lyric_matches":{"value":["Primerica"]}}),
+            );
+            assert!(Query::new("primerica").matches(track));
         }
         #[test]
         fn library_and_source_browsers_share_case_insensitive_cross_field_search() {

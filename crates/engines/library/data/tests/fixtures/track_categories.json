@@ -4,9 +4,10 @@
     {
       "preparation": {
         "title": "AI instrumental clip",
-        "cue_in": 0.0
+        "cue_in": 0
       },
       "expected": [
+        false,
         false,
         false,
         false,
@@ -18,10 +19,11 @@
         "embedded_genres": [
           "AI generated"
         ],
-        "cue_in": 0.0
+        "cue_in": 0
       },
       "expected": [
         true,
+        false,
         false,
         false,
         false
@@ -30,9 +32,10 @@
     {
       "preparation": {
         "genre": "Rock;A capella/Instrumental",
-        "cue_in": 0.0
+        "cue_in": 0
       },
       "expected": [
+        false,
         false,
         true,
         true,
@@ -45,9 +48,10 @@
         "embedded_genres": [
           "Instrumental"
         ],
-        "cue_in": 0.0
+        "cue_in": 0
       },
       "expected": [
+        false,
         false,
         false,
         false,
@@ -62,10 +66,11 @@
           "clip": true,
           "ai_generated": true
         },
-        "cue_in": 0.0
+        "cue_in": 0
       },
       "expected": [
         true,
+        false,
         false,
         false,
         true
@@ -82,6 +87,7 @@
       },
       "expected": [
         true,
+        false,
         false,
         false,
         true
@@ -103,6 +109,7 @@
         false,
         false,
         false,
+        false,
         false
       ]
     },
@@ -117,6 +124,22 @@
       },
       "expected": [
         false,
+        false,
+        false,
+        false,
+        false
+      ]
+    },
+    {
+      "preparation": {
+        "cue_in": 0,
+        "track_annotations": {
+          "primerica": true
+        }
+      },
+      "expected": [
+        false,
+        true,
         false,
         false,
         false

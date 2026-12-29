@@ -181,7 +181,11 @@ impl SmartPlaylist {
         self.filters.iter().any(|f| {
             matches!(
                 f.field(),
-                Field::AiGenerated | Field::Acappella | Field::Instrumental | Field::Clip
+                Field::AiGenerated
+                    | Field::Primerica
+                    | Field::Acappella
+                    | Field::Instrumental
+                    | Field::Clip
             )
         })
     }
