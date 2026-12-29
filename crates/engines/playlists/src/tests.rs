@@ -957,3 +957,112 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
         }
     }
 }
+
+#[tokio::test]
+async fn crate_generation_freezes_indexed_sources_until_update() {
+    let (dir, core, ctx) = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let folder = root.join("mix");
+    let saved = call(&ctx, "create_crate", json!({"name":"Party"})).await;
+    let id = saved["id"].clone();
+    let key = json!({"id":id});
+    call(&ctx, "add", json!({"id":id,"song_ids":["one"]})).await;
+    let list = call(&ctx, "create_smart", json!({"name":"Station","filters":[]})).await;
+    call(
+        &ctx,
+        "crate_add_playlist",
+        json!({"id":id,"playlist_id":list["id"]}),
+    )
+    .await;
+    call(&ctx, "crate_add_folder", json!({"id":id,"folder":folder})).await;
+    let update = |song: &str| {
+        let mut r = core.replies.lock().unwrap();
+        r.insert(
+            "library.match".into(),
+            Outcome::Ok(json!({"song_ids":["one",song],"total":2})),
+        );
+        r.insert("library.songs".into(),Outcome::Ok(json!({"songs":[{"id":"outside","path":root.join("mix-other/a.wav")},{"id":"folder","path":folder.join("sub/song.wav")}],"total":2})));
+    };
+    update("before");
+    let result = call(&ctx, "crate_generate", key.clone()).await;
+    assert_eq!(result["total"], 3);
+    assert!(result["generated_at"].is_number());
+    update("after");
+    call(&ctx, "add", json!({"id":id,"song_ids":["later"]})).await;
+    let page = call(&ctx, "get", key.clone()).await;
+    assert_eq!(page["song_ids"], json!(["one", "before", "folder"]));
+    assert_eq!(page["source_folders"], json!([folder]));
+    assert_eq!(page["generation_pending"], true);
+    assert_eq!(page["crate"]["entries"][1]["id"], list["id"]);
+    assert_eq!(
+        call(&ctx, "play", key.clone()).await["song_ids"],
+        page["song_ids"]
+    );
+    let blocked = |method: &str, params: Value, origin: Origin| Request {
+        id: 1,
+        method: method.to_string(),
+        engine: "playlists".parse().unwrap(),
+        params,
+        origin,
+    };
+    let remote = || Origin::Engine {
+        engine: "remote".parse().unwrap(),
+    };
+    assert!(
+        dispatch(
+            Playlists::default(),
+            blocked("crate_generate", key.clone(), remote()),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        dispatch(
+            Playlists::default(),
+            blocked(
+                "crate_add_folder",
+                json!({"id":id,"folder":root.join("../other")}),
+                Origin::LocalUi
+            ),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
+    core.replies.lock().unwrap().insert(
+        "library.playlist_access".into(),
+        Outcome::Ok(json!({"lists":[id],"songs":["one","folder"]})),
+    );
+    let visible = dispatch(
+        Playlists::default(),
+        blocked("get", key.clone(), remote()),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(visible["song_ids"], json!(["one", "folder"]));
+    assert!(visible.get("source_folders").is_none());
+    assert!(!visible.to_string().contains("before"));
+    call(
+        &ctx,
+        "crate_remove_folder",
+        json!({"id":id,"folder":folder}),
+    )
+    .await;
+    call(&ctx, "crate_generate", key.clone()).await;
+    let page = call(&ctx, "get", key.clone()).await;
+    assert_eq!(page["song_ids"], json!(["one", "after", "later"]));
+    assert_eq!(page["generation_pending"], false);
+    core.replies.lock().unwrap().remove("library.match");
+    assert!(
+        dispatch(
+            Playlists::default(),
+            blocked("crate_generate", key.clone(), Origin::LocalUi),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(call(&ctx, "get", key).await["song_ids"], page["song_ids"]);
+}

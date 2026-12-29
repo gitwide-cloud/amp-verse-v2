@@ -1,12 +1,19 @@
-//! Crate membership is local. Expand source playlists through the same
-//! audience checks as ordinary list playback, never through a saved snapshot.
+//! Crates preview their sources until generated. Shared reads always recheck access.
+mod snapshot;
 use super::*;
+use snapshot::Snapshot;
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(serde::Deserialize, Serialize)]
 struct Crate {
     summary: Summary,
     info: CrateInfo,
+    #[serde(default)]
+    folders: Vec<PathBuf>,
+    #[serde(default)]
+    snapshot: Option<Snapshot>,
+    #[serde(default)]
+    pending: bool,
 }
 
 fn load(ctx: &Ctx) -> Result<BTreeMap<String, Crate>> {
@@ -17,8 +24,24 @@ fn load(ctx: &Ctx) -> Result<BTreeMap<String, Crate>> {
         parse(value)
     }
 }
-pub(super) fn station_entries(ctx: &Ctx, id: &str) -> Result<Vec<Entry>> {
-    Ok(load(ctx)?.remove(id).ok_or_else(missing)?.info.entries)
+pub(super) async fn station_entries(
+    ctx: &Ctx,
+    id: &str,
+    audience: Option<bool>,
+) -> Result<Vec<Entry>> {
+    let c = load(ctx)?.remove(id).ok_or_else(missing)?;
+    let Some(snapshot) = c.snapshot else {
+        return Ok(c.info.entries);
+    };
+    let mut songs = snapshot.ids(ctx, audience).await?;
+    if let Some(public) = audience {
+        let allowed = project(ctx, public, &[id], &songs).await?;
+        if !allowed.lists.iter().any(|key| key == id) {
+            return Err(missing());
+        }
+        songs = allowed.songs;
+    }
+    Ok(songs.into_iter().map(|id| Entry::Song { id }).collect())
 }
 pub(super) fn summaries(ctx: &Ctx, p: &Value) -> Result<Vec<Value>> {
     let matcher = p["query"]
@@ -87,7 +110,16 @@ pub(super) fn receive(ctx: &Ctx, p: Value) -> Result<Value> {
         remaining: count,
         total: count,
     };
-    all.insert(id.clone(), Crate { summary, info });
+    all.insert(
+        id.clone(),
+        Crate {
+            summary,
+            info,
+            folders: vec![],
+            snapshot: None,
+            pending: false,
+        },
+    );
     cfg["crates"] = json!(all);
     cfg["partner_receipts"][job] =
         json!({"kind":"partner","name":p["partner"],"playlist":p["playlist"]});
@@ -114,27 +146,43 @@ async fn expand(
         }
         c.summary.folder.clear();
     }
-    for entry in std::mem::take(&mut c.info.entries) {
-        match &entry {
-            Entry::Song { id } => songs.push(id.clone()),
-            Entry::Playlist { id } => {
-                let result = indexed(
-                    ctx,
-                    roots.to_vec(),
-                    "get".into(),
-                    json!({"id":id}),
-                    audience,
-                )
-                .await;
-                let mut data = match result {
-                    Ok(v) => v,
-                    Err(e) if e.code == ErrorCode::NotFound => continue,
-                    Err(e) => return Err(e),
-                };
-                songs.extend(parse::<Vec<String>>(data["song_ids"].take())?);
+    if let Some(snapshot) = &c.snapshot {
+        songs = snapshot.ids(ctx, audience).await?;
+        entries = if audience.is_some() {
+            songs.iter().cloned().map(|id| Entry::Song { id }).collect()
+        } else {
+            std::mem::take(&mut c.info.entries)
+        };
+    } else {
+        for entry in std::mem::take(&mut c.info.entries) {
+            match &entry {
+                Entry::Song { id } => songs.push(id.clone()),
+                Entry::Playlist { id } => {
+                    let result = snapshot::playlist(ctx, roots, id, audience).await;
+                    let mut data = match result {
+                        Ok(v) => v,
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            if audience.is_none() {
+                                entries.push(entry);
+                            }
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    songs.extend(parse::<Vec<String>>(data["song_ids"].take())?);
+                }
             }
+            entries.push(entry);
         }
-        entries.push(entry);
+        // Keep removed source paths visible to the owner for repair. Explicit
+        // generation still requires every selected folder to be indexed.
+        let available = c
+            .folders
+            .iter()
+            .filter(|p| snapshot::usable(p, roots))
+            .cloned()
+            .collect::<Vec<_>>();
+        songs.extend(snapshot::folders(ctx, roots, &available).await?);
     }
     let mut seen = HashSet::new();
     // DJ snapshots, like partner receipts, retain intentional repeats.
@@ -152,8 +200,7 @@ async fn expand(
     if c.summary.id.starts_with("crate:source-") && !songs.is_empty() {
         let rows = ctx.settings().get()["source_lists"][&c.summary.id]["rows"].take();
         if rows.is_array()
-            && let Ok(links) =
-                ask(ctx, "library", "source_matches", json!({"relink":rows})).await
+            && let Ok(links) = ask(ctx, "library", "source_matches", json!({"relink":rows})).await
             && let Some(links) = links.as_object()
         {
             for song in &mut songs {
@@ -192,6 +239,12 @@ pub(super) async fn dispatch(
     audience: Option<bool>,
 ) -> Result<Value> {
     let mut all = load(ctx)?;
+    let local = matches!(req.origin, Origin::LocalUi);
+    let audience = match &req.origin {
+        Origin::Companion => Some(true),
+        Origin::Addon { id } if id.as_str() != "dj" => Some(true),
+        _ => audience,
+    };
     let p = req.params;
     let method = req.method.as_str();
     let create = method == "create_crate";
@@ -205,6 +258,9 @@ pub(super) async fn dispatch(
         all.insert(
             id.clone(),
             Crate {
+                folders: vec![],
+                snapshot: None,
+                pending: false,
                 summary: Summary {
                     id: id.clone(),
                     kind: "crate".into(),
@@ -227,7 +283,45 @@ pub(super) async fn dispatch(
     } else {
         p["id"].as_str().ok_or_else(bad)?.to_owned()
     };
+    let managed = matches!(
+        method,
+        "crate_generate" | "crate_add_folder" | "crate_remove_folder"
+    );
+    if managed
+        && (!local || audience.is_some() || all.get(&id).is_none_or(|c| c.summary.kind != "crate"))
+    {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "Only the local crate editor can manage sources.",
+        ));
+    }
+    if method == "crate_add_playlist"
+        && let Some(target) = p["playlist_id"]
+            .as_str()
+            .filter(|s| s.starts_with("crate:"))
+        && all.get(target).is_none_or(|c| c.summary.kind != "playlist")
+    {
+        return Err(ApiError::new(
+            ErrorCode::BadParams,
+            "A crate can't hold another crate.",
+        ));
+    }
     let c = all.get_mut(&id).ok_or_else(missing)?;
+    if c.snapshot.is_some()
+        && matches!(
+            method,
+            "add"
+                | "replace_song"
+                | "remove"
+                | "move"
+                | "crate_add_playlist"
+                | "crate_add_folder"
+                | "crate_remove_folder"
+        )
+    {
+        c.pending = true;
+    }
+    let mut generated = None;
     let entries = &mut c.info.entries;
     match method {
         "get" | "play" => {
@@ -242,6 +336,11 @@ pub(super) async fn dispatch(
                     .take(page.limit.unwrap_or(usize::MAX))
                     .collect::<Vec<_>>();
                 let mut details = json!({"playlist":c.summary,"options":options,"filters":[],"crate":c.info,"song_ids":song_ids,"total":total});
+                if local && audience.is_none() {
+                    details["source_folders"] = json!(c.folders);
+                    details["generated_at"] = json!(c.snapshot.as_ref().map(|s| s.generated_at));
+                    details["generation_pending"] = json!(c.pending);
+                }
                 if audience.is_none() && id.starts_with("crate:source-") {
                     let settings = ctx.settings().get();
                     if let Some(rows) = settings["source_lists"][&id]["rows"].as_array() {
@@ -277,6 +376,42 @@ pub(super) async fn dispatch(
             return Ok(json!(Members { song_ids: queue }));
         }
         "create_crate" => {}
+        "crate_add_folder" => {
+            let path = snapshot::folder_input(&p, &roots)?;
+            if c.folders.len() >= 64 || c.folders.contains(&path) {
+                return Err(bad());
+            }
+            c.folders.push(path);
+        }
+        "crate_remove_folder" => {
+            let path: PathBuf = parse(p["folder"].clone())?;
+            let i = c
+                .folders
+                .iter()
+                .position(|s| *s == path)
+                .ok_or_else(missing)?;
+            c.folders.remove(i);
+        }
+        "crate_generate" => {
+            let before = ctx.settings().get()["crates"].take();
+            let frozen = Snapshot::generate(ctx, &roots, c).await?;
+            let songs = frozen.ids(ctx, None).await?;
+            if ctx.settings().get()["crates"] != before {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "The sources changed. Try again.",
+                ));
+            }
+            c.info.total = songs.len();
+            c.info.remaining = songs
+                .iter()
+                .filter(|s| c.info.played.get(*s).copied().unwrap_or_default() < c.info.play_limit)
+                .count();
+            generated =
+                Some(json!({"id":id,"generated_at":frozen.generated_at,"total":songs.len()}));
+            c.snapshot = Some(frozen);
+            c.pending = false;
+        }
         "add" | "replace_song" => {
             let (range, ids) = insertion(method, p, entries.len())?;
             if method == "replace_song" && !matches!(entries[range.start], Entry::Song { .. }) {
@@ -294,13 +429,9 @@ pub(super) async fn dispatch(
         }
         "crate_add_playlist" => {
             let a: CrateAddPlaylist = parse(p)?;
-            if a.playlist_id.starts_with("crate:") {
-                return Err(ApiError::new(
-                    ErrorCode::BadParams,
-                    "A crate can't hold another crate.",
-                ));
+            if !a.playlist_id.starts_with("crate:") {
+                resolve(&roots, &a.playlist_id)?;
             }
-            resolve(&roots, &a.playlist_id)?;
             let pos = a.position.unwrap_or(entries.len());
             if pos > entries.len() {
                 return Err(bad());
@@ -352,7 +483,9 @@ pub(super) async fn dispatch(
     settings["crates"] = json!(all);
     ctx.settings().set(settings)?;
     ctx.announce("playlists.changed", Changed { id: id.clone() });
-    if create {
+    if let Some(summary) = generated {
+        Ok(summary)
+    } else if create {
         Ok(json!(all[&id].summary))
     } else {
         Ok(json!(Saved { id }))
