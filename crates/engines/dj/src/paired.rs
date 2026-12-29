@@ -6,8 +6,14 @@ use std::io::Cursor;
 const MAX_COMPRESSED: u64 = 64 * 1024 * 1024;
 const CHUNK: usize = 256 * 1024;
 
-async fn read(ctx: &Ctx, params: &Value) -> Result<Value, ApiError> {
-    match ctx.ask("player", "dj_audio", params).await {
+async fn read(ctx: &Ctx, params: &Value, retry: &mut bool) -> Result<Value, ApiError> {
+    let mut reply = ctx.ask("player", "dj_audio", params).await;
+    // Retry one stalled range per deck load without losing validated bytes.
+    if *retry && matches!(&reply, Outcome::Error(e) if e.code == ErrorCode::Timeout) {
+        *retry = false;
+        reply = ctx.ask("player", "dj_audio", params).await;
+    }
+    match reply {
         Outcome::Ok(reply) => Ok(reply),
         Outcome::Error(e)
             if matches!(
@@ -27,8 +33,9 @@ async fn read(ctx: &Ctx, params: &Value) -> Result<Value, ApiError> {
 pub(super) async fn decode(ctx: &Ctx, song: &str, local: bool) -> Result<Vec<f32>, ApiError> {
     let mut query = json!({"song":song,"offset":0,"local":local});
     let mut bytes = Vec::new();
+    let mut retry_timeout = true;
     loop {
-        let mut part = read(ctx, &query).await?;
+        let mut part = read(ctx, &query, &mut retry_timeout).await?;
         // An original (including an offline copy) may be a large lossless file.
         // Start a new compact stream before consuming any bytes. Never splice
         // representations or relax the compressed/decompressed memory limits.
@@ -42,8 +49,10 @@ pub(super) async fn decode(ctx: &Ctx, song: &str, local: bool) -> Result<Vec<f32
                 .filter(|s| !s.is_empty())
                 .ok_or_else(failed)?;
             query = json!({"song":song,"offset":0,"local":false,"compact":true,"scope":scope});
-            let retry = match read(ctx, &query).await {
-                Err(e) if e.code == ErrorCode::Busy => read(ctx, &query).await?,
+            let retry = match read(ctx, &query, &mut retry_timeout).await {
+                Err(e) if e.code == ErrorCode::Busy => {
+                    read(ctx, &query, &mut retry_timeout).await?
+                }
                 result => result?,
             };
             if retry["scope"] != scope {
@@ -97,7 +106,7 @@ pub(super) async fn decode(ctx: &Ctx, song: &str, local: bool) -> Result<Vec<f32
     .map_err(|_| failed())?
     .map_err(|_| failed())?;
     // Revalidate after the potentially long decode, before replacing either deck.
-    let check = read(ctx, &query).await?;
+    let check = read(ctx, &query, &mut retry_timeout).await?;
     if check["data"] != ""
         || check["scope"] != query["scope"]
         || check["variant"] != query["variant"]
@@ -113,7 +122,7 @@ pub(super) async fn decode(ctx: &Ctx, song: &str, local: bool) -> Result<Vec<f32
 mod tests {
     use super::*;
 
-    struct Fixture(Vec<u8>, bool);
+    struct Fixture(Vec<u8>, bool, std::sync::atomic::AtomicBool);
     #[async_trait::async_trait]
     impl Backend for Fixture {
         fn get(&self, _: &EngineId) -> Value {
@@ -131,6 +140,9 @@ mod tests {
                 return Outcome::Ok(
                     json!({"scope":"one","variant":"original","length":MAX_COMPRESSED+1,"offset":0,"data":"//8="}),
                 );
+            }
+            if offset > 0 && self.2.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                return Outcome::error(ErrorCode::Timeout, "Slow range");
             }
             if self.1 && offset == self.0.len() {
                 return Outcome::error(ErrorCode::Denied, "Profile changed");
@@ -152,7 +164,11 @@ mod tests {
             Ctx::new(
                 "dj".parse().unwrap(),
                 dir.path().into(),
-                Arc::new(Fixture(std::fs::read(file.path()).unwrap(), deny)),
+                Arc::new(Fixture(
+                    std::fs::read(file.path()).unwrap(),
+                    deny,
+                    true.into(),
+                )),
             )
         };
         assert_eq!(
@@ -172,7 +188,7 @@ mod tests {
         let linked = Ctx::new(
             "dj".parse().unwrap(),
             dir.path().into(),
-            Arc::new(Fixture(compact, false)),
+            Arc::new(Fixture(compact, false, true.into())),
         );
         for offline in [true, false] {
             assert_eq!(decode(&linked, &large, offline).await.unwrap(), expected);
