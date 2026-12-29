@@ -19,7 +19,7 @@
   let { sharedLink = $bindable(null) }: { sharedLink?: string | null } = $props()
   import { tileColor } from '../lib/library'
 
-  interface Result { item: string, title?: string }
+  interface Result { item: string, title?: string, artist?: string }
   // downloader.resolve (issue 103): a playlist from a link, each song matched against the library.
   interface Track { item: string, title: string, artist: string, seconds: number | null, library: { status: 'have' | 'check' | 'missing', id?: string, title?: string } }
   interface Playlist { title: string, provider: string, kind: string, art: string | null, tracks: Track[] }
@@ -128,6 +128,7 @@
     if (started[t.item] == null) return null
     const j = jobOf(t.item)
     if (!j) return { text: 'Analysing…', tone: 'done' }   // finished and cleared from the queue
+    if (deliveryFailed(j)) return { text: 'Delivery failed', tone: 'fail' }
     if (j.phase === 'Failed' || j.failed > 0) return { text: 'Download failed', tone: 'fail' }
     if (j.phase === 'Finished') return { text: 'Analysing…', tone: 'done' }
     return { text: j.total ? `Downloading ${Math.round((j.done / j.total) * 100)}%` : 'Downloading…', tone: 'run' }
@@ -152,7 +153,24 @@
       playlist = next
     } catch { /* keep what's shown */ }
   }
-  const retry = (t: Track) => { const { [t.item]: _, ...rest } = started; started = rest; void download(t.item, t.title) }
+  let retrying = $state(false)
+  const deliveryFailed = (j: Job) => j.phase === 'Finished' && delivery[j.transfer_id]?.startsWith('Retry')
+  const failed = $derived(jobs.filter(j => j.retryable || deliveryFailed(j)))
+  async function retryFailed(job?: Job) {
+    if (retrying) return
+    retrying = true
+    const batch = job ? [job] : failed
+    try {
+      if (batch.some(j => j.retryable)) {
+        await call('downloader', 'retry_failed', job ? { job: job.job } : { all: true })
+        await poll()
+      }
+    } catch (e) { say((e as Error).message || 'Could not restart downloads.') }
+    finally {
+      for (const j of batch) if (deliveryFailed(j)) await deliver(j, true)
+      retrying = false
+    }
+  }
   let wanted: Wanted[] | null = $state(null)
   let wantedNote = $state('')
   let pasted: Record<string, string> = $state({})
@@ -395,11 +413,11 @@
     }
     finally { if (token === request) looking = false }
   }
-  async function download(item: string, name: string, providerName = playlist?.provider ?? provider) {
+  async function download(item: string, name: string, providerName = playlist?.provider ?? provider, artist?: string) {
     try {
       const supported = sources.find(s => s.name === providerName)?.audio_streams
       const selected = stream !== 'best' && (!supported || supported.includes(stream === 'm4a' ? 'aac' : stream))
-      const { job } = await call<{ job: number }>('downloader', 'download', { provider: providerName, item, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format, ...(selected ? { stream } : {}) })
+      const { job } = await call<{ job: number }>('downloader', 'download', { provider: providerName, item, title: isLink(name) ? undefined : name, artist, ...(inApp() ? { destination, folder: destination === 'folder' ? folder : undefined } : {}), format: format === 'Original' ? null : format, ...(selected ? { stream } : {}) })
       started[item] = job
       poll()
     } catch (e) {
@@ -408,7 +426,7 @@
     }
   }
   async function downloadMissing() {
-    for (const t of playlist?.tracks ?? []) if (t.library.status === 'missing' && started[t.item] == null) await download(t.item, t.title)
+    for (const t of playlist?.tracks ?? []) if (t.library.status === 'missing' && started[t.item] == null) await download(t.item, t.title, playlist?.provider, t.artist)
   }
   async function importPlaylist() {
     if (!playlist) return
@@ -431,7 +449,7 @@
     const source = await sourceForLink(link, providers).catch(() => null)
     if (!source) { say('No source handles this link.'); return }
     try { await call('library', 'wanted_link', { id: w.id, provider: source, url: link, format: format === 'Original' ? null : format }); loadWanted() }
-    catch (e) { if (notYet(e)) await download(link, w.title, source); else say((e as Error).message) }
+    catch (e) { if (notYet(e)) await download(link, w.title, source, w.artist); else say((e as Error).message) }
   }
   async function dropWanted(w: Wanted) {
     try { await call('library', 'wanted_remove', { id: w.id }); loadWanted() } catch (e) { say((e as Error).message) }
@@ -491,7 +509,7 @@
     if (tagsOpen === j.job) { tagsOpen = null; return }
     tagsOpen = j.job; tagNote = ''
     const [a, ...t] = (j.title ?? '').split(' - ')
-    tagTitle = t.length ? t.join(' - ') : (j.title ?? ''); tagArtist = t.length ? a : ''
+    tagTitle = j.artist ? j.title : t.length ? t.join(' - ') : (j.title ?? ''); tagArtist = j.artist || (t.length ? a : '')
   }
   async function matchOnGenius(j: Job) {
     const id = await songFor(j)
@@ -630,9 +648,9 @@
                     <span class="len">{length(t.seconds)}</span>
                     <span class="st" title={t.library.status === 'check' ? `You have “${t.library.title ?? 'a version'}”` : undefined}><i aria-hidden="true">●</i> {trackState(t)?.tone === 'done' && t.library.status === 'missing' ? 'Downloaded' : t.library.status === 'have' ? 'In library' : t.library.status === 'check' ? 'To check' : 'Missing'}</span>
                     <span class="acts">
-                      {#if trackState(t)}{@const st = trackState(t)!}<span class="meta tstate {st.tone}">{st.text}</span>{#if st.tone === 'fail'}<button class="amp-btn small" onclick={() => retry(t)}>Retry</button>{/if}
-                      {:else if t.library.status === 'missing'}<button class="rbtn miss" onclick={() => download(t.item, t.title)}>↓ Download</button>
-                      {:else if t.library.status === 'check'}<button class="rbtn ok" onclick={() => same(t)} title="It's the same song as the one you have">Same</button><button class="rbtn chk" onclick={() => download(t.item, t.title)}>⟳ Get</button>{:else}<span class="dash">—</span>{/if}
+                      {#if trackState(t)}{@const st = trackState(t)!}<span class="meta tstate {st.tone}">{st.text}</span>{#if st.tone === 'fail' && failed.some(j => j.job === started[t.item])}<button class="amp-btn small" disabled={retrying} onclick={() => retryFailed(jobOf(t.item)!)}>Retry</button>{/if}
+                      {:else if t.library.status === 'missing'}<button class="rbtn miss" onclick={() => download(t.item, t.title, playlist?.provider, t.artist)}>↓ Download</button>
+                      {:else if t.library.status === 'check'}<button class="rbtn ok" onclick={() => same(t)} title="It's the same song as the one you have">Same</button><button class="rbtn chk" onclick={() => download(t.item, t.title, playlist?.provider, t.artist)}>⟳ Get</button>{:else}<span class="dash">—</span>{/if}
                     </span>
                   </li>
                 {/each}
@@ -646,7 +664,7 @@
                     <li class="missing">
                       <span class="tile" style:background={tileColor(r.item)} aria-hidden="true"></span>
                       <div class="txt"><b>{r.title || r.item}</b>{#if r.title}<span class="meta">{r.item}</span>{/if}</div>
-                      <span class="acts">{#if started[r.item] != null}<span class="meta">In the queue</span>{:else}<button class="amp-btn small get" onclick={() => download(r.item, r.title || r.item)} aria-label="Download {r.title || r.item}">Download</button>{/if}</span>
+                      <span class="acts">{#if started[r.item] != null}<span class="meta">In the queue</span>{:else}<button class="amp-btn small get" onclick={() => download(r.item, r.title || r.item, provider, r.artist)} aria-label="Download {r.title || r.item}">Download</button>{/if}</span>
                     </li>
                   {/each}
                 </ul>
@@ -708,18 +726,23 @@
         </section>
 
         <section class="panel" aria-labelledby="q">
-          <div class="qhead"><h2 id="q">&gt; Queue</h2><span class="meta">{jobs.length ? `${finished} of ${jobs.length}` : ''}</span></div>
+          <div class="qhead"><h2 id="q">&gt; Queue</h2>{#if failed.length}<button class="amp-btn small" disabled={retrying} onclick={() => retryFailed()}>Retry all failed ({failed.length})</button>{/if}<span class="meta">{jobs.length ? `${finished} of ${jobs.length}` : ''}</span></div>
           {#if jobs.length}
             <ul class="queue">
-              {#each [...jobs].reverse() as j, qi (j.job)}
+              {#each [...jobs].reverse() as j (j.job)}
                 <li class:done={j.phase === 'Finished'}>
-                  <div class="txt"><b>{j.title || `Download ${j.job}`} <span class="pos">{jobs.length - qi}/{jobs.length}</span></b><span class="meta {tone(j.phase)}">{PHASES[j.phase] ?? j.phase}{j.total ? ` · ${j.done} of ${j.total}` : ''}{j.failed ? ` · ${j.failed} failed` : ''}</span>
+                  <div class="txt"><b>{j.title && !/https?:\/\//i.test(j.title) ? j.title : 'Download ' + j.job}</b>
+                    <span class="meta">{[j.artist, j.provider === 'youtube' ? 'YouTube' : j.provider].filter(Boolean).join(' · ')}</span>
+                    <span class="meta {tone(j.phase)}">{PHASES[j.phase] ?? j.phase}{j.total > 1 ? ' · ' + j.done + ' of ' + j.total : ''}</span>
+                    {#if j.phase === 'Failed' && j.detail}<span class="meta fail">{j.detail}</span>{/if}
+                    {#if j.source_url}<details class="meta"><summary>Source</summary>{j.source_url}</details>{/if}
                     {#if j.transfer_id && delivery[j.transfer_id]}
-                      {#if delivery[j.transfer_id].startsWith('Retry')}<button class="amp-btn small" onclick={() => deliver(j,true)}>{delivery[j.transfer_id]}</button>
+                      {#if delivery[j.transfer_id].startsWith('Retry')}<button class="amp-btn small" disabled={retrying} onclick={() => retryFailed(j)}>{delivery[j.transfer_id]}</button>
                       {:else}<span class="meta">{delivery[j.transfer_id]}</span>{/if}
                     {/if}
                     {#if ACTIVE.has(j.phase)}<span class="bar"><span style:width="{j.total ? (j.done / j.total) * 100 : 8}%"></span></span>{/if}</div>
                   {#if ACTIVE.has(j.phase) && j.phase !== 'Canceling'}<button class="amp-btn small" onclick={() => cancel(j.job)}>Cancel</button>{/if}
+                  {#if j.retryable}<button class="amp-btn small" disabled={retrying} onclick={() => retryFailed(j)}>Retry</button>{/if}
                   {#if j.phase === 'Finished'}
                     <span class="fin"><button class="sq" aria-label="Preview {j.title ?? 'download'}" onclick={() => previewJob(j)}>▶</button>
                       <button class="tg" aria-expanded={tagsOpen === j.job} onclick={() => openTags(j)}>Tags</button></span>
@@ -948,7 +971,6 @@
   .meta.bad { color: var(--amp-danger); }
   .sources .grow { flex: 1; }
   .sources .meta, .sys, .dl .fine { font-family: var(--dl-mono); }
-  .pos { font: 11px var(--dl-mono); color: var(--amp-text-muted); margin-left: 4px; }
   .fin { display: inline-flex; gap: 6px; }
   .sq { width: 32px; height: 32px; border-radius: 6px; border: 1px solid var(--amp-accent); background: none; color: var(--amp-accent); cursor: pointer; }
   .tg { height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--dl-cyan); background: color-mix(in srgb, var(--dl-cyan) 12%, transparent); color: var(--dl-cyan); font: 12px var(--dl-mono); text-transform: uppercase; cursor: pointer; }
@@ -981,7 +1003,7 @@
   .addsrc { background: none; cursor: pointer;
   }
   .addsrc { display: inline-flex; align-items: center; height: 34px; padding: 0 14px; border-radius: var(--amp-radius-pill); border: 1px dashed var(--amp-border); color: var(--amp-text); font: 600 13px var(--amp-font); text-decoration: none; }
-  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 300px); gap: 16px; align-items: start; }
+  .split { display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 32%, 560px); gap: 16px; align-items: start; }
   @media (max-width: 980px) { .split { grid-template-columns: minmax(0, 1fr); } }
   .main, .side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .empty, .hint { align-items: flex-start; }
@@ -1030,7 +1052,8 @@
   .kv { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
   .kv > span:first-child { color: var(--amp-text-muted); }
   .fmts { display: flex; flex-wrap: wrap; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
-  .qhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .queue .txt b, .queue .txt .meta { white-space: normal; overflow-wrap: anywhere; }
+  .qhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
   .queue, .recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
   .queue li { display: flex; align-items: center; gap: 8px; }
   .queue .bar { margin-top: 4px; flex: none; width: 100%; }
