@@ -85,7 +85,7 @@ def separate(exe):
 
 def check(path):
     platform = "windows-x64" if os.name == "nt" else "linux-x64"
-    runtime, digest = RUNTIMES[platform]
+    runtime, runtime_digest = RUNTIMES[platform]
     helper = "amp-narrator.exe" if os.name == "nt" else "amp-narrator"
     separator = helper.replace("narrator", "separate")
     assets = json.loads(Path(__file__).with_name("assets.json").read_bytes())
@@ -119,7 +119,7 @@ def check(path):
             helper: None,
             separator: None,
             "scnet.int8.onnx": assets["scnet.int8.onnx"]["sha256"],
-            runtime: digest,
+            runtime: runtime_digest,
             "af_heart.bin": assets["af_heart.bin"]["sha256"],
             "kokoro.onnx": "55b2f730a6e01dc0b60318d2a54b6a93d651866a7fd78ac66b04ae19bd785e30",
             "lexicon.json": "5cbac1c9d010a165b2724d20e2613a3a8ffdaf0b1ca767a5b669c5accf775c84",
