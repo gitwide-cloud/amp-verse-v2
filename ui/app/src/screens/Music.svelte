@@ -9,6 +9,8 @@
   import LibraryHub from './LibraryHub.svelte'
   import { call } from '../lib/engine'
   import { installed } from '../lib/modules.svelte'
+  import { dj } from '../lib/dj.svelte'
+  import { vibeFor, vibeGroups } from '../lib/vibes'
   import { sendStation } from '../lib/songStation'
   import { onMount } from 'svelte'
   import { likes } from '../lib/likes.svelte'
@@ -28,7 +30,12 @@
     if (sending || player.now?.kind !== 'song') return
     sending = true
     note = ''
-    try { await sendStation(player.now, 'DJ AI') }
+    try {
+      const source = player.listSource
+      if (source?.songs.has(player.now.id)) {
+        await dj.openAi(source.id, source.kind, dj.prefs.style, source.owner ? { owner: source.owner, name: source.name } : null)
+      } else await sendStation(player.now, 'DJ AI')
+    }
     catch (e) { fail(e) }
     finally { sending = false }
   }
@@ -55,7 +62,25 @@
     <ResumePlayback owner="music" />
   {/if}
   {#if installed.has('dj') && player.now?.kind === 'song'}
-    <button class="amp-btn small primary" disabled={sending} onclick={sendToAi}>{sending ? 'Sending…' : 'Send to DJ AI'}</button>
+    <div class="handoff">
+      <label>Vibe
+        <select aria-label="DJ AI vibe" disabled={sending} value={vibeFor(dj.prefs.style).id} onchange={async e => {
+          const style = vibeFor(e.currentTarget.value).id
+          if (dj.auto && !await dj.act('dj.ai', 'set_vibe', { energy_style: style })) {
+            note = 'Could not change the active mix.'
+            return
+          }
+          dj.setPrefs({ style })
+        }}>
+          {#each vibeGroups as group}
+            <optgroup label={group.name}>
+              {#each group.vibes as v}<option value={v.id}>{v.name}</option>{/each}
+            </optgroup>
+          {/each}
+        </select>
+      </label>
+      <button class="amp-btn small primary" disabled={sending} onclick={sendToAi}>{sending ? 'Sending…' : 'Send to DJ AI'}</button>
+    </div>
   {/if}
   {#if note}<span class="amp-error" role="status">{note}</span>{/if}
 
@@ -82,6 +107,9 @@
 </main>
 
 <style>
+  .handoff, .handoff label { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+  .handoff button { flex:1; white-space:nowrap }
+  .handoff select { background:var(--amp-panel); color:inherit; border:1px solid var(--amp-line); border-radius:8px; padding:8px; min-height:44px }
   .elsewhere { font-size: 14px; overflow-wrap: anywhere; }
   .mhead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
   .mhead h1 { margin: 0; font-size: 40px; font-weight: 800; letter-spacing: -.5px; }

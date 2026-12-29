@@ -20,6 +20,18 @@ fn remember(ctx: &Ctx, device: &str, local: &str, song: &str) -> Result<()> {
     Ok(())
 }
 
+fn backup_hashes(path: &Path, stamp: &Value) -> Result<(String, Vec<String>)> {
+    let meta = path.symlink_metadata().map_err(|_| failed())?;
+    let modified = meta.modified().map_err(|_| failed())?;
+    if !meta.is_file()
+        || stamp != &json!([meta.len(), modified])
+        || path.canonicalize().map_err(|_| failed())? != path
+    {
+        return Err(bad());
+    }
+    hashes(path)
+}
+
 fn hashes(path: &Path) -> Result<(String, Vec<String>)> {
     use std::io::Read;
     let meta = path.symlink_metadata().map_err(|_| failed())?;
@@ -241,7 +253,7 @@ pub(crate) async fn receive(ctx: &Ctx, device: &str, name: &str, p: Value) -> Re
 impl Server {
     pub(crate) async fn backup_audio(&self, ctx: &Ctx, p: &Value) -> Result<Value> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
-        let song = ok(ctx.ask("library", "backup_item", p).await)?;
+        let song = &p["song"];
         let path = PathBuf::from(song["path"].as_str().ok_or_else(bad)?);
         let ext = path
             .extension()
@@ -252,7 +264,8 @@ impl Server {
             return Err(bad());
         }
         let file_path = path.clone();
-        let (hash, blocks) = tokio::task::spawn_blocking(move || hashes(&file_path))
+        let stamp = p["stamp"].clone();
+        let (hash, blocks) = tokio::task::spawn_blocking(move || backup_hashes(&file_path, &stamp))
             .await
             .map_err(|_| failed())??;
         let mut file = tokio::fs::File::open(path).await.map_err(|_| failed())?;
@@ -293,6 +306,17 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queued_backup_rechecks_file_revision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().canonicalize().unwrap().join("fixture");
+        fs::write(&path, b"audio").unwrap();
+        let meta = path.metadata().unwrap();
+        let stamp = json!([meta.len(), meta.modified().ok()]);
+        assert!(backup_hashes(&path, &stamp).is_ok());
+        fs::write(&path, b"changed").unwrap();
+        assert!(backup_hashes(&path, &stamp).is_err());
+    }
     #[test]
     fn sparse_resume_only_requests_damaged_blocks() {
         let tmp = tempfile::tempdir().unwrap();

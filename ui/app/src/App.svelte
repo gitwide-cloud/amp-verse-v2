@@ -29,7 +29,7 @@
   import { geniusBusy } from './lib/genius-busy.svelte'
   import { startDesktopPlayer } from './lib/desktop-player.svelte'
   import { playbackSessions } from './lib/playbackSessions.svelte'
-  import { installed, hasModuleScreen } from './lib/modules.svelte'
+  import { installed, hasScreen, addonHref } from './lib/modules.svelte'
   import { skin } from './lib/skin.svelte'
   import { scans } from './lib/scans.svelte'
   import { Dialog as MixDialog } from '@amp/kit'
@@ -64,7 +64,7 @@
   const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
   // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
   const others: Item[] = $derived(installed.others.map(m => ({
-    id: 'addon', key: m.id, href: `#/addon/${m.id}`, name: m.name, title: m.title.length > 12 ? 'ADD-ON' : m.title,
+    id: 'addon', key: m.id, href: addonHref(m.id), name: m.name, title: m.title.length > 12 ? 'ADD-ON' : m.title,
     waiting: `${m.name} is installed and running. It doesn't have a screen in this version of AMP Verse yet.`,
   })))
   import { MediaQuery } from 'svelte/reactivity'
@@ -77,11 +77,15 @@
   // #/library/playlists → Library on its Playlists tab. Old #/playlists and #/podcasts links still work.
   function parse(): { route: Route, tab: Tab, addon: string } {
     const [first, second] = location.hash.replace(/^#\/?/, '').split('/')
-    if (first === 'addon' && second && hasModuleScreen(second)) return { route: second, tab: 'songs', addon: '' }
+    let addon = ''
+    if (first === 'addon' && second) {
+      try { addon = decodeURIComponent(second) } catch { addon = second }
+      if (hasScreen(addon)) return { route: addon, tab: 'songs', addon: '' }
+    }
     if (first === 'playlists') return { route: 'library', tab: first, addon: '' }
     const route = (all.some(n => n.id === first) ? first : 'music') as Route
     const tab = (tabs.some(t => t.id === second) || (first === 'music' && second === 'queue') ? second : 'songs') as Tab
-    return { route, tab, addon: route === 'addon' ? decodeURIComponent(second ?? '') : '' }
+    return { route, tab, addon }
   }
   function readManagerTab() {
     const id = location.hash.replace(/^#\/?/, '').split('/')[1]

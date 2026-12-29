@@ -12,6 +12,12 @@ const ADDONS: AddonId[] = ['podcasts', 'bookshelf', 'lab', 'downloader']
 export function hasModuleScreen(id: string): id is ModuleId {
   return (MODULES as string[]).includes(id)
 }
+export function hasScreen(id: string): id is ModuleId | AddonId {
+  return hasModuleScreen(id) || (ADDONS as string[]).includes(id)
+}
+export function addonHref(id: string) {
+  return hasScreen(id) ? '#/' + id : '#/addon/' + encodeURIComponent(id)
+}
 const usable = (state: string) => state !== 'failed' && state !== 'removed'
 
 class Installed {
@@ -40,7 +46,7 @@ class Installed {
   /** Add-ons with a screen in this app, in Core's menu order. */
   addons = $derived(this.list.filter(m => m.kind === 'addon' && (ADDONS as string[]).includes(m.id) && usable(m.state)).map(m => m.id as AddonId))
   /** Installed add-ons this app has no screen for yet (third-party packages). */
-  others = $derived(this.list.filter(m => m.kind === 'addon' && !hasModuleScreen(m.id) && !(ADDONS as string[]).includes(m.id) && usable(m.state)))
+  others = $derived(this.list.filter(m => m.kind === 'addon' && !hasScreen(m.id) && usable(m.state)))
   edition = $derived(this.list[0]?.edition ?? null)
   editorVisible = $derived(this.edition === 'server' ? this.serverEditor : this.loaded)
   canManageAddons = $derived(this.engines.has('addons'))

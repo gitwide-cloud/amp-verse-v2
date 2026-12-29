@@ -133,12 +133,13 @@ impl LibraryEngine {
                 }
                 Ok(Value::Null)
             }
-            ("server", "backup_item") | ("library", "backup_apply") => {
+            ("library", "backup_item" | "backup_apply") => {
+                let item = req.method == "backup_item";
                 let id = p["id"].as_str().ok_or_else(bad)?;
                 let i = self.index.lookup(id)?;
                 let l = &self.index.locations[i];
                 let profile = ctx.data_dir().parent().ok_or_else(bad)?.to_owned();
-                let requested = caller == "server"
+                let requested = item
                     && !l.root.starts_with(&profile)
                     && self.index.privacy.shared(l)
                     && l.modified.is_some()
@@ -155,6 +156,13 @@ impl LibraryEngine {
                     return Err(missing());
                 }
                 let path = l.root.join(&l.relative);
+                let t = &self.index.library.tracks[i];
+                if item {
+                    let ext = &t.preparation.extensions;
+                    return Ok(
+                        json!({"title":t.title,"path":path,"size":l.size,"audio_id":ext.get("audio_id"),"audio_hash":ext.get("audio_hash")}),
+                    );
+                }
                 let meta = path.symlink_metadata().map_err(|_| missing())?;
                 if !meta.is_file()
                     || meta.len() != l.size
@@ -162,13 +170,6 @@ impl LibraryEngine {
                     || path.canonicalize().map_err(|_| missing())? != path
                 {
                     return Err(missing());
-                }
-                let t = &self.index.library.tracks[i];
-                if caller == "server" {
-                    let ext = &t.preparation.extensions;
-                    return Ok(
-                        json!({"title":t.title,"path":path,"size":l.size,"audio_id":ext.get("audio_id"),"audio_hash":ext.get("audio_hash")}),
-                    );
                 }
                 if !matches!(
                     analysis::state(&t.preparation),
@@ -283,6 +284,13 @@ async fn cycle(ctx: &Ctx, status: &Mutex<Value>) -> Result<(), ApiError> {
                     state["state"] = json!("uploading");
                     state["id"] = row["id"].clone();
                     publish(ctx, status, state.clone());
+                    // Resolve before entering Server. Library may itself be waiting on Server.
+                    let Outcome::Ok(song) = ctx.ask("library", "backup_item", &request).await
+                    else {
+                        pending += 1;
+                        continue;
+                    };
+                    request["song"] = song;
                     let Outcome::Ok(r) = ctx.ask("server", "backup_audio", request).await else {
                         pending += 1;
                         continue;
@@ -371,6 +379,31 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn backup_resolves_song_before_calling_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Arc::new(amp_engine_sdk::FakeCore::default());
+        let ctx = core.ctx("library".parse().unwrap(), tmp.path().to_owned());
+        let song = json!({"path":"fixture.wav","size":5});
+        for (key, value) in [
+            ("server.catalog_source", json!("a".repeat(64))),
+            (
+                "library.backup_page",
+                json!({"rows":[{"id":"s","stamp":[5,17]}]}),
+            ),
+            ("library.backup_item", song.clone()),
+        ] {
+            core.replies
+                .lock()
+                .unwrap()
+                .insert(key.into(), Outcome::Ok(value));
+        }
+        cycle(&ctx, &Mutex::default()).await.unwrap();
+        let calls = core.calls.lock().unwrap();
+        let upload = calls.iter().find(|r| r.method == "backup_audio").unwrap();
+        assert_eq!(upload.params["song"], song);
+        assert_eq!(upload.params["stamp"], json!([5, 17]));
+    }
     #[test]
     fn only_complete_network_results_skip_local_writes() {
         let network = json!({"read_only":true});

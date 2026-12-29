@@ -6,6 +6,7 @@
   import SongActions from './SongActions.svelte'
 
   onMount(() => player.start())
+  let playbackError = $state('')
   let dragging: number | null = $state(null)
   const shown = $derived(dragging ?? player.seconds)
   const pct = $derived(player.duration > 0 ? Math.min(100, (shown / player.duration) * 100) : 0)
@@ -33,7 +34,7 @@
     <div class="controls" data-part="transport">
       <button class="side-btn" class:lit={player.shuffle} aria-label="Shuffle" aria-pressed={player.shuffle} disabled={idle} onclick={() => player.setShuffle(!player.shuffle).catch(() => {})}><Icon name="shuffle" size={18} /></button>
       <button aria-label="Previous" disabled={idle} onclick={() => player.previous().catch(() => {})}><Icon name="previous" size={22} /></button>
-      <button class="main" aria-label={playing ? 'Pause' : 'Play'} disabled={idle} onclick={() => player.toggle().catch(() => {})}><Icon name={playing ? 'pause' : 'play'} size={28} /></button>
+      <button class="main" aria-label={playing ? 'Pause' : 'Play'} disabled={idle} onclick={() => { playbackError = ''; player.toggle().catch(e => playbackError = e.message || 'Could not start playback.') }}><Icon name={playing ? 'pause' : 'play'} size={28} /></button>
       <button aria-label="Next" disabled={idle} onclick={() => player.next().catch(() => {})}><Icon name="next" size={22} /></button>
       <button class="side-btn" class:lit={player.repeat !== 'off'} aria-label="Repeat: {player.repeat}" disabled={idle} onclick={() => player.cycleRepeat().catch(() => {})}><Icon name="repeat" size={18} /></button>
       <span class="vsep" aria-hidden="true"></span>
@@ -43,6 +44,7 @@
       </label>
     </div>
   </div>
+  {#if playbackError}<div class="amp-error" role="alert">{playbackError}</div>{/if}
 </section>
 
 <style>

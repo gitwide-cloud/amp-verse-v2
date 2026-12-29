@@ -18,7 +18,7 @@
   import Toggle from '../components/Toggle.svelte'
   import Permissions from '../components/addons/Permissions.svelte'
   import { call, listen, EngineError } from '../lib/engine'
-  import { installed } from '../lib/modules.svelte'
+  import { installed, addonHref } from '../lib/modules.svelte'
   import { NOT_SANDBOXED, size, stateText, warnText } from '../lib/addons'
 
   import Settings from './Settings.svelte'
@@ -425,7 +425,7 @@
             {/if}
 
             <div class="dacts">
-              {#if installed.has(a.id) && (a.id !== "lab" || installed.editorVisible)}<a class="amp-btn" href="#/{a.id}">Open {a.name}</a>{/if}
+              {#if installed.has(a.id) && (a.id !== "lab" || installed.editorVisible)}<a class="amp-btn" href={addonHref(a.id)}>Open {a.name}</a>{/if}
               <button class="amp-btn" aria-pressed={showLog} onclick={() => (showLog = !showLog)}>Activity log</button>
               <span class="grow"></span>
               <label class="check"><input type="checkbox" bind:checked={deleteData} /> Delete its data too</label>
@@ -441,7 +441,9 @@
               <span class="tag builtin">Built in</span>
             </div>
             <p class="about">Part of this edition of AMP Verse, so it can't be removed here. It updates with AMP Verse.</p>
-            <div class="dacts"><a class="amp-btn" href="#/{m.id}">Open {title(m.name)}</a></div>
+            {#if installed.has(m.id) && (m.id !== 'lab' || installed.editorVisible)}
+              <div class="dacts"><a class="amp-btn" href={addonHref(m.id)}>Open {title(m.name)}</a></div>
+            {/if}
           </section>
         {/if}
       </div>

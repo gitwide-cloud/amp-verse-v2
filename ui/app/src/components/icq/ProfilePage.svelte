@@ -90,7 +90,7 @@
             {#if songs.length}
               {@const label = item.smart ? 'Copy current songs to a playlist' : item.kind === 'crate' ? 'Copy crate' : 'Copy playlist'}
               <div class="actions">
-                <button class="amp-btn small" onclick={() => player.playList({id:item.id,as_profile:owner}).catch(e => error = errorText(e))}>Play list</button>
+                <button class="amp-btn small" onclick={() => player.playList({id:item.id,as_profile:owner}, item.smart ? 'smart' : item.kind === 'crate' ? 'crate' : 'playlist', item.name).catch(e => error = errorText(e))}>Play list</button>
                 <button class="amp-btn small copy" title={label} aria-label={label} disabled={copying || copied === item.id} onclick={() => copy(item)}>
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <rect x="2" y="2" width="16" height="16" rx="3"/>

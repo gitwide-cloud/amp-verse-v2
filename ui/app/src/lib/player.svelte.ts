@@ -77,12 +77,14 @@ class PlayerStore {
     await this.playSongs(list, 0)
   }
 
+  listSource = $state<{ id: string, kind: import('./dj.svelte').SourceKind, owner?: string, name: string, songs: Set<string> } | null>(null)
   loadingList = $state(false)
-  async playList(params: { id: string, shuffle?: boolean, as_profile?: string }) {
+  async playList(params: { id: string, shuffle?: boolean, as_profile?: string }, kind: import('./dj.svelte').SourceKind = 'playlist', name = params.id) {
     if (this.loadingList) return
     this.loadingList = true
     try {
-      await call('playlists', 'play', params)
+      const result = await call<{ song_ids: string[] }>('playlists', 'play', params)
+      this.listSource = { id: params.id, owner: params.as_profile, kind, name, songs: new Set(result.song_ids) }
       location.hash = '/music'
       void this.refresh()
     } finally { this.loadingList = false }
@@ -116,7 +118,11 @@ class PlayerStore {
     this.repeatAll = s.repeat_all_available ?? true
     this.interrupted = s.stream_interrupted === true
     if (s.song === this.song) return
+    if (s.song && this.listSource && !this.listSource.songs.has(s.song)) this.listSource = null
     this.song = s.song
+    this.now = s.song && s.queue_index !== null && !s.song.startsWith('book:')
+      ? this.titles.get(s.song) ?? { id: s.song, title: 'Loading song…', artist: '', art: null, kind: 'song' }
+      : null
     const item = s.song ? await this.describe(s.song, s.queue_index === null) : null
     if (this.song === s.song) this.now = item
   }
@@ -155,6 +161,7 @@ class PlayerStore {
   setVolume(volume: number) { this.volume = volume; return call('player', 'set_volume', { volume }) }
   buffering = $state(0)
   async playSongs(ids: string[], start = 0) {
+    this.listSource = null
     const remote = ids[start]?.startsWith('server:')
     if (remote) this.buffering++
     try {

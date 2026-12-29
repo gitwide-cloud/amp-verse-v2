@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test'
 test('phone can scroll Add-ons in both directions', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 420 })
   await page.goto('http://127.0.0.1:18790/#/addons')
-  await expect(page.getByRole('tab', { name: /^Installed/ })).toBeVisible()
+  await expect(page.getByRole('tab', { name: /^Add-ons/ })).toBeVisible()
   await page.mouse.move(180, 200)
   await page.mouse.wheel(0, 600)
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
@@ -14,8 +14,8 @@ test('phone can scroll Add-ons in both directions', async ({ page }) => {
 // The add-on manager screen against a fresh profile. Changes nothing on disk.
 test('Manage add-ons: installed list with details, Browse, Updates, and a file is checked before installing', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/#/addons')
-  await expect(page.getByRole('heading', { name: 'Add-ons', level: 1 })).toBeVisible()
-  await expect(page.getByRole('tab', { name: /^Installed/ })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('heading', { name: 'Manager', level: 1 })).toBeVisible()
+  await expect(page.getByRole('tab', { name: /^Add-ons/ })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByText('Add-ons aren\'t sandboxed', { exact: false }).first()).toBeVisible()
 
   await page.getByRole('tab', { name: 'Browse' }).click()
@@ -77,7 +77,7 @@ test('Browse checks the selected add-on in chunks before offering to install it'
       const r = JSON.parse(String(m))
       if (r.kind !== 'request' || r.engine !== 'addons') return server.send(m)
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
-      if (r.method === 'list') return reply([])
+      if (r.method === 'list' || r.method === 'library_actions') return reply([])
       actions.push(r.method)
       if (r.method === 'upload_package') {
         offsets.push(r.params.offset)
@@ -100,4 +100,25 @@ test('Browse checks the selected add-on in chunks before offering to install it'
   await expect(page.getByRole('dialog', { name: 'Install Sample?' })).toBeVisible()
   expect(offsets).toEqual([0, 262144])
   expect(actions).toEqual(['upload_package', 'upload_package', 'inspect'])
+})
+
+test('Manager and saved links open the correct add-on', async ({ page }) => {
+  await page.routeWebSocket(/\/api$/, ws => ws.onMessage(message => {
+    const r = JSON.parse(String(message))
+    if (r.kind !== 'request') return
+    const modules = ['custom', 'podcasts'].map(id => ({
+      id, name: id, title: id, edition: 'lite', kind: 'addon', state: 'running',
+      engines: [id], menu: { group: 'addons', order: 100 },
+    }))
+    const ok = r.method === 'manifest' ? [{ id: 'addons' }] : r.method === 'modules' ? modules : []
+    ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+  }))
+  await page.goto('http://127.0.0.1:18790/#/addons')
+  await page.getByRole('button', { name: /custom: show details/i }).click()
+  await page.getByRole('link', { name: /Open custom/i }).click()
+  await expect(page.getByText(/custom is installed and running/)).toBeVisible()
+  await page.goto('http://127.0.0.1:18790/#/addon/podcasts')
+  await expect(page.getByRole('heading', { name: 'Podcasts' })).toBeVisible()
+  await page.goto('http://127.0.0.1:18790/#/addon/%')
+  await expect(page.getByText(/isn't installed/)).toBeVisible()
 })

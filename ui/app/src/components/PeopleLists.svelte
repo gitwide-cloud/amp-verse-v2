@@ -106,7 +106,7 @@
   async function play(i: Item) {
     if (!open) return
     busy = i.id
-    try { await player.playList({ id: i.id, as_profile: open.id }) }
+    try { await player.playList({ id: i.id, as_profile: open.id }, sourceKind(i), i.name) }
     catch (e) { say(e instanceof EngineError && ['bad_params', 'denied', 'not_implemented'].includes(e.code) ? 'Playing someone else\'s list arrives with the next server update.' : (e as Error).message) }
     busy = null
   }

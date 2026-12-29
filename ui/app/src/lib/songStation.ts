@@ -10,7 +10,7 @@ export async function sendStation(song: { id: string, title: string }, target: D
   const { id } = await call<{ id: string }>('playlists', 'create_smart', { name, station, filters: [], reuse: true })
   try {
     if (target === 'Player') {
-      await player.playList({ id, shuffle: false })
+      await player.playList({ id, shuffle: false }, 'smart', name)
       return
     }
     if (target === 'DJ') await dj.openManual({ id, smart: true })

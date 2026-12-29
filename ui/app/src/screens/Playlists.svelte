@@ -199,7 +199,7 @@
     try { await fn(); if (done) note = done } catch (e) { note = (e as Error).message } finally { busy = false }
   }
   const play = () => selected && act(async () => {
-    await player.playList({ id: selected.id, shuffle: opts.shuffle })
+    await player.playList({ id: selected.id, shuffle: opts.shuffle }, kindOf(selected), selected.name)
   })
   // Stations are saved lists: Update re-pulls their sources on request, even mid-mix (issue 128).
   const smartUpdate = () => selected && act(async () => {
@@ -523,7 +523,7 @@
         <PlaylistRow id={l.id} name={l.name} source={kindOf(l) === 'smart' ? 'Station' : ''}
           badge={crates ? 'C' : 'P'} fresh={added.has(l.id)} disabled={busy}
           empty={kindOf(l) !== 'smart' && details?.playlist.id === l.id && !details.song_ids.length}
-          play={() => act(() => player.playList({ id:l.id }))}
+          play={() => act(() => player.playList({ id:l.id }, kindOf(l), l.name))}
           edit={() => { pick(l); editing = true; adding = false }}
           prepare={() => { selectedId = l.id }}
           more={selectedId === l.id ? listActions.filter(a => a.key !== 'play') : []}/>
