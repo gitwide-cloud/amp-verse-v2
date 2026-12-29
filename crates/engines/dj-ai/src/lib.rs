@@ -34,6 +34,13 @@ fn failed() -> ApiError {
 fn busy() -> ApiError {
     ApiError::new(ErrorCode::Busy, "Wait for the current mix to finish.")
 }
+fn valid_vibe(style: &str) -> bool {
+    static VIBES: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../ui/app/src/lib/vibes.json"))
+            .expect("invalid DJ vibe catalogue")
+    });
+    VIBES.iter().any(|v| v["id"] == style)
+}
 fn valid(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
 }
@@ -338,7 +345,7 @@ impl DjAi {
         Ok(())
     }
     async fn begin(&mut self, ctx: &Ctx, p: Start) -> Result<Value> {
-        if p.playlist_id.is_empty() || !valid(&p.energy_style) {
+        if p.playlist_id.is_empty() || !valid_vibe(&p.energy_style) {
             return Err(bad());
         }
         if let Some((loaded, _)) = &self.prepared {
@@ -840,13 +847,7 @@ impl DjAi {
             "set_vibe" => {
                 self.check_session(ctx).await?;
                 let style = req.params["energy_style"].as_str().ok_or_else(bad)?;
-                if self.manual
-                    || self.current.is_none()
-                    || !matches!(
-                        style,
-                        "hype" | "steady" | "chill" | "basic" | "mashup" | "festival"
-                    )
-                {
+                if self.manual || self.current.is_none() || !valid_vibe(style) {
                     return Err(bad());
                 }
                 let previous = std::mem::replace(&mut self.style, style.into());
