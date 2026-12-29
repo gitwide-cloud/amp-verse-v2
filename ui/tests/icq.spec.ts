@@ -168,6 +168,16 @@ test('ICQ editors and send controls stay above the Android keyboard', async ({pa
     expect(before.y + before.height).toBeLessThanOrEqual((await tabs.boundingBox())!.y)
     await field.click()
     await field.fill('Testing the keyboard')
+    // Native keyboard overlay, no viewport event.
+    await page.evaluate(() => document.documentElement.style.setProperty('--amp-host-keyboard','557px'))
+    await expect(tabs).toBeHidden()
+    for (const el of [field, send]) {
+      const box = (await el.boundingBox())!
+      expect(box.y).toBeGreaterThanOrEqual(0)
+      expect(box.y + box.height).toBeLessThanOrEqual(723)
+    }
+    await page.evaluate(() => document.documentElement.style.removeProperty('--amp-host-keyboard'))
+    await expect(tabs).toBeVisible()
     await page.evaluate(() => {
       Object.defineProperty(window.visualViewport, 'height', { configurable:true, value:720 })
       window.visualViewport!.dispatchEvent(new Event('resize'))

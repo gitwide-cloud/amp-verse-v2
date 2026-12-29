@@ -110,7 +110,12 @@
       }
       const top = Math.max(0, viewport?.offsetTop ?? 0)
       const rect = keyboard?.boundingRect
+      // Android can overlay SwiftKey without resizing either viewport.
+      // Measure against the original window so a resized WebView isn't charged twice.
+      const ime = parseFloat(document.documentElement.style.getPropertyValue('--amp-host-keyboard')) || 0
+      const limit = Math.max(fullHeight, window.innerHeight) - ime - top
       const height = Math.min(viewport?.height ?? window.innerHeight,
+        ime && limit > 0 ? limit : window.innerHeight,
         rect?.height ? rect.top - top : window.innerHeight)
       const reduced = Math.max(fullHeight, window.innerHeight) - height > 100
       chatHeight = (typing || release) && height > 0 && (reduced || height < 500) ? Math.floor(height) : undefined
@@ -125,6 +130,8 @@
         : undefined
       resizeChat()
     }
+    const insets = new MutationObserver(resizeChat)
+    insets.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     resizeChat()
     viewport?.addEventListener('resize', resizeChat)
     viewport?.addEventListener('scroll', resizeChat)
@@ -134,6 +141,7 @@
     document.addEventListener('focusout', focusChanged)
     return () => {
       clearTimeout(release)
+      insets.disconnect()
       viewport?.removeEventListener('resize', resizeChat)
       viewport?.removeEventListener('scroll', resizeChat)
       keyboard?.removeEventListener('geometrychange', resizeChat)
