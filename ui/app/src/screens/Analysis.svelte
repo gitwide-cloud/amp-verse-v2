@@ -4,39 +4,17 @@
   import { onMount } from 'svelte'
   import MusicOrganizer from '../components/MusicOrganizer.svelte'
   import { call, listen, EngineError } from '../lib/engine'
-  import type { Page, SongRow } from '@amp/api/library'
+  import GeniusBulkEditor from '../components/GeniusBulkEditor.svelte'
 
   interface Job { id: string, priority: string, stage: string }
   interface Setup { online: boolean, key: string, write_tags: boolean, organize: boolean, registration_url: string, first_run: boolean }
   let available = $state(true)
   let jobs: Job[] = $state.raw([])
   const stages = $derived(new Map(jobs.map(job => [job.id, job.stage])))
-  const limit = 50
-  let offset = $state(0)
-  let page: Page | null = $state.raw(null)
-  let problem = $state('')
-  let requestId = 0
   let analysed = $state(0)
-  async function showPage(start: number) {
-    const id = ++requestId
-    try {
-      const result = await call<Page>('library', 'songs', { offset: start, limit })
-      if (id !== requestId) return
-      page = result
-      offset = start
-      problem = ''
-    } catch (e) {
-      if (id === requestId) problem = (e as Error).message
-    }
-  }
-  function status(song: SongRow) {
-    const stage = stages.get(song.id)
-    if (song.analysis === 'running') return stage ? 'Running · ' + stage : 'Running'
-    if (stage) return stage === 'queued' ? 'Queued' : 'Queued · ' + stage
-    if (song.analysis === 'failed') return song.analysis_error || 'Failed'
-    if (song.analysis === 'waiting') return 'Waiting'
-    return 'Done'
-  }
+  let total = $state(0)
+  let refresh = $state(0)
+  const percent = $derived(total ? Math.min(100, Math.floor(analysed * 100 / total)) : 0)
   let setup: Setup | null = $state(null)
   let learning: { corrections: number, outbox: number } | null = $state(null)
   let waiting = $state(0)
@@ -57,23 +35,23 @@
       part(async () => { setup = await call<Setup>('genius', 'setup_status'); setupProblem = '' }, e => (setupProblem = (e as Error).message)),
       part(async () => { learning = await call('genius', 'learning.status') }),
       part(async () => {
-        const stats = await call<{ waiting?: number, analysed?: number }>('library', 'stats')
+        const stats = await call<{ waiting?: number, analysed?: number, songs?: number }>('library', 'stats')
         waiting = stats.waiting ?? 0
         analysed = stats.analysed ?? 0
+        total = stats.songs ?? 0
       }),
-      showPage(offset),
     ])
   }
   onMount(() => {
     void load()
     let timer: ReturnType<typeof setTimeout> | undefined
     const stop = listen(['genius.progress', 'genius.done', 'genius.relearned', 'library.changed'], () => {
-      timer ??= setTimeout(() => { timer = undefined; void load() }, 3000)
+      timer ??= setTimeout(() => { timer = undefined; refresh++; void load() }, 3000)
     })
     return () => { clearTimeout(timer); stop() }
   })
 
-  async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); note = done; await load() } catch (e) { note = (e as Error).message } finally { busy = false } }
+  async function act(fn: () => Promise<unknown>, done = '') { busy = true; note = ''; try { await fn(); if (done) note = done; await load() } catch (e) { note = (e as Error).message } finally { busy = false } }
   const analyzeAll = analyseWaiting
   const saveSetup = (online: boolean, extra: Record<string, unknown> = {}) => act(async () => {
     try {
@@ -87,37 +65,30 @@
   }, online && key.trim() ? 'Key works ✓' : 'Saved.')
 </script>
 
-<MusicOrganizer />
-{#if !available}
-  <section class="panel"><h2>Analysis</h2><p class="amp-help">Genius is unavailable. On a phone, connect to your server for analysis.</p></section>
-{:else}
-  <div class="grid">
-    <section class="panel library">
-      <h2>Analysis library</h2>
-      <p class="amp-help">{jobs.length ? `${jobs.length} working or queued` : 'Nothing running.'} · {waiting} waiting · {analysed} done</p>
+<h2 class="title">Genius bulk editor</h2>
+<div class="grid">
+  <section class="panel library">
+    <div class="row">
+      <h2>Library analysis</h2>
+      <span class="amp-help">{analysed.toLocaleString()} done · {jobs.length.toLocaleString()} working or queued · {waiting.toLocaleString()} waiting</span>
+      {#if total}<b>{percent}%</b>{/if}
+    </div>
+    <progress max={total || 1} value={analysed} aria-label="Library analysis"></progress>
+    {#if !available}
+      <p class="amp-help">Genius is unavailable. On a phone, connect to your server for analysis.</p>
+    {:else}
       {#if note}<p class="amp-help" role="status">{note}</p>{/if}
       <div class="row">
         <button class="amp-btn primary" disabled={busy} onclick={() => act(async () => { const n = await analyzeAll(); note = n ? `Queued ${n} songs.` : 'Everything is already analysed.' })}>Analyse waiting songs</button>
         <button class="amp-btn" disabled={busy} onclick={() => act(() => call('genius', 'undo'), 'Undid the last file change.')}>Undo last file change</button>
       </div>
-      {#if problem}<p role="alert">{problem} <button class="amp-btn" onclick={() => showPage(offset)}>Retry</button></p>
-      {:else if !page}<p class="amp-help">Loading songs…</p>
-      {:else if !page.total}<p class="amp-help">No songs yet.</p>
-      {:else}
-        <ul aria-label="Song analysis status">
-          {#each page.songs as song (song.id)}
-            <li><span class="t">{song.title}{song.artist ? ' · ' + song.artist : ''}</span><span class="stage">{status(song)}</span>
-              {#if !song.id.startsWith('server:')}<a class="link" href={'#/library/songs/edit/' + encodeURIComponent(song.id)} aria-label={'Edit ' + song.title}>Edit</a>{/if}</li>
-          {/each}
-        </ul>
-        <div class="row">
-          <button class="amp-btn small" disabled={!offset} onclick={() => showPage(Math.max(0, offset - limit))}>Previous</button>
-          <span class="amp-help">{offset + 1}–{offset + page.songs.length} of {page.total}</span>
-          <button class="amp-btn small" disabled={offset + limit >= page.total} onclick={() => showPage(offset + limit)}>Next</button>
-        </div>
-      {/if}
-    </section>
-
+    {/if}
+  </section>
+</div>
+<GeniusBulkEditor {stages} {refresh} onchanged={load} />
+<MusicOrganizer />
+{#if available}
+  <div class="grid">
     <section class="panel">
       <h2>Identify songs online</h2>
       {#if !setup && setupProblem}
@@ -151,16 +122,14 @@
 
 <style>
   .library { grid-column: 1 / -1; min-width: 0; }
-  .stage { max-width: 50%; overflow-wrap: anywhere; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 14px; }
-  .panel { background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+  .title { font-size: clamp(21px, 3vw, 30px); margin: 0 0 14px; }
+  .library b { margin-left: auto; color: var(--amp-accent); }
+  progress { width: 100%; height: 9px; accent-color: var(--amp-accent); }
+  .grid { margin-bottom: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 14px; }
+  .panel { border: 1px solid var(--amp-line); background: var(--amp-panel); border-radius: var(--amp-radius-lg); padding: 18px; display: flex; flex-direction: column; gap: 10px; }
   h2 { margin: 0; font-size: 18px; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .row .amp-field { flex: 1 1 200px; }
-  ul { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow: auto; }
-  li { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid var(--amp-line); font-size: 14px; }
-  .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .stage { color: var(--amp-accent); font-size: 12px; }
   .check { display: flex; align-items: center; gap: 10px; font-size: 14px; }
   .link { color: var(--amp-accent); font-size: 13px; font-weight: 700; }
 </style>
