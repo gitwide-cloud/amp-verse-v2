@@ -68,16 +68,6 @@
   })))
   import { MediaQuery } from 'svelte/reactivity'
   const phone = new MediaQuery('(max-width: 720px)')
-  const hasBar = $derived(route !== 'music' && route !== 'dj')
-  const mobileChat = $derived(phone.current && route === 'icq' && canChat)
-  let barVisible = $state(true)
-  let icqPlayerOpen = $state(false)
-  const barOpen = $derived(mobileChat ? icqPlayerOpen : barVisible)
-  function toggleBar() {
-    if (mobileChat) icqPlayerOpen = !icqPlayerOpen
-    else barVisible = !barVisible
-  }
-  $effect(() => { if (route !== 'icq') icqPlayerOpen = false })
   const canChat = $derived(installed.engines.has('server') &&
     (installed.edition === 'server' || installed.list.some(m => m.id === 'remote' && m.state === 'running')))
   const addons = $derived([...installed.addons.filter(a => a !== 'lab' || installed.editorVisible).map(a => a === 'downloader' && installed.edition === 'server' ? {...catalog[a],name:'Providers & hitlist',title:'PROVIDERS'} : catalog[a]), ...(canChat ? [catalog.icq] : []), ...others])
@@ -93,6 +83,16 @@
     return { route, tab, addon: route === 'addon' ? decodeURIComponent(second ?? '') : '' }
   }
   let route: Route = $state(parse().route)
+  const hasBar = $derived(route !== 'music' && route !== 'dj')
+  const mobileChat = $derived(phone.current && route === 'icq' && canChat)
+  let barVisible = $state(true)
+  let icqPlayerOpen = $state(false)
+  const barOpen = $derived(mobileChat ? icqPlayerOpen : barVisible)
+  function toggleBar() {
+    if (mobileChat) icqPlayerOpen = !icqPlayerOpen
+    else barVisible = !barVisible
+  }
+  $effect(() => { if (route !== 'icq') icqPlayerOpen = false })
   let tab: Tab = $state(parse().tab)
   let addon = $state(parse().addon)
   let waiting: number | null = $state(null)

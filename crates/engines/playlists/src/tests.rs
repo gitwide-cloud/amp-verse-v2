@@ -776,11 +776,69 @@ async fn source_list_with_no_matches_is_visible_and_fills_in_place() {
         engine: "playlists".parse().unwrap(),
         method: "get".into(),
         params: json!({"id":id,"dj_scope":true}),
-        origin: Origin::Engine { engine: "dj.ai".parse().unwrap() },
+        origin: Origin::Engine {
+            engine: "dj.ai".parse().unwrap(),
+        },
     };
     let mix = dispatch(Playlists::default(), r, &ctx).await.unwrap();
     assert_eq!(mix["song_ids"], json!(["rescanned"]));
     assert_eq!(mix["crate"]["entries"][0]["id"], "track-1");
+}
+
+#[tokio::test]
+async fn playlist_backup_edit_preserves_missing_slots_and_passes_expected_revision() {
+    let (_dir, fake, ctx) = fixture();
+    let req = |method: &str| Request {
+        id: 1,
+        engine: "playlists".parse().unwrap(),
+        method: method.into(),
+        params: json!({"as_profile":"dad","id":"phone:mix","profile_edit":true,"index":2,"revision":"v1"}),
+        origin: Origin::LocalUi,
+    };
+    let items = json!([{"id":"phone:mix","device":"phone","kind":"playlist","name":"Mix","owner":"dad","can_copy":true}]);
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("remote.share_items".into(), Outcome::Ok(items));
+    fake.replies.lock().unwrap().insert("server.device_playlists".into(),Outcome::Ok(json!({"device":"phone","id":"mix","name":"Mix","source":"abc","song_ids":["one",null,"one"],"total":3,"edit_revision":"v1"})));
+    let list = dispatch(Playlists::default(), req("get"), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        list["song_ids"],
+        json!(["server:abc:one", "", "server:abc:one"])
+    );
+    assert_eq!(list["revision"], "v1");
+    let mut addon = req("remove");
+    addon.origin = Origin::Addon {
+        id: "dj".parse().unwrap(),
+    };
+    assert!(dispatch(Playlists::default(), addon, &ctx).await.is_err());
+    assert!(
+        dispatch(Playlists::default(), req("remove"), &ctx)
+            .await
+            .is_err()
+    );
+    fake.replies.lock().unwrap().insert(
+        "server.device_playlists".into(),
+        Outcome::Ok(json!({"saved":true})),
+    );
+    assert_eq!(
+        dispatch(Playlists::default(), req("remove"), &ctx)
+            .await
+            .unwrap()["saved"],
+        true
+    );
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "device_playlists"
+                && r.params["profile_edit"]["action"] == "remove"
+                && r.params["profile_edit"]["revision"] == "v1"
+                && r.params["profile_edit"]["index"] == 2)
+    );
 }
 
 #[tokio::test]

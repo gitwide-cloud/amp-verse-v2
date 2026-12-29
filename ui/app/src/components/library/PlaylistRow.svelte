@@ -5,8 +5,8 @@
   import { tracks, type Manifest } from '../icq/profilePage'
   import { call } from '../../lib/engine'
 
-  let { id, name, source, owner, mine = true, badge = 'P', fresh, play, edit, more, prepare, disabled, empty, locked, request, pending }:
-    { id: string, name: string, source: string, owner?: string, mine?: boolean, badge?: string, fresh?: boolean,
+  let { id, name, source, owner, mine = true, editable = false, badge = 'P', fresh, play, edit, more, prepare, disabled, empty, locked, request, pending }:
+    { id: string, name: string, source: string, owner?: string, mine?: boolean, editable?: boolean, badge?: string, fresh?: boolean,
       play: () => void, edit: () => void, more: MenuItem[], prepare?: () => void, disabled?: boolean, empty?: boolean,
       locked?: boolean, request?: () => void, pending?: boolean } = $props()
   let share: Share
@@ -47,7 +47,7 @@
   {#snippet label()}
     <strong>{name}</strong>{#if fresh}<b>New</b>{/if}{#if source}<small>{source}</small>{/if}
   {/snippet}
-  {#if owner}
+  {#if owner && !editable}
     <div class="title">{@render label()}</div>
   {:else}
     <button class="title" {disabled} onclick={edit}>{@render label()}</button>
@@ -56,8 +56,8 @@
     <button class="request" disabled={pending || disabled} onclick={request}>{pending ? 'Requested' : 'Request access'}</button>
   {:else}
     <button aria-label="Play {name}" disabled={disabled || empty} onclick={play}><svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 3v18l15-9z"/></svg></button>
-    <button aria-label="{owner ? 'Copy' : 'Edit'} {name}" {disabled} onclick={edit}>
-      <svg viewBox="0 0 24 24">{#if owner}<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/>{:else}<path d="M4 16 17 3l4 4-13 13H4zM14 6l4 4"/>{/if}</svg>
+    <button aria-label="{owner && !editable ? 'Copy' : 'Edit'} {name}" {disabled} onclick={edit}>
+      <svg viewBox="0 0 24 24">{#if owner && !editable}<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/>{:else}<path d="M4 16 17 3l4 4-13 13H4zM14 6l4 4"/>{/if}</svg>
     </button>
     <button aria-label="Share {name}" aria-haspopup="menu" onclick={e => { sharing = true; anchor = e.currentTarget }}>
       <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8 11 7-5M8 13l7 5"/></svg>

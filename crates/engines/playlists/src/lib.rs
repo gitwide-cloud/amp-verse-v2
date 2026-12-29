@@ -877,6 +877,15 @@ async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Valu
 }
 
 async fn dispatch_inner(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Value> {
+    if matches!(req.origin, Origin::LocalUi)
+        && req.params["profile_edit"] == true
+        && matches!(
+            req.method.as_str(),
+            "get" | "rename" | "remove" | "move" | "add"
+        )
+    {
+        return people::use_shared(ctx, &req).await;
+    }
     if req.method == "copy" || (req.method == "play" && !req.params["as_profile"].is_null()) {
         return people::use_shared(ctx, &req).await;
     }

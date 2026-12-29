@@ -8,7 +8,7 @@ fn denied() -> ApiError {
     )
 }
 pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
-    // Only the scoped DJ dispatch can enter here with get.
+    // Shared reads also support the scoped DJ dispatch. Only the local UI can edit.
     if req.method != "get" && !matches!(req.origin, Origin::LocalUi) {
         return Err(denied());
     }
@@ -35,17 +35,41 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
     if item["device"] != device || id.is_empty() {
         return Err(denied());
     }
+    let edit = p["profile_edit"] == true
+        && matches!(req.origin, Origin::LocalUi)
+        && matches!(
+            req.method.as_str(),
+            "get" | "rename" | "remove" | "move" | "add"
+        );
+    let mut edit_revision = Value::Null;
+    let mut title = Value::Null;
     let mut songs = Vec::new();
     let mut offset = 0;
     let mut previous = None;
     loop {
-        let page = ask(
-            ctx,
-            "server",
-            "device_playlists",
-            json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200}),
-        )
-        .await?;
+        let mut query = json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200,"mirrored":item["mirrored"]==true,"mirror_version":item["mirror_version"]});
+        if edit {
+            query["profile_edit"] = json!({"action":req.method,"name":p["name"],"revision":p["revision"],"index":p["index"],"from":p["from"],"to":p["to"],"ids":p["ids"]});
+        }
+        let page = ask(ctx, "server", "device_playlists", query).await?;
+        if edit {
+            if req.method != "get" {
+                if page["saved"] != true {
+                    return Err(failed());
+                }
+                return Ok(json!({"saved":true}));
+            }
+            if !page["edit_revision"].is_string()
+                || (!edit_revision.is_null() && page["edit_revision"] != edit_revision)
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Busy,
+                    "Update your server or reopen this playlist to edit it.",
+                ));
+            }
+            title = page["name"].clone();
+            edit_revision = page["edit_revision"].clone();
+        }
         let total = page["total"]
             .as_u64()
             .filter(|n| *n <= 100000)
@@ -65,6 +89,9 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
         }
         for row in rows {
             if row.is_null() {
+                if edit {
+                    songs.push(String::new());
+                }
                 continue;
             }
             let song = row
@@ -79,6 +106,9 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
         if offset == total {
             break;
         }
+    }
+    if edit {
+        return Ok(json!({"revision":edit_revision,"name":title,"song_ids":songs}));
     }
     if songs.is_empty() {
         return Err(ApiError::new(

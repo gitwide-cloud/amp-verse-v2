@@ -23,7 +23,7 @@ fn id(s: &str) -> bool {
 fn label(s: &str) -> bool {
     !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
     id: String,
@@ -155,7 +155,8 @@ fn store(ctx: &Ctx, device: &str, create: bool) -> Result<Option<Connection>> {
         _ => {}
     }
     let db = Connection::open(file).map_err(|_| failed())?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS versions(hash TEXT PRIMARY KEY, body BLOB NOT NULL, created INTEGER NOT NULL);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS mirrored(profile TEXT NOT NULL,id TEXT NOT NULL,base TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(profile,id));
+        CREATE TABLE IF NOT EXISTS versions(hash TEXT PRIMARY KEY, body BLOB NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS current(singleton INTEGER PRIMARY KEY CHECK(singleton=1),hash TEXT NOT NULL,updated INTEGER NOT NULL);").map_err(|_|failed())?;
     Ok(Some(db))
 }
@@ -266,6 +267,7 @@ fn current(ctx: &Ctx, owner: &str) -> Result<Vec<Document>> {
         None => Ok(vec![]),
     }
 }
+mod mirror;
 fn mapped(ctx: &Ctx, owner: &str, source: &str, ids: &[String]) -> Result<Vec<Option<String>>> {
     let path = ctx.data_dir().join("uploads.sqlite3");
     let mut linked = HashMap::new();
@@ -318,7 +320,9 @@ impl HostLists {
                     ctx.ask("playlists", "backup_snapshot", json!({})).await
                     && let Ok(raw) = serde_json::to_vec(&snapshot)
                     && let Ok(docs) = documents(&raw)
-                    && Server::register_lists(&ctx, "host", docs).await.is_ok()
+                    && Server::register_lists(&ctx, "host", docs, HashSet::new(), Value::Null)
+                        .await
+                        .is_ok()
                     && let Ok(mut slot) = active.lock()
                 {
                     *slot = raw;
@@ -351,18 +355,36 @@ impl Server {
         Err(bad())
     }
     pub(super) async fn register_snapshot(ctx: &Ctx, device: &str) -> Result<()> {
-        Self::register_lists(ctx, device, current(ctx, device)?).await
+        let has_edits = store(ctx, device, false)?
+            .ok_or_else(failed)?
+            .query_row("SELECT EXISTS(SELECT 1 FROM mirrored)", [], |r| {
+                r.get::<_, bool>(0)
+            })
+            .map_err(|_| failed())?;
+        let identity = if has_edits {
+            profile_identity(ctx, device, &Value::Null).await?
+        } else {
+            Value::Null
+        };
+        let (docs, edits) = mirror::read(ctx, device, identity["profile"].as_str())?;
+        Self::register_lists(ctx, device, docs, edits, identity["profile"].clone()).await
     }
-    async fn register_lists(ctx: &Ctx, device: &str, docs: Vec<Document>) -> Result<()> {
+    async fn register_lists(
+        ctx: &Ctx,
+        device: &str,
+        docs: Vec<Document>,
+        edits: HashSet<String>,
+        expected_profile: Value,
+    ) -> Result<()> {
         let snapshot = docs
             .into_iter()
             .map(|d| {
                 json!({"id":format!("{device}:{}",d.id),"device":device,"name":d.name,
-                "kind":if d.kind=="crate"{"crate"}else{"playlist"},"smart":d.kind=="smart","visibility":d.visibility,
+                "kind":if d.kind=="crate"{"crate"}else{"playlist"},"mirrored":edits.contains(&d.id),"mirror_version":if edits.contains(&d.id){mirror::revision(&d).ok()}else{None},"smart":d.kind=="smart","visibility":d.visibility,
                 "count":if d.visibility=="public"{d.public_song_ids.len()}else{d.song_ids.len()}})
             })
             .collect::<Vec<_>>();
-        match ctx.ask("remote","profile_dispatch",json!({"method":"share_register","device":device,"params":{"device":device,"snapshot":snapshot}})).await{
+        match ctx.ask("remote","profile_dispatch",json!({"method":"share_register","device":device,"params":{"device":device,"snapshot":snapshot,"expected_profile":expected_profile}})).await{
             Outcome::Ok(_)=>Ok(()),
             Outcome::Error(e) if e.code==ErrorCode::NotInstalled=>Ok(()),
             Outcome::Error(e)=>Err(e),
@@ -443,10 +465,32 @@ impl Server {
                 continue;
             }
             let private = !all && policy["mode"] == "all";
-            let docs = if owner == "host" {
-                self.collections.host_lists.read()?
+            let editing = p.get("profile_edit").is_some();
+            if editing {
+                let actor = viewer.ok_or_else(denied)?;
+                let profile = policy["owner"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(denied)?;
+                if !private
+                    || wanted.is_none()
+                    || owner == "host"
+                    || p["from_profile"] != profile
+                    || profile_identity(ctx, actor, &Value::Null).await?["profile"] != profile
+                {
+                    return Err(denied());
+                }
+            }
+            let (docs, edits) = if owner == "host" {
+                (self.collections.host_lists.read()?, HashSet::new())
             } else {
-                current(ctx, &owner)?
+                mirror::read(
+                    ctx,
+                    &owner,
+                    policy["owner"]
+                        .as_str()
+                        .or_else(|| p["from_profile"].as_str()),
+                )?
             };
             for d in docs {
                 let key = format!("{owner}:{}", d.id);
@@ -464,6 +508,9 @@ impl Server {
                     if d.id != wanted {
                         continue;
                     }
+                    if private && edits.contains(&d.id) {
+                        row["mirror_version"] = json!(mirror::revision(&d)?);
+                    }
                     let source = self
                         .listener
                         .as_ref()
@@ -479,6 +526,47 @@ impl Server {
                     } else {
                         mapped(ctx, &owner, &source, local)?
                     };
+                    if editing {
+                        if d.kind != "playlist" {
+                            return Err(denied());
+                        }
+                        let op = &p["profile_edit"];
+                        if restricted {
+                            for group in songs.chunks(2000) {
+                                let ids = group.iter().flatten().collect::<Vec<_>>();
+                                let mask: Vec<bool> = parse(ok(ctx
+                                    .ask(
+                                        "library",
+                                        "has_songs",
+                                        json!({"ids":ids,"_limits":limits}),
+                                    )
+                                    .await)?)?;
+                                if ids.len() != group.len()
+                                    || mask.len() != ids.len()
+                                    || mask.contains(&false)
+                                {
+                                    return Err(ApiError::new(
+                                        ErrorCode::Denied,
+                                        "Some tracks are unavailable. Editing would change hidden songs.",
+                                    ));
+                                }
+                            }
+                        }
+                        if op["action"] != "get" {
+                            mirror::write(
+                                ctx,
+                                (&owner, viewer.ok_or_else(denied)?),
+                                policy["owner"].as_str().ok_or_else(denied)?,
+                                &d,
+                                op,
+                                &source,
+                                &limits,
+                            )
+                            .await?;
+                            return Ok(json!({"saved":true}));
+                        }
+                        row["edit_revision"] = json!(mirror::revision(&d)?);
+                    }
                     if !restricted && p["from_profile"].is_string() {
                         row["revision"] =
                             json!(digest(&serde_json::to_vec(&songs).map_err(|_| failed())?));
@@ -625,6 +713,39 @@ mod tests {
         save(&ctx, &b, &raw2).unwrap();
         assert_eq!(current(&ctx, &b).unwrap().len(), 1);
         assert_eq!(current(&ctx, &a).unwrap().len(), 3);
+        // Managing another profile permits browsing but never profile edits.
+        let mut edit =
+            json!({"device":a,"from_profile":"one","id":"secret","profile_edit":{"action":"get"}});
+        fake.replies.lock().unwrap().insert(
+            "remote.profile_dispatch".into(),
+            Outcome::Ok(
+                json!({"profile":"two","owner":"one","mode":"all","limits":{"admin":true}}),
+            ),
+        );
+        assert!(host.device_playlists(&ctx, Some(&b), &edit).await.is_err());
+        fake.replies.lock().unwrap().insert(
+            "remote.profile_dispatch".into(),
+            Outcome::Ok(
+                json!({"profile":"one","owner":"one","mode":"all","limits":{"admin":true}}),
+            ),
+        );
+        let original = host.device_playlists(&ctx, Some(&b), &edit).await.unwrap();
+        edit["profile_edit"] =
+            json!({"action":"rename","name":"Updated","revision":original["edit_revision"]});
+        assert_eq!(
+            host.device_playlists(&ctx, Some(&b), &edit).await.unwrap()["saved"],
+            true
+        );
+        assert!(host.device_playlists(&ctx, Some(&b), &edit).await.is_err());
+        edit["profile_edit"] = json!({"action":"get"});
+        assert_eq!(
+            host.device_playlists(&ctx, Some(&a), &edit).await.unwrap()["name"],
+            "Updated"
+        );
+        fake.replies
+            .lock()
+            .unwrap()
+            .remove("remote.profile_dispatch");
         let conn = Connection::open(ctx.data_dir().join("uploads.sqlite3")).unwrap();
         conn.execute_batch("CREATE TABLE backup_links(device TEXT,local_id TEXT,song TEXT,PRIMARY KEY(device,local_id))").unwrap();
         for (device, song) in [(&a, "S1"), (&b, "S2")] {

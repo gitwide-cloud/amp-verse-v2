@@ -687,7 +687,9 @@ impl Server {
             p["device"].as_str().ok_or_else(bad)?,
             p["id"].as_str().ok_or_else(bad)?
         );
-        let page = match read(&dir, scope, &key) {
+        let page = match read(&dir, scope, &key)
+            .filter(|data| data["mirror_version"] == p["mirror_version"])
+        {
             Some(data) => data,
             None => {
                 let data = self.send(ctx, "device_playlists", p.clone()).await?;

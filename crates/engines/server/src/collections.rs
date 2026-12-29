@@ -18,9 +18,17 @@ impl Server {
             return Err(denied());
         }
         if self.host {
-            return self.device_playlists(ctx, None, &p).await;
+            // A host editing a linked device's list must own that profile too.
+            let viewer = p.get("profile_edit").map(|_| "host");
+            return self.device_playlists(ctx, viewer, &p).await;
         }
-        let mut result = self.playlist_page(ctx, p).await?;
+        let mut result = if p.get("profile_edit").is_some()
+            || (p["mirrored"] == true && !p["mirror_version"].is_string())
+        {
+            self.send(ctx, "device_playlists", p).await?
+        } else {
+            self.playlist_page(ctx, p).await?
+        };
         let peer = self.peer.as_ref().ok_or_else(denied)?;
         use sha2::{Digest, Sha256};
         result["source"] = json!(format!("{:x}", Sha256::digest(peer.certificate.as_bytes())));

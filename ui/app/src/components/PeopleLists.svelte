@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProfilePlaylistEditor from './library/ProfilePlaylistEditor.svelte'
   import PlaylistRow from './library/PlaylistRow.svelte'
   import { player } from '../lib/player.svelte'
   // Playlists › People (issue 301, "AMP Verse Library mockup"): the other profiles at home and their playlists and
@@ -10,9 +11,9 @@
   import { call, EngineError } from '../lib/engine'
 
   import type { Profile } from '../lib/profiles'
-  interface Item { device?: string, id: string, name: string, kind: string, count?: number, can_copy?: boolean, requested?: string | boolean | null, visibility?: string }
+  interface Item { mirrored?: boolean, smart?: boolean, device?: string, id: string, name: string, kind: string, count?: number, can_copy?: boolean, requested?: string | boolean | null, visibility?: string }
 
-  let { children, crates, localIds, canDj = false, oncopy, query = '' }: { children: Snippet, crates: boolean, localIds: string[], canDj?: boolean, oncopy?: () => void, query?: string } = $props()
+  let { children, crates, localIds, canDj = false, oncopy, query = '' }: { children: Snippet<[Set<string>]>, crates: boolean, localIds: string[], canDj?: boolean, oncopy?: () => void, query?: string } = $props()
   let location = $state('all')
   let own: Profile | undefined = $state()
   let serverName = $state('Server backups')
@@ -23,10 +24,16 @@
   const local = $derived(!other)
   const localKeys = $derived(new Set(localIds))
   const thisDevice = $derived(own?.devices?.find(d => d.this)?.id)
+  let editing = $state<{ profile: string, id: string } | null>(null)
+  const canEdit = (i: Item) => !other && !!own && i.kind === 'playlist' && !i.smart && !!i.device && i.device !== 'host'
+  const replaced = $derived(new Set(local && thisDevice
+    ? items.filter(i => i.mirrored && i.device === thisDevice && i.id.startsWith(thisDevice + ':'))
+      .map(i => i.id.slice(thisDevice.length + 1)).filter(id => localKeys.has(id))
+    : []))
   const visible = $derived(items.filter(i =>
     (i.kind === 'crate') === crates && (!other || location === 'all' || i.device === location) &&
     i.name.toLowerCase().includes(query.trim().toLowerCase()) &&
-    !(local && (localKeys.has(i.id) || (thisDevice && i.id.startsWith(thisDevice + ':') && localKeys.has(i.id.slice(thisDevice.length + 1)))))))
+    !(local && !i.mirrored && (localKeys.has(i.id) || (thisDevice && i.id.startsWith(thisDevice + ':') && localKeys.has(i.id.slice(thisDevice.length + 1)))))))
   let msg = $state('')
   const say = (t: string) => { msg = t; setTimeout(() => { if (msg === t) msg = '' }, 6000) }
 
@@ -45,6 +52,7 @@
       people = profiles.filter(p => !(p.this_device || p.me))
       if (!snapshot.rows || own?.id !== previous || (open && !profiles.some(p => p.id === open?.id))) {
         ticket++
+        editing = null
         open = null
         items = []
         serverName = 'Server backups'
@@ -61,14 +69,14 @@
   const unlisted = (i: Item) => i.can_copy === undefined && i.requested !== undefined
   const requested = (i: Item) => i.requested === true || i.requested === 'pending'
 
-  async function show(p: Profile, refresh = false) {
+  async function show(p: Profile, refresh = false, wait = false) {
     const current = ++ticket
     if (!refresh) location = 'all'
     if (!refresh) { items = []; added = new Set() }
     open = p; note = ''; loading = true
     try {
       for (const fresh of refresh ? [true] : [false, true]) {
-        const result = await call<Item[]>('remote', 'share_items', { from_profile: p.id, refresh: fresh })
+        const result = await call<Item[]>('remote', 'share_items', { from_profile: p.id, refresh: fresh, wait })
         if (current !== ticket) return
         const lists = result.filter(i => i.kind === 'playlist' || i.kind === 'crate')
         if (fresh) {
@@ -128,6 +136,11 @@
   }
 </script>
 
+{#if editing && editing.profile === own?.id && !other}
+  <ProfilePlaylistEditor id={editing.id} profile={editing.profile}
+    close={() => { editing = null }} saved={() => { if (own && !other) void show(own, true, true) }}/>
+{/if}
+
 {#if $roster.error && !$roster.missing}<button class="amp-btn small" onclick={() => refreshProfiles(true)}>Retry profiles</button>{/if}
 <div class="filters">
   {#if other}
@@ -152,15 +165,15 @@
     {/each}
   </div>
 {/if}
-<strong>{other ? open?.name + '’s' : 'My'} {crates ? 'crates' : 'playlists'} · {(local ? localIds.length : 0) + visible.length}</strong>
-{#if local}{@render children()}{/if}
+<strong>{other ? open?.name + '’s' : 'My'} {crates ? 'crates' : 'playlists'} · {(local ? localIds.length - replaced.size : 0) + visible.length}</strong>
+{#if local}{@render children(replaced)}{/if}
 {#if open}
   {@const profile = open}
   {#each visible as i (i.kind + i.id)}
     <PlaylistRow id={i.id} name={i.name} owner={profile.id} mine={!other} fresh={added.has(i.id)}
-      source={!other ? (i.kind === 'smart' ? 'Station' : '') : profile.name + ' · ' + (unlisted(i) ? 'Unlisted' : profile.devices?.find(d => d.id === i.device)?.name ?? serverName)}
+      source={!other ? (i.smart ? 'Station' : '') : profile.name + ' · ' + (unlisted(i) ? 'Unlisted' : profile.devices?.find(d => d.id === i.device)?.name ?? serverName)}
       badge={crates ? 'C' : 'P'} locked={unlisted(i)} pending={requested(i)} request={() => request(i)}
-      play={() => play(i)} edit={() => copy(i)} disabled={!!busy} empty={i.count === 0}
+      play={() => play(i)} editable={canEdit(i)} edit={() => { if (canEdit(i)) editing = { profile: profile.id, id: i.id }; else void copy(i) }} disabled={!!busy} empty={i.count === 0}
       more={sharedActions(i).filter(a => a.key !== 'copy' && a.key !== 'play')}/>
   {/each}
   {#if note}<p role="status">{note}</p>

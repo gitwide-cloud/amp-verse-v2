@@ -449,11 +449,12 @@
       <button class="amp-btn primary" onclick={() => { nameField = ''; dialog = crates ? 'crate' : 'choose' }}>+ New</button>
     </div>
     <PeopleLists {crates} oncopy={() => void loadLists()} localIds={visibleLists.map(l => l.id)} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')}>
+      {#snippet children(replaced)}
       {#if status === 'missing'}<p>Playlists are unavailable.</p>
       {:else if status === 'slow'}<p>Loading playlists…</p>
       {:else if status === 'error'}<p class="amp-error">{problem} <button class="link" onclick={() => { listTries = 0; loadLists() }}>Try again</button></p>
       {/if}
-      {#each visibleLists as l (l.id)}
+      {#each visibleLists.filter(l => !replaced.has(l.id)) as l (l.id)}
         <PlaylistRow id={l.id} name={l.name} source={kindOf(l) === 'smart' ? 'Station' : ''}
           badge={crates ? 'C' : 'P'} fresh={added.has(l.id)} disabled={busy}
           empty={details?.playlist.id === l.id && !details.song_ids.length}
@@ -462,6 +463,7 @@
           prepare={() => { selectedId = l.id }}
           more={selectedId === l.id ? listActions.filter(a => a.key !== 'play') : []}/>
       {/each}
+      {/snippet}
     </PeopleLists>
     {#if note && !dialog}<p role="status">{note}</p>{/if}
   </aside>
