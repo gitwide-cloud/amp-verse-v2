@@ -1,15 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Icon } from '@amp/kit'
-  import { listen } from '../lib/engine'
+  import { EngineError, listen } from '../lib/engine'
   import { errorText, icq, type Directory } from '../components/icq/api'
   import Profiles from '../components/remote/Profiles.svelte'
   import Workspace from '../components/icq/Workspace.svelte'
 
+  import { roster } from '../lib/profiles'
+  import { binding, forget, remember, restore, type Binding, type Panel, type Preview } from '../components/icq/preview'
+
   let directory = $state<Directory>()
+  let cached = $state.raw<Preview>()
+  let scope = $state.raw<Binding>()
   let error = $state('')
   let busy = $state(false)
   let generation = 0
+  const visible = $derived(directory ?? cached?.directory)
+
+  function save(panel?: Panel, friends?: string[]) {
+    if (panel && cached) cached = { ...cached, panel }
+    if (directory) remember(scope, directory, friends, panel)
+  }
 
   async function refresh(enabled?: boolean) {
     const request = ++generation
@@ -17,10 +28,23 @@
     try {
       const result = enabled === undefined ? await icq<Directory>('directory') : await icq<Directory>('enable', { enabled })
       if (request !== generation) return
+      if (scope && scope.me.id !== result.me.id) {
+        forget(scope)
+        cached = undefined
+        directory = undefined
+        error = 'Account changed. Refreshing ICQ…'
+        return
+      }
       directory = result
+      remember(scope, result)
+      if (!result.enabled) cached = undefined
       error = ''
     } catch (e) {
       if (request !== generation) return
+      if (e instanceof EngineError && (e.code === 'denied' || e.missing)) {
+        forget(scope)
+        cached = undefined
+      } else cached = restore(scope)
       directory = undefined
       error = errorText(e)
     } finally {
@@ -29,20 +53,54 @@
   }
 
   onMount(() => {
-    void refresh()
-    const timer = setInterval(() => { if (!document.hidden && !busy) void refresh() }, 15000)
+    let initial = true
+    let fallback: ReturnType<typeof setTimeout> | undefined
+    const unsubscribe = roster.subscribe(({rows}) => {
+      const next = binding(rows)
+      if (!initial && next?.key === scope?.key) {
+        scope = next
+        if (!directory) cached = restore(next)
+        return
+      }
+      // Give the local mirror the first turn before starting a server call.
+      // Unpaired and first-run clients must still be able to reach setup.
+      clearTimeout(fallback)
+      const waitForRoster = initial && !rows
+      initial = false
+      scope = next
+      cached = restore(scope)
+      directory = undefined
+      error = ''
+      if (waitForRoster) fallback = setTimeout(() => { if (!busy) void refresh() }, 150)
+      else void refresh()
+    })
+    const resume = () => { if (!document.hidden && !busy) void refresh() }
+    const timer = setInterval(resume, 15000)
+    document.addEventListener('visibilitychange', resume)
+    window.addEventListener('online', resume)
     const stop = listen(['remote.profiles', 'server.summary_changed'], event => {
-      if (event.topic === 'remote.profiles') directory = undefined
-      else if (busy || directory?.enabled) return
+      if (event.topic === 'remote.profiles' || (event.data as {denied?:boolean})?.denied) {
+        directory = undefined
+        cached = undefined
+        forget(scope)
+      } else if (busy || directory?.enabled) return
       void refresh()
     })
-    return () => { clearInterval(timer); stop() }
+    return () => {
+      generation++
+      clearTimeout(fallback)
+      clearInterval(timer)
+      stop()
+      unsubscribe()
+      document.removeEventListener('visibilitychange', resume)
+      window.removeEventListener('online', resume)
+    }
   })
 </script>
 
-{#if directory?.enabled}
-  {#key JSON.stringify([directory.me.id, directory.me.admin, directory.me.child, directory.host])}
-    <Workspace {directory} disable={() => refresh(false)} />
+{#if visible?.enabled}
+  {#key JSON.stringify([scope?.key, visible.me.id, directory?.me.admin, visible.me.child, visible.host])}
+    <Workspace directory={visible} preview={!directory} {cached} {save} connectionError={error} retry={() => refresh()} disable={() => refresh(false)} />
   {/key}
 {:else}
   <div class="intro">
@@ -62,7 +120,7 @@
       <button class="amp-btn" onclick={() => refresh()}>Refresh</button>
     {/if}
   </div>
-  <Profiles accountsOnly />
+  {#if !busy}<Profiles accountsOnly />{/if}
 {/if}
 
 <style>

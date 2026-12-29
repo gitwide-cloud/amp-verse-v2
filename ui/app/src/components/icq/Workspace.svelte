@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import ProfilePage from './ProfilePage.svelte'
   import { Dialog, Icon, type IconName } from '@amp/kit'
+  import { EngineError } from '../../lib/engine'
   import { contacts, errorText, icq, type Contact, type Directory } from './api'
   import Profiles from '../remote/Profiles.svelte'
   let notice = $state('')
@@ -11,7 +12,12 @@
   import Files from './Files.svelte'
   import PhotoBooks from './PhotoBooks.svelte'
 
-  let { directory, disable }: { directory: Directory, disable: () => Promise<void> } = $props()
+  import { panels, type Panel, type Preview } from './preview'
+  let { directory, disable, preview, cached, save, connectionError, retry }: {
+    directory: Directory, disable: () => Promise<void>, preview: boolean, cached?: Preview,
+    save: (panel?: Panel, friends?: string[]) => void, connectionError: string, retry: () => void
+  } = $props()
+  let alive = true
   const me = $derived(directory.me)
   const admin = $derived(me.admin && !me.child)
   const icons = { Contacts: 'contacts', Chats: 'chat', Boards: 'boards', Files: 'folder',
@@ -68,6 +74,7 @@
   function open(card: Card, toggle = false) {
     more = false
     focus = card
+    if (panels.includes(card as Panel)) save(card as Panel)
     full = (card === 'Accounts' || card === 'Files') && !narrow && !(toggle && opened.includes(card)) ? card : undefined
     if (narrow) return
     if (opened.includes(card)) {
@@ -93,22 +100,35 @@
     busy = true
     try {
       if (op) await icq(op, { id: contact }, id, child)
-      friends = await contacts()
+      const next = await contacts()
+      if (!alive) return
+      friends = next
+      save(undefined, next.filter(approved).map(c => other(c)))
       const mine = directory.profiles.filter(p => p.mine && p.child)
       approvals = (await Promise.all(mine.map(async p =>
         (await contacts(p.id)).filter(c => !(p.id === c.sender ? c.sender_approved : c.recipient_approved))
           .map(c => ({ id: c.id, child: p.id, peer: other(c, p.id) }))))).flat()
       error = ''
-    } catch (e) { error = errorText(e) }
+    } catch (e) {
+      if (!alive) return
+      if (e instanceof EngineError && (e.code === 'denied' || e.missing)) {
+        friends = []
+        approvals = []
+        save(undefined, [])
+      }
+      error = errorText(e)
+    }
     finally { busy = false; loading = false }
   }
 
   onMount(() => {
     if (location.hash === '#/icq/accounts') open('Accounts')
+    else if (cached && cached.panel !== 'Contacts') open(cached.panel)
+    if (preview) return
     try { notify = localStorage.getItem('amp.icq.notify') === '1' } catch { /* private mode */ }
     void update()
-    const timer = setInterval(() => { if (!document.hidden && !error) void update() }, 10000)
-    return () => clearInterval(timer)
+    const timer = setInterval(() => { if (!document.hidden) void update() }, 10000)
+    return () => { alive = false; clearInterval(timer) }
   })
 </script>
 
@@ -125,7 +145,7 @@
 {/if}
 <div class="icq">
   {#snippet profileButton(id: string)}
-    {#if person(id)}
+    {#if !preview && person(id)}
       <button class="profile-link" title="View profile" aria-label="View profile for {person(id)?.name}" onclick={() => profileId = id}>
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
           <circle cx="12" cy="12" r="10"/><circle cx="12" cy="9" r="3"/><path d="M6.5 18a5.6 5.6 0 0 1 11 0Z"/>
@@ -147,6 +167,11 @@
       </div>
     {/if}
   </header>
+  {#if preview}
+    <div role="status">{connectionError || 'Refreshing ICQ…'} · Saved view
+      {#if connectionError}<button class="amp-btn small" onclick={retry}>Retry</button>{/if}
+    </div>
+  {/if}
   {#if error}<div role="alert">{error} <button class="amp-btn small" onclick={() => update()}>Try again</button></div>{/if}
   <div class="panes">
     {#each visible as card, i (card)}
@@ -164,7 +189,25 @@
             {#if opened.length > 1}<button class="tool" aria-label="Close {card}" onclick={() => open(card, true)}><Icon name="close" /></button>{/if}
           {/if}
         </h2>
-        {#if card === 'Accounts'}
+        {#if preview || (card === 'Contacts' && loading && cached)}
+          <div class="content">
+            {#if card === 'Contacts' || card === 'Chats'}
+              <input class="amp-field" type="search" aria-label="Search contacts" placeholder="Search contacts" bind:value={filter} />
+              <h3>My contacts</h3>
+              {#each directory.profiles.filter(p => cached?.friends.includes(p.id) && matches(p.name)) as p}
+                <div class="buddy"><span class="avatar">{p.name[0]}</span>{p.name}</div>
+              {:else}<p>No saved contacts found.</p>{/each}
+            {/if}
+            {#if card === 'Accounts' || card === 'Contacts'}
+              <h3>On this server</h3>
+              {#each people.filter(p => matches(p.name) && (card === 'Accounts' || !cached?.friends.includes(p.id))) as p}
+                <div class="buddy"><span class="avatar">{p.name[0]}</span>{p.name}{#if p.uin} #{p.uin}{/if}</div>
+              {/each}
+            {:else}
+              <p>Reconnect to open {card}.</p>
+            {/if}
+          </div>
+        {:else if card === 'Accounts'}
           <div class="content">
             {#if notice}<p role="status">{notice}</p>{/if}
             <Profiles accountsOnly say={text => notice = text} />
