@@ -269,18 +269,34 @@ impl Server {
             }
             if p["op"] == "shares" {
                 use server_shares::Access;
-                let access =
-                    if !local || !(peer.ip().is_loopback() || discovery::same_lan(peer.ip())) {
-                        Access::Paired
-                    } else if self
-                        .share_unlocks
-                        .get(&device)
-                        .is_some_and(|t| t.elapsed().as_secs() < 900)
-                    {
-                        Access::Unlocked
-                    } else {
-                        Access::Locked
-                    };
+                let unlocked = self
+                    .share_unlocks
+                    .get(&device)
+                    .is_some_and(|t| t.elapsed().as_secs() < 900);
+                let access = if !local {
+                    Access::Paired
+                } else if !on_lan {
+                    Access::TrustedVpn(unlocked)
+                } else if unlocked {
+                    Access::Unlocked
+                } else {
+                    Access::Locked
+                };
+                if p["input"]["action"] == "unlock" {
+                    if !local {
+                        return Err(denied());
+                    }
+                    let list = json!({"op":"shares","input":{"action":"list"}});
+                    let rights = icq::dispatch(ctx, &device, &list, access).await?;
+                    if rights["canUnlock"] != true && rights["admin"] != true {
+                        return Err(denied());
+                    }
+                    let password = p["input"]["password"].as_str().ok_or_else(bad)?;
+                    self.admin
+                        .check(&ctx.data_dir(), peer.ip(), password, now())?;
+                    self.share_unlocks.insert(device, std::time::Instant::now());
+                    return Ok(Value::Null);
+                }
                 return icq::dispatch(ctx, &device, &p, access).await;
             }
             return self.icq_request(ctx, &device, &p, false).await;

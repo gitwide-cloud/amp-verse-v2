@@ -14,6 +14,7 @@ const BLOCK: usize = 24_576;
 #[derive(Clone, Copy)]
 pub(super) enum Access {
     Paired,
+    TrustedVpn(bool),
     Locked,
     Unlocked,
     Host,
@@ -35,6 +36,12 @@ pub(super) async fn request(
     input: &Value,
 ) -> Result<Value> {
     let admin_profile = actor["admin"] == true && actor["child"] == false;
+    let access = match access {
+        Access::TrustedVpn(_) if actor["super_admin"] != true => Access::Paired,
+        Access::TrustedVpn(true) => Access::Unlocked,
+        Access::TrustedVpn(false) => Access::Locked,
+        other => other,
+    };
     let admin = admin_profile && matches!(access, Access::Host | Access::Unlocked);
     let id = actor["id"].as_str().ok_or_else(denied)?;
     let cfg = ctx.settings().get();
@@ -52,7 +59,7 @@ pub(super) async fn request(
         .to_owned();
     let p = input.clone();
     match action {
-        "list" => {
+        "list" | "permissions" => {
             let allowed: Vec<_> = shares
                 .iter()
                 .filter(|s| s.profiles.iter().any(|v| v == id))
@@ -60,7 +67,7 @@ pub(super) async fn request(
                 .collect();
             return Ok(
                 json!({"shares":allowed,"server":discovery::name(ctx),"admin":admin,
-                "canUnlock":admin_profile && matches!(access,Access::Locked)}),
+                "shareUnlock":true,"canUnlock":admin_profile && matches!(access,Access::Locked)}),
             );
         }
         "open" | "read" => {
@@ -496,6 +503,26 @@ mod tests {
         let kid = json!({"id":"kid","child":true,"admin":true});
         let dad = json!({"id":"dad","child":false,"admin":true});
         let list = json!({"action":"list"});
+        let owner = json!({"id":"dad","admin":true,"super_admin":true,"child":false});
+        let manage = json!({"action":"manage"});
+        for (access, actor, allowed) in [
+            (Access::TrustedVpn(false), &owner, false),
+            (Access::TrustedVpn(true), &owner, true),
+            (Access::TrustedVpn(true), &dad, false),
+            (Access::Paired, &owner, false),
+            (Access::Unlocked, &owner, true),
+        ] {
+            assert_eq!(
+                request(&ctx, access, actor, &[], &manage).await.is_ok(),
+                allowed
+            );
+        }
+        assert_eq!(
+            request(&ctx, Access::TrustedVpn(false), &owner, &[], &list)
+                .await
+                .unwrap()["canUnlock"],
+            true
+        );
         let remove = json!({"action":"remove","id":"s"});
         let view = request(&ctx, Access::Paired, &kid, &[], &list)
             .await

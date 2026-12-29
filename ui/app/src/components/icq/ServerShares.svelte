@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { Dialog, Icon } from '@amp/kit'
   import { tileColor } from '../../lib/library'
-  import { call } from '../../lib/engine'
+  import { call, EngineError } from '../../lib/engine'
   import { size } from '../../lib/addons'
   import { icq, errorText, type Directory } from './api'
 
@@ -17,13 +17,16 @@
   let server = $state('')
   let password = $state('')
   let unlocking = $state(false)
-  let canUnlock = $state(false)
+  let scoped = $state(false)
   async function unlock() {
-    try { await call('server', 'admin_unlock', {password}) }
+    try {
+      if (scoped) await request('unlock', { password })
+      else await call('server', 'admin_unlock', { password })
+    }
     finally { password = '' }
     unlocking = false
-    await load()
-    if (admin) await manage()
+    if (!draft) await manage()
+    else error = ''
   }
   let admin = $state(false)
   let shares = $state<Share[]>([])
@@ -43,7 +46,16 @@
   let confirmStop = $state(false)
   const matches = (s:string) => s.toLowerCase().includes(query.trim().toLowerCase())
   function request<T>(action:string, params:object = {}) {
-    return icq<T>('shares', {action, ...params})
+    return icq<T>('shares', {action, ...params}).catch(async e => {
+      if (scoped && e instanceof EngineError && e.code === 'denied' && ['manage','save','remove','browse'].includes(action)) {
+        const rights = await icq<{canUnlock:boolean}>('shares', {action:'permissions'})
+        if (rights.canUnlock) {
+          unlocking = true
+          throw Error('Unlock share editing to continue.')
+        }
+      }
+      throw e
+    })
   }
   async function run(job: () => Promise<void>) {
     if (busy) return
@@ -53,9 +65,20 @@
     catch (e) { if (!(e instanceof DOMException && e.name === 'AbortError')) error = errorText(e) }
     finally { busy = false; progress = '' }
   }
+  async function startManage() {
+    if (directory.host) return manage()
+    if (scoped || !server) {
+      const rights = await request<{admin:boolean,canUnlock:boolean,server:string}>('permissions')
+      scoped = true
+      server = rights.server
+      if (rights.admin) return manage()
+      if (!rights.canUnlock) throw Error('Connect to the home LAN or use a Super Admin profile on the trusted VPN.')
+    } else if (admin) return manage()
+    unlocking = true
+  }
   async function load() {
-    const reply = await request<{admin:boolean, canUnlock:boolean, server:string, shares:Share[]}>('list')
-    canUnlock = reply.canUnlock
+    const reply = await request<{admin:boolean, shareUnlock?:boolean, server:string, shares:Share[]}>('list')
+    scoped = !!reply.shareUnlock
     admin = reply.admin
     server = reply.server
     shares = reply.shares
@@ -172,8 +195,8 @@
   <h3 class="grow">{current ? current.name : managed ? 'Manage shares' : 'Server shares'}</h3>
   {#if managed}
     <button class="amp-btn primary" disabled={busy} onclick={() => edit()}><Icon name="plus" />Add folder</button>
-  {:else if !current && (admin || canUnlock)}
-    <button class="amp-btn" disabled={busy} onclick={() => { if (admin) void run(manage); else { error = ''; unlocking = true } }}><Icon name="settings" />Manage</button>
+  {:else if !current && (admin || directory.me.admin)}
+    <button class="amp-btn" disabled={busy} onclick={() => run(startManage)}><Icon name="settings" />Manage shares</button>
   {/if}
 </div>
 {#if error && !draft && !unlocking}
@@ -230,14 +253,15 @@
   {/if}
 {/if}
 
-<Dialog open={unlocking} title="Unlock server management" onclose={() => { if (!busy) { unlocking=false; password=''; error='' } }}>
+<Dialog open={unlocking} title="Unlock share editing" onclose={() => { if (!busy) { unlocking=false; password=''; error='' } }}>
   <form onsubmit={e => { e.preventDefault(); void run(unlock) }}>
-    <label>Server password for {server}<input class="amp-field" type="password" autocomplete="current-password" bind:value={password}/></label>
+    <p>Use your home network or a trusted VPN (Super Admin only). Editing unlocks for 15 minutes.</p>
+    <label>Server password for {server || 'your server'}<input class="amp-field" type="password" autocomplete="current-password" bind:value={password}/></label>
     {#if error}<p role="alert">{error}</p>{/if}
     <button class="amp-btn primary" disabled={busy || !password}>Unlock</button>
   </form>
 </Dialog>
-<Dialog open={!!draft} title={browser ? 'Browse '+server : confirmStop ? 'Stop sharing?' : draft?.id ? 'Edit share' : 'Add folder'} onclose={close}>
+<Dialog open={!!draft && !unlocking} title={browser ? 'Browse '+server : confirmStop ? 'Stop sharing?' : draft?.id ? 'Edit share' : 'Add folder'} onclose={close}>
   {#if draft}
     {#if browser}
       <div class="row">

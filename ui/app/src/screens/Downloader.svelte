@@ -42,9 +42,13 @@
   let hits = $state<string[]>([])
   let term = $state('')
   let hitError = $state('')
+  let loadingHits = false
   async function loadHits() {
+    if (loadingHits) return
+    loadingHits = true
     try { hits = await call<string[]>('server','hitlist'); hitError = '' }
     catch (e) { if (manager) hitError = (e as Error).message }
+    finally { loadingHits = false }
   }
   async function editHit(op: 'add'|'remove', value: string) {
     try {

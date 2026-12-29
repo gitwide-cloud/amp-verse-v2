@@ -16,9 +16,13 @@ class GeniusBusy {
     setInterval(() => void this.check(), 5000)
   }
 
+  private checking = false
   async check() {
+    if (this.checking) return
+    this.checking = true
     try { this.set((await call<unknown[]>('genius', 'queue', {})).length > 0) }
     catch { this.set(false) } // Lite and phones without Genius: never busy
+    finally { this.checking = false }
   }
 
   /** Busy shows at once; idle waits 2 s so a run of jobs doesn't flicker. */

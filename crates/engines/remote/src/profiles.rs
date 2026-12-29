@@ -323,6 +323,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                     "id":r["id"], "uin":r["uin"], "name":r["name"], "child":r["child"] == true,
                     "parents":r["parents"].as_array().cloned().unwrap_or_default(),
                     "admin":r["id"] == me && linked_admin,
+                    "super_admin":r["id"] == me && owner,
                     "mine":parent(r,&me)
                 })
             })
@@ -1012,7 +1013,7 @@ mod tests {
             .ctx("remote".parse().unwrap(), dir.path().into());
         let mut rows = vec![
             json!({"id":"kid","name":"Kid","devices":[{"id":"phone"}],"parents":["dad"],"child":true,"role":"admin"}),
-            json!({"id":"dad","name":"Dad","devices":[{"id":"host"}],"role":"admin"}),
+            json!({"id":"dad","name":"Dad","devices":[{"id":"host"}],"role":"admin","super_admin":true}),
             json!({"id":"new","name":"New","devices":[{"id":"tablet"}],"provisional":true}),
         ];
         let mut read = |dev: &str| {
@@ -1032,6 +1033,8 @@ mod tests {
         let dad = read("host").unwrap();
         assert_eq!(dad["profiles"][0]["mine"], true);
         assert_eq!(dad["profiles"][1]["admin"], true);
+        assert_eq!(dad["profiles"][1]["super_admin"], true);
+        assert_eq!(kid["profiles"][1]["super_admin"], false);
         rows[1]["visibility"] = json!("public");
         rows[1]["items"] = json!([{"id":"host:a","kind":"playlist","name":"Music","visibility":"public"},{"id":"host:b","kind":"playlist","visibility":"private"}]);
         let book = "b".repeat(64);
