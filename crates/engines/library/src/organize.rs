@@ -478,3 +478,53 @@ impl LibraryEngine {
         Ok(result)
     }
 }
+
+// Compare only overlapping duration windows. No audio files are opened or changed.
+pub(super) fn duplicates(index: &Index) -> Value {
+    use super::visibility::audio_id::{AudioId, Match, match_audio};
+    let mut candidates: Vec<_> = index
+        .library
+        .tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            if kind(t) != "music" {
+                return None;
+            }
+            let ext = &t.preparation.extensions;
+            let id = parse::<AudioId>(ext.get("audio_id")?.clone()).ok()?;
+            let length = id.duration_ms.checked_sub(id.leading_ms)?;
+            Some((length, i, id, ext.get("audio_hash").and_then(Value::as_u64)))
+        })
+        .collect();
+    candidates.sort_unstable_by_key(|x| x.0);
+    let mut pairs = vec![];
+    let mut first = 0;
+    for (pos, (length, i, a, hash)) in candidates.iter().enumerate() {
+        let window = 3000.max(length / 50);
+        while length - candidates[first].0 > window {
+            first += 1;
+        }
+        for (_, j, b, other) in &candidates[first..pos] {
+            if hash
+                .zip(*other)
+                .is_some_and(|(x, y)| (x ^ y).count_ones() > 16)
+            {
+                continue;
+            }
+            let reason = match match_audio(a, b) {
+                Match::None => continue,
+                Match::Version => "Possible duplicate",
+                Match::Recording => "Related recording",
+            };
+            let left = index.row(*j);
+            let right = index.row(*i);
+            pairs.push(json!({"reason":reason,"first":left.path,"second":right.path}));
+            if pairs.len() == 200 {
+                return json!({"checked":candidates.len(),"pairs":pairs,"limited":true});
+            }
+            break;
+        }
+    }
+    json!({"checked":candidates.len(),"pairs":pairs,"limited":false})
+}

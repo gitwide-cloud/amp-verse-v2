@@ -41,6 +41,16 @@
     const timer = setInterval(() => { if (!document.hidden && !busy) void refresh() }, remote ? 6000 : 3000)
     return () => clearInterval(timer)
   })
+  type Matches = {checked:number,limited:boolean,pairs:{first:string,second:string,reason:string}[]}
+  let matches = $state<Matches>()
+  async function duplicates() {
+    problem = ''
+    busy = true
+    matches = undefined
+    try { matches = await call<Matches>('library','possible_duplicates') }
+    catch (e) { problem = (e as Error).message }
+    finally { busy = false }
+  }
   async function review() {
     problem = ''
     plan = undefined
@@ -54,6 +64,7 @@
   }
   async function apply() {
     if (!plan?.moves || busy || running) return
+    matches = undefined
     busy = true
     problem = ''
     try {
@@ -80,6 +91,11 @@
       <button class="amp-btn small" onclick={openAnalysis}>Open server analysis</button>
     {:else}
       <SpokenReview />
+      <button class="amp-btn small" disabled={busy || running} onclick={duplicates}>Find possible duplicates</button>
+      {#if matches}
+        <p role="status">Genius · {matches.checked} audio fingerprints · {matches.limited ? 'First ' : ''}{matches.pairs.length} possible matches. Review only. No files changed.</p>
+        <ol>{#each matches.pairs as pair}<li><strong>{pair.reason}</strong><br />{pair.first}<br />{pair.second}</li>{/each}</ol>
+      {/if}
       <p class="amp-help">Only analysed music in this library is eligible. Review the paths before applying. Embedded tags stay unchanged.</p>
       <div class="options">
         <select class="amp-field" aria-label="How to organise files" disabled={busy || running} bind:value={mode}

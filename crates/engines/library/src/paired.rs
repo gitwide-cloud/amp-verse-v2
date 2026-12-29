@@ -337,6 +337,66 @@ impl Paired {
             size: t.size,
         }
     }
+    pub(super) fn versions(&self, index: &Index, id: &str) -> Result<Value, ApiError> {
+        use super::visibility::audio_id::{AudioId, Match as AudioMatch, match_audio};
+        use data::playlist_versions::Song as Name;
+        let local = index.lookup(id).ok();
+        let seed = local
+            .map(|i| index.row(i))
+            .or_else(|| self.row_by_id(id))
+            .ok_or_else(bad)?;
+        let (artist, title, _) =
+            Name::from_name(seed.artist.as_deref().unwrap_or_default(), &seed.title).identity();
+        let prep = local.map(|i| &index.library.tracks[i].preparation);
+        let audio = |p: &data::Preparation| {
+            p.extensions
+                .get("audio_id")
+                .and_then(|v| parse::<AudioId>(v.clone()).ok())
+        };
+        let fingerprint = prep.and_then(audio);
+        let hash = prep.and_then(|p| p.extensions.get("audio_hash")?.as_u64());
+        let mut results = vec![];
+        for i in 0..index.library.tracks.len() + self.tracks.len() {
+            let remote = i.checked_sub(index.library.tracks.len());
+            let (name, singer) = if let Some(j) = remote {
+                let t = &self.tracks[j];
+                (t.title.as_str(), t.artist.clone().unwrap_or_default())
+            } else {
+                let t = &index.library.tracks[i];
+                (t.title.as_str(), search::track_columns::cell(t, "artist"))
+            };
+            let matched = if let (None, Some(fp)) = (remote, fingerprint.as_ref()) {
+                let p = &index.library.tracks[i].preparation;
+                if hash
+                    .zip(p.extensions.get("audio_hash").and_then(Value::as_u64))
+                    .is_some_and(|(a, b)| (a ^ b).count_ones() > 16)
+                {
+                    AudioMatch::None
+                } else {
+                    audio(p).map_or(AudioMatch::None, |candidate| match_audio(fp, &candidate))
+                }
+            } else {
+                AudioMatch::None
+            };
+            let (a, t, _) = Name::from_name(&singer, name).identity();
+            let same_name = !artist.is_empty() && !title.is_empty() && artist == a && title == t;
+            if !same_name && matched == AudioMatch::None {
+                continue;
+            }
+            let row = remote.map_or_else(|| index.row(i), |j| self.row(j));
+            if row.id == id {
+                continue;
+            }
+            let reason = match matched {
+                AudioMatch::Version => "Possible duplicate · audio match",
+                AudioMatch::Recording => "Same recording · different version",
+                AudioMatch::None => "Similar title and artist",
+            };
+            results.push(json!({"song":row,"reason":reason,"audio":matched!=AudioMatch::None}));
+        }
+        results.sort_by_key(|r| r["audio"] != true);
+        Ok(json!(results))
+    }
     pub(super) fn row_by_id(&self, id: &str) -> Option<SongRow> {
         self.ids.get(id).map(|&i| self.row(i))
     }

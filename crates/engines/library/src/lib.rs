@@ -651,6 +651,14 @@ impl LibraryEngine {
         {
             return self.sort_step(ctx, &p).await;
         }
+        if req.method == "possible_duplicates" && matches!(req.origin, Origin::LocalUi) {
+            return Ok(organize::duplicates(&self.index));
+        }
+        if req.method == "song_versions" && matches!(req.origin, Origin::LocalUi) {
+            return self
+                .paired
+                .versions(&self.index, p["id"].as_str().ok_or_else(bad)?);
+        }
         if req.method == "organize_status" && matches!(req.origin, Origin::LocalUi) {
             let sort = self.sort_status.as_ref().map(|rx| rx.borrow().clone());
             return Ok(json!({"sort":sort,"stats":self.stats(),"auto_sorted":self.auto_sorted}));
@@ -1670,6 +1678,8 @@ impl Engine for LibraryEngine {
                 "dj_conflicts",
                 "dj_resolve",
                 "dj_import_undo",
+                "possible_duplicates",
+                "song_versions",
                 "organize_status",
                 "organize_run",
                 "organize_step",

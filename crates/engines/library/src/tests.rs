@@ -2769,3 +2769,43 @@ async fn source_relinks_only_unique_provider_ids() {
     engine.index.locations.push(serde_json::from_value(json!({"folder":root,"root":root,"id":"another","relative":"duplicate_Lt2wjJlP2N4.wav","size":1})).unwrap());
     assert!(engine.source_relinks(&rows).unwrap()["old"].is_null());
 }
+
+#[tokio::test]
+async fn song_versions_separate_sound_and_title() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("music");
+    fs::create_dir(&root).unwrap();
+    for i in 0..4 {
+        fs::write(root.join(format!("test{i}.wav")), tone(300. + i as f64)).unwrap();
+    }
+    let c =
+        Arc::new(FakeCore::default()).ctx("library".parse().unwrap(), dir.path().join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    let mut words = vec![1, 0, 0, 200];
+    words.resize(79, 0);
+    for (i, t) in e.index.library.tracks.iter_mut().enumerate() {
+        t.title = ["Signal", "Other name", "Signal (Live)", "Signal"][i].into();
+        t.preparation.extensions.insert(
+            "artist".into(),
+            json!(if i == 3 { "Other" } else { "Band" }),
+        );
+        if i < 2 {
+            t.preparation.extensions.insert(
+                "audio_id".into(),
+                json!({"fp":URL_SAFE_NO_PAD.encode(&words),"duration_ms":30000,"algo":2}),
+            );
+        }
+    }
+    let id = e.index.locations[0].id.clone();
+    let result = call(&mut e, &c, "song_versions", json!({"id":id})).await;
+    assert_eq!(result.as_array().unwrap().len(), 2);
+    assert_eq!(result[0]["audio"], true);
+    assert_eq!(result[1]["audio"], false);
+    let review = call(&mut e, &c, "possible_duplicates", json!({})).await;
+    assert_eq!(review["pairs"].as_array().unwrap().len(), 1);
+    assert_eq!(review["checked"], 2);
+}
