@@ -593,24 +593,23 @@ impl DjAi {
                 if immediate {
                     t.at_seconds = 0.;
                 }
-                if state[self.incoming()]["song"] != t.song {
-                    if let Err(error) =
+                if state[self.incoming()]["song"] != t.song
+                    && let Err(error) =
                         dj(ctx, "load", json!({"deck":self.incoming(),"song":t.song})).await
+                {
+                    // One unusable playlist file must not stop a healthy playing deck.
+                    // Preserve guest requests, permission failures and transient retries.
+                    if t.request.is_some()
+                        || !matches!(error.code, ErrorCode::NotFound | ErrorCode::Failed)
                     {
-                        // One unusable playlist file must not stop a healthy playing deck.
-                        // Preserve guest requests, permission failures and transient retries.
-                        if t.request.is_some()
-                            || !matches!(error.code, ErrorCode::NotFound | ErrorCode::Failed)
-                        {
-                            return Err(error);
-                        }
-                        let before = self.remaining.len();
-                        self.remaining.retain(|id| id != &t.song);
-                        if self.remaining.len() == before {
-                            return Err(error);
-                        }
-                        continue;
+                        return Err(error);
                     }
+                    let before = self.remaining.len();
+                    self.remaining.retain(|id| id != &t.song);
+                    if self.remaining.len() == before {
+                        return Err(error);
+                    }
+                    continue;
                 }
                 if let Some(scope) = &self.scope {
                     check_scope(ctx, scope).await?;

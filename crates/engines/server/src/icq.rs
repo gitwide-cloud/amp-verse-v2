@@ -89,10 +89,7 @@ pub(super) async fn dispatch(
         "request" | "accept" | "decline" | "approve" | "contacts" | "send" | "history"
         | "offer" | "respond" | "upload" | "download" | "received" | "folder" | "integrations"
         | "albums" | "album_add" | "album_remove" | "shares" | "forum"
-            if enabled =>
-        {
-            ()
-        }
+            if enabled => {}
         _ => return Err(denied()),
     }
     let roster = ok(ctx

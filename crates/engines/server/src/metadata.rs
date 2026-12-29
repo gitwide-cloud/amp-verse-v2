@@ -669,21 +669,20 @@ impl Server {
         };
         if background {
             let ctx = notify;
-            if !self.catalog_sync.mirror.pulls.contains_key(&name) {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.catalog_sync.mirror.pulls.entry(name)
+            {
                 let old = cached.clone();
-                self.catalog_sync.mirror.pulls.insert(
-                    name,
-                    tokio::spawn(async move {
-                        match pull.await {
-                            Ok(rows) if old.as_ref() == Some(&rows) => (),
-                            Ok(_) => ctx.announce("server.summary_changed", json!({})),
-                            Err(e) => ctx.announce(
-                                "server.summary_changed",
-                                json!({"error":e.message,"denied":e.code==ErrorCode::Denied}),
-                            ),
-                        }
-                    }),
-                );
+                entry.insert(tokio::spawn(async move {
+                    match pull.await {
+                        Ok(rows) if old.as_ref() == Some(&rows) => (),
+                        Ok(_) => ctx.announce("server.summary_changed", json!({})),
+                        Err(e) => ctx.announce(
+                            "server.summary_changed",
+                            json!({"error":e.message,"denied":e.code==ErrorCode::Denied}),
+                        ),
+                    }
+                }));
             }
             return Ok(cached.unwrap_or_else(|| json!([])));
         }
