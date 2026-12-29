@@ -214,7 +214,9 @@ fn process<R: Read + Seek>(
                 || (package.id.as_str() == "lab"
                     && matches!(
                         name.as_str(),
-                        "bin/linux-x64/amp-narrator" | "bin/linux-x64/amp-separate"
+                        "bin/linux-x64/amp-narrator"
+                            | "bin/linux-x64/amp-separate"
+                            | "assets/whisper-cli"
                     ))
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -406,12 +408,28 @@ mod tests {
         for name in ["amp-narrator", "amp-separate", "kokoro.onnx"] {
             std::fs::write(dir.path().join("bin/linux-x64").join(name), b"fixture").unwrap();
         }
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+            std::fs::write(dir.path().join("assets/whisper-cli"), b"fixture").unwrap();
+        }
         crate::pack::pack_catalog(dir.path(), &artifact, "lab").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let (_, unpacked) =
                 stage_file(File::open(&artifact).unwrap(), profile.path(), Some("lab")).unwrap();
+            assert_eq!(
+                unpacked
+                    .path()
+                    .join("assets/whisper-cli")
+                    .metadata()
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
             let mode = |name: &str| {
                 unpacked
                     .path()
