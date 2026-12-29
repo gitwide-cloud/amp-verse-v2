@@ -6,7 +6,7 @@
     | { type: 'Number', field: string, min: number, max: number }
     | { type: 'Text', field: string, terms: string, exact: boolean }
     | { type: 'Flag', field: string, value: boolean }
-  type StationKind = 'genre' | 'artist' | 'mood' | 'energy' | 'similar' | 'discovery' | 'custom'
+  type StationKind = 'sonic' | 'genre' | 'artist' | 'mood' | 'energy' | 'similar' | 'discovery' | 'custom'
   type Mood = 'calm' | 'upbeat' | 'intense' | 'mellow'
   interface Station { kind: StationKind, sources: Source[], seed?: string, terms?: string, mood?: Mood, sort: Sort, start: Start }
   export interface Smart { name: string, source: Source, filters: Filter[], sort: Sort, start: Start, station?: Station }
@@ -19,7 +19,7 @@
   import { songInfos, type SongLabel } from '../lib/songs'
 
   const presets: [StationKind, string][] = [
-    ['genre', 'Genre'], ['artist', 'Artist'], ['mood', 'Mood'], ['energy', 'Energy'],
+    ['sonic', 'Genius Sonic'], ['genre', 'Genre'], ['artist', 'Artist'], ['mood', 'Mood'], ['energy', 'Energy'],
     ['similar', 'Similar-sounding music'], ['discovery', 'Personal discovery'], ['custom', 'Custom rules'],
   ]
   type List = { id: string, name: string, smart: boolean, kind?: string }
@@ -79,7 +79,7 @@
     const preset = value.station
     if (preset) { value.sort = preset.sort; value.start = preset.start }
     s = value
-    kind = preset?.kind ?? 'custom'
+    kind = preset?.kind ?? (editId ? 'custom' : 'sonic')
     sources = preset?.sources.length ? preset.sources : [value.source]
     terms = preset?.terms ?? ''
     mood = preset?.mood ?? 'calm'
@@ -105,7 +105,7 @@
   $effect(() => {
     const query = seedQuery.trim()
     matches = []
-    if (!open || kind !== 'similar' || !query) return
+    if (!open || (kind !== 'similar' && kind !== 'sonic') || !query) return
     let active = true
     const timer = setTimeout(async () => {
       try {
@@ -124,7 +124,7 @@
       kind, sources: $state.snapshot(sources), sort: s.sort, start: $state.snapshot(s.start),
       ...(needsTerms ? { terms: terms.trim() } : {}),
       ...(kind === 'mood' ? { mood } : {}),
-      ...(kind === 'similar' ? { seed } : {}),
+      ...((kind === 'similar' || kind === 'sonic') && seed ? { seed } : {}),
     }
     return { source: station.sources[0], filters: $state.snapshot(s.filters), sort: s.sort, start: station.start, station }
   }
@@ -201,8 +201,12 @@
         <option value="calm">Calm</option><option value="upbeat">Upbeat</option>
         <option value="intense">Intense</option><option value="mellow">Mellow</option>
       </select>
-    {:else if kind === 'similar'}
-      <label class="amp-help" for="station-song">{seed ? 'Similar to ' + (seedLabel || 'selected song') : 'Choose a song from your library'}</label>
+    {:else if kind === 'similar' || kind === 'sonic'}
+      {#if kind === 'sonic'}
+        <p class="amp-help">Auto builds a fresh mix from your sources and filters using sound analysis. Choose a starting sound or let Sonic decide.</p>
+        {#if seed}<button class="amp-btn small" onclick={() => { seed = ''; seedLabel = ''; seedQuery = '' }}>Clear seed</button>{/if}
+      {/if}
+      <label class="amp-help" for="station-song">{seed ? 'Similar to ' + (seedLabel || 'selected song') : kind === 'sonic' ? 'Starting sound (optional)' : 'Choose a song from your library'}</label>
       <input id="station-song" class="amp-field" placeholder="Search titles and artists" bind:value={seedQuery} />
       {#each matches as song (song.id)}
         <button class="amp-btn small" onclick={() => { seed = song.id; seedLabel = song.title; seedQuery = '' }}>{song.title} · {song.artist ?? 'Unknown artist'}</button>
@@ -261,7 +265,7 @@
 
     <span class="amp-label">3 · Sort</span>
     <select class="amp-field" aria-label="Sort" bind:value={s.sort}>
-      {#each SORTS as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
+      {#each SORTS as o (o.id)}<option value={o.id}>{kind === 'sonic' && o.id === 'Auto' ? 'Auto (Genius Sonic)' : o.name}</option>{/each}
     </select>
 
 

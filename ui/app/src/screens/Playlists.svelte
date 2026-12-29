@@ -303,8 +303,8 @@
       catch (e) { if (/unknown|method/i.test((e as Error).message)) throw new Error('Crates come with the next Playlists update.'); throw e }
     })
   }
-  const generated = $derived(details?.generated_at != null)
-  const hasSources = $derived(!!(details?.crate?.entries.length || details?.source_folders?.length))
+  const generated = $derived.by(() => details?.generated_at != null)
+  const hasSources = $derived.by(() => !!(details?.crate?.entries.length || details?.source_folders?.length))
   let generating = $state(false)
   async function generateCrate() {
     if (!selected || !details?.crate || busy) return
