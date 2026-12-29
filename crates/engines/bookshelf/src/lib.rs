@@ -490,7 +490,7 @@ impl Bookshelf {
             .as_str()
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(bad)?;
-        if m == "set_position"
+        if matches!(m, "set_position" | "set_finished")
             && paired::mirror::contains(db, id)
             && !db
                 .query_row("SELECT EXISTS(SELECT 1 FROM books WHERE id=?)", [id], |r| {
@@ -498,6 +498,12 @@ impl Bookshelf {
                 })
                 .map_err(fail)?
         {
+            if m == "set_finished" {
+                let finished = p["finished"].as_bool().ok_or_else(bad)?;
+                self.paired
+                    .progress(db, c, &json!({"id":id,"finished":finished}))?;
+                return Ok(V::Null);
+            }
             self.paired.progress(db, c, &p)?;
             c.announce(
                 "bookshelf.progress",

@@ -75,6 +75,7 @@
   interface ShelfPage { name: string, books: ServerBook[], total?: number, next?: number | null, syncing?: boolean }
   let server = $state<ShelfPage | null>(null)
   let serverRequest = 0
+  let loadedSearch = ''
   let loadingMore = $state(false)
   let pollShelf: ReturnType<typeof setTimeout> | undefined
   function gridStatus() { return textOnly || showAll ? bstatus : 'any' }
@@ -110,10 +111,16 @@
         const seen = new Set(server.books.map(b => b.id))
         r.books = [...server.books, ...r.books.filter(b => !seen.has(b.id))]
       }
+      loadedSearch = previousSearch
       server = r
       serverState = r.syncing && !r.books.length ? 'loading' : 'ready'
     } catch (e) {
       if (request !== serverRequest || stopped) return
+      if (server && loadedSearch === previousSearch && e instanceof EngineError && e.code === 'timeout') {
+        serverState = 'ready'
+        note = 'Showing saved books. Refresh timed out.'
+        return
+      }
       server = null
       serverWhy = e instanceof Error && e.message ? e.message : ''
       if (e instanceof EngineError && e.code === 'denied' && serverWhy.includes('library.read')) {
@@ -315,8 +322,8 @@
     const q = query.trim().toLowerCase()
     return !q || [b.title, b.author, b.narrator, b.series].some(v => v?.toLowerCase().includes(q))
   }))
-  // Cards: single books, or one card per series (2+ books) when grouping is on and nothing is searched.
-  type Card = { kind: 'book', book: Book } | { kind: 'series', name: string, books: Book[] }
+  // Both shelves group volumes before pagination.
+  type Card<T extends Book = Book> = { kind: 'book', book: T } | { kind: 'series', name: string, books: T[] }
   const cards = $derived.by((): Card[] => {
     // A later volume may be the one in progress. Match before collapsing series.
     const list = ordered(filtered.filter(b => {
@@ -327,10 +334,19 @@
         default: return true
       }
     }))
-    if (!grouped || textOnly) return list.map(b => ({ kind: 'book', book: b }))
-    const groups = new Map<string, Book[]>()
-    for (const b of list) { const k = seriesOf(b); if (k) groups.set(k.toLowerCase(), [...(groups.get(k.toLowerCase()) ?? []), b]) }
-    const out: Card[] = []; const seen = new Set<string>()
+    return groupBooks(list, grouped && !textOnly)
+  })
+  function groupBooks<T extends Book>(list: T[], enabled: boolean): Card<T>[] {
+    if (!enabled) return list.map(b => ({ kind: 'book', book: b }))
+    const groups = new Map<string, T[]>()
+    for (const b of list) {
+      const key = seriesOf(b)?.toLowerCase()
+      if (!key) continue
+      const volumes = groups.get(key)
+      if (volumes) volumes.push(b)
+      else groups.set(key, [b])
+    }
+    const out: Card<T>[] = []; const seen = new Set<string>()
     for (const b of list) {
       const k = seriesOf(b)?.toLowerCase()
       const g = k ? groups.get(k)! : null
@@ -339,7 +355,7 @@
       seen.add(k!); out.push({ kind: 'series', name: seriesOf(g[0])!, books: [...g].sort(inSeries) })
     }
     return out
-  })
+  }
   const seriesBooks = $derived(openSeries ? ordered(catalog).filter(b => seriesOf(b)?.toLowerCase() === openSeries!.toLowerCase()).sort(inSeries) : [])
   // Filter, sort and group the complete catalog before mounting a window of cards.
   const PAGE = 80
@@ -360,13 +376,25 @@
     visible = PAGE
   })
   $effect(() => {
-    query; filter; sort
+    query; filter; sort; grouped
+    serverSeries = ''
     serverVisible = PAGE
   })
   const isNewVolume = (b: Book) => !b.finished && !b.last_played && !b.position
   const seriesCards = $derived(new Map(cards.flatMap(c => c.kind === 'series' ? [[c.books[0].id, c] as const] : [])))
-  const serverShown = $derived(ordered(serverNew.filter(b => filter === 'all' || (filter === 'finished' ? b.finished : b.kind === filter))
+  const serverList = $derived(ordered(serverNew.filter(b => filter === 'all' || (filter === 'finished' ? b.finished : b.kind === filter))
     .filter(b => !query.trim() || [b.title, b.author, b.narrator, b.series].some(v => v?.toLowerCase().includes(query.trim().toLowerCase())))))
+  const serverCards = $derived(groupBooks(serverList, grouped))
+  let serverSeries = $state('')
+  const selectedSeries = $derived(serverCards.find(c => c.kind === 'series' && c.name === serverSeries))
+  const serverShown = $derived(selectedSeries?.kind === 'series'
+    ? selectedSeries.books.map(book => ({ kind: 'book' as const, book }))
+    : serverCards)
+  function showVolumes(name: string) {
+    serverOpen = true
+    serverSeries = name
+    serverVisible = PAGE
+  }
   const reading = $derived(catalog.filter(b => !b.finished && at(b) > 0 && !b.locked).sort((a, b) => (b.last_played ?? 0) - (a.last_played ?? 0)).slice(0, 6))
   $effect(() => {
     const q = query.trim()
@@ -515,9 +543,18 @@
     try { await call('bookshelf', 'set', { id: book.id, ...edit, author: edit.author || null, narrator: edit.narrator || null, series: edit.series || null }); dialog = null; void openBook(book.id) }
     catch (e) { note = (e as Error).message; dialog = null }
   }
-  async function setFinished(v: boolean) {
-    if (!book) return
-    try { await call('bookshelf', 'set_finished', { id: book.id, finished: v }); void load() } catch (e) { note = (e as Error).message }
+  let marking = $state('')
+  async function setFinished(finished: boolean, target = book) {
+    if (!target || marking) return
+    const id = target.id
+    marking = id
+    note = ''
+    try {
+      await call('bookshelf', 'set_finished', { id, finished })
+      books = books.map(b => b.id === id ? {...b, finished} : b)
+      setOffline(id, {finished})
+    } catch (e) { note = (e as Error).message }
+    finally { marking = '' }
   }
   async function remove() {
     if (!book) return
@@ -680,11 +717,16 @@
         {#if openSeries}<button class="amp-btn small" onclick={() => openSeries = null}>Back to Continue listening</button>{/if}
         <div class="row">
           {#each (openSeries ? seriesBooks : reading) as b (b.id)}
+            <div class:volume={openSeries != null} class="entry">
             <button class="cont" disabled={b.locked} onclick={() => openSeries ? selectBook(b) : resumeFromShelf(b)}>
               <span class="cover sm" style:background={coverBackground(b)}>{b.cover ? '' : b.title}</span>
               <span class="t"><b>{b.title}</b>{#if openSeries && isNewVolume(b)}<strong class="amp-label">NEW</strong>{/if}<span>{b.author ?? ''}</span><span class="bar"><span style:width="{pct(b)}%"></span></span>{#if b.duration}<span>{hours(left(b))} left</span>{/if}{#if b.last_device}<span class="where">Last played on {b.last_device}{b.last_played ? ` · ${ago(b.last_played)}` : ''}</span>{/if}</span>
               <span class="cplay" aria-hidden="true">▶</span>
             </button>
+            {#if openSeries && !b.locked}
+              <button class="amp-btn small" disabled={!!marking} aria-pressed={b.finished} onclick={() => setFinished(!b.finished, b)}>{marking === b.id ? 'Saving…' : b.finished ? '✓ Finished · Undo' : 'Mark finished'}</button>
+            {/if}
+            </div>
           {/each}
         </div>
       </section>
@@ -694,36 +736,54 @@
         <div class="strip">
           <span class="sname"><b id="srv-h">On {server.name}</b><span>Not on this device yet · stream or download</span></span>
           <span class="ssep" aria-hidden="true"></span>
-          {#each serverNew.slice(0, 2) as b (b.id)}
-            <div class="sitem">
-              <span class="scov" style:background={coverBackground(b)}></span>
-              <span class="st"><b>{b.title}</b><span>{b.author ?? KIND_NAME[b.kind]}{b.size ? ` · ${mb(b.size)}` : ''}</span></span>
-              <Share kind="book" id={b.id} title={b.title} />
-              <button class="sbtn" aria-label="Stream {b.title}" onclick={() => streamBook(b)}>▶</button>
-              <button class="sbtn" aria-label="Download {b.title}" disabled={b.offline === 'downloading' || b.offline === 'done'} onclick={() => download(b)}>{b.offline === 'done' ? '✓' : '↓'}</button>
-            </div>
+          {#each (serverOpen ? [] : serverCards.slice(0, 2)) as card}
+            {#if card.kind === 'series'}
+              <button class="amp-btn small series-preview" onclick={() => showVolumes(card.name)}>{card.name} · {card.books.length} volumes</button>
+            {:else}
+              {@const b = card.book}
+              <div class="sitem">
+                <span class="scov" style:background={coverBackground(b)}></span>
+                <span class="st"><b>{b.title}</b><span>{b.author ?? KIND_NAME[b.kind]}{b.size ? ` · ${mb(b.size)}` : ''}</span></span>
+                <Share kind="book" id={b.id} title={b.title} />
+                <button class="sbtn" aria-label="Stream {b.title}" onclick={() => streamBook(b)}>▶</button>
+                <button class="sbtn" aria-label="Download {b.title}" disabled={b.offline === 'downloading' || b.offline === 'done'} onclick={() => download(b)}>{b.offline === 'done' ? '✓' : '↓'}</button>
+              </div>
+            {/if}
           {/each}
-          <button class="link sall" aria-expanded={serverOpen} onclick={() => (serverOpen = !serverOpen)}>{serverOpen ? 'Hide' : `See all ${(server.total ?? serverNew.length).toLocaleString()} ›`}</button>
-          {#if serverNew.some(b => b.offline === 'none' || b.offline === 'failed') && serverOpen}<button class="amp-btn small" onclick={downloadAll}>Download all</button>{/if}
+          <button class="link sall" aria-expanded={serverOpen} onclick={() => { serverOpen = !serverOpen; serverSeries = '' }}>{serverOpen ? 'Hide' : `See all ${(server.total ?? serverNew.length).toLocaleString()} ›`}</button>
+          {#if serverNew.some(b => b.offline === 'none' || b.offline === 'failed') && serverOpen && !selectedSeries}<button class="amp-btn small" onclick={downloadAll}>Download all</button>{/if}
         </div>
         {#if serverOpen}
+        {#if selectedSeries}<button class="amp-btn small" onclick={() => showVolumes('')}>‹ All server books</button> <b>{serverSeries}</b>{/if}
         <ul class="grid" aria-label="Books on {server.name}">
-          {#each serverShown.slice(0, serverVisible) as b (b.id)}
-            <li class="sb">
-              <button class="book" onclick={() => streamBook(b)} title="Stream {b.title}">
-                <span class="cover" style:background={coverBackground(b)}>{b.cover ? '' : b.title}</span>
-                <b class="name">{b.title}</b>
-                <span class="by">{b.author ?? KIND_NAME[b.kind]}{b.size ? ` · ${mb(b.size)}` : ''}</span>
-              </button>
-              {#if b.offline === 'downloading'}
-                <span class="bar"><span style:width="{b.size && b.got ? (b.got / b.size) * 100 : 2}%"></span></span>
-                <span class="tx running">Downloading{b.size && b.got ? ` ${Math.floor((b.got / b.size) * 100)}%` : '…'}</span>
-              {:else if b.offline === 'done'}
-                <span class="tx">On this device</span>
-              {:else}
-                <button class="amp-btn small" onclick={() => download(b)}>{b.offline === 'failed' ? 'Try download again' : 'Download'}</button>
-              {/if}
-            </li>
+          {#each serverShown.slice(0, serverVisible) as card (card.kind === 'series' ? 'series:' + card.name : card.book.id)}
+            {#if card.kind === 'series'}
+              <li class="sb">
+                <button class="book" onclick={() => showVolumes(card.name)} title={card.name}>
+                  <span class="cover" style:background={coverBackground(card.books[0])}>{card.books[0].cover ? '' : card.name}</span>
+                  <b class="name">{card.name}</b>
+                  <span class="by">{card.books.length} volumes ›</span>
+                </button>
+              </li>
+            {:else}
+              {@const b = card.book}
+              <li class="sb">
+                <button class="book" onclick={() => streamBook(b)} title="Stream {b.title}">
+                  <span class="cover" style:background={coverBackground(b)}>{b.cover ? '' : b.title}</span>
+                  <b class="name">{b.title}</b>
+                  <span class="by">{b.author ?? KIND_NAME[b.kind]}{b.size ? ` · ${mb(b.size)}` : ''}</span>
+                </button>
+                <Share kind="book" id={b.id} title={b.title} />
+                {#if b.offline === 'downloading'}
+                  <span class="bar"><span style:width="{b.size && b.got ? (b.got / b.size) * 100 : 2}%"></span></span>
+                  <span class="tx running">Downloading{b.size && b.got ? ` ${Math.floor((b.got / b.size) * 100)}%` : '…'}</span>
+                {:else if b.offline === 'done'}
+                  <span class="tx">On this device</span>
+                {:else}
+                  <button class="amp-btn small" onclick={() => download(b)}>{b.offline === 'failed' ? 'Try download again' : 'Download'}</button>
+                {/if}
+              </li>
+            {/if}
           {/each}
         </ul>
         {/if}
@@ -909,6 +969,8 @@
 </Dialog>
 
 <style>
+  .entry { display: contents; }
+  .entry.volume { display: flex; flex-direction: column; min-width: 0; }
   .text-books { min-width: 0; width: 100%; box-sizing: border-box; padding: 12px; }
   .text-books ul { list-style: none; padding: 0; margin: 0; }
   .text-books li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--amp-line); }
@@ -951,6 +1013,7 @@
   .st b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sbtn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--amp-border); background: transparent; color: var(--amp-text); cursor: pointer; }
   .cont .where { font-size: 11px; color: var(--amp-text-dim); }
+  .series-preview { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .sall { margin-left: auto; color: var(--amp-accent); font-weight: 700; }
   .cont { flex: 1 0 calc((100% - 20px) / 3); min-width: min(290px, 100%); scroll-snap-align: start; display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; color: var(--amp-text); text-align: left; cursor: pointer; font: inherit; }
   .cont .cover.sm { flex: none; width: 30%; max-width: 112px; }
@@ -1091,7 +1154,7 @@
     .sitem .st { flex: 1; max-width: none; }
     .ssep { display: none; }
     .sbtn { width: 44px; height: 44px; }
-    .shelf:has(.allopen) > .top, .wood.allopen ~ .wood, .wood.allopen ~ .srv,
+    .shelf:has(.allopen) > .top, .wood.allopen ~ .wood:not([aria-label="Volumes"]), .wood.allopen ~ .srv,
     .allopen > .shelfhead, .allopen > .chips.kinds, .allopen > .lip, .allopen > .allbtn,
     .allopen > :global(.shelfrow) { display: none; }
     .allhead { display: flex; align-items: center; gap: 6px; }

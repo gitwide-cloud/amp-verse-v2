@@ -891,8 +891,26 @@ impl Client {
                 json!(marks),
                 data["book"]["finished"] == true,
             )
-        } else {
+        } else if p.get("position").is_some() {
             (p["position"].clone(), V::Null, false)
+        } else {
+            let raw: String = db
+                .query_row("SELECT data FROM shelf_mirror WHERE id=?", [key], |r| {
+                    r.get(0)
+                })
+                .map_err(fail)?;
+            let row: V = serde_json::from_str(&raw).map_err(fail)?;
+            let state = read_state(db, &source, key)?;
+            let previous = if state["owner"] == row["owner"] && state["pending"].is_object() {
+                &state["pending"]
+            } else {
+                &row
+            };
+            (
+                json!(previous["position"].as_f64().unwrap_or_default()),
+                previous["marks"].clone(),
+                p["finished"] == true,
+            )
         };
         if position.as_f64().is_none() {
             return Err(bad());
@@ -1248,6 +1266,16 @@ mod tests {
             .call("set_position", json!({"id":key,"position":9.0}), &c)
             .unwrap();
         shelf.paired.tasks.join_next().await.unwrap().unwrap();
+        for finished in [true, false] {
+            shelf
+                .call("set_finished", json!({"id":key,"finished":finished}), &c)
+                .unwrap();
+            shelf.paired.tasks.join_next().await.unwrap().unwrap();
+            let page =
+                mirror::read(shelf.db.as_ref().unwrap(), &json!({"exclude_local":true})).unwrap();
+            assert_eq!(page["books"][0]["finished"], finished);
+            assert_eq!(page["books"][0]["position"], 9.);
+        }
         fake.offline
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let going = mirror::read(
