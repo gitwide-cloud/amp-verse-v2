@@ -57,8 +57,17 @@ async fn dj(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
     ask(ctx, "dj", method, p).await
 }
 fn source_scope(list: &Value, id: &str, kind: Option<&str>) -> Result<Option<String>> {
-    let actual = list["playlist"]["kind"].as_str().unwrap_or("playlist");
-    if !matches!(actual, "smart" | "crate" | "playlist") || kind.is_some_and(|k| k != actual) {
+    let playlist = &list["playlist"];
+    let actual = match playlist["kind"].as_str() {
+        None | Some("playlist") if playlist["smart"] == true => "smart",
+        value => value.unwrap_or("playlist"),
+    };
+    // Older shared-list menus used the transport kind ("playlist") for stations.
+    // Keep the verified smart scope even for those clients.
+    let legacy_station = actual == "smart" && playlist["owner"].is_string() && kind == Some("playlist");
+    if !matches!(actual, "smart" | "crate" | "playlist")
+        || (kind.is_some_and(|k| k != actual) && !legacy_station)
+    {
         return Err(bad());
     }
     Ok(list["dj_scope"]
@@ -372,7 +381,23 @@ impl DjAi {
         .await?;
         let scope = source_scope(&list, &p.playlist_id, p.source_type.as_deref())?;
         let mut songs: VecDeque<String> = parse(list["song_ids"].clone())?;
-        let mut first = songs.pop_front().ok_or_else(bad)?;
+        // Shuffle chooses the opening track only. Keep the station's ranking
+        // intact and reuse this same materialization when the user hits Start.
+        if list["station"]["start"]["type"] == "Shuffle" && songs.len() > 1 {
+            let offset = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .subsec_nanos() as usize
+                % songs.len();
+            songs.rotate_left(offset);
+        }
+        let mut first = songs.pop_front().ok_or_else(|| {
+            if list["playlist"]["kind"] == "smart" || list["playlist"]["smart"] == true {
+                ApiError::new(ErrorCode::NotFound, "No songs matched this station. Check its sources and filters.")
+            } else {
+                bad()
+            }
+        })?;
         if self.current.is_some() {
             self.end(ctx).await?;
         }

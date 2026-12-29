@@ -113,7 +113,7 @@
   async function sendDj(i: Item) {
     if (!open || busy) return
     busy = i.id
-    try { await dj.openAi(i.id, i.kind === 'crate' ? 'crate' : 'playlist', dj.prefs.style, { owner: open.id, name: i.name }) }
+    try { await dj.openAi(i.id, sourceKind(i), dj.prefs.style, { owner: open.id, name: i.name }) }
     catch (e) { say((e as Error).message) }
     finally { busy = null }
   }
@@ -142,12 +142,15 @@
         ? 'Update the server to delete linked stations.' : (e as Error).message)
     } finally { busy = null; deleting = null }
   }
+  function sourceKind(i: Item) {
+    return i.kind === 'crate' ? 'crate' : i.smart ? 'smart' : 'playlist'
+  }
   function sharedActions(i: Item) {
-    const kind = i.kind === 'crate' ? 'crate' : 'playlist'
-    const mix = canDj && i.can_copy === true && i.count !== 0
-    return listMenu(i.smart ? 'smart' : kind, {
+    const kind = sourceKind(i)
+    const mix = canDj && i.can_copy === true && (kind === 'smart' || i.count !== 0)
+    return listMenu(kind, {
       play: () => play(i),
-      dj: mix ? () => open && dj.openManual({ id: i.id, name: i.name, owner: open.id, smart: false, kind }) : undefined,
+      dj: mix ? () => open && dj.openManual({ id: i.id, name: i.name, owner: open.id, smart: kind === 'smart', kind }) : undefined,
       ai: mix ? () => sendDj(i) : undefined,
       copy: () => copy(i),
       remove: i.smart && !other && own && open?.id === own.id

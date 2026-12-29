@@ -16,7 +16,8 @@ export async function djSources() {
     for (const s of mirror.value) {
       if (seen.has(s.id)) continue
       seen.add(s.id)
-      lists.push({ ...s, smart: s.kind === 'smart', name: [s.name, s.device_name || s.owner_name].filter(Boolean).join(' · ') })
+      const kind = s.smart ? 'smart' : s.kind
+      lists.push({ ...s, kind, smart: kind === 'smart', name: [s.name, s.device_name || s.owner_name].filter(Boolean).join(' · ') })
     }
   }
   if (!lists.length && local.status === 'rejected') throw local.reason

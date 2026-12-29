@@ -609,3 +609,30 @@ async fn pinning_is_explicit_profile_scoped_and_reversible_mid_mix() {
     assert_eq!(ai.active.as_ref().unwrap()["id"], "a1");
     assert!(ai.pins.is_empty());
 }
+
+#[tokio::test]
+async fn station_handoff_prepares_local_and_linked_songs() {
+    for linked in [false, true] {
+        let (_dir, core, ctx) = setup();
+        let mut req = prepare();
+        req.params["source_type"] = json!("smart");
+        let mut list = json!({"playlist":{"kind":"smart"},"song_ids":["a1","b1"]});
+        if linked {
+            req.params["as_profile"] = json!("dad");
+            list["playlist"] = json!({"kind":"playlist","smart":true});
+            list["song_ids"] = json!(["server:abc:a1","server:abc:b1"]);
+        }
+        reply(&core, "playlists.get", list.clone());
+        reply(&core, "dj.state", json!({"manual":false,"a":{"song":list["song_ids"][0],"playing":false,"seconds":0.0,"duration":120.0},"b":{"playing":false}}));
+        let mut ai = DjAi::default();
+        let result = ai.run(&ctx, req).await.unwrap();
+        assert_eq!(result["ready"], true);
+        let calls = core.calls.lock().unwrap();
+        let load = calls.iter().find(|r| r.method == "load").unwrap();
+        assert_eq!(load.params["song"], list["song_ids"][0]);
+        if linked {
+            let get = calls.iter().find(|r| r.method == "get").unwrap();
+            assert_eq!(get.params["as_profile"], "dad");
+        }
+    }
+}

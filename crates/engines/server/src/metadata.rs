@@ -545,7 +545,13 @@ impl Server {
                         .flatten()
                         .find(|d| d["id"] == device)
                         .and_then(|d| d["name"].as_str());
-                    let mut row = json!({"id":share["id"],"owner":owner,"owner_name":profile["name"],"device":device,"name":share["name"],"kind":first["kind"],"total":total});
+                    // The share index uses playlist + smart before a station page is cached.
+                    let kind = if share["kind"] == "playlist" && share["smart"] == true {
+                        json!("smart")
+                    } else {
+                        first["kind"].clone()
+                    };
+                    let mut row = json!({"id":share["id"],"owner":owner,"owner_name":profile["name"],"device":device,"name":share["name"],"kind":kind,"total":total});
                     if let Some(name) = device_name {
                         row["device_name"] = json!(name);
                     }
@@ -911,6 +917,11 @@ mod tests {
         rows.remove(&page(200));
         publish(&ctx.data_dir(), "one", &rows).unwrap();
         assert!(client.run(&ctx, req(detail.clone())).await.is_err());
+        rows.remove(&page(0));
+        rows.get_mut(&json!(["shares", "u"]).to_string()).unwrap()[0]["smart"] = json!(true);
+        publish(&ctx.data_dir(), "one", &rows).unwrap();
+        let uncached = client.run(&ctx, req(json!({}))).await.unwrap();
+        assert_eq!(uncached[0]["kind"], "smart");
         rows.get_mut(&json!(["shares", "u"]).to_string()).unwrap()[0]["can_copy"] = json!(false);
         publish(&ctx.data_dir(), "one", &rows).unwrap();
         assert_eq!(client.run(&ctx, req(json!({}))).await.unwrap(), json!([]));

@@ -896,6 +896,12 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
         .unwrap();
     assert_eq!(shared["song_ids"], expected);
     assert_eq!(shared["playlist"]["name"], "Mix");
+    let page = json!({"device":"sender","id":"mix","source":"abc","kind":"smart","song_ids":["one",null,"two","one"],"total":4});
+    let original = fake.replies.lock().unwrap().insert("server.device_playlists".into(), Outcome::Ok(page)).unwrap();
+    let station = dispatch(Playlists::default(), dj_get(), &ctx).await.unwrap();
+    assert_eq!(station["playlist"]["kind"], "smart");
+    assert_eq!(station["song_ids"], expected);
+    fake.replies.lock().unwrap().insert("server.device_playlists".into(), original);
     assert!(
         !fake
             .calls

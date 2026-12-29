@@ -45,6 +45,8 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
     let mut title = Value::Null;
     let mut songs = Vec::new();
     let mut offset = 0;
+    // Shared stations are listed as playlists. Older servers identify them only on the page.
+    let mut station = item["smart"] == true;
     let mut previous = None;
     loop {
         let mut query = json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200,"mirrored":item["mirrored"]==true,"mirror_version":item["mirror_version"]});
@@ -80,7 +82,8 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
             .as_u64()
             .filter(|n| *n <= 100000)
             .ok_or_else(failed)?;
-        let stamp = (total, page["source"].clone(), page["revision"].clone());
+        station |= page["kind"] == "smart" || page["smart"] == true;
+        let stamp = (total, page["source"].clone(), page["revision"].clone(), page["kind"].clone());
         if page["device"] != device
             || page["id"] != id
             || previous.as_ref().is_some_and(|s| *s != stamp)
@@ -123,7 +126,12 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
         ));
     }
     if req.method == "get" {
-        return Ok(json!({"playlist":item, "song_ids":songs}));
+        let mut playlist = item.clone();
+        if station && playlist["kind"] == "playlist" {
+            playlist["kind"] = json!("smart");
+            playlist["smart"] = json!(true);
+        }
+        return Ok(json!({"playlist":playlist, "song_ids":songs}));
     }
     if copy {
         return crates::copy_shared(
