@@ -98,6 +98,10 @@ impl Engine for Proxy {
                     spec.allowed = vec![OriginKind::Engine];
                     return spec;
                 }
+                if p.id.as_str() == "lab" && export.name == "song_lyrics" {
+                    spec.allowed = vec![OriginKind::Engine];
+                    return spec;
+                }
                 if !export.callers.is_empty() {
                     spec.allowed.push(OriginKind::Engine);
                     if p.id.as_str() == "bookshelf"
@@ -176,6 +180,15 @@ impl Engine for Proxy {
                 return Outcome::error(ErrorCode::Denied, "Only Server can sync sources.");
             }
             req.method = format!("internal.{}", req.method);
+        }
+        if self.package.id.as_str() == "lab" && req.method == "song_lyrics" {
+            if !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "deep") {
+                return Outcome::error(
+                    ErrorCode::Denied,
+                    "Only Deep can request lyric recognition.",
+                );
+            }
+            req.method = "internal.song_lyrics".into();
         }
         if self.package.id.as_str() == "bookshelf" && req.method == "advisory_candidates" {
             if !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "server") {
@@ -672,6 +685,73 @@ async fn podcast_handoff_requires_both_identity_and_live_grant() {
         matches!(call(from(&shelf)).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
     );
     assert!(rx.try_recv().is_err());
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn lyric_worker_allows_only_deep_through_packaged_lab() {
+    let tmp = tempfile::tempdir().unwrap();
+    let core = Core::new(tmp.path().to_owned()).unwrap();
+    let (tx, mut rx) = mpsc::channel(1);
+    let package: Package =
+        serde_json::from_str(include_str!("../../../../addons/lab/addon.json")).unwrap();
+    let access = AddonAccess {
+        uses: package
+            .uses
+            .iter()
+            .map(|(id, r)| (id.clone(), r.parse().unwrap()))
+            .collect(),
+        requested: package.permissions.iter().map(|r| r.name.clone()).collect(),
+        grants: Default::default(),
+    };
+    core.install_addon(
+        Box::new(Proxy {
+            package,
+            calls: tx,
+            shutdown: None,
+            done: oneshot::channel().1,
+        }),
+        access,
+    )
+    .await
+    .unwrap();
+    let call = |origin| {
+        core.request(
+            Request {
+                id: 1,
+                engine: "lab".parse().unwrap(),
+                method: "song_lyrics".into(),
+                params: serde_json::json!({"id":"s","path":"song.mp3"}),
+                origin: Origin::LocalUi,
+            },
+            origin,
+        )
+    };
+    for sender in [
+        Origin::LocalUi,
+        Origin::Engine {
+            engine: "library".parse().unwrap(),
+        },
+    ] {
+        assert!(
+            matches!(call(sender).await.outcome,Outcome::Error(e) if e.code==ErrorCode::Denied)
+        );
+    }
+    let reply = async {
+        let (r, tx) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.method, "internal.song_lyrics");
+        tx.send(Outcome::Ok(Value::Null)).unwrap();
+    };
+    let (r, _) = tokio::join!(
+        call(Origin::Engine {
+            engine: "deep".parse().unwrap()
+        }),
+        reply
+    );
+    assert_eq!(r.outcome, Outcome::Ok(Value::Null));
     core.stop().await;
 }
 

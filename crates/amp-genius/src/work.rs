@@ -50,12 +50,14 @@ pub async fn identify(
 async fn run(
     ctx: &Ctx,
     role: Role,
-    id: &str,
-    stage: &str,
+    job: &wire::Job,
     input: Option<PathBuf>,
     weights: [f64; 4],
     fields: Value,
 ) -> Result<Value> {
+    let id = job.id.as_str();
+    let stage = job.stage.as_str();
+    let scan_lyrics = !matches!(job.priority, Priority::Deck) && input.is_none();
     let song = if input.is_some() {
         Value::Null
     } else {
@@ -143,7 +145,7 @@ async fn run(
             ctx,
             "deep",
             "analyze",
-            json!({"id":id,"priors":priors,"weights":weights,"quick":quick,"input":input}),
+            json!({"id":id,"priors":priors,"weights":weights,"quick":quick,"input":input,"scan_lyrics":scan_lyrics}),
         )
         .await?;
         if v["pending"] != true {
@@ -231,18 +233,18 @@ impl Genius {
             return;
         };
         self.jobs.rotate_left(pos);
-        let id = self.jobs[0].id.clone();
-        let stage = self.jobs[0].stage.clone();
+        let job = self.jobs[0].clone();
+        let id = job.id.as_str();
+        let stage = job.stage.as_str();
         self.serial += 1;
         let serial = self.serial;
         let role = self.role;
-        let path = self.input_path(&id);
+        let path = self.input_path(id);
         let ctx = ctx.clone();
         if role == Role::Phone {
-            let job = self.jobs[0].clone();
             self.phone_progress = Default::default();
             let progress = self.phone_progress.clone();
-            let upload = self.phone_uploads.contains(&id);
+            let upload = self.phone_uploads.contains(id);
             let done = self.phone_done;
             let total = done + self.jobs.len();
             self.task = Some(tokio::spawn(async move {
@@ -260,7 +262,7 @@ impl Genius {
                 if stage == "quick" {
                     json!(serial)
                 } else {
-                    db.read(&id)?
+                    db.read(id)?
                 },
             ))
         });
@@ -269,13 +271,13 @@ impl Genius {
                 tokio::time::sleep_until(due).await;
             }
             let result = match input {
-                Ok((weights, fields)) => run(&ctx, role, &id, &stage, path, weights, fields).await,
+                Ok((weights, fields)) => run(&ctx, role, &job, path, weights, fields).await,
                 Err(e) => Err(e),
             };
             let code = result.as_ref().err().map(|e| e.code);
             let message = result.as_ref().err().map(|e| reason(e.code, &e.message).1);
             let data = result.ok();
-            let stage = if stage == "quick" {
+            let stage = if job.stage == "quick" {
                 "identified"
             } else {
                 "deep"

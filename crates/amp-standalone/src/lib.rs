@@ -247,6 +247,9 @@ async fn exchange(
            let origin = if id=="podcasts" && r.method=="internal.transcript_ready" {
                r.method=podcast_cues::METHOD.into();
                Origin::Engine {engine:"bookshelf".parse().map_err(|_|invalid())?}
+           } else if id=="lab" && r.method=="internal.song_lyrics" {
+               r.method="song_lyrics".into();
+               Origin::Engine{engine:"deep".parse().map_err(|_|invalid())?}
            } else if (id=="downloader" && matches!(r.method.as_str(),"internal.sync_sources"|"internal.export_sources"))
                || (id=="bookshelf" && r.method=="internal.advisory_candidates") {
                r.method=r.method["internal.".len()..].to_owned();

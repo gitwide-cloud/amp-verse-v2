@@ -20,7 +20,7 @@ This interface accepts prepared data. It does not run speech recognition. The en
 
 The transcribe method takes a book id. It returns a job id. Use jobs, job and cancel to inspect or cancel work. The job event reports progress in source seconds. Four-minute checkpoints let an interrupted run continue. Removing a book removes its jobs. Temporary audio stays inside the private profile.
 
-A transcription-enabled build needs the verified whisper.cpp executable in assets/whisper-cli (whisper-cli.exe on Windows) and approved model weights in the engine data directory under models/ggml-<model>.bin. The model setting accepts base.en, small.en, medium and large-v3-turbo. Current packages do not include the executable or download weights. Missing components return not_installed before queuing. Android excludes this worker.
+A transcription-enabled build needs the verified whisper.cpp executable in assets/whisper-cli (whisper-cli.exe on Windows) and approved model weights in the engine data directory under models/ggml-<model>.bin. The model setting accepts base.en, small.en, medium and large-v3-turbo. Bookshelf can also use the verified speech worker and base.en model shipped by an enabled Lab add-on. Restart Bookshelf after installing or updating Lab. Existing local worker and model overrides take precedence. Missing components return not_installed before queuing. Android excludes this worker.
 
 ## Skipped books
 

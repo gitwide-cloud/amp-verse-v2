@@ -27,6 +27,7 @@
     {"name":"stems_status","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"stems_cancel","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"tts_voices","params":{"type":"object"},"reply":{},"callers":[]},
+    {"name":"song_lyrics","params":{"type":"object","properties":{"id":{"type":"string"},"path":{"type":"string"},"cancel":{"type":"boolean"}},"required":["id","path"]},"reply":{},"callers":["deep"]},
     {"name":"tts_preview","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"make_audiobook","params":{"type":"object"},"reply":{},"callers":[]},
     {"name":"cancel","params":{"type":"object"},"reply":{},"callers":[]},

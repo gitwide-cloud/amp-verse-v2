@@ -27,6 +27,8 @@ mod four_stems;
 mod stem_queue;
 #[cfg(not(target_os = "android"))]
 pub use stem_queue::{StemJob, StemSelection};
+#[cfg(not(target_os = "android"))]
+mod lyrics;
 #[cfg(windows)]
 pub mod m4b;
 #[cfg(not(target_os = "android"))]
@@ -127,6 +129,8 @@ pub struct Lab {
     capture: Option<Capture>,
     #[cfg(not(target_os = "android"))]
     books: make::Jobs,
+    #[cfg(not(target_os = "android"))]
+    lyrics: Option<lyrics::Scan>,
     #[cfg(not(target_os = "android"))]
     stems: stem_queue::Queue,
 }
@@ -476,6 +480,11 @@ impl Engine for Lab {
                 MethodSpec::local("tts_voices"),
                 #[cfg(not(target_os = "android"))]
                 MethodSpec {
+                    allowed: vec![OriginKind::Engine],
+                    ..MethodSpec::local("song_lyrics")
+                },
+                #[cfg(not(target_os = "android"))]
+                MethodSpec {
                     timeout_ms: 360000,
                     ..MethodSpec::local("tts_preview")
                 },
@@ -548,6 +557,19 @@ impl Engine for Lab {
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
         #[cfg(not(target_os = "android"))]
+        if r.method == "song_lyrics" {
+            if !matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="deep") {
+                return Outcome::error(
+                    ErrorCode::Denied,
+                    "Only Deep can request lyric recognition.",
+                );
+            }
+            return match lyrics::poll(&mut self.lyrics, ctx, &r.params).await {
+                Ok(v) => Outcome::Ok(v),
+                Err(e) => Outcome::Error(e),
+            };
+        }
+        #[cfg(not(target_os = "android"))]
         if matches!(
             r.method.as_str(),
             "make_audiobook" | "tts_preview" | "tts_voices" | "cancel"
@@ -596,6 +618,7 @@ impl Engine for Lab {
     async fn stop(&mut self) {
         #[cfg(not(target_os = "android"))]
         {
+            self.lyrics = None;
             self.books = Default::default();
             self.stems = Default::default();
         }

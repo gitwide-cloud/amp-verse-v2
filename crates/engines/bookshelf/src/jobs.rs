@@ -41,18 +41,29 @@ fn paths(c: &Ctx, model: &str) -> Result<(PathBuf, PathBuf), ApiError> {
     if !matches!(model, "base.en" | "small.en" | "medium" | "large-v3-turbo") {
         return Err(bad());
     }
-    let program = std::env::current_dir()
+    let mut program = std::env::current_dir()
         .map_err(fail)?
         .join("assets")
         .join(CLI);
-    let weights = c
+    let mut weights = c
         .data_dir()
         .join("models")
         .join(format!("ggml-{model}.bin"));
+    if let Some(dir) = std::env::var_os("AMP_LAB_SPEECH_ASSETS")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        if !program.is_file() {
+            program = dir.join(CLI);
+        }
+        if model == "base.en" && !weights.is_file() {
+            weights = dir.join("models/ggml-base.en.bin");
+        }
+    }
     if !program.is_file() {
         return Err(ApiError::new(
             ErrorCode::NotInstalled,
-            "This Bookshelf package needs the local whisper.cpp worker.",
+            "Enable Lab and restart Bookshelf to load local speech recognition.",
         ));
     }
     if !weights.is_file() {

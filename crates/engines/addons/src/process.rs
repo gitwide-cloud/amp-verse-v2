@@ -130,6 +130,76 @@ fn check_windows(pid: u32) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Only the official Lab can supply speech assets. Verify against the manifest
+// approved at installation, never a path from a song, book, client or working directory.
+fn speech_assets(root: &Path, lab: &crate::package::Package) -> Option<std::path::PathBuf> {
+    if lab.id.as_str() != "lab" {
+        return None;
+    }
+    let cli = if cfg!(windows) {
+        "assets/whisper-cli.exe"
+    } else {
+        "assets/whisper-cli"
+    };
+    for key in [cli, "assets/models/ggml-base.en.bin"] {
+        let expected = lab.files.get(key)?;
+        let path = root.join(key).canonicalize().ok()?;
+        if !path.starts_with(root) || !path.is_file() {
+            return None;
+        }
+        let mut digest = Sha256::new();
+        let file = std::fs::File::open(path).ok()?;
+        let size = std::io::copy(&mut file.take(lab.size_bytes + 1), &mut digest).ok()?;
+        if size > lab.size_bytes
+            || !expected.eq_ignore_ascii_case(&format!("sha256:{:x}", digest.finalize()))
+        {
+            return None;
+        }
+    }
+    Some(root.join("assets"))
+}
+fn active_lab_speech(shelf: &Path) -> Option<std::path::PathBuf> {
+    let addons = shelf.parent()?.parent()?;
+    let records = crate::registry::load(addons.parent()?).ok()?;
+    let record = records.get(&EngineId::new("lab").ok()?)?;
+    if !record.enabled || record.source != "official" {
+        return None;
+    }
+    let lab = parse_manifest(&serde_json::to_vec(&record.approved).ok()?, Some("lab")).ok()?;
+    if lab.version != record.version {
+        return None;
+    }
+    let home = addons.join("lab").join(&lab.version).canonicalize().ok()?;
+    if !home.starts_with(addons.join("lab")) {
+        return None;
+    }
+    speech_assets(&home, &lab)
+}
+
+#[test]
+fn lyric_assets_must_match_both_approved_hashes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("assets/models")).unwrap();
+    let mut lab: crate::package::Package =
+        serde_json::from_str(include_str!("../../../../addons/lab/addon.json")).unwrap();
+    let cli = if cfg!(windows) {
+        "assets/whisper-cli.exe"
+    } else {
+        "assets/whisper-cli"
+    };
+    lab.size_bytes = 32;
+    for key in [cli, "assets/models/ggml-base.en.bin"] {
+        std::fs::write(root.join(key), b"verified").unwrap();
+        lab.files.insert(
+            key.into(),
+            format!("sha256:{:x}", Sha256::digest(b"verified")),
+        );
+    }
+    assert_eq!(speech_assets(&root, &lab), Some(root.join("assets")));
+    std::fs::write(root.join(cli), b"changed").unwrap();
+    assert!(speech_assets(&root, &lab).is_none());
+}
 impl Process {
     /// Called only on explicit enable, with the manifest approved at installation.
     pub async fn start(
@@ -198,6 +268,11 @@ impl Process {
             {
                 return Err(INVALID);
             }
+            let speech = match official.as_ref().map(EngineId::as_str) {
+                Some("lab") => speech_assets(&root, &package),
+                Some("bookshelf") => active_lab_speech(&root),
+                _ => None,
+            };
             let mut command = Command::from(amp_core::process::command(exe));
             command
                 .current_dir(root)
@@ -213,6 +288,9 @@ impl Process {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
+            if let Some(dir) = speech {
+                command.env("AMP_LAB_SPEECH_ASSETS", dir);
+            }
             Ok((command, package.id))
         })
         .await

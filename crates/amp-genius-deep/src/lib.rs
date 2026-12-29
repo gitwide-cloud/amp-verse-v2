@@ -120,15 +120,67 @@ impl Engine for Deep {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
+        #[cfg(not(target_os = "android"))]
+        let ctx = ctx.clone();
         self.job = Some(Job {
             id: id.into(),
             cancel,
             task: tokio::task::spawn_blocking(move || {
-                analyze(Path::new(&path), &req.params, &flag)
+                #[allow(unused_mut)]
+                let mut result = analyze(Path::new(&path), &req.params, &flag)?;
+                #[cfg(not(target_os = "android"))]
+                scan_lyrics(&ctx, &path, &req.params, &flag, &mut result);
+                Ok(result)
             }),
         });
         pending
     }
+}
+#[cfg(not(target_os = "android"))]
+fn scan_lyrics(ctx: &Ctx, path: &str, params: &Value, cancel: &AtomicBool, result: &mut Value) {
+    // Only paths resolved through Library. Never transcribe transient analysis uploads.
+    if params["scan_lyrics"] != true
+        || !params["input"].is_null()
+        || !params["quick"]["lyric_matches"].is_null()
+    {
+        return;
+    }
+    let runtime = tokio::runtime::Handle::current();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(70);
+    let request = json!({"id":params["id"],"path":path});
+    while !cancel.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+        let Outcome::Ok(reply) = runtime.block_on(ctx.ask("lab", "song_lyrics", &request)) else {
+            return;
+        };
+        if reply["pending"] != true {
+            record_matches(result, &reply);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let _ = runtime.block_on(ctx.ask(
+        "lab",
+        "song_lyrics",
+        json!({"id":params["id"],"path":path,"cancel":true}),
+    ));
+}
+#[cfg(not(target_os = "android"))]
+fn record_matches(result: &mut Value, reply: &Value) {
+    if let Some(text) = reply["text"].as_str().filter(|s| !s.trim().is_empty()) {
+        result["lyric_matches"] = json!(amp_library_data::music_annotations::lyric_matches(text));
+    }
+}
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn lyric_analysis_only_persists_labels() {
+    let mut result = json!({});
+    record_matches(&mut result, &json!({"pending":true}));
+    record_matches(&mut result, &json!({"text":""}));
+    assert_eq!(result, json!({}));
+    record_matches(&mut result, &json!({"text":"a song about Aces United"}));
+    assert_eq!(result, json!({"lyric_matches":["Primerica"]}));
+    record_matches(&mut result, &json!({"text":"no match"}));
+    assert_eq!(result, json!({"lyric_matches":[]}));
 }
 fn decode(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
     use symphonia::{
