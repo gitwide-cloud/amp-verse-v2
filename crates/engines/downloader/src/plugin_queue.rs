@@ -13,6 +13,11 @@ use std::{
     },
 };
 use tokio::task::AbortHandle;
+
+const MAX_JOBS: usize = 200;
+// Keep the existing average memory allowance per job, including reserved output paths.
+const QUEUE_BYTES: usize = MAX_JOBS * 12_500;
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     pub import_id: String,
@@ -105,7 +110,7 @@ impl Queue {
         let queue = Self::default();
         if let Ok(records) = serde_json::from_value::<Vec<Record>>(value.clone()) {
             let mut inner = queue.inner.lock().unwrap_or_else(|e| e.into_inner());
-            for mut record in records.into_iter().take(64) {
+            for mut record in records.into_iter().take(MAX_JOBS) {
                 inner.next = inner.next.max(record.id);
                 if matches!(
                     record.phase.as_str(),
@@ -249,7 +254,7 @@ impl Queue {
                 )
             })
             .count()
-            >= 20
+            >= MAX_JOBS
         {
             return Err("Queue full. Let a job finish first.".into());
         }
@@ -257,7 +262,7 @@ impl Queue {
         if size > 200_000 {
             return Err("Selection is too large. Queue fewer songs at a time.".into());
         }
-        while inner.items.len() >= 32 {
+        while inner.items.len() >= MAX_JOBS {
             let Some(index) = inner.items.iter().position(|i| {
                 i.record.completions.is_empty()
                     && !matches!(
@@ -265,7 +270,7 @@ impl Queue {
                         "Queued" | "Downloading" | "Converting" | "Canceling"
                     )
             }) else {
-                break;
+                return Err("Queue history is full. Clear finished jobs first.".into());
             };
             inner.items.remove(index);
         }
@@ -296,7 +301,7 @@ impl Queue {
                 }
             })
             .sum::<usize>();
-        if used.saturating_add(budget(&spec)) > 250_000 {
+        if used.saturating_add(budget(&spec)) > QUEUE_BYTES {
             return Err("Queue history is full. Clear finished jobs first.".into());
         }
         inner.next += 1;
@@ -645,4 +650,28 @@ impl Queue {
             });
         };
     }
+}
+
+#[test]
+fn queue_accepts_200_distinct_jobs_and_restores_all_of_them() {
+    let queue = Queue::default();
+    // Hold the worker so no provider or network access is needed.
+    queue.inner.lock().unwrap().running = true;
+    let spec = |id: usize| -> Spec {
+        serde_json::from_value(serde_json::json!({
+            "title":"test", "urls":[format!("https://audio.invalid/{id}")],
+            "out":"downloads", "providers":"providers", "converter":"",
+            "format":"Original", "bitrate":"256"
+        }))
+        .unwrap()
+    };
+    for id in 1..=200 {
+        assert_eq!(queue.enqueue(spec(id)).unwrap(), id as u64);
+    }
+    assert_eq!(queue.enqueue(spec(1)).unwrap(), 1);
+    assert!(queue.enqueue(spec(201)).is_err());
+    assert_eq!(Queue::restore(&queue.snapshot()).jobs().len(), 200);
+    queue.cancel(1);
+    assert_eq!(queue.enqueue(spec(201)).unwrap(), 201);
+    assert_eq!(queue.jobs().len(), 200);
 }
