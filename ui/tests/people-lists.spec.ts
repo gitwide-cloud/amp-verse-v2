@@ -41,3 +41,51 @@ test('Playlists shows People, their lists, and requests an unlisted one', async 
   await expect(people.getByText('Laptop list')).toBeVisible()
   await expect(people.getByText('Other list')).toBeVisible()
 })
+
+test('an empty linked station can be deleted by its owner above Android navigation', async ({ page }) => {
+  let deleted: unknown
+  await page.setViewportSize({ width:360, height:640 })
+  await page.routeWebSocket(/\/api$/, ws => {
+    const server = ws.connectToServer()
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      const ok = (v:unknown) => ws.send(JSON.stringify({kind:'reply',id:r.id,ok:v}))
+      if (r.kind === 'request' && r.engine === 'remote') {
+        if (r.method === 'profiles') return ok([{id:'me',name:'Dad',this_device:true,devices:[]}])
+        if (r.method === 'share_items') return ok(deleted ? [] : [{id:'rog:test',device:'rog',name:'Electric',kind:'playlist',smart:true,count:0,can_copy:true}])
+        if (r.method === 'share_delete_station') {
+          deleted = r.params
+          return ok({deleted:true,id:r.params.id})
+        }
+      }
+      server.send(m)
+    })
+    server.onMessage(m => ws.send(m))
+  })
+  await page.goto('http://127.0.0.1:18790/#/library/playlists')
+  await page.evaluate(() => document.documentElement.style.setProperty('--amp-user-safe-bottom','48px'))
+  const options = page.getByRole('button',{name:'More options for Electric'})
+  for (const cancel of [true,false]) {
+    await options.click()
+    const remove = page.getByRole('menuitem',{name:/Delete station/})
+    await remove.scrollIntoViewIfNeeded()
+    const b = (await remove.boundingBox())!
+    expect(b.y+b.height).toBeLessThanOrEqual(592)
+    await remove.click()
+    const dialog = page.getByRole('dialog',{name:'Delete station'})
+    const hold = dialog.getByRole('button',{name:'Hold to delete'})
+    const h = (await hold.boundingBox())!
+    expect(h.y+h.height).toBeLessThanOrEqual(592)
+    if (cancel) {
+      await dialog.getByText('Cancel',{exact:true}).click()
+      await expect(dialog).toBeHidden()
+      expect(deleted).toBeUndefined()
+    } else {
+      await hold.hover()
+      await page.mouse.down()
+      try { await expect.poll(() => deleted).toEqual({from_profile:'me',id:'rog:test'}) }
+      finally { await page.mouse.up() }
+      await expect(options).toHaveCount(0)
+    }
+  }
+})

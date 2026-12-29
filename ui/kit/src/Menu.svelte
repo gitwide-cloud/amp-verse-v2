@@ -38,13 +38,17 @@
   let p: Placement | undefined = $state()
 
   function measure() {
-    if (!sheet || !anchor.isConnected) return onclose()
+    if (!sheet || !anchor?.isConnected) return onclose()
     const r = anchor.getBoundingClientRect()
-    p = place(
-      { left: r.left, top: r.top, width: r.width, height: r.height },
+    const frame = getComputedStyle(sheet.parentElement!)
+    const top = parseFloat(frame.paddingTop)
+    const bottom = parseFloat(frame.paddingBottom)
+    const next = place(
+      { left: r.left, top: r.top - top, width: r.width, height: r.height },
       { width, height: sheet.scrollHeight },
-      { width: innerWidth, height: innerHeight },
+      { width: innerWidth, height: innerHeight - top - bottom },
     )
+    p = { ...next, top: next.top + top }
   }
 
   // Move the layer to <body> so no parent's overflow or transform can clip it.
@@ -66,7 +70,7 @@
     else if (e.key === 'ArrowUp') { e.preventDefault(); buttons[(at - 1 + buttons.length) % buttons.length]?.focus() }
     else if (e.key === 'Home') { e.preventDefault(); buttons[0]?.focus() }
     else if (e.key === 'End') { e.preventDefault(); buttons.at(-1)?.focus() }
-    else if (e.key === 'Tab') { e.preventDefault(); onclose(); anchor.focus() }
+    else if (e.key === 'Tab') { e.preventDefault(); anchor?.focus(); onclose() }
   }
 
   onMount(() => {
@@ -75,6 +79,7 @@
     const follow = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure) }
     const observer = new ResizeObserver(follow)
     observer.observe(anchor)
+    observer.observe(sheet.parentElement!)
     observer.observe(document.documentElement)
     addEventListener('scroll', follow, true)
     addEventListener('resize', follow)
@@ -82,9 +87,10 @@
     tick().then(measure).then(tick).then(() => {
       sheet?.querySelector<HTMLButtonElement>('[role=menuitem]:not([disabled])')?.focus()
     })
-    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onclose(); anchor.focus() } }
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); anchor?.focus(); onclose() } }
     addEventListener('keydown', escape)
-    anchor.setAttribute('aria-expanded', 'true')
+    const trigger = anchor
+    trigger.setAttribute('aria-expanded', 'true')
     const release = focusStage()
     return () => {
       release()
@@ -93,7 +99,7 @@
       removeEventListener('scroll', follow, true)
       removeEventListener('resize', follow)
       removeEventListener('keydown', escape)
-      anchor.setAttribute('aria-expanded', 'false')
+      trigger.setAttribute('aria-expanded', 'false')
     }
   })
 </script>
@@ -123,7 +129,7 @@
         <div class="title">{title}</div>
         {#if subtitle}<div class="subtitle">{subtitle}</div>{/if}
       </div>
-      <button class="close" aria-label="Close" onclick={() => { onclose(); anchor.focus() }}>
+      <button class="close" aria-label="Close" onclick={() => { anchor?.focus(); onclose() }}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </header>
@@ -140,14 +146,14 @@
 </div>
 
 <style>
-  .layer { position: fixed; inset: 0; z-index: 1000; }
+  .layer { position: fixed; inset: 0; z-index: 1000; --top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); --bottom: max(env(safe-area-inset-bottom, 0px), var(--amp-user-safe-bottom, var(--amp-host-safe-bottom, 0px))); padding: var(--top) 0 var(--bottom); box-sizing: border-box; }
   .scrim {
     position: absolute; inset: 0; width: 100%; border: 0; cursor: default;
     background: var(--amp-scrim); animation: fade-in var(--amp-dur-fast) var(--amp-ease-out);
     backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75);
   }
   .sheet {
-    position: fixed; display: flex; flex-direction: column;
+    position: fixed; display: flex; flex-direction: column; box-sizing: border-box;
     background: var(--amp-panel); border: 1px solid var(--amp-border);
     border-radius: var(--amp-radius-xl); box-shadow: var(--amp-shadow-menu);
     visibility: hidden;

@@ -42,12 +42,12 @@
 {/if}
 
 <style>
-  .layer { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; }
+  .layer { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; --top: max(env(safe-area-inset-top, 0px), var(--amp-host-safe-top, 0px)); --bottom: max(env(safe-area-inset-bottom, 0px), var(--amp-user-safe-bottom, var(--amp-host-safe-bottom, 0px))); padding: calc(16px + var(--top)) 16px calc(16px + var(--bottom)); box-sizing: border-box; }
   .scrim { position: absolute; inset: 0; border: 0; background: var(--amp-scrim); backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); -webkit-backdrop-filter: blur(var(--amp-focus-blur)) brightness(.75); }
   .box {
     position: relative; width: 100%; background: var(--amp-panel); border: 1px solid var(--amp-border);
     border-radius: var(--amp-radius-lg); box-shadow: var(--amp-shadow-menu); padding: 20px;
-    display: flex; flex-direction: column; gap: 14px; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: hidden;
+    display: flex; flex-direction: column; gap: 14px; box-sizing: border-box; max-height: calc(100vh - 32px - var(--top) - var(--bottom)); max-height: calc(100dvh - 32px - var(--top) - var(--bottom)); overflow: hidden;
   }
   .body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; margin: 0 -20px; padding: 0 20px; }
   .head { display: flex; align-items: center; gap: 12px; }

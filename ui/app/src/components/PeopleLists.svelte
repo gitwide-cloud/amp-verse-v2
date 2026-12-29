@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Dialog, HoldButton } from '@amp/kit'
   import ProfilePlaylistEditor from './library/ProfilePlaylistEditor.svelte'
   import PlaylistRow from './library/PlaylistRow.svelte'
   import { player } from '../lib/player.svelte'
@@ -124,18 +125,47 @@
     busy = null
   }
   import { listMenu } from '../lib/listMenu'
+  let deleting = $state<{ id:string, name:string, profile:string } | null>(null)
+  async function deleteStation() {
+    const target = deleting
+    if (!target || busy || target.profile !== own?.id || other) return
+    busy = target.id
+    try {
+      const result = await call<{deleted:boolean}>('remote', 'share_delete_station', {from_profile:target.profile, id:target.id})
+      if (!result.deleted) throw new Error('Server did not confirm deletion.')
+      if (own?.id === target.profile && !other) {
+        items = items.filter(i => i.id !== target.id)
+        void show(own, true, true)
+      }
+    } catch (e) {
+      say(e instanceof EngineError && ['not_implemented','not_found'].includes(e.code)
+        ? 'Update the server to delete linked stations.' : (e as Error).message)
+    } finally { busy = null; deleting = null }
+  }
   function sharedActions(i: Item) {
     const kind = i.kind === 'crate' ? 'crate' : 'playlist'
     const mix = canDj && i.can_copy === true && i.count !== 0
-    return listMenu(kind, {
+    return listMenu(i.smart ? 'smart' : kind, {
       play: () => play(i),
       dj: mix ? () => open && dj.openManual({ id: i.id, name: i.name, owner: open.id, smart: false, kind }) : undefined,
       ai: mix ? () => sendDj(i) : undefined,
       copy: () => copy(i),
+      remove: i.smart && !other && own && open?.id === own.id
+        ? () => { if (own && !other) deleting = {id:i.id, name:i.name, profile:own.id} }
+        : undefined,
     }, { busy: !!busy })
   }
 </script>
 
+{#if deleting}
+  <Dialog open title="Delete station" onclose={() => { if (!busy) deleting = null }}>
+    <p>Delete “{deleting.name}” from your profile? Your music files will stay in the library.</p>
+    {#snippet actions()}
+      <button class="amp-btn" disabled={!!busy} onclick={() => deleting = null}>Cancel</button>
+      <HoldButton label="Hold to delete" done="Deleting…" onconfirm={deleteStation} />
+    {/snippet}
+  </Dialog>
+{/if}
 {#if editing && editing.profile === own?.id && !other}
   <ProfilePlaylistEditor id={editing.id} profile={editing.profile}
     close={() => { editing = null }} saved={() => { if (own && !other) void show(own, true, true) }}/>
