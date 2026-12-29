@@ -244,6 +244,12 @@ impl Tags {
                 fields[k] = json!({"set_by":if manual{"manual"}else{"genius"},"value":v})
             }
         }
+        self.replace(c, id, fields)
+    }
+    pub(super) fn current(&self, id: &str) -> Value {
+        self.rows.get(id).cloned().unwrap_or_else(|| json!({}))
+    }
+    pub(super) fn replace(&mut self, c: &Ctx, id: &str, fields: Value) -> R<()> {
         let db = open(c)?;
         db.execute(
             "INSERT OR REPLACE INTO tag_overrides VALUES(?,?)",

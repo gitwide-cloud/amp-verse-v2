@@ -18,9 +18,17 @@ pub(super) struct Move {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulk: Option<HashMap<String, Edit>>,
     pub job: String,
     pub moves: Vec<Move>,
     pub kind: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Edit {
+    pub before: Value,
+    pub after: Value,
+    pub raw: Value,
 }
 #[derive(Default)]
 struct Summary {
@@ -117,6 +125,8 @@ impl Summary {
                 .and_then(|s| s.to_str())
                 .ok_or_else(bad)?
         };
+        let bulk = mode.starts_with("bulk_");
+        let mode = mode.strip_prefix("bulk_").unwrap_or(mode);
         let mut adjusted = tags.clone();
         let mut changes = Vec::new();
         if let Some(fields) = edits.as_object() {
@@ -136,6 +146,9 @@ impl Summary {
                     .with_file_name(wanted.file_name().ok_or_else(bad)?)
             };
         }
+        if mode == "folders" {
+            wanted.set_file_name(entry.from.file_name().ok_or_else(bad)?);
+        }
         self.unknown += unknown;
         let source = entry.root.join(&entry.from);
         let target = entry.destination.join(&wanted);
@@ -143,6 +156,11 @@ impl Summary {
         if source == target {
             if self.examples.len() < 100 {
                 self.examples.push(example(&source));
+            }
+            if bulk && !changes.is_empty() {
+                entry.to = entry.from.clone();
+                self.moves.push(entry);
+                return Ok(());
             }
             self.unchanged += 1;
             return Ok(());
@@ -250,6 +268,150 @@ impl LibraryEngine {
         Ok(known)
     }
 
+    fn bulk_plan(&mut self, p: &Value) -> R<Value> {
+        let ids: HashSet<String> = parse(p["ids"].clone())?;
+        if !(1..=100).contains(&ids.len()) {
+            return Err(bad());
+        }
+        let mut edit = p["edit"].as_object().ok_or_else(bad)?.clone();
+        for (key, value) in &mut edit {
+            let text = value.as_str().ok_or_else(bad)?.trim();
+            if text.is_empty()
+                || text.len() > 256
+                || text.chars().any(char::is_control)
+                || !match key.as_str() {
+                    "artist" | "album" | "genre" => true,
+                    "media_kind" => matches!(text, "music" | "audiobook" | "speech"),
+                    _ => false,
+                }
+            {
+                return Err(bad());
+            }
+            *value = json!(text);
+        }
+        let name = match p.get("rename") {
+            Some(v) => v
+                .as_str()
+                .filter(|x| matches!(*x, "{artist} - {title}" | "{title}"))
+                .ok_or_else(bad)?,
+            None => "{title}",
+        };
+        let (dest, pattern, mode) = if let Some(sort) = p.get("sort") {
+            let folders = sort
+                .as_str()
+                .filter(|x| {
+                    matches!(
+                        *x,
+                        "{artist}/{album}" | "{artist}" | "{genre}/{artist}" | "{type}/{artist}"
+                    )
+                })
+                .ok_or_else(bad)?;
+            let root = folder(p["root"].as_str().ok_or_else(bad)?)?;
+            if !self.folders.contains_key(&root) || self.book_roots.contains(&root) {
+                return Err(error("Choose a Library folder."));
+            }
+            (
+                Some(root),
+                format!("{}/{name}", folders.replace("{type}", "{kind}")),
+                if p.get("rename").is_some() {
+                    "bulk_sort"
+                } else {
+                    "bulk_folders"
+                },
+            )
+        } else {
+            if p.get("root").is_some() || (edit.is_empty() && p.get("rename").is_none()) {
+                return Err(bad());
+            }
+            (
+                None,
+                name.into(),
+                if p.get("rename").is_some() {
+                    "bulk_rename"
+                } else {
+                    "bulk_leave"
+                },
+            )
+        };
+        let mut summary = Summary::default();
+        let mut bulk = HashMap::new();
+        let mut ids = ids.into_iter().collect::<Vec<_>>();
+        ids.sort();
+        for id in ids {
+            let i = self.index.lookup(&id)?;
+            let loc = &self.index.locations[i];
+            let track = &self.index.library.tracks[i];
+            let destination = dest.as_ref().unwrap_or(&loc.root);
+            let media = data::media_kind::kind(&track.path, &track.preparation).id();
+            if loc.root != loc.folder
+                || !self.folders.contains_key(&loc.root)
+                || self.book_roots.contains(&loc.root)
+                || !self.index.privacy.keeps_audience(loc, destination)
+                || data::song_registry::registered_id(&track.preparation).is_some()
+                || kind(track) != "music"
+                || media == "podcast"
+                || (track
+                    .path
+                    .extension()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("m4b"))
+                    && edit.get("media_kind").is_some_and(|v| v != "audiobook"))
+            {
+                summary.skipped += 1;
+                continue;
+            }
+            let mut prior = tags(track);
+            prior["media_kind"] = json!(media);
+            prior["kind"] = edit
+                .get("media_kind")
+                .cloned()
+                .unwrap_or_else(|| json!(media));
+            let mut changes = json!({});
+            let before = self.overrides.current(&id);
+            let mut after = before.clone();
+            let mut raw = json!({});
+            for (k, v) in &edit {
+                if prior[k] != *v {
+                    changes[k] = v.clone();
+                    raw[k] = json!(track.preparation.extensions.get(k));
+                    after[k] = json!({"set_by":"manual","value":v});
+                }
+            }
+            if after != before {
+                bulk.insert(id.clone(), Edit { before, after, raw });
+            }
+            summary.add(
+                Move {
+                    id,
+                    copy: false,
+                    root: loc.root.clone(),
+                    from: loc.relative.clone(),
+                    destination: destination.clone(),
+                    to: PathBuf::new(),
+                    bytes: loc.size,
+                    modified: loc.modified,
+                },
+                &prior,
+                &pattern,
+                false,
+                mode,
+                changes,
+            )?;
+        }
+        let job = data::coordination::token();
+        for row in &mut summary.examples {
+            row["from"] = row["from_path"].take();
+            row["to"] = row["to_path"].take();
+        }
+        let result = json!({"bulk_edit":true,"job":job,"moves":summary.moves.len(),"examples":summary.examples,"conflicts":summary.conflicts,"unchanged":summary.unchanged,"skipped":summary.skipped});
+        self.organize_plan = Some(Plan {
+            bulk: Some(bulk),
+            job,
+            moves: summary.moves,
+            kind: "music".into(),
+        });
+        Ok(result)
+    }
+
     pub(super) async fn organize(&mut self, c: &Ctx, m: &str, p: Value) -> R<Value> {
         let settings = c.settings().get();
         let rules = layout::rules(&settings);
@@ -258,6 +420,12 @@ impl LibraryEngine {
             "set_organize_rules" => return self.set_rules(c, p),
             "organize_preview" | "organize_plan" => (),
             _ => return Err(bad()),
+        }
+        if p.get("edit").is_some() || p.get("sort").is_some() || p.get("rename").is_some() {
+            if m != "organize_plan" || p["kind"] != "music" || p["scope"] != "ids" {
+                return Err(bad());
+            }
+            return self.bulk_plan(&p);
         }
         let category = p["kind"]
             .as_str()
@@ -471,6 +639,7 @@ impl LibraryEngine {
             result["unknown_tags"] = json!(summary.unknown);
         }
         self.organize_plan = Some(Plan {
+            bulk: None,
             job,
             moves: summary.moves,
             kind: category.into(),

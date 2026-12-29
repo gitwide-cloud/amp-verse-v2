@@ -2809,3 +2809,91 @@ async fn song_versions_separate_sound_and_title() {
     assert_eq!(review["pairs"].as_array().unwrap().len(), 1);
     assert_eq!(review["checked"], 2);
 }
+
+#[tokio::test]
+async fn bulk_editor_scopes_moves_and_undo_to_checked_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("Music");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("First.wav"), tone(220.)).unwrap();
+    fs::write(root.join("Second.wav"), tone(320.)).unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), base.join("profile"));
+    let mut e = LibraryEngine::default();
+    e.start(c.clone()).await.unwrap();
+    call(&mut e, &c, "add_folder", json!({"path":root})).await;
+    finish_scan(&mut e, &c).await;
+    fake.replies.lock().unwrap().extend([
+        ("player.state".into(), Outcome::Ok(json!({"song":null}))),
+        (
+            "dj.state".into(),
+            Outcome::Ok(json!({"a":{"song":null},"b":{"song":null}})),
+        ),
+    ]);
+    let id = data::song_registry::legacy_id(&root.join("First.wav").to_string_lossy());
+    let i = e.index.lookup(&id).unwrap();
+    let prior = organize::tags(&e.index.library.tracks[i]);
+    let mut input = json!({"kind":"music","scope":"ids","ids":[id],"edit":{"artist":"First Artist","album":"Sample","genre":"Pop","media_kind":"speech"}});
+    for (k, v) in [
+        ("scope", json!("all")),
+        ("edit", json!({"path":"bad"})),
+        ("rename", json!("../{title}")),
+    ] {
+        let mut bad_plan = input.clone();
+        bad_plan[k] = v;
+        assert!(e.organize(&c, "organize_plan", bad_plan).await.is_err());
+    }
+    for n in 0..3 {
+        if n == 1 {
+            input["sort"] = json!("{type}/{artist}");
+            input["root"] = json!(base);
+            assert!(
+                e.organize(&c, "organize_plan", input.clone())
+                    .await
+                    .is_err()
+            );
+            input["root"] = json!(root);
+        }
+        if n == 2 {
+            input["rename"] = json!("{artist} - {title}");
+        }
+        let plan = call(&mut e, &c, "organize_plan", input.clone()).await;
+        assert_eq!(plan["bulk_edit"], true);
+        assert_eq!(plan["moves"], 1);
+        assert_eq!(organize::tags(&e.index.library.tracks[i]), prior);
+        let path = Path::new(plan["examples"][0]["to"].as_str().unwrap());
+        let expected = [
+            "First.wav",
+            "Speech/First Artist/First.wav",
+            "Speech/First Artist/First Artist - First.wav",
+        ][n];
+        assert_eq!(path, root.join(expected));
+        let job = &plan["job"];
+        call(&mut e, &c, "organize_run", json!({"job":job})).await;
+        e.sort_task.take().unwrap().await.unwrap();
+        let done = e
+            .sort_step(&c, &json!({"job":job,"index":0}))
+            .await
+            .unwrap();
+        assert_eq!(done["moved"], true);
+        assert_eq!(fs::read(path).unwrap(), tone(220.));
+        assert_eq!(e.index.row(i).media_kind.as_deref(), Some("speech"));
+        assert_eq!(
+            organize::tags(&e.index.library.tracks[i])["artist"],
+            "First Artist"
+        );
+        assert_eq!(
+            call(&mut e, &c, "organize_status", json!({"include_bulk":true})).await["bulk_job"],
+            *job
+        );
+        assert_eq!(
+            call(&mut e, &c, "organize_undo", json!({"job":job})).await["undone"],
+            1
+        );
+        assert_eq!(organize::tags(&e.index.library.tracks[i]), prior);
+        assert_eq!(fs::read(root.join("First.wav")).unwrap(), tone(220.));
+        assert_eq!(fs::read(root.join("Second.wav")).unwrap(), tone(320.));
+    }
+    e.stop().await;
+}

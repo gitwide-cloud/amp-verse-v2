@@ -229,6 +229,7 @@ impl Index {
         let artist = search::track_columns::cell(track, "artist");
         let (rating, rating_source) = self.rating(i);
         SongRow {
+            media_kind: Some(data::media_kind::kind(&track.path, p).id().into()),
             album: filters::field(track, "album"),
             genre: filters::field(track, "genre"),
             year: filters::field(track, "year"),
@@ -661,7 +662,19 @@ impl LibraryEngine {
         }
         if req.method == "organize_status" && matches!(req.origin, Origin::LocalUi) {
             let sort = self.sort_status.as_ref().map(|rx| rx.borrow().clone());
-            return Ok(json!({"sort":sort,"stats":self.stats(),"auto_sorted":self.auto_sorted}));
+            let mut result =
+                json!({"sort":sort,"stats":self.stats(),"auto_sorted":self.auto_sorted});
+            if p["include_bulk"] == true {
+                result["bulk_job"] = json!(moves::bulk_job(&ctx.data_dir())?);
+            }
+            return Ok(result);
+        }
+        if req.method == "organize_undo" && matches!(req.origin, Origin::LocalUi) {
+            let job = p["job"].as_str().ok_or_else(bad)?;
+            if moves::bulk_job(&ctx.data_dir())?.as_deref() != Some(job) {
+                return Err(missing());
+            }
+            return self.undo_job(ctx, Some(job)).await?.ok_or_else(missing);
         }
         if req.method == "organize_run" && matches!(req.origin, Origin::LocalUi) {
             return self.run_sort(ctx, &p);
@@ -1683,6 +1696,7 @@ impl Engine for LibraryEngine {
                 "song_versions",
                 "organize_status",
                 "organize_run",
+                "organize_undo",
                 "organize_step",
                 "tag_proposals",
                 "tag_apply",
@@ -1859,7 +1873,7 @@ impl Engine for LibraryEngine {
                 }
                 if matches!(
                     name,
-                    "organize_preview" | "organize_plan" | "set_organize_rules"
+                    "organize_preview" | "organize_plan" | "organize_undo" | "set_organize_rules"
                 ) {
                     spec.timeout_ms = 300000;
                 }

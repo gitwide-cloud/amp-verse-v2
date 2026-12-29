@@ -131,6 +131,9 @@ pub enum Match {
 #[derive(schemars::JsonSchema, Serialize, TS)]
 pub struct SongRow {
     #[schemars(skip)]
+    #[ts(optional = nullable)]
+    pub media_kind: Option<String>,
+    #[schemars(skip)]
     pub album: Option<String>,
     #[schemars(skip)]
     pub genre: Option<String>,

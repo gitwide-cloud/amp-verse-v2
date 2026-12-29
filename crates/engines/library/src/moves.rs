@@ -194,6 +194,9 @@ fn last(profile: &Path) -> R<Option<(PathBuf, Plan)>> {
     }
     Ok(Some((path, plan)))
 }
+pub(super) fn bulk_job(profile: &Path) -> R<Option<String>> {
+    Ok(last(profile)?.and_then(|(_, plan)| plan.bulk.map(|_| plan.job)))
+}
 fn begin(profile: &Path, plan: &Plan) -> R<()> {
     let dir = profile.join("file-journal");
     fs::create_dir_all(&dir).map_err(|_| failed())?;
@@ -626,8 +629,85 @@ impl LibraryEngine {
             return Ok(json!({"completed":true}));
         }
         c.announce("library.organize",json!({"job":plan.job,"done":n,"total":plan.moves.len(),"state":"running","current":e.from}));
-        self.transfer(c, e, record, false, plan.kind == "books")
+        let edit = plan.bulk.as_ref().and_then(|rows| rows.get(&e.id)).cloned();
+        self.apply_step(c, e, record, false, plan.kind == "books", edit.as_ref())
             .await
+    }
+    async fn apply_step(
+        &mut self,
+        c: &Ctx,
+        e: Move,
+        record: PathBuf,
+        undo: bool,
+        book: bool,
+        edit: Option<&organize::Edit>,
+    ) -> R<Value> {
+        let Some(edit) = edit else {
+            return self.transfer(c, e, record, undo, book).await;
+        };
+        let i = self.index.lookup(&e.id)?;
+        if self.scans.running() || self.analysis_locks.contains_key(&e.id) {
+            return Ok(json!({"skipped":true}));
+        }
+        let fields = self.overrides.current(&e.id);
+        let recorded = record.try_exists().map_err(|_| failed())?;
+        if fields != edit.before && !(recorded && fields == edit.after) {
+            return Err(layout::error(
+                "The track changed. Review the selection again.",
+            ));
+        }
+        let tag_only = e.root == e.destination && e.from == e.to;
+        let loc = &self.index.locations[i];
+        if tag_only {
+            if loc.root != e.root
+                || loc.folder != e.root
+                || loc.relative != e.from
+                || !self.folders.contains_key(&e.root)
+                || self.book_roots.contains(&e.root)
+            {
+                return Err(missing());
+            }
+            let file = journal::checked(&e.root, &e.from, false)?
+                .metadata()
+                .map_err(|_| missing())?;
+            if file.len() != e.bytes || e.modified.is_some_and(|m| file.modified().ok() != Some(m))
+            {
+                return Err(layout::error(
+                    "The track changed. Review the selection again.",
+                ));
+            }
+            if !recorded {
+                store(&record, &json!({"tags":true}))?;
+            }
+        }
+        // File receipts cover both parts. Undo overrides first so a failed reverse move remains retryable.
+        if undo && fields != edit.before {
+            self.overrides.replace(c, &e.id, edit.before.clone())?;
+            let ext = &mut self.index.library.tracks[i].preparation.extensions;
+            for (k, v) in edit.raw.as_object().ok_or_else(bad)? {
+                if v.is_null() {
+                    ext.remove(k);
+                } else {
+                    ext.insert(k.clone(), v.clone());
+                }
+            }
+            self.refresh_tags(c, &e.id)?;
+            self.cache_track(i);
+        }
+        let reply = if tag_only {
+            if undo {
+                fs::remove_file(record).map_err(|_| failed())?;
+            }
+            json!({"moved":true,"id":e.id})
+        } else {
+            self.transfer(c, e.clone(), record, undo, book).await?
+        };
+        if !undo && reply["moved"] == true && fields != edit.after {
+            self.overrides.replace(c, &e.id, edit.after.clone())?;
+            self.refresh_tags(c, &e.id)?;
+            self.cache_track(i);
+        }
+        Ok(reply)
     }
     async fn transfer(
         &mut self,
@@ -800,6 +880,7 @@ impl LibraryEngine {
             ));
         }
         let plan = Plan {
+            bulk: None,
             job: data::coordination::token(),
             kind: "music".into(),
             moves: vec![entry.clone()],
@@ -861,7 +942,14 @@ impl LibraryEngine {
                 continue;
             }
             let reply = self
-                .transfer(c, reverse(e), record, true, plan.kind == "books")
+                .apply_step(
+                    c,
+                    reverse(e),
+                    record,
+                    true,
+                    plan.kind == "books",
+                    plan.bulk.as_ref().and_then(|rows| rows.get(&e.id)),
+                )
                 .await?;
             if reply["moved"] != true {
                 return Err(ApiError::new(

@@ -300,6 +300,7 @@ impl Paired {
     fn row(&self, i: usize) -> SongRow {
         let t = &self.tracks[i];
         SongRow {
+            media_kind: None,
             rating: t.rating.clone().unwrap_or_else(|| "unrated".into()),
             rating_source: t.rating_source.clone().unwrap_or_else(|| "default".into()),
             visibility: None,

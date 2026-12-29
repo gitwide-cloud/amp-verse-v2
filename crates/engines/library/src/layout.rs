@@ -168,6 +168,7 @@ fn value(tags: &Value, key: &str, ext: &str) -> String {
             .map_or("#".into(), |c| c.to_uppercase().collect()),
         "ext" => ext.into(),
         "kind" => match raw.as_str() {
+            "music" => "Music",
             "training" => "Training",
             "speech" => "Speech",
             _ => "Audiobook",
