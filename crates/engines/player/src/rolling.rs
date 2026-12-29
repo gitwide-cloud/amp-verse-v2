@@ -47,6 +47,7 @@ pub(crate) struct Cache(Arc<Mutex<Vec<Prefix>>>);
 
 #[derive(Default)]
 pub(crate) struct Rolling {
+    paused: bool,
     cache: Cache,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -88,8 +89,10 @@ impl Rolling {
         ids: &[String],
         index: usize,
         wrap: bool,
-        playing: bool,
+        status: &Status,
     ) {
+        let paused = matches!(status, Status::Paused);
+        let playing = paused || matches!(status, Status::Playing);
         let target =
             LOOKAHEAD + usize::from(ids.get(index).is_some_and(|id| id.starts_with("server:")));
         let mut keys = Vec::with_capacity(target);
@@ -109,6 +112,7 @@ impl Rolling {
         {
             let mut entries = self.cache.0.lock().unwrap();
             if entries.iter().map(|e| &e.key).eq(keys.iter().copied())
+                && paused == self.paused
                 && playing == self.task.as_ref().is_some_and(|t| !t.is_finished())
             {
                 return;
@@ -128,11 +132,12 @@ impl Rolling {
             *entries = updated;
         }
         self.cancel();
+        self.paused = paused;
         if playing && !self.cache.0.lock().unwrap().is_empty() {
             let cache = self.cache.clone();
             let route = ctx.clone();
             self.task = Some(tokio::spawn(async move {
-                tokio::join!(cache.refresh(route.clone()), cache.warm(route));
+                tokio::join!(cache.refresh(route.clone()), cache.warm(route, paused));
             }));
         }
     }
@@ -293,7 +298,7 @@ impl Cache {
             }
         }
     }
-    async fn warm(&self, ctx: Ctx) {
+    async fn warm(&self, ctx: Ctx, paused: bool) {
         let mut backoff = Duration::from_secs(2);
         loop {
             let keys: Vec<_> = self
@@ -318,7 +323,8 @@ impl Cache {
                     tokio::time::timeout(
                         Duration::from_millis(150),
                         ctx.ask("library", "download_path", json!({"id":key}))
-                    ).await,
+                    )
+                    .await,
                     Ok(Outcome::Ok(Value::String(_)))
                 ) {
                     continue;
@@ -349,7 +355,7 @@ impl Cache {
             let deadline = Instant::now() + backoff;
             for (key, mut r) in readers {
                 while r.offset < r.length && r.offset < CAP as u64 {
-                    if retry && Instant::now() >= deadline {
+                    if !paused && retry && Instant::now() >= deadline {
                         break;
                     }
                     if self
@@ -368,12 +374,16 @@ impl Cache {
                         break;
                     }
                     r.offset += r.chunk.len() as u64;
-                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    if !paused {
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                    }
                 }
             }
             if retry {
                 tokio::time::sleep(deadline.saturating_duration_since(Instant::now())).await;
-                backoff = (backoff * 2).min(Duration::from_secs(15));
+                if !paused {
+                    backoff = (backoff * 2).min(Duration::from_secs(15));
+                }
             } else {
                 backoff = Duration::from_secs(2);
                 tokio::time::sleep(Duration::from_secs(15)).await;
@@ -464,9 +474,25 @@ mod tests {
         };
         mixer.changed(&ctx, false);
         let task = mixer.rolling.task.as_ref().unwrap().id();
+        answer(&core, ok(0));
         mixer.status = Status::Paused;
         mixer.changed(&ctx, false);
-        assert_eq!(mixer.rolling.task.as_ref().unwrap().id(), task);
+        assert_ne!(mixer.rolling.task.as_ref().unwrap().id(), task);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !mixer
+                .rolling
+                .cache
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|e| e.cached == 1024)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(mixer.rolling.cache.0.lock().unwrap().len(), 6);
         mixer.reset();
         mixer.changed(&ctx, false);
@@ -480,9 +506,9 @@ mod tests {
         let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
         let mut window = Rolling::default();
         let ids = vec![queue()[0].clone(); 4];
-        window.sync(&ctx, &ids, 0, false, true);
+        window.sync(&ctx, &ids, 0, false, &Status::Playing);
         let first = window.task.as_ref().unwrap().id();
-        window.sync(&ctx, &ids, 0, false, true);
+        window.sync(&ctx, &ids, 0, false, &Status::Playing);
         assert_eq!(window.task.as_ref().unwrap().id(), first);
         window.cancel();
         let mut r = Reader::new(&ctx, &ids[0], window.cache.clone()).unwrap();
@@ -585,7 +611,7 @@ mod tests {
                 "data":STANDARD.encode(vec![11;FIRST])
             })),
         );
-        window.sync(&ctx, &queue(), 0, false, true);
+        window.sync(&ctx, &queue(), 0, false, &Status::Playing);
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let offsets: Vec<_> = core
@@ -618,7 +644,7 @@ mod tests {
             &core,
             Outcome::Error(ApiError::new(ErrorCode::Busy, "Preparing")),
         );
-        window.sync(&ctx, &queue()[..1], 0, false, true);
+        window.sync(&ctx, &queue()[..1], 0, false, &Status::Playing);
         tokio::time::timeout(Duration::from_secs(5), async {
             while !core
                 .calls
@@ -645,7 +671,7 @@ mod tests {
                 .count(),
             2
         );
-        window.sync(&ctx, &[], 0, false, false);
+        window.sync(&ctx, &[], 0, false, &Status::Stopped);
         assert!(window.task.is_none());
         assert!(window.cache.0.lock().unwrap().is_empty());
     }
@@ -658,7 +684,7 @@ mod tests {
         ids.insert(1, ids[0].clone());
         ids.insert(0, "local".into());
         let mut window = Rolling::default();
-        window.sync(&ctx, &ids, 0, false, false);
+        window.sync(&ctx, &ids, 0, false, &Status::Stopped);
         let entries = window.cache.0.lock().unwrap();
         assert_eq!(
             entries.iter().map(|e| &e.key).collect::<Vec<_>>(),
@@ -673,7 +699,7 @@ mod tests {
         let ids = queue();
         let mut window = Rolling::default();
         answer(&core, ok(0));
-        window.sync(&ctx, &ids, 0, false, true);
+        window.sync(&ctx, &ids, 0, false, &Status::Playing);
         tokio::time::timeout(Duration::from_secs(3), async {
             while window
                 .cache
@@ -711,7 +737,7 @@ mod tests {
         r.offset = 97;
         r.fetch().await.unwrap();
         assert_eq!((r.offset, r.chunk_start, r.chunk.len()), (97, 97, 927));
-        window.sync(&ctx, &ids, 1, false, false);
+        window.sync(&ctx, &ids, 1, false, &Status::Stopped);
         assert_eq!(cache.0.lock().unwrap()[0].cached, 1024);
         cache.0.lock().unwrap()[0].verified = Some(Instant::now() - GRACE - Duration::from_secs(1));
         assert!(!cache.read(&mut r));
@@ -721,8 +747,8 @@ mod tests {
         );
         assert!(Reader::open(&ctx, &ids[2], cache.clone()).await.is_err());
         assert!(cache.0.lock().unwrap().is_empty());
-        window.sync(&ctx, &ids, 2, false, false);
-        window.sync(&ctx, &[], 0, false, false);
+        window.sync(&ctx, &ids, 2, false, &Status::Stopped);
+        window.sync(&ctx, &[], 0, false, &Status::Stopped);
         assert!(cache.0.lock().unwrap().is_empty());
         assert_eq!(
             std::fs::read_dir(super::super::super::cache_dir(&ctx))

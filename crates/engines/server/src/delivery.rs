@@ -95,6 +95,7 @@ pub(super) async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Val
     };
     song["low_bandwidth"] = json!(p["low_bandwidth"] == true);
     song["accept_opus"] = json!(p["accept_opus"] == true);
+    song["require_opus"] = json!(p["require_opus"] == true);
     song["prefetch"] = json!(p["prefetch"] == true);
     if p["jellyfin"] == true
         && let Some(ticket) = jellyfin::ticket(&ctx.settings().get()["jellyfin"], &song, offset)

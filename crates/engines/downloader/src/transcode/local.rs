@@ -52,7 +52,7 @@ pub(super) async fn convert(
         match format {
             Format::Mp3 => write_mp3(&input, out, kbps, &stop),
             Format::M4a => write_m4a(&input, out, kbps, &stop),
-            Format::Opus => amp_pcm::write_opus(out, kbps, |emit| blocks(&input, &stop, emit)),
+            Format::Opus => amp_pcm::write_opus(out, kbps, 10, |emit| blocks(&input, &stop, emit)),
             Format::Flac => write_flac(&input, out, &stop),
             Format::Keep => return Err(Error::Msg(ENCODE_ERROR.into())),
         }

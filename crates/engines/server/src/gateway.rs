@@ -1,5 +1,19 @@
 use super::*;
 
+// Keep a stream pinned across route changes and seeks.
+pub(super) fn music_route(mut p: Value, away: bool) -> Value {
+    if away
+        && p["playback"] == true
+        && p["sha256"] != true
+        && p["offset"] == 0
+        && p["variant"].is_null()
+    {
+        p["require_opus"] = json!(true);
+        p["jellyfin"] = json!(false);
+    }
+    p
+}
+
 impl Server {
     pub(super) async fn incoming(
         &mut self,
@@ -82,10 +96,8 @@ impl Server {
             return Ok(response);
         }
         let config = ctx.settings().get();
-        let local = !internet
-            && (peer.ip().is_loopback()
-                || discovery::trusted_vpn(&config, peer.ip())
-                || discovery::same_lan(peer.ip()));
+        let on_lan = !internet && (peer.ip().is_loopback() || discovery::same_lan(peer.ip()));
+        let local = on_lan || (!internet && discovery::trusted_vpn(&config, peer.ip()));
         let renewing = matches!(method, "renew_start" | "renew_finish");
         if !local
             && !internet
@@ -355,7 +367,12 @@ impl Server {
                 "sync" | "stream" if self.registry()?.controller_media(&device)? => {
                     // Share only the advertised endpoint, never the server settings.
                     if method == "stream" {
-                        return stream_for(ctx, p, profile_limits(ctx, &device).await?).await;
+                        return stream_for(
+                            ctx,
+                            music_route(p, !on_lan),
+                            profile_limits(ctx, &device).await?,
+                        )
+                        .await;
                     }
                     let mut page = sync_device(ctx, parse(p)?, &device).await?;
                     if let Some(fields) = page.as_object_mut() {
@@ -444,7 +461,14 @@ impl Server {
                 Outcome::Error(e) if e.code == ErrorCode::NotFound => Ok(json!(false)),
                 Outcome::Error(e) => Err(e),
             },
-            "stream" => stream_for(ctx, p, profile_limits(ctx, &device).await?).await,
+            "stream" => {
+                stream_for(
+                    ctx,
+                    music_route(p, !on_lan),
+                    profile_limits(ctx, &device).await?,
+                )
+                .await
+            }
             "genius_request" => {
                 let method = p["method"].as_str().ok_or_else(bad)?;
                 if method == "setup" {

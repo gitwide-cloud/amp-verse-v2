@@ -8,6 +8,7 @@ const ENCODE_ERROR: &str = "Cannot encode this audio.";
 pub fn write_opus(
     out: &mut impl Write,
     kbps: u32,
+    complexity: i32,
     feed: impl FnOnce(&mut dyn FnMut(&[f32]) -> Result<(), String>) -> Result<(), String>,
 ) -> Result<(), String> {
     if !(6..=510).contains(&kbps) {
@@ -18,6 +19,9 @@ pub fn write_opus(
         .map_err(|_| ENCODE_ERROR)?;
     encoder
         .set_bitrate(opus::Bitrate::Bits((kbps * 1000) as i32))
+        .map_err(|_| ENCODE_ERROR)?;
+    encoder
+        .set_complexity(complexity)
         .map_err(|_| ENCODE_ERROR)?;
     let delay = encoder.get_lookahead().map_err(|_| ENCODE_ERROR)? as u16;
     let mut head = b"OpusHead\x01\x02".to_vec();

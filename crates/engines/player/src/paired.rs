@@ -305,7 +305,10 @@ impl Reader {
                         return Ok(());
                     }
                     if (foreground || self.track.is_some())
-                        && (established || start.elapsed() < Duration::from_secs(4))
+                        && (established
+                            || start.elapsed() < Duration::from_secs(4)
+                            || (e.code == ErrorCode::Busy
+                                && start.elapsed() < Duration::from_secs(25)))
                         && let Some(ms) = delays.next().or_else(|| established.then_some(2000))
                     {
                         tokio::time::sleep(Duration::from_millis(ms)).await;

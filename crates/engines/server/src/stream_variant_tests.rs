@@ -29,12 +29,14 @@ async fn exercise_codec(opus: bool) {
         tone.path().to_owned(),
         None,
         opus,
+        opus,
     )
     .await
     .unwrap();
     let mut first = json!({"id":"fixture","offset":0,"playback":true,"low_bandwidth":true});
     if opus {
-        first["accept_opus"] = json!(true);
+        first["low_bandwidth"] = json!(false);
+        first = super::super::gateway::music_route(first, true);
     }
     let (a, b) = tokio::join!(stream(&ctx, first.clone()), stream(&ctx, first.clone()));
     let reply = a.unwrap();
@@ -118,6 +120,9 @@ async fn source_smaller_than_target_and_unsupported_input_stay_original() {
             .unwrap();
         assert_eq!(selected["variant"], "original");
         assert_eq!(selected["path"], json!(tone.path()));
+        if bytes == b"unrecognized" {
+            assert!(select(&ctx, json!({"path":tone.path(),"require_opus":true})).await.is_err());
+        }
     }
 }
 

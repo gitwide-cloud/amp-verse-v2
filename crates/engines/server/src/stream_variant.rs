@@ -29,7 +29,8 @@ pub(super) async fn select(ctx: &Ctx, mut song: Value) -> Result<Value> {
         }
         _ => return Err(bad()),
     };
-    if requested.is_none() && song["low_bandwidth"] != true {
+    let strict = requested.is_none() && song["require_opus"] == true;
+    if !strict && requested.is_none() && song["low_bandwidth"] != true {
         song["variant"] = json!("original");
         return Ok(song);
     }
@@ -37,7 +38,9 @@ pub(super) async fn select(ctx: &Ctx, mut song: Value) -> Result<Value> {
     {
         let opus = requested
             .as_deref()
-            .map_or(song["accept_opus"] == true, |key| key.starts_with("opus-"));
+            .map_or(strict || song["accept_opus"] == true, |key| {
+                key.starts_with("opus-")
+            });
         let root = ctx.data_dir().join("stream-variants");
         let path = PathBuf::from(song["path"].as_str().ok_or_else(failed)?);
         // An encode runs independently after work() starts. Never make a
@@ -53,10 +56,10 @@ pub(super) async fn select(ctx: &Ctx, mut song: Value) -> Result<Value> {
         };
         let result = tokio::time::timeout(
             Duration::from_millis(wait),
-            compact::get(root, path, requested.as_deref(), opus),
+            compact::get(root, path, requested.as_deref(), opus, strict),
         )
         .await;
-        if warming && result.is_err() {
+        if (warming || strict) && result.is_err() {
             return Err(ApiError::new(
                 ErrorCode::Busy,
                 "Preparing compressed audio.",
@@ -73,7 +76,7 @@ pub(super) async fn select(ctx: &Ctx, mut song: Value) -> Result<Value> {
     let _ = ctx;
     // A client already seeking inside a compact copy must never receive
     // bytes from another representation, even after eviction or source edits.
-    if requested.is_some() {
+    if strict || requested.is_some() {
         return Err(unavailable());
     }
     song["variant"] = json!("original");
@@ -113,9 +116,16 @@ mod compact {
         len: u64,
         modified: SystemTime,
         opus: bool,
+        fast: bool,
     }
     impl Source {
-        fn new(root: PathBuf, input: PathBuf, opus: bool) -> Option<Self> {
+        fn new(
+            root: PathBuf,
+            input: PathBuf,
+            opus: bool,
+            strict: bool,
+            requested: Option<&str>,
+        ) -> Option<Self> {
             let meta = fs::metadata(&input).ok()?;
             let len = meta.len();
             if !meta.is_file() || len == 0 {
@@ -134,7 +144,12 @@ mod compact {
                     .to_le_bytes(),
             );
             hash.update(input.as_os_str().as_encoded_bytes());
-            let key = format!("{codec}-{:x}", hash.finalize());
+            let mut key = format!("{codec}-{:x}", hash.clone().finalize());
+            let fast = strict || (opus && requested.is_some_and(|v| v != key));
+            if fast {
+                hash.update(b"fast-2");
+                key = format!("{codec}-{:x}", hash.finalize());
+            }
             fs::create_dir_all(&root).ok()?;
             if !fs::symlink_metadata(&root).ok()?.is_dir() {
                 return None;
@@ -146,13 +161,14 @@ mod compact {
                 len,
                 modified,
                 opus,
+                fast,
                 key,
             })
         }
 
         fn cached(&self) -> Option<u64> {
             let meta = fs::symlink_metadata(&self.output).ok()?;
-            if !meta.is_file() || meta.len() == 0 || meta.len() >= self.len {
+            if !meta.is_file() || meta.len() == 0 || (!self.fast && meta.len() >= self.len) {
                 return None;
             }
             // Refresh a short lease on active tracks so the next seek can
@@ -178,7 +194,7 @@ mod compact {
                 if frames == 0
                     && seconds > 0.
                     && (seconds > MAX_SECONDS as f64
-                        || seconds * (KBPS * 125) as f64 >= self.len as f64)
+                        || !self.fast && seconds * (KBPS * 125) as f64 >= self.len as f64)
                 {
                     return Err("Keep original".into());
                 }
@@ -229,14 +245,17 @@ mod compact {
             let mut tmp = tempfile::NamedTempFile::new_in(root).ok()?;
             if self.opus {
                 let mut out = std::io::BufWriter::new(tmp.as_file_mut());
-                amp_pcm::write_opus(&mut out, KBPS, |emit| self.samples(emit)).ok()?;
+                amp_pcm::write_opus(&mut out, KBPS, if self.fast { 2 } else { 10 }, |emit| {
+                    self.samples(emit)
+                })
+                .ok()?;
                 out.flush().ok()?;
             } else {
                 self.mp3(tmp.as_file_mut())?;
             }
             tmp.flush().ok()?;
             let written = tmp.as_file().metadata().ok()?.len();
-            if written == 0 || written >= self.len {
+            if written == 0 || !self.fast && written >= self.len {
                 return None;
             }
             let now = fs::metadata(&self.input).ok()?;
@@ -330,6 +349,8 @@ mod compact {
             ctx.data_dir().join("stream-variants"),
             tone.path().to_owned(),
             false,
+            false,
+            None,
         )
         .unwrap();
         // Hold the encoder open past the deadline, as on a slow network share.
@@ -358,9 +379,11 @@ mod compact {
         input: PathBuf,
         requested: Option<&str>,
         opus: bool,
+        strict: bool,
     ) -> Option<(String, PathBuf, u64)> {
+        let requested_key = requested.map(str::to_owned);
         let (source, found) = tokio::task::spawn_blocking(move || {
-            let source = Source::new(root, input, opus)?;
+            let source = Source::new(root, input, opus, strict, requested_key.as_deref())?;
             let found = source.cached();
             Some((source, found))
         })
@@ -372,7 +395,15 @@ mod compact {
         let size = if let Some(size) = found {
             size
         } else {
-            let mut rx = work(source.clone())?;
+            let mut rx = loop {
+                if let Some(rx) = work(source.clone()) {
+                    break rx;
+                }
+                if !source.fast {
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            };
             rx.changed().await.ok()?;
             if !*rx.borrow() {
                 return None;
