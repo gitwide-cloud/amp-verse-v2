@@ -100,6 +100,15 @@ def check(path):
                 "Expected a native, single-platform Lab package")
         require(size == manifest["size_bytes"] + archive.getinfo("addon.json").file_size,
                 "Incorrect declared size")
+        worker = "assets/whisper-cli" + (".exe" if platform == "windows-x64" else "")
+        model = "assets/models/ggml-base.en.bin"
+        for member in (worker, model):
+            digest = hashlib.sha256(archive.read(member)).hexdigest()
+            require(manifest["files"][member] == "sha256:" + digest, "Incorrect speech asset hash")
+        if manifest["files"][model] != "sha256:4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f":
+            raise ValueError("Unexpected speech model")
+        for notice in ("whisper.cpp", "whisper-model"):
+            require(archive.read(f"LICENSES/narration/{notice}.txt").strip(), "Missing speech license")
         for notice in ("libopus", "opusic-sys", "rust-opus", "Narration"):
             require(archive.read(f"LICENSES/{notice}.txt").strip(), "Missing audio license")
         for name, spec in assets.items():

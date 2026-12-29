@@ -66,6 +66,37 @@ function smoke(folder, exe) {
   assert(data.subarray(offset).some(byte => byte !== 0))
 }
 
+// Lab owns the offline recognizer shared by Genius and Bookshelf.
+async function speech(tmp, stage, windows, notices) {
+  const dir = join(stage, 'assets')
+  mkdirSync(join(dir, 'models'), { recursive: true })
+  const src = join(tmp, 'whisper.cpp-1.9.6')
+  writeFileSync(join(tmp, 'whisper.tar.gz'), await load({
+    url: 'https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v1.9.6',
+    sha256: '7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445'
+  }))
+  const cmake = args => execFileSync('cmake', args, {cwd:tmp,stdio:'inherit'})
+  cmake(['-E', 'tar', 'xf', 'whisper.tar.gz'])
+  cmake(['-S', src, '-B', 'speech', '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_SHARED_LIBS=OFF',
+    '-DGGML_NATIVE=OFF', '-DGGML_OPENMP=OFF', '-DWHISPER_BUILD_TESTS=OFF', '-DWHISPER_BUILD_EXAMPLES=ON'])
+  cmake(['--build','speech','--config','Release','--target','whisper-cli','--parallel','2'])
+  const exe = windows ? 'whisper-cli.exe' : 'whisper-cli'
+  copyFileSync(join(tmp,'speech','bin',windows ? 'Release' : '',exe),join(dir,exe))
+  copyFileSync(join(src,'LICENSE'),join(notices,'whisper.cpp.txt'))
+  writeFileSync(join(notices,'whisper-model.txt'), await load({
+    url:'https://raw.githubusercontent.com/openai/whisper/main/LICENSE',
+    sha256:'b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d'
+  }))
+  const model = join(dir,'models','ggml-base.en.bin')
+  writeFileSync(model, await load({
+    url:'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin',
+    sha256:'4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f'
+  }))
+  const heard = execFileSync(join(dir,exe), ['-m',model,'-f',join(src,'samples','jfk.wav'),'-nt','-np'],
+    {encoding:'utf8',timeout:90000})
+  assert.match(heard,/country/i, 'Lab speech recognition failed')
+}
+
 async function build(work, stage, platform) {
   const windows = platform === 'windows-x64'
   assert(windows || platform === 'linux-x64')
@@ -95,6 +126,7 @@ async function build(work, stage, platform) {
   cmake(['-S',import.meta.dirname,'-B','build','-DASSETS='+tmp,'-DCMAKE_BUILD_TYPE=Release'])
   cmake(['--build','build','--config','Release'])
   cmake(['--install','build','--config','Release','--prefix',out])
+  await speech(tmp, stage, windows, notices)
   // Exercise independent Linux sessions. Every launch must pass, including the first.
   const launches = windows ? 1 : 3
   for (let n = 1; n <= launches; n++) {
