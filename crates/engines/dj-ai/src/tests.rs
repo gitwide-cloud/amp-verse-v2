@@ -335,6 +335,36 @@ async fn deep_data_replaces_safe_plan_before_crossover() {
 }
 
 #[tokio::test]
+async fn failed_second_deck_skips_unusable_song_without_hiding_denial() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.current = Some("a1".into());
+    ai.remaining = ["bad".to_string(), "good".to_string()].into();
+    reply(
+        &core,
+        "dj.state",
+        json!({"manual":false,"a":{"song":"a1","duration":120.0,"playing":true,"seconds":1.0},"b":{"song":"good","playing":false}}),
+    );
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("dj.load".into(), Outcome::Error(denied()));
+    assert_eq!(
+        ai.schedule(&ctx, false).await.unwrap_err().code,
+        ErrorCode::Denied
+    );
+    assert_eq!(ai.remaining.len(), 2);
+    core.replies
+        .lock()
+        .unwrap()
+        .insert("dj.load".into(), Outcome::Error(failed()));
+    ai.schedule(&ctx, false).await.unwrap();
+    assert_eq!(ai.current.as_deref(), Some("a1"));
+    assert_eq!(ai.next[0].song, "good");
+    assert_eq!(ai.remaining.len(), 1);
+}
+
+#[tokio::test]
 async fn retries_failed_preload_after_handoff_without_consuming_another_song() {
     let (_dir, core, ctx) = setup();
     let mut ai = DjAi::default();

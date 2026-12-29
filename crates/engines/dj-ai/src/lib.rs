@@ -527,52 +527,71 @@ impl DjAi {
                 track_now[k] = state[self.deck()][k].clone();
             }
         }
-        let mut upcoming = vec![];
-        let mut requests = vec![];
-        for id in self.remaining.iter().take(3) {
-            if upcoming.is_empty() {
-                if let Ok(t) = track(ctx, id, self.cache.as_ref()).await {
-                    upcoming.push(t);
+        let (upcoming, requests, next) = loop {
+            let mut upcoming = vec![];
+            let mut requests = vec![];
+            for id in self.remaining.iter().take(3) {
+                if upcoming.is_empty() {
+                    if let Ok(t) = track(ctx, id, self.cache.as_ref()).await {
+                        upcoming.push(t);
+                    }
+                } else {
+                    // A preview needs only the ID. Hydrate distant tracks after arming the decks.
+                    upcoming.push(json!({"id":id}));
                 }
-            } else {
-                // A preview needs only the ID. Hydrate distant tracks after arming the decks.
-                upcoming.push(json!({"id":id}));
             }
-        }
-        for r in &self.queue.pending {
-            if let Ok(mut t) = track(ctx, &r.song, None).await {
-                t["request"] = json!(r.id);
-                t["play_next"] = json!(Some(&r.id) == self.queue.next.as_ref());
-                requests.push(t);
+            for r in &self.queue.pending {
+                if let Ok(mut t) = track(ctx, &r.song, None).await {
+                    t["request"] = json!(r.id);
+                    t["play_next"] = json!(Some(&r.id) == self.queue.next.as_ref());
+                    requests.push(t);
+                }
             }
-        }
-        let mut next: Vec<Transition> =
-            planner::plan(&track_now, &upcoming, &requests, &self.style)
-                .into_iter()
-                .take(3)
-                .map(parse)
-                .collect::<Result<_>>()?;
-        if let Some(t) = next.first_mut() {
-            if immediate {
-                t.at_seconds = 0.;
-            }
-            if state[self.incoming()]["song"] != t.song {
-                dj(ctx, "load", json!({"deck":self.incoming(),"song":t.song})).await?;
-            }
-            if let Some(scope) = &self.scope {
-                check_scope(ctx, scope).await?;
-            }
-            dj(
-                ctx,
-                "transition",
-                json!({"deck":self.incoming(),"at_seconds":t.at_seconds,
+            let mut next: Vec<Transition> =
+                planner::plan(&track_now, &upcoming, &requests, &self.style)
+                    .into_iter()
+                    .take(3)
+                    .map(parse)
+                    .collect::<Result<_>>()?;
+            if let Some(t) = next.first_mut() {
+                if immediate {
+                    t.at_seconds = 0.;
+                }
+                if state[self.incoming()]["song"] != t.song {
+                    if let Err(error) =
+                        dj(ctx, "load", json!({"deck":self.incoming(),"song":t.song})).await
+                    {
+                        // One unusable playlist file must not stop a healthy playing deck.
+                        // Preserve guest requests, permission failures and transient retries.
+                        if t.request.is_some()
+                            || !matches!(error.code, ErrorCode::NotFound | ErrorCode::Failed)
+                        {
+                            return Err(error);
+                        }
+                        let before = self.remaining.len();
+                        self.remaining.retain(|id| id != &t.song);
+                        if self.remaining.len() == before {
+                            return Err(error);
+                        }
+                        continue;
+                    }
+                }
+                if let Some(scope) = &self.scope {
+                    check_scope(ctx, scope).await?;
+                }
+                dj(
+                    ctx,
+                    "transition",
+                    json!({"deck":self.incoming(),"at_seconds":t.at_seconds,
                 "duration":t.duration,"cue_seconds":t.cue_seconds,
                 "filter":self.filter.as_deref().unwrap_or("off")}),
-            )
-            .await?;
-        } else if state["scheduled"] == true {
-            dj(ctx, "cancel_transition", json!({})).await?;
-        }
+                )
+                .await?;
+            } else if state["scheduled"] == true {
+                dj(ctx, "cancel_transition", json!({})).await?;
+            }
+            break (upcoming, requests, next);
+        };
         self.incoming_data = next
             .first()
             .and_then(|n| {
