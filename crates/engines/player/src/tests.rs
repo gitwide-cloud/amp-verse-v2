@@ -1001,3 +1001,29 @@ async fn cache_folder_is_local_persistent_and_resettable() {
         default
     );
 }
+
+#[tokio::test]
+async fn shared_station_loops_without_writable_list_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("player".parse().unwrap(), dir.path().join("player"));
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("library.skipped".into(), Outcome::Ok(json!([])));
+    let mut player = Player::default();
+    let request = Request {
+        id: 1,
+        engine: "player".parse().unwrap(),
+        method: "set_queue".into(),
+        params: json!({"ids":["server:one"],"start":0,"smart":true}),
+        origin: Origin::Engine {
+            engine: "playlists".parse().unwrap(),
+        },
+    };
+    assert!(matches!(player.handle(request, &ctx).await, Outcome::Ok(_)));
+    let mixer = player.mixer.lock().unwrap();
+    assert!(mixer.list.is_none());
+    assert!(mixer.smart);
+    assert_eq!(mixer.successor(), Some(0));
+}

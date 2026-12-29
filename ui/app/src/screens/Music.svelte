@@ -49,7 +49,11 @@
   <NowPlaying />
   {#if likes.error}<span class="amp-error" role="alert">{likes.error}</span>{/if}
   <BookNotes />
-  <ResumePlayback owner="music" />
+  {#if player.interrupted}
+    <div role="status">Stream interrupted. <button class="amp-btn small" onclick={() => player.toggle().catch(fail)}>Retry from here</button></div>
+  {:else}
+    <ResumePlayback owner="music" />
+  {/if}
   {#if installed.has('dj') && player.now?.kind === 'song'}
     <button class="amp-btn small primary" disabled={sending} onclick={sendToAi}>{sending ? 'Sending…' : 'Send to DJ AI'}</button>
   {/if}

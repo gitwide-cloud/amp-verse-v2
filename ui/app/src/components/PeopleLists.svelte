@@ -207,7 +207,7 @@
     <PlaylistRow id={i.id} name={i.name} owner={profile.id} mine={!other} fresh={added.has(i.id)}
       source={!other ? (i.smart ? 'Station' : '') : profile.name + ' · ' + (unlisted(i) ? 'Unlisted' : profile.devices?.find(d => d.id === i.device)?.name ?? serverName)}
       badge={crates ? 'C' : 'P'} locked={unlisted(i)} pending={requested(i)} request={() => request(i)}
-      play={() => play(i)} editable={canEdit(i)} edit={() => { if (canEdit(i)) editing = { profile: profile.id, id: i.id }; else void copy(i) }} disabled={!!busy} empty={i.count === 0}
+      play={() => play(i)} editable={canEdit(i)} edit={() => { if (canEdit(i)) editing = { profile: profile.id, id: i.id }; else void copy(i) }} disabled={!!busy} empty={!i.smart && i.count === 0}
       more={sharedActions(i).filter(a => a.key !== 'copy' && a.key !== 'play')}/>
   {/each}
   {#if note}<p role="status">{note}</p>

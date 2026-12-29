@@ -945,6 +945,19 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
             .iter()
             .any(|r| r.method == "set_queue" && r.params.get("list_id").is_none())
     );
+    fake.replies.lock().unwrap().insert("server.device_playlists".into(), Outcome::Ok(json!({"device":"sender","id":"mix","source":"abc","kind":"smart","song_ids":["one","two","one"],"total":3})));
+    dispatch(Playlists::default(), req("play"), &ctx)
+        .await
+        .unwrap();
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "set_queue"
+                && r.params["smart"] == true
+                && r.params.get("list_id").is_none())
+    );
     let copy = dispatch(Playlists::default(), req("copy"), &ctx)
         .await
         .unwrap();

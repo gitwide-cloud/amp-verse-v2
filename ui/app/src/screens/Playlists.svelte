@@ -522,7 +522,7 @@
       {#each visibleLists.filter(l => !replaced.has(l.id)) as l (l.id)}
         <PlaylistRow id={l.id} name={l.name} source={kindOf(l) === 'smart' ? 'Station' : ''}
           badge={crates ? 'C' : 'P'} fresh={added.has(l.id)} disabled={busy}
-          empty={details?.playlist.id === l.id && !details.song_ids.length}
+          empty={kindOf(l) !== 'smart' && details?.playlist.id === l.id && !details.song_ids.length}
           play={() => act(() => player.playList({ id:l.id }))}
           edit={() => { pick(l); editing = true; adding = false }}
           prepare={() => { selectedId = l.id }}
@@ -536,7 +536,7 @@
   <section class="detail" data-part="detail" aria-label={selected.name}>
     <button class="back" onclick={() => { editing = adding = false; selectedId = null }}>← {crates ? 'Crates' : 'Playlists'}</button>
     <PlaylistRow id={selected.id} name={selected.name} source="" badge={crates ? 'C' : 'P'}
-      disabled={busy} empty={!details?.song_ids.length || details?.crate?.remaining === 0}
+      disabled={busy} empty={(kind !== 'smart' && !details?.song_ids.length) || details?.crate?.remaining === 0}
       play={play} edit={() => { nameField = selected?.name ?? ''; dialog = 'rename' }}
       more={listActions.filter(a => a.key !== 'play' && a.key !== 'rename')}/>
       <div class="meta">{details?.crate ? `${details.crate.remaining.toLocaleString()} of ${details.crate.total.toLocaleString()} left to play` : details ? `${details.song_ids.length.toLocaleString()} ${details.song_ids.length === 1 ? 'song' : 'songs'}` : note ? '' : 'Loading…'}</div>

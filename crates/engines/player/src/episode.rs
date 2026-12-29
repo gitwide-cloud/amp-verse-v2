@@ -503,13 +503,15 @@ mod tests {
             .interrupted
             .store(true, Ordering::Release);
         assert!(m.stream_boundary().is_none());
+        assert_eq!(m.report()["stream_interrupted"], true);
         assert!(m.report().get("advancing_stream").is_none());
         m.episode
             .as_ref()
             .unwrap()
             .interrupted
             .store(false, Ordering::Release);
-        m.reset(); // Explicit stop never waits for the next track.
+        m.reset();
+        assert!(m.report().get("stream_interrupted").is_none()); // Explicit stop never waits for the next track.
         assert!(m.report().get("advancing_stream").is_none());
     }
 }

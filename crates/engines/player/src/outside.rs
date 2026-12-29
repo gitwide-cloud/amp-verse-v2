@@ -40,6 +40,14 @@ impl Mixer {
     }
     pub(super) fn report(&self) -> Value {
         let mut state = self.state_json();
+        if self.status == Status::Stopped
+            && self
+                .episode
+                .as_ref()
+                .is_some_and(|s| s.request.episode.starts_with("server:") && s.interrupted())
+        {
+            state["stream_interrupted"] = json!(true);
+        }
         if self.stream_boundary().is_some() {
             state["advancing_stream"] = json!(true);
         }

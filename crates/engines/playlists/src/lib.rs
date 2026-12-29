@@ -368,6 +368,12 @@ async fn indexed(
         return Ok(details);
     }
     if song_ids.is_empty() {
+        if playlist.smart {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                "No songs matched this station. Check its sources and filters.",
+            ));
+        }
         return Err(bad());
     }
     if station

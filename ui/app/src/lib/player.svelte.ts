@@ -1,15 +1,16 @@
 // One shared view of the Player engine for every screen: state, position, queue and
 // what's playing (looked up in the Library, or in Podcasts for an episode).
-import { call, listen } from './engine'
+import { call, listen, EngineError } from './engine'
 
 type Status = 'playing' | 'paused' | 'stopped'
 export type Repeat = 'off' | 'all' | 'one'
-interface State { state: Status, song: string | null, queue_index: number | null, shuffle?: boolean, repeat?: Repeat, repeat_all_available?: boolean }
+interface State { stream_interrupted?: boolean, state: Status, song: string | null, queue_index: number | null, shuffle?: boolean, repeat?: Repeat, repeat_all_available?: boolean }
 interface Position { seconds: number, duration: number }
 interface Queue { ids: string[], start: number | null }
 export interface NowPlaying { id: string, title: string, artist: string, art: string | null, kind: 'song' | 'episode' | 'book', showId?: string }
 
 class PlayerStore {
+  interrupted = $state(false)
   status: Status = $state('stopped')
   song: string | null = $state(null)
   queueIndex: number | null = $state(null)
@@ -113,13 +114,14 @@ class PlayerStore {
     if (s.shuffle !== undefined) this.shuffle = s.shuffle
     if (s.repeat !== undefined) this.repeat = s.repeat
     this.repeatAll = s.repeat_all_available ?? true
+    this.interrupted = s.stream_interrupted === true
     if (s.song === this.song) return
     this.song = s.song
     const item = s.song ? await this.describe(s.song, s.queue_index === null) : null
     if (this.song === s.song) this.now = item
   }
 
-  private async describe(id: string, maybeEpisode: boolean): Promise<NowPlaying> {
+  private async describe(id: string, maybeEpisode: boolean, retries = 2): Promise<NowPlaying> {
     const known = this.titles.get(id)
     if (known) return known
     if (id.startsWith('book:')) {
@@ -137,8 +139,12 @@ class PlayerStore {
       const item: NowPlaying = { id, title: song.title, artist: song.tags.artist ?? 'Unknown artist', art, kind: 'song' }
       this.titles.set(id, item)
       return item
-    } catch {
-      return { id, title: maybeEpisode ? 'Podcast episode' : 'Unknown song', artist: '', art: null, kind: maybeEpisode ? 'episode' : 'song' }
+    } catch (e) {
+      if (id.startsWith('server:') && retries > 0 && e instanceof EngineError && ['timeout', 'busy'].includes(e.code)) {
+        await new Promise(resolve => setTimeout(resolve, retries === 2 ? 500 : 2000))
+        if (this.song === id) return this.describe(id, maybeEpisode, retries - 1)
+      }
+      return this.titles.get(id) ?? { id, title: maybeEpisode ? 'Podcast episode' : 'Unknown song', artist: '', art: null, kind: maybeEpisode ? 'episode' : 'song' }
     }
   }
 

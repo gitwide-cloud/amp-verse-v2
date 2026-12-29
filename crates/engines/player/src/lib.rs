@@ -1077,7 +1077,8 @@ impl Player {
             m.ids = ids;
             m.index = start;
             m.original.clear();
-            m.smart = false;
+            // Shared stations loop without attaching a writable local playlist ID.
+            m.smart = from_list && p["smart"] == true;
             m.list = None;
             if let Some((id, smart, settings)) = list {
                 m.list = Some(id);
