@@ -20,11 +20,11 @@
   let items: Item[] = $state([])
   let ticket = 0
   const other = $derived(!!open && open.id !== own?.id)
-  const local = $derived(!other && (location === 'all' || location === 'local'))
+  const local = $derived(!other)
   const localKeys = $derived(new Set(localIds))
   const thisDevice = $derived(own?.devices?.find(d => d.this)?.id)
-  const visible = $derived(location === 'local' ? [] : items.filter(i =>
-    (i.kind === 'crate') === crates && (location === 'all' || location === 'server' || i.device === location) &&
+  const visible = $derived(items.filter(i =>
+    (i.kind === 'crate') === crates && (!other || location === 'all' || i.device === location) &&
     i.name.toLowerCase().includes(query.trim().toLowerCase()) &&
     !(local && (localKeys.has(i.id) || (thisDevice && i.id.startsWith(thisDevice + ':') && localKeys.has(i.id.slice(thisDevice.length + 1)))))))
   let msg = $state('')
@@ -130,11 +130,12 @@
 
 {#if $roster.error && !$roster.missing}<button class="amp-btn small" onclick={() => refreshProfiles(true)}>Retry profiles</button>{/if}
 <div class="filters">
+  {#if other}
   <select class="amp-field" aria-label="Device" bind:value={location}>
     <option value="all">All devices</option>
-    {#if !other}<option value="local">This device</option>{#if own}<option value="server">{serverName}</option>{/if}{/if}
     {#each open?.devices?.filter(d => !d.this) ?? [] as d (d.id)}<option value={d.id}>{d.name}</option>{/each}
   </select>
+  {/if}
   {#if own && people.length}
     <div class="switch">
       <button aria-pressed={!other} onclick={() => own && other && show(own)}>My profile</button>
@@ -153,11 +154,11 @@
 {/if}
 <strong>{other ? open?.name + '’s' : 'My'} {crates ? 'crates' : 'playlists'} · {(local ? localIds.length : 0) + visible.length}</strong>
 {#if local}{@render children()}{/if}
-{#if open && location !== 'local'}
+{#if open}
   {@const profile = open}
   {#each visible as i (i.kind + i.id)}
     <PlaylistRow id={i.id} name={i.name} owner={profile.id} mine={!other} fresh={added.has(i.id)}
-      source={profile.name + ' · ' + (unlisted(i) ? 'Unlisted' : profile.devices?.find(d => d.id === i.device)?.name ?? serverName)}
+      source={!other ? (i.kind === 'smart' ? 'Station' : '') : profile.name + ' · ' + (unlisted(i) ? 'Unlisted' : profile.devices?.find(d => d.id === i.device)?.name ?? serverName)}
       badge={crates ? 'C' : 'P'} locked={unlisted(i)} pending={requested(i)} request={() => request(i)}
       play={() => play(i)} edit={() => copy(i)} disabled={!!busy} empty={i.count === 0}
       more={sharedActions(i).filter(a => a.key !== 'copy' && a.key !== 'play')}/>

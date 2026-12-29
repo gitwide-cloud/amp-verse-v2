@@ -45,7 +45,7 @@
 <div class="entry" class:mine>
   <span class="badge">{badge}</span>
   {#snippet label()}
-    <strong>{name}</strong>{#if fresh}<b>New</b>{/if}<small>{source}</small>
+    <strong>{name}</strong>{#if fresh}<b>New</b>{/if}{#if source}<small>{source}</small>{/if}
   {/snippet}
   {#if owner}
     <div class="title">{@render label()}</div>

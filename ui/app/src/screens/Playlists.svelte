@@ -454,7 +454,7 @@
       {:else if status === 'error'}<p class="amp-error">{problem} <button class="link" onclick={() => { listTries = 0; loadLists() }}>Try again</button></p>
       {/if}
       {#each visibleLists as l (l.id)}
-        <PlaylistRow id={l.id} name={l.name} source={kindOf(l) === 'smart' ? 'Station · This device' : 'This device'}
+        <PlaylistRow id={l.id} name={l.name} source={kindOf(l) === 'smart' ? 'Station' : ''}
           badge={crates ? 'C' : 'P'} fresh={added.has(l.id)} disabled={busy}
           empty={details?.playlist.id === l.id && !details.song_ids.length}
           play={() => act(() => player.playList({ id:l.id }))}
@@ -468,7 +468,7 @@
   {#if editing && selected}
   <section class="detail" data-part="detail" aria-label={selected.name}>
     <button class="back" onclick={() => { editing = adding = false; selectedId = null }}>← {crates ? 'Crates' : 'Playlists'}</button>
-    <PlaylistRow id={selected.id} name={selected.name} source="My profile" badge={crates ? 'C' : 'P'}
+    <PlaylistRow id={selected.id} name={selected.name} source="" badge={crates ? 'C' : 'P'}
       disabled={busy} empty={!details?.song_ids.length || details?.crate?.remaining === 0}
       play={play} edit={() => { nameField = selected?.name ?? ''; dialog = 'rename' }}
       more={listActions.filter(a => a.key !== 'play' && a.key !== 'rename')}/>
