@@ -188,7 +188,7 @@
       <button aria-pressed={topic === t.id} onclick={() => list(t.id)}>{t.name}</button>
     {/each}
   </div>
-  <div class="scroll">
+  <div class="scroll threads">
     {#each board.threads as row (row.id)}
       <button class="thread" onclick={() => open(row)}>
         <span class="initial">{Array.from(row.author)[0]}</span>
@@ -272,10 +272,20 @@
   .topics button { white-space:nowrap; padding:9px 12px; border:1px solid var(--amp-line); border-radius:20px }
   .scroll, .options { min-height:0; overflow:auto; flex:1 }
   .thread, article { display:flex; gap:10px; align-items:flex-start; border-bottom:1px solid var(--amp-line); width:100%; padding:14px 4px }
+  .threads { padding:4px 5px 10px }
+  .thread {
+    padding:13px 12px;
+    border:1px solid color-mix(in srgb, var(--amp-accent) 32%, var(--amp-border));
+    border-radius:12px;
+    background:linear-gradient(110deg, color-mix(in srgb, var(--amp-accent) 8%, var(--amp-panel)), var(--amp-field));
+    box-shadow:0 3px 7px -2px #0004;
+  }
+  .thread + .thread { margin-top:10px }
+  .thread:hover, .thread:focus-visible { border-color:var(--amp-accent) }
   .name, .thread { text-align:left; overflow-wrap:anywhere; justify-content:flex-start }
   .name { display:block; padding:8px }
   .initial { display:grid; place-items:center; width:34px; height:34px; flex:none; border-radius:50%; background:var(--amp-raised); color:var(--amp-accent) }
-  .thread:hover, .topics button:hover, .name:hover, button[aria-pressed=true] { background:color-mix(in srgb,var(--amp-accent) 12%,transparent) }
+  .topics button:hover, .name:hover, button[aria-pressed=true] { background:color-mix(in srgb,var(--amp-accent) 12%,transparent) }
   button[aria-pressed=true], em { color:var(--amp-accent); font-style:normal }
   strong, small, label { display:block; line-height:1.5 }
   article p { white-space:pre-wrap; margin:6px 0 0 }
