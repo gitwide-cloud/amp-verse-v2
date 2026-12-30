@@ -1,3 +1,4 @@
+mod intro;
 mod planner;
 mod queue;
 mod source_cache;
@@ -95,7 +96,14 @@ async fn check_scope(ctx: &Ctx, scope: &str) -> Result<()> {
     Ok(())
 }
 
-async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
+fn local_fields(song: &str, row: &Value) -> Value {
+    let p = &row["preparation"];
+    json!({"id":song,"dj_pads":row["dj_pads"],"cue_in":p["cue_in"],"cue_out":p["cue_out"],
+        "key":p["key"],"bpm":p["bpm"],"energy":p["energy"],"duration":p["duration"],
+        "revision":row["analysis_revision"],"offline":row["path"].as_str().is_some_and(|s|!s.is_empty())})
+}
+
+async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>, online: bool) -> Result<Value> {
     // Always recheck access before consulting even an offline cache.
     let row = ask(ctx, "library", "song", json!({"id":song})).await?;
     let scope = cache
@@ -118,7 +126,10 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
     {
         return Ok(hit);
     }
-    let mut t = json!({"id":song,"dj_pads":row["dj_pads"],"cue_in":row["preparation"]["cue_in"],"cue_out":row["preparation"]["cue_out"],"key":row["preparation"]["key"],"bpm":row["preparation"]["bpm"]});
+    let mut t = local_fields(song, &row);
+    if !online {
+        return Ok(t);
+    }
     if let Ok(fields) = ask(ctx, "genius", "result", json!({"id":song,"ephemeral":true})).await {
         t["confidence"] = fields["bpm"]["confidence"].clone();
         t["manual_override"] = json!(fields["grid"]["source"] == "manual");
@@ -157,10 +168,20 @@ async fn track(ctx: &Ctx, song: &str, cache: Option<&Cache>) -> Result<Value> {
     Ok(t)
 }
 
-fn prefetch(ctx: Ctx, cache: Cache, songs: Vec<String>) -> JoinHandle<()> {
+fn prefetch(ctx: Ctx, cache: Cache, songs: Vec<String>, need: Vec<String>) -> JoinHandle<()> {
     tokio::spawn(async move {
+        if !need.is_empty() {
+            let Ok(scope) = cache.lock().map(|c| c.scope.clone()) else {
+                return;
+            };
+            if check_scope(&ctx, &scope).await.is_err() {
+                return;
+            }
+            ctx.ask("genius", "need", json!({"ids":need,"within_s":30}))
+                .await;
+        }
         for song in songs {
-            if let Err(e) = track(&ctx, &song, Some(&cache)).await
+            if let Err(e) = track(&ctx, &song, Some(&cache), true).await
                 && e.code == ErrorCode::Denied
             {
                 break;
@@ -173,6 +194,7 @@ fn prefetch(ctx: Ctx, cache: Cache, songs: Vec<String>) -> JoinHandle<()> {
 #[derive(Default)]
 pub struct DjAi {
     queue: Queue,
+    opening: intro::Opening,
     scope: Option<String>,
     cache: Option<Cache>,
     ahead: Option<JoinHandle<()>>,
@@ -260,7 +282,10 @@ impl DjAi {
             };
             self.pins.insert(
                 scope,
-                (Arc::downgrade(&cache), prefetch(ctx.clone(), cache, songs)),
+                (
+                    Arc::downgrade(&cache),
+                    prefetch(ctx.clone(), cache, songs, vec![]),
+                ),
             );
         } else if let Some(c) = cache {
             c.lock().map_err(|_| failed())?.set_offline(false)?;
@@ -303,12 +328,14 @@ impl DjAi {
         self.cancel_timer();
         self.cancel_ahead();
         self.incoming_data = None;
+        self.opening.cancel(ctx);
         if manual {
             self.suspended = self.current.take();
         } else {
             self.current = None;
             self.suspended = None;
             self.remaining.clear();
+            self.opening = Default::default();
             self.active = None;
             self.scope = None;
             self.cache = None;
@@ -382,8 +409,7 @@ impl DjAi {
         .await?;
         let scope = source_scope(&list, &p.playlist_id, p.source_type.as_deref())?;
         let mut songs: VecDeque<String> = parse(list["song_ids"].clone())?;
-        // Shuffle chooses the opening track only. Keep the station's ranking
-        // intact and reuse this same materialization when the user hits Start.
+        // An explicit station shuffle takes precedence over a saved opening.
         if list["station"]["start"]["type"] == "Shuffle" && songs.len() > 1 {
             let offset = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -391,6 +417,19 @@ impl DjAi {
                 .subsec_nanos() as usize
                 % songs.len();
             songs.rotate_left(offset);
+        }
+        let mut opening = intro::Opening::new(
+            list["dj_scope"].as_str().unwrap_or_default(),
+            songs.iter().any(|s| s.starts_with("server:")),
+        );
+        if let Some(key) = &scope {
+            opening.restore(
+                ctx,
+                key,
+                &mut songs,
+                &p.energy_style,
+                list["station"]["start"]["type"] == "Shuffle",
+            );
         }
         let mut first = songs.pop_front().ok_or_else(|| {
             if list["playlist"]["kind"] == "smart" || list["playlist"]["smart"] == true {
@@ -409,6 +448,7 @@ impl DjAi {
         self.on_b = false;
         self.suspended = None;
         self.active = None;
+        self.opening = opening;
         self.scope = scope;
         let dir = ctx.data_dir();
         self.cache = self
@@ -468,7 +508,15 @@ impl DjAi {
         self.current = Some(song);
         let result = async {
             dj(ctx, "play", json!({"deck":"a"})).await?;
-            self.schedule(ctx, false).await
+            if self.scope.is_some() {
+                self.build_intro(ctx).await?;
+                // Let the first deck play before the next load crosses the Android bridge.
+                self.retry_at = Some(tokio::time::Instant::now());
+                self.announce(ctx);
+                Ok(())
+            } else {
+                self.schedule(ctx, false).await
+            }
         }
         .await;
         if let Err(e) = result {
@@ -552,9 +600,10 @@ impl DjAi {
             return Ok(());
         }
         let current = self.current.as_deref().ok_or_else(bad)?;
+        let direct = self.opening.online && self.scope.is_none();
         let mut track_now = match self.active.as_ref().filter(|v| v["id"] == current) {
             Some(snapshot) => snapshot.clone(),
-            None => track(ctx, current, self.cache.as_ref()).await?,
+            None => track(ctx, current, self.cache.as_ref(), direct).await?,
         };
         self.active = Some(track_now.clone());
         track_now["position"] = state[self.deck()]["seconds"].clone();
@@ -566,18 +615,25 @@ impl DjAi {
         let (upcoming, requests, next) = loop {
             let mut upcoming = vec![];
             let mut requests = vec![];
-            for id in self.remaining.iter().take(3) {
+            for id in self.remaining.iter().take(intro::LOOKAHEAD) {
                 if upcoming.is_empty() {
-                    if let Ok(t) = track(ctx, id, self.cache.as_ref()).await {
+                    if let Ok(t) = track(ctx, id, self.cache.as_ref(), direct).await {
                         upcoming.push(t);
                     }
                 } else {
                     // A preview needs only the ID. Hydrate distant tracks after arming the decks.
-                    upcoming.push(json!({"id":id}));
+                    upcoming.push(
+                        self.opening
+                            .rows
+                            .iter()
+                            .find(|r| r["id"] == id.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| json!({"id":id})),
+                    );
                 }
             }
             for r in &self.queue.pending {
-                if let Ok(mut t) = track(ctx, &r.song, None).await {
+                if let Ok(mut t) = track(ctx, &r.song, self.cache.as_ref(), direct).await {
                     t["request"] = json!(r.id);
                     t["play_next"] = json!(Some(&r.id) == self.queue.next.as_ref());
                     requests.push(t);
@@ -586,8 +642,17 @@ impl DjAi {
             let mut next: Vec<Transition> =
                 planner::plan(&track_now, &upcoming, &requests, &self.style)
                     .into_iter()
-                    .take(3)
-                    .map(parse)
+                    .take(intro::LOOKAHEAD)
+                    .enumerate()
+                    .map(|(index, mut item)| {
+                        item["deck"] = json!(if index % 2 == 0 {
+                            self.incoming()
+                        } else {
+                            self.deck()
+                        });
+                        item["handoff"] = item["decision"]["handoff"].clone();
+                        parse(item)
+                    })
                     .collect::<Result<_>>()?;
             if let Some(t) = next.first_mut() {
                 if immediate {
@@ -636,16 +701,6 @@ impl DjAi {
                     .find(|t| t["id"] == n.song)
             })
             .cloned();
-        if let Some(cache) = self.cache.as_ref() {
-            let future = upcoming
-                .iter()
-                .skip(1)
-                .filter_map(|t| t["id"].as_str().map(String::from))
-                .collect::<Vec<_>>();
-            if !future.is_empty() {
-                self.ahead = Some(prefetch(ctx.clone(), cache.clone(), future));
-            }
-        }
         let mut missing = Vec::new();
         for t in std::iter::once(&track_now)
             .chain(upcoming.iter().take(1))
@@ -654,6 +709,7 @@ impl DjAi {
             if let Some(song) = t["id"].as_str()
                 && (song == current || next.iter().any(|entry| entry.song == song))
                 && !t["downbeats"][0].is_number()
+                && direct
                 && self.requested.insert(song.to_owned())
             {
                 missing.push(song);
@@ -676,6 +732,8 @@ impl DjAi {
                 .await;
         }
         self.next = next;
+        self.start_analysis(ctx);
+        self.warm_audio(ctx).await;
         self.retry_at = None;
         self.announce(ctx);
         Ok(())
@@ -685,7 +743,9 @@ impl DjAi {
             return Ok(());
         }
         let state = self.state(ctx).await?;
-        if state["scheduled"] == true
+        self.poll_audio(ctx).await;
+        if self.opening.online
+            && state["scheduled"] == true
             && state["transitioning"] != true
             && self
                 .check_deep
@@ -696,11 +756,17 @@ impl DjAi {
             self.check_deep = Some(tokio::time::Instant::now() + Duration::from_secs(5));
             let mut ready = true;
             for id in [self.current.as_deref().ok_or_else(bad)?, &t.song] {
-                if !matches!(ctx.ask("genius","result",json!({"id":id,"ephemeral":true})).await, Outcome::Ok(v) if v["downbeats"]["value"][0].is_number())
+                if !matches!(track(ctx,id,self.cache.as_ref(),self.scope.is_none()).await, Ok(v) if v["downbeats"][0].is_number())
                 {
                     ready = false;
                     break;
                 }
+            }
+            if !ready
+                && self.ahead.as_ref().is_some_and(|task| task.is_finished())
+                && self.scope.is_some()
+            {
+                self.start_analysis(ctx);
             }
             if ready {
                 // Only upgrade a provisional plan before the final ten seconds.
@@ -890,12 +956,26 @@ impl DjAi {
                 Ok(self.plan())
             }
             "skip_next" => {
-                // Drop the song lined up next and plan the one after it.
+                // Legacy callers skip the next song. Review rows also identify the expected song.
                 self.check_session(ctx).await?;
                 if self.current.is_none() || self.manual || self.hold {
                     return Err(bad());
                 }
-                let lined_up = self.next.first().ok_or_else(bad)?;
+                let index = match (req.params.get("index"), req.params.get("song")) {
+                    (None, None) => 0,
+                    (Some(index), Some(Value::String(song))) => {
+                        let index = index
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .ok_or_else(bad)?;
+                        if self.next.get(index).is_none_or(|entry| entry.song != *song) {
+                            return Err(busy());
+                        }
+                        index
+                    }
+                    _ => return Err(bad()),
+                };
+                let lined_up = self.next.get(index).ok_or_else(bad)?;
                 if let Some(id) = &lined_up.request {
                     let mut queue = self.queue.clone();
                     queue.remove(id);
@@ -911,7 +991,15 @@ impl DjAi {
                 let pos = self
                     .remaining
                     .iter()
-                    .position(|song| *song == lined_up.song)
+                    .enumerate()
+                    .filter(|(_, song)| **song == lined_up.song)
+                    .nth(
+                        self.next[..index]
+                            .iter()
+                            .filter(|entry| entry.request.is_none() && entry.song == lined_up.song)
+                            .count(),
+                    )
+                    .map(|(pos, _)| pos)
                     .ok_or_else(bad)?;
                 let skipped = self.remaining.remove(pos).ok_or_else(bad)?;
                 if let Err(error) = self.schedule(ctx, false).await {

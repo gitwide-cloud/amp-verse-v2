@@ -408,7 +408,7 @@ impl Paired {
             "analysis_revision":track.analysis_revision,
             "tags": { "title": track.title, "artist": track.artist },
             "cues": [], "dj_pads":track.dj_pads, "analysis_error": null, "analysis_error_code": null,
-            "preparation": { "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }
+            "preparation": { "energy":track.energy, "bpm": track.bpm, "key": track.key, "cue_in": 0.0, "cue_out": null }
         }))
     }
     pub(super) fn station_tracks(&self) -> impl Iterator<Item = (&CatalogTrack, Option<&str>)> {

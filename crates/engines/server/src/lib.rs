@@ -540,7 +540,7 @@ impl Engine for Server {
                         reply_example: json!(null),
                     });
                 }
-                if m == "device_playlists" {
+                if matches!(m, "device_playlists" | "dj_sources") {
                     s.allowed.push(OriginKind::Engine);
                 }
                 if matches!(m, "upload_song" | "backup_audio") {

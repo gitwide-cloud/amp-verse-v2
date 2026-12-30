@@ -77,7 +77,7 @@ async fn run(
         match claim {
             Outcome::Ok(v) if v["checkout"] == "owned" => (),
             Outcome::Ok(v) if v["checkout"] == "complete" => {
-                return Ok(json!({"checkout":"complete"}));
+                return Ok(v);
             }
             Outcome::Ok(v) if v["checkout"] == "busy" => return Ok(json!({"checkout":"busy"})),
             _ => return Ok(json!({"checkout":"unavailable"})),
@@ -220,7 +220,7 @@ impl Genius {
             let due = self
                 .checkout_backoff
                 .get(&j.id)
-                .map_or(now, |entry| entry.1);
+                .map_or(now, |entry| if entry.0 == 0 && !matches!(j.priority, Priority::Normal) { now } else { entry.1 });
             if due <= now {
                 next = Some((pos, now));
                 break;
@@ -376,6 +376,19 @@ impl Genius {
             // A checkout may have completed after the caller timed out.
             if p["data"]["checkout"] == "unavailable" {
                 Self::checkin(ctx, &id).await;
+            }
+            if p["data"]["checkout"] == "complete"
+                && let Some(shared) = p["data"]["fields"].as_object()
+            {
+                let db = self.db()?;
+                let mut fields = db.read(&id)?;
+                for (name, value) in shared {
+                    if fields[name]["source"] != "manual" {
+                        fields[name] = value.clone();
+                    }
+                }
+                db.save(&id, &fields, &db.features(&id)?)?;
+                ctx.announce("genius.done", json!({"id":id,"stage":"deep"}));
             }
             let retry = p["data"]["checkout"] != "complete" && attempts < 3;
             if retry {
@@ -538,8 +551,9 @@ impl Genius {
         let mut p = json!({"id":id,"state":state,"fields":fields});
         if !tags.is_null() {
             p["tags"] = tags;
-            p["write_tags"] = json!(s["write_tags"] == true);
-            p["organize"] = json!(s["organize"] == true)
+            let owner = self.assisting.as_deref() != Some(id);
+            p["write_tags"] = json!(owner && s["write_tags"] == true);
+            p["organize"] = json!(owner && s["organize"] == true)
         }
         ask(ctx, "library", "apply_analysis", p).await?;
         let features = self.db()?.features(id)?;

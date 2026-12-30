@@ -230,7 +230,11 @@ impl Fetch {
                 let Some((device, id)) = item["id"].as_str().and_then(|s| s.split_once(':')) else {
                     continue;
                 };
-                if !recent.contains(&(owner.to_owned(), format!("{device}:{id}"))) {
+                // Sync the linked profile before its first mix. Other profiles stay on demand.
+                if profile["this_device"] != true
+                    && profile["me"] != true
+                    && !recent.contains(&(owner.to_owned(), format!("{device}:{id}")))
+                {
                     continue;
                 }
                 let mut offset = 0;
@@ -482,10 +486,18 @@ impl Server {
     }
     // A single read transaction pins permissions and pages to the same handshake.
     // A missing snapshot never triggers a network request from the DJ picker.
-    pub(super) fn dj_sources(&self, ctx: &Ctx, p: &Value) -> Result<Value> {
+    pub(super) fn dj_sources(&self, ctx: &Ctx, p: &Value, snapshot: bool) -> Result<Value> {
         use sha2::{Digest, Sha256};
         let list = p.as_object().ok_or_else(bad)?.is_empty();
-        let absent = || if list { Ok(json!([])) } else { Err(denied()) };
+        let absent = || {
+            if list {
+                Ok(json!([]))
+            } else if snapshot {
+                Ok(Value::Null)
+            } else {
+                Err(denied())
+            }
+        };
         let (Some(scope), Some(peer)) = (
             self.catalog_sync.mirror.scope.as_deref(),
             self.peer.as_ref(),
@@ -566,15 +578,24 @@ impl Server {
                     out.push(row);
                     continue;
                 }
-                let mut offset = p["offset"]
-                    .as_u64()
-                    .filter(|n| *n <= total as u64)
-                    .ok_or_else(bad)? as usize;
-                let limit = p["limit"]
-                    .as_u64()
-                    .filter(|n| (1..=200).contains(n))
-                    .ok_or_else(bad)? as usize;
-                let end = (offset + limit).min(total);
+                let (mut offset, end) = if snapshot {
+                    if (share["mirrored"] == true && !share["mirror_version"].is_string())
+                        || share["mirror_version"] != first["mirror_version"]
+                    {
+                        return absent();
+                    }
+                    (0, total)
+                } else {
+                    let offset = p["offset"]
+                        .as_u64()
+                        .filter(|n| *n <= total as u64)
+                        .ok_or_else(bad)? as usize;
+                    let limit = p["limit"]
+                        .as_u64()
+                        .filter(|n| (1..=200).contains(n))
+                        .ok_or_else(bad)? as usize;
+                    (offset, (offset + limit).min(total))
+                };
                 let prefix = format!("server:{:x}:", Sha256::digest(peer.certificate.as_bytes()));
                 let mut ids = Vec::new();
                 while offset < end {
@@ -590,8 +611,10 @@ impl Server {
                         || data["id"] != id
                         || data["revision"] != first["revision"]
                         || data["total"] != first["total"]
+                        || data["kind"] != first["kind"]
+                        || data["mirror_version"] != first["mirror_version"]
                     {
-                        return Err(denied());
+                        return absent();
                     }
                     let stop = end.min(start + 200);
                     let chunk = data["song_ids"]
@@ -607,6 +630,24 @@ impl Server {
                     }
                     offset = stop;
                 }
+                if snapshot {
+                    if ids.is_empty() {
+                        return absent();
+                    }
+                    let mut playlist = share.clone();
+                    if first["kind"] == "smart" || share["smart"] == true {
+                        playlist["kind"] = json!("smart");
+                        playlist["smart"] = json!(true);
+                    }
+                    tx.execute(
+                        "INSERT OR REPLACE INTO recent_lists VALUES(?,?,?,?)",
+                        params![scope, owner, share["id"].as_str(), now()],
+                    )
+                    .map_err(|_| failed())?;
+                    drop(stmt);
+                    tx.commit().map_err(|_| failed())?;
+                    return Ok(json!({"playlist":playlist,"song_ids":ids}));
+                }
                 return Ok(
                     json!({"song_ids":ids,"total":total,"next_offset":end,"revision":first["revision"]}),
                 );
@@ -615,7 +656,7 @@ impl Server {
         if list {
             Ok(Value::Array(out))
         } else {
-            Err(denied())
+            absent()
         }
     }
 
@@ -915,17 +956,44 @@ mod tests {
         let id = |s: &str| format!("server:{:x}:{s}", Sha256::digest(b"test"));
         assert_eq!(got["song_ids"], json!([id("s"), id("x"), id("s")]));
         assert_eq!(got["next_offset"], 202);
+        let snapshot = || Request {
+            origin: Origin::Engine {
+                engine: "playlists".parse().unwrap(),
+            },
+            ..req(json!({"owner":"u","id":"host:a"}))
+        };
+        assert!(client.run(&ctx, snapshot()).await.is_err());
+        ctx.settings()
+            .set(json!({"dj_source":{"peer":dj_identity("test","p"),"owner":"dad"}}))
+            .unwrap();
+        let mix = client.run(&ctx, snapshot()).await.unwrap();
+        assert_eq!(mix["playlist"]["kind"], "smart");
+        assert_eq!(mix["song_ids"].as_array().unwrap().len(), 201);
+        assert_eq!(mix["song_ids"][199], id("x"));
+        assert!(mix["dj_scope"].is_string());
+        rows.get_mut(&page(200)).unwrap()["revision"] = json!("2");
+        publish(&ctx.data_dir(), "one", &rows).unwrap();
+        assert!(client.run(&ctx, snapshot()).await.unwrap().is_null());
+        rows.get_mut(&page(200)).unwrap()["revision"] = json!("1");
+        publish(&ctx.data_dir(), "one", &rows).unwrap();
         let mut untrusted = req(detail.clone());
         untrusted.origin = Origin::Engine {
             engine: "dj".parse().unwrap(),
         };
         assert!(client.run(&ctx, untrusted).await.is_err());
         client.catalog_sync.mirror.scope = Some("two".into());
+        assert!(client.run(&ctx, snapshot()).await.unwrap().is_null());
         assert_eq!(client.run(&ctx, req(json!({}))).await.unwrap(), json!([]));
         assert!(client.run(&ctx, req(detail.clone())).await.is_err());
         client.catalog_sync.mirror.scope = Some("one".into());
+        let key = json!(["shares", "u"]).to_string();
+        rows.get_mut(&key).unwrap()[0]["mirror_version"] = json!("v2");
+        publish(&ctx.data_dir(), "one", &rows).unwrap();
+        assert!(client.run(&ctx, snapshot()).await.unwrap().is_null());
+        rows.get_mut(&key).unwrap()[0]["mirror_version"] = Value::Null;
         rows.remove(&page(200));
         publish(&ctx.data_dir(), "one", &rows).unwrap();
+        assert!(client.run(&ctx, snapshot()).await.unwrap().is_null());
         assert!(client.run(&ctx, req(detail.clone())).await.is_err());
         rows.remove(&page(0));
         rows.get_mut(&json!(["shares", "u"]).to_string()).unwrap()[0]["smart"] = json!(true);

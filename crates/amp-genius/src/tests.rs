@@ -330,6 +330,23 @@ async fn routed_pipeline_and_redaction() {
 }
 
 #[tokio::test]
+async fn shared_analysis_checkout_populates_server_results() {
+    let (_dir, _fake, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    g.enqueue(vec!["one".into()], Priority::Normal).unwrap();
+    g.db().unwrap().save("one", &json!({"key":{"value":"A","source":"manual"}}), &json!({})).unwrap();
+    g.task = Some(tokio::spawn(async {}));
+    g.complete(&c, json!({"serial":g.serial,"stage":"identified","data":{
+        "checkout":"complete","fields":{"bpm":{"value":120,"source":"deep"},"key":{"value":"B","source":"deep"}}
+    }})).await.unwrap();
+    let fields = g.db().unwrap().read("one").unwrap();
+    assert_eq!(fields["key"]["value"], "A");
+    assert_eq!(fields["bpm"]["value"], 120);
+    assert!(g.jobs.is_empty());
+}
+
+#[tokio::test]
 async fn shared_retries_are_delayed_bounded_and_cancelable() {
     let (_dir, _fake, c) = fixture();
     let mut g = Genius::new(Role::Server);

@@ -45,8 +45,9 @@ pub fn codecs() -> &'static CodecRegistry {
 }
 
 const RATE: u64 = 48_000;
-// shortcut: 256 MiB per decoded song, switch to streamed blocks for long recordings.
-const MAX_FRAMES: u64 = 256 * 1024 * 1024 / 8;
+pub const DECODE_BLOCK_SAMPLES: usize = 8192;
+// shortcut: 256 MiB per decoded song, switch to a sliding window for long recordings.
+pub const MAX_FRAMES: u64 = 256 * 1024 * 1024 / 8;
 const INVALID: &str = "Cannot decode this audio file.";
 
 /// Lab and DJ bipolar filter knob. Zero is bypass at 20 kHz.
@@ -178,7 +179,7 @@ pub fn source_blocks(
             .calc_time(seek.required_ts.saturating_sub(seek.actual_ts));
         skip = ((delta.seconds as f64 + delta.frac) * RATE as f64).round() as u64;
     }
-    let mut out = Vec::with_capacity(8192);
+    let mut out = Vec::with_capacity(DECODE_BLOCK_SAMPLES);
     let mut produced = 0u64;
     let mut previous = [0.; 2];
     let mut frames = 0;
@@ -219,9 +220,9 @@ pub fn source_blocks(
                 for c in 0..2 {
                     out.push(current[c] + weight * (previous[c] - current[c]))
                 }
-                if out.len() == 8192 {
+                if out.len() == DECODE_BLOCK_SAMPLES {
                     emit(out, duration)?;
-                    out = Vec::with_capacity(8192);
+                    out = Vec::with_capacity(DECODE_BLOCK_SAMPLES);
                 }
             }
             previous = current;

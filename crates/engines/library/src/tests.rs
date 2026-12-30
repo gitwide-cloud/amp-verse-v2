@@ -1416,7 +1416,9 @@ async fn shared_analysis_checkout_skips_busy_then_reuses_result() {
     .await
     .unwrap();
     a.run(request(json!({"checkin":true})), &ctx).await.unwrap();
-    assert_eq!(b.run(claim(), &ctx).await.unwrap()["checkout"], "complete");
+    let reused = b.run(claim(), &ctx).await.unwrap();
+    assert_eq!(reused["checkout"], "complete");
+    assert_eq!(reused["fields"]["bpm"]["value"], 120.0);
     assert_eq!(b.index.library.tracks[0].preparation.bpm, Some(120.0));
 }
 

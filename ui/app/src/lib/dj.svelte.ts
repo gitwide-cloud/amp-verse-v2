@@ -272,7 +272,7 @@ class DjStore {
   backup = $state<{ owner: string, name: string } | null>(null)
   manualSource = $state<{ id: string, owner?: string } | null>(null)
   async openManual(list: { id: string, smart: boolean, kind?: SourceKind, owner?: string, name?: string }) {
-    if (this.warming || this.ready) return
+    if (this.warming || this.starting) return
     this.warming = true
     try {
       if (this.plan?.running && !(await this.stopAi())) throw new Error('Could not stop DJ AI.')
@@ -382,20 +382,16 @@ class DjStore {
 
   // DJ⚡Ai
   warming = $state(false)
-  ready = $state(false)
   retryWarmup = $state<(() => void) | null>(null)
   async openAi(playlist: string, sourceType: SourceKind, style: Style, backup: { owner: string, name: string } | null = null) {
-    if (this.warming || this.ready) return
+    if (this.warming || this.starting) return
     this.warming = true
     try {
       this.retryWarmup = null
-      const plan = await call<Plan & { ready?: boolean }>('dj.ai', 'start', { playlist_id: playlist, source_type: sourceType, energy_style: vibeFor(style).id, as_profile: backup?.owner, prepare_only: true })
-      if (!plan.ready && !plan.running) throw new Error('DJ AI could not prepare this source.')
-      this.plan = plan
+      await this.beginMix(playlist, style, sourceType, backup?.owner)
       this.manualSource = null
       this.backup = backup
       this.setPrefs({ playlist, sourceType, style })
-      this.ready = !!plan.ready
       location.hash = '/dj'
     } catch (e) {
       if (!(e instanceof EngineError && e.code === 'timeout')) throw e
@@ -404,28 +400,22 @@ class DjStore {
       }
     } finally { this.warming = false }
   }
-  async finishWarmup(start: boolean) {
-    this.retryWarmup = null
-    if (!this.ready) return
-    this.ready = false
-    if (start) await this.handBack()
-    else await this.stopAi()
+  private async beginMix(playlist_id: string, style: string, source_type?: SourceKind, as_profile?: string) {
+    const plan = await call<Plan>('dj.ai', 'start', { playlist_id, source_type, energy_style: vibeFor(style).id, as_profile })
+    this.plan = typeof plan?.running === 'boolean' ? plan : await call<Plan>('dj.ai', 'plan')
+    if (!this.plan.running || this.plan.manual) throw new Error('DJ AI didn’t start. Check that the playlist contains playable songs.')
+    if (this.state?.manual) this.state = { ...this.state, manual: false }
+    this.fetchSongs()
   }
 
   starting = $state(false)
   async startAi(playlist_id: string, energy_style: string) {
-    if (this.starting) return false
+    if (this.starting || this.warming) return false
     this.starting = true
     this.note = ''
     try {
       const selected = this.prefs.playlist === playlist_id
-      const plan = await call<Plan>('dj.ai', 'start', { playlist_id, energy_style: vibeFor(energy_style).id,
-        as_profile: selected ? this.backup?.owner : undefined, source_type: selected ? this.prefs.sourceType : undefined })
-      this.plan = typeof plan?.running === 'boolean' ? plan : await call<Plan>('dj.ai', 'plan')
-      if (!this.plan.running || this.plan.manual) throw new Error('DJ AI didn’t start. Check that the playlist contains playable songs.')
-      // The start reply can arrive before the mixer publishes its next state.
-      if (this.state?.manual) this.state = { ...this.state, manual: false }
-      this.fetchSongs()
+      await this.beginMix(playlist_id, energy_style, selected ? this.prefs.sourceType : undefined, selected ? this.backup?.owner : undefined)
       return true
     } catch (e) {
       this.say(explain('start', (e as Error).message))

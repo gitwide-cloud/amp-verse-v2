@@ -38,10 +38,15 @@ fn failed() -> ApiError {
 fn parse<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
     serde_json::from_value(v).map_err(|_| bad())
 }
-async fn load(ctx: &Ctx, song: String) -> Result<Audio, ApiError> {
-    load_song(ctx, song, false).await
+enum LoadMode {
+    Full,
+    Stems,
+    Deck,
 }
-async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, ApiError> {
+async fn load(ctx: &Ctx, song: String) -> Result<Audio, ApiError> {
+    load_song(ctx, song, LoadMode::Full).await
+}
+async fn load_song(ctx: &Ctx, song: String, mode: LoadMode) -> Result<Audio, ApiError> {
     if song.is_empty() {
         return Err(bad());
     }
@@ -52,7 +57,14 @@ async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, Api
     let path = data["path"].as_str().ok_or_else(failed)?.to_owned();
     // Android DJ has its own UID. Only the host can open Library files and offline copies.
     let local = !path.is_empty();
-    let samples = if cfg!(target_os = "android") || (!local && song.starts_with("server:")) {
+    let stream = if matches!(mode, LoadMode::Deck) && !local && song.starts_with("server:") {
+        Some(paired::open(ctx, &song).await?)
+    } else {
+        None
+    };
+    let samples = if stream.is_some() {
+        Vec::new()
+    } else if cfg!(target_os = "android") || (!local && song.starts_with("server:")) {
         paired::decode(ctx, &song, local).await?
     } else {
         tokio::task::spawn_blocking(move || amp_pcm::decode(std::path::Path::new(&path)))
@@ -60,10 +72,10 @@ async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, Api
             .map_err(|_| failed())?
             .map_err(|_| failed())?
     };
-    if samples.len() < 2 {
+    if stream.is_none() && samples.len() < 2 {
         return Err(failed());
     }
-    let parts = if prepared {
+    let parts = if matches!(mode, LoadMode::Stems) {
         let paths = data["lab_stems"].clone();
         let expected = samples.len();
         Some(
@@ -115,6 +127,7 @@ async fn load_song(ctx: &Ctx, song: String, prepared: bool) -> Result<Audio, Api
         }
     }
     Ok(Audio {
+        stream,
         parts,
         song,
         samples: Arc::new(samples),
@@ -464,11 +477,9 @@ impl Dj {
                     "3" | "4" | "5" | "6" => &m.side[deck.parse::<usize>().unwrap() - 3],
                     _ => return Err(bad()),
                 };
-                let samples = voice.audio.as_ref().map(|a| a.samples.clone());
+                let samples = voice.audio.clone();
                 drop(m);
-                let (peaks, energy) = samples
-                    .map(|s| mixer::overview(&s, buckets))
-                    .unwrap_or_default();
+                let (peaks, energy) = samples.map(|a| a.overview(buckets)).unwrap_or_default();
                 return Ok(if p["with_energy"] == true {
                     json!({"peaks":peaks,"energy":energy})
                 } else {
@@ -503,6 +514,13 @@ impl Dj {
                     *paused = Some(saved)
                 }
                 if action == "stop" {
+                    for deck in &mut mixer.decks {
+                        deck.stop_stream();
+                    }
+                    for deck in &mut mixer.side {
+                        deck.stop_stream();
+                    }
+                    preview.stop_stream();
                     mixer.cancel()
                 }
                 ctx.announce("dj.decks", mixer.state());
@@ -600,6 +618,7 @@ impl Dj {
                 .map_err(|_| failed())?
                 .map_err(|_| failed())?;
                 Some(Audio {
+                    stream: None,
                     parts: None,
                     song: file.id,
                     samples: Arc::new(file.samples),
@@ -614,7 +633,7 @@ impl Dj {
                     if spec.vocals.is_some() || spec.drums.is_some() {
                         return Err(bad());
                     }
-                    Some(load_song(ctx, spec.song, true).await?)
+                    Some(load_song(ctx, spec.song, LoadMode::Stems).await?)
                 } else {
                     let vocals = match spec.vocals {
                         Some(id) => Some(load(ctx, id).await?.samples),
@@ -644,9 +663,11 @@ impl Dj {
                     Some(source)
                 }
             }
-            "load" => Some(load(ctx, parse::<Load>(p.clone())?.song).await?),
+            "load" => Some(load_song(ctx, parse::<Load>(p.clone())?.song, LoadMode::Deck).await?),
             "sample_load" => Some(load(ctx, parse::<Sample>(p.clone())?.song).await?),
-            "side_load" => Some(load(ctx, parse::<SideLoad>(p.clone())?.song).await?),
+            "side_load" => {
+                Some(load_song(ctx, parse::<SideLoad>(p.clone())?.song, LoadMode::Deck).await?)
+            }
             _ => None,
         };
         if matches!(method, "play" | "scratch" | "sample_trigger" | "side_play")
@@ -746,6 +767,13 @@ impl Dj {
                 let i = parse::<SelectDeck>(p)?.deck as usize;
                 let d = &mut m.decks[i];
                 if method == "play" {
+                    if d.audio
+                        .as_ref()
+                        .and_then(|a| a.stream.as_ref())
+                        .is_some_and(|s| s.failed())
+                    {
+                        return Err(failed());
+                    }
                     let end = d.audio.as_ref().ok_or_else(bad)?.frames();
                     if d.pos >= end as f64 {
                         d.seek(0.);

@@ -80,7 +80,7 @@ for (const kind of ['playlist', 'smart', 'crate']) {
             pinned = r.params.offline
             return reply({ offline: pinned })
           }
-          if (r.method === 'start') { start = r.params; return reply({ ready: !!r.params.prepare_only }) }
+          if (r.method === 'start') { start = r.params; return reply({ running: true, manual: false }) }
         }
         server.send(m)
       })
@@ -107,8 +107,7 @@ for (const kind of ['playlist', 'smart', 'crate']) {
     await options.click()
     await page.getByRole('menuitem', { name: 'Send to', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Send to DJ AI', exact: true }).click()
-    await expect.poll(() => start).toMatchObject({ ...source, prepare_only: true })
-    await page.getByRole('dialog', { name: 'DJ is ready' }).getByRole('button', { name: 'Start', exact: true }).click()
+    await expect(page).toHaveURL(/#\/dj$/)
     await expect.poll(() => start).toMatchObject(source)
     expect(start).not.toHaveProperty('prepare_only')
     expect(writes).toEqual([true, false].map(offline => ({ ...source, offline, expected_scope: 'profile-2' })))
@@ -127,7 +126,7 @@ test('Send a profile backup to DJ without a local playlist or Player queue chang
       if (r.engine === 'remote' && r.method === 'profiles') return reply([{ id: 'dad', name: 'Dad', this_device: true }])
       if (r.engine === 'remote' && r.method === 'share_items') return reply(r.params?.from_profile === 'dad'
         ? [{ id: 'rog:mix', name: 'Family mix', kind: 'playlist', count: 3, can_copy: true }] : [])
-      if (r.engine === 'dj.ai' && r.method === 'start') { starts.push(r.params); return reply({ ready: !!r.params.prepare_only }) }
+      if (r.engine === 'dj.ai' && r.method === 'start') { starts.push(r.params); return reply({ running: true, manual: false }) }
       if (['playlists.copy', 'playlists.play', 'player.set_queue'].includes(r.engine + '.' + r.method)) {
         writes.push(r.method)
         return reply({})
@@ -152,6 +151,7 @@ test('Send a profile backup to DJ without a local playlist or Player queue chang
 
 test('phone DJ AI reloads local stations, playlists and crates after the first lookup fails', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
+  let skipped: unknown
   let synced = false
   let start: unknown
   const lists = [
@@ -174,7 +174,13 @@ test('phone DJ AI reloads local stations, playlists and crates after the first l
         const retrying = !!start
         start = r.params
         if (!retrying) return ws.send(JSON.stringify({kind:'reply',id:r.id,error:{code:'failed',message:'Song unavailable'}}))
-        return reply({running:true,manual:false,current:'one',next:[]})
+        return reply({running:true,manual:false,current:'one',next:Array.from({length:10},(_,i)=>({
+          song:'track-'+i, deck:i%2?'a':'b', at_seconds:85, cue_seconds:7, duration:4, safe_mode:false
+        }))})
+      }
+      if (r.engine === 'dj.ai' && r.method === 'skip_next') {
+        skipped = r.params
+        return reply({})
       }
       server.send(m)
     })
@@ -199,4 +205,8 @@ test('phone DJ AI reloads local stations, playlists and crates after the first l
   await picker.getByRole('button',{name:'Start DJ⚡Ai'}).click()
   await expect(picker).toBeHidden()
   await expect(open).toHaveAttribute('aria-checked','true')
+  const set = page.locator('details').filter({hasText:'Upcoming mix · 10'})
+  await expect(set.getByText('Out 1:25 → In 0:07')).toHaveCount(10)
+  await set.getByRole('button', {name:/Skip .* in upcoming mix/}).nth(8).click()
+  await expect.poll(()=>skipped).toEqual({index:8,song:'track-8'})
 })

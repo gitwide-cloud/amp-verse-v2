@@ -894,6 +894,12 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
         };
         r
     };
+    let cached = json!({"playlist":items[0],"song_ids":expected,"dj_scope":"user"});
+    fake.replies.lock().unwrap().insert("server.dj_sources".into(), Outcome::Ok(cached.clone()));
+    let hit = dispatch(Playlists::default(), dj_get(), &ctx).await.unwrap();
+    assert_eq!(hit, cached);
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
+    fake.replies.lock().unwrap().insert("server.dj_sources".into(), Outcome::Ok(Value::Null));
     let shared = dispatch(Playlists::default(), dj_get(), &ctx)
         .await
         .unwrap();

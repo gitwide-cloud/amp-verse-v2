@@ -23,6 +23,7 @@ pub(super) struct Reader {
     track: Option<u64>,
     cache: Cache,
     background: bool,
+    opus_only: bool,
     low_bandwidth: bool,
     cancelled: Option<tokio::sync::watch::Receiver<()>>,
     source: String,
@@ -64,7 +65,7 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
     }
     let mut reader = Reader::new(ctx, song, cache.clone())?;
     reader.offset = offset;
-    reader.window = CHUNK;
+    reader.window = if offset == 0 { 64 * 1024 } else { CHUNK };
     if offset != 0 {
         reader.length = p["length"]
             .as_u64()
@@ -78,10 +79,14 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
                 .into(),
         );
     }
-    let hit = !compact && cache.read(&mut reader);
+    if reader.variant.as_deref().is_some_and(|v| !v.starts_with("opus-")) {
+        return Err(bad());
+    }
+    reader.low_bandwidth = true;
+    let hit = !compact && cache.read_variant(&mut reader, true);
     let offset = if hit { reader.length } else { reader.offset };
-    let query = json!({"source":reader.source,"id":reader.id,"offset":offset,"bytes":CHUNK,
-        "variant":reader.variant,"playback":true,"accept_opus":true,"require_opus":compact,"low_bandwidth":compact || reader.variant.as_deref().map_or(reader.low_bandwidth,|v|v!="original")});
+    let query = json!({"source":reader.source,"id":reader.id,"offset":offset,"bytes":reader.window,
+        "variant":reader.variant,"playback":true,"accept_opus":true,"require_opus":true,"low_bandwidth":true});
     let mut reply = match ctx.ask("server", "stream_read", query).await {
         Outcome::Ok(v) => v,
         Outcome::Error(e) => {
@@ -91,6 +96,9 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
             return Err(e);
         }
     };
+    if !reply["variant"].as_str().is_some_and(|v| v.starts_with("opus-")) {
+        return Err(ApiError::new(ErrorCode::Failed, "DJ needs an Opus stream. Save the song offline or update the server."));
+    }
     if reply["offset"] != offset
         || (reader.length > 0 && reply["length"] != reader.length)
         || reader
@@ -191,6 +199,7 @@ impl Reader {
             low_bandwidth,
             cache,
             background: false,
+            opus_only: false,
             cancelled: None,
             source: source.into(),
             id: id.into(),
@@ -229,6 +238,7 @@ impl Reader {
             low_bandwidth: false,
             cache: Cache::default(),
             background: false,
+            opus_only: false,
             cancelled: None,
             length: 0,
             offset: 0,
@@ -287,7 +297,7 @@ impl Reader {
             (
                 "server",
                 "stream_read",
-                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"accept_opus":true,"prefetch":self.background,"low_bandwidth":self.low_bandwidth}),
+                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"accept_opus":true,"require_opus":self.opus_only,"prefetch":self.background,"low_bandwidth":self.low_bandwidth}),
             )
         };
         let start = std::time::Instant::now();
@@ -348,7 +358,7 @@ impl Reader {
         let mut expected = CHUNK;
         if self.track.is_none() {
             let token = reply["variant"].as_str().unwrap_or("original");
-            if token.len() > 128 || self.variant.as_deref().is_some_and(|old| old != token) {
+            if (self.opus_only && !token.starts_with("opus-")) || token.len() > 128 || self.variant.as_deref().is_some_and(|old| old != token) {
                 return Err(invalid());
             }
             self.variant = Some(token.into());
@@ -526,6 +536,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deck_requires_opus_even_with_cached_original() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let song = format!("server:{}:test", "a".repeat(64));
+        let cache = Rolling::default().focus(&song);
+        let mut r = Reader::new(&ctx, &song, cache.clone()).unwrap();
+        r.length = 3;
+        r.variant = Some("original".into());
+        r.chunk = vec![1, 2, 3];
+        cache.store(&r);
+        core.replies.lock().unwrap().insert("server.dj_scope".into(), Outcome::Ok(json!("adult")));
+        for variant in ["original", "mp3-test", "opus-test"] {
+            core.replies.lock().unwrap().insert("server.stream_read".into(),
+                Outcome::Ok(json!({"offset":0,"length":3,"data":"BAUG","variant":variant})));
+            let result = dj_audio(&ctx, cache.clone(), json!({"song":song,"offset":0})).await;
+            assert_eq!(result.is_ok(), variant == "opus-test");
+            let query = core.calls.lock().unwrap().last().unwrap().params.clone();
+            assert_eq!(query["offset"], 0);
+            assert_eq!(query["require_opus"], true);
+            assert_eq!(query["bytes"], 65536);
+            assert!(query["variant"].is_null());
+        }
+    }
+    #[tokio::test]
     async fn deck_cache_requires_active_profile_and_live_authorization() {
         let core = Arc::new(FakeCore::default());
         let dir = tempfile::tempdir().unwrap();
@@ -535,7 +570,7 @@ mod tests {
         let cache = rolling.focus(&song);
         let mut r = Reader::new(&ctx, &song, cache.clone()).unwrap();
         r.length = 3;
-        r.variant = Some("original".into());
+        r.variant = Some("opus-test".into());
         r.chunk = vec![1, 2, 3];
         cache.store(&r);
         let p = json!({"song":song,"offset":0});
@@ -545,10 +580,11 @@ mod tests {
             .insert("server.dj_scope".into(), Outcome::Ok(json!("adult")));
         core.replies.lock().unwrap().insert(
             "server.stream_read".into(),
-            Outcome::Ok(json!({"data":"","offset":3,"length":3,"variant":"original"})),
+            Outcome::Ok(json!({"data":"","offset":3,"length":3,"variant":"opus-test"})),
         );
         let first = dj_audio(&ctx, cache.clone(), p.clone()).await.unwrap();
         assert_eq!(first["data"], "AQID");
+        assert_eq!(core.calls.lock().unwrap().last().unwrap().params["require_opus"], true);
         assert_eq!(
             core.calls.lock().unwrap().last().unwrap().params["offset"],
             3
@@ -570,7 +606,7 @@ mod tests {
         assert_eq!(q["offset"], 0);
         assert_eq!(q["require_opus"], true);
         let next =
-            json!({"song":song,"offset":1,"length":3,"variant":"original","scope":first["scope"]});
+            json!({"song":song,"offset":1,"length":3,"variant":"opus-test","scope":first["scope"]});
         assert_eq!(
             dj_audio(&ctx, cache.clone(), next).await.unwrap_err().code,
             ErrorCode::Denied

@@ -442,6 +442,8 @@ impl Mixer {
 }
 #[derive(Default)]
 pub struct Player {
+    decks: paired::Rolling,
+    deck_scope: Option<String>,
     memory: memory::Memory,
     mixer: Arc<Mutex<Mixer>>,
     output: Option<Arc<Mutex<output::Output>>>,
@@ -791,7 +793,7 @@ impl Player {
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
         if let Origin::Engine { engine } = &req.origin
             && engine.as_str() != "remote"
-            && !(engine.as_str() == "library" && req.method == "state")
+            && !(matches!(engine.as_str(), "library" | "genius") && req.method == "state")
             && Self::remote_only(&req.method)
         {
             return Err(ApiError::new(
@@ -858,11 +860,34 @@ impl Player {
             return self.restore(ctx, parse(p)?).await;
         }
         if name == "dj_audio" {
-            if !matches!(&req.origin, Origin::Engine { engine: id } | Origin::Addon { id } if id.as_str() == "dj")
+            if !matches!(&req.origin, Origin::Engine { engine: id } | Origin::Addon { id } if id.as_str() == "dj") && !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "dj.ai" && p.get("prefetch_ids").is_some())
             {
                 return Err(ApiError::new(ErrorCode::Denied, "Only DJ can load a deck."));
             }
-            let cache = self.mixer.lock().unwrap().rolling.shared();
+            if let Some(value) = p.get("prefetch_ids") {
+                let ids: Vec<String> = parse(value.clone())?;
+                let offline: Vec<String> = parse(p.get("offline_ids").cloned().unwrap_or(json!([])))?;
+                if ids.len() > 10 || offline.len() > 10 || ids.iter().any(|id| id.is_empty() || id.len() > 512) {
+                    return Err(bad());
+                }
+                if ids.is_empty() {
+                    self.decks = Default::default();
+                    self.deck_scope = None;
+                    return Ok(json!({"ready":0}));
+                }
+                let scope = p["scope"].as_str().filter(|s| !s.is_empty()).ok_or_else(bad)?;
+                if !matches!(ctx.ask("server", "dj_scope", json!({})).await, Outcome::Ok(v) if v == scope) {
+                    self.decks = Default::default();
+                    self.deck_scope = None;
+                    return Err(ApiError::new(ErrorCode::Denied, "Refresh the DJ profile."));
+                }
+                if self.deck_scope.as_deref() != Some(scope) {
+                    self.decks = Default::default();
+                    self.deck_scope = Some(scope.to_owned());
+                }
+                return Ok(json!({"ready":self.decks.decks(ctx, &ids, &offline)}));
+            }
+            let cache = if self.deck_scope.is_some() { self.decks.shared() } else { self.mixer.lock().unwrap().rolling.shared() };
             return paired::dj_audio(ctx, cache, p).await;
         }
         if name == "download_chunk" {
@@ -1533,7 +1558,7 @@ impl Engine for Player {
                         params: json!({"type":"object","required":["song","offset"]}),
                         reply: json!({"type":"object","required":["offset","data","length","variant","scope"]}),
                         params_example: json!({"song":"server:source:id","offset":0}),
-                        reply_example: json!({"offset":0,"data":"AA==","length":1,"variant":"original","scope":"example"}),
+                        reply_example: json!({"offset":0,"data":"AA==","length":1,"variant":"opus-example","scope":"example"}),
                     });
                 }
                 if name == "cast_tap" {
@@ -1599,6 +1624,8 @@ impl Engine for Player {
         }
     }
     async fn stop(&mut self) {
+        self.decks = Default::default();
+        self.deck_scope = None;
         if let Some(t) = self.tick.take() {
             t.abort()
         }

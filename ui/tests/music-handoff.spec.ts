@@ -22,7 +22,7 @@ for (const kind of ['playlist','smart','crate']) {
         case 'player.settings': return reply({volume:1})
         case 'library.song': return reply({title:'Glow',tags:{artist:'Fixture'}})
         case 'library.artwork': return
-        case 'dj.ai.start': start=r.params; return reply(r.params.prepare_only ? {ready:true} : {running:true})
+        case 'dj.ai.start': start=r.params; return reply({running:true,manual:false})
         default: return reply([])
       }
     }))
@@ -32,8 +32,7 @@ for (const kind of ['playlist','smart','crate']) {
     await expect(page.getByLabel('DJ AI vibe').locator('option')).toHaveCount(6)
     await page.getByLabel('DJ AI vibe').selectOption('festival')
     await page.getByRole('button',{name:'Send to DJ AI',exact:true}).click()
-    await expect.poll(()=>start).toMatchObject({playlist_id:'edm',source_type:kind,energy_style:'festival',prepare_only:true})
-    await page.getByRole('dialog',{name:'DJ is ready'}).getByRole('button',{name:'Start',exact:true}).click()
+    await expect(page).toHaveURL(/#\/dj$/)
     await expect.poll(()=>start).toEqual({playlist_id:'edm',source_type:kind,energy_style:'festival'})
   })
 }

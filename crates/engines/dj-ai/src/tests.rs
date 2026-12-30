@@ -109,6 +109,36 @@ async fn busy_hold_preserves_plan_and_skip_follows_the_planned_song() {
     assert!(ai.queue.pending.is_empty());
 }
 
+#[tokio::test]
+async fn indexed_skip_checks_the_preview_and_removes_only_the_selected_occurrence() {
+    let (_dir, core, ctx) = setup();
+    reply(
+        &core,
+        "playlists.get",
+        json!({"song_ids":["a1","dup","other","dup","tail"]}),
+    );
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    let plan = ai.plan();
+    assert_eq!(plan["next"][0]["deck"], "b");
+    assert_eq!(plan["next"][1]["deck"], "a");
+    assert!(plan["next"][0]["handoff"].is_string());
+    for params in [
+        json!({"index":2}),
+        json!({"index":2,"song":"wrong"}),
+        json!({"index":8,"song":"dup"}),
+    ] {
+        assert!(ai.run(&ctx, request("skip_next", params)).await.is_err());
+    }
+    ai.run(&ctx, request("skip_next", json!({"index":2,"song":"dup"})))
+        .await
+        .unwrap();
+    assert_eq!(
+        ai.remaining.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["dup", "other", "tail"]
+    );
+}
+
 fn start() -> Request {
     request(
         "start",
@@ -466,27 +496,47 @@ async fn resume_keeps_the_playlist_and_does_not_restart_audio() {
 #[tokio::test]
 async fn source_session_starts_before_distant_reads_and_stops_cleanly() {
     let (_dir, core, ctx) = setup();
+    let ids = [
+        "a1", "b1", "b1", "b2", "a3", "b3", "a4", "b4", "a5", "b5", "a6",
+    ];
     reply(
         &core,
         "playlists.get",
-        json!({"dj_scope":"host/one","playlist":{"kind":"crate"},"song_ids":["a1","b1","b1","b2"]}),
+        json!({"dj_scope":"host/one","playlist":{"kind":"crate"},"song_ids":ids}),
     );
     reply(
         &core,
         "genius.result",
         json!({"downbeats":{"value":[0.,2.]},"vocal_map":{"value":[0.3]}}),
     );
+    reply(&core, "player.dj_audio", json!({"ready":3}));
     let mut ai = DjAi::default();
     let mut req = start();
     req.params["source_type"] = json!("crate");
     ai.run(&ctx, req).await.unwrap();
+    ai.cancel_timer();
+    ai.advance(&ctx).await.unwrap();
     {
         let calls = core.calls.lock().unwrap();
         let play = calls.iter().position(|r| r.method == "play").unwrap();
         let arm = calls.iter().position(|r| r.method == "transition").unwrap();
-        assert!(!calls[..play].iter().any(|r| r.method == "result"));
-        assert!(!calls[..arm].iter().any(|r| r.params["id"] == "b2"));
+        assert!(!calls[..play].iter().any(|r| r.method == "song"));
+        assert!(!calls[..arm].iter().any(|r| r.params["id"] == "a4"));
+        assert!(!calls.iter().any(|r| r.engine.as_str() == "genius"));
+        let audio = calls.iter().find(|r| r.method == "dj_audio").unwrap();
+        assert_eq!(audio.params["scope"], "host/one");
+        assert_eq!(audio.params["prefetch_ids"], json!(ids[2..6]));
     }
+    assert_eq!(
+        ai.remaining,
+        ids[1..]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<VecDeque<_>>()
+    );
+    assert_eq!(ai.next.len(), 10);
+    reply(&core, "player.dj_audio", json!({"ready":4}));
+    ai.warm_audio(&ctx).await;
     ai.ahead.take().unwrap().await.unwrap();
     assert!(
         core.calls
@@ -495,15 +545,17 @@ async fn source_session_starts_before_distant_reads_and_stops_cleanly() {
             .iter()
             .any(|r| r.method == "result" && r.params["id"] == "b2")
     );
+    ai.poll_audio(&ctx).await;
     assert_eq!(
-        ai.remaining,
-        VecDeque::from(["b1".to_owned(), "b1".to_owned(), "b2".to_owned()])
+        core.calls.lock().unwrap().last().unwrap().params["prefetch_ids"],
+        json!(ids[2..])
     );
-    assert_eq!(ai.active.as_ref().unwrap()["vocal_map"], json!([0.3]));
-    reply(&core, "genius.result", json!({"downbeats":{"value":[1.]}}));
-    ai.run(&ctx, request("skip", json!({}))).await.unwrap();
-    assert_eq!(ai.active.as_ref().unwrap()["downbeats"], json!([0., 2.]));
     ai.run(&ctx, request("stop", json!({}))).await.unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(
+        core.calls.lock().unwrap().last().unwrap().params["prefetch_ids"],
+        json!([])
+    );
     assert!(ai.active.is_none() && ai.cache.is_none() && ai.ahead.is_none());
 }
 
@@ -525,7 +577,10 @@ async fn changed_owner_rejects_cached_tracks_and_ends_old_session() {
     assert!(ai.active.is_some());
     reply(&core, "playlists.get", json!({"dj_scope":"two"}));
     assert_eq!(
-        track(&ctx, "a1", ai.cache.as_ref()).await.unwrap_err().code,
+        track(&ctx, "a1", ai.cache.as_ref(), true)
+            .await
+            .unwrap_err()
+            .code,
         ErrorCode::Denied
     );
     assert_eq!(
@@ -639,4 +694,34 @@ async fn station_handoff_prepares_local_and_linked_songs() {
             assert_eq!(get.params["as_profile"], "dad");
         }
     }
+}
+
+#[tokio::test]
+async fn saved_opener_loads_first_but_short_sets_stay_local() {
+    let (dir, core, ctx) = setup();
+    let ids: Vec<String> = ["a1", "b1", "a2"].into_iter().map(String::from).collect();
+    let list = json!({"dj_scope":"viewer","playlist":{"kind":"smart"},"song_ids":ids});
+    reply(&core, "playlists.get", list.clone());
+    let scope = source_scope(&list, "party", None).unwrap().unwrap();
+    source_cache::save_intros(
+        dir.path(),
+        &scope,
+        &ids,
+        &[vec![1, 0, 2], vec![0, 1, 2], vec![2, 1, 0]],
+    )
+    .unwrap();
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    ai.cancel_timer();
+    assert_eq!(ai.current.as_deref(), Some("b1"));
+    assert!(!ai.remaining.contains(&"b1".into()));
+    ai.advance(&ctx).await.unwrap();
+    assert!(
+        !core
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.engine.as_str() == "genius")
+    );
 }

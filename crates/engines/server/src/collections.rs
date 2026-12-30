@@ -155,6 +155,23 @@ impl Server {
         p: Value,
         origin: Origin,
     ) -> Result<Value> {
+        if matches!(&origin, Origin::Engine { engine } if engine.as_str() == "playlists") {
+            if self.host || self.peer.is_none() {
+                return Ok(Value::Null);
+            }
+            if !p["owner"].is_string()
+                || !p["id"].is_string()
+                || ctx.settings().get()["metadata_revoked"] == true
+            {
+                return Err(denied());
+            }
+            let scope = self.dj_scope_request(ctx, "playlists").await?;
+            let mut snapshot = self.dj_sources(ctx, &p, true)?;
+            if snapshot.is_object() {
+                snapshot["dj_scope"] = scope;
+            }
+            return Ok(snapshot);
+        }
         if !matches!(origin, Origin::LocalUi) {
             return Err(denied());
         }
@@ -164,7 +181,7 @@ impl Server {
             p["offset"].as_u64().filter(|n| *n <= 100000),
             p["limit"].as_u64().filter(|n| (1..=200).contains(n)),
         ) {
-            let summaries = self.dj_sources(ctx, &json!({}))?;
+            let summaries = self.dj_sources(ctx, &json!({}), false)?;
             if !summaries
                 .as_array()
                 .is_some_and(|a| a.iter().any(|v| v["owner"] == owner && v["id"] == key))
@@ -183,6 +200,6 @@ impl Server {
                 self.playlist_page(ctx, json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200})).await?;
             }
         }
-        self.dj_sources(ctx, &p)
+        self.dj_sources(ctx, &p, false)
     }
 }

@@ -1,6 +1,6 @@
 use super::{ApiError, ErrorCode, Value};
 use rusqlite::{Connection, params};
-const MEMORY_TRACKS: usize = 8;
+const MEMORY_TRACKS: usize = super::intro::LOOKAHEAD + 1;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -195,4 +195,54 @@ fn pins_keep_revisions_private_to_the_source() {
         SourceCache::open(root, b, true).unwrap().get("song", "one"),
         Some(fields)
     );
+}
+
+pub(super) fn intro_order(
+    dir: &Path,
+    scope: &str,
+    ids: &[String],
+    style: usize,
+) -> Option<Vec<usize>> {
+    // Never delay song one behind a concurrent offline pin.
+    let db = Connection::open_with_flags(
+        dir.join("dj-offline.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    db.busy_timeout(std::time::Duration::ZERO).ok()?;
+    let raw: String = db
+        .query_row(
+            "SELECT plans FROM intros WHERE scope=?1 AND songs=?2",
+            params![scope, serde_json::to_string(ids).ok()?],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let plans: [Vec<usize>; 3] = serde_json::from_str(&raw).ok()?;
+    let order = plans.into_iter().nth(style)?;
+    let mut indices = order.clone();
+    indices.sort_unstable();
+    indices.into_iter().eq(0..ids.len()).then_some(order)
+}
+
+pub(super) fn save_intros(
+    dir: &Path,
+    scope: &str,
+    ids: &[String],
+    plans: &[Vec<usize>],
+) -> Result<(), ApiError> {
+    let db = database(dir)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS intros(scope TEXT PRIMARY KEY, songs TEXT, plans TEXT)",
+    )
+    .map_err(storage)?;
+    db.execute(
+        "INSERT OR REPLACE INTO intros VALUES(?1,?2,?3)",
+        params![
+            scope,
+            serde_json::to_string(ids).map_err(storage)?,
+            serde_json::to_string(plans).map_err(storage)?
+        ],
+    )
+    .map_err(storage)?;
+    Ok(())
 }

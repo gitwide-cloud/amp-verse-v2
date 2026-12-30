@@ -7,7 +7,7 @@
   import { SearchField } from '@amp/kit'
   import type { SongRow } from '../../lib/library'
   import { call } from '../../lib/engine'
-  import { dj } from '../../lib/dj.svelte'
+  import { dj, time } from '../../lib/dj.svelte'
 
   type Kind = 'smart' | 'playlist' | 'crate'
   import { djSourcePage, djSourceRows, type DjSource as ListSummary } from '../../lib/djSources'
@@ -185,7 +185,38 @@
     return Math.max(0, Math.min(100, Math.round(100 - score * 2.5)))
   }
   const fitTone = (n: number) => n >= 80 ? 'var(--amp-ok)' : n >= 55 ? 'var(--amp-warn)' : 'var(--amp-danger)'
+  let skipping = $state(false)
+  async function skipPlanned(index: number, song: string) {
+    if (skipping) return
+    skipping = true
+    try { await dj.act('dj.ai', 'skip_next', { index, song }) }
+    finally { skipping = false }
+  }
 </script>
+
+{#if dj.auto && dj.plan?.next?.length}
+  <details class="set-review" open>
+    <summary>Upcoming mix · {dj.plan.next.length}</summary>
+    <div class="set-list">
+      {#each dj.plan.next as step, index}
+        {@const deck = step.deck?.toUpperCase() ?? ''}
+        {@const trick = step.handoff ?? 'Crossfade'}
+        <div class="urow">
+          <span class="deck-mark" class:b={deck === 'B'}>{deck || index + 1}</span>
+          <span class="ut">
+            <b>{title(step.song)}</b>
+            <small>Out {time(step.at_seconds)} → In {time(step.cue_seconds)}</small>
+            <small>{step.safe_mode ? 'Safe fade' : trick} · {Math.round(step.duration * 10) / 10}s{index > 0 ? ' · Planned' : ''}{step.request ? ' · Request' : ''}</small>
+          </span>
+          {#if deck || index === 0}
+            <button class="lb" aria-label={`Skip ${title(step.song)} in upcoming mix`} disabled={skipping || dj.plan?.hold}
+              onclick={() => skipPlanned(index, step.song)}>Skip</button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  </details>
+{/if}
 
 {#if compact}
 <section class="upnext" aria-label="Up next">
@@ -309,6 +340,12 @@
 {/snippet}
 
 <style>
+  .set-review { background: var(--amp-panel); border: 1px solid var(--amp-line); border-radius: 14px; padding: 0 12px; margin-bottom: 10px; }
+  .set-review summary { cursor: pointer; padding: 12px 0; font-size: 14px; font-weight: 700; }
+  .set-list { max-height: 30vh; overflow-y: auto; }
+  .deck-mark { color: var(--amp-accent); font-weight: 800; width: 24px; text-align: center; }
+  .deck-mark.b { color: var(--amp-info, #16b8d4); }
+  .set-list button { min-height: 44px; }
   /* Issue 360 DJ mockup: the song browser card under the decks. */
   .upnext { display: flex; flex-direction: column; gap: 4px; }
   .uhead { display: flex; align-items: center; gap: 8px; }

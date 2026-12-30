@@ -1,6 +1,7 @@
 #[path = "../../audio_id.rs"]
 mod audio_id;
 pub use audio_id::{AudioId, Match, match_audio};
+mod assist;
 mod learning;
 mod sharing;
 mod transfer;
@@ -43,6 +44,8 @@ pub struct Genius {
     role: Role,
     db: Option<learning::Db>,
     jobs: Vec<wire::Job>,
+    offer_offset: usize,
+    assisting: Option<String>,
     checkout_backoff: BTreeMap<String, (u8, tokio::time::Instant)>,
     task: Option<tokio::task::JoinHandle<()>>,
     serial: u64,
@@ -100,7 +103,7 @@ impl Engine for Genius {
                 "complete",
                 "upload",
                 "expire_input",
-                "key_sync","key_exchange",
+                "key_sync","key_exchange","assist",
             ]
             .into_iter()
             .map(|m| {
@@ -119,7 +122,7 @@ impl Engine for Genius {
                 match m {
                     "relay" | "set_live" | "complete" => spec.allowed = vec![OriginKind::Engine],
                     "upload"=>spec.allowed=vec![OriginKind::PairedDevice],
-                    "expire_input"|"key_sync"|"key_exchange"=>spec.allowed=vec![OriginKind::Engine],
+                    "assist"|"expire_input"|"key_sync"|"key_exchange"=>spec.allowed=vec![OriginKind::Engine],
                     "setup"=>spec.allowed.push(OriginKind::Engine),
                     "setup_status"=>spec.allowed.push(OriginKind::PairedDevice),
                     "undo" => {}
@@ -165,6 +168,7 @@ impl Engine for Genius {
             t.abort()
         }
         self.jobs.clear();
+        self.assisting = None;
         self.checkout_backoff.clear();
         self.phone_uploads.clear();
         self.inputs.clear();
@@ -173,6 +177,9 @@ impl Engine for Genius {
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
         let result = self.dispatch(r, ctx).await;
+        if self.assisting.as_ref().is_some_and(|id| !self.jobs.iter().any(|j| &j.id == id)) {
+            self.assisting = None;
+        }
         if self.task.is_some()
             && self.jobs.len() > 1
             && self.jobs[0].stage == "deep"
@@ -194,6 +201,8 @@ impl Genius {
             role,
             db: None,
             jobs: vec![],
+            offer_offset: 0,
+            assisting: None,
             checkout_backoff: Default::default(),
             task: None,
             serial: 0,
@@ -261,6 +270,7 @@ impl Genius {
             return Err(denied());
         }
         match m {
+            "assist" => return self.assist(caller, &p),
             "key_exchange" if caller == "server" && self.role == Role::Server => {
                 return sharing::exchange(ctx, &p).await;
             }

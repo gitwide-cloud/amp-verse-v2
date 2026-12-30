@@ -566,7 +566,8 @@ impl LibraryEngine {
             ));
         }
         if req.method == "has_songs" {
-            if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server") {
+            let assist = req.params["assist"] == true;
+            if !matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server" || (assist && engine.as_str()=="genius")) {
                 return Err(ApiError::new(
                     ErrorCode::Denied,
                     "Only Server may check shared songs.",
@@ -585,6 +586,9 @@ impl LibraryEngine {
                 present.push(self.index.lookup(id).is_ok_and(|i| {
                     self.index.privacy.shared(&self.index.locations[i])
                         && self.index.permits(i, limits)
+                        && (!assist || (network::network(&self.index.locations[i].root.to_string_lossy())
+                            && matches!(analysis::state(&self.index.library.tracks[i].preparation),
+                                Analysis::Waiting | Analysis::Running)))
                 }));
             }
             return Ok(json!(present));

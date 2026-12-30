@@ -31,6 +31,7 @@ pub fn overview(samples: &[f32], buckets: usize) -> (Vec<f32>, Vec<f32>) {
 }
 #[derive(Clone)]
 pub struct Audio {
+    pub stream: Option<Arc<paired::Stream>>,
     pub parts: Option<Parts>,
     pub song: String,
     pub samples: Arc<Vec<f32>>,
@@ -40,7 +41,30 @@ pub struct Audio {
 }
 impl Audio {
     pub fn frames(&self) -> usize {
-        self.samples.len() / 2
+        self.stream
+            .as_ref()
+            .map_or(self.samples.len() / 2, |s| s.frames())
+    }
+    fn waiting(&self, pos: f64) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|s| s.waiting(pos as usize))
+    }
+    pub fn overview(&self, buckets: usize) -> (Vec<f32>, Vec<f32>) {
+        let Some(stream) = &self.stream else {
+            return overview(&self.samples, buckets);
+        };
+        let per = (self.frames() * 2).div_ceil(buckets).max(2);
+        let mut peaks = vec![0f32; buckets];
+        let mut energy = vec![0f32; buckets];
+        for (i, x) in stream.samples().take(buckets * per).enumerate() {
+            peaks[i / per] = peaks[i / per].max(x.abs());
+            energy[i / per] += x * x;
+        }
+        for x in &mut energy {
+            *x = (*x / per as f32).sqrt()
+        }
+        (peaks, energy)
     }
     fn read(&self, pos: f64) -> [f32; 2] {
         if pos < 0. || pos >= self.frames() as f64 {
@@ -49,6 +73,9 @@ impl Audio {
         let frame = pos as usize;
         let next = (frame + 1).min(self.frames() - 1);
         let mix = |f: usize| {
+            if let Some(stream) = &self.stream {
+                return stream.frame(f);
+            }
             let original = [self.samples[2 * f], self.samples[2 * f + 1]];
             let Some(parts) = &self.parts else {
                 return original;
@@ -307,6 +334,17 @@ impl Voice {
             touched: std::time::Instant::now(),
         });
     }
+    pub fn stop_stream(&mut self) {
+        if self
+            .audio
+            .as_ref()
+            .and_then(|a| a.stream.as_ref())
+            .is_some_and(|s| s.loading())
+        {
+            self.pause();
+            self.audio = None;
+        }
+    }
     pub fn pause(&mut self) {
         self.scratch = None;
         self.playing = false;
@@ -332,7 +370,11 @@ impl Voice {
             .map(|f| f.settings())
             .unwrap_or_default();
         DeckState {
-            song: self.audio.as_ref().map(|a| a.song.clone()),
+            song: self
+                .audio
+                .as_ref()
+                .filter(|a| !a.stream.as_ref().is_some_and(|s| s.failed()))
+                .map(|a| a.song.clone()),
             stem_gains: self
                 .audio
                 .as_ref()
@@ -383,6 +425,12 @@ impl Voice {
             return 0.;
         };
         let start = (self.pos as usize).min(audio.frames()) * 2;
+        if let Some(s) = &audio.stream {
+            let peak = (start / 2..(start / 2 + 2048).min(s.frames()))
+                .flat_map(|f| s.frame(f))
+                .fold(0f32, |m, x| m.max(x.abs()));
+            return (peak * self.fader).min(1.);
+        }
         let end = (start + 4096).min(audio.samples.len());
         let peak = audio.samples[start..end]
             .iter()
@@ -390,6 +438,18 @@ impl Voice {
         (peak * self.fader).min(1.)
     }
     fn frame(&mut self) -> [f32; 2] {
+        if self
+            .audio
+            .as_ref()
+            .and_then(|a| a.stream.as_ref())
+            .is_some_and(|s| s.failed())
+        {
+            self.pause();
+            return [0.; 2];
+        }
+        if self.audio.as_ref().is_some_and(|a| a.waiting(self.pos)) {
+            return [0.; 2];
+        }
         if let Some(s) = &mut self.scratch {
             if s.remaining == 0 || s.target == self.pos {
                 return [0.; 2];
@@ -587,7 +647,28 @@ impl Mixer {
         let Some(f) = self.fade.as_mut() else { return };
         let incoming = f.incoming;
         let from = 1 - incoming;
+        if self.decks[incoming]
+            .audio
+            .as_ref()
+            .and_then(|a| a.stream.as_ref())
+            .is_some_and(|s| s.failed())
+        {
+            let filter = f.filter;
+            self.decks[incoming].pause();
+            self.cross = if from == 0 { -1. } else { 1. };
+            self.fade = None;
+            self.shape(filter, from, incoming, 0., false, true);
+            return;
+        }
         if self.decks[from].pos < f.at && self.decks[from].playing {
+            return;
+        }
+        let to = &self.decks[incoming];
+        if to
+            .audio
+            .as_ref()
+            .is_some_and(|a| a.waiting(if f.elapsed == 0 { f.cue } else { to.pos }))
+        {
             return;
         }
         if f.elapsed == 0 {
@@ -714,6 +795,7 @@ mod peak_tests {
         use super::*;
         let mut d = Voice::default();
         d.load(Audio {
+            stream: None,
             parts: None,
             song: "test".into(),
             samples: Arc::new((0..96000).map(|i| i as f32 / 96000.).collect()),

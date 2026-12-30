@@ -4,7 +4,7 @@ export type AddRequest = { song: string, from: string, id?: string, };
 export type SongRequest = { id: string, song: string, from: string, };
 export type SelectRequest = { request: string, };
 export type Block = { guest: string, };
-export type Transition = { song: string, request: string | null, at_seconds: number, duration: number, cue_seconds: number, safe_mode: boolean, };
+export type Transition = { deck?: string, handoff?: string, song: string, request: string | null, at_seconds: number, duration: number, cue_seconds: number, safe_mode: boolean, };
 export type Plan = { running: boolean, manual: boolean, safe_mode: boolean, current: string | null, next: Array<Transition>, 
 /**
  * Issue 360 Hold: DJ⚡Ai stays on this song until released.

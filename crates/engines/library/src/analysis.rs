@@ -366,9 +366,10 @@ impl LibraryEngine {
                 Analysis::Done | Analysis::Yours | Analysis::NewCues
             )
         {
+            let fields = latest.extensions.get("genius").cloned();
             *current = latest;
             self.refresh_tags(ctx, id)?;
-            return Ok(json!({"checkout":"complete"}));
+            return Ok(json!({"checkout":"complete","fields":fields}));
         }
         self.analysis_locks.insert(id.to_owned(), lock);
         Ok(json!({"checkout":"owned"}))

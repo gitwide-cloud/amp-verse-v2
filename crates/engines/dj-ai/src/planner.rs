@@ -12,7 +12,7 @@ fn number(song: &Value, key: &str) -> Option<f64> {
         .filter(|v| *v >= 0.)
 }
 
-fn cost(from: &Value, to: &Value, target: f64) -> f64 {
+pub(super) fn cost(from: &Value, to: &Value, target: f64) -> f64 {
     let bpm = |s: &Value| number(s, "bpm").unwrap_or(0.);
     let level = |s: &Value| number(s, "energy").map_or(-1., |n| (n - 1.) / 9.);
     let key = |s: &Value| {
@@ -155,8 +155,9 @@ pub(crate) fn plan(
     let mut queue = upcoming.iter().filter(|s| s["id"].is_string()).peekable();
     let mut from = current;
     let mut result = Vec::new();
-    for slot in 0..3 {
-        let target = style_energy_target(style, slot as f64 / 2.).unwrap();
+    for slot in 0..super::intro::LOOKAHEAD {
+        let target =
+            style_energy_target(style, slot as f64 / (super::intro::LOOKAHEAD - 1) as f64).unwrap();
         let best = pending
             .iter()
             .position(|s| s["play_next"] == true)
@@ -210,7 +211,8 @@ mod tests {
             &[other_key, other_bpm, other_energy, request("good")],
             "steady",
         );
-        assert_eq!(result.len(), 3);
+        assert_eq!(result.len(), 7);
+        assert_eq!(result[3]["song"], "three");
         assert_eq!(result[0]["request"], "guest-good");
         assert_eq!(result[1]["song"], "one");
         assert_eq!(result[2]["song"], "two");

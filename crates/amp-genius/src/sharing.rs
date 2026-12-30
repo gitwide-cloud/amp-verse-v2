@@ -147,11 +147,23 @@ pub(super) fn watch(ctx: &Ctx) -> Watch {
         // The paired transport is request/reply. Observe key changes without
         // placing key material on the ordinary sync pages.
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        use tokio::time::{Duration, Instant};
+        let mut sync_at = Instant::now();
+        let mut expires = sync_at;
+        let mut batch = Vec::new();
+        let mut poll_at = sync_at;
         loop {
-            if ctx.settings().get()["paired"] == true {
-                ctx.ask("genius", "key_sync", json!({})).await;
+            if Instant::now() >= sync_at {
+                if ctx.settings().get()["paired"] == true {
+                    ctx.ask("genius", "key_sync", json!({})).await;
+                }
+                sync_at = Instant::now() + Duration::from_secs(60);
             }
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            if Instant::now() >= poll_at {
+                let _ = assist::poll(&ctx, &mut batch, &mut expires).await;
+                poll_at = Instant::now() + Duration::from_secs(if batch.is_empty() { 30 } else { 4 });
+            }
+            tokio::time::sleep_until(sync_at.min(poll_at)).await;
         }
     }))
 }

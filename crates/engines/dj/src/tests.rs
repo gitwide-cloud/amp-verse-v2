@@ -9,6 +9,7 @@ fn tone(channel: usize) -> Audio {
         })
         .collect();
     Audio {
+        stream: None,
         parts: None,
         song: channel.to_string(),
         samples: Arc::new(samples),

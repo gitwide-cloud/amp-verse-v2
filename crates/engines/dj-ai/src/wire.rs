@@ -35,6 +35,10 @@ pub struct Block {
 }
 #[derive(Serialize, Deserialize, Clone, TS)]
 pub struct Transition {
+    #[ts(optional)]
+    pub deck: Option<String>,
+    #[ts(optional)]
+    pub handoff: Option<String>,
     pub song: String,
     pub request: Option<String>,
     pub at_seconds: f64,

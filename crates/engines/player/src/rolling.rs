@@ -109,6 +109,25 @@ impl Rolling {
                 }
             }
         }
+        self.window(ctx, keys, paused, playing, false);
+    }
+    pub(crate) fn decks(&mut self, ctx: &Ctx, ids: &[String], offline: &[String]) -> usize {
+        let mut keys = Vec::new();
+        for id in ids {
+            if id.starts_with("server:") && !offline.contains(id) && !keys.contains(&id) {
+                keys.push(id);
+            }
+        }
+        self.window(ctx, keys, false, true, true);
+        let entries = self.cache.0.lock().unwrap();
+        ids.iter().take_while(|id| {
+            !id.starts_with("server:") || offline.contains(id) || entries.iter().any(|e| {
+                &e.key == *id && e.cached > 0 && e.token.starts_with("opus-")
+                    && e.verified.is_some_and(|t| t.elapsed() <= GRACE)
+            })
+        }).count()
+    }
+    fn window(&mut self, ctx: &Ctx, keys: Vec<&String>, paused: bool, playing: bool, dj: bool) {
         {
             let mut entries = self.cache.0.lock().unwrap();
             if entries.iter().map(|e| &e.key).eq(keys.iter().copied())
@@ -137,7 +156,7 @@ impl Rolling {
             let cache = self.cache.clone();
             let route = ctx.clone();
             self.task = Some(tokio::spawn(async move {
-                tokio::join!(cache.refresh(route.clone()), cache.warm(route, paused));
+                tokio::join!(cache.refresh(route.clone()), cache.warm(route, paused, dj));
             }));
         }
     }
@@ -155,12 +174,16 @@ impl Cache {
             .retain(|e| !e.key.starts_with(&start));
     }
     pub(super) fn read(&self, r: &mut Reader) -> bool {
+        self.read_variant(r, false)
+    }
+    pub(super) fn read_variant(&self, r: &mut Reader, opus_only: bool) -> bool {
         let key = Self::key(r);
         let entries = self.0.lock().unwrap();
         let Some(e) = entries.iter().find(|e| e.key == key) else {
             return false;
         };
-        if (!r.low_bandwidth && r.variant.is_none() && e.token != "original")
+        if (opus_only && !e.token.starts_with("opus-"))
+            || (!r.low_bandwidth && r.variant.is_none() && e.token != "original")
             || e.verified.is_none_or(|t| t.elapsed() > GRACE)
             || r.offset >= e.cached as u64
             || r.variant
@@ -298,7 +321,7 @@ impl Cache {
             }
         }
     }
-    async fn warm(&self, ctx: Ctx, paused: bool) {
+    async fn warm(&self, ctx: Ctx, paused: bool, dj: bool) {
         let mut backoff = Duration::from_secs(2);
         loop {
             let keys: Vec<_> = self
@@ -330,6 +353,10 @@ impl Cache {
                     continue;
                 }
                 r.background = true;
+                r.opus_only = dj;
+                if dj {
+                    r.low_bandwidth = true;
+                }
                 {
                     let entries = self.0.lock().unwrap();
                     let Some(e) = entries.iter().find(|e| e.key == key) else {
@@ -414,6 +441,30 @@ mod tests {
             Outcome::Error(ApiError::new(ErrorCode::Denied, "Revoked"))
         }
     }
+    #[tokio::test]
+    async fn deck_window_counts_contiguous_opus_and_keeps_local_files_off_network() {
+        let backend = Arc::new(Delayed { release: Default::default(), requests: Mutex::default() });
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new("player".parse().unwrap(), dir.path().into(), backend);
+        let mut window = Rolling::default();
+        let mut ids = vec![String::from("local")];
+        ids.extend((0..9).map(|i| format!("server:{}:{i}", "a".repeat(64))));
+        let offline = &ids[1..2];
+        assert_eq!(window.decks(&ctx, &ids, offline), 2);
+        let cache = window.shared();
+        assert_eq!(cache.0.lock().unwrap().len(), 8);
+        for id in ids[2..].iter().rev() {
+            let mut r = Reader::new(&ctx, id, cache.clone()).unwrap();
+            r.variant = Some("opus-example".into());
+            r.length = 3;
+            r.chunk = vec![1, 2, 3];
+            cache.store(&r);
+        }
+        assert_eq!(window.decks(&ctx, &ids, offline), 10);
+        assert_eq!(window.decks(&ctx, &[], &[]), 0);
+        assert!(cache.0.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn delayed_authorization_does_not_stall_cached_playback_and_late_denial_purges() {
         let backend = Arc::new(Delayed {

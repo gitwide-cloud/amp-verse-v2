@@ -412,7 +412,7 @@ impl Server {
                 "genius_request"
                     if matches!(
                         p["method"].as_str(),
-                        Some("queue" | "setup_status" | "learning.status" | "setup" | "upload")
+                        Some("queue" | "setup_status" | "learning.status" | "setup" | "upload" | "assist")
                     ) => {}
                 "genius_request"
                     if matches!(p["method"].as_str(), Some("analyze" | "need" | "result"))
@@ -491,6 +491,27 @@ impl Server {
             }
             "genius_request" => {
                 let method = p["method"].as_str().ok_or_else(bad)?;
+                if method == "assist" {
+                    if !local || !self.host || (role.is_some() && !self.registry()?.controller_media(&device)?) {
+                        return Err(denied());
+                    }
+                    let claim = p["params"].get("ids");
+                    let ids = match claim {
+                        Some(Value::Array(ids)) if ids.len() <= 5 => json!(ids),
+                        Some(_) => return Err(bad()),
+                        None => ok(ctx.ask("genius", "assist", json!({})).await)?,
+                    };
+                    let limits = profile_limits(ctx, &device).await?;
+                    let visible = ok(ctx.ask("library", "has_songs",
+                        json!({"ids":ids,"assist":true,"_limits":limits})).await)?;
+                    let allowed: Vec<_> = ids.as_array().ok_or_else(bad)?.iter()
+                        .zip(visible.as_array().ok_or_else(denied)?)
+                        .filter_map(|(id, yes)| (yes == true).then_some(id)).collect();
+                    if claim.is_some() {
+                        return ok(ctx.ask("genius", "assist", json!({"ids":allowed})).await);
+                    }
+                    return Ok(json!(allowed));
+                }
                 if method == "setup" {
                     if !local || !self.sessions.contains(&device) {
                         return Err(ApiError::new(
@@ -504,7 +525,15 @@ impl Server {
                     if role.is_some() && !self.registry()?.controller_media(&device)? {
                         return Err(denied());
                     }
-                    return self.upload(ctx, &device, &p["params"]);
+                    let receipt = self.upload(ctx, &device, &p["params"])?;
+                    if local && p["params"]["stage"] == "deep" {
+                        let ctx = ctx.clone();
+                        let id = p["params"]["id"].clone();
+                        tokio::spawn(async move {
+                            ctx.ask("genius", "assist", json!({"returned":id})).await;
+                        });
+                    }
+                    return Ok(receipt);
                 }
                 check_genius_catalog(ctx, &device, method, &p["params"]).await?;
                 let req = Request {

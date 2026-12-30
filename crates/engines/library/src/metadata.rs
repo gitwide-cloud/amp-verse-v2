@@ -137,7 +137,7 @@ pub(crate) fn indexed(p: &Preparation) -> Value {
     if tags["genre"].is_null() && p.extensions.contains_key("embedded_genres") {
         tags["genre"] = json!(genres::values(p).join("; "));
     }
-    json!({"tags":tags,"cues":p.manual_cues,"dj_pads":super::basic_cues::pads(p),"preparation":{"bpm":p.bpm,"key":p.harmonic_key.as_ref().or(p.key.as_ref()),"cue_in":p.cue_in,"cue_out":p.cue_out}})
+    json!({"tags":tags,"cues":p.manual_cues,"dj_pads":super::basic_cues::pads(p),"preparation":{"energy":amp_library_data::show::energy(p),"bpm":p.bpm,"key":p.harmonic_key.as_ref().or(p.key.as_ref()),"cue_in":p.cue_in,"cue_out":p.cue_out}})
 }
 
 #[test]
