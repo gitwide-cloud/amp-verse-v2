@@ -104,7 +104,17 @@ impl Player {
             let path = std::path::PathBuf::from(p["path"].as_str().ok_or_else(bad)?);
             let (clip, meta) = tokio::task::spawn_blocking(move || {
                 let file = decode::opened(&path).map_err(|_| failed())?;
-                let meta = json!({"song":file.id,"title":file.title,"artist":file.artist});
+                let mut title = file.title;
+                if path.starts_with("/proc/self/fd")
+                    && path.file_name().and_then(|s| s.to_str()) == Some(title.as_str())
+                    && let Some(stem) = p["name"]
+                        .as_str()
+                        .and_then(|name| std::path::Path::new(name).file_stem())
+                        .and_then(|s| s.to_str())
+                {
+                    title = stem.to_owned();
+                }
+                let meta = json!({"song":file.id,"title":title,"artist":file.artist});
                 let lufs = dsp::measure(&file.samples);
                 Ok::<_, ApiError>((
                     Clip {

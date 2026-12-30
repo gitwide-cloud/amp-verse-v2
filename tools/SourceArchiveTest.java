@@ -11,6 +11,10 @@ public final class SourceArchiveTest {
         Path cache = Files.createTempDirectory("amp-archive");
         try {
             byte[] data = {1, 2, 3};
+            SourceArchive.withAudio(cache.toFile(), "selection.audio", new ByteArrayInputStream(data), path -> {
+                assert Arrays.equals(Files.readAllBytes(Path.of(path)), data);
+                return data;
+            });
             String[] previous = {null};
             for (int i = 0; i < 2; i++) {
                 SourceArchive.withFile(cache.toFile(), "../../picked.zip", new ByteArrayInputStream(data), path -> {

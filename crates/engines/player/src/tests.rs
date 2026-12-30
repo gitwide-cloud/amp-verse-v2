@@ -803,6 +803,14 @@ async fn preview_preserves_external_queue_and_resumes_only_when_requested() {
     let mut p = Player::default();
     p.start(ctx.clone()).await.unwrap();
     call(&mut p, &ctx, "set_output", json!({"device_id":"null"})).await;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = format!("/proc/self/fd/{}", file.as_raw_fd());
+        let selected = json!({"path":fd,"name":"Test selection.wav"});
+        call(&mut p, &ctx, "play_file", selected).await;
+        assert_eq!(p.mixer.lock().unwrap().report()["title"], "Test selection");
+    }
     let params = json!({"path":file.path()});
     call(&mut p, &ctx, "play_file", params.clone()).await;
     let ids = p.mixer.lock().unwrap().ids.clone();

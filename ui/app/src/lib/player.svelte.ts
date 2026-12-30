@@ -4,7 +4,7 @@ import { call, listen, EngineError } from './engine'
 
 type Status = 'playing' | 'paused' | 'stopped'
 export type Repeat = 'off' | 'all' | 'one'
-interface State { stream_interrupted?: boolean, state: Status, song: string | null, queue_index: number | null, shuffle?: boolean, repeat?: Repeat, repeat_all_available?: boolean }
+interface State { title?: string, artist?: string | null, stream_interrupted?: boolean, state: Status, song: string | null, queue_index: number | null, shuffle?: boolean, repeat?: Repeat, repeat_all_available?: boolean }
 interface Position { seconds: number, duration: number }
 interface Queue { ids: string[], start: number | null }
 export interface NowPlaying { id: string, title: string, artist: string, art: string | null, kind: 'song' | 'episode' | 'book', showId?: string }
@@ -120,6 +120,10 @@ class PlayerStore {
     if (s.song === this.song) return
     if (s.song && this.listSource && !this.listSource.songs.has(s.song)) this.listSource = null
     this.song = s.song
+    if (s.song?.startsWith('file:') && s.title) {
+      this.now = { id: s.song, title: s.title, artist: s.artist ?? '', art: null, kind: 'song' }
+      return
+    }
     this.now = s.song && s.queue_index !== null && !s.song.startsWith('book:')
       ? this.titles.get(s.song) ?? { id: s.song, title: 'Loading song…', artist: '', art: null, kind: 'song' }
       : null

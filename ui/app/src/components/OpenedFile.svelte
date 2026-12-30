@@ -26,7 +26,7 @@
   async function handle(o: Opened) {
     if (!o?.path) return
     if (o.mode === 'player') {
-      try { await call('player', 'play_file', { path: o.path }); location.hash = '#/music' } catch (e) { say(missing(e) ? soon('Playing a file') : (e as Error).message) }
+      try { await call('player', 'play_file', { path: o.path, name: o.name }); location.hash = '#/music' } catch (e) { say(missing(e) ? soon('Playing a file') : (e as Error).message) }
     } else if (o.mode === 'preview') {
       try {
         await call('player', 'preview', { path: o.path })

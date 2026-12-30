@@ -139,20 +139,21 @@ public final class AmpAddonService extends Service {
                             });
                         }
                     }
-                    if (labImport(request) && getPackageName().endsWith(".lab")) {
+                    boolean djFile = getPackageName().endsWith(".dj") && "dj".equals(request.getString("engine"))
+                            && "load_file".equals(request.getString("method"));
+                    if (djFile || (labImport(request) && getPackageName().endsWith(".lab"))) {
                         if (file.getStatSize() > SourceArchive.AUDIO_LIMIT) throw new IllegalArgumentException();
                         JSONObject params = request.getJSONObject("params");
                         try (var input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(file)) {
-                            return SourceArchive.withAudio(getCacheDir(), params.getString("name"), input, path -> {
+                            // DJ cannot reopen the host's file by path under its own Android identity.
+                            String name = djFile ? "selection.audio" : params.getString("name");
+                            return SourceArchive.withAudio(getCacheDir(), name, input, path -> {
                                 params.put("path", path);
                                 return checkedDispatch(request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                             });
                         }
                     }
-                    if (!"dj".equals(request.getString("engine")) || !"load_file".equals(request.getString("method")))
-                        throw new IllegalArgumentException();
-                    request.getJSONObject("params").put("path", "/proc/self/fd/" + file.getFd());
-                    return call(request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    throw new IllegalArgumentException();
                 } catch(Exception e) { throw new IllegalArgumentException("Cannot open selected file"); }
             }
             public byte[] call(byte[] data) {
