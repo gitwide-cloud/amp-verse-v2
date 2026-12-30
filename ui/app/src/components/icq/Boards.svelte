@@ -268,13 +268,14 @@
   form.bar { flex-wrap:nowrap }
   .bar input, .name { flex:1; min-width:0 }
   .topics { flex-wrap:nowrap; overflow-x:auto; padding-bottom:4px }
+  .thread, .name, .topics button { appearance:none; background:transparent; border:0; color:var(--amp-text); font:inherit; cursor:pointer }
   .topics button { white-space:nowrap; padding:9px 12px; border:1px solid var(--amp-line); border-radius:20px }
   .scroll, .options { min-height:0; overflow:auto; flex:1 }
   .thread, article { display:flex; gap:10px; align-items:flex-start; border-bottom:1px solid var(--amp-line); width:100%; padding:14px 4px }
   .name, .thread { text-align:left; overflow-wrap:anywhere; justify-content:flex-start }
   .name { display:block; padding:8px }
   .initial { display:grid; place-items:center; width:34px; height:34px; flex:none; border-radius:50%; background:var(--amp-raised); color:var(--amp-accent) }
-  .thread:hover, button[aria-pressed=true] { background:color-mix(in srgb,var(--amp-accent) 12%,transparent) }
+  .thread:hover, .topics button:hover, .name:hover, button[aria-pressed=true] { background:color-mix(in srgb,var(--amp-accent) 12%,transparent) }
   button[aria-pressed=true], em { color:var(--amp-accent); font-style:normal }
   strong, small, label { display:block; line-height:1.5 }
   article p { white-space:pre-wrap; margin:6px 0 0 }
