@@ -344,7 +344,7 @@
   .set-review summary { cursor: pointer; padding: 12px 0; font-size: 14px; font-weight: 700; }
   .set-list { max-height: 30vh; overflow-y: auto; }
   .deck-mark { color: var(--amp-accent); font-weight: 800; width: 24px; text-align: center; }
-  .deck-mark.b { color: var(--amp-info, #16b8d4); }
+  .deck-mark.b { color: var(--amp-deck-b); }
   .set-list button { min-height: 44px; }
   /* Issue 360 DJ mockup: the song browser card under the decks. */
   .upnext { display: flex; flex-direction: column; gap: 4px; }

@@ -278,7 +278,7 @@
     border:1px solid color-mix(in srgb, var(--amp-accent) 32%, var(--amp-border));
     border-radius:12px;
     background:linear-gradient(110deg, color-mix(in srgb, var(--amp-accent) 8%, var(--amp-panel)), var(--amp-field));
-    box-shadow:0 3px 7px -2px #0004;
+    box-shadow:0 3px 7px -2px var(--amp-scrim);
   }
   .thread + .thread { margin-top:10px }
   .thread:hover, .thread:focus-visible { border-color:var(--amp-accent) }
