@@ -13,15 +13,23 @@
   let total = $state(0)
   let phase: 'loading' | 'ready' | 'error' = $state('loading')
   let listening: string | null = $state(null)
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let retry = $state(0)
 
-  async function search(q: string) {
-    try {
-      const page = await call<{ songs: SongRow[], total: number }>('library', 'songs', { query: q.trim() || undefined, offset: 0, limit: 60 })
-      rows = page.songs; total = page.total; phase = 'ready'
-    } catch { phase = 'error' }
-  }
-  $effect(() => { if (!open) return; const q = query; clearTimeout(timer); timer = setTimeout(() => search(q), rows.length ? 180 : 0) })
+  $effect(() => {
+    if (!open) return
+    const q = query.trim()
+    void retry
+    phase = 'loading'
+    let current = true
+    const timer = setTimeout(async () => {
+      try {
+        const page = await call<{ songs: SongRow[], total: number }>('library', 'songs', { query: q || undefined, offset: 0, limit: 60 })
+        if (!current) return
+        rows = page.songs; total = page.total; phase = 'ready'
+      } catch { if (current) phase = 'error' }
+    }, q ? 180 : 0)
+    return () => { current = false; clearTimeout(timer) }
+  })
   $effect(() => { if (!open && listening) { call('dj', 'stop_preview').catch(() => {}); listening = null } })
 
   async function listen(id: string) {
@@ -44,8 +52,9 @@
     </div>{/if}
   </div>
   {#if forPad}<p class="hint">Pick a short sound, 30 seconds or less. Make one in Lab, or pick a short song.</p>{/if}
-  {#if phase === 'error'}<p class="empty">Couldn't search the library. <button class="link" onclick={() => search(query)}>Try again</button></p>
-  {:else if phase === 'ready' && !rows.length}<p class="empty">{query ? `No songs match “${query}”.` : 'Your library is empty. Add music in Library first.'}</p>
+  {#if phase === 'error'}<p class="empty">Couldn't search the library. <button class="link" onclick={() => retry++}>Try again</button></p>
+  {:else if phase === 'loading'}<p class="empty" role="status">Searching…</p>
+  {:else if !rows.length}<p class="empty">{query ? `No songs match “${query}”.` : 'Your library is empty. Add music in Library first.'}</p>
   {:else}
     <ul>
       {#each rows as r (r.id)}

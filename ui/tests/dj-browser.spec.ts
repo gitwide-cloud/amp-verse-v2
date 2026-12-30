@@ -75,3 +75,35 @@ test('phone manual mixer loads playlists from local mirror and advances past ski
   await expect(browser.getByRole('button', { name: 'Load Final track on deck B' })).toBeVisible()
   expect(offsets).toEqual([0, 100])
 })
+
+test('deck picker ignores an older search that finishes last', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 1000 })
+  let pending = false
+  const deck = { song: null, playing: false, seconds: 0, duration: 180, rate: 1, eq: [1,1,1], fader: 1, stem_gains: [1,1], cues: [] }
+  await page.routeWebSocket(/\/api$/, ws => {
+    let delayed: (() => void) | undefined
+    ws.onMessage(message => {
+      const r = JSON.parse(String(message))
+      if (r.kind !== 'request') return
+      const reply = (ok: unknown) => ws.send(JSON.stringify({kind:'reply', id:r.id, ok}))
+      const key = r.engine + '.' + r.method
+      if (key === 'core.modules') return reply([{id:'dj', edition:'full', kind:'engine', state:'running', engines:['dj','dj.ai']}])
+      if (key === 'dj.state') return reply({a:deck, b:deck, side:[], manual:true, crossfader:0, master:1})
+      if (key !== 'library.songs') return reply([])
+      const title = r.params.query || 'Original'
+      const send = () => reply({songs:[{id:title, title}], total:1})
+      if (title === 'old') { delayed = send; pending = true; return }
+      send()
+      delayed?.()
+    })
+  })
+  await page.goto('http://127.0.0.1:18790/#/dj')
+  await page.getByRole('region', {name:'Deck A'}).getByRole('button', {name:'Load a song'}).click()
+  const search = page.getByLabel('Search songs to load')
+  await expect(page.getByRole('button', {name:'Load Original onto deck A'})).toBeVisible()
+  await search.fill('old')
+  await expect.poll(() => pending).toBe(true)
+  await expect(page.getByRole('button', {name:/onto deck A/})).toHaveCount(0)
+  await search.fill('new')
+  await expect(page.getByRole('button', {name:'Load new onto deck A'})).toBeVisible()
+})
