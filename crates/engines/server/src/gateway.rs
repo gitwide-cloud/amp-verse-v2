@@ -412,7 +412,14 @@ impl Server {
                 "genius_request"
                     if matches!(
                         p["method"].as_str(),
-                        Some("queue" | "setup_status" | "learning.status" | "setup" | "upload" | "assist")
+                        Some(
+                            "queue"
+                                | "setup_status"
+                                | "learning.status"
+                                | "setup"
+                                | "upload"
+                                | "assist"
+                        )
                     ) => {}
                 "genius_request"
                     if matches!(p["method"].as_str(), Some("analyze" | "need" | "result"))
@@ -492,7 +499,10 @@ impl Server {
             "genius_request" => {
                 let method = p["method"].as_str().ok_or_else(bad)?;
                 if method == "assist" {
-                    if !local || !self.host || (role.is_some() && !self.registry()?.controller_media(&device)?) {
+                    if !local
+                        || !self.host
+                        || (role.is_some() && !self.registry()?.controller_media(&device)?)
+                    {
                         return Err(denied());
                     }
                     let claim = p["params"].get("ids");
@@ -502,11 +512,20 @@ impl Server {
                         None => ok(ctx.ask("genius", "assist", json!({})).await)?,
                     };
                     let limits = profile_limits(ctx, &device).await?;
-                    let visible = ok(ctx.ask("library", "has_songs",
-                        json!({"ids":ids,"assist":true,"_limits":limits})).await)?;
-                    let allowed: Vec<_> = ids.as_array().ok_or_else(bad)?.iter()
+                    let visible = ok(ctx
+                        .ask(
+                            "library",
+                            "has_songs",
+                            json!({"ids":ids,"assist":true,"_limits":limits}),
+                        )
+                        .await)?;
+                    let allowed: Vec<_> = ids
+                        .as_array()
+                        .ok_or_else(bad)?
+                        .iter()
                         .zip(visible.as_array().ok_or_else(denied)?)
-                        .filter_map(|(id, yes)| (yes == true).then_some(id)).collect();
+                        .filter_map(|(id, yes)| (yes == true).then_some(id))
+                        .collect();
                     if claim.is_some() {
                         return ok(ctx.ask("genius", "assist", json!({"ids":allowed})).await);
                     }

@@ -860,14 +860,19 @@ impl Player {
             return self.restore(ctx, parse(p)?).await;
         }
         if name == "dj_audio" {
-            if !matches!(&req.origin, Origin::Engine { engine: id } | Origin::Addon { id } if id.as_str() == "dj") && !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "dj.ai" && p.get("prefetch_ids").is_some())
+            if !matches!(&req.origin, Origin::Engine { engine: id } | Origin::Addon { id } if id.as_str() == "dj")
+                && !matches!(&req.origin, Origin::Engine {engine} if engine.as_str() == "dj.ai" && p.get("prefetch_ids").is_some())
             {
                 return Err(ApiError::new(ErrorCode::Denied, "Only DJ can load a deck."));
             }
             if let Some(value) = p.get("prefetch_ids") {
                 let ids: Vec<String> = parse(value.clone())?;
-                let offline: Vec<String> = parse(p.get("offline_ids").cloned().unwrap_or(json!([])))?;
-                if ids.len() > 10 || offline.len() > 10 || ids.iter().any(|id| id.is_empty() || id.len() > 512) {
+                let offline: Vec<String> =
+                    parse(p.get("offline_ids").cloned().unwrap_or(json!([])))?;
+                if ids.len() > 10
+                    || offline.len() > 10
+                    || ids.iter().any(|id| id.is_empty() || id.len() > 512)
+                {
                     return Err(bad());
                 }
                 if ids.is_empty() {
@@ -875,8 +880,12 @@ impl Player {
                     self.deck_scope = None;
                     return Ok(json!({"ready":0}));
                 }
-                let scope = p["scope"].as_str().filter(|s| !s.is_empty()).ok_or_else(bad)?;
-                if !matches!(ctx.ask("server", "dj_scope", json!({})).await, Outcome::Ok(v) if v == scope) {
+                let scope = p["scope"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(bad)?;
+                if !matches!(ctx.ask("server", "dj_scope", json!({})).await, Outcome::Ok(v) if v == scope)
+                {
                     self.decks = Default::default();
                     self.deck_scope = None;
                     return Err(ApiError::new(ErrorCode::Denied, "Refresh the DJ profile."));
@@ -887,7 +896,11 @@ impl Player {
                 }
                 return Ok(json!({"ready":self.decks.decks(ctx, &ids, &offline)}));
             }
-            let cache = if self.deck_scope.is_some() { self.decks.shared() } else { self.mixer.lock().unwrap().rolling.shared() };
+            let cache = if self.deck_scope.is_some() {
+                self.decks.shared()
+            } else {
+                self.mixer.lock().unwrap().rolling.shared()
+            };
             return paired::dj_audio(ctx, cache, p).await;
         }
         if name == "download_chunk" {

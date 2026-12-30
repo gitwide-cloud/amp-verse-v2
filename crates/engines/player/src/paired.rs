@@ -79,7 +79,11 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
                 .into(),
         );
     }
-    if reader.variant.as_deref().is_some_and(|v| !v.starts_with("opus-")) {
+    if reader
+        .variant
+        .as_deref()
+        .is_some_and(|v| !v.starts_with("opus-"))
+    {
         return Err(bad());
     }
     reader.low_bandwidth = true;
@@ -96,8 +100,14 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
             return Err(e);
         }
     };
-    if !reply["variant"].as_str().is_some_and(|v| v.starts_with("opus-")) {
-        return Err(ApiError::new(ErrorCode::Failed, "DJ needs an Opus stream. Save the song offline or update the server."));
+    if !reply["variant"]
+        .as_str()
+        .is_some_and(|v| v.starts_with("opus-"))
+    {
+        return Err(ApiError::new(
+            ErrorCode::Failed,
+            "DJ needs an Opus stream. Save the song offline or update the server.",
+        ));
     }
     if reply["offset"] != offset
         || (reader.length > 0 && reply["length"] != reader.length)
@@ -358,7 +368,10 @@ impl Reader {
         let mut expected = CHUNK;
         if self.track.is_none() {
             let token = reply["variant"].as_str().unwrap_or("original");
-            if (self.opus_only && !token.starts_with("opus-")) || token.len() > 128 || self.variant.as_deref().is_some_and(|old| old != token) {
+            if (self.opus_only && !token.starts_with("opus-"))
+                || token.len() > 128
+                || self.variant.as_deref().is_some_and(|old| old != token)
+            {
                 return Err(invalid());
             }
             self.variant = Some(token.into());
@@ -547,10 +560,15 @@ mod tests {
         r.variant = Some("original".into());
         r.chunk = vec![1, 2, 3];
         cache.store(&r);
-        core.replies.lock().unwrap().insert("server.dj_scope".into(), Outcome::Ok(json!("adult")));
+        core.replies
+            .lock()
+            .unwrap()
+            .insert("server.dj_scope".into(), Outcome::Ok(json!("adult")));
         for variant in ["original", "mp3-test", "opus-test"] {
-            core.replies.lock().unwrap().insert("server.stream_read".into(),
-                Outcome::Ok(json!({"offset":0,"length":3,"data":"BAUG","variant":variant})));
+            core.replies.lock().unwrap().insert(
+                "server.stream_read".into(),
+                Outcome::Ok(json!({"offset":0,"length":3,"data":"BAUG","variant":variant})),
+            );
             let result = dj_audio(&ctx, cache.clone(), json!({"song":song,"offset":0})).await;
             assert_eq!(result.is_ok(), variant == "opus-test");
             let query = core.calls.lock().unwrap().last().unwrap().params.clone();
@@ -584,7 +602,10 @@ mod tests {
         );
         let first = dj_audio(&ctx, cache.clone(), p.clone()).await.unwrap();
         assert_eq!(first["data"], "AQID");
-        assert_eq!(core.calls.lock().unwrap().last().unwrap().params["require_opus"], true);
+        assert_eq!(
+            core.calls.lock().unwrap().last().unwrap().params["require_opus"],
+            true
+        );
         assert_eq!(
             core.calls.lock().unwrap().last().unwrap().params["offset"],
             3

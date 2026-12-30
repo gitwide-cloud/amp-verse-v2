@@ -874,7 +874,11 @@ async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Valu
             let key = json!({"owner":req.params["as_profile"],"id":req.params["id"]});
             match ask(ctx, "server", "dj_sources", key).await {
                 Ok(snapshot) if snapshot.is_object() => return Ok(snapshot),
-                Err(e) if !matches!(e.code, ErrorCode::NotInstalled | ErrorCode::NotImplemented) => return Err(e),
+                Err(e)
+                    if !matches!(e.code, ErrorCode::NotInstalled | ErrorCode::NotImplemented) =>
+                {
+                    return Err(e);
+                }
                 _ => {}
             }
         }

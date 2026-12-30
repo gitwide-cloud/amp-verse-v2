@@ -217,10 +217,13 @@ impl Genius {
             if self.live && j.stage == "deep" && !matches!(j.priority, Priority::Deck) {
                 continue;
             }
-            let due = self
-                .checkout_backoff
-                .get(&j.id)
-                .map_or(now, |entry| if entry.0 == 0 && !matches!(j.priority, Priority::Normal) { now } else { entry.1 });
+            let due = self.checkout_backoff.get(&j.id).map_or(now, |entry| {
+                if entry.0 == 0 && !matches!(j.priority, Priority::Normal) {
+                    now
+                } else {
+                    entry.1
+                }
+            });
             if due <= now {
                 next = Some((pos, now));
                 break;

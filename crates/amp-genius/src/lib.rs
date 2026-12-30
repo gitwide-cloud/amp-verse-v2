@@ -177,7 +177,11 @@ impl Engine for Genius {
     }
     async fn handle(&mut self, r: Request, ctx: &Ctx) -> Outcome {
         let result = self.dispatch(r, ctx).await;
-        if self.assisting.as_ref().is_some_and(|id| !self.jobs.iter().any(|j| &j.id == id)) {
+        if self
+            .assisting
+            .as_ref()
+            .is_some_and(|id| !self.jobs.iter().any(|j| &j.id == id))
+        {
             self.assisting = None;
         }
         if self.task.is_some()

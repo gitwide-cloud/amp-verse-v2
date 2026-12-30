@@ -120,12 +120,18 @@ impl Rolling {
         }
         self.window(ctx, keys, false, true, true);
         let entries = self.cache.0.lock().unwrap();
-        ids.iter().take_while(|id| {
-            !id.starts_with("server:") || offline.contains(id) || entries.iter().any(|e| {
-                &e.key == *id && e.cached > 0 && e.token.starts_with("opus-")
-                    && e.verified.is_some_and(|t| t.elapsed() <= GRACE)
+        ids.iter()
+            .take_while(|id| {
+                !id.starts_with("server:")
+                    || offline.contains(id)
+                    || entries.iter().any(|e| {
+                        &e.key == *id
+                            && e.cached > 0
+                            && e.token.starts_with("opus-")
+                            && e.verified.is_some_and(|t| t.elapsed() <= GRACE)
+                    })
             })
-        }).count()
+            .count()
     }
     fn window(&mut self, ctx: &Ctx, keys: Vec<&String>, paused: bool, playing: bool, dj: bool) {
         {
@@ -443,7 +449,10 @@ mod tests {
     }
     #[tokio::test]
     async fn deck_window_counts_contiguous_opus_and_keeps_local_files_off_network() {
-        let backend = Arc::new(Delayed { release: Default::default(), requests: Mutex::default() });
+        let backend = Arc::new(Delayed {
+            release: Default::default(),
+            requests: Mutex::default(),
+        });
         let dir = tempfile::tempdir().unwrap();
         let ctx = Ctx::new("player".parse().unwrap(), dir.path().into(), backend);
         let mut window = Rolling::default();

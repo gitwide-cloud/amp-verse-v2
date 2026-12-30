@@ -335,7 +335,14 @@ async fn shared_analysis_checkout_populates_server_results() {
     let mut g = Genius::new(Role::Server);
     g.start(c.clone()).await.unwrap();
     g.enqueue(vec!["one".into()], Priority::Normal).unwrap();
-    g.db().unwrap().save("one", &json!({"key":{"value":"A","source":"manual"}}), &json!({})).unwrap();
+    g.db()
+        .unwrap()
+        .save(
+            "one",
+            &json!({"key":{"value":"A","source":"manual"}}),
+            &json!({}),
+        )
+        .unwrap();
     g.task = Some(tokio::spawn(async {}));
     g.complete(&c, json!({"serial":g.serial,"stage":"identified","data":{
         "checkout":"complete","fields":{"bpm":{"value":120,"source":"deep"},"key":{"value":"B","source":"deep"}}

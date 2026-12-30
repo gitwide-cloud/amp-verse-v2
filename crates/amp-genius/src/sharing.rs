@@ -161,7 +161,8 @@ pub(super) fn watch(ctx: &Ctx) -> Watch {
             }
             if Instant::now() >= poll_at {
                 let _ = assist::poll(&ctx, &mut batch, &mut expires).await;
-                poll_at = Instant::now() + Duration::from_secs(if batch.is_empty() { 30 } else { 4 });
+                poll_at =
+                    Instant::now() + Duration::from_secs(if batch.is_empty() { 30 } else { 4 });
             }
             tokio::time::sleep_until(sync_at.min(poll_at)).await;
         }
