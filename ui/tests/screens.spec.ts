@@ -92,9 +92,11 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
 
   // Library → Folders lists the folder; Settings saves the theme.
-  await page.getByRole('link', { name: 'Folders' }).click()
+  await page.getByRole('navigation', { name: 'AMP Verse' }).getByRole('link', { name: /^Library/ }).click()
+  const tabs = page.locator('[data-screen=library]').getByRole('navigation', { name: 'Library sections' })
+  await tabs.getByRole('link', { name: 'Folders' }).click()
   await expect(page.getByText(dir, { exact: true })).toBeVisible()
-  await page.getByRole('link', { name: 'Analysis' }).click()
+  await tabs.getByRole('link', { name: 'Analysis' }).click()
   await expect(page.getByRole('heading', { name: 'Identify songs online' })).toBeVisible()
   await page.getByRole('link', { name: 'Manager', exact: true }).click()
   await page.getByRole('tab', { name: 'Settings' }).click()
@@ -106,7 +108,8 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
 
 test('podcasts: its own screen over the shared player, and a bad feed address is explained', async ({ page }) => {
   await page.goto('http://127.0.0.1:18790/#/podcasts')
-  await expect(page.getByText('No shows yet.')).toBeVisible()
+  // Empty cache, live check and local fallback each have a two-second deadline.
+  await expect(page.getByText('No shows yet.')).toBeVisible({ timeout: 8000 })
   // The shared player bar sits under the podcast window.
   await expect(page.getByRole('region', { name: 'Player' })).toBeVisible()
   // With no shows, Discover opens beside the empty list.

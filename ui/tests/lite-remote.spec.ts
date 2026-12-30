@@ -57,9 +57,12 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
   const rows = page.locator('.dev').filter({ hasText: 'Rename' })
   await expect(rows).toHaveCount(3)
   for (const row of await rows.all()) {
-    const rename = await row.getByRole('button', { name: /Rename/ }).boundingBox()
-    const unlink = await row.getByRole('button', { name: 'Unlink' }).boundingBox()
-    expect(unlink!.x - rename!.x - rename!.width).toBeCloseTo(8, 0)
+    // Measure both buttons in the same frame during the screen transition.
+    const buttons = row.getByRole('button', { name: /Rename|Unlink/ })
+    await expect(buttons).toHaveCount(2)
+    await expect.poll(() => buttons.evaluateAll(([rename, unlink]) =>
+      unlink.getBoundingClientRect().left - rename.getBoundingClientRect().right
+    )).toBeCloseTo(8, 0)
   }
   await page.locator('button.row').filter({ hasText: 'Junior' }).click()
   const junior = page.getByRole('complementary', { name: 'Junior' })

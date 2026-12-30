@@ -63,7 +63,7 @@ async function fixture(page: Page, child = false, history = 1) {
   return calls
 }
 
-test('ICQ desktop cards, authorization, chat and album links', async ({ page }) => {
+test('ICQ desktop cards, authorization and chat', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const calls = await fixture(page)
   await page.getByRole('button', { name: 'Enable ICQ' }).click()
@@ -95,6 +95,13 @@ test('ICQ desktop cards, authorization, chat and album links', async ({ page }) 
   await page.getByRole('textbox', { name: 'Private message' }).fill('See you at ten.')
   await page.getByRole('button', { name: 'Send message' }).click()
   await expect(page.getByText('See you at ten.')).toBeVisible()
+})
+
+test('ICQ desktop album links', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await fixture(page)
+  await page.getByRole('button', { name: 'Enable ICQ' }).click()
+  const toolbar = page.getByRole('navigation', { name: 'ICQ panels' })
   await toolbar.getByText('Server Admin').click()
   await page.getByRole('checkbox', { name: 'Immich' }).check()
   await page.getByLabel('Immich server').fill('https://photos.example.org')
