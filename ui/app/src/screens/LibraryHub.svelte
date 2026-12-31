@@ -51,7 +51,7 @@
 
 <div class="hub">
   <header class="head">
-    {#if !extra.length && tab !== 'for-you' && tab !== 'shelf' && tab !== 'stations' && tab !== 'hits'}<div class="top">
+    {#if !extra.length && tab !== 'for-you' && tab !== 'shelf' && tab !== 'stations' && tab !== 'hits' && !['analysis','playlists','crates','songs'].includes(tab)}<div class="top">
       <h1>Library</h1>
       {#if tab !== 'books' && tab !== 'songs' && tab !== 'playlists' && tab !== 'crates'}<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
         <input bind:this={searchEl} type="search" value={libSearch.q} oninput={search} placeholder="Search songs and artists" aria-label="Search songs and artists" /></label>{/if}
@@ -92,7 +92,7 @@
   .builder{container-type:inline-size}
   .types{display:flex;margin:14px 12px 0;gap:5px}
   .types a{padding:8px 18px;border:1px solid var(--amp-line);border-radius:24px;color:inherit;font-weight:650;text-decoration:none}
-  .types .on{background:var(--amp-accent);color:#111}
+  .types .on{background:var(--amp-accent);color:var(--amp-on-accent)}
   .hub { flex: 1 1 600px; min-width: 0; display: flex; flex-direction: column; }
   /* Issue 360 Library mockup: title, search and profile, then underline tabs. */
   .head { display: flex; flex-direction: column; gap: 8px; margin: 14px 24px 0; border-bottom: 1px solid var(--amp-line); }
@@ -102,7 +102,7 @@
   .search svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; flex: none; }
   .search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--amp-text); font: inherit; font-size: 15px; outline: none; }
   .search:focus-within { border-color: var(--amp-accent); }
-  .tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+  .tabs { border:1px solid var(--amp-border);border-radius:10px;background:var(--amp-panel);display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
   .tabs a { height: 40px; display: flex; align-items: center; padding: 0 12px; text-decoration: none; color: var(--amp-text-soft); font-weight: 600; font-size: 15px; white-space: nowrap; border-bottom: 3px solid transparent; box-sizing: border-box; }
   .tabs a span:not(:empty) { margin-right: 6px; }
   .tabs a:hover { color: var(--amp-text); }

@@ -162,11 +162,11 @@
   header{justify-content:space-between}input{max-width:50%}
   nav,.rail{overflow-x:auto;padding:8px 0;scrollbar-width:thin}
   h1,h2,h3{margin:12px 0;font-weight:750}h1{font-size:24px}h2{font-size:19px}h3{font-size:16px}
-  .panel,.menu{border:1px solid var(--amp-line);border-radius:12px;background:#101218;padding:0 10px}
+  .panel,.menu{border:1px solid var(--amp-line);border-radius:12px;background:var(--amp-bg);padding:0 10px}
   aside.panel{padding:10px 14px 20px}aside h3{border-top:1px solid var(--amp-line);padding-top:16px}
   button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;min-height:38px;padding:4px;font-weight:600}
   nav button,.menu button{font-size:14px}nav button{border:1px solid var(--amp-line);border-radius:30px;padding:5px 14px}
-  nav button[aria-pressed=true]{background:var(--amp-accent);color:#111}
+  nav button[aria-pressed=true]{background:var(--amp-accent);color:var(--amp-on-accent)}
   button:hover,a,.gold{color:var(--amp-accent)}
   a{display:block;margin:12px 0}
   .line{justify-content:space-between;font-size:14px}.line+.line{border-top:1px solid var(--amp-line)}
@@ -177,7 +177,7 @@
   .resume{width:100%;padding:8px 0}.resume .cover{width:42%;height:120px;font:600 14px Georgia;padding:8px;box-sizing:border-box}
   .resume b{white-space:normal;overflow-wrap:anywhere}
   progress{width:100%;height:6px;accent-color:var(--amp-accent)}
-  .menu{flex-wrap:wrap;padding:6px;background:#202129}
+  .menu{flex-wrap:wrap;padding:6px;background:var(--amp-panel)}
   @container(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}nav button{font-size:12px;padding:4px 8px}.line,nav{gap:3px}}
   @container(max-width:580px){.resume b{display:none}.resume .cover{width:100%;height:145px}article.panel{padding:0 4px;min-width:115px}.line button{min-width:28px;white-space:nowrap;padding:2px;font-size:13px}.line>small{font-size:11px}}
 </style>

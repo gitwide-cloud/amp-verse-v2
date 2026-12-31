@@ -4,7 +4,8 @@
   // The song browser under the decks, laid out like the DJ mockup: sources on the left
   // (Fits next, Requests, the whole library, then your smart playlists, playlists or crates),
   // and the chosen source's songs on the right as a compact table with Preview and load to A or B.
-  import { SearchField } from '@amp/kit'
+  import SongEditor from '../SongEditor.svelte'
+  import { SearchField, Menu } from '@amp/kit'
   import type { SongRow } from '../../lib/library'
   import { call } from '../../lib/engine'
   import { dj, time } from '../../lib/dj.svelte'
@@ -28,6 +29,22 @@
   let source = $state(start.source)
   let kind: Kind = $state(start.kind)
   $effect(() => { try { localStorage.setItem(SAVED, JSON.stringify({ source, kind })) } catch { /* private mode */ } })
+
+  let menu = $state<{anchor:HTMLElement,song:SongRow}>()
+  let editing = $state<SongRow>()
+  let editor = $state<SongEditor>()
+  function songActions(song:SongRow){
+    return [{label:'Edit song',onselect:()=>choose(song)}]
+  }
+  function choose(song?:SongRow){
+    if(editor && !editor.canClose())return
+    editing=song
+  }
+  async function refreshSong(id:string){
+    const [updated]=await djSourceRows<SongRow>([id])
+    if(!updated)return
+    for(const rows of [pool,found,listSongs])for(const row of rows)if(row.id===id)Object.assign(row,updated)
+  }
 
   let query = $state('')
   let pool: SongRow[] = $state([])
@@ -242,6 +259,20 @@
   {/if}
 </section>
 {:else}
+{#if menu}
+  {@const song=menu.song}
+  <Menu anchor={menu.anchor} title={song.title} items={songActions(song)} onclose={()=>menu=undefined}/>
+{/if}
+{#if editing}
+  {@const song=editing}
+  <aside class="song-side" aria-label="Edit DJ song">
+    <div class="song-head"><strong>{song.title}</strong><button class="amp-btn small" aria-label="Close song editor" onclick={()=>choose()}>×</button></div>
+    {#key song.id}
+      <SongEditor bind:this={editor} row={song} more={()=>[]} saved={()=>refreshSong(song.id)}
+        retry={async()=>{await call('genius','analyze',{ids:[song.id],priority:'recent'})}}/>
+    {/key}
+  </aside>
+{/if}
 <section class="browser" aria-label="Song browser">
   <nav class="src" aria-label="Song sources">
     <button class="item" class:on={source === 'fits'} aria-current={source === 'fits' || undefined} onclick={() => pick('fits')}><span>Fits next</span></button>
@@ -316,7 +347,7 @@
   {@const fit = fitPct(s)}
   <div class="row" class:pro={dj.prefs.view === 'pro'} class:cued={dj.state?.a.song === s.id || dj.state?.b.song === s.id}>
     <SongArt id={s.id} title={s.title} art={s.art} size={28} />
-    <b title={s.title}>{s.title}</b>
+    <b><button class="song-menu" title={s.title} aria-haspopup="menu" onclick={e=>menu={anchor:e.currentTarget,song:s}} oncontextmenu={e=>{e.preventDefault();menu={anchor:e.currentTarget,song:s}}}>{s.title} ⋯</button></b>
     <span class="soft" title={s.artist}>{s.artist || 'Unknown artist'}</span>
     <span>{bpm(s)}</span>
     <span>{s.key ?? '–'}</span>
@@ -340,6 +371,12 @@
 {/snippet}
 
 <style>
+  .song-menu{background:none;color:inherit;border:0;width:100%;padding:6px 0;text-align:left;font:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+  .song-menu:hover{color:var(--amp-accent)}
+  .song-side{position:fixed;right:12px;top:70px;bottom:calc(90px + env(safe-area-inset-bottom));width:min(440px,92vw);overflow:auto;z-index:55;padding:16px;background:var(--amp-panel);border:1px solid var(--amp-line);border-radius:16px;box-shadow:0 15px 45px var(--amp-scrim)}
+  .song-head{display:flex;align-items:center;justify-content:space-between;gap:8px;overflow-wrap:anywhere}
+  .song-head strong{min-width:0}
+
   .set-review { background: var(--amp-panel); border: 1px solid var(--amp-line); border-radius: 14px; padding: 0 12px; margin-bottom: 10px; }
   .set-review summary { cursor: pointer; padding: 12px 0; font-size: 14px; font-weight: 700; }
   .set-list { max-height: 30vh; overflow-y: auto; }

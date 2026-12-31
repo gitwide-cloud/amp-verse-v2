@@ -254,20 +254,20 @@
   .line,.now{flex-wrap:wrap;padding:10px 0}
   .line h2,.line span:first-of-type{margin-right:auto}
   h1{font-size:28px;margin:0}.line b,.job>span{color:var(--amp-accent)}
-  .green{color:#62d985}
+  .green{color:var(--amp-ok)}
   .counts{margin-top:12px}
   .counts>*{flex:1;background:var(--amp-panel);color:inherit;font:inherit;font-size:14px;border:1px solid var(--amp-line);border-radius:12px;text-align:left;padding:12px}
   strong{display:block;font-size:22px}
   nav{gap:5px;overflow:auto}
   nav button{padding:6px 12px;white-space:nowrap;background:none;color:inherit;border:1px solid var(--amp-line);border-radius:25px;font-weight:600;min-height:34px}
-  nav [aria-pressed=true]{background:var(--amp-accent);color:#111}
+  nav [aria-pressed=true]{background:var(--amp-accent);color:var(--amp-on-accent)}
   .now{border-block:1px solid var(--amp-line);padding:16px 0}.now>div{flex:1 1 140px;font-size:14px}
   .job,.hit{border-bottom:1px solid var(--amp-line);min-height:54px}.job>span{font-size:12px;border:1px solid currentColor;padding:3px 6px;border-radius:6px}
   .track,.hit{color:inherit;text-decoration:none;min-width:0;flex:1;text-align:left}
   .track b,.hit b,small{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   small{color:var(--amp-text-soft);font-weight:400}.panel>small{white-space:normal}
   .hit{font:inherit;background:none;border:1px solid transparent;border-radius:10px}.hit b{flex:1}
-  .hit[aria-pressed=true]{border-color:var(--amp-accent);background:#ff900016}
+  .hit[aria-pressed=true]{border-color:var(--amp-accent);background:var(--amp-selected)}
   .track:hover,.counts button:hover{color:var(--amp-accent)}
   button{cursor:pointer}input{accent-color:var(--amp-accent)}
   @container(max-width:820px){

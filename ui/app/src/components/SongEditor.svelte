@@ -8,7 +8,7 @@
   import { forget } from '../lib/songs'
   import { edits } from './EditSong.svelte'
 
-  let { row, retry, more }: { row:SongRow, retry:()=>Promise<void>, more:()=>MenuItem[] } = $props()
+  let { row, retry, more, saved }: { row:SongRow, retry:()=>Promise<void>, saved?:()=>Promise<void>, more:()=>MenuItem[] } = $props()
   type Values = Record<string,string|number|boolean>
   type Fields = Record<string,{value:unknown,source:string,editor?:boolean,confidence?:number}>
   type Candidate = Tags & {release_mbid?:string}
@@ -33,6 +33,7 @@
   const changes = $derived(Object.fromEntries(Object.entries(values).filter(([k,v])=>v!==original[k])))
   const changedTags = $derived(Object.fromEntries(keys.filter(k=>(tags[k]??'')!==(song?.tags[k]??'')).map(k=>[k,tags[k]?.trim()||null])))
   const dirty = $derived(Object.keys(changes).length+Object.keys(changedTags).length)
+  export function canClose(){return !busy && (!dirty || confirm('Discard unsaved song changes?'))}
   async function run(label:string, action:()=>Promise<void>){
     if(busy)return
     busy=label; error=''; note=''
@@ -68,7 +69,7 @@
       }
       edits.revision++
       await load()
-      note='Changes saved.'
+      note='Changes saved.';await saved?.()
     })
   }
   function tools():MenuItem[]{
@@ -102,7 +103,7 @@
     <fieldset disabled={!!busy}>
       {#if view==='Tags'}
         {#each keys as k}<label>{k}<input class="amp-field" bind:value={tags[k]}/></label>{/each}
-        <a href={'#/library/songs/edit/'+encodeURIComponent(row.id)}>Filename and star rating ›</a>
+        {#if !saved}<a href={'#/library/songs/edit/'+encodeURIComponent(row.id)}>Filename and star rating ›</a>{/if}
       {:else if view==='Genius Data'}
         <label>BPM<input class="amp-field" type="number" min="20" max="400" step="any" value={Number(values.bpm)||''} onchange={e=>values.bpm=e.currentTarget.valueAsNumber}/></label>
         <label>Key<input class="amp-field" placeholder="Camelot, e.g. 9A" value={values.key??''} oninput={e=>values.key=e.currentTarget.value.trim().toUpperCase()}/></label>
@@ -151,11 +152,11 @@
 <style>
   .editor,fieldset{display:grid;gap:12px;min-width:0;border:0;padding:0;margin:0}
   .top,.compare,.bottom,nav,.choice{display:flex;align-items:center;justify-content:space-between;gap:6px}
-  .top span,a{font-size:13px;color:var(--amp-accent)}.top .ok{color:#65dc93}
+  .top span,a{font-size:13px;color:var(--amp-accent)}.top .ok{color:var(--amp-ok)}
   nav button,.choice button{flex:1;min-height:42px;color:inherit;background:none;border:0;border-bottom:2px solid var(--amp-line);font:inherit;font-weight:700;cursor:pointer}
   nav .on{color:var(--amp-accent);border-color:currentColor}
   .choice{border:1px solid var(--amp-line);border-radius:28px}
-  .choice button{border:0;border-radius:24px}.choice [aria-pressed=true]{color:#111;background:var(--amp-accent)}
+  .choice button{border:0;border-radius:24px}.choice [aria-pressed=true]{color:var(--amp-on-accent);background:var(--amp-accent)}
   label{display:grid;grid-template-columns:32% minmax(0,1fr);align-items:center;font-weight:600;text-transform:capitalize}
   input,select{width:100%;min-width:0;accent-color:var(--amp-accent)}
   summary,.compare{border-block:1px solid var(--amp-line);padding:12px 0;overflow-wrap:anywhere}

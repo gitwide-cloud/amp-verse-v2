@@ -167,7 +167,7 @@
   b {flex:1;overflow-wrap:anywhere}
   small,.empty {display:block;font-size:13px;color:var(--amp-text-muted);margin:4px 0}
   .empty {padding:10px 0}
-  aside,.card,.shared {border:1px solid var(--amp-border);border-radius:12px;background:var(--amp-panel);box-shadow:0 3px 8px #0002}
+  aside,.card,.shared {border:1px solid var(--amp-border);border-radius:12px;background:var(--amp-panel);box-shadow:0 3px 8px var(--amp-raised-low)}
   aside {align-self:start;padding:4px 14px 14px}
   .track {border-top:1px solid var(--amp-line);width:100%;padding:10px 0}
   .buttons {margin-top:12px;flex-wrap:wrap}
@@ -177,7 +177,7 @@
   .shelf {grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}
   .rail {overflow-x:auto}
   .shared {flex:none;max-width:90%}
-  .art {width:66px;height:54px;border-radius:8px;background:radial-gradient(circle at 68% 35%,#ffe4a8 0 10%,transparent 11%),linear-gradient(145deg,transparent 55%,#202352 56%),linear-gradient(35deg,#383682 42%,transparent 43%),linear-gradient(#513595,#f77f8d 60%,#ffbb71)}
+  .art {width:66px;height:54px;border-radius:8px;background:radial-gradient(circle at 68% 35%,var(--amp-gold) 0 10%,transparent 11%),linear-gradient(145deg,transparent 55%,var(--amp-bg) 56%),linear-gradient(35deg,var(--amp-deck-b) 42%,transparent 43%),linear-gradient(var(--amp-deck-b),var(--amp-danger) 60%,var(--amp-accent))}
   .mixes .art {width:46px;height:44px;flex:none;filter:hue-rotate(-75deg)}
   .mixes :nth-child(2) .art {filter:hue-rotate(30deg)}
   .mixes :nth-child(3) .art {filter:hue-rotate(-130deg)}
@@ -191,7 +191,7 @@
     .mixes b {font-size:13px;display:block;margin-top:5px}
     .mixes small {display:none}
     .mixes .art {width:100%;height:56px}
-    .mixes .card:after {content:'▶';position:absolute;right:9px;top:9px;font-size:12px;color:white;background:#0009;border-radius:50%;padding:5px 7px}
+    .mixes .card:after {content:'▶';position:absolute;right:9px;top:9px;font-size:12px;color:white;background:var(--amp-scrim);border-radius:50%;padding:5px 7px}
     h2 {font-size:16px}
   }
   @media(max-width:720px){.home{padding:10px 12px 24px}}

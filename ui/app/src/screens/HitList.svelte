@@ -129,6 +129,6 @@
 header,nav,article,form{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px}
 h2{margin:0 auto 0 0}aside{padding:16px;border:1px solid var(--amp-line);border-radius:16px;background:var(--amp-panel)}
 article{border-bottom:1px solid var(--amp-line);padding:10px 0}article div{flex:1 1 140px;overflow-wrap:anywhere}aside article div{flex-basis:100%}
-small{display:block;margin-top:4px;color:var(--amp-muted)}a{text-decoration:none;color:var(--amp-accent)}input{width:100%;min-width:0}form{margin-top:12px}nav button{border-radius:30px}
+small{display:block;margin-top:4px;color:var(--amp-text-muted)}a{text-decoration:none;color:var(--amp-accent)}input{width:100%;min-width:0}form{margin-top:12px}nav button{border-radius:30px}
 @media(max-width:900px){.hit{display:block}aside:not(.active){display:none}nav{flex-wrap:nowrap;overflow:auto}nav button{white-space:nowrap}}
 </style>

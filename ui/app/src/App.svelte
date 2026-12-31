@@ -230,7 +230,7 @@
 
   $effect(() => {
     if (!menuOpen) return
-    if (!phone.current) { menuOpen = false; return }
+    if (!phone.current && route !== 'library') { menuOpen = false; return }
     const release = focusStage()
     document.querySelector<HTMLElement>('#main-nav a')?.focus()
     return () => {
@@ -284,7 +284,17 @@
 
 
 <div class:typing={!!chatHeight} style:top={chatHeight ? chatTop + "px" : undefined} style:height={chatHeight ? chatHeight + "px" : undefined} class:barOpen style:--amp-phone-bar={hasBar && barOpen ? barHeight + "px" : "var(--amp-safe-bottom, 0px)"} class={['app', { messenger: route === 'icq' && canChat, 'no-bar': !hasBar || (!barOpen && !mobileChat) }]} data-part="app">
-  <div class="shell">
+  {#if route==='library' && !phone.current}
+    <div class="library-top">
+      <button class="menu-button" aria-label="All sections" aria-expanded={menuOpen} onclick={()=>menuOpen=!menuOpen}><Logo size={22}/> ▾</button>
+      {#each [catalog.music,catalog.library,...main.filter(i=>i.id==='dj'||i.id==='cast'),...(canChat?[catalog.icq]:[])] as item}
+        {@render link(item.id==='music'?{...item,name:'Player'}:item)}
+      {/each}
+      <span class="spacer"></span><a href="#/library/songs" aria-label="Search songs"><Icon name="search" size={20}/></a>
+      <a href={canChat?'#/icq/accounts':'#/settings'} aria-label="My profile"><Icon name="settings" size={20}/><MeBadge size={32}/></a>
+    </div>
+  {/if}
+  <div class="shell" class:inLibrary={route==='library'}>
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
         <Logo size={22} />
@@ -367,6 +377,14 @@
       <PlayerHandle open={barOpen} playing={player.status === 'playing'} height={barHeight} chat={mobileChat} toggle={toggleBar} />
     {/if}
   {/if}
+{#if route==='library' && phone.current}
+  <div class="library-bottom">
+    {#each [catalog.music,catalog.library,...main.filter(i=>i.id==='dj')] as item}
+      <a href={'#/'+item.id} class:current={item.id==='library'}><Icon name={item.icon??'puzzle'} size={20}/>{item.id==='music'?'Home':item.name}</a>
+    {/each}
+    <a href={canChat?'#/icq/accounts':'#/settings'}><Icon name={catalog.settings.icon??'puzzle'} size={20}/>Me</a>
+  </div>
+{/if}
 <OpenedFile />
 <EditSong />
 <StationDialog />
@@ -386,6 +404,27 @@
 </div>
 
 <style>
+  .library-top,.library-bottom{display:flex;align-items:center;gap:8px;background:var(--amp-panel);border-bottom:1px solid var(--amp-line);padding:8px 18px}
+  .library-top :global(a),.library-bottom a{display:flex;align-items:center;gap:7px;padding:9px 14px;color:var(--amp-text);font-weight:650;text-decoration:none;border-radius:30px}
+  .library-top :global(a.current){background:var(--amp-accent);color:var(--amp-on-accent)}
+  .library-top .menu-button{border:0;background:none;color:inherit;cursor:pointer;display:flex;align-items:center;gap:6px;margin-right:3vw}
+  .library-top .spacer{flex:1}
+  .library-bottom{position:sticky;bottom:0;z-index:16;justify-content:space-around;padding:0 0 var(--amp-safe-bottom);height:56px;box-sizing:content-box}
+  .library-bottom a{flex-direction:column;gap:3px;font-size:12px}
+  .library-bottom .current{color:var(--amp-accent)}
+  @media(min-width:721px){
+    .inLibrary .rail,.inLibrary nav:not(.open){display:none}
+    .inLibrary nav.open{display:flex;position:fixed;top:64px;bottom:0;left:0;z-index:60;overflow:auto}
+    .inLibrary .scrim{display:block;position:fixed;inset:0;background:var(--amp-scrim);z-index:59;border:none}
+    .inLibrary .corner{display:none}
+    .library-top{overflow-x:auto}
+  }
+  @media(max-width:720px){
+    .app:has(.library-bottom) :global(.bar[data-part="player-bar"]){bottom:calc(56px + var(--amp-safe-bottom));min-height:62px;padding:6px 10px;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+    .app:has(.library-bottom) :global(.transport button[aria-label="Next"]){display:grid}
+    .app:has(.library-bottom) :global(.bar .transport button.main){width:42px;height:42px}
+  }
+
   .profile-notice { position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 12px; max-width: min(380px, 90vw); padding: 10px; z-index: 9999; background: var(--amp-bg); border: 1px solid var(--amp-border); border-radius: 10px; }
   .app.messenger { height: 100dvh; min-height: 0; box-sizing: border-box; }
   .messenger .shell { min-height: 0; flex-wrap: nowrap; }
