@@ -36,7 +36,7 @@ test('Wishlist, station creation and builder navigation', async ({ page }) => {
   await expect(page.getByText('Night Drive',{exact:true})).toHaveCount(0)
   await page.getByRole('button',{name:/Add to Hit List/}).click()
   await expect(page.getByRole('link',{name:/Search YouTube for New Dawn/})).toBeVisible()
-  await page.getByText('Stations',{exact:false}).filter({hasNotText:/Your/}).last().click()
+  await page.getByRole('navigation',{name:'Library sections'}).getByRole('link',{name:'Stations'}).click()
   await page.getByRole('button',{name:/Create station/}).click()
   await page.getByLabel('Station name').fill('Test radio')
   await page.getByLabel('Add seed').fill('House')

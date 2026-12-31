@@ -208,5 +208,5 @@ test('phone DJ AI reloads local stations, playlists and crates after the first l
   const set = page.locator('details').filter({hasText:'Upcoming mix · 10'})
   await expect(set.getByText('Out 1:25 → In 0:07')).toHaveCount(10)
   await set.getByRole('button', {name:/Skip .* in upcoming mix/}).nth(8).click()
-  await expect.poll(()=>skipped).toEqual({index:8,song:'track-8'})
+  await expect.poll(()=>skipped).toEqual({index:8,song:'track-8',dislike:false})
 })

@@ -59,7 +59,7 @@ test('switching modules hands over through the stage', async ({ page }) => {
   await expect(page.getByText(/No music yet|songs across/).first()).toBeVisible()
   await page.getByRole('navigation', { name: 'AMP Verse' }).getByRole('link', { name: /^Library/ }).click()
   // The Player shows the same Library tabs, so pick the Library screen's (the one being handed to).
-  await page.getByRole('navigation', { name: 'Library sections' }).last().getByRole('link', { name: 'Playlists' }).click()
+  await page.getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Playlist Builder' }).click()
   // Mid-handover both modules share the stage; afterwards only the new one is left.
   await expect(page.locator('.scene')).toHaveCount(1)
   await expect(page.getByText('No matching lists.')).toBeVisible()

@@ -294,7 +294,8 @@
       <a href={canChat?'#/icq/accounts':'#/settings'} aria-label="My profile"><Icon name="settings" size={20}/><MeBadge size={32}/></a>
     </div>
   {/if}
-  <div class="shell" class:inLibrary={route==='library'}>
+  <div class="shell" class:inLibrary={route==='library'}
+    style:--amp-phone-bar={route === 'library' && phone.current ? `calc(56px + var(--amp-safe-bottom, 0px) + ${barOpen ? barHeight : 0}px)` : undefined}>
     <header class="topbar" data-part="topbar">
       <button class="menu-button" aria-controls="main-nav" aria-expanded={menuOpen} aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>
         <Logo size={22} />

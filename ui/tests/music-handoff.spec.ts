@@ -33,6 +33,6 @@ for (const kind of ['playlist','smart','crate']) {
     await page.getByLabel('DJ AI vibe').selectOption('festival')
     await page.getByRole('button',{name:'Send to DJ AI',exact:true}).click()
     await expect(page).toHaveURL(/#\/dj$/)
-    await expect.poll(()=>start).toEqual({playlist_id:'edm',source_type:kind,energy_style:'festival'})
+    await expect.poll(()=>start).toEqual({playlist_id:'edm',source_type:kind,energy_style:'festival',mood_skips:[]})
   })
 }

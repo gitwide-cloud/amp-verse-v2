@@ -38,6 +38,8 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
         return
       }
       const ok = r.method === 'manifest' ? [{ id: 'remote' }, { id: 'server' }]
+        : r.engine === 'remote' && r.method === 'session_link' ? null
+        : r.engine === 'player' && r.method === 'queue' ? { ids: [] }
         : r.engine === 'core' && r.method === 'modules' ? modules
         : r.engine === 'remote' && r.method === 'profiles' ? profiles : []
       ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))

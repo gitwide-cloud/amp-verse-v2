@@ -27,7 +27,8 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
 
   await page.getByRole('button', { name: 'Search songs and artists' }).click()
   await expect(page.getByRole('searchbox', { name: 'Search songs and artists' })).toBeFocused()
-  await expect(page.getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Crates' })).toBeVisible()
+  const builder = page.getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Playlist Builder' })
+  await expect(builder).toBeVisible()
   // Works whether or not the library is empty: the ☰ next to search always has "Add music folder".
   await page.getByRole('button', { name: 'Add music and import' }).click()
   await page.getByRole('menuitem', { name: 'Add music folder' }).click()
@@ -66,6 +67,9 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByRole('button', { name: 'Create and add' }).click()
   await expect(page.getByText('Added to Screen test')).toBeVisible()
 
+  await builder.click()
+  await page.getByRole('link', { name: 'Crates', exact: true }).click()
+  await expect(page).toHaveURL(/#\/library\/crates$/)
   await page.getByRole('link', { name: 'Playlists', exact: true }).click()
   for (const choice of ['Playlist', 'Station', 'Crate']) {
     await page.getByRole('button', { name: '+ New', exact: true }).click()
@@ -73,8 +77,8 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
     await expect(page.getByRole('heading', { name: 'New ' + choice.toLowerCase(), exact: true })).toBeVisible()
     if (choice === 'Station') {
       const type = page.getByRole('combobox', { name: 'Station type' })
-      await expect(type.locator('option')).toHaveText(['Genius Sonic', 'Genre', 'Artist', 'Mood', 'Energy', 'Similar-sounding music', 'Personal discovery', 'Custom rules'])
-      await type.selectOption('energy')
+      await expect(type.locator('option')).toHaveText(['Genius', 'Discovery', 'Similar'])
+      await page.getByRole('combobox', { name: 'Add a rule' }).selectOption('Energy')
       await expect(page.getByLabel('Energy from')).toHaveValue('1')
       await expect(page.getByLabel('Energy to')).toHaveValue('10')
     }
@@ -96,7 +100,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   const tabs = page.locator('[data-screen=library]').getByRole('navigation', { name: 'Library sections' })
   await tabs.getByRole('link', { name: 'Folders' }).click()
   await expect(page.getByText(dir, { exact: true })).toBeVisible()
-  await tabs.getByRole('link', { name: 'Analysis' }).click()
+  await tabs.getByRole('link', { name: 'Genius' }).click()
   await expect(page.getByRole('heading', { name: 'Identify songs online' })).toBeVisible()
   await page.getByRole('link', { name: 'Manager', exact: true }).click()
   await page.getByRole('tab', { name: 'Settings' }).click()
