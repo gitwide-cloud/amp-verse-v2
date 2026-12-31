@@ -22,8 +22,8 @@ pub(super) fn validate(value: &Value) -> Result<Option<Value>> {
         Some("discovery" | "energy" | "custom") => true,
         _ => false,
     };
-    if let Some(r) = value.get("radio") {
-        if !r.is_object()
+    if let Some(r) = value.get("radio")
+        && (!r.is_object()
             || !r["discovery"].as_u64().is_some_and(|n| n <= 100)
             || !r["energy"].as_u64().is_some_and(|n| (1..=10).contains(&n))
             || !matches!(r["variety"].as_str(), Some("focused" | "balanced" | "wide"))
@@ -43,10 +43,9 @@ pub(super) fn validate(value: &Value) -> Result<Option<Value>> {
             })
             || !r["feedback"].as_array().is_some_and(|a| {
                 a.len() <= 128 && a.iter().all(|v| v["like"].is_boolean() && text(&v["id"]))
-            })
-        {
-            return Err(bad());
-        }
+            }))
+    {
+        return Err(bad());
     }
     if !ok
         || !(1..=64).contains(&sources.len())
