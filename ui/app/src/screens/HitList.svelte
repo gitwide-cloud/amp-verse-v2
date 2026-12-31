@@ -89,7 +89,7 @@
 </script>
 <div class="hit">
 <section>
-  <header><h2>🔥 Hit List</h2><span>{gaps.length} missing tracks</span><button class="amp-btn" onclick={()=>{editing=!editing;tab='Alternate versions'}}>+ Add version</button></header>
+  <header><h2>🔥 Hit List</h2><span>{gaps.length} missing track{gaps.length===1?'':'s'}</span><button class="amp-btn" onclick={()=>{editing=!editing;tab='Alternate versions'}}>+ Add version</button></header>
   <nav>{#each ['Missing tracks','Alternate versions','Genius Picks'] as label}<button class="amp-btn small" class:primary={tab===label} onclick={()=>tab=label}>{label}</button>{/each}</nav>
   <input class="amp-field" type="search" placeholder="Search by track, artist or version…" bind:value={query}/>
   {#if note||busy}<p role="status">{busy?'Checking…':note}</p>{/if}
@@ -125,10 +125,10 @@
 </aside>
 </div>
 <style>
-.hit{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr);gap:20px;padding:12px 0 100px;overflow:auto;min-height:0;flex:1;align-items:start}
+.hit{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr);gap:20px;padding:12px clamp(12px,2vw,28px) 100px;overflow:auto;min-height:0;flex:1;align-items:start}
 header,nav,article,form{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px}
 h2{margin:0 auto 0 0}aside{padding:16px;border:1px solid var(--amp-line);border-radius:16px;background:var(--amp-panel)}
 article{border-bottom:1px solid var(--amp-line);padding:10px 0}article div{flex:1 1 140px;overflow-wrap:anywhere}aside article div{flex-basis:100%}
 small{display:block;margin-top:4px;color:var(--amp-text-muted)}a{text-decoration:none;color:var(--amp-accent)}input{width:100%;min-width:0}form{margin-top:12px}nav button{border-radius:30px}
-@media(max-width:900px){.hit{display:block}aside:not(.active){display:none}nav{flex-wrap:nowrap;overflow:auto}nav button{white-space:nowrap}}
+@media(max-width:900px){.hit{display:block}aside:not(.active){display:none}nav{flex-wrap:nowrap;gap:4px;overflow:auto}nav button{white-space:nowrap;font-size:12px;padding:6px 8px}}
 </style>

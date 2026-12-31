@@ -421,6 +421,8 @@
   }
   @media(max-width:720px){
     .app:has(.library-bottom) :global(.bar[data-part="player-bar"]){bottom:calc(56px + var(--amp-safe-bottom));min-height:62px;padding:6px 10px;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+    .app:has(.library-bottom) :global(.travel.open){bottom:calc(100px + var(--bar) + var(--amp-safe-bottom))}
+    .app:has(.library-bottom) :global(.travel:not(.open)){bottom:calc(112px + var(--amp-safe-bottom))}
     .app:has(.library-bottom) :global(.bar .right){display:none}
     .app:has(.library-bottom) :global(.bar .middle){grid-area:1/2}
     .app:has(.library-bottom) :global(.bar .now){gap:6px}

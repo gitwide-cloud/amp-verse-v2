@@ -41,6 +41,17 @@
   // Music puts Up next last (issue 360 Music mockup).
   const icons:Record<string,string> = {'for-you':'✨', shelf:'📚', songs:'🎵', analysis:'⚙', stations:'📻',hits:'🔥'}
   const shown = $derived([...libraryTabs().filter(t=>extra.length||!['playlists','crates'].includes(t.id)).filter(t => !hide.includes(t.id) && (!extra.length || !['for-you','stations','shelf','hits'].includes(t.id))), ...extra])
+  let libraryNav=$state<HTMLElement>()
+  $effect(()=>{
+    const active=tab==='crates'&&!extra.length?'playlists':tab
+    const nav=libraryNav
+    if(!nav)return
+    const frame=requestAnimationFrame(()=>{
+      const link=Array.from(nav.querySelectorAll('a')).find(a=>a.hash===base+active)
+      if(link)nav.scrollLeft+=link.getBoundingClientRect().left-nav.getBoundingClientRect().left-(nav.clientWidth-link.offsetWidth)/2
+    })
+    return ()=>cancelAnimationFrame(frame)
+  })
   let searchEl: HTMLInputElement | undefined = $state()
   function search(e: Event) {
     libSearch.q = (e.currentTarget as HTMLInputElement).value
@@ -57,7 +68,7 @@
         <input bind:this={searchEl} type="search" value={libSearch.q} oninput={search} placeholder="Search songs and artists" aria-label="Search songs and artists" /></label>{/if}
       <span class="me"><MeBadge size={32} withName /></span>
     </div>{/if}
-    <nav class="tabs" data-part="tabs" aria-label="Library sections">
+    <nav bind:this={libraryNav} class="tabs" data-part="tabs" aria-label="Library sections">
       {#each shown as t}<a href={`${base}${t.id}`} class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{#if !extra.length}<span aria-hidden="true">{icons[t.id] ?? ''}</span>{/if}{extra.length && t.id === 'playlists' ? 'Playlists' : extra.length && t.id === 'analysis' ? 'Analysis' : t.name}</a>
         {#if !extra.length && t.id === 'stations'}
           <a href="#/library/playlists" class:on={tab==='playlists'||tab==='crates'}>📝 Playlist Builder</a>

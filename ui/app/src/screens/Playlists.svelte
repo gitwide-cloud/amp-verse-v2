@@ -613,12 +613,13 @@
             ondrop={e => sortBy==='Custom' && rowDrop(e, i)} ondragend={() => { dragFrom = null; dropAt = null }}>
             {#if canReplace}<span class="grip" aria-hidden="true">⠿</span>{:else}<span class="n">{i + 1}</span>{/if}
             <SongArt id={r.id} title={r.title} size={38} />
-            {#if m?.bpm || m?.key}<small class="metrics">{m.bpm?Math.round(m.bpm):''} {m.key??''}</small>{/if}
             {#if selected && canReplace && !r.missing && !r.pending}
               <button class="t version" disabled={busy} aria-label="Choose a version of {r.title}" onclick={() => picking = {list:selected!.id,index:i,song:r}}><span class="title">{r.title}</span><span class="artist">{r.artist} · Versions ›</span></button>
             {:else}
             <div class="t"><div class="title">{r.title}</div><div class="artist">{r.artist}</div></div>{/if}
             {#if details?.crate && plays > 0}<span class="plays">{plays >= details.crate.play_limit ? '✓ Played' : `Played ${plays}×`}</span>{/if}
+            {#if m?.bpm || m?.key}<small class="metrics">{m.bpm?Math.round(m.bpm):''} {m.key??''}</small>{/if}
+            {#if canReplace}<button class="unlink" aria-label="Remove {r.title} from this collection" disabled={busy} onclick={()=>act(()=>call('playlists','remove',{id:selected!.id,positions:[i]}))}>×</button>{/if}
             <MenuButton label="Options for {r.title}" title={r.title} subtitle={r.artist} items={rowMenu(i)} size={36} tone="ghost" />
           </li>
         {/each}
@@ -778,8 +779,9 @@
   .screen{width:100%;min-width:0;box-sizing:border-box;padding:12px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr);align-items:start}
   .lists.collapsed{display:none}
   .sugg{min-width:0;padding:12px;border:1px solid var(--amp-line);border-radius:14px}
+  @media(pointer:coarse){.detail .drop{display:none}}
   .sugg .t{flex:1;min-width:0;overflow-wrap:anywhere}
-  .sugg li{gap:4px!important}.metrics{order:2;white-space:nowrap}
+  .sugg li{gap:4px!important}.metrics{order:0;white-space:nowrap}
   @container(min-width:850px){.screen.building{grid-template-columns:minmax(0,1fr) 335px}}
   @container(min-width:1200px){.screen.building{grid-template-columns:340px minmax(0,1fr) 335px}.building .lists.collapsed{display:block;margin:0}}
   @media(max-width:720px){.sugg{padding:6px}.sugg .amp-btn{padding:6px}}
@@ -812,10 +814,11 @@
   .smart-how { font-size: 13px; color: var(--amp-text-soft); }
   .meta { color: var(--amp-text-muted); font-size: 13px; }
   .actions { display: flex; gap: 8px; align-items: center; }
+  .unlink{color:var(--amp-text-soft);background:none;border:0;font-size:20px;cursor:pointer;min-width:32px;height:40px}
   .rows { list-style: none; margin: 0; padding: 0; }
   .more { display: flex; align-items: center; gap: 12px; padding: 12px 6px; font-size: 13px; color: var(--amp-text-dim); }
   .link { background: none; border: 0; padding: 0; font: inherit; color: var(--amp-accent); text-decoration: underline; cursor: pointer; }
-  .rows li { display: flex; align-items: center; gap: 12px; padding: 8px 6px; border-top: 1px solid var(--amp-line); }
+  .rows li { display: flex; align-items: center; gap: clamp(3px,1vw,12px); padding: 8px 6px; border-top: 1px solid var(--amp-line); }
   .rows li.missing .title { color: var(--amp-danger); }
   .n { width: 26px; text-align: right; color: var(--amp-text-dim); font-size: 13px; font-variant-numeric: tabular-nums; }
   .t { flex: 1; min-width: 0; }
