@@ -15,6 +15,14 @@ fn unavailable() -> ApiError {
 }
 
 pub(super) async fn select(ctx: &Ctx, mut song: Value) -> Result<Value> {
+    if song["require_opus"] == true
+        && !song["variant"].is_null()
+        && !song["variant"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("opus-"))
+    {
+        return Err(bad());
+    }
     let requested = match &song["variant"] {
         Value::Null => None,
         Value::String(s) if s == "original" => return Ok(song),

@@ -21,10 +21,9 @@ pub(super) struct Reader {
     ctx: Ctx,
     runtime: Handle,
     track: Option<u64>,
+    pub(super) label: Option<(String, String)>,
     cache: Cache,
     background: bool,
-    opus_only: bool,
-    low_bandwidth: bool,
     cancelled: Option<tokio::sync::watch::Receiver<()>>,
     source: String,
     id: String,
@@ -86,8 +85,7 @@ pub(super) async fn dj_audio(ctx: &Ctx, cache: Cache, p: Value) -> Result<Value,
     {
         return Err(bad());
     }
-    reader.low_bandwidth = true;
-    let hit = !compact && cache.read_variant(&mut reader, true);
+    let hit = !compact && cache.read(&mut reader);
     let offset = if hit { reader.length } else { reader.offset };
     let query = json!({"source":reader.source,"id":reader.id,"offset":offset,"bytes":reader.window,
         "variant":reader.variant,"playback":true,"accept_opus":true,"require_opus":true,"low_bandwidth":true});
@@ -201,15 +199,13 @@ impl Reader {
         {
             return Err(bad());
         }
-        let low_bandwidth = ctx.settings().get()["low_bandwidth"] != false;
         Ok(Self {
             ctx: ctx.clone(),
             runtime: Handle::current(),
+            label: None,
             track: None,
-            low_bandwidth,
             cache,
             background: false,
-            opus_only: false,
             cancelled: None,
             source: source.into(),
             id: id.into(),
@@ -218,7 +214,7 @@ impl Reader {
             chunk_start: 0,
             chunk: Vec::new(),
             variant: None,
-            window: if low_bandwidth { FIRST } else { CHUNK },
+            window: FIRST,
         })
     }
 
@@ -242,13 +238,12 @@ impl Reader {
         let mut reader = Self {
             ctx: ctx.clone(),
             runtime: Handle::current(),
+            label: None,
             source: source.into(),
             id: id.into(),
             track: Some(track),
-            low_bandwidth: false,
             cache: Cache::default(),
             background: false,
-            opus_only: false,
             cancelled: None,
             length: 0,
             offset: 0,
@@ -307,7 +302,7 @@ impl Reader {
             (
                 "server",
                 "stream_read",
-                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"accept_opus":true,"require_opus":self.opus_only,"prefetch":self.background,"low_bandwidth":self.low_bandwidth}),
+                json!({"source":self.source,"id":self.id,"offset":self.offset,"bytes":self.window,"variant":self.variant,"playback":true,"accept_opus":true,"require_opus":true,"prefetch":self.background,"low_bandwidth":true}),
             )
         };
         let start = std::time::Instant::now();
@@ -367,17 +362,15 @@ impl Reader {
         let chunk = STANDARD.decode(encoded).map_err(|_| invalid())?;
         let mut expected = CHUNK;
         if self.track.is_none() {
-            let token = reply["variant"].as_str().unwrap_or("original");
-            if (self.opus_only && !token.starts_with("opus-"))
+            let token = reply["variant"].as_str().ok_or_else(invalid)?;
+            if !token.starts_with("opus-")
                 || token.len() > 128
                 || self.variant.as_deref().is_some_and(|old| old != token)
             {
                 return Err(invalid());
             }
             self.variant = Some(token.into());
-            if reply["variant"].is_string() {
-                expected = self.window;
-            }
+            expected = self.window;
             self.window = next_window(self.window, start.elapsed().as_millis());
         }
         if chunk.len() as u64 != (length - self.offset).min(expected as u64) {
@@ -387,6 +380,19 @@ impl Reader {
         self.chunk = chunk;
         self.chunk_start = self.offset;
         if self.track.is_none() {
+            if self.offset == 0 {
+                let track = &reply["track"];
+                self.label = track["title"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
+                    .map(|title| {
+                        let artist = track["artist"]
+                            .as_str()
+                            .filter(|s| s.len() <= 4096)
+                            .unwrap_or_default();
+                        (title.to_owned(), artist.to_owned())
+                    });
+            }
             cache.store(self)
         }
         Ok(())
@@ -516,36 +522,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn original_quality_skips_a_cached_compact_prefix_and_keeps_current_stream_pinned() {
+    async fn music_requires_opus_even_with_legacy_original_setting_and_cache() {
         let core = Arc::new(FakeCore::default());
         let dir = tempfile::tempdir().unwrap();
         let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        ctx.settings().set(json!({"low_bandwidth":false})).unwrap();
         let song = format!("server:{}:test", "a".repeat(64));
         let mut rolling = Rolling::default();
         let cache = rolling.focus(&song);
-        let mut active = Reader::new(&ctx, &song, cache.clone()).unwrap();
-        assert_eq!(active.window, FIRST);
-        active.length = 3;
-        active.variant = Some(format!("opus-{}", "0".repeat(64)));
-        active.chunk = vec![1, 2, 3];
-        cache.store(&active);
-        ctx.settings().set(json!({"low_bandwidth":false})).unwrap();
-        assert!(active.low_bandwidth);
-        assert!(cache.read(&mut active));
-        core.replies.lock().unwrap().insert(
-            "server.stream_read".into(),
-            Outcome::Ok(json!({"offset":0,"length":3,"data":"BAUG","variant":"original"})),
-        );
-        let next = Reader::open(&ctx, &song, cache).await.unwrap();
-        assert_eq!(next.chunk, [4, 5, 6]);
-        assert_eq!(
-            core.calls.lock().unwrap().last().unwrap().params["bytes"],
-            CHUNK
-        );
-        assert_eq!(
-            core.calls.lock().unwrap().last().unwrap().params["low_bandwidth"],
-            false
-        );
+        let mut old = Reader::new(&ctx, &song, cache.clone()).unwrap();
+        old.length = 3;
+        old.variant = Some("mp3-test".into());
+        old.chunk = vec![1, 2, 3];
+        cache.store(&old);
+        for variant in ["original", "mp3-test", "opus-test"] {
+            core.replies.lock().unwrap().insert(
+                "server.stream_read".into(),
+                Outcome::Ok(json!({"offset":0,"length":3,"data":"BAUG","variant":variant})),
+            );
+            let result = Reader::open(&ctx, &song, cache.clone()).await;
+            assert_eq!(result.is_ok(), variant == "opus-test");
+            let calls = core.calls.lock().unwrap();
+            let query = &calls.last().unwrap().params;
+            assert_eq!(query["require_opus"], true);
+            assert_eq!(query["bytes"], FIRST);
+        }
     }
 
     #[tokio::test]
@@ -657,10 +658,13 @@ mod tests {
         let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
         let song = format!("server:{}:fixture", "a".repeat(64));
         let audio = decode::tone();
-        let bytes = std::fs::read(audio.path()).unwrap();
+        let samples = decode::decode(audio.path()).unwrap();
+        let mut bytes = Vec::new();
+        decode::write_opus(&mut bytes, 96, 2, |emit| emit(&samples)).unwrap();
+        assert!(bytes.len() <= FIRST);
         let reply = |offset| {
             Outcome::Ok(
-                json!({"offset":offset,"length":bytes.len(),"data":STANDARD.encode(&bytes)}),
+                json!({"variant":"opus-test","offset":offset,"length":bytes.len(),"data":STANDARD.encode(&bytes),"track":{"title":"First","artist":"Artist"}}),
             )
         };
         core.replies
@@ -673,6 +677,7 @@ mod tests {
             .unwrap()
             .insert("server.stream_read".into(), reply(0));
         let mut reader = Reader::open(&ctx, &song, Cache::default()).await.unwrap();
+        assert_eq!(reader.label, Some(("First".into(), "Artist".into())));
         assert_eq!(
             core.calls.lock().unwrap().last().unwrap().params["prefetch"],
             false
@@ -686,7 +691,7 @@ mod tests {
         );
         let mut head = [0; 4];
         reader.read_exact(&mut head).unwrap();
-        assert_eq!(&head, b"RIFF");
+        assert_eq!(&head, b"OggS");
         assert!(reader.seek(SeekFrom::Current(-8)).is_err());
         let stream = episode::Stream::open_server(&ctx, song, 0.).await.unwrap();
         assert!((stream.duration - 1.).abs() < 0.01);

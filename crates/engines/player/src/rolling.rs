@@ -11,6 +11,7 @@ const GRACE: Duration = Duration::from_secs(90);
 
 #[derive(Default)]
 struct Prefix {
+    label: Option<(String, String)>,
     key: String,
     length: u64,
     token: String,
@@ -109,7 +110,7 @@ impl Rolling {
                 }
             }
         }
-        self.window(ctx, keys, paused, playing, false);
+        self.window(ctx, keys, paused, playing);
     }
     pub(crate) fn decks(&mut self, ctx: &Ctx, ids: &[String], offline: &[String]) -> usize {
         let mut keys = Vec::new();
@@ -118,7 +119,7 @@ impl Rolling {
                 keys.push(id);
             }
         }
-        self.window(ctx, keys, false, true, true);
+        self.window(ctx, keys, false, true);
         let entries = self.cache.0.lock().unwrap();
         ids.iter()
             .take_while(|id| {
@@ -133,7 +134,7 @@ impl Rolling {
             })
             .count()
     }
-    fn window(&mut self, ctx: &Ctx, keys: Vec<&String>, paused: bool, playing: bool, dj: bool) {
+    fn window(&mut self, ctx: &Ctx, keys: Vec<&String>, paused: bool, playing: bool) {
         {
             let mut entries = self.cache.0.lock().unwrap();
             if entries.iter().map(|e| &e.key).eq(keys.iter().copied())
@@ -162,7 +163,7 @@ impl Rolling {
             let cache = self.cache.clone();
             let route = ctx.clone();
             self.task = Some(tokio::spawn(async move {
-                tokio::join!(cache.refresh(route.clone()), cache.warm(route, paused, dj));
+                tokio::join!(cache.refresh(route.clone()), cache.warm(route, paused));
             }));
         }
     }
@@ -180,16 +181,12 @@ impl Cache {
             .retain(|e| !e.key.starts_with(&start));
     }
     pub(super) fn read(&self, r: &mut Reader) -> bool {
-        self.read_variant(r, false)
-    }
-    pub(super) fn read_variant(&self, r: &mut Reader, opus_only: bool) -> bool {
         let key = Self::key(r);
         let entries = self.0.lock().unwrap();
         let Some(e) = entries.iter().find(|e| e.key == key) else {
             return false;
         };
-        if (opus_only && !e.token.starts_with("opus-"))
-            || (!r.low_bandwidth && r.variant.is_none() && e.token != "original")
+        if !e.token.starts_with("opus-")
             || e.verified.is_none_or(|t| t.elapsed() > GRACE)
             || r.offset >= e.cached as u64
             || r.variant
@@ -201,6 +198,9 @@ impl Cache {
         let Ok(data) = e.read_at(r.offset, r.window.min(e.cached - r.offset as usize)) else {
             return false;
         };
+        if r.offset == 0 {
+            r.label.clone_from(&e.label);
+        }
         r.chunk = data;
         r.chunk_start = r.offset;
         r.variant = Some(e.token.clone());
@@ -231,6 +231,9 @@ impl Cache {
             return;
         }
         e.verified = Some(Instant::now());
+        if r.offset == 0 {
+            e.label.clone_from(&r.label);
+        }
         if r.offset <= e.cached as u64 {
             let overlap = e.cached - r.offset as usize;
             if let Some(tail) = r.chunk.get(overlap..) {
@@ -327,7 +330,7 @@ impl Cache {
             }
         }
     }
-    async fn warm(&self, ctx: Ctx, paused: bool, dj: bool) {
+    async fn warm(&self, ctx: Ctx, paused: bool) {
         let mut backoff = Duration::from_secs(2);
         loop {
             let keys: Vec<_> = self
@@ -359,10 +362,6 @@ impl Cache {
                     continue;
                 }
                 r.background = true;
-                r.opus_only = dj;
-                if dj {
-                    r.low_bandwidth = true;
-                }
                 {
                     let entries = self.0.lock().unwrap();
                     let Some(e) = entries.iter().find(|e| e.key == key) else {
@@ -490,7 +489,7 @@ mod tests {
         let key = &queue()[0];
         let cache = window.focus(key);
         let mut r = Reader::new(&ctx, key, cache.clone()).unwrap();
-        r.variant = Some("original".into());
+        r.variant = Some("opus-fixture".into());
         r.length = 1024;
         r.chunk = vec![11; 1024];
         cache.store(&r);
@@ -560,7 +559,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repeated_song_does_not_restart_prefetch_and_legacy_eof_has_no_payload() {
+    async fn repeated_song_does_not_restart_prefetch_and_opus_eof_has_no_payload() {
         let core = Arc::new(FakeCore::default());
         let dir = tempfile::tempdir().unwrap();
         let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
@@ -572,13 +571,13 @@ mod tests {
         assert_eq!(window.task.as_ref().unwrap().id(), first);
         window.cancel();
         let mut r = Reader::new(&ctx, &ids[0], window.cache.clone()).unwrap();
-        r.variant = Some("original".into());
+        r.variant = Some("opus-fixture".into());
         r.length = 1024;
         r.chunk = vec![11; 1024];
         window.cache.store(&r);
         answer(
             &core,
-            Outcome::Ok(json!({"length":1024,"offset":1024,"data":""})),
+            Outcome::Ok(json!({"variant":"opus-fixture","length":1024,"offset":1024,"data":""})),
         );
         assert!(window.cache.resume(&mut r).await.unwrap());
         assert_eq!(r.chunk.len(), 1024);
@@ -592,7 +591,7 @@ mod tests {
         let key = &queue()[0];
         let mut r = Reader::new(&ctx, key, Cache::default()).unwrap();
         r.length = 1024;
-        r.variant = Some("mp3-fixture".into());
+        r.variant = Some("opus-fixture".into());
         r.offset = 300;
         let _lease = r.playback_lease();
         answer(
@@ -655,7 +654,7 @@ mod tests {
     }
     fn ok(offset: u64) -> Outcome {
         Outcome::Ok(
-            json!({"variant":"mp3-fixture","offset":offset,"length":1024,"data":STANDARD.encode(vec![11;1024-offset as usize])}),
+            json!({"variant":"opus-fixture","offset":offset,"length":1024,"data":STANDARD.encode(vec![11;1024-offset as usize])}),
         )
     }
     #[tokio::test]
@@ -667,7 +666,7 @@ mod tests {
         answer(
             &core,
             Outcome::Ok(json!({
-                "variant":"original","offset":0,"length":FIRST * 2,
+                "variant":"opus-fixture","offset":0,"length":FIRST * 2,
                 "data":STANDARD.encode(vec![11;FIRST])
             })),
         );
@@ -823,7 +822,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
         let mut r = Reader::new(&ctx, &queue()[0], Cache::default()).unwrap();
-        r.variant = Some("mp3-fixture".into());
+        r.variant = Some("opus-fixture".into());
         r.length = 1024;
         r.offset = 300;
         answer(
@@ -840,7 +839,7 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].params, calls[1].params);
         assert_eq!(calls[1].params["offset"], 300);
-        r.variant = Some("original".into());
+        r.variant = Some("opus-other".into());
         assert!(r.fetch().await.is_err());
     }
     #[tokio::test]
@@ -852,7 +851,7 @@ mod tests {
         let key = &queue()[0];
         let cache = window.focus(key);
         let mut r = Reader::new(&ctx, key, cache.clone()).unwrap();
-        r.variant = Some("original".into());
+        r.variant = Some("opus-fixture".into());
         r.length = (CAP * 2) as u64;
         r.chunk = vec![1; FIRST];
         cache.store(&r);

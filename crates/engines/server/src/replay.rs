@@ -8,6 +8,7 @@ fn open(dir: &Path) -> rusqlite::Result<Connection> {
     db.busy_timeout(std::time::Duration::from_millis(50))?;
     db.execute_batch("PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS tracks(id INTEGER PRIMARY KEY,scope TEXT NOT NULL,song TEXT NOT NULL,variant TEXT NOT NULL,size INTEGER NOT NULL,got INTEGER NOT NULL,seen INTEGER NOT NULL,UNIQUE(scope,song));
+    CREATE TABLE IF NOT EXISTS labels(track INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,title TEXT NOT NULL,artist TEXT);
     CREATE TABLE IF NOT EXISTS parts(track INTEGER REFERENCES tracks(id) ON DELETE CASCADE,pos INTEGER,data BLOB NOT NULL,PRIMARY KEY(track,pos));")?;
     Ok(db)
 }
@@ -50,6 +51,21 @@ fn store(
         ON CONFLICT(scope,song) DO UPDATE SET variant=excluded.variant,size=excluded.size,got=0 WHERE tracks.size<>excluded.size OR tracks.variant<>excluded.variant OR tracks.got<tracks.size",params![scope,song,variant,size])?;
         tx.execute("DELETE FROM parts WHERE track IN (SELECT id FROM tracks WHERE scope=?1 AND song=?2 AND got=0)",params![scope,song])?;
     }
+    if pos == 0 {
+        tx.execute(
+            "DELETE FROM labels WHERE track IN (SELECT id FROM tracks WHERE scope=?1 AND song=?2)",
+            params![scope, song],
+        )?;
+        if let Some(title) = reply["track"]["title"].as_str().filter(|s| s.len() <= 4096) {
+            let artist = reply["track"]["artist"]
+                .as_str()
+                .filter(|s| s.len() <= 4096);
+            tx.execute(
+                "INSERT INTO labels SELECT id,?3,?4 FROM tracks WHERE scope=?1 AND song=?2",
+                params![scope, song, title, artist],
+            )?;
+        }
+    }
     let id:Option<i64>=tx.query_row("UPDATE tracks SET got=got+?1,seen=(SELECT max(seen)+1 FROM tracks) WHERE scope=?2 AND song=?3 AND variant=?4 AND size=?5 AND got=?6 RETURNING id",params![n,scope,song,variant,size,pos],|r|r.get(0)).optional()?;
     if let Some(id) = id {
         tx.execute(
@@ -81,6 +97,7 @@ fn read(db: &Connection, scope: &str, song: &str, p: &Value) -> Option<Value> {
         .ok()?;
     if pos >= size
         || (!p["variant"].is_null() && p["variant"] != variant)
+        || (p["require_opus"] == true && !variant.starts_with("opus-"))
         || (p["low_bandwidth"] == false && variant != "original")
     {
         return None;
@@ -105,7 +122,18 @@ fn read(db: &Connection, scope: &str, song: &str, p: &Value) -> Option<Value> {
         [id],
     )
     .ok()?;
-    Some(json!({"length":size,"offset":pos,"variant":variant,"data":STANDARD.encode(data)}))
+    let mut reply =
+        json!({"length":size,"offset":pos,"variant":variant,"data":STANDARD.encode(data)});
+    if pos == 0
+        && let Ok(label) = db.query_row(
+            "SELECT title,artist FROM labels WHERE track=?1",
+            [id],
+            |r| Ok(json!({"title":r.get::<_,String>(0)?,"artist":r.get::<_,Option<String>>(1)?})),
+        )
+    {
+        reply["track"] = label;
+    }
+    Some(reply)
 }
 
 pub(super) fn finish(ctx: &Ctx, scope: &str, p: &Value, result: Result<Value>) -> Result<Value> {
@@ -153,7 +181,7 @@ fn denial_prevents_disconnected_replay() {
     let core = std::sync::Arc::new(amp_engine_sdk::FakeCore::default());
     let ctx = core.ctx("server".parse().unwrap(), dir.path().to_owned());
     let p = json!({"id":"x","offset":0,"playback":true});
-    let reply = json!({"length":3,"variant":"original","offset":0,"data":STANDARD.encode(b"abc")});
+    let reply = json!({"length":3,"variant":"original","offset":0,"track":{"title":"First","artist":"Artist"},"data":STANDARD.encode(b"abc")});
     let offline = || {
         Err(ApiError::new(
             ErrorCode::Failed,
@@ -178,6 +206,7 @@ fn replay_is_complete_scoped_seekable_and_bounded() {
     drop(db);
     let mut db = open(dir.path()).unwrap();
     store(&mut db, "dad", "b", &chunk(0, "abcdef"), 12).unwrap();
+    assert!(read(&db, "dad", "a", &json!({"offset":0,"require_opus":true})).is_none());
     assert!(read(&db, "child", "a", &req).is_none());
     assert_eq!(
         read(&db, "dad", "a", &req).unwrap()["data"],

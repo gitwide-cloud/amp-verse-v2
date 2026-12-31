@@ -100,9 +100,15 @@ pub(super) async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Val
     song["accept_opus"] = json!(p["accept_opus"] == true);
     song["require_opus"] = json!(p["require_opus"] == true);
     song["prefetch"] = json!(p["prefetch"] == true);
+    // Only the first authorized music range carries display fields. Never forward paths.
+    let label = (offset == 0 && song["title"].is_string())
+        .then(|| json!({"title":song["title"],"artist":song["artist"]}));
     if p["jellyfin"] == true
-        && let Some(ticket) = jellyfin::ticket(&ctx.settings().get()["jellyfin"], &song, offset)
+        && let Some(mut ticket) = jellyfin::ticket(&ctx.settings().get()["jellyfin"], &song, offset)
     {
+        if let Some(label) = label {
+            ticket["track"] = label;
+        }
         return Ok(ticket);
     }
     let mut selected = stream_variant::select(ctx, song).await?;
@@ -130,6 +136,9 @@ pub(super) async fn stream_for(ctx: &Ctx, p: Value, limits: Value) -> Result<Val
     } else {
         stream_song(selected, p, limit).await?
     };
+    if let Some(label) = label {
+        reply["track"] = label;
+    }
     reply["variant"] = variant;
     Ok(reply)
 }

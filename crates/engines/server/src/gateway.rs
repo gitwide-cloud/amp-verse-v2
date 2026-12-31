@@ -1,13 +1,8 @@
 use super::*;
 
-// Keep a stream pinned across route changes and seeks.
-pub(super) fn music_route(mut p: Value, away: bool) -> Value {
-    if away
-        && p["playback"] == true
-        && p["sha256"] != true
-        && p["offset"] == 0
-        && p["variant"].is_null()
-    {
+// Paired music streams use Opus on every network. File copies keep their original bytes.
+pub(super) fn music_route(mut p: Value) -> Value {
+    if p["playback"] == true && p["sha256"] != true {
         p["require_opus"] = json!(true);
         p["jellyfin"] = json!(false);
     }
@@ -389,7 +384,7 @@ impl Server {
                     if method == "stream" {
                         return stream_for(
                             ctx,
-                            music_route(p, !on_lan),
+                            music_route(p),
                             profile_limits(ctx, &device).await?,
                         )
                         .await;
@@ -488,14 +483,7 @@ impl Server {
                 Outcome::Error(e) if e.code == ErrorCode::NotFound => Ok(json!(false)),
                 Outcome::Error(e) => Err(e),
             },
-            "stream" => {
-                stream_for(
-                    ctx,
-                    music_route(p, !on_lan),
-                    profile_limits(ctx, &device).await?,
-                )
-                .await
-            }
+            "stream" => stream_for(ctx, music_route(p), profile_limits(ctx, &device).await?).await,
             "genius_request" => {
                 let method = p["method"].as_str().ok_or_else(bad)?;
                 if method == "assist" {

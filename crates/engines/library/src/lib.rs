@@ -1507,6 +1507,7 @@ impl LibraryEngine {
                 }
                 if stream {
                     return Ok(json!({"id":l.id,"title":self.index.library.tracks[i].title,
+                        "artist":search::track_columns::cell(&self.index.library.tracks[i], "artist"),
                         "path":l.root.join(&l.relative),"size":l.size}));
                 }
                 let mut result = if matches!(req.origin, Origin::LocalUi) {

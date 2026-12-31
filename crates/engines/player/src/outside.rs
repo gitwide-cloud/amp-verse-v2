@@ -51,6 +51,12 @@ impl Mixer {
         if self.stream_boundary().is_some() {
             state["advancing_stream"] = json!(true);
         }
+        if let Some(stream) = &self.episode
+            && let Some((title, artist)) = &stream.label
+        {
+            state["title"] = json!(title);
+            state["artist"] = json!(artist);
+        }
         if let Some(meta) = &self.file
             && meta["song"] == state["song"]
         {

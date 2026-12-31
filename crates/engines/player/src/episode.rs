@@ -92,6 +92,7 @@ pub(super) struct Stream {
     pub request: PlayEpisode,
     pub book: Option<Arc<book::Book>>,
     pub duration: f64,
+    pub label: Option<(String, String)>,
     pub rate: f64,
     rx: Receiver<(Vec<f32>, f64, usize)>,
     _lease: Option<tokio::sync::watch::Sender<()>>,
@@ -205,6 +206,7 @@ impl Stream {
         ctx: Option<Ctx>,
     ) -> Result<Self, ApiError> {
         // Five minutes of source audio at 4096 frames per block. Music uses rolling.rs.
+        let label = remote.as_ref().and_then(|r| r.label.clone());
         let streaming = remote.is_some();
         let (tx, mut rx) = channel(if streaming { MUSIC_START_BLOCKS * 2 } else { 8 });
         let (ready, buffered) = tokio::sync::oneshot::channel();
@@ -333,6 +335,7 @@ impl Stream {
             .await;
         }
         Ok(Self {
+            label,
             request,
             rate,
             duration: book.as_ref().map_or(duration, |b| b.duration),

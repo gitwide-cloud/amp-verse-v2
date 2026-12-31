@@ -341,12 +341,15 @@ impl Server {
             return Ok(ticket);
         }
         if let Some(session) = &mut self.delivery.jellyfin
-            && let Ok(Some(data)) = tokio::time::timeout(
+            && let Ok(Some(mut data)) = tokio::time::timeout(
                 Duration::from_millis(2000),
                 session.read(&ticket, params["bytes"].as_u64().unwrap_or(262144)),
             )
             .await
         {
+            if ticket["track"].is_object() {
+                data["track"] = ticket["track"].clone();
+            }
             return Ok(data);
         }
         // Server rechecks authorization on fallback. Keep byte offsets pinned to the original.

@@ -1,5 +1,6 @@
 // One shared view of the Player engine for every screen: state, position, queue and
 // what's playing (looked up in the Library, or in Podcasts for an episode).
+import { songLabel } from './songs'
 import { call, listen, EngineError } from './engine'
 
 type Status = 'playing' | 'paused' | 'stopped'
@@ -18,7 +19,14 @@ class PlayerStore {
   duration = $state(0)
   queue: string[] = $state([])
   volume = $state(1)
-  now: NowPlaying | null = $state(null)
+  private details: NowPlaying | null = $state(null)
+  get now(): NowPlaying | null {
+    const item = this.details
+    if (!item || item.kind !== 'song') return item
+    const label = songLabel(item.id)
+    if (!label || (item.title && item.title !== 'Loading song…' && item.title !== 'Unknown song')) return item
+    return { ...item, title: label.title, artist: label.artist ?? item.artist }
+  }
   available = $state(true)
   /** Shuffle and repeat live in the player (issue 130); older engines don't send them. */
   shuffle = $state(false)
@@ -33,7 +41,7 @@ class PlayerStore {
   forgetSong(id: string) {
     this.titles.delete(id)
     if (this.song === id) void this.describe(id, false).then(item => {
-      if (this.song === id && item.kind === 'song') this.now = item
+      if (this.song === id && item.kind === 'song') this.details = item
     })
   }
 
@@ -117,18 +125,28 @@ class PlayerStore {
     if (s.repeat !== undefined) this.repeat = s.repeat
     this.repeatAll = s.repeat_all_available ?? true
     this.interrupted = s.stream_interrupted === true
+    const streamed = s.song?.startsWith('server:') && s.title?.trim() && s.title !== 'Unknown song'
+    if (s.song && streamed && s.title) {
+      const artist = s.artist?.trim() || songLabel(s.song)?.artist || ''
+      if (this.details?.id !== s.song || this.details.title !== s.title || this.details.artist !== artist) {
+        this.details = { id: s.song, title: s.title, artist, art: null, kind: 'song' }
+        this.remember(this.details)
+      }
+    }
     if (s.song === this.song) return
     if (s.song && this.listSource && !this.listSource.songs.has(s.song)) this.listSource = null
     this.song = s.song
+    if (streamed) return
     if (s.song?.startsWith('file:') && s.title) {
-      this.now = { id: s.song, title: s.title, artist: s.artist ?? '', art: null, kind: 'song' }
+      this.details = { id: s.song, title: s.title, artist: s.artist ?? '', art: null, kind: 'song' }
       return
     }
-    this.now = s.song && s.queue_index !== null && !s.song.startsWith('book:')
+    this.details = s.song && s.queue_index !== null && !s.song.startsWith('book:')
       ? this.titles.get(s.song) ?? { id: s.song, title: 'Loading song…', artist: '', art: null, kind: 'song' }
       : null
+    const pending = this.details
     const item = s.song ? await this.describe(s.song, s.queue_index === null) : null
-    if (this.song === s.song) this.now = item
+    if (this.song === s.song && this.details === pending) this.details = item
   }
 
   private async describe(id: string, maybeEpisode: boolean, retries = 2): Promise<NowPlaying> {
@@ -150,7 +168,7 @@ class PlayerStore {
         if (!art || this.titles.get(id) !== item) return
         const updated = { ...item, art }
         this.titles.set(id, updated)
-        if (this.song === id) this.now = updated
+        if (this.song === id) this.details = updated
       }).catch(() => {})
       return item
     } catch (e) {

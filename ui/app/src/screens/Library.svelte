@@ -25,6 +25,7 @@
   import { Dialog, HoldButton, FIRST_ROWS, afterStage } from '@amp/kit'
   import { scans } from '../lib/scans.svelte'
   import { call, listen, EngineError } from '../lib/engine'
+  import { rememberLabels } from '../lib/songs'
   import { player } from '../lib/player.svelte'
   import { skips } from '../lib/skips.svelte'
   import { likes } from '../lib/likes.svelte'
@@ -48,7 +49,9 @@
   const engine: Source = {
     songs: async q => {
       const page = await call<{ songs: Record<string, unknown>[], total: number, did_you_mean?: string | null }>('library', 'songs', q)
-      return { songs: page.songs.map(toRow), total: page.total, did_you_mean: page.did_you_mean ?? null }
+      const songs = page.songs.map(toRow)
+      rememberLabels(songs)
+      return { songs, total: page.total, did_you_mean: page.did_you_mean ?? null }
     },
     stats: async () => toStats(await call<Record<string, unknown>>('library', 'stats')),
   }

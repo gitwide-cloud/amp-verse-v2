@@ -21,7 +21,7 @@ async fn exercise_codec(opus: bool) {
     let source = fs::read(tone.path()).unwrap();
     fake.replies.lock().unwrap().insert(
         "library.song".into(),
-        Outcome::Ok(json!({"path":tone.path(),"id":"fixture"})),
+        Outcome::Ok(json!({"path":tone.path(),"id":"fixture","title":"Track","artist":"Artist"})),
     );
     // Prepare the compact fixture without relying on debug encoder speed.
     compact::get(
@@ -36,7 +36,7 @@ async fn exercise_codec(opus: bool) {
     let mut first = json!({"id":"fixture","offset":0,"playback":true,"low_bandwidth":true});
     if opus {
         first["low_bandwidth"] = json!(false);
-        first = super::super::gateway::music_route(first, true);
+        first = super::super::gateway::music_route(first);
     }
     let (a, b) = tokio::join!(stream(&ctx, first.clone()), stream(&ctx, first.clone()));
     let reply = a.unwrap();
@@ -44,6 +44,14 @@ async fn exercise_codec(opus: bool) {
     let token = reply["variant"].as_str().unwrap();
     let codec = if opus { "opus" } else { "mp3" };
     assert!(token.starts_with(&format!("{codec}-")));
+    if opus {
+        for variant in ["original", "mp3-test"] {
+            let pinned = super::super::gateway::music_route(
+                json!({"id":"fixture","offset":500,"playback":true,"variant":variant}),
+            );
+            assert!(stream(&ctx, pinned).await.is_err());
+        }
+    }
     let direct = stream(
         &ctx,
         json!({"id":"fixture","offset":0,"playback":true,"low_bandwidth":false,"accept_opus":true}),
@@ -51,6 +59,8 @@ async fn exercise_codec(opus: bool) {
     .await
     .unwrap();
     assert_eq!(direct["variant"], "original");
+    assert_eq!(reply["track"], json!({"title":"Track","artist":"Artist"}));
+    assert_eq!(direct["track"], reply["track"]);
     let bytes = STANDARD.decode(reply["data"].as_str().unwrap()).unwrap();
     assert!(bytes.len() < source.len());
     assert_eq!(reply["length"], bytes.len());

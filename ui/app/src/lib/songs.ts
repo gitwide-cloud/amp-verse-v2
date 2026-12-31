@@ -1,4 +1,5 @@
 // Looks up song titles for lists that only carry ids (playlists, the queue). Cached per session.
+import { SvelteMap } from 'svelte/reactivity'
 import { call } from './engine'
 import type { SongRow } from '@amp/api/library'
 
@@ -8,6 +9,15 @@ const missing = (id: string): SongInfo => id.startsWith('server:')
   : { id, title: 'Song unavailable', artist: 'No match in this device’s catalog', missing: true }
 
 export interface SongInfo { id: string, title: string, artist: string, missing?: boolean, pending?: boolean }
+const labels = new SvelteMap<string, SongLabel>()
+export function rememberLabels(rows: Iterable<SongLabel>) {
+  for (const row of rows) {
+    if (!row.title?.trim() || row.title === 'Unknown song') continue
+    labels.set(row.id, { id: row.id, title: row.title, artist: row.artist })
+  }
+}
+export function songLabel(id: string) { return labels.get(id) }
+
 const cache = new Map<string, Promise<SongInfo>>()
 
 export function songInfo(id: string): Promise<SongInfo> {
@@ -36,13 +46,14 @@ export async function songInfos(ids: string[], included?: SongLabel[]): Promise<
       for (const row of page.songs) rows.set(row.id, row)
     }
   }
+  rememberLabels(rows.values())
   return ids.map(id => {
     const row = rows.get(id)
     return row ? { id, title: row.title, artist: row.artist ?? 'Unknown artist' } : missing(id)
   })
 }
 
-export function forget(id: string) { cache.delete(id) }
+export function forget(id: string) { cache.delete(id); labels.delete(id) }
 
 /** Every song id in the library (or those matching a search), a page of 1,000 at a time, up to 20,000. */
 export async function allSongIds(query = ''): Promise<string[]> {
