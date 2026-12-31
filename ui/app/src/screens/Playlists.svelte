@@ -9,6 +9,9 @@
   import { stationItem } from '../components/StationDialog.svelte'
   import { editSongItems, edits } from '../components/EditSong.svelte'
   import SmartEditor, { type Smart } from '../components/SmartEditor.svelte'
+  import { addHit } from '../lib/radio.svelte'
+  import { djSourceRows } from '../lib/djSources'
+  import type { SongRow as Meta } from '@amp/api/library'
   import { librarySongs, markSeen, newSongIds, scoreSuggestions } from '../lib/suggest'
   import CrateSources from '../components/CrateSources.svelte'
   import CrateSettings, { type AutoReset } from '../components/CrateSettings.svelte'
@@ -22,7 +25,7 @@
   import { vibeFor, vibeGroups, type Style } from '../lib/vibes'
   interface Options { shuffle: boolean, repeat: Repeat, energy_style?: Style }
   interface CrateInfo { entries: { type: 'Song' | 'Playlist', id: string, name?: string }[], played: Record<string, number>, play_limit: number, auto_reset: AutoReset, remaining: number, total: number }
-  const kindOf = (l: Summary | null | undefined): Kind => l?.kind ?? (l?.smart ? 'smart' : 'playlist')
+  const kindOf = (l: Summary | null | undefined): Kind => l?.smart ? 'smart' : l?.kind ?? 'playlist'
   interface Details { generated_at?:number|null, generation_pending?:boolean, source_folders?:string[], station?: Smart['station'], songs?: SongLabel[], playlist: Summary, song_ids: string[], filters: Smart['filters'], source?: Smart['source'], sort?: Smart['sort'], start?: Smart['start'], options?: Options, crate?: CrateInfo, update_available?: number, new_suggestions?: number }
 
   import PlaylistRow from '../components/library/PlaylistRow.svelte'
@@ -34,6 +37,11 @@
   let retry: ReturnType<typeof setTimeout>
   onMount(() => {
     let first = true
+    const deep = location.hash.match(/^#\/library\/(?:playlists|stations)\/([^/]+)$/)
+    if (deep?.[1] === 'new') dialog = 'new'
+    else if (deep) {
+      try { selectedId = decodeURIComponent(deep[1]); editing = true } catch { selectedId = null }
+    }
     const crateLink = '#/library/crates/'
     if (crates && location.hash.startsWith(crateLink)) {
       const id = location.hash.slice(crateLink.length)
@@ -49,7 +57,7 @@
     })
     return () => { listVersion++; clearTimeout(retry); stop() }
   })
-  let { crates = false }: { crates?: boolean } = $props()
+  let { stations = false, crates = false }: { stations?: boolean, crates?: boolean } = $props()
   let query = $state('')
   let selectedId: string | null = $state(null)
   let details: Details | null = $state(null)
@@ -63,7 +71,7 @@
   let busy = $state(false)
   let note = $state('')
 
-  const visibleLists = $derived(lists.filter(l => (kindOf(l) === 'crate') === crates))
+  const visibleLists = $derived(lists.filter(l => stations ? kindOf(l) === 'smart' : (kindOf(l) === 'crate') === crates))
   const selected = $derived(visibleLists.find(l => l.id === selectedId) ?? null)
   const kind = $derived(kindOf(selected))
 
@@ -199,7 +207,7 @@
     try { await fn(); if (done) note = done } catch (e) { note = (e as Error).message } finally { busy = false }
   }
   const play = () => selected && act(async () => {
-    await player.playList({ id: selected.id, shuffle: opts.shuffle }, kindOf(selected), selected.name)
+    await player.playList({ id: selected.id }, kindOf(selected), selected.name)
   })
   // Stations are saved lists: Update re-pulls their sources on request, even mid-mix (issue 128).
   const smartUpdate = () => selected && act(async () => {
@@ -212,36 +220,45 @@
 
   // Suggestions while building a list, and after new music arrives (issue 131).
   let sugg: { song_id: string, reason: string, info?: SongInfo }[] = $state([])
-  let suggOk = $state(true)
+  let fitsLast=$state(false),sendingToDj=$state(false),sortBy=$state('Custom')
+  let metadata=$state.raw<Map<string,Meta>>(new Map())
+  const ordered=$derived.by(()=>{
+    const items=rows.map((r,i)=>({r,i,m:metadata.get(r.id)}))
+    if(sortBy==='Custom')return items
+    return items.sort((a,b)=>sortBy==='Genre'?(a.m?.genre??'').localeCompare(b.m?.genre??''):sortBy==='Energy'?(b.m?.energy??0)-(a.m?.energy??0):(a.m?.bpm??999)-(b.m?.bpm??999))
+  })
+  let suggestionTicket=0
+  let searching=$state(false)
   let suggNew = $state(false)
-  // Until the engine has it, this screen works suggestions out from the library itself
-  // (playlists and crates; a station's rules need the engine).
   let localNew = $state(0)
-  async function loadSugg(id: string | null, newOnly = false) {
-    sugg = []; localNew = 0; if (!id) return
-    let r: { song_id: string, reason: string }[]
-    try {
-      r = await call<{ song_id: string, reason: string }[]>('playlists', 'suggest', { id, limit: 8, ...(newOnly ? { new_only: true } : {}) })
-    } catch {
-      const d = await waitDetails(id)
-      if (!d || kindOf(d.playlist) === 'smart') { suggOk = false; return }
-      const rows = await librarySongs()
-      const fresh = newSongIds(rows)
-      r = scoreSuggestions(rows, d.song_ids, newOnly ? { only: fresh } : {})
-      if (newOnly) markSeen(rows)
-      else localNew = fresh.size ? scoreSuggestions(rows, d.song_ids, { only: fresh, limit: 99 }).length : 0
-    }
-    const infos = await songInfos(r.map(x => x.song_id))
-    if (id === selectedId) { sugg = r.map((x, i) => ({ ...x, info: infos[i] })); suggOk = true; suggNew = newOnly }
+  async function loadSugg(id:string|null,newOnly=false,refresh=false){
+    const v=++suggestionTicket
+    sugg=[];localNew=0
+    const d=details
+    if(!id||!d||d.playlist.id!==id||kindOf(d.playlist)==='smart'){searching=false;return}
+    searching=true
+    const last=fitsLast
+    try{
+      const pool=[...await librarySongs(refresh)]
+      const known=new Set(pool.map(r=>r.id))
+      const missing=d.song_ids.filter(k=>!known.has(k)).slice(-100)
+      if(missing.length)pool.push(...await djSourceRows<Meta>(missing))
+      if(v!==suggestionTicket)return
+      metadata=new Map((pool as Meta[]).map(r=>[r.id,r]))
+      const fresh=newSongIds(pool)
+      const results=scoreSuggestions(pool,d.song_ids,{last,only:newOnly?fresh:undefined})
+      if(newOnly)markSeen(pool)
+      else localNew=fresh.size?scoreSuggestions(pool,d.song_ids,{only:fresh,limit:99}).length:0
+      const infos=await songInfos(results.map(r=>r.song_id))
+      if(v===suggestionTicket){sugg=results.map((x,i)=>({...x,info:infos[i]}));suggNew=newOnly}
+    }catch(e){if(v===suggestionTicket)note=(e as Error).message}
+    finally{if(v===suggestionTicket)searching=false}
   }
-  async function waitDetails(id: string): Promise<Details | null> {
-    for (let i = 0; i < 40 && details?.playlist.id !== id; i++) await new Promise(res => setTimeout(res, 150))
-    return details?.playlist.id === id ? details : null
-  }
-  $effect(() => { void loadSugg(editing ? selectedId : null) })
-  const addSugg = (song: string) => selected && act(async () => {
-    await call('playlists', 'add', { id: selected.id, song_ids: [song] })
-    sugg = sugg.filter(x => x.song_id !== song)
+  $effect(()=>{void loadSugg(editing?selectedId:null)})
+  const addSugg=(song:string)=>selected&&act(async()=>{
+    const id=selected.id
+    await call('playlists','add',{id,song_ids:[song]})
+    if(id===selectedId)await loadDetails(id)
   })
 
   // Issue 360 editor: the list's last song (for "Fits last song"), add from the picker, drag to reorder.
@@ -285,11 +302,10 @@
   const sendToAi = () => act(async () => {
     const list = selected
     if (!list) return
-    // The row menu can open before its options have replaced the previous selection.
-    const settings = details?.playlist.id === list.id
-      ? opts
+    const settings = details?.playlist.id === list.id ? opts
+      : kindOf(list) === 'smart' ? undefined
       : (await call<Details>('playlists', 'get', { id: list.id })).options
-    await dj.openAi(list.id, kindOf(list), vibeFor(settings?.energy_style).id)
+    await dj.openAi(list.id, kindOf(list), settings ? vibeFor(settings.energy_style).id : dj.prefs.style)
   })
   const VIS: Record<string, string> = { private: '🔒 Private', unlisted: 'Unlisted', public: 'Public' }
 
@@ -404,7 +420,7 @@
       note = offline ? 'Keeping DJ analysis on this device.' : 'DJ analysis will be released after the active session.'
     }
   }
-  const canDj = $derived(available.has('dj.load') && available.has('dj.ai.start') && ((details as Details | null)?.song_ids.length ?? 0) > 0)
+  const playable = $derived.by(() => kind === 'smart' || (details?.playlist.id === selectedId && !!details?.song_ids.length && details.crate?.remaining !== 0))
   let menuVersion = 0
   async function refreshActions(id:string|null) {
     const version = ++menuVersion
@@ -460,8 +476,8 @@
     play,
     offline: canSaveOffline ? saveOffline : undefined,
     pin: offlineDj && (offlineDj.offline || details?.song_ids.length) ? () => act(toggleOfflineDj) : undefined,
-    dj: canDj ? sendToDj : undefined,
-    ai: canDj ? sendToAi : undefined,
+    dj: playable && available.has('dj.load') ? sendToDj : undefined,
+    ai: playable && available.has('dj.ai.start') ? sendToAi : undefined,
     lab: available.has('lab.import_song') && details?.song_ids.length ? () => { if (selected) location.hash = '/lab/playlist/' + encodeURIComponent(selected.id) } : undefined,
     partner: targets.length ? () => { target = null; preview = null; dialog = 'partner' } : undefined,
     visibility: visibility ? () => { dialog = 'visibility' } : undefined,
@@ -473,7 +489,7 @@
     rules: editSmart,
     rename: () => { nameField = selected?.name ?? ''; dialog = 'rename' },
     remove: () => { dialog = 'delete' },
-  }, { busy, generated, playable: !!details?.song_ids.length && details.crate?.remaining !== 0, pinned: offlineDj?.offline },
+  }, { busy, generated, playable, pinned: offlineDj?.offline },
     selected ? { target: { playlist_id: selected.id, source_type: kind }, say: msg => note = msg } : undefined))
   let picking = $state<{list:string, index:number, song:typeof rows[number]} | null>(null)
   // A crate can expand one playlist into many rows. Only direct song entries
@@ -507,11 +523,11 @@
   ], rows[i].missing ? undefined : { target: { song_id: rows[i].id }, say: msg => note = msg, busy })
 </script>
 
-<main class="screen" class:split={editing && adding && editable}>
-  <aside class="lists" hidden={editing && !!selected} aria-label="Browse lists">
+<main class="screen" class:building={editing && !!selected && editable && !adding} class:split={editing && adding && editable}>
+  <aside class="lists" class:collapsed={editing && !!selected} aria-label="Browse lists">
     <div class="searchbar">
-      <input type="search" class="amp-field" placeholder={crates ? 'Search crates' : 'Search playlists'} aria-label="Search lists" bind:value={query}/>
-      <button class="amp-btn primary" onclick={() => { nameField = ''; dialog = crates ? 'crate' : 'choose' }}>+ New</button>
+      <input type="search" class="amp-field" placeholder={stations ? 'Search stations' : crates ? 'Search crates' : 'Search playlists'} aria-label="Search lists" bind:value={query}/>
+      <button class="amp-btn primary" onclick={() => { nameField = ''; if (stations) { smartEdit = null; smartOpen = true } else dialog = crates ? 'crate' : 'choose' }}>+ New</button>
     </div>
     <PeopleLists {crates} oncopy={() => void loadLists()} localIds={visibleLists.map(l => l.id)} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')}>
       {#snippet children(replaced)}
@@ -580,15 +596,24 @@
       {#if details && details.song_ids.length === 0 && kind === 'smart'}
         <div class="calm"><b>No songs match its rules.</b><p>Open ☰ › Edit rules… to loosen them, or analyse more songs.</p></div>
       {/if}
+      {#if editable}
+        <div class="searchbar">
+          <select class="amp-field" aria-label="Display order" bind:value={sortBy}>
+            {#each ['Custom','Energy','Genre','BPM'] as order}<option value={order}>View · {order}</option>{/each}
+          </select>
+          <button class="amp-btn primary" disabled={!playable} onclick={()=>sendingToDj=true}>Send to DJ</button>
+        </div>
+      {/if}
       <ol class="rows">
-        {#each rows as r, i (i + r.id)}
+        {#each ordered as {r,i,m} (i + r.id)}
           {@const plays = details?.crate?.played[r.id] ?? 0}
           <li class:missing={r.missing} class:played={details?.crate && plays >= details.crate.play_limit} class:over={dropAt === i}
-            draggable={canReplace} ondragstart={e => { dragFrom = i; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', r.title) } }}
+            draggable={canReplace && sortBy==='Custom'} ondragstart={e => { dragFrom = i; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', r.title) } }}
             ondragover={e => { if (canReplace) { e.preventDefault(); dropAt = i } }} ondragleave={() => { if (dropAt === i) dropAt = null }}
-            ondrop={e => rowDrop(e, i)} ondragend={() => { dragFrom = null; dropAt = null }}>
+            ondrop={e => sortBy==='Custom' && rowDrop(e, i)} ondragend={() => { dragFrom = null; dropAt = null }}>
             {#if canReplace}<span class="grip" aria-hidden="true">⠿</span>{:else}<span class="n">{i + 1}</span>{/if}
             <SongArt id={r.id} title={r.title} size={38} />
+            {#if m?.bpm || m?.key}<small class="metrics">{m.bpm?Math.round(m.bpm):''} {m.key??''}</small>{/if}
             {#if selected && canReplace && !r.missing && !r.pending}
               <button class="t version" disabled={busy} aria-label="Choose a version of {r.title}" onclick={() => picking = {list:selected!.id,index:i,song:r}}><span class="title">{r.title}</span><span class="artist">{r.artist} · Versions ›</span></button>
             {:else}
@@ -608,21 +633,28 @@
           Drop songs here, or press + on a song
         </div>
       {/if}
-      {#if suggOk && sugg.length}
-        <div class="sugg">
+  </section>
+      {#if editable && !adding}
+        <section class="sugg" aria-label="Genius Suggestions">
+          <div class="searchbar"><strong>Genius Suggestions</strong><button class="amp-btn small" onclick={()=>loadSugg(selectedId,false,true)}>Refresh</button></div>
+          <div class="searchbar">
+            <button class="amp-btn small" class:primary={!fitsLast} onclick={()=>fitsLast=false}>Overall fit</button>
+            <button class="amp-btn small" class:primary={fitsLast} disabled={!details?.song_ids.length} onclick={()=>fitsLast=true}>Fits last track</button>
+          </div>
+          {#if searching}<p>Finding matches…</p>{:else if !sugg.length}<p>No matches yet.</p>{/if}
           <div class="amp-label">{suggNew ? 'New songs that might fit' : 'Suggested for this list'}</div>
           <ul>
             {#each sugg as x (x.song_id)}
               <li>
                 <div class="t"><div class="title">{x.info?.title ?? 'A song'}</div><div class="artist">{x.reason}</div></div>
-                <button class="amp-btn" disabled={busy} aria-label="Add {x.info?.title ?? 'song'}" onclick={() => addSugg(x.song_id)}>+ Add</button>
+                <button class="amp-btn small" disabled={busy} aria-label={'Preview '+x.info?.title} onclick={()=>act(()=>call('player','preview',{song:x.song_id,from:0}),'Playing a five-second preview.')}>▶</button>
+                <button class="amp-btn small" disabled={busy} aria-label={'Add '+x.info?.title} onclick={()=>addSugg(x.song_id)}>＋</button>
+                <button class="amp-btn small" disabled={busy} aria-label={'Find another version for '+x.info?.title} onclick={()=>act(()=>addHit(x.song_id),'Choose a missing version')}>🔥</button>
               </li>
             {/each}
           </ul>
-        </div>
+        </section>
       {/if}
-
-  </section>
   {#if adding && editable}
     <section class="pickerbox">
       {#if note}<p role="status">{note}</p>{/if}
@@ -633,6 +665,10 @@
   {/if}
 </main>
 
+<Dialog open={sendingToDj} title="Send to AMPDJ" onclose={()=>sendingToDj=false}>
+  <button class="amp-btn" onclick={()=>{sendingToDj=false;void sendToDj()}}>Manual DJ</button>
+  <button class="amp-btn primary" onclick={()=>{sendingToDj=false;void sendToAi()}}>DJ AI</button>
+</Dialog>
 <Dialog open={dialog === 'visibility'} title="Visibility" onclose={() => (dialog = null)}>
   <p>{selected?.name} · Sharing a list keeps each song’s own permissions.</p>
   {#each ['private','unlisted','public'] as level}
@@ -740,7 +776,13 @@
   .ob { height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--amp-text-2); background: transparent; color: var(--amp-text); font: inherit; font-weight: 600; cursor: pointer; }
   .autosave { margin-left: auto; color: var(--amp-text-soft); font-size: 13px; }
   .screen{width:100%;min-width:0;box-sizing:border-box;padding:12px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr);align-items:start}
-  .lists[hidden]{display:none}
+  .lists.collapsed{display:none}
+  .sugg{min-width:0;padding:12px;border:1px solid var(--amp-line);border-radius:14px}
+  .sugg .t{flex:1;min-width:0;overflow-wrap:anywhere}
+  .sugg li{gap:4px!important}.metrics{order:2;white-space:nowrap}
+  @container(min-width:850px){.screen.building{grid-template-columns:minmax(0,1fr) 335px}}
+  @container(min-width:1200px){.screen.building{grid-template-columns:340px minmax(0,1fr) 335px}.building .lists.collapsed{display:block;margin:0}}
+  @media(max-width:720px){.sugg{padding:6px}.sugg .amp-btn{padding:6px}}
   .lists{min-width:0;width:100%;max-width:980px;margin:auto}
   .searchbar{display:flex;align-items:center;gap:10px;justify-content:space-between;overflow-wrap:anywhere}
   .searchbar input{flex:1;min-width:0}

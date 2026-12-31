@@ -218,14 +218,7 @@ pub fn dispatch(env: JNIEnv, bytes: JByteArray) -> Option<jni::sys::jbyteArray> 
     }
     let page = shelf_pages::supported(&req) && req.params[shelf_pages::ENABLE] == true;
     let id = req.id;
-    let origin = if s.id == "downloader"
-        && req.method == "sync_sources"
-        && matches!(&req.origin, Origin::Engine{engine} if engine.as_str()=="server")
-    {
-        req.origin.clone()
-    } else {
-        Origin::LocalUi
-    };
+    let origin = android_origin(&s.id, &mut req);
     let reply = s.runtime.block_on(s.core.request(req, origin));
     let data = serde_json::to_vec(&Envelope::Reply(reply)).ok()?;
     let data = if page {

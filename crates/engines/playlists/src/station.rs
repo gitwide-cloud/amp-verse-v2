@@ -22,9 +22,38 @@ pub(super) fn validate(value: &Value) -> Result<Option<Value>> {
         Some("discovery" | "energy" | "custom") => true,
         _ => false,
     };
+    if let Some(r) = value.get("radio") {
+        if !r.is_object()
+            || !r["discovery"].as_u64().is_some_and(|n| n <= 100)
+            || !r["energy"].as_u64().is_some_and(|n| (1..=10).contains(&n))
+            || !matches!(r["variety"].as_str(), Some("focused" | "balanced" | "wide"))
+            || !matches!(
+                r["mood"].as_str(),
+                Some("any" | "upbeat" | "calm" | "mellow" | "intense")
+            )
+            || !r["avoid"].is_boolean()
+            || !r["seeds"].as_array().is_some_and(|a| {
+                a.len() <= 24
+                    && a.iter().all(|v| {
+                        matches!(
+                            v["type"].as_str(),
+                            Some("song" | "artist" | "genre" | "bpm")
+                        ) && text(&v["value"])
+                    })
+            })
+            || !r["feedback"].as_array().is_some_and(|a| {
+                a.len() <= 128 && a.iter().all(|v| v["like"].is_boolean() && text(&v["id"]))
+            })
+        {
+            return Err(bad());
+        }
+    }
     if !ok
         || !(1..=64).contains(&sources.len())
         || value.to_string().len() > 65536
+        || value
+            .get("excluded")
+            .is_some_and(|ids| ids.as_array().is_none_or(|rows| !rows.iter().all(text)))
         || !sources.iter().all(|s| match s["type"].as_str() {
             Some("All") => sources.len() == 1,
             Some("Playlist" | "Crate") => text(&s["id"]),
@@ -47,7 +76,7 @@ pub(super) async fn query(
     let Some(v) = validate(&query["rule"]["station"])? else {
         return Ok(query);
     };
-    if v["kind"] == "discovery" && audience.is_none() {
+    if (v["kind"] == "discovery" || v["radio"].is_object()) && audience.is_none() {
         let owned = roots.clone();
         let likes = tokio::task::spawn_blocking(move || list(&owned))
             .await

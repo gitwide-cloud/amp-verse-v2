@@ -135,7 +135,7 @@ impl Gateway {
 }
 fn protect(mut reply: Response, address: SocketAddr, hostname: &str) -> Response {
     let headers = reply.headers_mut();
-    headers.insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'self'; connect-src 'self' https://raw.githubusercontent.com/gitwide-cloud/amp-verse-v2/main/skins/ https://api.github.com/repos/gitwide-cloud/amp-verse-v2/contents/skins/ wss://{address} wss://{hostname}; img-src 'self' https: data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
+    headers.insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'self'; connect-src 'self' https://itunes.apple.com/search https://raw.githubusercontent.com/gitwide-cloud/amp-verse-v2/main/skins/ https://api.github.com/repos/gitwide-cloud/amp-verse-v2/contents/skins/ wss://{address} wss://{hostname}; img-src 'self' https: data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     headers.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());

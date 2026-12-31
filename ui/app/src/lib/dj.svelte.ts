@@ -6,6 +6,7 @@ import type { Deck, DeckState, SideState, State } from '@amp/api/dj'
 import type { Plan, SongRequest } from '@amp/api/dj-ai'
 import type { Song } from '@amp/api/library'
 import { call, listen, EngineError } from './engine'
+import { moodSkips, learnSkip, useOwnerMood } from './moods'
 
 export type View = 'simple' | 'pro'
 import { vibeFor, type Style } from './vibes'
@@ -270,20 +271,20 @@ class DjStore {
   }
   crossfader(value: number) { this.slide('cross', value, () => call('dj', 'set_crossfader', { value })) }
   backup = $state<{ owner: string, name: string } | null>(null)
-  manualSource = $state<{ id: string, owner?: string } | null>(null)
+  manualSource = $state<import('./djSources').DjSource | null>(null)
   async openManual(list: { id: string, smart: boolean, kind?: SourceKind, owner?: string, name?: string }) {
     if (this.warming || this.starting) return
     this.warming = true
     try {
       if (this.plan?.running && !(await this.stopAi())) throw new Error('Could not stop DJ AI.')
       this.selectSource(list)
-      this.manualSource = { id: list.id, owner: list.owner }
+      this.manualSource = { ...list, name: list.name ?? 'Station', kind: this.prefs.sourceType }
       location.hash = '/dj'
     } catch (e) { this.warming = false; throw e }
   }
   selectSource(list: { id: string, smart: boolean, kind?: SourceKind, owner?: string, name?: string }) {
     this.backup = list.owner ? { owner: list.owner, name: list.name ?? list.id } : null
-    this.setPrefs({ playlist: list.id, sourceType: list.kind ?? (list.smart ? 'smart' : 'playlist') })
+    this.setPrefs({ playlist: list.id, sourceType: list.smart ? 'smart' : list.kind ?? 'playlist' })
   }
   setPrefs(patch: Partial<Prefs>) {
     this.prefs = { ...this.prefs, ...patch }
@@ -401,7 +402,8 @@ class DjStore {
     } finally { this.warming = false }
   }
   private async beginMix(playlist_id: string, style: string, source_type?: SourceKind, as_profile?: string) {
-    const plan = await call<Plan>('dj.ai', 'start', { playlist_id, source_type, energy_style: vibeFor(style).id, as_profile })
+    useOwnerMood(as_profile)
+    const plan = await call<Plan>('dj.ai', 'start', { playlist_id, source_type, energy_style: vibeFor(style).id, as_profile, mood_skips: moodSkips() })
     this.plan = typeof plan?.running === 'boolean' ? plan : await call<Plan>('dj.ai', 'plan')
     if (!this.plan.running || this.plan.manual) throw new Error('DJ AI didn’t start. Check that the playlist contains playable songs.')
     if (this.state?.manual) this.state = { ...this.state, manual: false }
@@ -423,10 +425,41 @@ class DjStore {
     } finally { this.starting = false }
   }
   stopAi() { return this.act('dj.ai', 'stop') }
-  skip() { return this.act('dj.ai', 'skip', {}, 'Couldn\'t skip: DJ⚡Ai has nothing ready to mix in yet.') }
+  skip() { return this.skipSong(this.plan?.current) }
+
+  async dislike(deck: Deck) {
+    const song = this.deck(deck)?.song
+    if (!song) return
+    if (!this.auto) {
+      if (await this.act('dj', 'pause', { deck, song, dismiss: true })) this.say('Removed from this deck only.')
+      return
+    }
+    const incoming = this.plan?.next[0]
+    if (incoming?.deck === deck && incoming.song === song) return this.skipSong(song, 0, true)
+    if (this.plan?.current === song) return this.skipSong(song, undefined, true)
+    this.say('The deck changed. Check the song and try again.')
+  }
+
+  private async skipSong(song?: string | null, index?: number, dislike = false) {
+    if (!song) { this.say('No song is ready to skip.'); return false }
+    try {
+      const result = await call<{ editable_source?: string } | null>('dj.ai', index == null ? 'skip' : 'skip_next',
+        { song, index, dislike })
+      if (!dislike) learnSkip(song)
+      else if (result?.editable_source) {
+        if (await this.act('playlists', 'dislike', { id: result.editable_source, song }, 'Skipped, but the change to your list could not be saved.')) {
+          this.say('Removed from this list. The audio file is unchanged.')
+        }
+      } else this.say('Skipped for this session only.')
+      return true
+    } catch (error) {
+      this.say(explain('skip', (error as Error).message))
+      return false
+    }
+  }
   // Issue 360 Hold and Skip: stay on this song, or drop the song lined up next.
   hold(on: boolean) { return this.act('dj.ai', 'hold', { on }) }
-  skipNext() { return this.act('dj.ai', 'skip_next', {}, 'There\'s no other song lined up to skip to.') }
+  skipNext(index = 0, song = this.plan?.next[index]?.song) { return this.skipSong(song, index) }
   request(method: 'play_next' | 'mix_now' | 'remove_request', request: string) {
     return this.act('dj.ai', method, { request }).then(ok => { if (ok) this.loadRequests(); return ok })
   }

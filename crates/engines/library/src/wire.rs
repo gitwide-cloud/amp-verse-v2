@@ -45,6 +45,7 @@ pub struct Rescan {
 #[derive(schemars::JsonSchema, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisFilter {
+    Review,
     Done,
     Waiting,
     Failed,

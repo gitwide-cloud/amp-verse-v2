@@ -72,14 +72,54 @@ fn candidate(song: &Value, field: &str, low: f64, high: f64) -> Option<f64> {
         .find(|s| *s >= low && *s <= high)
 }
 
-fn transition(from: &Value, to: &Value) -> Value {
+fn drop_at(song: &Value) -> Option<f64> {
+    let start = number(song, "cue_in").unwrap_or(0.);
+    let end = end(song);
+    song["dj_pads"]
+        .as_array()?
+        .iter()
+        .filter(|p| {
+            [2, 3].iter().any(|&i: &usize| {
+                p[i].as_str()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("drop"))
+            })
+        })
+        .filter_map(|p| p[1].as_f64())
+        .filter(|&at| at >= start && at + 4. < end)
+        .min_by(f64::total_cmp)
+}
+
+pub(super) fn festival_opening(song: &Value) -> Option<f64> {
+    let bar = 240. / number(song, "bpm").unwrap_or(120.).clamp(60., 200.);
+    Some((drop_at(song)? - bar).max(number(song, "cue_in").unwrap_or(0.)))
+}
+
+fn transition(from: &Value, to: &Value, style: &str) -> Value {
+    let festival = style == "festival";
     let exit = end(from);
     let position = number(from, "position").unwrap_or(0.).min(exit);
     let in_end = end(to);
     let cue = number(to, "cue_in").unwrap_or(0.).min(in_end);
     let safe = first(from, "downbeats").is_none() || first(to, "downbeats").is_none();
-    let requested = if safe { 2. } else { 4. };
-    let entry = if safe || cue > 0. {
+    // Festival brings the incoming drop up to full volume at a phrase boundary.
+    let drop = matches!(style, "festival" | "hype")
+        .then(|| drop_at(to))
+        .flatten();
+    let requested = if drop.is_some() {
+        (240. / number(to, "bpm").unwrap_or(120.)).clamp(1., 2.5)
+    } else {
+        match style {
+            "chill" => 8.,
+            "mashup" => 10.,
+            "hype" if !safe => 1.,
+            "basic" => 5.,
+            _ if safe => 2.,
+            _ => 4.,
+        }
+    };
+    let entry = if let Some(at) = drop {
+        (at - requested).max(cue)
+    } else if style == "basic" || safe || cue > 0. {
         cue
     } else {
         candidate(to, "mix_in", 0., in_end - requested).unwrap_or(cue)
@@ -101,7 +141,18 @@ fn transition(from: &Value, to: &Value) -> Value {
     // v1 launch_before_exit leaves 150 ms of decoder tail, and avoids late launches.
     let latest = (exit - fade - 0.15).max(position);
     let earliest = position + 0.02;
-    let at = if safe {
+    let phrase = if festival || style == "hype" {
+        let bar = 240. / number(from, "bpm").unwrap_or(120.).clamp(60., 200.);
+        let start = drop_at(from).unwrap_or_else(|| number(from, "cue_in").unwrap_or(0.));
+        let minimum = if festival { 16. } else { 24. };
+        let bars = (((position + fade + 2. - start) / (8. * bar)).ceil() * 8.).max(minimum);
+        Some(start + bars * bar - fade).filter(|&at| at >= earliest && at <= latest)
+    } else {
+        None
+    };
+    let at = if let Some(at) = phrase {
+        at
+    } else if safe || style == "basic" {
         latest
     } else {
         candidate(from, "mix_out", earliest, latest)
@@ -144,7 +195,7 @@ pub(crate) fn plan(
     energy_style: &str,
 ) -> Vec<Value> {
     let style = match energy_style {
-        "hype" => EnergyStyle::Hype,
+        "hype" | "festival" => EnergyStyle::Hype,
         "chill" => EnergyStyle::Chill,
         _ => EnergyStyle::Steady,
     };
@@ -177,7 +228,7 @@ pub(crate) fn plan(
         } else {
             break;
         };
-        result.push(transition(from, next));
+        result.push(transition(from, next, energy_style));
         from = next;
     }
     result
@@ -234,10 +285,54 @@ mod tests {
     }
 
     #[test]
+    fn festival_hits_the_drop_and_leaves_after_sixteen_bars() {
+        let mut a = song("out");
+        a["dj_pads"] = json!([[3, 32., "drop", "Drop"]]);
+        let mut b = song("in");
+        b["dj_pads"] = json!([[3, 44., "drop", "Drop"]]);
+        assert_eq!(festival_opening(&a), Some(30.));
+        let t = &plan(&a, &[b.clone()], &[], "festival")[0];
+        assert_eq!(t["cue_seconds"], 42.);
+        assert_eq!(t["at_seconds"], 62.);
+        assert_eq!(t["duration"], 2.);
+        assert_eq!(transition(&a, &b, "steady")["cue_seconds"], 0.);
+        a["position"] = json!(75.);
+        assert!(
+            transition(&a, &b, "festival")["at_seconds"]
+                .as_f64()
+                .unwrap()
+                > 75.
+        );
+    }
+    #[test]
+    fn distinct_styles_with_only_phone_metadata() {
+        let a = song("a");
+        let b = song("b");
+        for (style, fade) in [
+            ("chill", 8.),
+            ("mashup", 10.),
+            ("hype", 2.),
+            ("basic", 5.),
+            ("steady", 2.),
+        ] {
+            let t = transition(&a, &b, style);
+            assert_eq!(t["duration"], fade, "{style}");
+        }
+        assert!(
+            transition(&a, &b, "festival")["at_seconds"]
+                .as_f64()
+                .unwrap()
+                < 33.
+        );
+    }
+    #[test]
     fn pad_limits_incoming_fade() {
         let mut incoming = song("incoming");
         incoming["dj_pads"] = json!([[1, 1.5, "verse", "Verse"], [2, 9.0, "build", "Build"]]);
-        assert_eq!(transition(&song("out"), &incoming)["duration"], 1.5);
+        assert_eq!(
+            transition(&song("out"), &incoming, "steady")["duration"],
+            1.5
+        );
     }
 
     #[test]
@@ -245,7 +340,7 @@ mod tests {
         let mut clip = song("short");
         clip["duration"] = json!(3.);
         clip["cue_in"] = json!(1.);
-        let t = transition(&song("long"), &clip);
+        let t = transition(&song("long"), &clip, "steady");
         assert_eq!(t["duration"], 1.);
         assert_eq!(t["cue_seconds"], 1.);
     }
@@ -261,7 +356,7 @@ mod tests {
         a["position"] = json!(92.);
         a["mix_out"] = json!([{"seconds":90.},{"seconds":96.}]);
         b["mix_in"] = json!([{"seconds":6.}]);
-        let t = transition(&a, &b);
+        let t = transition(&a, &b, "steady");
         assert_eq!(t["at_seconds"], 96.);
         assert_eq!(t["cue_seconds"], 6.);
         assert_eq!(t["safe_mode"], false);
@@ -269,7 +364,7 @@ mod tests {
         b["preparation"] = json!({"cue_in":2.});
         a["preparation"] = json!({"cue_out":100.});
         a["position"] = json!(99.);
-        let t = transition(&a, &b);
+        let t = transition(&a, &b, "steady");
         assert_eq!(t["cue_seconds"], 2.);
         assert!(t["at_seconds"].as_f64().unwrap() + t["duration"].as_f64().unwrap() <= 100.);
     }

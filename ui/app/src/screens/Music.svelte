@@ -10,9 +10,12 @@
   import { call } from '../lib/engine'
   import { installed } from '../lib/modules.svelte'
   import { dj } from '../lib/dj.svelte'
+  import MoodPicker from '../components/MoodPicker.svelte'
+  import { moodSkips } from '../lib/moods'
   import { vibeFor, vibeGroups } from '../lib/vibes'
   import { sendStation } from '../lib/songStation'
   import { onMount } from 'svelte'
+  import RadioFeedback from '../components/RadioFeedback.svelte'
   import { likes } from '../lib/likes.svelte'
   import { playbackSessions } from '../lib/playbackSessions.svelte'
   import { player } from '../lib/player.svelte'
@@ -54,6 +57,10 @@
     {/each}
   {/if}
   <NowPlaying />
+  {#if player.listSource?.kind==='smart' && !player.listSource.owner && player.now?.kind==='song' && player.listSource.songs.has(player.now.id)}
+    <RadioFeedback id={player.listSource.id} song={player.now.id} title={player.now.title} compact={false}/>
+  {/if}
+
   {#if likes.error}<span class="amp-error" role="alert">{likes.error}</span>{/if}
   <BookNotes />
   {#if player.interrupted}
@@ -61,12 +68,15 @@
   {:else}
     <ResumePlayback owner="music" />
   {/if}
+  {#if player.now?.kind === 'song' || !player.now}
+    <MoodPicker onchange={() => { if (dj.auto) void dj.act('dj.ai', 'set_vibe', { energy_style: dj.prefs.style, mood_skips: moodSkips() }) }} />
+  {/if}
   {#if installed.has('dj') && player.now?.kind === 'song'}
     <div class="handoff">
       <label>Vibe
         <select aria-label="DJ AI vibe" disabled={sending} value={vibeFor(dj.prefs.style).id} onchange={async e => {
           const style = vibeFor(e.currentTarget.value).id
-          if (dj.auto && !await dj.act('dj.ai', 'set_vibe', { energy_style: style })) {
+          if (dj.auto && !await dj.act('dj.ai', 'set_vibe', { energy_style: style, mood_skips: moodSkips() })) {
             note = 'Could not change the active mix.'
             return
           }

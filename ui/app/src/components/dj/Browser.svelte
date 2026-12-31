@@ -11,7 +11,7 @@
 
   type Kind = 'smart' | 'playlist' | 'crate'
   import { djSourcePage, djSourceRows, type DjSource as ListSummary } from '../../lib/djSources'
-  const kindOf = (l: ListSummary): Kind => l.kind ?? (l.smart ? 'smart' : 'playlist')
+  const kindOf = (l: ListSummary): Kind => l.smart ? 'smart' : l.kind ?? 'playlist'
   // compact: the phone list under the mix (issue 360 phone mockup): Fits next or Requests.
   let { compact = false, lists, listsState, retry }: {
     compact?: boolean, lists: ListSummary[], listsState: 'loading' | 'ready' | 'failed', retry: () => void
@@ -189,7 +189,7 @@
   async function skipPlanned(index: number, song: string) {
     if (skipping) return
     skipping = true
-    try { await dj.act('dj.ai', 'skip_next', { index, song }) }
+    try { await dj.skipNext(index, song) }
     finally { skipping = false }
   }
 </script>
@@ -200,13 +200,13 @@
     <div class="set-list">
       {#each dj.plan.next as step, index}
         {@const deck = step.deck?.toUpperCase() ?? ''}
-        {@const trick = step.handoff ?? 'Crossfade'}
+        {@const trick = step.handoff ?? (step.safe_mode ? 'Safe fade' : 'Crossfade')}
         <div class="urow">
           <span class="deck-mark" class:b={deck === 'B'}>{deck || index + 1}</span>
           <span class="ut">
             <b>{title(step.song)}</b>
             <small>Out {time(step.at_seconds)} → In {time(step.cue_seconds)}</small>
-            <small>{step.safe_mode ? 'Safe fade' : trick} · {Math.round(step.duration * 10) / 10}s{index > 0 ? ' · Planned' : ''}{step.request ? ' · Request' : ''}</small>
+            <small>{trick} · {Math.round(step.duration * 10) / 10}s{index > 0 ? ' · Planned' : ''}{step.request ? ' · Request' : ''}</small>
           </span>
           {#if deck || index === 0}
             <button class="lb" aria-label={`Skip ${title(step.song)} in upcoming mix`} disabled={skipping || dj.plan?.hold}

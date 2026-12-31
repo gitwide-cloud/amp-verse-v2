@@ -53,6 +53,10 @@ impl Filters {
                     Some(AnalysisFilter::Waiting),
                     Analysis::Waiting | Analysis::Running
                 )
+                | (
+                    Some(AnalysisFilter::Review),
+                    Analysis::Failed | Analysis::NewCues
+                )
                 | (Some(AnalysisFilter::Failed), Analysis::Failed)
         ) && range(bpm, self.bpm_min, self.bpm_max)
             && range(energy, self.energy_min, self.energy_max)
@@ -162,6 +166,7 @@ fn filters_before_paging_across_devices() {
         (json!({"analysis":"done"}), 750),
         (json!({"analysis":"waiting"}), 500),
         (json!({"analysis":"failed"}), 250),
+        (json!({"analysis":"review"}), 500),
         (json!({"genre":"edM"}), 750),
         (json!({"tag":"MOON"}), 750),
         (json!({"keys":["7B","8A"]}), 750),

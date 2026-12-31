@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {
     summary: PlaybackMemory,
-    original: Vec<usize>,
     source: Source,
 }
 
@@ -104,7 +103,6 @@ impl Mixer {
                 shuffle: self.settings.shuffle,
                 repeat: self.settings.repeat,
             },
-            original: if music { self.original.clone() } else { vec![] },
             source,
         })
     }
@@ -135,11 +133,7 @@ impl Player {
         }
     }
     pub(super) async fn restore(&mut self, ctx: &Ctx, p: Restore) -> Result<Value, ApiError> {
-        let Saved {
-            summary: s,
-            original,
-            source,
-        } = self
+        let Saved { summary: s, source } = self
             .memory
             .find(p.owner, p.id.as_deref())
             .cloned()
@@ -151,22 +145,13 @@ impl Player {
             return Err(bad());
         }
         let frame = (s.seconds * RATE as f64).round() as usize;
-        if s.owner != PlaybackOwner::Music
-            && (!s.ids.is_empty() || !original.is_empty() || s.queue_index.is_some())
-        {
+        if s.owner != PlaybackOwner::Music && (!s.ids.is_empty() || s.queue_index.is_some()) {
             return Err(bad());
         }
         let (clip, stream) = match source {
             Source::Music if s.owner == PlaybackOwner::Music => {
                 if s.ids.get(index) != Some(&s.id) || (s.smart && s.repeat == Repeat::All) {
                     return Err(bad());
-                }
-                if !original.is_empty() {
-                    let mut sorted = original.clone();
-                    sorted.sort_unstable();
-                    if sorted.into_iter().ne(0..s.ids.len()) {
-                        return Err(bad());
-                    }
                 }
                 if s.id.starts_with("server:") {
                     (
@@ -217,7 +202,6 @@ impl Player {
             let mut m = self.mixer.lock().unwrap();
             m.reset();
             m.ids = s.ids;
-            m.original = original;
             m.list = s.list_id;
             m.smart = s.smart;
             m.settings.shuffle = s.shuffle;

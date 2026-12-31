@@ -121,7 +121,6 @@ struct Mixer {
     tap: Option<cast_tap::Tap>,
     ads: ads::Schedule,
     sleep: Option<Sleep>,
-    original: Vec<usize>,
     list: Option<String>,
     smart: bool,
     preview: Option<outside::Preview>,
@@ -145,7 +144,6 @@ impl Default for Mixer {
         Self {
             tap: None,
             rolling: Default::default(),
-            original: vec![],
             list: None,
             smart: false,
             preview: None,
@@ -223,48 +221,22 @@ impl Mixer {
         }
         Some((id, next))
     }
-    fn reorder(&mut self, initial_list: bool, rng: &mut impl rand::Rng) {
-        use rand::seq::SliceRandom;
-        if self.ids.is_empty() {
+    fn shuffle_on_load(&mut self, whole: bool, rng: &mut impl rand::Rng) {
+        if self.ids.is_empty() || !self.settings.shuffle {
             return;
         }
-        if self.settings.shuffle {
-            if self.smart {
-                if initial_list {
-                    let i = rng.gen_range(0..self.ids.len());
-                    self.ids[..=i].rotate_right(1);
-                }
-                return;
+        if self.smart {
+            if whole {
+                let i = rng.gen_range(0..self.ids.len());
+                self.ids[..=i].rotate_right(1);
             }
-            self.original = (0..self.ids.len()).collect();
-            let start = if initial_list { 0 } else { self.index + 1 };
-            self.original[start..].shuffle(rng);
-            self.ids = self.original.iter().map(|&i| self.ids[i].clone()).collect();
-        } else if !self.original.is_empty() {
-            self.index = self.original[self.index];
-            let mut restored = vec![String::new(); self.ids.len()];
-            for (i, id) in self.original.drain(..).zip(self.ids.drain(..)) {
-                restored[i] = id
-            }
-            self.ids = restored;
+            return;
         }
-        self.next = None;
-    }
-    fn insert(&mut self, at: usize, ids: Vec<String>) {
-        if !self.original.is_empty() {
-            let pos = if at == self.ids.len() {
-                at
-            } else {
-                self.original[self.index] + 1
-            };
-            for rank in &mut self.original {
-                if *rank >= pos {
-                    *rank += ids.len()
-                }
-            }
-            self.original.splice(at..at, pos..pos + ids.len());
+        // Keep an explicitly selected track in place. Move every other eligible slot once per load.
+        let start = if whole { 0 } else { self.index + 1 };
+        for i in (start + 1..self.ids.len()).rev() {
+            self.ids.swap(i, rng.gen_range(start..i));
         }
-        self.ids.splice(at..at, ids);
     }
     fn state(&self) -> State {
         State {
@@ -740,12 +712,11 @@ impl Player {
                 m.reset();
                 if replace && insert_request {
                     let at = (m.index + 1).min(m.ids.len());
-                    m.insert(at, vec![id]);
+                    m.ids.insert(at, id);
                     m.index = at;
                 } else if replace {
                     m.list = None;
                     m.smart = false;
-                    m.original.clear();
                     m.ids = vec![id];
                     m.index = 0
                 } else {
@@ -1049,13 +1020,13 @@ impl Player {
             }
             ctx.settings().set(json!(settings))?;
             let mut m = self.mixer.lock().unwrap();
-            let reorder = m.settings.shuffle != settings.shuffle;
             m.settings = settings;
-            if reorder {
-                m.reorder(false, &mut rand::thread_rng())
+            if name == "set_shuffle" {
+                ctx.announce("player.state", m.report());
+            } else {
+                m.next = None;
+                m.changed(ctx, false);
             }
-            m.next = None;
-            m.changed(ctx, reorder);
             return Ok(Value::Null);
         }
         if name == "set_queue" {
@@ -1093,6 +1064,7 @@ impl Player {
                     start = 0
                 }
             }
+            let whole = start == 0 && (from_list || source.as_deref() == Some("all"));
             let list = if from_list && let Some(id) = p["list_id"].as_str() {
                 let mut settings = self.mixer.lock().unwrap().settings.clone();
                 settings.shuffle = p["shuffle"].as_bool().ok_or_else(bad)?;
@@ -1105,7 +1077,15 @@ impl Player {
                     return Err(bad());
                 }
                 ctx.settings().set(json!(settings))?;
-                Some((id.to_owned(), smart, settings))
+                Some((Some(id.to_owned()), settings))
+            } else if whole
+                && (from_list || matches!(req.origin, Origin::LocalUi))
+                && p.get("shuffle").is_some()
+            {
+                let mut settings = self.mixer.lock().unwrap().settings.clone();
+                settings.shuffle = p["shuffle"].as_bool().ok_or_else(bad)?;
+                ctx.settings().set(json!(settings))?;
+                Some((None, settings))
             } else {
                 None
             };
@@ -1114,18 +1094,18 @@ impl Player {
             m.reset();
             m.ids = ids;
             m.index = start;
-            m.original.clear();
             // Shared stations loop without attaching a writable local playlist ID.
             m.smart = from_list && p["smart"] == true;
             m.list = None;
-            if let Some((id, smart, settings)) = list {
-                m.list = Some(id);
-                m.smart = smart;
+            if let Some((id, settings)) = list {
+                m.list = id;
                 m.settings = settings;
             }
-            if m.settings.shuffle {
-                let initial_list = m.list.is_some();
-                m.reorder(initial_list, &mut rand::thread_rng());
+            m.shuffle_on_load(whole, &mut rand::thread_rng());
+            if whole && let Some(skips) = p["mood_skips"].as_array().filter(|v| !v.is_empty()) {
+                let skipped: std::collections::HashSet<_> =
+                    skips.iter().take(128).filter_map(Value::as_str).collect();
+                m.ids.sort_by_key(|id| skipped.contains(id.as_str()));
             }
             m.changed(ctx, true);
             return Ok(Value::Null);
@@ -1161,7 +1141,6 @@ impl Player {
                     m.reset();
                     m.ids.clear();
                     m.index = 0;
-                    m.original.clear();
                     m.list = None;
                     m.smart = false;
                     m.frame = (stream.request.seconds * RATE as f64).round() as usize;
@@ -1373,21 +1352,13 @@ impl Player {
                     Placement::Next => (m.index + 1).min(m.ids.len()),
                     Placement::End => m.ids.len(),
                 };
-                m.insert(at, ids);
+                m.ids.splice(at..at, ids);
                 queue = true
             }
             "remove" => {
                 let i = parse::<Remove>(p)?.queue_index;
                 if i >= m.ids.len() {
                     return Err(bad());
-                }
-                if !m.original.is_empty() {
-                    let removed = m.original.remove(i);
-                    for rank in &mut m.original {
-                        if *rank > removed {
-                            *rank -= 1
-                        }
-                    }
                 }
                 m.ids.remove(i);
                 if i == m.index {
@@ -1402,10 +1373,6 @@ impl Player {
                 let Move { from, to } = parse(p)?;
                 if from >= m.ids.len() || to >= m.ids.len() {
                     return Err(bad());
-                }
-                if !m.original.is_empty() {
-                    let rank = m.original.remove(from);
-                    m.original.insert(to, rank);
                 }
                 let id = m.ids.remove(from);
                 m.ids.insert(to, id);

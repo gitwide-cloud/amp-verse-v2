@@ -14,6 +14,8 @@
   import { call, listen } from '../lib/engine'
 
   import { djSources, type DjSource as Summary } from '../lib/djSources'
+  import MoodPicker from '../components/MoodPicker.svelte'
+  import { moodSkips } from '../lib/moods'
   import { vibeFor, vibeGroups } from '../lib/vibes'
   let picking = $state(false)
   let target: 'a' | 'b' = $state('a')
@@ -22,7 +24,19 @@
   let page = $state(1) // phones open on the Mixer page (issue 360 phone mockup)
   let outputs: string[] = $state([])
   let outsOpen = $state(false)
-  let lists: Summary[] = $state([])
+  // Keep a newly created station available while the source mirror catches up.
+  const requested = dj.manualSource
+  let lists: Summary[] = $state(requested ? [requested] : [])
+  let trick = $state('auto')
+  let changingTrick = $state(false)
+  async function selectTrick(el: HTMLSelectElement) {
+    changingTrick = true
+    const filter = el.value
+    try {
+      if (await dj.act('dj.ai', 'set_filter', { filter })) trick = filter
+      else el.value = trick
+    } finally { changingTrick = false }
+  }
   let vibe = $state(false)
   let listsState = $state<'loading' | 'ready' | 'failed'>('loading')
   let listsError = $state('')
@@ -41,7 +55,7 @@
     try {
       const next = await djSources()
       if (closed) return
-      lists = next
+      lists = requested && !next.some(l => l.id === requested.id) ? [requested, ...next] : next
       listsState = 'ready'
       if (!dj.backup) {
         // A just-created station may not be in the local mirror yet.
@@ -94,6 +108,9 @@
   const styleName = $derived(vibeFor(dj.prefs.style).name)
 
   onMount(() => {
+    call<{filter:string}>('dj.ai','filter').then(r => {
+      if (r?.filter && !changingTrick) trick = r.filter
+    }).catch(() => {})
     const stop = dj.start()
     call<string[]>('dj', 'outputs').then(o => (outputs = o)).catch(() => {})
     dj.restoreOutputs()
@@ -113,13 +130,26 @@
       dj.selectSource(source)
     }
     if (patch.style) {
-      if (dj.auto && !await dj.act('dj.ai', 'set_vibe', { energy_style: patch.style })) return
+      if (dj.auto && !await dj.act('dj.ai', 'set_vibe', { energy_style: patch.style, mood_skips: moodSkips() })) return
       dj.setPrefs({ style: patch.style })
       return
     }
     if (dj.plan?.running && !dj.state?.manual) await dj.startAi(dj.prefs.playlist, dj.prefs.style)
   }
 </script>
+
+{#snippet tricks()}
+  <label class="pill nd">Tricks
+    <select aria-label="Tricks" value={trick} disabled={changingTrick || dj.starting} onchange={e => selectTrick(e.currentTarget)}>
+      <option value="auto">Auto</option>
+      <option value="off">Off</option>
+      <option value="sweep">Sweep</option>
+      <option value="echo_out">Echo out</option>
+      <option value="low_pass">Low pass</option>
+      <option value="high_pass">High pass</option>
+    </select>
+  </label>
+{/snippet}
 
 <div class="dj" class:pro bind:clientWidth={width}>
   {#if dj.status === 'loading'}
@@ -140,7 +170,7 @@
           <button role="radio" aria-checked={dj.auto} class:on={dj.auto} aria-haspopup="dialog" onclick={openMixing}>DJ⚡Ai mixes</button>
           <button role="radio" aria-checked={!dj.auto} class:on={!dj.auto} onclick={() => dj.takeOver()}>I mix</button>
         </div>
-        {#if !narrow}<button class="pill" onclick={openMixing} aria-haspopup="dialog">Vibe · {styleName} ▾</button>{/if}
+        {#if !narrow}<button class="pill" onclick={openMixing} aria-haspopup="dialog">Vibe · {styleName} ▾</button>{@render tricks()}{/if}
       {/if}
       {#if !narrow}
       <span class="pill static">{bpm} BPM</span>
@@ -160,7 +190,7 @@
     </header>
     {#if narrow && dj.auto}
       <div class="phone">
-        <button class="pill" onclick={openMixing} aria-haspopup="dialog">Vibe · {styleName} ▾</button>
+        <div class="choices"><button class="pill" onclick={openMixing} aria-haspopup="dialog">Vibe · {styleName} ▾</button>{@render tricks()}</div>
         <div class="two"><Deck deck="a" compact onload={() => pick('a')} onpad={p => (padFor = p)} /><Deck deck="b" compact onload={() => pick('b')} onpad={p => (padFor = p)} /></div>
         <Mixer {outputs} phone />
         <Browser compact {lists} {listsState} retry={() => loadLists()} />
@@ -239,6 +269,7 @@
       {/each}
     {/each}
   </div>
+  <MoodPicker onchange={() => setVibe({ style: dj.prefs.style })} />
   {#if vibeFor(dj.prefs.style).stems}
     <p class="amp-help">Uses stems when both songs have them. Without stems you hear the original vocals, with a fade when needed.</p>
   {/if}
@@ -278,6 +309,8 @@
   /* Phones (issue 360 phone mockups). */
   .ptop { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: -4px; }
   .pill.small { height: 30px; padding: 0 10px; font-size: 13px; font-weight: 700; }
+  .choices { display: flex; gap: 6px; flex-wrap: wrap; }
+  .choices .pill { flex: 1 0 auto; padding: 0 8px; }
   .phone { display: flex; flex-direction: column; gap: 10px; }
   .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .tabs { display: flex; gap: 6px; }

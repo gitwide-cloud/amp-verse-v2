@@ -1,6 +1,26 @@
 <script lang="ts">
-  import { profileNotice } from './lib/profiles'
+  import { rememberPlay } from './lib/shelf.svelte'
+  import { profileNotice, roster } from './lib/profiles'
   import CastButton from './components/CastButton.svelte'
+  let lastPlayed = ''
+  $effect(() => {
+    const song = player.now
+    if (player.status === 'stopped') lastPlayed = ''
+    if (player.status === 'playing' && song?.kind === 'song' && lastPlayed !== song.id) {
+      const owner = $roster.rows?.find(p => p.me || p.this_device)?.id
+      if (!owner && !$roster.missing && !$roster.rows) return
+      lastPlayed = song.id
+      rememberPlay(owner, song.id)
+      const source=player.listSource
+      if(source?.kind==='smart' && !source.owner && source.songs.has(song.id)){
+        const key='amp.radio.history.'+(owner||'local')+'.'+source.id
+        try{
+          const old=JSON.parse(localStorage.getItem(key)||'[]')
+          localStorage.setItem(key,JSON.stringify([{id:song.id,title:song.title},...old.slice(0,49)]))
+        }catch{ /* History is optional on devices without storage. */ }
+      }
+    }
+  })
   // The app shell: side menu, the current screen on the stage, and the player bar.
   // On phones the menu collapses behind the logo and drops down from the top.
   import Music from './screens/Music.svelte'
@@ -25,6 +45,7 @@
   import PlayerHandle from './components/PlayerHandle.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
   import { onMount } from 'svelte'
+  import { watchMissing } from './lib/hits'
   import { Logo, Stage, focusStage, Icon, GeniusWorking, type IconName } from '@amp/kit'
   import { geniusBusy } from './lib/genius-busy.svelte'
   import { startDesktopPlayer } from './lib/desktop-player.svelte'
@@ -61,6 +82,7 @@
   }
   onMount(() => { installed.start(); skin.start(); scans.start(); taskbarIcon.start(); geniusBusy.start(); void startDesktopPlayer() })
   onMount(() => playbackSessions.start())
+  onMount(watchMissing)
   const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
   // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
   const others: Item[] = $derived(installed.others.map(m => ({
@@ -84,7 +106,7 @@
     }
     if (first === 'playlists') return { route: 'library', tab: first, addon: '' }
     const route = (all.some(n => n.id === first) ? first : 'music') as Route
-    const tab = (tabs.some(t => t.id === second) || (first === 'music' && second === 'queue') ? second : 'songs') as Tab
+    const tab = (tabs.some(t => t.id === second) || (first === 'music' && second === 'queue') ? second : route === 'library' && !second ? 'for-you' : 'songs') as Tab
     return { route, tab, addon }
   }
   function readManagerTab() {

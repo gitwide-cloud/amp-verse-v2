@@ -82,8 +82,8 @@
   })
 
   const stopNeeded = $derived(renamed && player.song === selected && player.status !== 'stopped')
-  async function save(stop: boolean) {
-    if (busy || !song || invalid || song.id !== selected || stop !== stopNeeded) return
+  async function save(stop: boolean, tagsOnly = false) {
+    if (busy || !song || song.id !== selected || (tagsOnly ? stop || !Object.keys(changes).length : invalid || stop !== stopNeeded)) return
     const id = selected
     busy = true
     error = ''
@@ -92,7 +92,7 @@
         const stopped = await call<boolean | null>('player', 'stop', { song: id })
         if (stopped === false) throw new Error('Playback changed. Check the song before trying again.')
       }
-      await call('library', 'set_tags', { id, tags: changes, ...(renamed ? { filename: filename.trim() } : {}) })
+      await call('library', 'set_tags', { id, tags: changes, ...(renamed && !tagsOnly ? { filename: filename.trim() } : {}) })
       forget(id)
       player.forgetSong(id)
       busy = false
@@ -139,6 +139,9 @@
       <button class="amp-btn" disabled={busy} onclick={() => (location.hash = prefix + encodeURIComponent(selected))}>Advanced</button>
     {/if}
     <button class="amp-btn" disabled={busy} onclick={close}>Cancel</button>
+    {#if renamed && Object.keys(changes).length}
+      <button class="amp-btn" disabled={busy} onclick={() => save(false, true)}>Save tags only</button>
+    {/if}
     {#if stopNeeded}
       <button class="amp-btn primary" disabled={busy || !song || invalid} onclick={() => save(true)}>{busy ? 'Saving…' : 'Stop and rename'}</button>
     {:else}

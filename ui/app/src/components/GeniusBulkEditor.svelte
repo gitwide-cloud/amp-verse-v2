@@ -29,6 +29,21 @@
   let folders = $state<string[]>([]), root = $state(''), folderProblem = $state('')
   let checked = $state<Partial<Record<Field, boolean>>>({})
   let values = $state({ artist: '', album: '', genre: '', media_kind: types[0] })
+  function splitPath(path: string) {
+    const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1
+    return { folder: path.slice(0, start), name: path.slice(start) }
+  }
+  const review = $derived((plan?.examples ?? []).map(item => {
+    const before = splitPath(item.from), after = splitPath(item.to)
+    const renamed = before.name !== after.name
+    const moved = before.folder !== after.folder
+    const tags = (item.tag_changes ?? []).filter(t => (t.from ?? '') !== (t.to ?? ''))
+    const prefix = renamed && before.name && after.name.endsWith(before.name) ? after.name.slice(0, -before.name.length) : ''
+    const actions = [renamed && 'Rename', moved && 'Move', tags.length && 'Edit tags'].filter(Boolean)
+    return { before, after, tags, prefix, action: actions.join(' · ') || 'Unchanged',
+      placeholder: renamed && after.name.startsWith('Unknown artist - ') && !before.name.startsWith('Unknown artist - ') }
+  }))
+  const placeholders = $derived(review.filter(r => r.placeholder).length)
   let rename = $state(false), sort = $state(false), pattern = $state(names[0]), structure = $state(structures[0])
   const patch = $derived(Object.fromEntries(keys.filter(k => checked[k]).map(k => [k, values[k].trim()])))
   const running = $derived(status?.sort?.state === 'running')
@@ -291,14 +306,29 @@
 
 <Dialog open={!!plan} title="Review changes" width={680} onclose={() => { if (!busy) plan = undefined }}>
   {#if plan}
-    <p>Check all selected files, including selections on other pages.</p>
-    <p>{plan.moves} changes · {plan.unchanged} unchanged · {plan.skipped} skipped · {plan.conflicts} name conflicts</p>
-    {#each plan.examples as item}
+    <p>Selected files across all pages · {plan.moves} to change · {plan.unchanged} unchanged · {plan.skipped} skipped · {plan.conflicts} name conflicts</p>
+    {#if placeholders}
+      <p class="warning">“Unknown artist - ” will be added to {placeholders} {placeholders === 1 ? 'filename' : 'filenames'}. Go back to enter the artist or choose the title-only format.</p>
+    {/if}
+    <small>Names use Library tags and your edits. This step doesn’t identify songs.</small>
+    {#each review as row}
       <div class="change">
-        <b>{item.from}</b>
-        {#if item.from !== item.to}<output>→ {item.to}</output>{/if}
-        {#each item.tag_changes ?? [] as tag}
-          <output>{fields[tag.field as Field] || tag.field} · {tag.from || 'Empty'} → {tag.to}</output>
+        <b>{row.action}</b>
+        {#if row.before.name !== row.after.name}
+          {#if row.prefix}<span>Add prefix <strong>“{row.prefix}”</strong></span>{/if}
+          <span>Before · {row.before.name}</span>
+          <output>After · {row.after.name}</output>
+        {:else}
+          <span>{row.before.name}</span>
+        {/if}
+        {#if row.before.folder !== row.after.folder}
+          <span>From folder · {row.before.folder}</span>
+          <output>To folder · {row.after.folder}</output>
+        {:else if row.before.folder}
+          <details><summary>File location</summary>{row.before.folder}</details>
+        {/if}
+        {#each row.tags as tag}
+          <output>{fields[tag.field as Field] || tag.field} · {tag.from || 'Empty'} → {tag.to || 'Empty'}</output>
         {/each}
       </div>
     {/each}
@@ -341,6 +371,8 @@
   fieldset { padding: 0; margin: 0; border: none; }
   h2 { font-size: 17px; margin: 0; }
   fieldset h2 { font-size: 17px; margin-top: 4px; padding-top: 12px; }
+  .warning { border-left: 3px solid var(--amp-accent); padding: 8px 12px; overflow-wrap: anywhere; }
+  .change strong { color: var(--amp-accent); white-space: pre-wrap; }
   .change { padding: 12px 0; flex: none; }
   @container (max-width: 810px) { .layout { grid-template-columns: minmax(0,1fr); } }
   @container (max-width: 570px) {

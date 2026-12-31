@@ -10,6 +10,8 @@ struct Apply {
     #[serde(default)]
     fields: Value,
     #[serde(default)]
+    restore_editor: bool,
+    #[serde(default)]
     tags: Value,
     #[serde(default)]
     write_tags: bool,
@@ -126,6 +128,23 @@ fn merge(p: &mut Preparation, request: &Apply) -> Result<(), ApiError> {
     let lock = protected(p);
     if let Some(fields) = request.fields.as_object() {
         for (name, field) in fields {
+            if request.restore_editor && saved[name]["editor"] == true {
+                saved.as_object_mut().ok_or_else(bad)?.remove(name);
+                match name.as_str() {
+                    "energy" => {
+                        for k in ["energy", "perceptual_energy", "energy_source"] {
+                            p.extensions.remove(k);
+                        }
+                    }
+                    "key" => p.harmonic_key = None,
+                    "beat_offset" => p.beat_offset = None,
+                    "bpm" => p.bpm = None,
+                    _ => (),
+                }
+                if field.is_null() {
+                    continue;
+                }
+            }
             let manual = field["source"] == "manual";
             if !manual
                 && (imported(p, name)

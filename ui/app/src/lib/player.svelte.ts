@@ -1,5 +1,6 @@
 // One shared view of the Player engine for every screen: state, position, queue and
 // what's playing (looked up in the Library, or in Podcasts for an episode).
+import { learnSkip, moodSkips, useOwnerMood } from './moods'
 import { songLabel } from './songs'
 import { call, listen, EngineError } from './engine'
 
@@ -58,8 +59,6 @@ class PlayerStore {
     void this.refresh()
   }
 
-  // Until the Player has shuffle and repeat (issue 130), this store does them: Shuffle orders the
-  // songs at random when you play a list, and Repeat starts the queue (or the song) again at the end.
   private local = false
   private endedAt = 0
   async setShuffle(on: boolean) {
@@ -77,12 +76,8 @@ class PlayerStore {
   /** Play a whole list: in order, or shuffled when Shuffle is on (or asked for). */
   async playAll(ids: string[], shuffle = this.shuffle) {
     if (!ids.length) return
-    const list = [...ids]
-    if (shuffle) {
-      for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!] }
-      if (!this.shuffle) await this.setShuffle(true)
-    }
-    await this.playSongs(list, 0)
+    useOwnerMood()
+    await this.playSongs(ids, 0, shuffle)
   }
 
   listSource = $state<{ id: string, kind: import('./dj.svelte').SourceKind, owner?: string, name: string, songs: Set<string> } | null>(null)
@@ -91,7 +86,10 @@ class PlayerStore {
     if (this.loadingList) return
     this.loadingList = true
     try {
-      const result = await call<{ song_ids: string[] }>('playlists', 'play', params)
+      useOwnerMood(params.as_profile)
+      const result = await call<{ song_ids: string[] }>('playlists', 'play', {
+        ...(kind === 'smart' ? {} : { shuffle: this.shuffle }), ...params, mood_skips: moodSkips(),
+      })
       this.listSource = { id: params.id, owner: params.as_profile, kind, name, songs: new Set(result.song_ids) }
       location.hash = '/music'
       void this.refresh()
@@ -181,17 +179,23 @@ class PlayerStore {
   }
 
   toggle() { return call('player', this.status === 'playing' ? 'pause' : 'play', {}) }
-  next() { return call('player', 'next') }
+  async next() {
+    const song = this.now?.kind === 'song' ? this.song : null
+    const result = await call('player', 'next')
+    learnSkip(song)
+    return result
+  }
   previous() { return call('player', 'previous') }
   seek(seconds: number) { this.seconds = seconds; return call('player', 'seek', { seconds }) }
   setVolume(volume: number) { this.volume = volume; return call('player', 'set_volume', { volume }) }
   buffering = $state(0)
-  async playSongs(ids: string[], start = 0) {
+  async playSongs(ids: string[], start = 0, shuffle?: boolean) {
     this.listSource = null
     const remote = ids[start]?.startsWith('server:')
     if (remote) this.buffering++
     try {
-      await call('player', 'set_queue', { ids, start })
+      const skipped = shuffle === undefined ? [] : moodSkips()
+      await call('player', 'set_queue', shuffle === undefined ? { ids, start } : { ids, start, source: 'all', shuffle, ...(skipped.length ? { mood_skips: skipped } : {}) })
       await call('player', 'play', { queue_index: start })
     } finally { if (remote) this.buffering-- }
   }

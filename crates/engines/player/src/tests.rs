@@ -574,7 +574,7 @@ async fn queue_excludes_skips_but_explicit_single_still_plays() {
 }
 
 #[test]
-fn seeded_order_preserves_duplicates_and_restores_current_occurrence() {
+fn shuffle_once_preserves_duplicates_and_repeats_the_same_order() {
     use rand::{SeedableRng, rngs::StdRng};
     let mut rng = StdRng::seed_from_u64(130);
     let ids: Vec<String> = ["one", "two", "three", "four", "five"]
@@ -585,27 +585,23 @@ fn seeded_order_preserves_duplicates_and_restores_current_occurrence() {
         ..Default::default()
     };
     m.settings.shuffle = true;
-    m.reorder(true, &mut rng);
-    assert_ne!(m.ids, ids);
-    let mut order = m.original.clone();
-    order.sort();
-    assert_eq!(order, [0, 1, 2, 3, 4]);
-    m.index = 2;
-    let current = m.ids[m.index].clone();
-    m.settings.shuffle = false;
-    m.reorder(false, &mut rng);
-    assert_eq!(m.ids, ids);
-    assert_eq!(m.ids[m.index], current);
-    m.ids = vec!["a".into(), "b".into(), "a".into(), "c".into()];
+    m.shuffle_on_load(true, &mut rng);
+    assert!(m.ids.iter().zip(&ids).all(|(a, b)| a != b));
+    let mut sorted = m.ids.clone();
+    sorted.sort();
+    let mut expected = ids;
+    expected.sort();
+    assert_eq!(sorted, expected);
+    m.settings.repeat = Repeat::All;
+    let order = m.ids.clone();
+    for i in 1..=order.len() {
+        m.index = m.successor().unwrap();
+        assert_eq!(m.ids[m.index], order[i % order.len()]);
+    }
+    m.ids = ["a", "b", "a", "c"].map(String::from).into();
     m.index = 1;
-    m.settings.shuffle = true;
-    m.reorder(false, &mut rng);
-    assert_eq!(&m.ids[..2], ["a", "b"]);
-    m.index = m.original.iter().position(|i| *i == 2).unwrap();
-    m.settings.shuffle = false;
-    m.reorder(false, &mut rng);
-    assert_eq!(m.index, 2);
-    assert_eq!(m.ids, ["a", "b", "a", "c"]);
+    m.shuffle_on_load(false, &mut rng);
+    assert_eq!(m.ids, ["a", "b", "c", "a"]);
 }
 #[test]
 fn automatic_repeat_wraps_and_loops_in_audio_callback() {
@@ -672,15 +668,20 @@ async fn list_modes_never_reintroduce_skipped_entries() {
         },
         engine: "player".parse().unwrap(),
         method: "set_queue".into(),
-        params: json!({"list_id":"example","smart":false,"ids":["a","b","c","d"],"start":0,"shuffle":true,"repeat":"all"}),
+        params: json!({"list_id":"example","smart":false,"mood_skips":["a"],"ids":["a","b","c","d"],"start":0,"shuffle":true,"repeat":"all"}),
     };
     p.run(req, &ctx).await.unwrap();
     let first = call(&mut p, &ctx, "state", json!({})).await;
     assert_eq!(first["repeat"], "all");
     assert_eq!(first["shuffle"], true);
+    let loaded = call(&mut p, &ctx, "queue", json!({})).await;
     call(&mut p, &ctx, "set_shuffle", json!({"on":false})).await;
     let q = call(&mut p, &ctx, "queue", json!({})).await;
-    assert_eq!(q["ids"], json!(["a", "c", "d"]));
+    assert_eq!(q["ids"], loaded["ids"]);
+    assert_eq!(q["ids"][2], "a");
+    let mut ids: Vec<String> = serde_json::from_value(q["ids"].clone()).unwrap();
+    ids.sort();
+    assert_eq!(ids, ["a", "c", "d"]);
     assert_eq!(
         q["ids"][q["start"].as_u64().unwrap() as usize],
         first["song"]

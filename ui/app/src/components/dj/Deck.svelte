@@ -105,8 +105,18 @@
     {/if}
     <div class="center">
       <DeckRing {deck} badge={badge ?? `DECK ${name}`} size={compact ? 132 : pro ? 200 : 250} />
-      {#if song}<b class="title" title={song.title}>{song.title}</b><span class="meta">{song.artist || 'Unknown artist'} · {bpm} BPM · {song.key ?? '–'}</span>
-      {:else if s?.song}<b class="title">Loading…</b><span class="meta">&nbsp;</span>
+      {#if s?.song}
+        <div class="track">
+          <div class="details">
+            {#if song}<b class="title" title={song.title}>{song.title}</b><span class="meta">{song.artist || 'Unknown artist'} · {bpm} BPM · {song.key ?? '–'}</span>
+            {:else}<b class="title">Loading…</b><span class="meta">&nbsp;</span>{/if}
+          </div>
+          <button class="dislike" title="Dislike" aria-label="Dislike {song?.title ?? 'song'} on deck {name}" onclick={() => dj.dislike(deck)}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+              <path d="M17 3H6a2 2 0 0 0-2 1.6l-2 8A2 2 0 0 0 4 15h6l-1 4c-.4 2 2 3 3 2l5-7h5V3h-5v11"/>
+            </svg>
+          </button>
+        </div>
       {:else}<b class="title dim">No song</b><span class="meta"><button class="link" onclick={onload}>Load a song</button></span>{/if}
     </div>
   </div>
@@ -180,6 +190,10 @@
   .top.flip { flex-direction: row-reverse; }
   .center { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .deck:not(.pro) .center { gap: 10px; }
+  .track { width: 100%; display: flex; gap: 4px; align-items: center; }
+  .details { display: flex; flex-direction: column; min-width: 0; flex: 1; align-items: center; }
+  .dislike { flex: none; width: 40px; height: 44px; display: grid; place-items: center; background: transparent; color: var(--amp-text-muted); border: 0; }
+  .dislike:hover, .dislike:focus-visible { color: var(--amp-danger); }
   .title { font-size: 22px; font-weight: 700; margin-top: 4px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pro .title { font-size: 20px; margin-top: 0; }
   .title.dim { color: var(--amp-text-dim); }

@@ -54,6 +54,7 @@ pub struct Genius {
     phone_uploads: std::collections::HashSet<String>,
     phone_progress: transfer::Progress,
     key_watch: Option<sharing::Watch>,
+    paused: bool,
     live: bool,
     paired: bool,
 }
@@ -86,6 +87,10 @@ impl Engine for Genius {
                 "need",
                 "cancel",
                 "result",
+                "edit_analysis",
+                "preview_tags",
+                "analysis_center",
+                "deep_analysis",
                 "set_key",
                 "set_grid",
                 "set_tags",
@@ -215,12 +220,21 @@ impl Genius {
             phone_uploads: Default::default(),
             phone_progress: Default::default(),
             key_watch: None,
+            paused: false,
             live: false,
             paired: false,
         }
     }
     fn db(&mut self) -> Result<&mut learning::Db> {
         self.db.as_mut().ok_or_else(failed)
+    }
+    fn insert_next(&mut self, job: wire::Job) {
+        let first = usize::from(self.task.is_some());
+        let deck = self.jobs[first..]
+            .iter()
+            .take_while(|j| matches!(j.priority, Priority::Deck))
+            .count();
+        self.jobs.insert(first + deck, job);
     }
     fn enqueue(&mut self, ids: Vec<String>, priority: Priority) -> Result<Value> {
         if ids.len() > 50000 || ids.iter().any(|s| s.trim().is_empty() || s.len() > 512) {
@@ -274,6 +288,119 @@ impl Genius {
             return Err(denied());
         }
         match m {
+            "analysis_center" => {
+                if !matches!(r.origin, Origin::LocalUi) {
+                    return Err(denied());
+                }
+                match p["action"].as_str().unwrap_or("status") {
+                    "status" => {
+                        let active = self.task.is_some();
+                        let mut current = if active {
+                            json!(self.jobs.first())
+                        } else {
+                            Value::Null
+                        };
+                        if active && self.role == Role::Phone {
+                            self.phone_progress.overlay(&mut current);
+                        }
+                        return Ok(
+                            json!({"paused":self.paused,"current":current,"jobs":self.jobs}),
+                        );
+                    }
+                    "pause" => {
+                        self.paused = true;
+                        if self
+                            .jobs
+                            .first()
+                            .is_some_and(|j| !matches!(j.priority, Priority::Deck))
+                        {
+                            self.interrupt(ctx).await;
+                        }
+                    }
+                    "resume" => self.paused = false,
+                    "next" | "later" | "remove" => {
+                        let id = p["id"].as_str().ok_or_else(bad)?;
+                        let i = self.jobs.iter().position(|j| j.id == id).ok_or_else(bad)?;
+                        if i < usize::from(self.task.is_some())
+                            || matches!(self.jobs[i].priority, Priority::Deck)
+                        {
+                            return Err(ApiError::new(
+                                ErrorCode::Denied,
+                                "This track is already in use.",
+                            ));
+                        }
+                        let mut job = self.jobs.remove(i);
+                        if p["action"] == "remove" {
+                            self.phone_uploads.remove(id);
+                            self.checkout_backoff.remove(id);
+                        } else if p["action"] == "later" {
+                            job.priority = Priority::Normal;
+                            self.jobs.push(job);
+                        } else {
+                            job.priority = Priority::Playlist;
+                            self.insert_next(job);
+                        }
+                    }
+                    _ => return Err(bad()),
+                }
+                return Ok(json!(true));
+            }
+            "preview_tags" | "deep_analysis" | "edit_analysis" => {
+                if !matches!(r.origin, Origin::LocalUi) {
+                    return Err(denied());
+                }
+                let id = p["id"].as_str().filter(|v| !v.is_empty()).ok_or_else(bad)?;
+                if m == "preview_tags" {
+                    if ctx.settings().get()["online"] != true {
+                        return Err(ApiError::new(
+                            ErrorCode::Denied,
+                            "Enable online identification in Genius settings first.",
+                        ));
+                    }
+                    return work::identify(ctx, self.role, id, &Value::Null, false).await;
+                }
+                if m == "deep_analysis" {
+                    let next = p["next"] == true;
+                    let ready = self.role != Role::Phone
+                        && self.db()?.read(id)?["bpm"]["value"].is_number();
+                    if self.task.is_some() && self.jobs.first().is_some_and(|j| j.id == id) {
+                        return Err(ApiError::new(
+                            ErrorCode::BadParams,
+                            "This song is already being analyzed.",
+                        ));
+                    }
+                    let upload = if self.role == Role::Phone && catalog_id(id)?.is_none() {
+                        let flags = ask(ctx, "server", "has_songs", json!({"ids":[id]})).await?;
+                        !flags[0].as_bool().ok_or_else(failed)?
+                    } else {
+                        false
+                    };
+                    let queued = self.enqueue(
+                        vec![id.to_owned()],
+                        if next {
+                            Priority::Playlist
+                        } else {
+                            Priority::Normal
+                        },
+                    )?;
+                    let pos = self.jobs.iter().position(|j| j.id == id).ok_or_else(bad)?;
+                    let job = &mut self.jobs[pos];
+                    if self.role == Role::Phone {
+                        if upload {
+                            self.phone_uploads.insert(id.to_owned());
+                        }
+                        job.stage = "queued".into();
+                    } else if ready {
+                        job.stage = "deep".into();
+                    }
+                    if next && !matches!(job.priority, Priority::Deck) {
+                        let job = self.jobs.remove(pos);
+                        self.insert_next(job);
+                    }
+                    return Ok(queued);
+                }
+                return self.edit_analysis(ctx, id, &p).await;
+            }
             "assist" => return self.assist(caller, &p),
             "key_exchange" if caller == "server" && self.role == Role::Server => {
                 return sharing::exchange(ctx, &p).await;

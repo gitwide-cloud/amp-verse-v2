@@ -129,7 +129,13 @@ fn away_method(packet: &Value) -> bool {
         ) => true,
         Some("profile_call") => matches!(
             packet["params"]["method"].as_str(),
-            Some("profiles" | "share_items" | "share_delete_station" | "profile_rename")
+            Some(
+                "profiles"
+                    | "share_items"
+                    | "share_delete_station"
+                    | "profile_rename"
+                    | "profile_mood"
+            )
         ),
         _ => false,
     }

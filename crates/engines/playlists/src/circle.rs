@@ -151,7 +151,10 @@ pub(super) async fn dispatch(ctx: &Ctx, req: Request) -> Result<Value> {
             ctx,
             "player",
             "set_queue",
-            json!({"ids":song_ids,"start":0,"shuffle":req.params["shuffle"]==true}),
+            mood_queue(
+                json!({"ids":song_ids,"start":0,"shuffle":req.params["shuffle"]==true}),
+                &req.params["mood_skips"],
+            ),
         )
         .await?;
         ask(ctx, "player", "play", json!({"queue_index":0})).await?;

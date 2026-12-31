@@ -19,8 +19,7 @@
   import { songInfos, type SongLabel } from '../lib/songs'
 
   const presets: [StationKind, string][] = [
-    ['sonic', 'Genius Sonic'], ['genre', 'Genre'], ['artist', 'Artist'], ['mood', 'Mood'], ['energy', 'Energy'],
-    ['similar', 'Similar-sounding music'], ['discovery', 'Personal discovery'], ['custom', 'Custom rules'],
+    ['sonic', 'Genius'], ['discovery', 'Discovery'], ['similar', 'Similar'],
   ]
   type List = { id: string, name: string, smart: boolean, kind?: string }
   let options = $state<List[]>([])
@@ -48,6 +47,7 @@
     { id: 'Duration', name: 'Length (seconds)', kind: 'number', min: 0, max: 21600 },
     { id: 'Rating', name: 'Rating (0–5)', kind: 'number', min: 0, max: 5 },
     { id: 'Artist', name: 'Artist', kind: 'text' },
+    { id: 'Genre', name: 'Genre', kind: 'text' },
     { id: 'Album', name: 'Album', kind: 'text' },
     { id: 'Year', name: 'Year', kind: 'text' },
     { id: 'Camelot', name: 'Key (Camelot, like 8A)', kind: 'text' },
@@ -67,6 +67,18 @@
   const blank = (): Smart => ({ name: '', source: { type: 'All' }, filters: [], sort: 'Auto', start: { type: 'Shuffle' } })
 
   let s: Smart = $state(blank())
+  let genres = $state<string[]>([])
+  const selectedGenres = (value: string) => value.split(/[,;]/).map(g => g.trim()).filter(Boolean)
+  const genreRule = $derived(s.filters.some(f => f.field === 'Genre'))
+  $effect(() => {
+    if (!open || !genreRule) return
+    let live = true
+    genres = []
+    call<string[]>('library', 'station_genres', {}).then(values => {
+      if (live) genres = values
+    }).catch(() => { /* Manual entry remains available if the catalog is offline. */ })
+    return () => { live = false }
+  })
   let folders: string[] = $state([])
   let count: number | null = $state(null)
   let firstSongs: string[] = $state([])
@@ -117,7 +129,8 @@
   })
 
   const needsTerms = $derived(kind === 'genre' || kind === 'artist')
-  const valid = $derived((!needsTerms || terms.split(',').some(t => t.trim())) && (kind !== 'similar' || !!seed)
+  const valid = $derived(s.filters.every(f => f.type !== 'Text' || f.field !== 'Genre' || selectedGenres(f.terms).length > 0)
+    && (!needsTerms || terms.split(',').some(t => t.trim())) && (kind !== 'similar' || !!seed)
     && (kind !== 'energy' || s.filters.some(f => f.field === 'Energy' && f.type === 'Number')))
   function settings() {
     const station: Station = {
@@ -148,11 +161,13 @@
   function addFilter(id: string) {
     const f = fieldOf(id); if (!f) return
     s.filters.push(f.kind === 'number' ? { type: 'Number', field: id, min: f.min!, max: f.max! }
-      : f.kind === 'text' ? { type: 'Text', field: id, terms: '', exact: false } : { type: 'Flag', field: id, value: true })
+      : f.kind === 'text' ? { type: 'Text', field: id, terms: '', exact: id === 'Genre' } : { type: 'Flag', field: id, value: true })
   }
   function setKind(next: StationKind) {
+    if (needsTerms && terms.trim()) {
+      s.filters.push({ type: 'Text', field: kind === 'genre' ? 'Genre' : 'Artist', terms: terms.split(',').join(';'), exact: true })
+    }
     kind = next
-    if (kind === 'energy' && !s.filters.some(f => f.field === 'Energy')) addFilter('Energy')
   }
   const sourceKey = (v: Source) => v.type === 'All' ? 'all' : v.type === 'Folder' ? 'f:' + v.path : (v.type === 'Crate' ? 'c:' : 'p:') + v.id
   const sourceName = (v: Source) => v.type === 'All' ? 'Whole library' : v.type === 'Folder' ? v.path : v.type + ' · ' + (options.find(o => o.id === v.id)?.name ?? 'Unavailable')
@@ -191,6 +206,9 @@
 
     <span class="amp-label">Station type</span>
     <select class="amp-field" aria-label="Station type" value={kind} onchange={e => setKind(e.currentTarget.value as StationKind)}>
+      {#if !presets.some(([id]) => id === kind)}
+        <option value={kind}>Saved station ({kind})</option>
+      {/if}
       {#each presets as [id, label]}<option value={id}>{label}</option>{/each}
     </select>
     {#if needsTerms}
@@ -246,7 +264,25 @@
           <span>to</span>
           <input class="amp-field num" type="number" aria-label="{f.field} to" bind:value={f.max} />
         {:else if f.type === 'Text'}
-          <input class="amp-field" aria-label="{f.field} contains" placeholder="contains…" bind:value={f.terms} />
+          {#if f.field === 'Genre'}
+            {@const picked = selectedGenres(f.terms)}
+            {#if genres.length}
+              <select class="amp-field" aria-label="Add a genre" value="" onchange={e => {
+                f.terms = [...picked, e.currentTarget.value].join(', ')
+                e.currentTarget.value = ''
+              }}>
+                <option value="" disabled>+ Add genre…</option>
+                {#each genres as genre}
+                  <option disabled={picked.some(g => g.toLowerCase() === genre.toLowerCase())} value={genre}>{genre}</option>
+                {/each}
+              </select>
+            {/if}
+            <label class="amp-help">Match any genre, separated by commas
+              <input class="amp-field" placeholder="House, EDM, Trance" bind:value={f.terms} />
+            </label>
+          {:else}
+            <input class="amp-field" aria-label="{f.field} contains" placeholder="contains…" bind:value={f.terms} />
+          {/if}
         {:else}
           <select class="amp-field" aria-label="{f.field}" value={f.value ? 'yes' : 'no'} onchange={e => (f.value = e.currentTarget.value === 'yes')}>
             <option value="yes">Yes</option><option value="no">No</option>
@@ -260,7 +296,7 @@
     {/each}
     <select class="amp-field" aria-label="Add a rule" value="" onchange={e => { addFilter(e.currentTarget.value); e.currentTarget.value = '' }}>
       <option value="" disabled>+ Add a rule…</option>
-      {#each FIELDS as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
+      {#each FIELDS as f (f.id)}<option value={f.id} disabled={f.id === 'Genre' && genreRule}>{f.name}</option>{/each}
     </select>
 
     <span class="amp-label">3 · Sort</span>
@@ -290,6 +326,7 @@
   .ed { display: flex; flex-direction: column; gap: 8px; min-width: min(460px, 80vw); }
   .amp-label { margin-top: 8px; }
   .amp-label small { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--amp-text-dim); margin-left: 6px; }
+  .rule .ctl:has(select + label) { display: grid; min-width: 0; }
   .rule { display: grid; grid-template-columns: 1fr auto; grid-template-areas: 'name name' 'ctl x'; align-items: center; gap: 4px 6px; padding: 8px; border-radius: var(--amp-radius); background: var(--amp-raised-low); }
   .chosen { display: flex; gap: 8px; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
   .fname { grid-area: name; font-size: 13px; color: var(--amp-text-soft); }

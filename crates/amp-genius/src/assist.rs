@@ -36,7 +36,7 @@ fn idle() -> bool {
 impl Genius {
     pub(super) fn assist(&mut self, caller: &str, p: &Value) -> Result<Value> {
         if caller == "genius" && self.role == Role::Desktop {
-            if !self.paired || self.live || !self.jobs.is_empty() || !idle() {
+            if self.paused || !self.paired || self.live || !self.jobs.is_empty() || !idle() {
                 return Ok(json!(false));
             }
             if let Some(id) = p["id"].as_str() {

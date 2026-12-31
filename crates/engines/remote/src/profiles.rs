@@ -20,6 +20,7 @@ pub(super) const METHODS: &[&str] = &[
     "profile_item_visibility",
     "profile_visibility_overview",
     "profile_set_notifications",
+    "profile_mood",
     "requests",
     "share_items",
     "share_grant",
@@ -477,6 +478,17 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
             ] {
                 out[k] = r[k].clone()
             }
+            if !me.is_empty()
+                && let Some(moods) = r["moods"].as_array()
+            {
+                out["mood_revision"] = r["mood_revision"].clone();
+                out["moods"] = json!(
+                    moods
+                        .iter()
+                        .filter(|v| r["id"] == me || v["shared"] == true)
+                        .collect::<Vec<_>>()
+                );
+            }
             let bypass = admin && (!protected || owner);
             out["can_bypass"] = json!(bypass);
             for link in r["links"].as_array().into_iter().flatten() {
@@ -772,6 +784,41 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
         "profile_set_visibility" if mine => {
             visibility(&p["visibility"])?;
             r["visibility"] = p["visibility"].clone()
+        }
+        "profile_mood" if mine && r["provisional"] != true => {
+            let name = p["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|n| {
+                    !n.is_empty() && n.chars().count() <= 40 && !n.chars().any(char::is_control)
+                })
+                .ok_or_else(bad)?;
+            let mut moods = r["moods"].as_array().cloned().unwrap_or_default();
+            let index = match moods.iter().position(|v| v["name"] == name) {
+                Some(i) => i,
+                None if moods.len() < 16 => {
+                    moods.push(json!({"name":name,"shared":false,"skips":[]}));
+                    moods.len() - 1
+                }
+                _ => return Err(bad()),
+            };
+            let mood = &mut moods[index];
+            if let Some(shared) = p.get("shared") {
+                mood["shared"] = json!(shared.as_bool().ok_or_else(bad)?);
+            }
+            if let Some(song) = p.get("song") {
+                let id = song
+                    .as_str()
+                    .filter(|v| !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_control))
+                    .ok_or_else(bad)?;
+                let skips = mood["skips"].as_array_mut().ok_or_else(bad)?;
+                skips.retain(|v| v != id);
+                skips.insert(0, json!(id));
+                skips.truncate(64);
+            }
+            r["moods"] = json!(moods);
+            r["mood_revision"] = json!(r["mood_revision"].as_u64().unwrap_or(0) + 1);
+            return Ok(r["mood_revision"].clone());
         }
         "profile_set_notifications" if mine => {
             r["notify_requests"] = json!(p["notify_requests"].as_bool().ok_or_else(bad)?)
@@ -1426,6 +1473,37 @@ mod tests {
         .unwrap();
         assert_eq!(send("new", "profiles", json!({})).unwrap()[0]["me"], true);
         send("new", "handshake", json!({})).unwrap();
+        let mood = json!({"profile":kid,"name":"Sing along","song":"one"});
+        assert!(send("other", "profile_mood", mood.clone()).is_err());
+        send("new", "profile_mood", mood).unwrap();
+        assert_eq!(
+            send("phone", "profiles", json!({})).unwrap()[0]["moods"][0]["skips"],
+            json!(["one"])
+        );
+        assert_ne!(
+            send("other", "profiles", json!({})).unwrap()[0]["moods"][0]["name"],
+            "Sing along"
+        );
+        send(
+            "phone",
+            "profile_mood",
+            json!({"name":"Sing along","shared":true}),
+        )
+        .unwrap();
+        assert_eq!(
+            send("other", "profiles", json!({})).unwrap()[0]["moods"][0]["name"],
+            "Sing along"
+        );
+        send(
+            "phone",
+            "profile_mood",
+            json!({"name":"Sing along","shared":false}),
+        )
+        .unwrap();
+        assert_eq!(
+            send("other", "profiles", json!({})).unwrap()[0]["moods"],
+            json!([])
+        );
         let change = json!({"profile":kid,"name":"Junior"});
         assert!(send("other", "profile_rename", change.clone()).is_err());
         send("new", "profile_rename", change).unwrap();

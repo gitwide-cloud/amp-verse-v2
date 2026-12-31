@@ -5,6 +5,7 @@
   import { Icon } from '@amp/kit'
   import { clock, player } from '../lib/player.svelte'
   import { listen } from '../lib/engine'
+  import RadioFeedback from '../components/RadioFeedback.svelte'
   import { likes } from '../lib/likes.svelte'
   import OutputPicker from './OutputPicker.svelte'
   import { desktopApp, openPlayerWindow } from '../lib/desktop-player.svelte'
@@ -45,6 +46,9 @@
       <div class="title" data-testid="now-title" data-amp-bind="title">{#if player.now}{player.now.title}{:else}<span class="welcome" role="img" aria-label="Welcome to the AMP Universe">Welcome to the AMP<svg class="bolt" viewBox="0 0 60 100" aria-hidden="true"><path d="M44 0 L10 56 H30 L16 100 L52 40 H32 Z" /></svg> Universe</span>{/if}</div>
       <div class="artist" class:hint={!player.now}>{player.now ? player.now.artist : 'Pick a song or playlist to start'}</div>
     </div>
+  {#if player.listSource?.kind==='smart' && !player.listSource.owner && player.now?.kind==='song' && player.listSource.songs.has(player.now.id)}
+    <RadioFeedback id={player.listSource.id} song={player.now.id} title={player.now.title} compact={true}/>
+  {/if}
     {#if likable}<button class="like" disabled={likes.busy} class:on={liked} aria-pressed={liked} aria-label={liked ? `Unlike ${player.now?.title}` : `Like ${player.now?.title}`} onclick={heart}>{liked ? '♥' : '♡'}</button>{/if}
   </div>
 

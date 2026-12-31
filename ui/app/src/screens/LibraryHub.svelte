@@ -1,9 +1,10 @@
 <script lang="ts" module>
   import { installed } from '../lib/modules.svelte'
-  export type Tab = 'songs' | 'playlists' | 'crates' | 'books' | 'analysis' | 'backups' | 'folders' | 'tools'
+  export type Tab = 'hits' | 'shelf' | 'for-you' | 'stations' | 'songs' | 'playlists' | 'crates' | 'books' | 'analysis' | 'backups' | 'folders' | 'tools'
   export const tabs: { id: Tab, name: string }[] = [
-    { id: 'songs', name: 'Songs' }, { id: 'playlists', name: 'Playlists' }, { id: 'crates', name: 'Crates' }, { id: 'books', name: 'Books' },
-    { id: 'analysis', name: 'Analysis' }, { id: 'backups', name: 'Backups' }, { id: 'folders', name: 'Folders' }, { id: 'tools', name: 'Tools' },
+    { id: 'for-you', name: 'For You' }, { id: 'shelf', name: 'My Shelf' }, { id: 'songs', name: 'Songs' },
+    { id: 'analysis', name: 'Genius' }, { id: 'stations', name: 'Stations' }, { id: 'playlists', name: 'Playlists' }, { id: 'crates', name: 'Crates' }, { id:'hits', name:'Hit List' }, { id: 'books', name: 'Books' },
+    { id: 'backups', name: 'Backups' }, { id: 'folders', name: 'Folders' }, { id: 'tools', name: 'Tools' },
   ]
   export function libraryTabs() {
     return tabs.filter(t => t.id !== 'books' || installed.has('bookshelf'))
@@ -11,6 +12,10 @@
 </script>
 
 <script lang="ts">
+  import HitList from './HitList.svelte'
+  import Stations from './Stations.svelte'
+  import MyShelf from './MyShelf.svelte'
+  import ForYou from './ForYou.svelte'
   import ScanChip from '../components/ScanChip.svelte'
   import ResumePlayback from '../components/ResumePlayback.svelte'
   // The Library module: nearly every library feature, one tab each. Its sub-engines are
@@ -34,7 +39,8 @@
   } = $props()
   // Books is the Bookshelf add-on's library (issue 360): shown when it's installed.
   // Music puts Up next last (issue 360 Music mockup).
-  const shown = $derived([...libraryTabs().filter(t => !hide.includes(t.id)), ...extra])
+  const icons:Record<string,string> = {'for-you':'✨', shelf:'📚', songs:'🎵', analysis:'⚙', stations:'📻',hits:'🔥'}
+  const shown = $derived([...libraryTabs().filter(t=>extra.length||!['playlists','crates'].includes(t.id)).filter(t => !hide.includes(t.id) && (!extra.length || !['for-you','stations','shelf','hits'].includes(t.id))), ...extra])
   let searchEl: HTMLInputElement | undefined = $state()
   function search(e: Event) {
     libSearch.q = (e.currentTarget as HTMLInputElement).value
@@ -45,23 +51,35 @@
 
 <div class="hub">
   <header class="head">
-    {#if !extra.length}<div class="top">
+    {#if !extra.length && tab !== 'for-you' && tab !== 'shelf' && tab !== 'stations' && tab !== 'hits'}<div class="top">
       <h1>Library</h1>
       {#if tab !== 'books' && tab !== 'songs' && tab !== 'playlists' && tab !== 'crates'}<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
         <input bind:this={searchEl} type="search" value={libSearch.q} oninput={search} placeholder="Search songs and artists" aria-label="Search songs and artists" /></label>{/if}
       <span class="me"><MeBadge size={32} withName /></span>
     </div>{/if}
     <nav class="tabs" data-part="tabs" aria-label="Library sections">
-      {#each shown as t}<a href={`${base}${t.id}`} class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{t.name}</a>{/each}
+      {#each shown as t}<a href={`${base}${t.id}`} class:on={tab === t.id} aria-current={tab === t.id ? 'page' : undefined}>{#if !extra.length}<span aria-hidden="true">{icons[t.id] ?? ''}</span>{/if}{extra.length && t.id === 'playlists' ? 'Playlists' : extra.length && t.id === 'analysis' ? 'Analysis' : t.name}</a>
+        {#if !extra.length && t.id === 'stations'}
+          <a href="#/library/playlists" class:on={tab==='playlists'||tab==='crates'}>📝 Playlist Builder</a>
+
+        {/if}
+      {/each}
     </nav>
     {#if base === '#/library/'}<ScanChip />{/if}
   </header>
   {#if !extra.length && tab === 'songs'}<ResumePlayback owner="music" />{/if}
   <div class="body">
     {#if isExtra}{@render children?.(tab)}
+    {:else if tab === 'shelf'}<MyShelf />
+    {:else if tab === 'for-you'}<ForYou />
+    {:else if tab === 'hits'}<HitList />
+    {:else if tab === 'stations'}<Stations />
     {:else if tab === 'songs'}<LibrarySetup /><Library {onstats} />
-    {:else if tab === 'playlists'}<Playlists />
-    {:else if tab === 'crates'}<Playlists crates />
+    {:else if tab === 'playlists'||tab === 'crates'}
+      <div class="builder">
+        <div class="types"><a class:on={tab==='playlists'} href={base+'playlists'}>Playlists</a><a class:on={tab==='crates'} href={base+'crates'}>Crates</a></div>
+        {#key tab}<Playlists crates={tab==='crates'}/>{/key}
+      </div>
     {:else if tab === 'books' && installed.has('bookshelf')}<Bookshelf textOnly />
     {:else if tab === 'analysis'}<div class="pad"><Analysis /></div>
     {:else if tab === 'backups'}<div class="pad"><Backups /></div>
@@ -71,6 +89,10 @@
 </div>
 
 <style>
+  .builder{container-type:inline-size}
+  .types{display:flex;margin:14px 12px 0;gap:5px}
+  .types a{padding:8px 18px;border:1px solid var(--amp-line);border-radius:24px;color:inherit;font-weight:650;text-decoration:none}
+  .types .on{background:var(--amp-accent);color:#111}
   .hub { flex: 1 1 600px; min-width: 0; display: flex; flex-direction: column; }
   /* Issue 360 Library mockup: title, search and profile, then underline tabs. */
   .head { display: flex; flex-direction: column; gap: 8px; margin: 14px 24px 0; border-bottom: 1px solid var(--amp-line); }
@@ -82,6 +104,7 @@
   .search:focus-within { border-color: var(--amp-accent); }
   .tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
   .tabs a { height: 40px; display: flex; align-items: center; padding: 0 12px; text-decoration: none; color: var(--amp-text-soft); font-weight: 600; font-size: 15px; white-space: nowrap; border-bottom: 3px solid transparent; box-sizing: border-box; }
+  .tabs a span:not(:empty) { margin-right: 6px; }
   .tabs a:hover { color: var(--amp-text); }
   .tabs a.on { color: var(--amp-accent); border-bottom-color: var(--amp-accent); }
   .body { flex: 1; display: flex; flex-wrap: wrap; align-content: flex-start; min-width: 0; }

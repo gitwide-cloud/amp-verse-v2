@@ -3,7 +3,7 @@
   import { call } from '../../lib/engine'
   import { contacts, errorText, icq, type Directory, type Profile } from './api'
   import { encodeShare, type Share } from './share'
-  let { kind, title, id = '', text, owner, hidden = false }: Omit<Share, 'id'> & { id?: string, hidden?: boolean } = $props()
+  let { kind, title, id = '', text, owner, radio, hidden = false }: Omit<Share, 'id'> & { id?: string, hidden?: boolean } = $props()
   let open = $state(false), busy = $state(false), status = $state(''), peer = $state('')
   let people = $state<Profile[]>([])
   let sender = '', message = ''
@@ -27,7 +27,7 @@
         if (matches.length !== 1) throw Error('Sync this list first, then share it from My profile.')
         key = matches[0].id
       }
-      message = encodeShare({kind,title,id:key,text,owner})
+      message = encodeShare({kind,title,id:key,text,owner,...(radio?{radio:{...radio,feedback:[]}}:{})})
     } catch(e) { people = []; status = errorText(e) }
     finally { busy = false }
   }
@@ -57,7 +57,7 @@
     <p>Anyone who can see your public profile and access this book can see your recommendation.</p>
     <button class="amp-btn small" disabled={busy} onclick={recommend}>Recommend on my profile</button>
   {/if}
-  {#if kind === 'note'}<p>{text}</p>{:else}<p>Only a link is sent. Server access rules still apply.</p>{/if}
+  {#if radio}<p>Includes seeds and tuning. Your feedback, history and private sources stay here.</p>{:else if kind === 'note'}<p>{text}</p>{:else}<p>Only a link is sent. Server access rules still apply.</p>{/if}
   {#if people.length}
     <select class="amp-field" aria-label="ICQ contact" bind:value={peer}>
       <option value="">Choose a contact</option>

@@ -54,6 +54,16 @@ async fn local_song_edit_preserves_audio_and_id_and_rejects_unsafe_names() {
     call(&mut engine, &ctx, "add_folder", json!({"path":root})).await;
     finish_scan(&mut engine, &ctx).await;
     let id = engine.index.locations[0].id.clone();
+    #[cfg(windows)]
+    {
+        let saved = PathBuf::from(browse::display(&root));
+        let name = engine
+            .folders
+            .remove(&engine.index.locations[0].folder)
+            .unwrap();
+        engine.folders.insert(saved.clone(), name);
+        engine.index.locations[0].folder = saved;
+    }
     fs::write(root.join("taken.wav"), b"existing").unwrap();
     for (filename, tags) in [
         ("../escape.wav", json!({})),

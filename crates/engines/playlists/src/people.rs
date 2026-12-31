@@ -150,7 +150,7 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
         ctx,
         "player",
         "set_queue",
-        json!({"ids":songs,"start":0,"smart":station,"shuffle":p["shuffle"]==true,"repeat":"off"}),
+        mood_queue(json!({"ids":songs,"start":0,"smart":station,"shuffle":p["shuffle"]==true,"repeat":"off"}), &p["mood_skips"]),
     )
     .await?;
     ask(ctx, "player", "play", json!({"queue_index":0})).await?;

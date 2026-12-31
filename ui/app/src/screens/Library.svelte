@@ -31,6 +31,7 @@
   import { likes } from '../lib/likes.svelte'
   import PlayAllBar from '../components/PlayAllBar.svelte'
   import { stationItem } from '../components/StationDialog.svelte'
+  import SongEditor from '../components/SongEditor.svelte'
   import { editSongItems, edits } from '../components/EditSong.svelte'
   import MiniEditor from '../components/library/MiniEditor.svelte'
   import Energy5 from '../components/library/Energy5.svelte'
@@ -424,6 +425,13 @@
   let pane: 'target' | 'song' = $state('target')
   // An advanced edit can target a song outside this page or the current filter.
   $effect(() => {
+    const review = location.hash.match(/^#\/library\/songs\/review\/([^/]+)$/)
+    if (review) {
+      try { linkedId = selectedId = decodeURIComponent(review[1]) } catch { return }
+      pane = 'song'
+      sheet = true
+      return
+    }
     const id = edits.focused
     if (!id || !location.hash.startsWith('#/library/songs/edit/')) return
     linkedId = selectedId = id
@@ -467,9 +475,43 @@
 
   // Songs are always listed on the server; who sees lists and what's backed up is set in Remote › Profiles.
 
+  type Retry = { state: 'sending' | 'queued' | 'running' | 'failed' | 'stale' | 'done', text: string }
+  let retries = $state<Record<string, Retry>>({})
+  const retry = $derived(selected && retries[selected.id])
+  onMount(() => listen(['genius.progress', 'genius.done'], ev => {
+    const { id, stage, analysis_error, message, retrying } = ev.data as {
+      id: string, stage: string, analysis_error?: string, message?: string, retrying?: boolean
+    }
+    if (!retries[id] || retries[id].state === 'done') return
+    if (stage === 'failed' || analysis_error) {
+      retries[id] = { state: 'failed', text: analysis_error || message || 'Genius could not analyse this file.' }
+    } else if (stage === 'done' || (ev.topic === 'genius.done' && stage === 'deep')) {
+      retries[id] = { state: 'done', text: 'Analysis complete.' }
+    } else {
+      retries[id] = { state: 'running', text: retrying ? 'Waiting to retry…' : stage === 'deep' ? 'Running deep analysis…' : 'Analysing song…' }
+    }
+  }))
+  $effect(() => {
+    if (!selected || !retry || retry.state === 'failed' || retry.state === 'stale') return
+    const id = selected.id
+    const complete = retry.state === 'done'
+    const timer = setTimeout(() => {
+      if (complete) delete retries[id]
+      else retries[id] = { state: 'stale', text: 'No recent update from Genius. The song may still be queued. Check Library → Analysis or try again.' }
+    }, complete ? 5000 : 60000)
+    return () => clearTimeout(timer)
+  })
   async function retryAnalysis(id: string) {
-    try { await call('genius', 'analyze', { ids: [id], priority: 'normal' }); say('Analysing it again in the background') }
-    catch (e) { say((e as Error).message) }
+    if (retries[id]?.state === 'sending') return
+    retries[id] = { state: 'sending', text: 'Requesting analysis…' }
+    try {
+      const reply = await call<{ queued?: number }>('genius', 'analyze', { ids: [id], priority: 'recent' })
+      if (retries[id]?.state === 'sending') {
+        retries[id] = { state: 'queued', text: reply?.queued ? 'Queued for analysis · ' + reply.queued.toLocaleString() + ' total in queue' : 'Analysis requested. Waiting for Genius…' }
+      }
+    } catch (e) {
+      if (retries[id]?.state === 'sending') retries[id] = { state: 'failed', text: (e as Error).message || 'Could not request analysis.' }
+    }
   }
 
   const soon = (label: string, engine: string, divider = false): MenuItem => ({ label, hint: `Comes with ${engine}`, divider, onselect: () => say(`${label} arrives with ${engine}.`) })
@@ -678,15 +720,20 @@
       <div class="names"><div class="big-title amp-display">{selected.title}</div><div class="artist">{subtitle(selected)}</div></div>
       <button class="amp-btn pp" aria-label={isCurrent(selected) && player.status === 'playing' ? 'Pause' : `Play ${selected.title}`} onclick={() => playPause(selected!)}>
         <Icon name={isCurrent(selected) && player.status === 'playing' ? 'pause' : 'play'} size={20} /></button>
-      <MenuButton label="Options for {selected.title}" title={selected.title} subtitle={subtitle(selected)}
-        swatch={art(selected)} items={() => songItems(selected)} size={44} />
+      {#if selected.id.startsWith('server:')}<MenuButton label="Options for {selected.title}" title={selected.title} subtitle={subtitle(selected)}
+        swatch={art(selected)} items={() => songItems(selected)} size={44} />{/if}
     </div>
-    {#if selected.analysis === 'failed'}
+    {#if !selected.id.startsWith('server:')}
+      {#key selected.id}<SongEditor row={selected} retry={()=>retryAnalysis(selected!.id)} more={()=>songItems(selected!)} />{/key}
+    {/if}
+    {#if retry && retry.state !== 'failed' && retry.state !== 'stale'}
+      <div class="retrybox" role="status">{retry.text}</div>
+    {:else if selected.analysis === 'failed' || retry?.state === 'failed' || retry?.state === 'stale'}
       {@const why = (selected as SongRow & { analysis_error?: string | null }).analysis_error}
       <div class="failbox" role="status">
-        <b>Analysis failed</b>
-        <span>{why ?? 'AMP Verse didn\'t record why. The next update says what went wrong.'}</span>
-        <button class="amp-btn small" onclick={() => retryAnalysis(selected!.id)}>Try again</button>
+        <b>{retry?.state === 'stale' ? 'Waiting for an update' : 'Analysis failed'}</b>
+        <span>{retry?.text || why || 'No reason was recorded for the previous attempt.'}</span>
+        {#if selected.id.startsWith('server:')}<button class="amp-btn small" onclick={() => retryAnalysis(selected!.id)}>Try again</button>{/if}
       </div>
     {/if}
     <div class="wave-box">
@@ -802,12 +849,13 @@
   .rowacts { display: inline-flex; align-items: center; gap: 4px; }
   .add { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--amp-border); background: none; color: var(--amp-text); font-size: 17px; line-height: 1; cursor: pointer; }
   .add:hover { border-color: var(--amp-accent); color: var(--amp-accent); }
-  aside { flex: 1 1 320px; max-width: 380px; background: var(--amp-panel); padding: 22px; display: flex; flex-direction: column; gap: 16px; }
+  aside { flex: 1 1 370px; max-width: 600px; min-width:0; background: var(--amp-panel); padding: 22px; display: flex; flex-direction: column; gap: 16px; }
   .head { display: flex; gap: 14px; align-items: center; }
   .big-art { width: 64px; height: 64px; border-radius: var(--amp-radius-md); flex: none; }
   .names { flex: 1; min-width: 0; }
   .names .artist { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .big-title { font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .retrybox { padding: 12px; border: 1px solid var(--amp-accent); border-radius: var(--amp-radius-md); }
   .failbox { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; border-radius: var(--amp-radius-md); background: color-mix(in srgb, var(--amp-danger, #e0473c) 12%, transparent); border: 1px solid color-mix(in srgb, var(--amp-danger, #e0473c) 40%, transparent); font-size: 13px; }
   .failbox b { color: var(--amp-danger, #e0473c); }
   .failbox span { color: var(--amp-text-soft); }

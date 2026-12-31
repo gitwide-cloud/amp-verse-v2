@@ -57,7 +57,7 @@
       if (op === 'add') term = ''
     } catch (e) { hitError = (e as Error).message }
   }
-  let tab: Tab = $state('link')
+  let tab: Tab = $state(location.hash === '#/downloader/wanted' ? 'wanted' : 'link')
   type Source = { name: string, audio_streams?: string[], synced?: boolean, removable?: boolean }
   let sources: Source[] = $state([])
   const providers = $derived(sources.map(s => s.name))
@@ -195,7 +195,7 @@
       else if (!sources.some(s => s.synced)) syncMessage = 'No sources synced. Check that Downloader is enabled and up to date on both devices.'
     } catch (e) {
       syncMessage = e instanceof EngineError && e.code === 'denied'
-        ? 'Check your server pairing and music access in Remote.'
+        ? 'Source sync was denied. Check for updates to AMP Verse and Downloader, then check music access in Remote.'
         : e instanceof EngineError ? e.message : 'Could not refresh sources. Check your server connection.'
     } finally { refreshing = false }
   }

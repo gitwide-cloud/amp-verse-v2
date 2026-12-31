@@ -188,10 +188,16 @@ async fn edit_play_and_learn() {
         );
         assert!(matches!(q.origin, Origin::Engine { .. }));
     }
-    call(&c, "play", json!({"id":id,"shuffle":false})).await;
+    call(
+        &c,
+        "play",
+        json!({"id":id,"shuffle":false,"mood_skips":[ids[1]]}),
+    )
+    .await;
     {
         let calls = core.calls.lock().unwrap();
         assert_eq!(calls[calls.len() - 2].params["shuffle"], false);
+        assert_eq!(calls[calls.len() - 2].params["mood_skips"], json!([ids[1]]));
     }
     assert_eq!(
         call(&c, "get", key.clone()).await["options"]["shuffle"],
@@ -253,6 +259,21 @@ async fn v1_smart_reads_and_preview() {
     assert_eq!(
         call(&c, "get", station.clone()).await["station"]["kind"],
         "mood"
+    );
+    call(&c, "dislike", json!({"id":station["id"],"song":"song1"})).await;
+    assert_eq!(
+        call(&c, "get", station.clone()).await["station"]["excluded"],
+        json!(["song1"])
+    );
+    call(
+        &c,
+        "update_smart",
+        json!({"id":station["id"],"name":"Night","filters":[],"station":config}),
+    )
+    .await;
+    assert_eq!(
+        call(&c, "get", station.clone()).await["station"]["excluded"],
+        json!(["song1"])
     );
     call(&c, "delete", station).await;
     let similar = json!({"name":"Song Station","filters":[],"reuse":true,
@@ -356,7 +377,12 @@ async fn server_only_playlist_without_local_folders_can_play_after_restart() {
             json!([song, other, song])
         );
     }
-    call(&ctx, "remove", json!({"id":id,"positions":[1,2]})).await;
+    call(&ctx, "dislike", json!({"id":id,"song":other})).await;
+    assert_eq!(
+        call(&ctx, "get", json!({"id":id})).await["song_ids"],
+        json!([song, song])
+    );
+    call(&ctx, "remove", json!({"id":id,"positions":[1]})).await;
     assert_eq!(
         call(&ctx, "get", json!({"id":id})).await["song_ids"],
         json!([song])
@@ -450,6 +476,12 @@ async fn mixed_playlists_keep_server_order_and_local_path_identity() {
             .len(),
         1
     );
+    call(&ctx, "dislike", json!({"id":id,"song":local})).await;
+    assert_eq!(
+        call(&ctx, "get", json!({"id":id})).await["song_ids"],
+        json!([song])
+    );
+    assert!(root.join("a.wav").exists() && root.join("b.wav").exists());
 }
 
 #[tokio::test]

@@ -1,8 +1,11 @@
+import { mirrorMoods, type Mood } from './moods'
 export type Visibility = 'public' | 'unlisted' | 'private'
 export type Rating = 'all' | 'teen' | 'explicit' | 'adult'
 export interface Device { id: string, name: string, kind?: string, last_seen?: number, this?: boolean }
 interface Avatar { kind: 'letter' | 'emoji' | 'image', emoji?: string, url?: string }
 export interface Profile {
+  moods?: Mood[]
+  mood_revision?: number
   id: string, uin?: string, uin_generated?: boolean, name: string, color?: string, avatar?: Avatar, visibility: Visibility, devices: Device[],
   super_admin?: boolean, can_install_owner?: boolean, can_promote?: boolean,
   me?: boolean, role?: 'admin' | 'user', child?: boolean, parents?: string[], max_rating?: Rating,
@@ -114,6 +117,7 @@ export function resetProfiles() {
   revision++
   pending = undefined
   rows = undefined
+  mirrorMoods([])
   checked = 0
   profilePanel.expanded = false
   profilePanel.selected = ''
@@ -134,6 +138,7 @@ export function refreshProfiles(force = false): Promise<void> {
         const owner = (list?: Profile[]) => list?.find(p => p.me || p.this_device)?.id
         if (owner(rows) !== owner(next)) clearPreview()
         rows = next
+        mirrorMoods(next)
         roster.set({ rows })
       }
       checked = Date.now()
@@ -143,6 +148,7 @@ export function refreshProfiles(force = false): Promise<void> {
       if (missing || (e instanceof EngineError && e.code === 'denied')) {
         if (rows) clearPreview()
         rows = undefined
+        mirrorMoods([])
       }
       roster.set({ rows, missing, error: e instanceof Error ? e.message : 'Server unavailable.' })
     } finally {

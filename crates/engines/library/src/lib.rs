@@ -914,6 +914,7 @@ impl LibraryEngine {
                 ctx.settings().set(settings)?;
                 Ok(Value::Null)
             }
+            "station_genres" => Ok(json!(self.station_genres(limits))),
             "folders" => Ok(json!(self.folders.values().collect::<Vec<_>>())),
             "folder_visibility" => Ok(json!(FolderVisibilities {
                 folders: self
@@ -1734,6 +1735,7 @@ impl Engine for LibraryEngine {
                 "add_folder",
                 "remove_folder",
                 "folders",
+                "station_genres",
                 "folder_visibility",
                 "match",
                 "ids_for_paths",

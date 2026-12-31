@@ -40,6 +40,7 @@ pub enum Field {
     CueOut,
     StemCount,
     Artist,
+    Genre,
     Album,
     Year,
     Rating,
@@ -90,6 +91,7 @@ impl Field {
         Self::CueOut,
         Self::StemCount,
         Self::Artist,
+        Self::Genre,
         Self::Album,
         Self::Year,
         Self::Rating,
@@ -134,6 +136,7 @@ impl Field {
             Self::CueOut => "Cue-out (seconds)",
             Self::StemCount => "Recorded stem count",
             Self::Artist => "Artist",
+            Self::Genre => "Genre",
             Self::Album => "Album",
             Self::Year => "Year tag",
             Self::Rating => "Rating",
@@ -153,6 +156,7 @@ impl Field {
             | Self::SectionName
             | Self::Engine
             | Self::Artist
+            | Self::Genre
             | Self::Album
             | Self::Year => Kind::Text,
             Self::Clean
@@ -250,8 +254,11 @@ impl Filter {
             } => {
                 let values = texts(*field, p);
                 let terms: Vec<_> = terms
-                    .split(';')
-                    .map(|s| s.trim().to_lowercase())
+                    .split(|c| c == ';' || (*field == Field::Genre && c == ','))
+                    .map(|s| match field {
+                        Field::Genre => crate::genres::canonical(s),
+                        _ => s.trim().to_lowercase(),
+                    })
                     .filter(|s| !s.is_empty())
                     .collect();
                 values.iter().any(|v| {
@@ -365,6 +372,7 @@ fn strings(value: Option<&serde_json::Value>) -> Vec<String> {
 pub fn texts(field: Field, p: &Preparation) -> Vec<String> {
     match field {
         Field::Holiday | Field::Season => seasonal::values(field, p),
+        Field::Genre => crate::genres::values(p),
         Field::Key => p.key.iter().cloned().collect(),
         Field::Camelot => p.harmonic_key.iter().cloned().collect(),
         Field::Engine => p.analysis.iter().map(|a| a.engine.clone()).collect(),
@@ -446,6 +454,21 @@ mod tests {
         t.preparation
             .extensions
             .insert("energy".into(), serde_json::json!(0.7));
+        let genre = Filter::Text {
+            field: Field::Genre,
+            terms: "Rock, Hip Hop".into(),
+            exact: true,
+        };
+        assert!(genre.validate().is_ok());
+        assert!(!genre.matches(&t));
+        t.preparation
+            .extensions
+            .insert("embedded_genres".into(), serde_json::json!(["hip-hop"]));
+        assert!(genre.matches(&t));
+        t.preparation
+            .extensions
+            .insert("genre".into(), serde_json::json!("Jazz"));
+        assert!(!genre.matches(&t));
         let filters = [
             Filter::Number {
                 field: Field::Bpm,

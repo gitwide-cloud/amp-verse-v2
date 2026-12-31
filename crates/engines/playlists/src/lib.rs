@@ -256,6 +256,7 @@ async fn indexed(
     } else {
         None
     };
+    let mood_skips = params["mood_skips"].clone();
     let station_roots = roots.clone();
     let (mut playlist, mut filters, query, manual_total) =
         tokio::task::spawn_blocking(move || -> Result<_> {
@@ -378,7 +379,7 @@ async fn indexed(
     }
     if station
         .as_ref()
-        .is_some_and(|s| s["start"]["type"] == "Shuffle")
+        .is_some_and(|s| s["start"]["type"] == "Shuffle" && !s["radio"].is_object())
         && song_ids.len() > 1
     {
         let offset = std::time::SystemTime::now()
@@ -393,7 +394,7 @@ async fn indexed(
         ctx,
         "player",
         "set_queue",
-        json!({"ids":song_ids,"start":0,"list_id":playlist.id,"smart":playlist.smart,"shuffle":shuffle,"repeat":options.repeat}),
+        mood_queue(json!({"ids":song_ids,"start":0,"list_id":playlist.id,"smart":playlist.smart,"shuffle":shuffle,"repeat":options.repeat}), &mood_skips),
     )
     .await?;
     ask(ctx, "player", "play", json!({"queue_index":0})).await?;
@@ -428,6 +429,7 @@ async fn indexed_paths(
     params: &Value,
 ) -> Result<HashMap<String, PathBuf>> {
     let ids = match method {
+        "dislike" => vec![params["song"].as_str().ok_or_else(bad)?.to_owned()],
         "add" => parse::<Add>(params.clone())?.song_ids,
         "replace_song" => vec![parse::<ReplaceSong>(params.clone())?.song_id],
         _ => return Ok(HashMap::new()),
@@ -478,6 +480,17 @@ fn edit(
                 })
                 .collect::<Result<Vec<_>>>()?;
             tracks.splice(range, add);
+        }
+        "dislike" => {
+            let song = params["song"].as_str().ok_or_else(bad)?;
+            let before = tracks.len();
+            tracks.retain(|entry| match entry {
+                Member::Reference(id) => id != song,
+                Member::Local(path) => paths.get(song) != Some(&root.music.join(path)),
+            });
+            if before == tracks.len() {
+                return Err(missing());
+            }
         }
         "remove" => {
             let Remove { mut positions, .. } = parse(params)?;
@@ -711,7 +724,7 @@ fn run(
                 return reply(Saved { id });
             }
         }
-        "delete" | "rename" | "update_smart" if smart => {
+        "delete" | "rename" | "update_smart" | "dislike" if smart => {
             // Demo can be the first write to Android's private playlist directory.
             root.prepare()?;
             let mut s = settings(root)?;
@@ -722,6 +735,20 @@ fn run(
                 .ok_or_else(missing)?;
             if method == "delete" {
                 s.playlists.remove(i);
+            } else if method == "dislike" {
+                let song = params["song"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 512)
+                    .ok_or_else(bad)?;
+                let station = s.playlists[i].station.as_mut().ok_or_else(bad)?;
+                if station["excluded"].is_null() {
+                    station["excluded"] = json!([]);
+                }
+                let excluded = station["excluded"].as_array_mut().ok_or_else(bad)?;
+                if !excluded.iter().any(|id| id == song) {
+                    excluded.push(json!(song));
+                }
+                station::validate(station)?;
             } else if method == "update_smart" {
                 let config = station::validate(&params["station"])?;
                 let args: CreateSmart = parse(params)?;
@@ -729,8 +756,16 @@ fn run(
                 let old = &mut s.playlists[i];
                 old.name = edited.name;
                 old.filters = edited.filters;
-                if config.is_some() {
-                    old.station = config;
+                if let Some(mut config) = config {
+                    if config.get("radio").is_none()
+                        && let Some(r) = old.station.as_ref().and_then(|s| s.get("radio"))
+                    {
+                        config["radio"] = r.clone();
+                    }
+                    if let Some(ids) = old.station.as_ref().and_then(|s| s.get("excluded")) {
+                        config["excluded"] = ids.clone();
+                    }
+                    old.station = station::validate(&config)?;
                 }
                 s.version = s.version.max(s.required_version());
             } else {
@@ -749,6 +784,13 @@ fn run(
     }
     Ok(Action::Changed(id))
 }
+fn mood_queue(mut queue: Value, skips: &Value) -> Value {
+    if skips.as_array().is_some_and(|v| !v.is_empty()) {
+        queue["mood_skips"] = skips.clone();
+    }
+    queue
+}
+
 async fn ask(ctx: &Ctx, engine: &str, method: &str, params: Value) -> Result<Value> {
     match ctx.ask(engine, method, params).await {
         Outcome::Ok(v) => Ok(v),
@@ -899,6 +941,16 @@ async fn dispatch(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Valu
 }
 
 async fn dispatch_inner(engine: Playlists, mut req: Request, ctx: &Ctx) -> Result<Value> {
+    if req.method == "dislike"
+        && (!matches!(req.origin, Origin::LocalUi)
+            || req.params["profile_edit"] == true
+            || !req.params["as_profile"].is_null())
+    {
+        return Err(ApiError::new(
+            ErrorCode::Denied,
+            "Only your own lists can be edited here.",
+        ));
+    }
     if matches!(req.origin, Origin::LocalUi)
         && req.params["profile_edit"] == true
         && matches!(
@@ -1049,7 +1101,13 @@ async fn dispatch_inner(engine: Playlists, mut req: Request, ctx: &Ctx) -> Resul
         req.params["_selected_station"] = current["song_ids"].take();
     }
     let station_roots = roots.clone();
-    let paths = indexed_paths(ctx, &req.method, &req.params).await?;
+    let paths = if req.method == "dislike"
+        && resolve(&roots, req.params["id"].as_str().ok_or_else(bad)?)?.1
+    {
+        HashMap::new()
+    } else {
+        indexed_paths(ctx, &req.method, &req.params).await?
+    };
     let action = tokio::task::spawn_blocking(move || run(&req.method, req.params, roots, paths))
         .await
         .map_err(|_| failed())??;
@@ -1105,6 +1163,7 @@ impl Engine for Playlists {
                 "delete",
                 "add",
                 "replace_song",
+                "dislike",
                 "remove",
                 "move",
                 "create_smart",

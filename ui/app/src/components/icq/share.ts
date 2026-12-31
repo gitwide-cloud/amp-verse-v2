@@ -1,4 +1,4 @@
-export type Share = { kind: 'book' | 'note' | 'list', title: string, id: string, text?: string, owner?: string }
+export type Share = { kind: 'book' | 'note' | 'list', title: string, id: string, text?: string, owner?: string, radio?:import('../../lib/radio.svelte').Radio }
 const prefix = 'AMP-SHARE:1:'
 export const encodeShare = (s: Share) => prefix + JSON.stringify(s)
 

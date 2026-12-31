@@ -58,16 +58,26 @@ fn transition_filter_closes_the_outgoing_deck_and_resets_after_the_blend() {
     m.decks[1].load(tone(1));
     m.decks[0].playing = true;
     m.cross = -1.;
-    m.schedule(Transition {
-        deck: Deck::B,
-        at_seconds: 0.,
-        duration: 0.5,
-        cue_seconds: 0.,
-        filter: wire::TransitionFilter::Sweep,
-    })
+    m.schedule(
+        Transition {
+            deck: Deck::B,
+            at_seconds: 0.,
+            duration: 0.5,
+            cue_seconds: 0.,
+            filter: wire::TransitionFilter::Sweep,
+        },
+        "",
+    )
     .unwrap();
     let mut out = vec![0.; 2 * 12000];
     m.render(&mut out);
+    assert!(
+        out[22000..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|p| p[0].abs() < 0.21)
+    );
     // Halfway: the outgoing deck is high-passed, the incoming one still low-passed.
     assert!(m.decks[0].high_pass && m.decks[0].hz > 200.);
     assert!(!m.decks[1].high_pass && m.decks[1].hz < 20000.);
@@ -86,13 +96,16 @@ fn transition_hits_planned_downbeat_even_across_callback_boundaries() {
     m.decks[1].load(tone(1));
     m.decks[0].playing = true;
     m.cross = -1.;
-    m.schedule(Transition {
-        deck: Deck::B,
-        at_seconds: 1.,
-        duration: 0.25,
-        cue_seconds: 0.5,
-        filter: Default::default(),
-    })
+    m.schedule(
+        Transition {
+            deck: Deck::B,
+            at_seconds: 1.,
+            duration: 0.25,
+            cue_seconds: 0.5,
+            filter: Default::default(),
+        },
+        "",
+    )
     .unwrap();
     assert!(m.state().scheduled);
     let mut out = vec![0.; 2 * 72000];
@@ -120,13 +133,16 @@ fn short_incoming_track_survives_an_overlong_fade_at_double_speed() {
     m.decks[0].playing = true;
     m.decks[1].rate = 2.;
     m.cross = -1.;
-    m.schedule(Transition {
-        deck: Deck::B,
-        at_seconds: 0.,
-        duration: 2.,
-        cue_seconds: 1.,
-        filter: Default::default(),
-    })
+    m.schedule(
+        Transition {
+            deck: Deck::B,
+            at_seconds: 0.,
+            duration: 2.,
+            cue_seconds: 1.,
+            filter: Default::default(),
+        },
+        "",
+    )
     .unwrap();
     let mut out = vec![0.; 2 * 12000];
     m.render(&mut out);
@@ -955,4 +971,155 @@ async fn lab_bass_only_uses_local_prepared_set() {
             .iter()
             .all(|r| r.method == "song")
     );
+}
+
+#[test]
+fn prepared_blends_duck_only_during_overlap_and_require_both_stems() {
+    for (blend, both, outgoing, incoming) in [
+        ("festival", true, false, false),
+        ("mashup", true, true, false),
+        ("steady", true, true, true),
+        ("festival", false, true, true),
+    ] {
+        let mut m = Mixer::default();
+        for i in 0..2 {
+            let mut audio = tone(i);
+            if both || i == 0 {
+                audio.parts = Some(mixer::Parts {
+                    vocals: Some(audio.samples.clone()),
+                    drums: None,
+                    bass: None,
+                    three: false,
+                    gains: [1.; 4],
+                });
+            }
+            m.decks[i].load(audio);
+        }
+        m.decks[0].playing = true;
+        m.schedule(
+            Transition {
+                deck: Deck::B,
+                at_seconds: 0.,
+                duration: 0.5,
+                cue_seconds: 0.,
+                filter: TransitionFilter::Off,
+            },
+            blend,
+        )
+        .unwrap();
+        let mut buf = vec![0.; 24000];
+        m.render(&mut buf);
+        let present = |i| {
+            buf[22000..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .any(|p| f32::abs(p[i]) > 0.001)
+        };
+        assert_eq!(
+            (present(0), present(1)),
+            (outgoing, incoming),
+            "{blend} both={both}"
+        );
+        m.render(&mut buf);
+        assert!(!m.transitioning());
+        assert!(buf[22000..].iter().any(|x| x.abs() > 0.05));
+        for d in &m.decks {
+            if let Some(parts) = &d.audio.as_ref().unwrap().parts {
+                assert_eq!(parts.gains, [1.; 4]);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn auto_stems_optional_and_manual_dismissal_requires_matching_song() {
+    let file = amp_pcm::tone();
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
+    let mut dj = Dj::default();
+    dj.run(request(true, "set_auto", json!({"on":true})), &ctx)
+        .await
+        .unwrap();
+    for (path, ready) in [
+        (dir.path().join("missing.wav"), false),
+        (file.path().to_owned(), true),
+    ] {
+        core.replies.lock().unwrap().insert(
+            "library.song".into(),
+            Outcome::Ok(json!({"path":file.path(),"lab_stems":{"vocals":path}})),
+        );
+        dj.run(
+            request(
+                true,
+                "load",
+                json!({"deck":"a","song":"one","prepare_vocals":true}),
+            ),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            dj.mixer.lock().unwrap().decks[0]
+                .audio
+                .as_ref()
+                .unwrap()
+                .parts
+                .is_some(),
+            ready
+        );
+    }
+    let dismiss = |song: &str| {
+        request(
+            false,
+            "pause",
+            json!({"deck":"a","dismiss":true,"song":song}),
+        )
+    };
+    assert!(dj.run(dismiss("one"), &ctx).await.is_err());
+    dj.run(request(true, "set_auto", json!({"on":false})), &ctx)
+        .await
+        .unwrap();
+    assert!(dj.run(dismiss("stale"), &ctx).await.is_err());
+    dj.run(dismiss("one"), &ctx).await.unwrap();
+    assert!(dj.mixer.lock().unwrap().decks[0].audio.is_none());
+}
+
+#[test]
+fn opening_cue_uses_ready_audio_only() {
+    let mut voice = Voice::default();
+    voice.load(tone(0));
+    voice.start_at(0.5);
+    assert_eq!(voice.pos, RATE / 2.);
+    for late in [1.99, 2., -1., f64::NAN] {
+        voice.start_at(late);
+        assert_eq!(voice.pos, 0.);
+    }
+    voice.audio.as_mut().unwrap().cues = vec![(2, 0.5), (1, 0.25), (3, 1.5)];
+    voice.start_at(1.99);
+    assert_eq!(voice.pos, RATE / 2.);
+}
+
+#[test]
+fn shortened_incoming_track_falls_back_to_start_when_cue_is_gone() {
+    let mut m = Mixer::default();
+    m.decks[0].load(tone(0));
+    m.decks[1].load(tone(1));
+    m.decks[0].playing = true;
+    m.schedule(
+        Transition {
+            deck: Deck::B,
+            at_seconds: 0.,
+            duration: 0.1,
+            cue_seconds: 1.,
+            filter: TransitionFilter::Off,
+        },
+        "festival",
+    )
+    .unwrap();
+    m.decks[1].audio.as_mut().unwrap().samples = Arc::new(vec![0.; 4096]);
+    m.render(&mut [0.; 512]);
+    assert!(m.decks[1].playing);
+    assert_eq!(m.decks[1].pos, 256.);
 }

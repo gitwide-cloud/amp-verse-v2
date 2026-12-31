@@ -36,7 +36,7 @@ pub fn values(preparation: &Preparation) -> Vec<String> {
         .or_else(|| preparation.extensions.get("embedded_genres"));
     let mut genres = Vec::new();
     let mut add = |text: &str| {
-        for part in text.split([';', '/', '\0']) {
+        for part in text.split([',', ';', '/', '\0']) {
             let genre = canonical(part);
             if !genre.is_empty() && !genres.contains(&genre) {
                 genres.push(genre);

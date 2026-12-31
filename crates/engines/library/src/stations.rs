@@ -207,6 +207,27 @@ fn matches_remote(t: &CatalogTrack, rule: &data::show::SmartPlaylist) -> bool {
 }
 
 impl LibraryEngine {
+    pub(super) fn station_genres(
+        &self,
+        limits: Option<ratings::Limits>,
+    ) -> std::collections::BTreeSet<String> {
+        let mut genres = std::collections::BTreeSet::new();
+        for (i, t) in self.index.library.tracks.iter().enumerate() {
+            if self.index.permits(i, limits) {
+                genres.extend(data::genres::values(&t.preparation));
+            }
+        }
+        if !self.catalog_denied && limits.is_none() {
+            for (t, _) in self.paired.station_tracks() {
+                if let Some(value) = &t.genre {
+                    genres.extend(value.split([',', ';', '/']).map(data::genres::canonical));
+                }
+            }
+        }
+        genres.remove("");
+        genres
+    }
+
     pub(super) fn station_matches(
         &self,
         p: &Value,
@@ -331,6 +352,10 @@ impl LibraryEngine {
                 });
             }
         }
+        let excluded = ids(&station["excluded"]);
+        if !excluded.is_empty() {
+            rows.retain(|r| !excluded.contains(r.id));
+        }
         if kind == "sonic" && station["sort"].as_str().unwrap_or("Auto") == "Auto" {
             sonic_order(&mut rows, station, &recent, last);
         }
@@ -442,6 +467,9 @@ fn rank(
         }
         .then_with(|| a.id.cmp(b.id))
     });
+    if station["radio"].is_object() {
+        tune(rows, &station["radio"], recent, liked);
+    }
     if station["start"]["type"] == "Song"
         && let Some(id) = station["start"]["id"].as_str()
         && let Some(pos) = rows.iter().position(|r| r.id == id)
@@ -449,6 +477,98 @@ fn rank(
         rows[..=pos].rotate_right(1);
     }
     Ok(())
+}
+
+// Start with Genius order. Preferences only rank eligible tracks, never widen access.
+fn tune(rows: &mut [Row<'_>], r: &Value, recent: &HashSet<&str>, liked: &HashSet<&str>) {
+    let discovery = r["discovery"].as_f64().unwrap_or(50.) / 50. - 1.;
+    let target = r["energy"].as_f64().unwrap_or(5.);
+    let variety = match r["variety"].as_str() {
+        Some("wide") => 0.35,
+        Some("focused") => 1.8,
+        _ => 1.,
+    };
+    let seeds = r["seeds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(24)
+        .map(|s| {
+            (
+                s["type"].as_str().unwrap_or_default(),
+                s["value"].as_str().unwrap_or_default().to_lowercase(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let votes = r["feedback"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(128)
+        .filter_map(|v| Some((v["id"].as_str()?, v["like"].as_bool()?)))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut weights = vec![0.; rows.len()];
+    for (i, row) in rows.iter().enumerate() {
+        let known = recent.contains(row.id) || liked.contains(row.id);
+        let mut score = i as f64 / rows.len() as f64 + if known { discovery } else { 0. };
+        score += row.energy.map_or(0.5, |n| (n - target).abs() / 7.);
+        if mood(row, r["mood"].as_str().unwrap_or_default()) {
+            score -= 0.8;
+        }
+        if r["avoid"] == true && recent.contains(row.id) {
+            score += 10.;
+        }
+        if votes.get(row.id) == Some(&false) {
+            score += 20.;
+        }
+        let mut affinity = 0.0_f64;
+        for (kind, value) in &seeds {
+            let strength = match *kind {
+                "genre" if row.genre.contains(value) => 1.,
+                "artist" if row.artist.contains(value) => 1.,
+                "bpm" => value
+                    .parse::<f64>()
+                    .ok()
+                    .zip(row.bpm)
+                    .map_or(0., |(b, n)| (1. - (b - n).abs() / 25.).max(0.)),
+                "song" if row.id.eq_ignore_ascii_case(value) => 1.2,
+                _ => 0.,
+            };
+            affinity = affinity.max(strength);
+        }
+        weights[i] = score - 2. * variety * affinity;
+    }
+    for seed in rows.iter().filter(|s| {
+        votes.contains_key(s.id)
+            || seeds
+                .iter()
+                .any(|(k, v)| *k == "song" && s.id.eq_ignore_ascii_case(v))
+    }) {
+        let sign = if votes.get(seed.id) == Some(&false) {
+            1.
+        } else {
+            -1.
+        };
+        for (row, w) in rows.iter().zip(&mut weights) {
+            let sound = distance(row, seed).map_or(0., |n| 1. / (1. + 4. * n));
+            let artist = !seed.artist.is_empty() && seed.artist == row.artist;
+            let genre = !seed.genre.is_empty() && seed.genre == row.genre;
+            *w += sign
+                * variety
+                * (sound
+                    + if artist {
+                        0.7
+                    } else if genre {
+                        0.35
+                    } else {
+                        0.
+                    });
+        }
+    }
+    for (row, w) in rows.iter_mut().zip(weights) {
+        row.score = w;
+    }
+    rows.sort_by(|a, b| a.score.total_cmp(&b.score));
 }
 
 #[cfg(test)]
@@ -462,9 +582,28 @@ mod tests {
         }
     }
     #[test]
+    fn radio_feedback_and_repeat_control() {
+        let mut rows = [sample("a"), sample("b"), sample("c")];
+        rows[0].artist = "artist".into();
+        rows[2].artist = "artist".into();
+        let mut r = json!({"feedback":[{"id":"c","like":true}]});
+        tune(&mut rows, &r, &HashSet::new(), &HashSet::new());
+        assert_eq!(rows[1].id, "c");
+        r["avoid"] = json!(true);
+        r["feedback"][0]["like"] = json!(false);
+        tune(&mut rows, &r, &HashSet::from(["a"]), &HashSet::new());
+        assert_eq!(rows[0].id, "b");
+        assert_eq!(rows[2].id, "c");
+    }
+    #[test]
     fn sonic_station_follows_each_pick_after_source_and_filter_selection() {
         let track = |id: &str, sound: u8, rating: &str| {
-            parse(json!({"id":id,"title":id,"size":30,"energy":8,"rating":rating,"sonic":[sound,sound,sound,sound,sound,sound,sound,sound,sound,sound,sound,sound]})).unwrap()
+            let genre = match id {
+                "high" => "House",
+                "low" => "EDM",
+                _ => "Jazz",
+            };
+            parse(json!({"id":id,"title":id,"size":30,"genre":genre,"energy":8,"rating":rating,"sonic":[sound,sound,sound,sound,sound,sound,sound,sound,sound,sound,sound,sound]})).unwrap()
         };
         let mut engine = LibraryEngine {
             paired: paired::Paired::preview(
@@ -503,6 +642,23 @@ mod tests {
                 "server:test:legacy"
             ])
         );
+        assert_eq!(
+            engine.station_genres(None).into_iter().collect::<Vec<_>>(),
+            ["edm", "house", "jazz"]
+        );
+        let mut filtered = q.clone();
+        filtered["rule"]["filters"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "type":"Text","field":"Genre","terms":"House, EDM, Trance","exact":true
+            }));
+        assert_eq!(
+            play(&engine, &filtered),
+            json!(["server:test:high", "server:test:low"])
+        );
+        filtered["rule"]["station"]["excluded"] = json!(["server:test:high"]);
+        assert_eq!(play(&engine, &filtered), json!(["server:test:low"]));
         q["limit"] = json!(1);
         q["offset"] = json!(1);
         assert_eq!(play(&engine, &q), json!(["server:test:far"]));

@@ -39,6 +39,7 @@ class Likes {
     return this.loading ??= this.read().catch(() => { this.ready = false }).finally(() => { this.loading = null })
   }
 
+  get favorites() { return [...this.ids] }
   has(id: string) { return this.ids.has(id) }
 
   async toggle(id: string): Promise<boolean> {

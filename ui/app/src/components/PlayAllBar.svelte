@@ -20,7 +20,7 @@
 </script>
 
 <div class="pab" role="group" aria-label="Play {query.trim() ? 'these songs' : 'your library'}">
-  <button class="amp-btn primary" disabled={busy} onclick={() => go(false)}><Icon name="play" size={16} /> {query.trim() ? 'Play these' : 'Play all'}</button>
+  <button class="amp-btn primary" disabled={busy} onclick={() => go(player.shuffle)}><Icon name="play" size={16} /> {query.trim() ? 'Play these' : 'Play all'}</button>
   <button class="amp-btn" disabled={busy} onclick={() => go(true)}><Icon name="shuffle" size={16} /> Shuffle</button>
   <span class="grow"></span>
   <button class="mode" class:on={player.shuffle} aria-pressed={player.shuffle} aria-label="Shuffle {player.shuffle ? 'on' : 'off'}" title="Shuffle {player.shuffle ? 'on' : 'off'}"

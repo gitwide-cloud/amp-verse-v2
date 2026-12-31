@@ -202,6 +202,9 @@ pub struct DjAi {
     active: Option<Value>,
     incoming_data: Option<Value>,
     style: String,
+    mood_skips: std::collections::HashSet<String>,
+    editable_source: Option<String>,
+    current_request: bool,
     suspended: Option<String>,
     // A staged deck has no clock, transitions or queue actions until Start.
     prepared: Option<(Start, String)>,
@@ -227,6 +230,22 @@ impl Drop for DjAi {
     }
 }
 impl DjAi {
+    fn trick(&self) -> &str {
+        self.filter.as_deref().unwrap_or(match self.style.as_str() {
+            "hype" => "high_pass",
+            "chill" => "low_pass",
+            "festival" => "echo_out",
+            "mashup" => "sweep",
+            _ => "off",
+        })
+    }
+    fn skip_result(&self, params: &Value, request: bool) -> Value {
+        if params["dislike"] == true {
+            json!({"editable_source":self.editable_source.as_ref().filter(|_| !request && params["song"].is_string())})
+        } else {
+            Value::Null
+        }
+    }
     fn cancel_ahead(&mut self) {
         if let Some(task) = self.ahead.take() {
             task.abort();
@@ -389,6 +408,7 @@ impl DjAi {
             if loaded.playlist_id == p.playlist_id
                 && loaded.as_profile == p.as_profile
                 && loaded.source_type == p.source_type
+                && loaded.mood_skips == p.mood_skips
             {
                 self.check_prepared(ctx).await?;
                 self.style = p.energy_style;
@@ -431,6 +451,13 @@ impl DjAi {
                 list["station"]["start"]["type"] == "Shuffle",
             );
         }
+        let skipped: std::collections::HashSet<_> =
+            p.mood_skips.iter().flatten().cloned().collect();
+        if let Some(i) = songs.iter().position(|id| !skipped.contains(id))
+            && i > 0
+        {
+            songs.swap(0, i);
+        }
         let mut first = songs.pop_front().ok_or_else(|| {
             if list["playlist"]["kind"] == "smart" || list["playlist"]["smart"] == true {
                 ApiError::new(
@@ -448,6 +475,19 @@ impl DjAi {
         self.on_b = false;
         self.suspended = None;
         self.active = None;
+        self.current_request = false;
+        self.editable_source = (p.as_profile.is_none()
+            && !p.playlist_id.starts_with("circle:")
+            && list["read_only"] != true
+            && list["playlist"]["owner"].is_null()
+            && list["playlist"]["id"] == p.playlist_id
+            && matches!(
+                list["playlist"]["kind"].as_str(),
+                Some("playlist" | "smart") | None
+            )
+            && p.source_type.as_deref() != Some("crate"))
+        .then(|| p.playlist_id.clone());
+        self.mood_skips = skipped;
         self.opening = opening;
         self.scope = scope;
         let dir = ctx.data_dir();
@@ -474,7 +514,7 @@ impl DjAi {
         self.style.clone_from(&p.energy_style);
         let result = async {
             loop {
-                match dj(ctx, "load", json!({"deck":"a","song":first})).await {
+                match dj(ctx, "load", json!({"deck":"a","song":first,"prepare_vocals":matches!(self.style.as_str(),"festival"|"mashup")})).await {
                     Ok(_) => break,
                     Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Failed) => {
                         first = self.remaining.pop_front().ok_or(e)?;
@@ -507,7 +547,20 @@ impl DjAi {
     async fn play_loaded(&mut self, ctx: &Ctx, song: String) -> Result<Value> {
         self.current = Some(song);
         let result = async {
-            dj(ctx, "play", json!({"deck":"a"})).await?;
+            let mut play = json!({"deck":"a"});
+            if self.style == "festival"
+                && let Ok(row) = track(
+                    ctx,
+                    self.current.as_deref().ok_or_else(bad)?,
+                    self.cache.as_ref(),
+                    false,
+                )
+                .await
+                && let Some(cue) = planner::festival_opening(&row)
+            {
+                play["cue_seconds"] = json!(cue);
+            }
+            dj(ctx, "play", play).await?;
             if self.scope.is_some() {
                 self.build_intro(ctx).await?;
                 // Let the first deck play before the next load crosses the Android bridge.
@@ -615,7 +668,14 @@ impl DjAi {
         let (upcoming, requests, next) = loop {
             let mut upcoming = vec![];
             let mut requests = vec![];
-            for id in self.remaining.iter().take(intro::LOOKAHEAD) {
+            let skipped = |id: &&String| self.mood_skips.contains(*id);
+            for id in self
+                .remaining
+                .iter()
+                .filter(|id| !skipped(id))
+                .chain(self.remaining.iter().filter(skipped))
+                .take(intro::LOOKAHEAD)
+            {
                 if upcoming.is_empty() {
                     if let Ok(t) = track(ctx, id, self.cache.as_ref(), direct).await {
                         upcoming.push(t);
@@ -650,7 +710,14 @@ impl DjAi {
                         } else {
                             self.deck()
                         });
-                        item["handoff"] = item["decision"]["handoff"].clone();
+                        item["handoff"] = json!(match self.trick() {
+                            "sweep" => "Sweep",
+                            "low_pass" => "Low pass",
+                            "high_pass" => "High pass",
+                            "echo_out" => "Echo out",
+                            _ if item["safe_mode"] == true => "Safe fade",
+                            _ => "Fade",
+                        });
                         parse(item)
                     })
                     .collect::<Result<_>>()?;
@@ -660,7 +727,7 @@ impl DjAi {
                 }
                 if state[self.incoming()]["song"] != t.song
                     && let Err(error) =
-                        dj(ctx, "load", json!({"deck":self.incoming(),"song":t.song})).await
+                        dj(ctx, "load", json!({"deck":self.incoming(),"song":t.song,"prepare_vocals":matches!(self.style.as_str(),"festival"|"mashup")})).await
                 {
                     // One unusable playlist file must not stop a healthy playing deck.
                     // Preserve guest requests, permission failures and transient retries.
@@ -684,7 +751,7 @@ impl DjAi {
                     "transition",
                     json!({"deck":self.incoming(),"at_seconds":t.at_seconds,
                 "duration":t.duration,"cue_seconds":t.cue_seconds,
-                "filter":self.filter.as_deref().unwrap_or("off")}),
+                "filter":self.trick(),"blend":self.style}),
                 )
                 .await?;
             } else if state["scheduled"] == true {
@@ -788,6 +855,7 @@ impl DjAi {
             } else if let Some(i) = self.remaining.iter().position(|s| *s == done.song) {
                 self.remaining.remove(i);
             }
+            self.current_request = done.request.is_some();
             self.current = Some(done.song.clone());
             self.active = self.incoming_data.take();
             self.on_b = !self.on_b;
@@ -890,15 +958,24 @@ impl DjAi {
                 Ok(Value::Null)
             }
             "skip" => {
+                if let Some(song) = req.params.get("song") {
+                    self.check_session(ctx).await?;
+                    if self.manual
+                        || self.current.as_deref() != Some(song.as_str().ok_or_else(bad)?)
+                    {
+                        return Err(busy());
+                    }
+                }
                 if self.current.is_none() {
                     return Err(bad());
                 }
+                let result = self.skip_result(&req.params, self.current_request);
                 if self.next.is_empty() {
                     self.end(ctx).await?;
                 } else {
                     self.schedule(ctx, true).await?;
                 }
-                Ok(Value::Null)
+                Ok(result)
             }
             "plan" => {
                 if self.prepared.is_some() {
@@ -911,17 +988,26 @@ impl DjAi {
             "requests" => Ok(json!(self.queue.pending)),
             "set_filter" => {
                 let f = req.params["filter"].as_str().ok_or_else(bad)?;
-                if !matches!(f, "off" | "low_pass" | "high_pass" | "sweep" | "echo_out") {
+                if !matches!(
+                    f,
+                    "auto" | "off" | "low_pass" | "high_pass" | "sweep" | "echo_out"
+                ) {
                     return Err(bad());
                 }
-                self.filter = (f != "off").then(|| f.to_string());
-                // The next planned mix picks it up.
-                if self.current.is_some() && !self.manual {
-                    self.schedule(ctx, false).await?;
+                let prior = self.filter.take();
+                self.filter = (f != "auto").then(|| f.to_string());
+                if self.current.is_some()
+                    && !self.manual
+                    && let Err(e) = self.schedule(ctx, false).await
+                    && e.code != ErrorCode::Busy
+                {
+                    self.filter = prior;
+                    return Err(e);
                 }
+                self.announce(ctx);
                 Ok(json!({"filter":f}))
             }
-            "filter" => Ok(json!({"filter":self.filter.as_deref().unwrap_or("off")})),
+            "filter" => Ok(json!({"filter":self.filter.as_deref().unwrap_or("auto")})),
             "hold" => {
                 let on = req.params["on"].as_bool().ok_or_else(bad)?;
                 let previous = self.hold;
@@ -944,11 +1030,19 @@ impl DjAi {
                 if self.manual || self.current.is_none() || !valid_vibe(style) {
                     return Err(bad());
                 }
+                let old_skips = if let Some(ids) = req.params.get("mood_skips") {
+                    Some(std::mem::replace(&mut self.mood_skips, parse(ids.clone())?))
+                } else {
+                    None
+                };
                 let previous = std::mem::replace(&mut self.style, style.into());
                 if let Err(error) = self.schedule(ctx, false).await {
                     // An in-flight transition owns its decks. The next plan uses the new style.
                     if error.code != ErrorCode::Busy {
                         self.style = previous;
+                        if let Some(old) = old_skips {
+                            self.mood_skips = old;
+                        }
                         return Err(error);
                     }
                 }
@@ -986,7 +1080,7 @@ impl DjAi {
                         self.queue.save(ctx)?;
                         return Err(error);
                     }
-                    return Ok(Value::Null);
+                    return Ok(self.skip_result(&req.params, true));
                 }
                 let pos = self
                     .remaining
@@ -1009,7 +1103,7 @@ impl DjAi {
                     return Err(error);
                 }
                 self.announce(ctx);
-                Ok(Value::Null)
+                Ok(self.skip_result(&req.params, false))
             }
             m => self.queue_action(ctx, m, req.params).await,
         }

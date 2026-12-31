@@ -353,8 +353,8 @@ pub(super) async fn dispatch(
                 if songs.is_empty() {
                     return Err(missing());
                 }
-                let shuffle = parse::<Play>(p)?.shuffle.unwrap_or(options.shuffle);
-                ask(ctx,"player","set_queue",json!({"ids":songs,"start":0,"list_id":id,"smart":false,"shuffle":shuffle,"repeat":options.repeat})).await?;
+                let shuffle = parse::<Play>(p.clone())?.shuffle.unwrap_or(options.shuffle);
+                ask(ctx,"player","set_queue",mood_queue(json!({"ids":songs,"start":0,"list_id":id,"smart":false,"shuffle":shuffle,"repeat":options.repeat}), &p["mood_skips"])).await?;
                 ask(ctx, "player", "play", json!({"queue_index":0})).await?;
                 return Ok(json!(Members { song_ids: songs }));
             }
@@ -370,8 +370,8 @@ pub(super) async fn dispatch(
             if queue.is_empty() {
                 return Err(bad());
             }
-            let shuffle = parse::<Play>(p)?.shuffle.unwrap_or(options.shuffle);
-            ask(ctx,"player","set_queue",json!({"ids":queue,"start":0,"list_id":id,"smart":false,"shuffle":shuffle,"repeat":"off"})).await?;
+            let shuffle = parse::<Play>(p.clone())?.shuffle.unwrap_or(options.shuffle);
+            ask(ctx,"player","set_queue",mood_queue(json!({"ids":queue,"start":0,"list_id":id,"smart":false,"shuffle":shuffle,"repeat":"off"}), &p["mood_skips"])).await?;
             ask(ctx, "player", "play", json!({"queue_index":0})).await?;
             return Ok(json!(Members { song_ids: queue }));
         }

@@ -1,7 +1,8 @@
 use super::*;
 use axum::{
     Json, Router,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
+    response::{Html, IntoResponse},
     routing::{get, post},
 };
 use sha2::{Digest, Sha256};
@@ -112,10 +113,17 @@ impl Web {
             )
             .route(
                 &prefix,
-                get(move || {
+                get(move |headers: HeaderMap| {
                     let c = poll.clone();
                     let k = pid.clone();
                     async move {
+                        if headers
+                            .get("accept")
+                            .and_then(|h| h.to_str().ok())
+                            .is_some_and(|v| v.contains("text/html"))
+                        {
+                            return Ok(Html(include_str!("guest.html")).into_response());
+                        }
                         match c
                             .ask(
                                 "remote",
@@ -124,7 +132,7 @@ impl Web {
                             )
                             .await
                         {
-                            Outcome::Ok(v) => Ok(Json(v)),
+                            Outcome::Ok(v) => Ok(Json(v).into_response()),
                             _ => Err(StatusCode::FORBIDDEN),
                         }
                     }
@@ -219,8 +227,38 @@ async fn guest_command_responses_are_not_cacheable() {
     let core = std::sync::Arc::new(FakeCore::default());
     let ctx = core.ctx("remote".parse().unwrap(), dir.path().into());
     let web = Web::start(ctx).await.unwrap();
-    let url = format!("{}/command", web.link.url);
+    let page = web.link.url.clone();
+    core.replies.lock().unwrap().insert(
+        "remote.guest_command".into(),
+        Outcome::Ok(json!({"request":true})),
+    );
+    let url = format!("{page}/command");
     tokio::task::spawn_blocking(move || {
+        let mut html = ureq::get(&page)
+            .header("accept", "text/html,application/xhtml+xml")
+            .call()
+            .unwrap();
+        assert_eq!(html.headers()["cache-control"], "no-store");
+        assert!(
+            html.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
+        assert!(
+            html.body_mut()
+                .read_to_string()
+                .unwrap()
+                .contains("Request a song")
+        );
+        let mut poll = ureq::get(&page)
+            .header("accept", "application/json")
+            .call()
+            .unwrap();
+        assert_eq!(
+            poll.body_mut().read_to_string().unwrap(),
+            r#"{"request":true}"#
+        );
         let response = ureq::post(url)
             .config()
             .http_status_as_error(false)

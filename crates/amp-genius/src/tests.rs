@@ -1060,3 +1060,73 @@ async fn sonic_goes_to_the_database_and_library_then_survives_deep_analysis() {
                 && r.params["fields"]["sonic"]["value"] == json!(descriptor))
     );
 }
+
+#[tokio::test]
+async fn editor_preserves_original_across_retries_and_repeated_edits() {
+    let (_dir, _core, c) = fixture();
+    let mut g = Genius::new(Role::Server);
+    g.start(c.clone()).await.unwrap();
+    g.merge(&c, "track", "deep", json!({"bpm":120}))
+        .await
+        .unwrap();
+    for bpm in [125, 130] {
+        g.dispatch(
+            req("edit_analysis", json!({"id":"track","changes":{"bpm":bpm}})),
+            &c,
+        )
+        .await
+        .unwrap();
+    }
+    g.merge(&c, "track", "deep", json!({"bpm":115}))
+        .await
+        .unwrap();
+    assert_eq!(g.db().unwrap().read("track").unwrap()["bpm"]["value"], 130);
+    let fields = g
+        .dispatch(
+            req("edit_analysis", json!({"id":"track","restore":true})),
+            &c,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fields["bpm"]["value"], 120);
+    assert!(
+        g.dispatch(
+            req(
+                "edit_analysis",
+                json!({"id":"track","changes":{"energy":100}})
+            ),
+            &c
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn center_reorders_and_pauses_without_losing_jobs() {
+    let (_dir, _core, c) = fixture();
+    let mut g = Genius::new(Role::Desktop);
+    g.start(c.clone()).await.unwrap();
+    g.enqueue(vec!["a".into(), "b".into()], Priority::Normal)
+        .unwrap();
+    for (action, id) in [("pause", ""), ("next", "b")] {
+        g.dispatch(req("analysis_center", json!({"action":action,"id":id})), &c)
+            .await
+            .unwrap();
+    }
+    g.schedule(&c);
+    assert!(g.task.is_none());
+    assert_eq!(g.jobs[0].id, "b");
+    g.dispatch(
+        req("analysis_center", json!({"action":"remove","id":"b"})),
+        &c,
+    )
+    .await
+    .unwrap();
+    g.dispatch(req("analysis_center", json!({"action":"resume"})), &c)
+        .await
+        .unwrap();
+    assert!(!g.paused);
+    assert_eq!(g.jobs.len(), 1);
+    assert_eq!(g.jobs[0].id, "a");
+}

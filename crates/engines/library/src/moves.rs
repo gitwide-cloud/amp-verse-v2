@@ -755,15 +755,32 @@ impl LibraryEngine {
         let mut retry = !undo && record.try_exists().map_err(|_| failed())?;
         let indexed_target =
             (retry || interrupted) && loc.root == e.destination && loc.relative == e.to;
-        if !self.index.privacy.keeps_audience(loc, &e.destination)
-            || (!indexed_target && (loc.root != e.root || loc.relative != e.from))
-            || !self.folders.contains_key(&e.root)
-            || loc.root != loc.folder
-            || !self.folders.contains_key(&e.destination)
-            || self.book_roots.contains(&e.destination)
-            || self.scans.running()
+        // Windows scans use verbatim paths. Keep the configured folder key for privacy and undo.
+        let same_folder = e.root == e.destination
+            && e.root == loc.root
+            && browse::display(&loc.folder) == browse::display(&loc.root);
+        let folder = if same_folder {
+            &loc.folder
+        } else {
+            &e.destination
+        };
+        let reason = if self.scans.running() {
+            "Library scan in progress. Try again when it finishes."
+        } else if !indexed_target && (loc.root != e.root || loc.relative != e.from) {
+            "The file location changed. Reopen the song and try again."
+        } else if !self.folders.contains_key(folder)
+            || (!same_folder && (loc.root != loc.folder || !self.folders.contains_key(&e.root)))
         {
-            return Ok(json!({"skipped":true,"reason":"Unavailable, private or scanning."}));
+            "The file is outside the configured music folders. Check Library folders."
+        } else if self.book_roots.contains(folder) || self.book_roots.contains(&e.destination) {
+            "This folder is managed by Bookshelf."
+        } else if !self.index.privacy.keeps_audience(loc, folder) {
+            "The file is private or the destination has different sharing settings."
+        } else {
+            ""
+        };
+        if !reason.is_empty() {
+            return Ok(json!({"skipped":true,"reason":reason}));
         }
         if interrupted && !retry {
             if !inactive(c, &e.id, &e.destination.join(&e.to)).await? {
@@ -814,7 +831,9 @@ impl LibraryEngine {
         self.overrides.overlay(&e.id, track);
         let path = e.destination.join(&e.to);
         let loc = &mut self.index.locations[i];
-        loc.folder = e.destination.clone();
+        if !same_folder {
+            loc.folder = e.destination.clone();
+        }
         loc.root = e.destination;
         loc.relative = e.to;
         loc.modified = path.metadata().ok().and_then(|m| m.modified().ok());
@@ -896,7 +915,9 @@ impl LibraryEngine {
         if result["moved"] != true {
             return Err(ApiError::new(
                 ErrorCode::Busy,
-                "Cannot rename this song right now. Check playback and folder access.",
+                result["reason"]
+                    .as_str()
+                    .unwrap_or("The file could not be renamed."),
             ));
         }
         Ok(Some(plan.job))

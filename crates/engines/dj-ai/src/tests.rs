@@ -48,6 +48,90 @@ fn setup() -> (tempfile::TempDir, Arc<FakeCore>, Ctx) {
     (dir, core, ctx)
 }
 #[tokio::test]
+async fn live_tricks_and_personal_mood_reach_the_mixer() {
+    let (_dir, core, ctx) = setup();
+    let mut ai = DjAi::default();
+    ai.run(&ctx, start()).await.unwrap();
+    for (style, filter) in [
+        ("festival", "echo_out"),
+        ("hype", "high_pass"),
+        ("steady", "off"),
+        ("basic", "off"),
+        ("mashup", "sweep"),
+        ("chill", "low_pass"),
+    ] {
+        ai.run(
+            &ctx,
+            request(
+                "set_vibe",
+                json!({"energy_style":style,"mood_skips":["b1"]}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ai.next[0].song, "a2");
+        let calls = core.calls.lock().unwrap();
+        let t = calls
+            .iter()
+            .rev()
+            .find(|r| r.method == "transition")
+            .unwrap();
+        assert_eq!(t.params["filter"], filter);
+        assert_eq!(t.params["blend"], style);
+    }
+    ai.run(&ctx, request("set_filter", json!({"filter":"off"})))
+        .await
+        .unwrap();
+    assert_eq!(ai.trick(), "off");
+    ai.run(&ctx, request("set_filter", json!({"filter":"auto"})))
+        .await
+        .unwrap();
+    assert_eq!(ai.trick(), "low_pass");
+}
+#[tokio::test]
+async fn festival_start_uses_first_unskipped_drop_and_protects_shared_sources() {
+    let (_dir, core, ctx) = setup();
+    reply(
+        &core,
+        "playlists.get",
+        json!({"playlist":{"id":"party","kind":"playlist"},"song_ids":["bad","a1","b1","c1"]}),
+    );
+    reply(
+        &core,
+        "library.song",
+        json!({"preparation":{"bpm":120.,"duration":120.},"dj_pads":[[3,44.,"drop","Drop"]]}),
+    );
+    let mut ai = DjAi::default();
+    for (owner, expected) in [(Value::Null, json!("party")), (json!("other"), Value::Null)] {
+        let mut r = start();
+        r.params["energy_style"] = json!("festival");
+        r.params["as_profile"] = owner;
+        r.params["mood_skips"] = json!(["bad"]);
+        ai.run(&ctx, r).await.unwrap();
+        assert_eq!(ai.current.as_deref(), Some("a1"));
+        assert_eq!(
+            core.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|r| r.method == "play")
+                .unwrap()
+                .params["cue_seconds"],
+            42.
+        );
+        let result = ai
+            .run(
+                &ctx,
+                request("skip_next", json!({"song":"b1","index":0,"dislike":true})),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["editable_source"], expected);
+        ai.run(&ctx, request("stop", json!({}))).await.unwrap();
+    }
+}
+#[tokio::test]
 async fn live_vibe_preserves_song_and_queue() {
     let (_dir, core, ctx) = setup();
     let mut ai = DjAi::default();
@@ -75,6 +159,11 @@ async fn busy_hold_preserves_plan_and_skip_follows_the_planned_song() {
     let mut ai = DjAi::default();
     ai.run(&ctx, start()).await.unwrap();
     let planned = ai.next[0].song.clone();
+    assert!(
+        ai.run(&ctx, request("skip", json!({"song":"stale-deck"})))
+            .await
+            .is_err()
+    );
     ai.remaining.push_front("other".to_string());
     let prior = ai.remaining.clone();
     reply(

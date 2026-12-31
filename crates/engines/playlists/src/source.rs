@@ -385,7 +385,7 @@ pub(super) fn wanted(ctx: &Ctx) -> Result<Value> {
                 }
                 let label = row["label"].as_str().ok_or_else(failed)?;
                 let (artist, title) = label.split_once(" - ").unwrap_or(("", label));
-                items.push(json!({"id":format!("{id}:{position}"),"artist":artist,"title":title,"playlist":receipt["title"],"replaces":"","search":label,"step":"find","progress":null,"link":null}));
+                items.push(json!({"id":format!("{id}:{position}"),"key":row["key"],"artist":artist,"title":title,"playlist":receipt["title"],"replaces":"","search":label,"step":"find","progress":null,"link":null}));
                 if items.len() >= 500 {
                     return Ok(Value::Array(items));
                 }

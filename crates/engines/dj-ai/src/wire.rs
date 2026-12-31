@@ -6,6 +6,8 @@ pub struct Start {
     pub playlist_id: String,
     pub energy_style: String,
     #[ts(optional)]
+    pub mood_skips: Option<Vec<String>>,
+    #[ts(optional)]
     pub source_type: Option<String>,
     #[ts(optional)]
     pub as_profile: Option<String>,

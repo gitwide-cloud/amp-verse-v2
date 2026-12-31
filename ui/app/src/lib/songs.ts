@@ -3,7 +3,7 @@ import { SvelteMap } from 'svelte/reactivity'
 import { call } from './engine'
 import type { SongRow } from '@amp/api/library'
 
-export type SongLabel = Pick<SongRow, 'id' | 'title' | 'artist'>
+export type SongLabel = Pick<SongRow, 'id' | 'title' | 'artist'> & Partial<Pick<SongRow, 'bpm' | 'energy'>>
 const missing = (id: string): SongInfo => id.startsWith('server:')
   ? { id, title: 'Server track', artist: 'Details pending', pending: true }
   : { id, title: 'Song unavailable', artist: 'No match in this device’s catalog', missing: true }
@@ -13,8 +13,31 @@ const labels = new SvelteMap<string, SongLabel>()
 export function rememberLabels(rows: Iterable<SongLabel>) {
   for (const row of rows) {
     if (!row.title?.trim() || row.title === 'Unknown song') continue
-    labels.set(row.id, { id: row.id, title: row.title, artist: row.artist })
+    const old = labels.get(row.id)
+    labels.set(row.id, { id: row.id, title: row.title, artist: row.artist,
+      bpm: row.bpm ?? old?.bpm, energy: row.energy ?? old?.energy })
   }
+}
+// Use only the local catalog already read by the UI. A lone skip is not a preference for a sound.
+export function moodMatches(skips: string[]) {
+  if (skips.length < 2) return skips
+  const analyzed = (s?: SongLabel): s is SongLabel & { bpm: number, energy: number } =>
+    !!s?.bpm && Number.isFinite(s.bpm) && !!s.energy && s.energy >= 1 && s.energy <= 10
+  const examples = skips.map(id => labels.get(id)).filter(analyzed)
+  if (examples.length < 2) return skips
+  const result = new Set(skips)
+  for (const row of labels.values()) {
+    if (!analyzed(row) || result.has(row.id)) continue
+    let matches = 0
+    for (const sample of examples) {
+      if (Math.abs(row.bpm - sample.bpm) <= 4 && Math.abs(row.energy - sample.energy) <= 1 && ++matches === 2) {
+        result.add(row.id)
+        break
+      }
+    }
+    if (result.size >= skips.length + 64) break
+  }
+  return [...result]
 }
 export function songLabel(id: string) { return labels.get(id) }
 

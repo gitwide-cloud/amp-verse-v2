@@ -1,4 +1,12 @@
 <script lang="ts">
+  import { saveRadio } from '../../lib/radio.svelte'
+  async function copyRadio(item:Share){
+    if(!item.radio)return
+    try{
+      const id=await saveRadio('',item.title,{...item.radio,feedback:[]})
+      location.hash='/library/stations/'+encodeURIComponent(id)
+    }catch(e){error=errorText(e)}
+  }
   import { readShare, type Share } from './share'
   import { player } from '../../lib/player.svelte'
   import { call } from '../../lib/engine'
@@ -176,6 +184,7 @@
           <strong>{item.title}</strong>
           {#if item.kind === 'note'}<div class="body">{item.text}</div>
           {:else}<button class="amp-btn small" onclick={() => playShare(item, m.sender)}>Play {item.kind}</button>{/if}
+          {#if item.kind==='list' && item.radio}<button class="amp-btn small" onclick={()=>copyRadio(item)}>Copy station settings</button>{/if}
         {:else}<div class="body">{m.body}</div>{/if}
       {/if}
     </article>

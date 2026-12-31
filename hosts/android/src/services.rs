@@ -92,11 +92,12 @@ impl Engine for Proxy {
         EVENTS.lock().unwrap().remove(&self.manifest.id);
     }
     async fn handle(&mut self, mut r: Request, ctx: &Ctx) -> Outcome {
-        if self.owner.as_str() == "downloader"
-            && r.method == "sync_sources"
-            && !matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="server")
-        {
-            return Outcome::error(ErrorCode::Denied, "Only Server can sync sources.");
+        if self.owner.as_str() == "downloader" && r.method == "sync_sources" {
+            if !matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="server") {
+                return Outcome::error(ErrorCode::Denied, "Only Server can sync sources.");
+            }
+            // Request.origin is stripped on decode. Use the private method on the signed Binder link.
+            r.method = "internal.sync_sources".into();
         }
         // Older service APKs cannot prove support for declarative packages.
         let inspect = self.owner.as_str() == "downloader" && r.method == "inspect_source";

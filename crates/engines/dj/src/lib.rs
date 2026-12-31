@@ -42,6 +42,7 @@ enum LoadMode {
     Full,
     Stems,
     Deck,
+    Mix,
 }
 async fn load(ctx: &Ctx, song: String) -> Result<Audio, ApiError> {
     load_song(ctx, song, LoadMode::Full).await
@@ -57,7 +58,10 @@ async fn load_song(ctx: &Ctx, song: String, mode: LoadMode) -> Result<Audio, Api
     let path = data["path"].as_str().ok_or_else(failed)?.to_owned();
     // Android DJ has its own UID. Only the host can open Library files and offline copies.
     let local = !path.is_empty();
-    let stream = if matches!(mode, LoadMode::Deck) && !local && song.starts_with("server:") {
+    let stream = if matches!(mode, LoadMode::Deck | LoadMode::Mix)
+        && !local
+        && song.starts_with("server:")
+    {
         Some(paired::open(ctx, &song).await?)
     } else {
         None
@@ -75,33 +79,37 @@ async fn load_song(ctx: &Ctx, song: String, mode: LoadMode) -> Result<Audio, Api
     if stream.is_none() && samples.len() < 2 {
         return Err(failed());
     }
-    let parts = if matches!(mode, LoadMode::Stems) {
+    let full = matches!(mode, LoadMode::Stems);
+    let optional = matches!(mode, LoadMode::Mix)
+        && local
+        && !cfg!(target_os = "android")
+        && data["lab_stems"]["vocals"].is_string();
+    let parts = if full || optional {
         let paths = data["lab_stems"].clone();
         let expected = samples.len();
-        Some(
-            tokio::task::spawn_blocking(move || {
-                let read = |part: &str| {
-                    let path = paths[part].as_str().ok_or_else(|| {
-                        ApiError::new(ErrorCode::NotFound, "Prepare this song in Lab first.")
-                    })?;
-                    let track =
-                        amp_pcm::decode(std::path::Path::new(path)).map_err(|_| failed())?;
-                    if track.len() != expected {
-                        return Err(bad());
-                    }
-                    Ok(Some(Arc::new(track)))
-                };
-                Ok::<_, ApiError>(mixer::Parts {
-                    vocals: read("vocals")?,
-                    drums: read("drums")?,
-                    bass: read("bass")?,
-                    three: true,
-                    gains: [1.; 4],
-                })
+        let decoded = tokio::task::spawn_blocking(move || {
+            let read = |part: &str| {
+                let path = paths[part].as_str().ok_or_else(|| {
+                    ApiError::new(ErrorCode::NotFound, "Prepare this song in Lab first.")
+                })?;
+                let track = amp_pcm::decode(std::path::Path::new(path)).map_err(|_| failed())?;
+                if track.len() != expected {
+                    return Err(bad());
+                }
+                Ok(Some(Arc::new(track)))
+            };
+            Ok::<_, ApiError>(mixer::Parts {
+                vocals: read("vocals")?,
+                drums: if full { read("drums")? } else { None },
+                bass: if full { read("bass")? } else { None },
+                three: full,
+                gains: [1.; 4],
             })
-            .await
-            .map_err(|_| failed())??,
-        )
+        })
+        .await
+        .map_err(|_| failed())
+        .and_then(|result| result);
+        if full { Some(decoded?) } else { decoded.ok() }
     } else {
         None
     };
@@ -382,6 +390,7 @@ impl Dj {
         )
     }
     async fn run(&mut self, req: Request, ctx: &Ctx) -> Result<Value, ApiError> {
+        let local_ui = matches!(&req.origin, Origin::LocalUi);
         let ai = match req.origin {
             Origin::Engine { engine }
                 if engine.as_str() == "dj" && req.method == "refresh_outputs" =>
@@ -663,7 +672,14 @@ impl Dj {
                     Some(source)
                 }
             }
-            "load" => Some(load_song(ctx, parse::<Load>(p.clone())?.song, LoadMode::Deck).await?),
+            "load" => {
+                let mode = if ai && p["prepare_vocals"] == true {
+                    LoadMode::Mix
+                } else {
+                    LoadMode::Deck
+                };
+                Some(load_song(ctx, parse::<Load>(p.clone())?.song, mode).await?)
+            }
             "sample_load" => Some(load(ctx, parse::<Sample>(p.clone())?.song).await?),
             "side_load" => {
                 Some(load_song(ctx, parse::<SideLoad>(p.clone())?.song, LoadMode::Deck).await?)
@@ -691,7 +707,9 @@ impl Dj {
                 m.cancel();
                 m.manual = !on;
             }
-            "transition" => m.schedule(parse(p)?)?,
+            "transition" => {
+                m.schedule(parse(p.clone())?, p["blend"].as_str().unwrap_or_default())?
+            }
             "cancel_transition" => {
                 if m.transitioning() {
                     return Err(ApiError::new(
@@ -763,7 +781,20 @@ impl Dj {
                 m.decks[i].load(audio.ok_or_else(bad)?);
                 m.deck_loop[i] = None;
             }
+            "pause" if p["dismiss"] == true => {
+                let i = parse::<SelectDeck>(p.clone())?.deck as usize;
+                let song = p["song"].as_str().ok_or_else(bad)?;
+                if !local_ui
+                    || !m.manual
+                    || m.decks[i].audio.as_ref().is_none_or(|a| a.song != song)
+                {
+                    return Err(denied());
+                }
+                m.decks[i] = Voice::default();
+                m.deck_loop[i] = None;
+            }
             "play" | "pause" => {
+                let cue = p["cue_seconds"].as_f64();
                 let i = parse::<SelectDeck>(p)?.deck as usize;
                 let d = &mut m.decks[i];
                 if method == "play" {
@@ -775,7 +806,9 @@ impl Dj {
                         return Err(failed());
                     }
                     let end = d.audio.as_ref().ok_or_else(bad)?.frames();
-                    if d.pos >= end as f64 {
+                    if ai && let Some(at) = cue {
+                        d.start_at(at);
+                    } else if d.pos >= end as f64 {
                         d.seek(0.);
                     }
                 }
@@ -948,6 +981,7 @@ impl Dj {
                     }
                     _ => return Err(bad()),
                 };
+                m.cancel();
                 let voice = &mut m.decks[deck as usize];
                 voice.hz = hz;
                 voice.high_pass = high_pass;

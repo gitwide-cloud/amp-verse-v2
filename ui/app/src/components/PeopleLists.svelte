@@ -14,7 +14,7 @@
   import type { Profile } from '../lib/profiles'
   interface Item { mirrored?: boolean, smart?: boolean, device?: string, id: string, name: string, kind: string, count?: number, can_copy?: boolean, requested?: string | boolean | null, visibility?: string }
 
-  let { children, crates, localIds, canDj = false, oncopy, query = '' }: { children: Snippet<[Set<string>]>, crates: boolean, localIds: string[], canDj?: boolean, oncopy?: () => void, query?: string } = $props()
+  let { children, stations=false, crates, localIds, canDj = false, oncopy, query = '' }: { children: Snippet<[Set<string>]>, stations?:boolean, crates: boolean, localIds: string[], canDj?: boolean, oncopy?: () => void, query?: string } = $props()
   let location = $state('all')
   let own: Profile | undefined = $state()
   let serverName = $state('Server backups')
@@ -32,7 +32,7 @@
       .map(i => i.id.slice(thisDevice.length + 1)).filter(id => localKeys.has(id))
     : []))
   const visible = $derived(items.filter(i =>
-    (i.kind === 'crate') === crates && (!other || location === 'all' || i.device === location) &&
+    (!stations || i.smart) && (i.kind === 'crate') === crates && (!other || location === 'all' || i.device === location) &&
     i.name.toLowerCase().includes(query.trim().toLowerCase()) &&
     !(local && !i.mirrored && (localKeys.has(i.id) || (thisDevice && i.id.startsWith(thisDevice + ':') && localKeys.has(i.id.slice(thisDevice.length + 1)))))))
   let msg = $state('')
@@ -199,14 +199,14 @@
     {/each}
   </div>
 {/if}
-<strong>{other ? open?.name + '’s' : 'My'} {crates ? 'crates' : 'playlists'} · {(local ? localIds.length - replaced.size : 0) + visible.length}</strong>
+<strong>{other ? open?.name + '’s' : 'My'} {stations?'stations':crates?'crates':'playlists'} · {(local ? localIds.length - replaced.size : 0) + visible.length}</strong>
 {#if local}{@render children(replaced)}{/if}
 {#if open}
   {@const profile = open}
   {#each visible as i (i.kind + i.id)}
     <PlaylistRow id={i.id} name={i.name} owner={profile.id} mine={!other} fresh={added.has(i.id)}
       source={!other ? (i.smart ? 'Station' : '') : profile.name + ' · ' + (unlisted(i) ? 'Unlisted' : profile.devices?.find(d => d.id === i.device)?.name ?? serverName)}
-      badge={crates ? 'C' : 'P'} locked={unlisted(i)} pending={requested(i)} request={() => request(i)}
+      badge={i.smart?'◉':crates?'C':'P'} locked={unlisted(i)} pending={requested(i)} request={() => request(i)}
       play={() => play(i)} editable={canEdit(i)} edit={() => { if (canEdit(i)) editing = { profile: profile.id, id: i.id }; else void copy(i) }} disabled={!!busy} empty={!i.smart && i.count === 0}
       more={sharedActions(i).filter(a => a.key !== 'copy' && a.key !== 'play')}/>
   {/each}

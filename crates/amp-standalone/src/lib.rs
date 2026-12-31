@@ -1,3 +1,49 @@
+#[cfg(any(target_os = "android", test))]
+fn android_origin(id: &str, req: &mut Request) -> Origin {
+    if id == "downloader" && req.method == "internal.sync_sources" {
+        req.method = "sync_sources".into();
+        Origin::Engine {
+            engine: "server".parse().unwrap(),
+        }
+    } else {
+        Origin::LocalUi
+    }
+}
+
+#[test]
+fn android_source_sync_preserves_only_the_private_host_route() {
+    for (id, method, allowed) in [
+        ("downloader", "internal.sync_sources", true),
+        ("downloader", "sync_sources", false),
+        ("downloader", "internal.export_sources", false),
+        ("dj", "internal.sync_sources", false),
+    ] {
+        let msg = Envelope::Request(Request {
+            id: 1,
+            engine: id.parse().unwrap(),
+            method: method.into(),
+            params: json!({}),
+            origin: Origin::Engine {
+                engine: "server".parse().unwrap(),
+            },
+        });
+        let Envelope::Request(mut req) =
+            serde_json::from_value(serde_json::to_value(msg).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert!(matches!(req.origin, Origin::LocalUi));
+        let origin = android_origin(id, &mut req);
+        assert_eq!(
+            matches!(origin, Origin::Engine { engine } if engine.as_str()=="server"),
+            allowed
+        );
+        if allowed {
+            assert_eq!(req.method, "sync_sources");
+        }
+    }
+}
+
 pub type Factory = fn() -> Box<dyn Engine>;
 #[cfg(target_os = "android")]
 pub mod android;

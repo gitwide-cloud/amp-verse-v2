@@ -50,6 +50,18 @@ impl Audio {
             .as_ref()
             .is_some_and(|s| s.waiting(pos as usize))
     }
+    fn ready_cue(&self, requested: f64, room: f64) -> f64 {
+        let ready =
+            |at: f64| at >= 0. && at + room < self.frames() as f64 && !self.waiting(at + room);
+        if ready(requested) {
+            return requested;
+        }
+        self.cues
+            .iter()
+            .map(|(_, seconds)| (seconds * RATE).round())
+            .filter(|&at| at < requested && ready(at))
+            .fold(0., f64::max)
+    }
     pub fn overview(&self, buckets: usize) -> (Vec<f32>, Vec<f32>) {
         let Some(stream) = &self.stream else {
             return overview(&self.samples, buckets);
@@ -330,7 +342,8 @@ impl Voice {
         self.brake_left = 0;
         self.scratch = Some(Scratch {
             target,
-            remaining: (RATE / 60.) as u32,
+            // Bridge uneven touch updates (including 30 Hz) without inserting silence.
+            remaining: (RATE * 0.05) as u32,
             touched: std::time::Instant::now(),
         });
     }
@@ -349,6 +362,11 @@ impl Voice {
         self.scratch = None;
         self.playing = false;
         self.brake_left = 0;
+    }
+    // An opening cue must never hold up playback for a remote decoder.
+    pub fn start_at(&mut self, seconds: f64) {
+        let pos = (seconds * RATE).round();
+        self.seek(self.audio.as_ref().map_or(0., |a| a.ready_cue(pos, RATE)));
     }
     pub fn seek(&mut self, pos: f64) {
         self.brake_left = 0;
@@ -456,8 +474,9 @@ impl Voice {
             }
             let sample = self.audio.as_ref().map_or([0.; 2], |a| a.read(self.pos));
             self.pos += (s.target - self.pos) / f64::from(s.remaining);
+            let gain = (s.remaining as f32 / 96.).min(1.);
             s.remaining -= 1;
-            return sample;
+            return sample.map(|v| v * gain);
         }
         if !self.playing {
             return [0.; 2];
@@ -547,6 +566,8 @@ impl Voice {
     }
 }
 struct Fade {
+    stem_blend: bool,
+    festival: bool,
     incoming: usize,
     filter: crate::wire::TransitionFilter,
     at: f64,
@@ -606,9 +627,11 @@ impl Mixer {
         self.fade.as_ref().is_some_and(|f| f.elapsed > 0)
     }
     pub fn cancel(&mut self) {
-        self.fade = None;
+        if let Some(f) = self.fade.take().filter(|f| f.elapsed > 0) {
+            self.shape(f.filter, 1 - f.incoming, f.incoming, 0., false, true);
+        }
     }
-    pub fn schedule(&mut self, t: Transition) -> Result<(), ApiError> {
+    pub fn schedule(&mut self, t: Transition, blend: &str) -> Result<(), ApiError> {
         let incoming = t.deck as usize;
         let a = &self.decks[1 - incoming];
         let b = &self.decks[incoming];
@@ -630,7 +653,16 @@ impl Mixer {
         let incoming_frames =
             ((b.audio.as_ref().unwrap().frames() as f64 - cue) / b.rate).ceil() as usize;
         let frames = frames.min(incoming_frames / 2);
+        let stem_blend = matches!(blend, "festival" | "mashup")
+            && self.decks.iter().all(|d| {
+                d.audio
+                    .as_ref()
+                    .and_then(|a| a.parts.as_ref())
+                    .is_some_and(|p| p.vocals.is_some())
+            });
         self.fade = Some(Fade {
+            stem_blend,
+            festival: blend == "festival",
             incoming,
             filter: t.filter,
             at: at.round(),
@@ -664,6 +696,13 @@ impl Mixer {
             return;
         }
         let to = &self.decks[incoming];
+        // A remote drop can still be decoding when the outgoing song reaches its exit.
+        if f.elapsed == 0
+            && f.cue > 0.
+            && let Some(audio) = &to.audio
+        {
+            f.cue = audio.ready_cue(f.cue, (f.frames as f64).min(RATE));
+        }
         if to
             .audio
             .as_ref()
@@ -735,7 +774,8 @@ impl Mixer {
                 deck.scratch = None;
             }
         }
-        let gains = self.decks.each_ref().map(Voice::gains);
+        let mut gains = self.decks.each_ref().map(Voice::gains);
+        let mut hz = self.decks.each_ref().map(|d| d.hz);
         for pair in buf.as_chunks_mut::<2>().0 {
             self.advance();
             let phase = (self.cross + 1.) * 0.5 * FRAC_PI_2;
@@ -748,8 +788,40 @@ impl Mixer {
                     d.seek(start);
                 }
             }
-            let a = self.decks[0].filtered(gains[0]);
-            let b = self.decks[1].filtered(gains[1]);
+            let blend = self.fade.as_ref().filter(|f| f.stem_blend && f.elapsed > 0);
+            let mut sample = |i: usize| {
+                let d = &mut self.decks[i];
+                if hz[i] != d.hz {
+                    hz[i] = d.hz;
+                    gains[i].cutoff = alpha(d.hz);
+                }
+                let Some(f) = blend else {
+                    return d.filtered(gains[i]);
+                };
+                let p = f.elapsed as f32 / f.frames as f32;
+                let Some(parts) = d.audio.as_mut().and_then(|a| a.parts.as_mut()) else {
+                    return d.filtered(gains[i]);
+                };
+                // Keep the incoming backing under one vocal, or clear both vocals for the drop.
+                let saved = parts.gains;
+                if i == f.incoming {
+                    parts.gains[0] *= (4. * p - 3.).max(0.);
+                } else if f.festival {
+                    parts.gains[0] *= (1. - 4. * p).max(0.);
+                } else {
+                    parts.gains[1..]
+                        .iter_mut()
+                        .for_each(|g| *g *= (1. - 3. * p).max(0.));
+                    parts.gains[0] *= (4. - 5. * p).clamp(0., 1.);
+                }
+                let frame = d.filtered(gains[i]);
+                if let Some(parts) = d.audio.as_mut().and_then(|a| a.parts.as_mut()) {
+                    parts.gains = saved;
+                }
+                frame
+            };
+            let a = sample(0);
+            let b = sample(1);
             let mut mixed =
                 std::array::from_fn::<_, 2, _>(|i| a[i] * phase.cos() + b[i] * phase.sin());
             for (i, v) in self.side.iter_mut().enumerate() {
@@ -809,10 +881,19 @@ mod peak_tests {
         assert_eq!(d.frame(), [0.; 2]);
         d.scratch(-0.25, false);
         let first = d.frame()[0];
-        for _ in 1..799 {
+        for _ in 1..1600 {
+            let sample = d.frame()[0];
+            assert!(sample > 0. && sample < first);
+        }
+        d.scratch(-0.01, false);
+        for _ in 0..1600 {
+            assert!(d.frame()[0] > 0.);
+        }
+        d.scratch(0.01, false);
+        for _ in 0..2400 {
             d.frame();
         }
-        assert!(d.frame()[0] < first);
+        assert_eq!(d.frame(), [0.; 2]);
         d.scratch(0., true);
         assert_eq!(d.pos, RATE / 4.);
         assert!(d.playing);

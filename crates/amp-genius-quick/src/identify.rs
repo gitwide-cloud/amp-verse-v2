@@ -230,7 +230,7 @@ fn candidate(r: &Value, q: &Query, source: &str, confidence: Option<f64>) -> Opt
     let version = versions(&format!("{title} {}", text(&r["disambiguation"]))).join(" ");
     Some(
         json!({"score":score,"source":source,"mbid":id,"title":title,"artist":artist,"album":album,
-        "release_mbid":release["id"],"artist_mbid":r["artist-credit"][0]["artist"]["id"],"duration":seconds,
+        "year":text(&release["date"]).get(..4),"release_mbid":release["id"],"artist_mbid":r["artist-credit"][0]["artist"]["id"],"duration":seconds,
         "isrc":r["isrcs"][0],"genre":r["genres"][0]["name"],"version":version}),
     )
 }

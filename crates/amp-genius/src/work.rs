@@ -214,7 +214,9 @@ impl Genius {
         // sleeping only if every runnable track is waiting on a shared file.
         let mut next = None;
         for (pos, j) in self.jobs.iter().enumerate() {
-            if self.live && j.stage == "deep" && !matches!(j.priority, Priority::Deck) {
+            if (self.paused || (self.live && j.stage == "deep"))
+                && !matches!(j.priority, Priority::Deck)
+            {
                 continue;
             }
             let due = self.checkout_backoff.get(&j.id).map_or(now, |entry| {
@@ -561,6 +563,75 @@ impl Genius {
         ask(ctx, "library", "apply_analysis", p).await?;
         let features = self.db()?.features(id)?;
         self.db()?.save(id, fields, &features)
+    }
+    pub(super) async fn edit_analysis(&mut self, ctx: &Ctx, id: &str, p: &Value) -> Result<Value> {
+        let mut fields = self.db()?.read(id)?;
+        let mut patch = json!({});
+        let restore = p["restore"] == true;
+        if restore {
+            for k in ["bpm", "key", "energy", "mood", "vocal", "beat_offset"] {
+                if fields[k]["editor"] == true {
+                    patch[k] = fields[k]["previous"].clone();
+                    if patch[k].is_null() {
+                        fields.as_object_mut().ok_or_else(bad)?.remove(k);
+                    } else {
+                        fields[k] = patch[k].clone();
+                    }
+                }
+            }
+        } else {
+            for (k, value) in p["changes"].as_object().ok_or_else(bad)? {
+                let valid = match k.as_str() {
+                    "key" => {
+                        Self::validate_manual("set_key", &json!({"id":id,"key":value})).is_ok()
+                    }
+                    "bpm" => value.as_f64().is_some_and(|n| (20.0..=400.0).contains(&n)),
+                    "beat_offset" => value.as_f64().is_some_and(|n| (0.0..=600.0).contains(&n)),
+                    "energy" => value.as_f64().is_some_and(|n| (1.0..=10.0).contains(&n)),
+                    "mood" => value
+                        .as_str()
+                        .is_some_and(|v| !v.trim().is_empty() && v.len() <= 100),
+                    "vocal" => value.is_boolean(),
+                    _ => false,
+                };
+                if !valid {
+                    return Err(bad());
+                }
+                let previous = if fields[k]["editor"] == true {
+                    &fields[k]["previous"]
+                } else {
+                    &fields[k]
+                };
+                patch[k] = json!({"value":value,"source":"manual","confidence":1.0,"editor":true,"previous":previous});
+                fields[k] = patch[k].clone();
+            }
+        }
+        if patch == json!({}) {
+            return Err(bad());
+        }
+        let state = if fields
+            .as_object()
+            .ok_or_else(bad)?
+            .values()
+            .any(|f| f["source"] == "manual")
+        {
+            "yours"
+        } else if fields["bpm"]["value"].is_number() {
+            "done"
+        } else {
+            "waiting"
+        };
+        ask(
+            ctx,
+            "library",
+            "apply_analysis",
+            json!({"id":id,"state":state,"fields":patch,"restore_editor":restore}),
+        )
+        .await?;
+        let features = self.db()?.features(id)?;
+        self.db()?.save(id, &fields, &features)?;
+        ctx.announce("genius.done", json!({"id":id,"stage":state}));
+        Ok(fields)
     }
     pub(super) fn validate_manual(m: &str, p: &Value) -> Result<()> {
         if p["id"].as_str().is_none_or(|id| id.trim().is_empty()) {
