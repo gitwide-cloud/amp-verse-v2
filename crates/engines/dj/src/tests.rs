@@ -982,7 +982,7 @@ fn prepared_blends_duck_only_during_overlap_and_require_both_stems() {
         ("festival", false, true, true),
     ] {
         let mut m = Mixer::default();
-        for i in 0..2 {
+        for (i, deck) in m.decks.iter_mut().enumerate() {
             let mut audio = tone(i);
             if both || i == 0 {
                 audio.parts = Some(mixer::Parts {
@@ -993,7 +993,7 @@ fn prepared_blends_duck_only_during_overlap_and_require_both_stems() {
                     gains: [1.; 4],
                 });
             }
-            m.decks[i].load(audio);
+            deck.load(audio);
         }
         m.decks[0].playing = true;
         m.schedule(

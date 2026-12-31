@@ -279,7 +279,11 @@ pub(super) fn run(
                     item["can_copy"] = json!(true);
                     out.push(item)
                 } else if i["visibility"] == "unlisted" {
-                    out.push(json!({"id":i["id"],"name":i["name"],"kind":i["kind"],"requested":status(p,me,field(i,"kind")?,field(i,"id")?)}))
+                    let mut preview = json!({"id":i["id"],"name":i["name"],"kind":i["kind"],"requested":status(p,me,field(i,"kind")?,field(i,"id")?)});
+                    if i["kind"] == "playlist" && i["smart"] == true {
+                        preview["smart"] = json!(true);
+                    }
+                    out.push(preview)
                 }
             }
             return Ok(json!(out));
@@ -477,6 +481,32 @@ mod tests {
             "hidden"
         );
     }
+    #[test]
+    fn unlisted_station_is_discoverable_without_sharing_its_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = std::sync::Arc::new(FakeCore::default())
+            .ctx("remote".parse().unwrap(), tmp.path().into());
+        let mut profiles = vec![
+            json!({"id":"a","visibility":"public","items":[
+                {"kind":"playlist","id":"one","name":"Mix","smart":true,"visibility":"unlisted","count":7}
+            ]}),
+            json!({"id":"b"}),
+        ];
+        let items = run(
+            &ctx,
+            "share_items",
+            &json!({"from_profile":"a"}),
+            "b",
+            &mut profiles,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            items,
+            json!([{"kind":"playlist","id":"one","name":"Mix","smart":true,"requested":false}])
+        );
+    }
+
     #[test]
     fn only_owner_can_approve_and_revocation_is_immediate() {
         let tmp = tempfile::tempdir().unwrap();
