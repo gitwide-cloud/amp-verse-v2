@@ -79,6 +79,10 @@ try {
     if (!(Select-String -LiteralPath $gradle -SimpleMatch 'androidx.media:media:')) {
         Add-Content -LiteralPath $gradle -Value 'dependencies { implementation("androidx.media:media:1.7.0") }'
     }
+    # Installed updaters reject APKs over 150 MiB. Compress both native hosts.
+    if (!(Select-String -LiteralPath $gradle -SimpleMatch 'jniLibs.useLegacyPackaging = true')) {
+        Add-Content -LiteralPath $gradle -Value 'android { packaging { jniLibs.useLegacyPackaging = true } }'
+    }
     Copy-Item -Path auto/*.java -Destination $kotlin -Force
     $debug="gen/android/app/src/debug/java/cloud/gitwide/ampverse/v2"
     $tests="gen/android/app/src/androidTest/java/cloud/gitwide/ampverse/v2"
@@ -182,6 +186,7 @@ android.defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJ
     $package = (& $aapt.FullName dump badging $outputs[0].FullName | Select-String '^package:').Line
     if (!$package -or !$package.Contains("versionCode='$code'") -or !$package.Contains("versionName='$version'") -or
         !$package.Contains("name='$($config.identifier)'")) { throw "Unexpected Android package metadata: $package" }
+    if ($outputs[0].Length -gt 149MB) { throw "APK exceeds updater budget including signing overhead" }
     $apk=[System.IO.Compression.ZipFile]::OpenRead($outputs[0].FullName)
     try {
         foreach ($abi in "arm64-v8a","x86_64") {
