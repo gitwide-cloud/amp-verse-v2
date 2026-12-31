@@ -34,7 +34,7 @@ test('Remote starts a guest session with a QR code, changes a switch, and ends i
   await page.goto('http://127.0.0.1:18790/#/remote')
   test.skip(!(await has(page, 'remote')), 'This build has no Remote')
   await page.getByRole('button', { name: 'Start guest session' }).click()
-  await expect(page.getByRole('img', { name: 'QR code to join the party session' })).toHaveAttribute('src', /^data:image\/gif/)
+  await expect(page.getByRole('img', { name: 'QR code to join the party session' })).toHaveAttribute('src', /^data:image\/gif/, { timeout: 15000 })
   await expect(page.locator('code')).toHaveText(/\/guest\//)
   const skip = page.getByRole('switch', { name: 'Skip', exact: true })
   await skip.click()

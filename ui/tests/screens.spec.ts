@@ -46,7 +46,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
 
   // Music: the big player on top, the whole Library underneath (same tabs), plus Up next.
-  await page.getByRole('link', { name: 'Music' }).click()
+  await page.getByRole('link', { name: 'Player', exact: true }).click()
   await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
   const music = page.getByRole('region', { name: 'Your music' })
   await expect(page.getByText('Playing on:', { exact: false }).first()).toBeVisible()
@@ -60,6 +60,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await page.getByRole('region', { name: 'Now playing' }).getByRole('button', { name: 'Pause' }).click()
   await page.getByRole('navigation', { name: 'AMP Verse' }).getByRole('link', { name: /^Library/ }).click()
 
+  await page.locator('[data-screen=library]').getByRole('navigation', { name: 'Library sections' }).getByRole('link', { name: 'Songs', exact: true }).click()
   // Add to a new playlist from the song menu.
   await page.getByRole('button', { name: /Options for Test Artist - Second Tone/ }).first().click()
   await page.getByRole('menuitem', { name: 'Add to playlist…' }).click()
@@ -92,7 +93,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await expect(page.getByText('Edits save automatically.', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
   await expect(page.getByText('1 song', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Play Screen test', exact: true }).click()
+  await detail.getByRole('button', { name: 'Play Screen test', exact: true }).click()
   await expect(page.getByTestId('now-title')).toHaveText(/Second Tone/)
 
   // Library → Folders lists the folder; Settings saves the theme.
@@ -102,6 +103,7 @@ test('add a folder, play a song, make a playlist and play it, change settings', 
   await expect(page.getByText(dir, { exact: true })).toBeVisible()
   await tabs.getByRole('link', { name: 'Genius' }).click()
   await expect(page.getByRole('heading', { name: 'Identify songs online' })).toBeVisible()
+  await page.getByRole('button', { name: 'All sections' }).click()
   await page.getByRole('link', { name: 'Manager', exact: true }).click()
   await page.getByRole('tab', { name: 'Settings' }).click()
   await page.getByRole('radio', { name: /Modern black/ }).click()
