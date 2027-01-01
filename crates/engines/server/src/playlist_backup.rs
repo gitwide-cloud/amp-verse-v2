@@ -170,11 +170,16 @@ fn store(ctx: &Ctx, device: &str, create: bool) -> Result<Option<Connection>> {
     }
     let db = Connection::open(file).map_err(|_| failed())?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS mirrored(profile TEXT NOT NULL,id TEXT NOT NULL,base TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(profile,id));
+        CREATE TABLE IF NOT EXISTS live_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1),hash TEXT NOT NULL,body BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS versions(hash TEXT PRIMARY KEY, body BLOB NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS current(singleton INTEGER PRIMARY KEY CHECK(singleton=1),hash TEXT NOT NULL,updated INTEGER NOT NULL);").map_err(|_|failed())?;
     Ok(Some(db))
 }
+const CURRENT_BODY: &str = "SELECT body FROM versions JOIN current USING(hash) UNION ALL SELECT body FROM live_snapshot JOIN current USING(hash) LIMIT 1";
 fn save(ctx: &Ctx, device: &str, raw: &[u8]) -> Result<Value> {
+    save_with_limit(ctx, device, raw, 256 * 1024 * 1024)
+}
+fn save_with_limit(ctx: &Ctx, device: &str, raw: &[u8], history_limit: u64) -> Result<Value> {
     let count = documents(raw)?.len();
     let key = digest(raw);
     let mut db = store(ctx, device, true)?.ok_or_else(failed)?;
@@ -194,17 +199,16 @@ fn save(ctx: &Ctx, device: &str, raw: &[u8]) -> Result<Value> {
                 |r| r.get(0),
             )
             .map_err(|_| failed())?;
-        if size + raw.len() as u64 > 256 * 1024 * 1024 {
-            return Err(ApiError::new(
-                ErrorCode::Busy,
-                "This device's playlist backup storage is full.",
-            ));
+        if size + raw.len() as u64 > history_limit {
+            // Preserve every archived version. Only the live slot rolls over at quota.
+            tx.execute("INSERT INTO live_snapshot VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET hash=excluded.hash,body=excluded.body",params![key,raw]).map_err(|_|failed())?;
+        } else {
+            tx.execute(
+                "INSERT OR IGNORE INTO versions VALUES(?1,?2,?3)",
+                params![key, raw, now()],
+            )
+            .map_err(|_| failed())?;
         }
-        tx.execute(
-            "INSERT OR IGNORE INTO versions VALUES(?1,?2,?3)",
-            params![key, raw, now()],
-        )
-        .map_err(|_| failed())?;
         tx.execute("INSERT INTO current VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET hash=excluded.hash,updated=excluded.updated",params![key,now()]).map_err(|_|failed())?;
     }
     tx.commit().map_err(|_| failed())?;
@@ -269,11 +273,7 @@ fn current(ctx: &Ctx, owner: &str) -> Result<Vec<Document>> {
         return Ok(vec![]);
     };
     let body: Option<Vec<u8>> = db
-        .query_row(
-            "SELECT body FROM versions JOIN current USING(hash)",
-            [],
-            |r| r.get(0),
-        )
+        .query_row(CURRENT_BODY, [], |r| r.get(0))
         .optional()
         .map_err(|_| failed())?;
     match body {
@@ -721,6 +721,38 @@ mod tests {
         assert_eq!(serde_json::to_value(checked).unwrap(), rows);
         rows[1]["options"]["energy_style"] = json!("unknown");
         assert!(documents(&serde_json::to_vec(&rows).unwrap()).is_err());
+    }
+    #[test]
+    fn full_history_retains_archive_and_updates_live_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeCore::default());
+        let ctx = fake.ctx("server".parse().unwrap(), dir.path().into());
+        let device = "a".repeat(64);
+        let snapshot = |name| serde_json::to_vec(&[doc(name, "private")]).unwrap();
+        let first = snapshot("first");
+        save(&ctx, &device, &first).unwrap();
+        for name in ["second", "third", "first"] {
+            let raw = snapshot(name);
+            let result = save_with_limit(&ctx, &device, &raw, first.len() as u64).unwrap();
+            assert_eq!(result["changed"], true);
+            assert_eq!(current(&ctx, &device).unwrap()[0].id, name);
+            assert_eq!(
+                save_with_limit(&ctx, &device, &raw, first.len() as u64).unwrap()["changed"],
+                false
+            );
+        }
+        let db = store(&ctx, &device, false).unwrap().unwrap();
+        assert_eq!(
+            db.query_row("SELECT body FROM versions", [], |r| r.get::<_, Vec<u8>>(0))
+                .unwrap(),
+            first
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM live_snapshot", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
     fn packet(raw: &[u8]) -> Value {
         json!({"hash":digest(raw),"size":raw.len(),"offset":0,"data":STANDARD.encode(raw)})

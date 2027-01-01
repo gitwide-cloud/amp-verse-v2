@@ -1036,3 +1036,22 @@ async fn shared_station_loops_without_writable_list_id() {
     assert!(mixer.smart);
     assert_eq!(mixer.successor(), Some(0));
 }
+
+#[tokio::test]
+async fn stream_handoff_bounds_retries_and_respects_denial() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    let params = json!({"song":"server:two","index":1});
+    for (code, expected) in [(ErrorCode::Busy, 3), (ErrorCode::Denied, 1)] {
+        core.replies.lock().unwrap().insert(
+            "player.advance_stream".into(),
+            Outcome::Error(ApiError::new(code, "fixture")),
+        );
+        advance_stream(ctx.clone(), params.clone()).await;
+        let mut calls = core.calls.lock().unwrap();
+        assert_eq!(calls.len(), expected);
+        assert!(calls.iter().all(|c| c.params == params));
+        calls.clear();
+    }
+}

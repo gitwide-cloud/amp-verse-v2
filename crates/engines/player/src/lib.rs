@@ -30,6 +30,26 @@ fn parse<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
     serde_json::from_value(v).map_err(|_| bad())
 }
 
+async fn advance_stream(ctx: Ctx, params: Value) {
+    // The handler rechecks the song and index on every request, including retries.
+    for delay in [0, 500, 1500] {
+        if delay != 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        match ctx.ask("player", "advance_stream", &params).await {
+            Outcome::Error(e)
+                if matches!(
+                    e.code,
+                    ErrorCode::Busy
+                        | ErrorCode::Timeout
+                        | ErrorCode::Failed
+                        | ErrorCode::RateLimited
+                ) => {}
+            _ => return,
+        }
+    }
+}
+
 fn cache_dir(ctx: &Ctx) -> std::path::PathBuf {
     let dir = ctx.data_dir();
     std::fs::read_to_string(dir.join("cache-folder"))
@@ -519,10 +539,7 @@ impl Player {
                 if m.dirty {
                     if let Some((song, _)) = m.stream_boundary() {
                         let params = json!({"index":m.index,"song":song});
-                        let route = ctx.clone();
-                        tokio::spawn(async move {
-                            route.ask("player", "advance_stream", params).await;
-                        });
+                        tokio::spawn(advance_stream(ctx.clone(), params));
                     }
                     if m.status != Status::Playing {
                         m.checkpoint(&ctx);

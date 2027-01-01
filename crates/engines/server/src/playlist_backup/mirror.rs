@@ -123,11 +123,7 @@ fn save_edit(
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| failed())?;
     let raw: Vec<u8> = tx
-        .query_row(
-            "SELECT body FROM versions JOIN current USING(hash)",
-            [],
-            |r| r.get(0),
-        )
+        .query_row(CURRENT_BODY, [], |r| r.get(0))
         .map_err(|_| failed())?;
     let mut d = documents(&raw)?
         .into_iter()
