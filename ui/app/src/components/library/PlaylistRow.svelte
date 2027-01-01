@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { Menu, type MenuItem } from '@amp/kit'
   import Share from '../icq/Share.svelte'
   import { icq } from '../icq/api'
@@ -12,10 +13,25 @@
   let share: Share
   let anchor = $state<HTMLButtonElement>()
   let sharing = $state(false)
-  let error = $state('')
+  let exporting = $state(false), progress = $state(''), download = $state(''), filename = $state('')
+  function clearDownload() {
+    if (download) URL.revokeObjectURL(download)
+    download = ''
+  }
+  onDestroy(clearDownload)
   async function exportList() {
-    error = ''
+    if (exporting) return
+    clearDownload()
+    exporting = true
+    filename = (name.replace(/[\\/:*?"<>|]/g,'_').trim() || 'Playlist') + '.m3u'
+    progress = 'Preparing ' + filename + '…'
     try {
+      const picker = (window as Window & {showSaveFilePicker?: (options:{suggestedName:string})=>Promise<FileSystemFileHandle>}).showSaveFilePicker
+      let file: FileSystemFileHandle | undefined
+      if (picker) {
+        try { file = await picker.call(window,{suggestedName:filename}) }
+        catch (e) { if ((e as Error).name === 'AbortError') { progress = 'Save canceled.'; return } }
+      }
       const lines = ['#EXTM3U']
       if (owner) {
         let revision: string | undefined
@@ -33,12 +49,24 @@
         const list = await call<{ song_ids: string[] }>('playlists','get',{id})
         for (const song of list.song_ids) lines.push('amp://song/' + encodeURIComponent(song))
       }
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], {type:'audio/x-mpegurl'}))
-      a.download = name + '.m3u'
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(a.href), 30000)
-    } catch(e) { error = (e as Error).message }
+      if (lines.length === 1) throw Error('No tracks available to export.')
+      const data = new Blob([lines.join('\n') + '\n'], {type:'audio/x-mpegurl'})
+      if (file) {
+        const writer = await file.createWritable()
+        try { await writer.write(data); await writer.close() }
+        catch (e) { await writer.abort().catch(()=>{}); throw e }
+        progress = 'Saved ' + file.name
+      } else {
+        download = URL.createObjectURL(data)
+        progress = 'Playlist ready. If the download did not start, use the link below.'
+        const link = document.createElement('a')
+        link.href = download
+        link.download = filename
+        document.body.append(link)
+        try { link.click() } finally { link.remove() }
+      }
+    } catch(e) { progress = 'Could not save playlist. ' + (e as Error).message }
+    finally { exporting = false }
   }
 </script>
 
@@ -74,7 +102,9 @@
     {label:'Download M3U', onselect:exportList}
   ] : more}/>
 {/if}
-{#if error}<p class="amp-error" role="alert">{error}</p>{/if}
+{#if progress}
+  <p role="status">{progress} {#if download}<a href={download} download={filename}>Save {filename}</a>{/if}</p>
+{/if}
 <style>
   .entry{display:flex;align-items:center;min-height:64px;border-bottom:1px solid var(--amp-line);gap:2px}
   .badge{border:2px solid;border-radius:50%;color:var(--amp-warn);width:25px;height:25px;display:grid;place-items:center;font-weight:700}
