@@ -166,6 +166,7 @@ test('phone DJ AI reloads local stations, playlists and crates after the first l
       const r = JSON.parse(String(m))
       if (r.kind !== 'request') return server.send(m)
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.kind === 'request' && r.engine === 'server' && r.method === 'dj_sources') return reply([])
       if (r.engine === 'playlists' && r.method === 'list') {
         if (!synced) return ws.send(JSON.stringify({ kind: 'reply', id: r.id, error: { code: 'failed', message: 'Waiting for Library' } }))
         return reply(lists)
