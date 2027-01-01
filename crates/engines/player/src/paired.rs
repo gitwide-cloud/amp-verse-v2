@@ -273,7 +273,7 @@ impl Reader {
         // or a queue replacement to cancel even an in-flight range.
         tokio::select! {
             biased;
-            _=cancelled.changed()=>return Err(io::Error::new(io::ErrorKind::ConnectionAborted,"Playback cancelled")),
+            _=cancelled.changed()=>Err(io::Error::new(io::ErrorKind::ConnectionAborted,"Playback cancelled")),
             r=tokio::time::timeout(Duration::from_secs(75),self.range(true))=>r
                 .map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"Playback connection interrupted"))?,
         }
