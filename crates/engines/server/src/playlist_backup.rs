@@ -40,6 +40,8 @@ struct Document {
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Options {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    energy_style: Option<String>,
     shuffle: bool,
     repeat: String,
 }
@@ -78,6 +80,13 @@ enum Entry {
     Song { id: String },
     Playlist { id: String },
 }
+fn known_vibe(style: &str) -> bool {
+    static VIBES: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../ui/app/src/lib/vibes.json"))
+            .expect("invalid DJ vibe catalogue")
+    });
+    VIBES.iter().any(|v| v["id"] == style)
+}
 impl Document {
     fn valid(&self) -> bool {
         if !id(&self.id)
@@ -85,6 +94,11 @@ impl Document {
             || !matches!(self.kind.as_str(), "crate" | "smart" | "playlist")
             || !matches!(self.visibility.as_str(), "private" | "unlisted" | "public")
             || !matches!(self.options.repeat.as_str(), "off" | "all" | "one")
+            || self
+                .options
+                .energy_style
+                .as_deref()
+                .is_some_and(|s| !known_vibe(s))
             || (self.kind == "crate") != self.group.is_some()
             || (self.kind != "smart" && !self.filters.is_empty())
             || self.song_ids.len() > 100_000
@@ -337,8 +351,24 @@ impl Server {
     pub(super) async fn send_playlists(&self, ctx: &Ctx) -> Result<Value> {
         let docs = ok(ctx.ask("playlists", "backup_snapshot", json!({})).await)?;
         let raw = serde_json::to_vec(&docs).map_err(|_| failed())?;
-        documents(&raw)?;
-        let hash = digest(&raw);
+        let mut checked = documents(&raw)?;
+        match self.upload_playlists(ctx, &raw).await {
+            // Older servers reject the whole batch if any list has a vibe.
+            Err(e)
+                if e.code == ErrorCode::BadParams
+                    && checked.iter().any(|d| d.options.energy_style.is_some()) =>
+            {
+                for d in &mut checked {
+                    d.options.energy_style = None;
+                }
+                let legacy = serde_json::to_vec(&checked).map_err(|_| failed())?;
+                self.upload_playlists(ctx, &legacy).await
+            }
+            result => result,
+        }
+    }
+    async fn upload_playlists(&self, ctx: &Ctx, raw: &[u8]) -> Result<Value> {
+        let hash = digest(raw);
         for (i, part) in raw.chunks(CHUNK).enumerate() {
             let offset = i * CHUNK;
             let ack=self.send(ctx,"playlist_backup",json!({"offset":offset,"size":raw.len(),"hash":hash,"data":STANDARD.encode(part)})).await?;
@@ -682,6 +712,15 @@ mod tests {
 
     fn doc(n: &str, visibility: &str) -> Value {
         json!({"id":n,"name":n,"kind":"playlist","visibility":visibility,"song_ids":["a","b","a"],"public_song_ids":if visibility=="public"{json!(["a","a"])}else{json!([])},"options":{"shuffle":false,"repeat":"off"},"filters":[],"crate":null})
+    }
+    #[test]
+    fn playlist_vibe_survives_sync_without_relaxing_validation() {
+        let mut rows = json!([doc("plain", "private"), doc("mix", "private")]);
+        rows[1]["options"]["energy_style"] = json!("chill");
+        let checked = documents(&serde_json::to_vec(&rows).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(checked).unwrap(), rows);
+        rows[1]["options"]["energy_style"] = json!("unknown");
+        assert!(documents(&serde_json::to_vec(&rows).unwrap()).is_err());
     }
     fn packet(raw: &[u8]) -> Value {
         json!({"hash":digest(raw),"size":raw.len(),"offset":0,"data":STANDARD.encode(raw)})
