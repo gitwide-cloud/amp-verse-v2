@@ -482,3 +482,46 @@ fn host_playlists_follow_linked_owner_and_hide_stale_items() {
     .unwrap();
     assert_eq!(profiles[0]["items"], json!([]));
 }
+
+#[test]
+fn access_request_survives_unchanged_playlist_sync_and_reaches_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = std::sync::Arc::new(amp_engine_sdk::FakeCore::default())
+        .ctx("remote".parse().unwrap(), tmp.path().into());
+    let mut profiles = vec![
+        json!({"id":"dad","name":"Dad","role":"admin","visibility":"public"}),
+        json!({"id":"kenny","name":"Kenny","visibility":"public"}),
+        json!({"id":"other","name":"Other","visibility":"public"}),
+    ];
+    let snapshot = json!({"device":"host","snapshot":[{"id":"host:mix","device":"host","name":"Mix","kind":"playlist","visibility":"unlisted"}]});
+    run(&ctx, "share_register", &snapshot, "", &mut profiles, false).unwrap();
+    let ask = json!({"kind":"playlist","id":"host:mix","from_profile":"dad"});
+    let request = run(&ctx, "share_request", &ask, "kenny", &mut profiles, false).unwrap();
+    // Repeated registration cannot erase a still-unlisted item's pending request.
+    run(&ctx, "share_register", &snapshot, "", &mut profiles, false).unwrap();
+    let pending = json!({"status":"pending"});
+    let inbox = run(&ctx, "requests", &pending, "dad", &mut profiles, false).unwrap();
+    assert_eq!(inbox[0]["request"], request["request"]);
+    assert_eq!(inbox[0]["from_name"], "Kenny");
+    assert_eq!(
+        run(&ctx, "requests", &pending, "other", &mut profiles, false).unwrap(),
+        json!([])
+    );
+    run(
+        &ctx,
+        "share_grant",
+        &json!({"request":request["request"]}),
+        "dad",
+        &mut profiles,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&ctx, "requests", &pending, "dad", &mut profiles, false).unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        run(&ctx, "share_check", &ask, "kenny", &mut profiles, false).unwrap()["allowed"],
+        true
+    );
+}

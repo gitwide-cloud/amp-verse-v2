@@ -5,7 +5,7 @@
   // server says this caller may manage them (the server's own admin view); the server enforces it either way.
   import { onMount } from 'svelte'
   import { Dialog, HoldButton } from '@amp/kit'
-  import { call } from '../../lib/engine'
+  import { call, listen } from '../../lib/engine'
 
   type Visibility = 'public' | 'unlisted' | 'private'
   type Rating = 'all' | 'teen' | 'explicit' | 'adult'
@@ -28,6 +28,7 @@
   let phase: 'loading' | 'ready' | 'missing' = $state('loading')
   let profiles: Profile[] = $state([])
   let requests: Request[] = $state([])
+  let requestError = $state('')
   let open: string | null = $state(null)
   let busy = $state(false)
   let note = $state('')
@@ -61,7 +62,8 @@
       profiles = Array.isArray(got) ? got : got?.profiles ?? []
       if (loadFailed) note = ''
       loadFailed = false
-      try { requests = await call<Request[]>('remote', 'requests', { status: 'pending' }) } catch { requests = [] }
+      try { requests = await call<Request[]>('remote', 'requests', { status: 'pending' }); requestError = '' }
+      catch (e) { requestError = `Couldn't check access requests: ${(e as Error).message}` }
       phase = 'ready'
     } catch (e) {
       // Older servers have no profiles yet: say nothing and leave Remote as it was.
@@ -79,7 +81,8 @@
     }
     void refresh()
     const timer = setInterval(refresh, 15000)
-    return () => clearInterval(timer)
+    const unsubscribe = listen(['remote.share_requests_changed'], () => void refresh())
+    return () => { unsubscribe(); clearInterval(timer) }
   })
 
   function answerLink(p: Profile, request: string, allow: boolean) {
@@ -179,6 +182,7 @@
 </script>
 
 {#if phase === 'ready'}
+  {#if requestError}<p class="meta" role="status">{requestError} <button class="amp-btn small" disabled={busy} onclick={load}>Retry</button></p>{/if}
   {#if requests.length}
     <section class="panel requests" aria-labelledby="share-req">
       <div class="rhead"><h2 id="share-req">Requests</h2><span class="count" aria-label="{requests.length} waiting">{requests.length}</span></div>

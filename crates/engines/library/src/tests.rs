@@ -1177,6 +1177,43 @@ async fn visibility_batch_is_atomic_and_announces_once() {
     );
 }
 
+#[tokio::test]
+async fn playlist_visibility_batch_is_atomic_idempotent_and_keeps_song_privacy() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeCore::default());
+    let c = fake.ctx("library".parse().unwrap(), dir.path().into());
+    let mut engine = LibraryEngine::default();
+    engine
+        .index
+        .privacy
+        .songs
+        .insert("secret".into(), Visibility::Private);
+    let p = json!({"playlists":["list:a","list:b","list:a"],"visibility":"public"});
+    assert_eq!(
+        call(&mut engine, &c, "set_visibility", p.clone()).await["changed"],
+        2
+    );
+    assert_eq!(
+        call(&mut engine, &c, "set_visibility", p).await["changed"],
+        0
+    );
+    assert_eq!(fake.events.lock().unwrap().len(), 1);
+    assert!(
+        engine
+            .change_visibility(
+                &c,
+                "set_visibility",
+                json!({"playlists":["list:a",""],"visibility":"private"})
+            )
+            .is_err()
+    );
+    let saved = visibility::Policy::load(&c).unwrap();
+    assert_eq!(saved.playlists["list:a"], Visibility::Public);
+    assert_eq!(saved.playlists["list:b"], Visibility::Public);
+    assert_eq!(saved.songs["secret"], Visibility::Private);
+    assert_eq!(saved.default, Visibility::Unlisted);
+}
+
 #[cfg(not(target_os = "android"))]
 #[tokio::test]
 async fn reconcile_failed_retry_and_restart_preserve_completed_work() {

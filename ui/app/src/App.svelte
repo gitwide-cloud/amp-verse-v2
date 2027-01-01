@@ -17,6 +17,7 @@
   import Downloader from './screens/Downloader.svelte'
   import { sharedAudioLink } from './lib/downloader-link'
   import { inApp } from '@amp/api'
+  import { call, listen, EngineError } from './lib/engine'
   import Lab from './screens/Lab.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
@@ -73,6 +74,27 @@
   let tab: Tab = $state(parse().tab)
   let addon = $state(parse().addon)
   let waiting: number | null = $state(null)
+  let shareWaiting = $state(0)
+  onMount(() => {
+    let active = true, loading = false
+    async function refreshRequests() {
+      if (loading || document.hidden || !installed.has('remote')) return
+      loading = true
+      try {
+        const rows = await call<{request: string}[]>('remote', 'requests', {status:'pending'})
+        if (active) shareWaiting = rows.length
+      } catch (e) {
+        if (active && e instanceof EngineError && ['denied', 'not_installed'].includes(e.code)) shareWaiting = 0
+        // A transient connection error must not erase a known pending request.
+      }
+      finally { loading = false }
+    }
+    void refreshRequests()
+    const timer = setInterval(refreshRequests, 15000)
+    const unsubscribe = listen(['remote.share_requests_changed', 'core.engines'], () => void refreshRequests())
+    document.addEventListener('visibilitychange', refreshRequests)
+    return () => { active = false; unsubscribe(); clearInterval(timer); document.removeEventListener('visibilitychange', refreshRequests) }
+  })
   let menuOpen = $state(false)
   let sharedLink = $state<string | null>(null)
   onMount(() => {
@@ -173,6 +195,9 @@
     <div class="main">
     <!-- Desktop: a slim strip so the Cast icon sits top right without covering a screen's own buttons. -->
     {#if installed.has('cast')}<div class="corner"><CastButton /></div>{/if}
+    {#if shareWaiting && route !== 'remote'}
+      <div role="status" class="share-alert"><a href="#/remote">{shareWaiting} playlist or book access {shareWaiting === 1 ? 'request' : 'requests'} waiting · Review</a></div>
+    {/if}
     <Stage scene={route === 'addon' ? `addon:${addon}` : route}>
       {#if route === 'music'}
         <Music {tab} onstats={s => (waiting = s.waiting || null)} />
@@ -210,6 +235,8 @@
 </div>
 
 <style>
+  .share-alert { padding: 8px 14px; background: var(--amp-panel); color: var(--amp-text); border-bottom: 1px solid var(--amp-line); }
+  .share-alert a { color: inherit; font-weight: 650; }
   /* Without the player bar (the Music screen), the page itself keeps clear of the phone's navigation bar. */
   .app.no-bar { padding-bottom: var(--amp-safe-bottom); box-sizing: border-box; }
   /* Room for the phone's status bar: the app draws edge to edge on Android (see lib/safe-area.ts). */
