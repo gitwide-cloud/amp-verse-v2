@@ -6,7 +6,6 @@
   // updates) needs its admin password; the first device to pair sets it if the server has none yet.
   // Pairing codes are only for partner servers (Settings → Partner servers); circles go through Discord.
   import { onMount } from 'svelte'
-  import { refreshProfiles, resetProfiles } from '../../lib/profiles'
   import { Icon } from '@amp/kit'
   import { call, EngineError } from '../../lib/engine'
   import { hostCommand, inApp } from '@amp/api'
@@ -38,7 +37,6 @@
   let lost = $state(false)
   let checking = false
   let nextCheck = 0
-  let lastRenewal = $state('')
   let adminOpen = $state(false)
   let pw1 = $state('')
   let pw2 = $state('')
@@ -47,13 +45,12 @@
   const paired = $derived(!!status?.paired)
   onMount(() => {
     load()
-    const t = setInterval(() => { if (paired && !renewing && Date.now() >= nextCheck) void refresh() }, 2000)
+    const t = setInterval(() => { if (paired && Date.now() >= nextCheck) void refresh() }, 2000)
     return () => clearInterval(t)
   })
   async function load() {
     try { status = await call<Status>('server', 'remote_status'); admin = !!status.admin } catch { status = null }
     if (status && !status.host && !status.paired) void discover()
-    lastRenewal = ''
     if (status?.paired) await refresh(true)
   }
 
@@ -76,8 +73,6 @@
     pairingWith = 'manual'
     try {
       await call('server', 'connect', { link })
-      resetProfiles()
-      void refreshProfiles(true)
       address = ''
       manual = false
       await load()
@@ -91,7 +86,7 @@
   }
   async function pair(s: Found) {
     pairingWith = s.address
-    try { await call('server', 'pair_lan', { address: s.address, fingerprint: s.fingerprint }); resetProfiles(); void refreshProfiles(true); await load(); say(`Paired with ${s.name}.`) }
+    try { await call('server', 'pair_lan', { address: s.address, fingerprint: s.fingerprint }); await load(); say(`Paired with ${s.name}.`) }
     catch (e) { say(e instanceof EngineError && e.code === 'not_implemented' ? 'Pairing by tapping arrives with the next update.' : 'Couldn\'t pair. Make sure both are on the same Wi-Fi.') }
     pairingWith = null
   }
@@ -114,21 +109,8 @@
     }
     opening = false
   }
-  let renewing = $state(false)
-  async function renewAccess() {
-    if (renewing) return
-    renewing = true
-    try {
-      await call('server', 'renew_access')
-      lastRenewal = new Date().toLocaleTimeString()
-      void refreshProfiles(true)
-      say('Access renewed. Syncing your library.')
-    } catch (e) {
-      say((e as Error).message || 'Couldn’t renew access. Check your connection and pairing.')
-    } finally { renewing = false }
-  }
   async function unpair() {
-    try { await call('server', 'unpair'); resetProfiles(); await load() } catch { say('Couldn\'t forget the server.') }
+    try { await call('server', 'unpair'); await load() } catch { say('Couldn\'t forget the server.') }
   }
 
   // Playback commands need no password from a paired device on the same Wi-Fi.
@@ -204,9 +186,7 @@
     </div>
 
     {#if paired}
-      <button class="amp-btn small" disabled={renewing} onclick={renewAccess}>{renewing ? 'Syncing…' : 'Sync'}</button>
-      {#if lastRenewal}<small role="status">Library access renewed at {lastRenewal}</small>{/if}
-      {#if lost}<small>Server controls need Wi-Fi or VPN. Use Sync to check library access over the internet.</small>{/if}
+      {#if lost}<small>Server controls reconnect automatically when Wi-Fi or VPN is available.</small>{/if}
     {/if}
     {#if !paired}
       <div class="lhead"><span class="amp-label">On your Wi-Fi</span><button class="amp-btn small" disabled={looking || !!pairingWith} onclick={() => { manual = false; address = ''; void discover() }}>{looking ? 'Looking…' : 'Look again'}</button></div>

@@ -95,8 +95,76 @@ async function send(message: Envelope) {
   await transmit(message)
 }
 
-let webPlayer: ReturnType<typeof browserPlayer> | undefined
+// The native host already has a durable catalog mirror. This bounded hot cache
+// avoids rebuilding local playlist responses when switching between Library and DJ.
+type PlaylistRead = { method: string, listId?: string, dynamic: boolean, until: number, reply: Promise<Reply> }
+const playlistReads = new Map<string, PlaylistRead>()
+let playlistWatch: Promise<unknown> | undefined
+function invalidatePlaylistReads(id?: string) {
+  for (const [key, item] of playlistReads) {
+    if (!id || item.method === 'list' || item.dynamic || item.listId === id) playlistReads.delete(key)
+  }
+}
+function watchPlaylists() {
+  return playlistWatch ??= subscribe(
+    ['playlists.changed', 'library.changed', 'library.catalog', 'core.engines', 'icq.profiles', 'server.identity_changed', 'playlists.update_available', 'playlists.suggestions_available'],
+    a => invalidatePlaylistReads(a.topic === 'playlists.changed' ? (a.data as { id?: string } | null)?.id : undefined),
+  ).catch(e => { playlistWatch = undefined; invalidatePlaylistReads(); throw e })
+}
+function cachedPlaylistRead(method: string, params: Request['params']): Promise<Reply> | undefined {
+  if (!nativeTransport() || (method !== 'list' && method !== 'get') || !params || typeof params !== 'object' || Array.isArray(params)) return
+  const p = params as Record<string, unknown>
+  const allowed = method === 'list' ? ['query'] : ['id', 'offset', 'limit', 'with_songs']
+  if (Object.keys(p).some(k => !allowed.includes(k))) return // never cache other profiles or scoped DJ requests
+  if (method === 'get' && (typeof p.id !== 'string' || p.id.startsWith('circle:'))) return
+  const key = JSON.stringify([method, Object.entries(p).sort(([a], [b]) => a.localeCompare(b))])
+  const hit = playlistReads.get(key)
+  if (hit && hit.until > Date.now()) return hit.reply.then(r => structuredClone(r))
+  const entry: PlaylistRead = {
+    method, listId: typeof p.id === 'string' ? p.id : undefined, dynamic: method === 'get',
+    // Safety revalidation for edits made directly on a NAS or by an older host which lacks events.
+    until: Date.now() + 60000,
+    reply: Promise.resolve({ id: 0, error: { code: 'failed', message: 'Not loaded' } }),
+  }
+  entry.reply = watchPlaylists().catch(() => {}).then(() => rawRequest('playlists', method, params)).then(reply => {
+    if ('error' in reply || !playlistWatch) {
+      if (playlistReads.get(key) === entry) playlistReads.delete(key)
+    } else if (method === 'get') {
+      const result = reply.ok as { playlist?: { kind?: string, smart?: boolean } }
+      entry.dynamic = result.playlist?.kind !== 'playlist' || !!result.playlist?.smart
+    }
+    return reply
+  }, error => {
+    if (playlistReads.get(key) === entry) playlistReads.delete(key)
+    throw error
+  })
+  playlistReads.delete(key)
+  playlistReads.set(key, entry)
+  if (playlistReads.size > 64) playlistReads.delete(playlistReads.keys().next().value!)
+  return entry.reply.then(r => structuredClone(r))
+}
+
 export function request(engine: string, method: string, params: Request['params']): Promise<Reply> {
+  if (engine === 'playlists') {
+    const cached = cachedPlaylistRead(method, params)
+    if (cached) return cached
+    if (method !== 'list' && method !== 'get' && method !== 'suggest' && method !== 'preview_source' && method !== 'smart_preview') {
+      const id = (params as { id?: string } | null)?.id
+      invalidatePlaylistReads(typeof id === 'string' ? id : undefined)
+      return rawRequest(engine, method, params).finally(() => invalidatePlaylistReads(typeof id === 'string' ? id : undefined))
+    }
+  }
+  // A pairing/profile/permission change can replace the catalog scope; never retain an old one.
+  if (engine === 'icq' && /^(profile_(?!visibility_overview|capabilities)|share_(?!items|grants)|device_rename)/.test(method)
+      || engine === 'server' && /connect|disconnect|pair|unlink|select|switch/.test(method)) {
+    invalidatePlaylistReads()
+    return rawRequest(engine, method, params).finally(() => invalidatePlaylistReads())
+  }
+  return rawRequest(engine, method, params)
+}
+
+let webPlayer: ReturnType<typeof browserPlayer> | undefined
+function rawRequest(engine: string, method: string, params: Request['params']): Promise<Reply> {
   const id = nextId++
   if (typeof location !== 'undefined' && location.protocol === 'https:' && location.port === '18793' && !nativeTransport()) {
     if (engine === 'player') {

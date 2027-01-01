@@ -22,7 +22,7 @@
       if (!people.length) throw Error('Add an approved contact in ICQ first.')
       let key = id
       if (kind === 'list') {
-        const items = await call<{id:string,kind:string}[]>('remote','share_items',{from_profile:sender,refresh:true,wait:true})
+        const items = await call<{id:string,kind:string}[]>('icq','share_items',{from_profile:sender,refresh:true,wait:true})
         const matches = items.filter(i => ['playlist','crate'].includes(i.kind) && (i.id === id || i.id.endsWith(':' + id)))
         if (matches.length !== 1) throw Error('Sync this list first, then share it from My backups.')
         key = matches[0].id

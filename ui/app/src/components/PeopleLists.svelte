@@ -68,7 +68,7 @@
     open = p; note = ''; loading = true
     try {
       for (const fresh of refresh ? [true] : [false, true]) {
-        const result = await call<Item[]>('remote', 'share_items', { from_profile: p.id, refresh: fresh })
+        const result = await call<Item[]>('icq', 'share_items', { from_profile: p.id, refresh: fresh })
         if (current !== ticket) return
         const lists = result.filter(i => i.kind === 'playlist' || i.kind === 'crate')
         if (fresh) {
@@ -90,7 +90,7 @@
   async function request(i: Item) {
     if (!open) return
     busy = i.id
-    try { await call('remote', 'share_request', { kind: i.kind, id: i.id, from_profile: open.id }); items = items.map(x => x.id === i.id ? { ...x, requested: 'pending' } : x); say(`Asked ${open.name} for ${i.name}.`) }
+    try { await call('icq', 'share_request', { kind: i.kind, id: i.id, from_profile: open.id }); items = items.map(x => x.id === i.id ? { ...x, requested: 'pending' } : x); say(`Asked ${open.name} for ${i.name}.`) }
     catch (e) { say((e as Error).message || 'Couldn\'t send the request.') }
     busy = null
   }

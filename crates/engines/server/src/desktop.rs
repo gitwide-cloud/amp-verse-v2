@@ -2,13 +2,6 @@ use super::*;
 
 const REQUIRED: [&str; 3] = ["net.lan", "files", "library.read"];
 impl Server {
-    pub fn lite_desktop(enabled: impl Fn() -> bool + Send + std::marker::Sync + 'static) -> Self {
-        Self {
-            remote_enabled: Some(Box::new(enabled)),
-            ..Self::desktop()
-        }
-    }
-
     pub(super) fn restore_peer(&mut self, ctx: &Ctx) -> Result<()> {
         let value = ctx.settings().get()["peer"].clone();
         if value.is_null() {
@@ -29,30 +22,6 @@ impl Server {
             self.key = Some(key);
         }
         self.peer = Some(peer);
-        Ok(())
-    }
-
-    pub(super) fn refresh_remote(&mut self, ctx: &Ctx) -> Result<()> {
-        let Some(enabled) = &self.remote_enabled else {
-            return Ok(());
-        };
-        let local = !enabled();
-        if local == self.local_only {
-            return Ok(());
-        }
-        if local {
-            self.poller = None;
-            self.peer = None;
-            self.key = None;
-            self.admin_status = None;
-        } else {
-            self.restore_peer(ctx)?;
-        }
-        self.local_only = local;
-        if !self.host {
-            self.attach_catalog(ctx, !local);
-            self.poll(ctx)?;
-        }
         Ok(())
     }
 
@@ -162,51 +131,26 @@ impl Server {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn lite_requires_remote_but_keeps_host_install_available() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
+    async fn desktop_pairing_is_independent_of_remote_addon() {
         let tmp = tempfile::tempdir().unwrap();
-        let fake = Arc::new(FakeCore::default());
+        let fake = std::sync::Arc::new(FakeCore::default());
         let ctx = fake.ctx("server".parse().unwrap(), tmp.path().join("engines/server"));
-        let active = Arc::new(AtomicBool::new(false));
-        let flag = active.clone();
-        let mut server = Server::lite_desktop(move || flag.load(Ordering::Relaxed));
+        let mut server = Server::desktop();
         server.start(ctx.clone()).await.unwrap();
-        let request = |method: &str, origin| Request {
-            id: 1,
-            engine: "server".parse().unwrap(),
-            method: method.into(),
-            params: json!({"method":"status"}),
-            origin,
-        };
-        let status = || {
-            request(
-                "desktop_host",
-                Origin::Engine {
-                    engine: "addons".parse().unwrap(),
+        let status = server
+            .run(
+                &ctx,
+                Request {
+                    id: 1,
+                    engine: "server".parse().unwrap(),
+                    method: "remote_status".into(),
+                    params: json!({}),
+                    origin: Origin::LocalUi,
                 },
             )
-        };
-        assert_eq!(
-            server
-                .run(&ctx, request("sync", Origin::LocalUi))
-                .await
-                .unwrap_err()
-                .code,
-            ErrorCode::NotInstalled
-        );
-        assert_eq!(
-            server.run(&ctx, status()).await.unwrap()["installed"],
-            false
-        );
-        active.store(true, Ordering::Relaxed);
-        server.run(&ctx, status()).await.unwrap();
-        assert!(!server.local_only);
-        active.store(false, Ordering::Relaxed);
-        server.run(&ctx, status()).await.unwrap();
-        assert!(server.local_only && server.peer.is_none() && server.poller.is_none());
+            .await;
+        assert!(status.is_ok());
+        server.stop().await;
     }
 
     #[tokio::test]

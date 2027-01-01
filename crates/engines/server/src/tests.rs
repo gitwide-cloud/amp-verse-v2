@@ -28,7 +28,7 @@ async fn paired_genius_rechecks_profile_and_rejects_hidden_metadata() {
         json!({"max_rating":"all","allow_unrated":false,"admin":false,"unrated_as":"adult"});
     core.replies.lock().unwrap().extend([
         (
-            "remote.profile_dispatch".into(),
+            "icq.profile_dispatch".into(),
             Outcome::Ok(json!({"limits":limits})),
         ),
         ("library.has_songs".into(), Outcome::Ok(json!([false]))),
@@ -567,6 +567,7 @@ async fn paired_lan_controls_require_target_consent_and_keep_dj_optional() {
     host.install(|| Server::new(true)).await.unwrap();
     client.install(|| Server::new(false)).await.unwrap();
     host.install(amp_remote::Remote::default).await.unwrap();
+    host.install(amp_icq::Icq::default).await.unwrap();
     let invite = call(&host, "pair_start", json!({})).await.unwrap();
     let paired = call(&client, "connect", invite).await.unwrap();
     let password = format!("fixture-{}", rand::random::<u128>());
@@ -830,7 +831,7 @@ async fn routed_app_pairing_requires_opt_in_and_respects_revocation() {
     fake.replies
         .lock()
         .unwrap()
-        .insert("remote.profile_dispatch".into(), Outcome::Ok(Value::Null));
+        .insert("icq.profile_dispatch".into(), Outcome::Ok(Value::Null));
     let response = host.incoming(&ctx, addr, &pair).await.unwrap();
     assert!(
         fake.calls
@@ -1271,7 +1272,7 @@ async fn signed_controller_and_admin_are_distinct_and_revocable() {
     fake.replies
         .lock()
         .unwrap()
-        .insert("remote.profile_dispatch".into(), Outcome::Ok(Value::Null));
+        .insert("icq.profile_dispatch".into(), Outcome::Ok(Value::Null));
     let wrong = json!({"password":format!("wrong-{}",rand::random::<u128>())});
     assert!(
         host.incoming(&ctx, addr, &packet("admin_unlock", wrong))
@@ -1742,6 +1743,7 @@ async fn vpn_manual_link_rejects_wrong_pin_before_disclosing_code_and_pairs_once
     let d = tempfile::tempdir().unwrap();
     let core = Core::new(d.path().into()).unwrap();
     core.install(amp_remote::Remote::default).await.unwrap();
+    core.install(amp_icq::Icq::default).await.unwrap();
     core.install(|| Server::new(true)).await.unwrap();
     let invite = call(&core, "pair_start", json!({"controller":true}))
         .await
@@ -1776,9 +1778,7 @@ async fn vpn_manual_link_rejects_wrong_pin_before_disclosing_code_and_pairs_once
     let rows = call(&core, "devices", json!({})).await.unwrap();
     assert_eq!(rows[0]["id"], answer["device"]);
     assert_eq!(rows[0]["role"], "control");
-    let profiles = request(&core, "remote", "profiles", json!({}))
-        .await
-        .unwrap();
+    let profiles = request(&core, "icq", "profiles", json!({})).await.unwrap();
     assert_eq!(profiles[0]["child"], true);
     assert_eq!(profiles[0]["devices"][0]["id"], answer["device"]);
     assert!(
@@ -1816,7 +1816,7 @@ async fn vpn_private_controller_can_sync_stream_and_control_without_admin() {
     fake.replies
         .lock()
         .unwrap()
-        .insert("remote.profile_dispatch".into(), Outcome::Ok(Value::Null));
+        .insert("icq.profile_dispatch".into(), Outcome::Ok(Value::Null));
     let paired = host.incoming(&ctx, addr, &packet).await.unwrap();
     let id = paired["device"].as_str().unwrap();
     let signed = |method: &str, p: Value| auth::sign(&key, id, method, p, now());

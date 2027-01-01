@@ -54,7 +54,14 @@ impl Server {
             "unpair" if !self.host => {
                 // Local removal must survive a restart even if the peer is offline.
                 let mut s = ctx.settings().get();
-                for field in ["peer", "remote", "controller", "admin_set", "server_name"] {
+                for field in [
+                    "peer",
+                    "remote",
+                    "controller",
+                    "admin_set",
+                    "server_name",
+                    "handshake_profile",
+                ] {
                     s[field] = Value::Null;
                 }
                 ctx.settings().set(s)?;
@@ -64,8 +71,11 @@ impl Server {
                 self.admin_status = None;
                 self.has_acoustid_key = None;
                 self.poller = None;
+                self.reconnect = None;
+                self.handshake_ok = false;
                 self.sessions.clear();
                 self.attach_catalog(ctx, false);
+                ctx.announce("server.identity_changed", json!({}));
                 let relay_ctx = ctx.clone();
                 tokio::spawn(async move {
                     relay_ctx
@@ -108,22 +118,53 @@ impl Server {
                 Ok(answer)
             }
             "renew_access" if !self.host => {
-                let challenge = self.send(ctx, "renew_start", json!({})).await?;
+                let challenge = match self.send(ctx, "renew_start", json!({})).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.handshake_ok = false;
+                        return Err(e);
+                    }
+                };
                 let token = challenge["challenge"]
                     .as_str()
                     .filter(|t| t.len() == 32)
                     .ok_or_else(bad)?;
-                let result = self
+                let result = match self
                     .send(ctx, "renew_finish", json!({"challenge":token}))
-                    .await?;
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.handshake_ok = false;
+                        return Err(e);
+                    }
+                };
                 if result["renewed"] != true {
                     return Err(denied());
                 }
                 self.admin_status = None;
                 let mut cfg = ctx.settings().get();
+                let was_revoked = cfg["metadata_revoked"] == true;
+                let changed =
+                    result["profile"].is_string() && result["profile"] != cfg["handshake_profile"];
+                if result["profile"].is_string() {
+                    cfg["handshake_profile"] = result["profile"].clone();
+                }
                 cfg["metadata_revoked"] = json!(false);
-                ctx.settings().set(cfg)?;
-                self.attach_catalog(ctx, false);
+                if changed {
+                    cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
+                    cfg["dj_source"] = Value::Null;
+                }
+                if cfg != ctx.settings().get() {
+                    ctx.settings().set(cfg)?;
+                }
+                if changed || was_revoked {
+                    self.attach_catalog(ctx, false);
+                    ctx.announce("server.identity_changed", json!({}));
+                } else if !self.handshake_ok {
+                    self.refresh_metadata(ctx, false);
+                }
+                self.handshake_ok = true;
                 Ok(result)
             }
             "connect" | "pair_lan" => {
@@ -131,6 +172,7 @@ impl Server {
                 self.sessions.clear();
                 self.poll(ctx)?;
                 self.attach_catalog(ctx, false);
+                ctx.announce("server.identity_changed", json!({}));
                 relay(ctx);
                 Ok(result)
             }

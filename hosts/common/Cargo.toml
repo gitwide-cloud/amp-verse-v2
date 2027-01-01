@@ -16,7 +16,7 @@ downloader = ["lite", "dep:amp-downloader"]
 podcasts = ["lite", "dep:amp-podcasts"]
 server = ["cast", "remote", "dep:amp-server-engine", "dep:amp-icq"]
 full = ["server", "dj"]
-mobile = ["lite", "dep:amp-server-engine"]
+mobile = ["lite", "dep:amp-server-engine", "dep:amp-icq"]
 mobile-full = ["mobile", "cast", "remote", "podcasts"]
 
 [dependencies]
@@ -44,8 +44,9 @@ amp-remote = {path="../../crates/engines/remote",optional=true}
 amp-lab = {path="../../crates/engines/lab",optional=true}
 amp-downloader = {path="../../crates/engines/downloader",optional=true}
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
 amp-icq={path="../../crates/engines/icq",optional=true}
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 amp-addons = { path = "../../crates/engines/addons" }
 amp-genius-quick = { path = "../../crates/amp-genius-quick", optional = true }
 amp-discord = {path="../../crates/engines/discord",optional=true}

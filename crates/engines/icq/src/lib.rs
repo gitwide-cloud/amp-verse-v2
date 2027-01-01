@@ -1,6 +1,7 @@
 //! Private server-side messaging. Only the server may assemble the envelope
 //! from its authenticated session and current AMP profile records. Forward only
 //! the client's input field. Never pass client-supplied profiles to this engine.
+mod accounts;
 mod albums;
 mod folder;
 mod transfer;
@@ -11,7 +12,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Default)]
-pub struct Icq(Option<Connection>, Option<tokio::task::JoinHandle<()>>);
+pub struct Icq(
+    Option<Connection>,
+    Option<tokio::task::JoinHandle<()>>,
+    accounts::Accounts,
+);
 
 #[derive(Deserialize)]
 struct Profile {
@@ -66,9 +71,10 @@ impl Engine for Icq {
                     spec.allowed = vec![OriginKind::Engine];
                     spec
                 })
+                .chain(accounts::Accounts::methods())
                 .collect(),
             module: None,
-            topics: vec![],
+            topics: vec!["icq.profiles".into()],
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
@@ -76,6 +82,7 @@ impl Engine for Icq {
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
         std::fs::create_dir_all(ctx.data_dir())
             .map_err(|_| ApiError::new(ErrorCode::Failed, "Could not open the message folder."))?;
+        accounts::migrate(&ctx)?;
         let db = Connection::open(ctx.data_dir().join("icq.sqlite")).map_err(failed)?;
         install(&db).map_err(failed)?;
         transfer::expire(&db).map_err(failed)?;
@@ -95,7 +102,10 @@ impl Engine for Icq {
         self.0 = Some(db);
         Ok(())
     }
-    async fn handle(&mut self, req: Request, _: &Ctx) -> Outcome {
+    async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        if accounts::profiles::METHODS.contains(&req.method.as_str()) {
+            return self.2.handle(ctx, req).await;
+        }
         match self.dispatch(req) {
             Ok(data) => Outcome::Ok(data),
             Err(e) => Outcome::Error(e),
@@ -178,10 +188,16 @@ impl Icq {
                  AND (m.bytes IS NULL OR m.created+259200>unixepoch())
                  GROUP BY m.sender,m.board,m.bytes IS NOT NULL"
             ).map_err(failed)?;
-            let counts = stmt.query_map(params![me,actor.child], |r| Ok(json!({
-                "sender":r.get::<_,String>(0)?, "board":r.get::<_,bool>(1)?,
-                "file":r.get::<_,bool>(2)?, "count":r.get::<_,i64>(3)?
-            }))).map_err(failed)?.collect::<rusqlite::Result<Vec<_>>>().map_err(failed)?;
+            let counts = stmt
+                .query_map(params![me, actor.child], |r| {
+                    Ok(json!({
+                        "sender":r.get::<_,String>(0)?, "board":r.get::<_,bool>(1)?,
+                        "file":r.get::<_,bool>(2)?, "count":r.get::<_,i64>(3)?
+                    }))
+                })
+                .map_err(failed)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(failed)?;
             return Ok(json!({"profile":me,"counts":counts}));
         }
         if method == "contacts" {
@@ -336,10 +352,13 @@ impl Icq {
             }
             "history" => {
                 if let Some(last) = input["seen"].as_i64() {
-                    db.execute("INSERT INTO seen(profile,thread,last)
+                    db.execute(
+                        "INSERT INTO seen(profile,thread,last)
                       SELECT ?1,?2,id FROM messages WHERE id=?3 AND board=?4 AND contact IS ?5
                       ON CONFLICT(profile,thread) DO UPDATE SET last=max(last,excluded.last)",
-                      params![me,contact.unwrap_or(0),last,contact.is_none(),contact]).map_err(failed)?;
+                        params![me, contact.unwrap_or(0), last, contact.is_none(), contact],
+                    )
+                    .map_err(failed)?;
                 }
                 let after = input["after"].as_i64().unwrap_or(0);
                 let mut stmt = db
@@ -389,7 +408,7 @@ mod tests {
     fn open(path: &std::path::Path) -> Icq {
         let db = Connection::open(path).unwrap();
         install(&db).unwrap();
-        Icq(Some(db), None)
+        Icq(Some(db), None, Default::default())
     }
     #[test]
     fn folder_grants_and_expiry() {
@@ -418,16 +437,17 @@ mod tests {
         .unwrap();
         let own = json!({"action":"read","id":id,"at":0});
         assert_eq!(folder("a", "", own.clone()).unwrap()["data"], "YWJj");
-        assert!(folder("b","",own).is_err());
-        let received = |who| folder(who,"",json!({"action":"received"})).unwrap()["folders"].clone();
+        assert!(folder("b", "", own).is_err());
+        let received =
+            |who| folder(who, "", json!({"action":"received"})).unwrap()["folders"].clone();
         let read = json!({"action":"read","link":1,"id":id,"at":0});
         assert!(folder("b", "a", read.clone()).is_err());
         folder("a", "b", json!({"action":"share"})).unwrap();
-        assert_eq!(received("b"),json!([{"owner":"a","link":1}]));
-        assert_eq!(received("a"),json!([]));
+        assert_eq!(received("b"), json!([{"owner":"a","link":1}]));
+        assert_eq!(received("a"), json!([]));
         assert_eq!(folder("b", "a", read.clone()).unwrap()["data"], "YWJj");
         folder("a", "b", json!({"action":"revoke"})).unwrap();
-        assert_eq!(received("b"),json!([]));
+        assert_eq!(received("b"), json!([]));
         assert!(folder("b", "a", read).is_err());
         assert!(folder("b", "a", json!({"action":"remove","id":id})).is_err());
         folder("a", "", json!({"action":"remove","id":id})).unwrap();
@@ -508,10 +528,16 @@ mod tests {
             query.params["child"] = Value::Null;
             db.dispatch(query).unwrap()
         };
-        assert_eq!(counts()["counts"].as_array().unwrap().len(),2);
-        db.dispatch(request("history","b","a",json!({"seen":history["messages"][0]["id"]}))).unwrap();
-        assert_eq!(counts()["counts"].as_array().unwrap().len(),1);
-        assert_eq!(counts()["counts"][0]["board"],true);
+        assert_eq!(counts()["counts"].as_array().unwrap().len(), 2);
+        db.dispatch(request(
+            "history",
+            "b",
+            "a",
+            json!({"seen":history["messages"][0]["id"]}),
+        ))
+        .unwrap();
+        assert_eq!(counts()["counts"].as_array().unwrap().len(), 1);
+        assert_eq!(counts()["counts"][0]["board"], true);
         assert_eq!(history["messages"][0]["name"], "User a");
         assert_eq!(history["messages"][0]["body"], "secret");
         assert!(
@@ -529,7 +555,9 @@ mod tests {
             .unwrap();
         assert_eq!(board["messages"].as_array().unwrap().len(), 1);
         assert_eq!(board["messages"][0]["body"], "hi");
-        let public = db.dispatch(request("history", "kid", "", json!({"board":true}))).unwrap();
+        let public = db
+            .dispatch(request("history", "kid", "", json!({"board":true})))
+            .unwrap();
         assert_eq!(public, board);
     }
 
@@ -548,7 +576,13 @@ mod tests {
         );
         assert!(db.dispatch(offer.clone()).is_err());
 
-        db.dispatch(request("send", "kid", "", json!({"board":true,"text":"hello"}))).unwrap();
+        db.dispatch(request(
+            "send",
+            "kid",
+            "",
+            json!({"board":true,"text":"hello"}),
+        ))
+        .unwrap();
         assert!(
             db.dispatch(request("approve", "b", "a", json!({"id":1})))
                 .is_err()

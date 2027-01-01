@@ -3,7 +3,7 @@
   import { Icon } from '@amp/kit'
   import { listen } from '../lib/engine'
   import { errorText, icq, type Directory } from '../components/icq/api'
-  import Profiles from '../components/remote/Profiles.svelte'
+  import Profiles from '../components/icq/Profiles.svelte'
   import Workspace from '../components/icq/Workspace.svelte'
 
   let directory = $state<Directory>()
@@ -17,7 +17,7 @@
     try {
       const result = enabled === undefined ? await icq<Directory>('directory') : await icq<Directory>('enable', { enabled })
       if (request !== generation) return
-      directory = result
+      if (JSON.stringify(directory) !== JSON.stringify(result)) directory = result
       error = ''
     } catch (e) {
       if (request !== generation) return
@@ -31,9 +31,9 @@
   onMount(() => {
     void refresh()
     const timer = setInterval(() => { if (!document.hidden && !busy) void refresh() }, 15000)
-    const stop = listen(['remote.profiles', 'server.summary_changed'], event => {
-      if (event.topic === 'remote.profiles') directory = undefined
-      else if (busy || directory?.enabled) return
+    const stop = listen(['icq.profiles', 'server.summary_changed', 'server.identity_changed'], event => {
+      if (event.topic === 'server.identity_changed') directory = undefined
+      else if (busy || (event.topic === 'server.summary_changed' && directory?.enabled)) return
       void refresh()
     })
     return () => { clearInterval(timer); stop() }
@@ -62,7 +62,7 @@
       <button class="amp-btn" onclick={() => refresh()}>Refresh</button>
     {/if}
   </div>
-  <Profiles accountsOnly />
+  <Profiles />
 {/if}
 
 <style>
