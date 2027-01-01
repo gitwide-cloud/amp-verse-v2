@@ -5,7 +5,7 @@
   import { onMount } from 'svelte'
   import { call, listen } from '../lib/engine'
 
-  interface Status { state?: string, playlists?: number, verified?: number, matched?: number, analyzed?: number, pending?: number }
+  interface Status { state?: string, playlist_error?: string | null, playlists?: number, verified?: number, matched?: number, analyzed?: number, pending?: number }
   interface Folder { path: string, visibility: 'public' | 'unlisted' | 'private' | null }
   let status = $state<Status | null>(null)
   let folders: Folder[] = $state([])
@@ -52,6 +52,7 @@
       {#if shownState}<span class="state {shownState.tone}">{shownState.text}{#if status?.pending && shownState.tone === 'warn'} · {status.pending.toLocaleString()} to go{/if}</span>{/if}
     </div>
     {#if status}
+  {#if status?.playlist_error}<p role="status">Playlist sync will retry. {status.playlist_error}</p>{/if}
       <div class="bar" aria-hidden="true"><span style:width="{pct}%"></span></div>
       <p class="detail">
         {(status.verified ?? 0).toLocaleString()} songs saved on the server{#if status.matched} · {status.matched.toLocaleString()} already there{/if}{#if status.playlists} · {status.playlists.toLocaleString()} playlists{/if}

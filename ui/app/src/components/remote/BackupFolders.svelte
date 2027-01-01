@@ -8,7 +8,7 @@
   import { call, listen, EngineError } from '../../lib/engine'
 
   type Mode = 'backup' | 'private'
-  interface Backup { state?: 'checking' | 'uploading' | 'retrying' | 'analyzing' | 'complete' | 'waiting_for_server', playlists?: number | null, verified?: number, matched?: number, analyzed?: number, pending?: number }
+  interface Backup { state?: 'checking' | 'uploading' | 'retrying' | 'analyzing' | 'complete' | 'waiting_for_server', playlist_error?: string | null, playlists?: number | null, verified?: number, matched?: number, analyzed?: number, pending?: number }
 
   let folders: string[] = $state([])
   let mode: Record<string, Mode> = $state({})
@@ -65,6 +65,7 @@
 <div class="backup">
   <h3>Backup from this device</h3>
   <p class="status" role="status">{line}</p>
+  {#if backup?.playlist_error}<p role="status">Playlist sync will retry. {backup.playlist_error}</p>{/if}
   <p class="meta">Folders set to <b>Back up</b> are copied to your server automatically. <b>Private</b> folders stay on this device and never go to the server.</p>
   {#if !folders.length}
     <p class="meta">No music folders on this device yet. Add one in Library › Folders.</p>

@@ -245,6 +245,17 @@ fn server_only_result(row: &Value, fields: &Value) -> bool {
             .as_object()
             .is_some_and(|m| m.values().any(|v| v["source"] == "deep"))
 }
+async fn sync_lists(ctx: &Ctx, source: &str, state: &mut Value) {
+    let (count, error) = match ctx
+        .ask("server", "backup_playlists", json!({"source": source}))
+        .await
+    {
+        Outcome::Ok(v) => (v["playlists"].clone(), Value::Null),
+        Outcome::Error(e) => (Value::Null, json!(e.message)),
+    };
+    state["playlists"] = count;
+    state["playlist_error"] = error;
+}
 async fn cycle(ctx: &Ctx, status: &Mutex<Value>) -> Result<(), ApiError> {
     let Outcome::Ok(Value::String(source)) = ctx.ask("server", "catalog_source", json!({})).await
     else {
@@ -253,17 +264,13 @@ async fn cycle(ctx: &Ctx, status: &Mutex<Value>) -> Result<(), ApiError> {
     if source.len() != 64 || !source.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad());
     }
-    let playlists = match ctx
-        .ask("server", "backup_playlists", json!({"source":source}))
-        .await
-    {
-        Outcome::Ok(v) => v["playlists"].clone(),
-        _ => Value::Null,
-    };
     let db = open(&ctx.data_dir().join("client-backup.sqlite3"))?;
     let (mut offset, mut backed, mut same_version, mut pending, mut analyzed) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
-    let mut state = json!({"state":"checking","playlists":playlists,"verified":0,"pending":0,"analyzed":0,"matched":0});
+    let mut state = json!({"state":"checking","verified":0,"pending":0,"analyzed":0,"matched":0});
+    sync_lists(ctx, &source, &mut state).await;
+    publish(ctx, status, state.clone());
+    let mut last_sync = std::time::Instant::now();
     loop {
         let Outcome::Ok(page) = ctx
             .ask(
@@ -276,6 +283,12 @@ async fn cycle(ctx: &Ctx, status: &Mutex<Value>) -> Result<(), ApiError> {
             return Err(failed());
         };
         for row in page["rows"].as_array().ok_or_else(bad)? {
+            // A full audio pass can take hours. Keep lists current between uploads.
+            if last_sync.elapsed() >= Duration::from_secs(30) {
+                sync_lists(ctx, &source, &mut state).await;
+                publish(ctx, status, state.clone());
+                last_sync = std::time::Instant::now();
+            }
             let (r, done) = match receipt(&db, &source, row)? {
                 Some(pair) => pair,
                 None => {
@@ -350,7 +363,7 @@ async fn cycle(ctx: &Ctx, status: &Mutex<Value>) -> Result<(), ApiError> {
     }
     state["pending"] = json!(pending);
     state["id"] = Value::Null;
-    state["state"] = json!(if pending > 0 || playlists.is_null() {
+    state["state"] = json!(if pending > 0 || state["playlists"].is_null() {
         "retrying"
     } else if analyzed < backed + same_version {
         "analyzing"
@@ -404,6 +417,28 @@ mod tests {
         assert_eq!(upload.params["song"], song);
         assert_eq!(upload.params["stamp"], json!([5, 17]));
     }
+    #[tokio::test]
+    async fn playlist_retry_clears_previous_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Arc::new(amp_engine_sdk::FakeCore::default());
+        let ctx = core.ctx("library".parse().unwrap(), tmp.path().to_owned());
+        let mut state = json!({});
+        let method = "server.backup_playlists";
+        core.replies.lock().unwrap().insert(
+            method.into(),
+            Outcome::Error(ApiError::new(ErrorCode::Busy, "Storage full")),
+        );
+        sync_lists(&ctx, "source", &mut state).await;
+        assert_eq!(state["playlist_error"], "Storage full");
+        core.replies
+            .lock()
+            .unwrap()
+            .insert(method.into(), Outcome::Ok(json!({"playlists":10})));
+        sync_lists(&ctx, "source", &mut state).await;
+        assert_eq!(state["playlists"], 10);
+        assert!(state["playlist_error"].is_null());
+    }
+
     #[test]
     fn only_complete_network_results_skip_local_writes() {
         let network = json!({"read_only":true});
