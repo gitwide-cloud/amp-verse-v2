@@ -13,6 +13,7 @@ export interface Profile {
   manage?: boolean, this_device?: boolean,
   // Changes the server has accepted but not applied yet (role, child, parents, limits).
   pending?: Partial<{ role: 'admin' | 'user', child: boolean, parents: string[], max_rating: Rating, allow_unrated: boolean }> | null, can_bypass?: boolean
+  notify_requests?: boolean
   needs_approval?: boolean
   link_status?: 'pending' | 'approved'
   link_requests?: { request: string, name: string, expires: number }[]
@@ -30,6 +31,7 @@ export function linkedDeviceName(id: string) {
 let revision = 0
 let pending: Promise<void> | undefined
 let checked = 0
+let rosterError = false
 let session = 0
 export const libraryPreview = writable<{ lists?: unknown[], songs?: unknown[], total?: number }>({})
 function clearPreview() {
@@ -51,7 +53,7 @@ export function queueProfile(id: string, edits: ProfileEdit[]) {
       for (const [method, fields] of edits) {
         if (scope !== session) return false
         try {
-          await call('remote', method, { profile: id, ...fields })
+          await call('icq', method, { profile: id, ...fields })
         } catch (error) {
           if (scope !== session) return false
           const timeout = error instanceof EngineError && error.code === 'timeout'
@@ -62,7 +64,7 @@ export function queueProfile(id: string, edits: ProfileEdit[]) {
           const row = rows?.find(p => p.id === id)
           const actual: Record<string, unknown> = { ...row, ...row?.pending }
           if (!row || !Object.entries(fields).every(([k,v]) => JSON.stringify(actual[k]) === JSON.stringify(v))) {
-            await call('remote', method, { profile: id, ...fields })
+            await call('icq', method, { profile: id, ...fields })
           }
         }
         confirmed++
@@ -84,7 +86,7 @@ export function queueProfile(id: string, edits: ProfileEdit[]) {
   writes = job.then(() => {})
   return job
 }
-export const profilePanel = { expanded: false, selected: '' }
+export const profilePanel = { selected: '' }
 
 // The engine owns the scoped SQLite mirror. Share only the current session in memory.
 export const roster = writable<Snapshot>({}, () => {
@@ -92,11 +94,12 @@ export const roster = writable<Snapshot>({}, () => {
     if (!document.hidden && Date.now() - checked >= 15000) void refreshProfiles()
   }
   const resume = () => { if (!document.hidden) void refreshProfiles() }
-  const stop = listen(['remote.profiles', 'server.summary_changed'], a => {
+  const stop = listen(['icq.profiles', 'server.summary_changed', 'server.identity_changed'], a => {
+    if (a.topic === 'server.identity_changed') { resetProfiles(); return resume() }
     if (a.topic !== 'server.summary_changed') return resume()
     const result = a.data as { error?: string, denied?: boolean }
     if (result.denied) resetProfiles()
-    if (result.error) roster.set({ rows, error: result.error })
+    if (result.error) { rosterError = true; roster.set({ rows, error: result.error }) }
     else void refreshProfiles()
   })
   document.addEventListener('visibilitychange', resume)
@@ -119,7 +122,6 @@ export function resetProfiles() {
   rows = undefined
   mirrorMoods([])
   checked = 0
-  profilePanel.expanded = false
   profilePanel.selected = ''
   roster.set({})
 }
@@ -131,15 +133,17 @@ export function refreshProfiles(force = false): Promise<void> {
     try {
       // Paint the local snapshot first. Check out changes without blocking that render.
       for (const fresh of rows || force ? [true] : [false, true]) {
-        const result = await call<Profile[] | {profiles: Profile[]}>('remote', 'profiles', fresh ? { refresh: true, wait: force } : {})
+        const result = await call<Profile[] | {profiles: Profile[]}>('icq', 'profiles', fresh ? { refresh: true, wait: force } : {})
         if (ticket !== revision) return
         const next = Array.isArray(result) ? result : result?.profiles
         if (!Array.isArray(next)) throw new Error('Invalid profile list.')
         const owner = (list?: Profile[]) => list?.find(p => p.me || p.this_device)?.id
         if (owner(rows) !== owner(next)) clearPreview()
+        const changed = rosterError || JSON.stringify(rows) !== JSON.stringify(next)
         rows = next
         mirrorMoods(next)
-        roster.set({ rows })
+        rosterError = false
+        if (changed) roster.set({ rows })
       }
       checked = Date.now()
     } catch (e) {
@@ -150,6 +154,7 @@ export function refreshProfiles(force = false): Promise<void> {
         rows = undefined
         mirrorMoods([])
       }
+      rosterError = true
       roster.set({ rows, missing, error: e instanceof Error ? e.message : 'Server unavailable.' })
     } finally {
       if (ticket === revision) pending = undefined

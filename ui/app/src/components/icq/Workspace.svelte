@@ -4,7 +4,7 @@
   import { Dialog, Icon, type IconName } from '@amp/kit'
   import { EngineError } from '../../lib/engine'
   import { contacts, errorText, icq, type Contact, type Directory } from './api'
-  import Profiles from '../remote/Profiles.svelte'
+  import Profiles from './Profiles.svelte'
   let notice = $state('')
   import { countFor } from './unread.svelte'
   import Boards from './Boards.svelte'
@@ -132,7 +132,7 @@
   })
 </script>
 
-<svelte:window onresize={() => narrow = window.innerWidth <= 1000} />
+<svelte:window onhashchange={() => { if (location.hash === '#/icq/accounts') open('Accounts') }} onresize={() => narrow = window.innerWidth <= 1000} />
 {#if viewing}
   <Dialog open={true} title={viewing.name + (viewing.uin ? ' · #' + viewing.uin : '')} onclose={() => profileId = ''}>
     {#if peers.some(p => p.id === profileId)}
@@ -210,7 +210,7 @@
         {:else if card === 'Accounts'}
           <div class="content">
             {#if notice}<p role="status">{notice}</p>{/if}
-            <Profiles accountsOnly say={text => notice = text} />
+            <Profiles say={text => notice = text} />
           </div>
         {:else if card === 'Contacts'}
           <div class="content">

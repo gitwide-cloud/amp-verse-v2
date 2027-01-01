@@ -41,19 +41,25 @@ impl Server {
     }
 
     pub(super) fn has_household(ctx: &Ctx) -> Result<bool> {
-        ctx.data_dir()
-            .parent()
-            .ok_or_else(failed)?
-            .join("remote/household.json")
-            .try_exists()
-            .map_err(|_| failed())
+        {
+            let dir = ctx.data_dir();
+            let parent = dir.parent().ok_or_else(failed)?;
+            Ok(parent
+                .join("icq/household.json")
+                .try_exists()
+                .map_err(|_| failed())?
+                || parent
+                    .join("remote/household.json")
+                    .try_exists()
+                    .map_err(|_| failed())?)
+        }
     }
     pub(super) async fn refresh_authority(&mut self, ctx: &Ctx, device: &str) -> Result<bool> {
         if Self::has_household(ctx)? {
             self.sessions.remove(device);
             let status = ok(ctx
                 .ask(
-                    "remote",
+                    "icq",
                     "profile_dispatch",
                     json!({"method":"admin_authority","device":device,"params":{}}),
                 )
@@ -75,14 +81,7 @@ impl Server {
         match m {
             "admin_claim" => {
                 // Once household profiles exist, only the local server may bootstrap admin.
-                if ctx
-                    .data_dir()
-                    .parent()
-                    .ok_or_else(failed)?
-                    .join("remote/household.json")
-                    .try_exists()
-                    .map_err(|_| failed())?
-                {
+                if Self::has_household(ctx)? {
                     return Err(denied());
                 }
                 if ctx
@@ -102,7 +101,7 @@ impl Server {
                 self.admin
                     .check(&ctx.data_dir(), ip, &parse::<Admin>(p)?.password, now())?;
                 let name = self.registry()?.device_name(device)?;
-                ok(ctx.ask("remote","profile_dispatch",json!({"method":"unlock_pair","device":device,"name":name,"admin":true,"params":{}})).await)?;
+                ok(ctx.ask("icq","profile_dispatch",json!({"method":"unlock_pair","device":device,"name":name,"admin":true,"params":{}})).await)?;
                 self.sessions.insert(device.into());
                 self.share_unlocks
                     .insert(device.into(), std::time::Instant::now());
@@ -227,9 +226,9 @@ impl Server {
         if p["engine"] == "server" && p["method"] == "web_authority" {
             return Ok(json!(true));
         }
-        if p["engine"] == "remote" && p["method"].as_str().is_some_and(web_server::admin_profile) {
+        if p["engine"] == "icq" && p["method"].as_str().is_some_and(web_server::admin_profile) {
             let name = self.registry()?.device_name(&device)?;
-            return ok(ctx.ask("remote","profile_dispatch",json!({"method":p["method"],"params":p["params"],"device":device,"ip":ip,"name":name,"local":ip.is_loopback(),"server":!self.desktop && ip.is_loopback(),"admin":true})).await);
+            return ok(ctx.ask("icq","profile_dispatch",json!({"method":p["method"],"params":p["params"],"device":device,"ip":ip,"name":name,"local":ip.is_loopback(),"server":!self.desktop && ip.is_loopback(),"admin":true})).await);
         }
         self.admin_action(ctx, &device, ip, "admin", p).await
     }

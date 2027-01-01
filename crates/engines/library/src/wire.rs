@@ -9,6 +9,8 @@ pub struct SetVisibility {
     pub folder: Option<String>,
     #[ts(optional)]
     pub playlist: Option<String>,
+    #[ts(optional)]
+    pub playlists: Option<Vec<String>>,
     pub visibility: Option<Visibility>,
 }
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

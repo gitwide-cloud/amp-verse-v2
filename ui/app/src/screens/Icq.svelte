@@ -3,7 +3,7 @@
   import { Icon } from '@amp/kit'
   import { EngineError, listen } from '../lib/engine'
   import { errorText, icq, type Directory } from '../components/icq/api'
-  import Profiles from '../components/remote/Profiles.svelte'
+  import Profiles from '../components/icq/Profiles.svelte'
   import Workspace from '../components/icq/Workspace.svelte'
 
   import { roster } from '../lib/profiles'
@@ -78,12 +78,12 @@
     const timer = setInterval(resume, 15000)
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('online', resume)
-    const stop = listen(['remote.profiles', 'server.summary_changed'], event => {
-      if (event.topic === 'remote.profiles' || (event.data as {denied?:boolean})?.denied) {
+    const stop = listen(['icq.profiles', 'server.identity_changed', 'server.summary_changed'], event => {
+      if (event.topic === 'server.identity_changed' || (event.data as {denied?:boolean})?.denied) {
         directory = undefined
         cached = undefined
         forget(scope)
-      } else if (busy || directory?.enabled) return
+      } else if (event.topic !== 'icq.profiles' && (busy || directory?.enabled)) return
       void refresh()
     })
     return () => {
@@ -121,7 +121,7 @@
         <button class="amp-btn" onclick={() => refresh()}>Refresh</button>
       {/if}
     </div>
-    {#if !busy}<Profiles accountsOnly />{/if}
+    {#if !busy}<Profiles />{/if}
   </div>
 {/if}
 

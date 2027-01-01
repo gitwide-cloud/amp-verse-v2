@@ -1,6 +1,7 @@
 //! Private server-side messaging. Only the server may assemble the envelope
 //! from its authenticated session and current AMP profile records. Forward only
 //! the client's input field. Never pass client-supplied profiles to this engine.
+mod accounts;
 mod albums;
 mod folder;
 mod forum;
@@ -12,7 +13,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Default)]
-pub struct Icq(Option<Connection>, Option<tokio::task::JoinHandle<()>>);
+pub struct Icq(
+    Option<Connection>,
+    Option<tokio::task::JoinHandle<()>>,
+    accounts::Accounts,
+);
 
 #[derive(Deserialize)]
 struct Profile {
@@ -67,9 +72,10 @@ impl Engine for Icq {
                     spec.allowed = vec![OriginKind::Engine];
                     spec
                 })
+                .chain(accounts::Accounts::methods())
                 .collect(),
             module: None,
-            topics: vec![],
+            topics: vec!["icq.profiles".into()],
             topic_permissions: Default::default(),
             depends_on: vec![],
         }
@@ -77,6 +83,7 @@ impl Engine for Icq {
     async fn start(&mut self, ctx: Ctx) -> Result<(), ApiError> {
         std::fs::create_dir_all(ctx.data_dir())
             .map_err(|_| ApiError::new(ErrorCode::Failed, "Could not open the message folder."))?;
+        accounts::migrate(&ctx)?;
         let db = Connection::open(ctx.data_dir().join("icq.sqlite")).map_err(failed)?;
         install(&db).map_err(failed)?;
         transfer::expire(&db).map_err(failed)?;
@@ -96,7 +103,10 @@ impl Engine for Icq {
         self.0 = Some(db);
         Ok(())
     }
-    async fn handle(&mut self, req: Request, _: &Ctx) -> Outcome {
+    async fn handle(&mut self, req: Request, ctx: &Ctx) -> Outcome {
+        if accounts::profiles::METHODS.contains(&req.method.as_str()) {
+            return self.2.handle(ctx, req).await;
+        }
         match self.dispatch(req) {
             Ok(data) => Outcome::Ok(data),
             Err(e) => Outcome::Error(e),
@@ -406,7 +416,7 @@ mod tests {
     fn open(path: &std::path::Path) -> Icq {
         let db = Connection::open(path).unwrap();
         install(&db).unwrap();
-        Icq(Some(db), None)
+        Icq(Some(db), None, Default::default())
     }
     #[test]
     fn folder_grants_and_expiry() {

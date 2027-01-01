@@ -68,7 +68,7 @@
     let active = true
     if (people.some(p => p.me || p.this_device)) {
       for (const p of people.filter(p => !p.me && !p.this_device).slice(0, 6)) {
-        void call<Shared[]>('remote','share_items',{from_profile:p.id,refresh:false,wait:false}).then(items => {
+        void call<Shared[]>('icq','share_items',{from_profile:p.id,refresh:false,wait:false}).then(items => {
           if (active) shared = [...shared, ...items.filter(i => i.can_copy && i.visibility !== 'private' && ['playlist','smart','crate'].includes(i.kind ?? ''))
             .map(i => ({...i,owner:p.id, name:p.name + ' · ' + i.name}))]
         }).catch(() => {})

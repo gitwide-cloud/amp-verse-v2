@@ -837,7 +837,7 @@ async fn playlist_backup_edit_preserves_missing_slots_and_passes_expected_revisi
     fake.replies
         .lock()
         .unwrap()
-        .insert("remote.share_items".into(), Outcome::Ok(items));
+        .insert("icq.share_items".into(), Outcome::Ok(items));
     fake.replies.lock().unwrap().insert("server.device_playlists".into(),Outcome::Ok(json!({"device":"phone","id":"mix","name":"Mix","source":"abc","song_ids":["one",null,"one"],"total":3,"edit_revision":"v1"})));
     let list = dispatch(Playlists::default(), req("get"), &ctx)
         .await
@@ -915,7 +915,7 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
     fake.replies
         .lock()
         .unwrap()
-        .insert("remote.share_items".into(), Outcome::Ok(items.clone()));
+        .insert("icq.share_items".into(), Outcome::Ok(items.clone()));
     fake.replies.lock().unwrap().insert("server.device_playlists".into(),Outcome::Ok(json!({"device":"sender","id":"mix","source":"abc","song_ids":["one","two","one"],"total":3})));
     let expected = json!(["server:abc:one", "server:abc:two", "server:abc:one"]);
     let dj_get = || {
@@ -1019,7 +1019,7 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
         fake.replies
             .lock()
             .unwrap()
-            .insert("remote.share_items".into(), Outcome::Ok(inaccessible));
+            .insert("icq.share_items".into(), Outcome::Ok(inaccessible));
         assert_eq!(
             dispatch(Playlists::default(), dj_get(), &ctx)
                 .await

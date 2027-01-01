@@ -22,7 +22,7 @@
     try {
       let key = id
       if (kind === 'list') {
-        const items = await call<{id:string,kind:string}[]>('remote','share_items',{from_profile:owner ?? sender,refresh:true,wait:true})
+        const items = await call<{id:string,kind:string}[]>('icq','share_items',{from_profile:owner ?? sender,refresh:true,wait:true})
         if (ticket !== attempt) return
         const lists = items.filter(i => ['playlist','crate'].includes(i.kind))
         let match = lists.find(i => i.id === id)
@@ -30,7 +30,7 @@
           const copies = lists.filter(i => i.id.endsWith(':' + id))
           if (copies.length === 1) match = copies[0]
           if (copies.length > 1) {
-            const result = await call<LinkedProfile[] | {profiles:LinkedProfile[]}>('remote','profiles',{})
+            const result = await call<LinkedProfile[] | {profiles:LinkedProfile[]}>('icq','profiles',{})
             const device = (Array.isArray(result) ? result : result.profiles).find(p => p.id === sender)?.devices?.find(d => d.this)?.id
             match = copies.find(i => device && i.id === device + ':' + id)
             if (!match) throw Error('Copies exist on several devices. Choose the device under My profile, then share its copy.')

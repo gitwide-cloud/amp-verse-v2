@@ -26,13 +26,10 @@ const PASSWORD_FILE: &str = "remote.phc";
 #[path = "../../password_guard.rs"]
 mod access;
 mod guest;
-mod profiles;
-mod shares;
 #[derive(Default)]
 pub struct Remote {
     last_connection: Option<u64>,
     guard: access::Guard,
-    profile_guard: access::Guard,
     session: Option<Session>,
 }
 #[derive(Deserialize, Serialize, TS, Clone)]
@@ -322,9 +319,6 @@ impl Remote {
     async fn run(&mut self, r: Request, ctx: &Ctx) -> Result<Value> {
         let m = r.method.as_str();
         let p = r.params;
-        if profiles::METHODS.contains(&m) {
-            return profiles::handle(ctx, &mut self.profile_guard, &r.origin, m, p).await;
-        }
         if m == "apply_control" {
             if !matches!(&r.origin,Origin::Engine{engine} if engine.as_str()=="server") {
                 return Err(denied());
@@ -543,7 +537,6 @@ impl Engine for Remote {
                 "guest_command",
             ]
             .into_iter()
-            .chain(profiles::METHODS.iter().copied())
             .map(|name| {
                 let mut spec = MethodSpec::local(name);
                 if matches!(name, "play_now" | "guest_command" | "discord_command") {
@@ -552,20 +545,7 @@ impl Engine for Remote {
                 if name == "session_start" {
                     spec.timeout_ms = 20000;
                 }
-                // Client profile calls await Server's 130s signed round trip.
-                // Keep local server dispatch short so a blocked peer cannot stall authorization.
-                if profiles::METHODS.contains(&name)
-                    && !matches!(name, "profile_dispatch" | "share_register" | "share_check")
-                {
-                    spec.timeout_ms = 135_000;
-                }
-                if name == "share_items" {
-                    spec.allowed.push(OriginKind::Engine);
-                }
                 match name {
-                    "profile_dispatch" | "share_register" | "share_check" => {
-                        spec.allowed = vec![OriginKind::Engine]
-                    }
                     "apply_control" => {
                         spec.allowed = vec![OriginKind::Engine];
                         spec.timeout_ms = 123000;

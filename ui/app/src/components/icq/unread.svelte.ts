@@ -1,7 +1,7 @@
 import { icq } from './api'
 
 type Entry = { sender:string, board:boolean, file:boolean, count:number }
-export const unread = $state({ rows: [] as Entry[] })
+export const unread = $state({ rows: [] as Entry[], requests: 0 })
 let version = 0
 export function clearCounts() {
   version++

@@ -223,6 +223,19 @@ impl Transfers {
             .as_u64()
             .filter(|s| (2..=CAP as u64).contains(s))
             .ok_or_else(bad)? as usize;
+        // A signed probe compares only this authenticated device's current snapshot.
+        // Older peers can keep sending the existing chunk format unchanged.
+        if p["probe"] == true {
+            let unchanged = match store(ctx, owner, false)? {
+                Some(db) => db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM current JOIN versions USING(hash) WHERE hash=?1 AND length(body)=?2)",
+                    params![key, size as u64],
+                    |r| r.get::<_, bool>(0),
+                ).map_err(|_| failed())?,
+                None => false,
+            };
+            return Ok(json!({"unchanged":unchanged}));
+        }
         let offset = p["offset"]
             .as_u64()
             .filter(|n| *n < size as u64)
@@ -369,6 +382,20 @@ impl Server {
     }
     async fn upload_playlists(&self, ctx: &Ctx, raw: &[u8]) -> Result<Value> {
         let hash = digest(raw);
+        if let Ok(reply) = self
+            .send(
+                ctx,
+                "playlist_backup",
+                json!({"probe":true,"hash":hash,"size":raw.len()}),
+            )
+            .await
+        {
+            if reply["unchanged"] == true {
+                return Ok(
+                    json!({"bytes":raw.len(),"playlists":documents(raw)?.len(),"changed":false}),
+                );
+            }
+        }
         for (i, part) in raw.chunks(CHUNK).enumerate() {
             let offset = i * CHUNK;
             let ack=self.send(ctx,"playlist_backup",json!({"offset":offset,"size":raw.len(),"hash":hash,"data":STANDARD.encode(part)})).await?;
@@ -414,7 +441,7 @@ impl Server {
                 "count":if d.visibility=="public"{d.public_song_ids.len()}else{d.song_ids.len()}})
             })
             .collect::<Vec<_>>();
-        match ctx.ask("remote","profile_dispatch",json!({"method":"share_register","device":device,"params":{"device":device,"snapshot":snapshot,"expected_profile":expected_profile}})).await{
+        match ctx.ask("icq","profile_dispatch",json!({"method":"share_register","device":device,"params":{"device":device,"snapshot":snapshot,"expected_profile":expected_profile}})).await{
             Outcome::Ok(_)=>Ok(()),
             Outcome::Error(e) if e.code==ErrorCode::NotInstalled=>Ok(()),
             Outcome::Error(e)=>Err(e),
@@ -475,7 +502,7 @@ impl Server {
             let own = viewer.is_none() || (v == owner && !p["from_profile"].is_string());
             let mut policy = match ctx
                 .ask(
-                    "remote",
+                    "icq",
                     "profile_dispatch",
                     json!({"method":"playlist_access","device":v,"params":{"owner_device":owner}}),
                 )
@@ -795,6 +822,33 @@ mod tests {
             host.incoming(&ctx, addr, &send(&data)).await.unwrap()["changed"],
             false
         );
+        let probe = |key: &SigningKey, device: &str, raw: &[u8]| {
+            auth::sign(
+                key,
+                device,
+                "playlist_backup",
+                json!({"probe":true,"hash":digest(raw),"size":raw.len()}),
+                now(),
+            )
+        };
+        assert_eq!(
+            host.incoming(&ctx, addr, &probe(&first, &a, &data))
+                .await
+                .unwrap()["unchanged"],
+            true
+        );
+        assert_eq!(
+            host.incoming(&ctx, addr, &probe(&second, &b, &data))
+                .await
+                .unwrap()["unchanged"],
+            false
+        );
+        assert_eq!(
+            host.incoming(&ctx, addr, &probe(&first, &a, b"[]"))
+                .await
+                .unwrap()["unchanged"],
+            false
+        );
         let raw2 = serde_json::to_vec(&vec![doc("own", "private")]).unwrap();
         save(&ctx, &b, &raw2).unwrap();
         assert_eq!(current(&ctx, &b).unwrap().len(), 1);
@@ -803,14 +857,14 @@ mod tests {
         let mut edit =
             json!({"device":a,"from_profile":"one","id":"secret","profile_edit":{"action":"get"}});
         fake.replies.lock().unwrap().insert(
-            "remote.profile_dispatch".into(),
+            "icq.profile_dispatch".into(),
             Outcome::Ok(
                 json!({"profile":"two","owner":"one","mode":"all","limits":{"admin":true}}),
             ),
         );
         assert!(host.device_playlists(&ctx, Some(&b), &edit).await.is_err());
         fake.replies.lock().unwrap().insert(
-            "remote.profile_dispatch".into(),
+            "icq.profile_dispatch".into(),
             Outcome::Ok(
                 json!({"profile":"one","owner":"one","mode":"all","limits":{"admin":true}}),
             ),
@@ -828,10 +882,7 @@ mod tests {
             host.device_playlists(&ctx, Some(&a), &edit).await.unwrap()["name"],
             "Updated"
         );
-        fake.replies
-            .lock()
-            .unwrap()
-            .remove("remote.profile_dispatch");
+        fake.replies.lock().unwrap().remove("icq.profile_dispatch");
         let conn = Connection::open(ctx.data_dir().join("uploads.sqlite3")).unwrap();
         conn.execute_batch("CREATE TABLE backup_links(device TEXT,local_id TEXT,song TEXT,PRIMARY KEY(device,local_id))").unwrap();
         for (device, song) in [(&a, "S1"), (&b, "S2")] {
@@ -848,7 +899,7 @@ mod tests {
         assert_eq!(own["local_ids"], json!(["a", "b", "a"]));
         assert_eq!(own["song_ids"], json!(["S1", null, "S1"]));
         fake.replies.lock().unwrap().insert(
-            "remote.profile_dispatch".into(),
+            "icq.profile_dispatch".into(),
             Outcome::Ok(json!({"limits":{"admin":false,"max_rating":"all"}})),
         );
         assert!(
@@ -892,7 +943,7 @@ mod tests {
         station["kind"] = json!("smart");
         *host.collections.host_lists.active.lock().unwrap() =
             serde_json::to_vec(&vec![station, doc("keep", "public")]).unwrap();
-        fake.replies.lock().unwrap().insert("remote.profile_dispatch".into(),Outcome::Ok(json!({"limits":{"admin":true},"mode":"all","owner":"dad","deleted_stations":["host:radio"]})));
+        fake.replies.lock().unwrap().insert("icq.profile_dispatch".into(),Outcome::Ok(json!({"limits":{"admin":true},"mode":"all","owner":"dad","deleted_stations":["host:radio"]})));
         for viewer in [None, Some(b.as_str())] {
             assert!(
                 host.device_playlists(&ctx, viewer, &json!({"device":"host","id":"radio"}))
@@ -908,7 +959,7 @@ mod tests {
         }
         *host.collections.host_lists.active.lock().unwrap() = data.clone();
         fake.replies.lock().unwrap().insert(
-            "remote.profile_dispatch".into(),
+            "icq.profile_dispatch".into(),
             Outcome::Ok(json!({"limits":{"admin":true},"mode":"public","owner":"dad"})),
         );
         let host_page = host

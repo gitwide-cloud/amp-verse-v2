@@ -64,7 +64,7 @@
   let rows: SongInfo[] = $state([])
   let status: 'loading' | 'slow' | 'ready' | 'missing' | 'error' = $state('loading')
   let problem = $state('')
-  let dialog: 'partner' | 'visibility' | 'choose' | 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | 'demo' | null = $state(null)
+  let dialog: 'partner' | 'visibility' | 'bulkVisibility' | 'choose' | 'new' | 'crate' | 'rename' | 'delete' | 'addlist' | 'crateset' | 'demo' | null = $state(null)
   let smartOpen = $state(false)
   let smartEdit: { id: string | null, value: Smart } | null = $state(null)
   let nameField = $state('')
@@ -443,6 +443,24 @@
   }
   $effect(() => { void refreshActions(selectedId) })
   onMount(() => listen(['core.engines','server.partners'], () => { void refreshActions(selectedId) }))
+  let bulkIds: string[] = $state([])
+  let bulkLevel = $state('public')
+  async function openBulkVisibility() {
+    await act(async () => {
+      const all = await call<Summary[]>('playlists', 'list', {})
+      bulkIds = all.filter(l => !l.id.startsWith('circle:') && (stations ? kindOf(l) === 'smart' : crates ? kindOf(l) === 'crate' : kindOf(l) === 'playlist')).map(l => l.id)
+      if (!bulkIds.length) throw new Error('No local lists to update.')
+      bulkLevel = 'public'; dialog = 'bulkVisibility'
+    })
+  }
+  async function applyBulkVisibility() {
+    await act(async () => {
+      const r = await call<{ changed: number }>('library', 'set_visibility', { playlists: bulkIds, visibility: bulkLevel })
+      dialog = null
+      await refreshActions(selectedId)
+      note = `Visibility updated for ${r.changed} lists.`
+    })
+  }
   function setVisibility(level:string) {
     const playlist = selectedId
     dialog = null
@@ -527,6 +545,7 @@
   <aside class="lists" class:collapsed={editing && !!selected} aria-label="Browse lists">
     <div class="searchbar">
       <input type="search" class="amp-field" placeholder={stations ? 'Search stations' : crates ? 'Search crates' : 'Search playlists'} aria-label="Search lists" bind:value={query}/>
+      {#if available.has('library.set_visibility')}<button class="amp-btn" disabled={busy} onclick={openBulkVisibility}>Bulk visibility</button>{/if}
       <button class="amp-btn primary" onclick={() => { nameField = ''; if (stations) { smartEdit = null; smartOpen = true } else dialog = crates ? 'crate' : 'choose' }}>+ New</button>
     </div>
     <PeopleLists {crates} oncopy={() => void loadLists()} localIds={visibleLists.map(l => l.id)} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')}>
@@ -670,6 +689,18 @@
   <button class="amp-btn" onclick={()=>{sendingToDj=false;void sendToDj()}}>Manual DJ</button>
   <button class="amp-btn primary" onclick={()=>{sendingToDj=false;void sendToAi()}}>DJ AI</button>
 </Dialog>
+<Dialog open={dialog === 'bulkVisibility'} title="Bulk visibility" onclose={() => (dialog = null)}>
+  <p>Apply to all {bulkIds.length} {stations ? 'stations' : crates ? 'crates' : 'playlists'} on this device, including ones outside the current search. Individual song permissions stay unchanged.</p>
+  {#each ['private','unlisted','public'] as level}
+    <button class="amp-btn" aria-pressed={bulkLevel === level} onclick={() => (bulkLevel = level)}>{level === bulkLevel ? '✓ ' : ''}{level === 'public' ? 'Public' : level === 'private' ? 'Private' : 'Unlisted'}</button>
+  {/each}
+  {#if note}<p class="amp-error">{note}</p>{/if}
+  {#snippet actions()}
+    <button class="amp-btn" onclick={() => (dialog = null)}>Cancel</button>
+    <button class="amp-btn primary" disabled={busy || !bulkIds.length} onclick={applyBulkVisibility}>Apply to {bulkIds.length} lists</button>
+  {/snippet}
+</Dialog>
+
 <Dialog open={dialog === 'visibility'} title="Visibility" onclose={() => (dialog = null)}>
   <p>{selected?.name} · Sharing a list keeps each song’s own permissions.</p>
   {#each ['private','unlisted','public'] as level}

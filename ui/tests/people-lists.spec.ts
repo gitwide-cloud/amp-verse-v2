@@ -8,13 +8,13 @@ test('Playlists shows People, their lists, and requests an unlisted one', async 
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
       const ok = (v: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: v }))
-      if (r.kind === 'request' && r.engine === 'remote' && r.method === 'profiles')
+      if (r.kind === 'request' && r.engine === 'icq' && r.method === 'profiles')
         return ok([{ id: 'me', name: 'Dad', this_device: true, devices: [{ id: 'rog', name: 'ROG' }] }, { id: 'k', name: 'Kenny', devices: [{ id: 'rog', name: 'ROG' }], color: '#3ddc84', can_view: true, why: 'parent' }])
-      if (r.kind === 'request' && r.engine === 'remote' && r.method === 'share_items' && r.params?.from_profile === 'me')
+      if (r.kind === 'request' && r.engine === 'icq' && r.method === 'share_items' && r.params?.from_profile === 'me')
         return ok([{ id: 'rog:a', device: 'rog', name: 'Laptop list', kind: 'playlist', can_copy: true }, { id: 'b:b', device: 'b', name: 'Other list', kind: 'playlist', can_copy: true }])
-      if (r.kind === 'request' && r.engine === 'remote' && r.method === 'share_items' && r.params?.from_profile === 'k')
+      if (r.kind === 'request' && r.engine === 'icq' && r.method === 'share_items' && r.params?.from_profile === 'k')
         return ok([{ id: 'g', device: 'rog', name: 'Gaming mix', kind: 'playlist', can_copy: true, count: 64 }, { id: 'p', name: 'Party mix', kind: 'playlist', requested: null }])
-      if (r.kind === 'request' && r.engine === 'remote' && r.method === 'share_request') { asked.request = r.params; return ok({ request: 'r1' }) }
+      if (r.kind === 'request' && r.engine === 'icq' && r.method === 'share_request') { asked.request = r.params; return ok({ request: 'r1' }) }
       if (r.kind === 'request' && r.engine === 'playlists' && r.method === 'copy') { asked.copy = r.params; return ok({ id: 'new' }) }
       server.send(m)
     })
@@ -51,7 +51,7 @@ test('an empty linked station can be deleted by its owner above Android navigati
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
       const ok = (v:unknown) => ws.send(JSON.stringify({kind:'reply',id:r.id,ok:v}))
-      if (r.kind === 'request' && r.engine === 'remote') {
+      if (r.kind === 'request' && r.engine === 'icq') {
         if (r.method === 'profiles') return ok([{id:'me',name:'Dad',this_device:true,devices:[]}])
         if (r.method === 'share_items') return ok(deleted ? [] : [{id:'rog:test',device:'rog',name:'Electric',kind:'playlist',smart:true,count:0,can_copy:true}])
         if (r.method === 'share_delete_station') {

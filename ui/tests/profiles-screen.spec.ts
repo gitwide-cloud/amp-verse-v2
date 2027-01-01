@@ -15,7 +15,7 @@ test('ICQ lists profiles, answers a request, and shows parental controls only wh
       const r = JSON.parse(String(m))
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
       if (r.method === 'icq' && r.params.op === 'directory') return reply({ enabled: false, host: true, me: profiles[0], profiles })
-      if (r.kind !== 'request' || r.engine !== 'remote') return server.send(m)
+      if (r.kind !== 'request' || r.engine !== 'icq') return server.send(m)
       if (r.method === 'profiles') return reply(profiles)
       if (r.method === 'requests') return reply(requests)
       if (r.method === 'profile_answer_link') { asked.link = r.params; profiles[0].link_requests = []; return reply(null) }
@@ -27,7 +27,6 @@ test('ICQ lists profiles, answers a request, and shows parental controls only wh
   })
   await page.goto('http://127.0.0.1:18790/#/icq')
 
-  await expect(page.getByRole('link', { name: '2 devices linked', exact: true })).toHaveAttribute('href', '#/remote')
   await expect(page.getByRole('complementary', { name: 'Pedro' })).toBeVisible()
   const req = page.getByRole('region', { name: 'Requests' }).filter({ hasText: 'requested' })
   await expect(req.getByText('Wife requested Edm')).toBeVisible()
