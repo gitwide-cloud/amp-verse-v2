@@ -8,6 +8,7 @@ test('DJ browser loads a playlist and the menu folds', async ({ page }) => {
     ws.onMessage(m => {
       const r = JSON.parse(String(m))
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.kind === 'request' && r.engine === 'server' && r.method === 'dj_sources') return reply([])
       if (r.kind === 'request' && r.engine === 'playlists' && r.method === 'list')
         return reply([{ id: 'p1', name: 'Party Hype', smart: true }, { id: 'p2', name: 'Road trip', smart: false }, { id: 'c1', name: 'Warmup', smart: false, kind: 'crate' }])
       if (r.kind === 'request' && r.engine === 'playlists' && r.method === 'get')
