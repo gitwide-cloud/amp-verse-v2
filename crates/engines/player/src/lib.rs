@@ -30,14 +30,27 @@ fn parse<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
     serde_json::from_value(v).map_err(|_| bad())
 }
 
-async fn advance_stream(ctx: Ctx, params: Value) {
+async fn advance_stream(
+    ctx: Ctx,
+    params: Value,
+    mixer: Arc<Mutex<Mixer>>,
+    deadline: tokio::time::Instant,
+) {
     // The handler rechecks the song and index on every request, including retries.
     for delay in [0, 500, 1500] {
         if delay != 0 {
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
-        match ctx.ask("player", "advance_stream", &params).await {
-            Outcome::Error(e)
+        if mixer.lock().unwrap().advance_deadline != Some(deadline) {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        let request = ctx.ask("player", "advance_stream", &params);
+        match tokio::time::timeout_at(deadline, request).await {
+            Ok(Outcome::Ok(_)) => return,
+            Ok(Outcome::Error(e))
                 if matches!(
                     e.code,
                     ErrorCode::Busy
@@ -45,8 +58,18 @@ async fn advance_stream(ctx: Ctx, params: Value) {
                         | ErrorCode::Failed
                         | ErrorCode::RateLimited
                 ) => {}
-            _ => return,
+            _ => break,
         }
+    }
+    let mut m = mixer.lock().unwrap();
+    if m.advance_deadline == Some(deadline)
+        && params["index"] == m.index
+        && let Some((song, next)) = m.stream_boundary()
+        && params["song"] == song
+    {
+        m.reset();
+        m.index = next;
+        m.changed(&ctx, false);
     }
 }
 
@@ -156,6 +179,7 @@ struct Mixer {
     retired: Option<Clip>,
     settings: Settings,
     limiter: dsp::LookaheadLimiter,
+    advance_deadline: Option<tokio::time::Instant>,
     dirty: bool,
     drain: usize,
 }
@@ -181,6 +205,7 @@ impl Default for Mixer {
             sleep: None,
             settings: Settings::default(),
             limiter: dsp::LookaheadLimiter::new(RATE as u32),
+            advance_deadline: None,
             dirty: false,
             drain: 0,
         }
@@ -294,6 +319,7 @@ impl Mixer {
         }
     }
     fn reset(&mut self) {
+        self.advance_deadline = None;
         self.ads.reset();
         self.sleep = None;
         self.preview = None;
@@ -537,9 +563,14 @@ impl Player {
                 }
                 chapter_end = boundary;
                 if m.dirty {
-                    if let Some((song, _)) = m.stream_boundary() {
+                    if m.advance_deadline.is_none()
+                        && let Some((song, _)) = m.stream_boundary()
+                    {
                         let params = json!({"index":m.index,"song":song});
-                        tokio::spawn(advance_stream(ctx.clone(), params));
+                        // Android holds its foreground service for 65 seconds across a handoff.
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+                        m.advance_deadline = Some(deadline);
+                        tokio::spawn(advance_stream(ctx.clone(), params, mixer.clone(), deadline));
                     }
                     if m.status != Status::Playing {
                         m.checkpoint(&ctx);
@@ -1205,7 +1236,7 @@ impl Player {
             }
             "advance_stream" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="player") =>
             {
-                let index = {
+                let (index, deadline) = {
                     let m = self.mixer.lock().unwrap();
                     let Some((id, next)) = m.stream_boundary() else {
                         return Ok(Value::Null);
@@ -1213,10 +1244,15 @@ impl Player {
                     if p["index"] != m.index || p["song"] != id {
                         return Ok(Value::Null);
                     }
-                    next
+                    let Some(deadline) = m.advance_deadline else {
+                        return Ok(Value::Null);
+                    };
+                    (next, deadline)
                 };
-                return self
-                    .play(
+                // A core request timeout only drops the reply, so bound the decoder open too.
+                return tokio::time::timeout_at(
+                    deadline,
+                    self.play(
                         ctx,
                         Play {
                             song: None,
@@ -1225,8 +1261,10 @@ impl Player {
                         false,
                         0.,
                         name == "previous",
-                    )
-                    .await;
+                    ),
+                )
+                .await
+                .map_err(|_| failed())?;
             }
             "play" => {
                 let seconds = match p.get("seconds") {

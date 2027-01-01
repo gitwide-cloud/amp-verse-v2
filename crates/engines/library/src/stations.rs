@@ -70,11 +70,13 @@ fn sonic_order(rows: &mut [Row<'_>], station: &Value, recent: &HashSet<&str>, la
         while let Some(&first) = pool.first() {
             let next = if let Some(i) = previous {
                 let pivot = (projection(&rows[i]), i);
+                // Equal projections can hide the seed's closest match. Scan the pool once.
+                let limit = if order == 0 { pool.len() } else { 64 };
                 let candidates = pool
                     .range(..pivot)
                     .rev()
-                    .take(64)
-                    .chain(pool.range(pivot..).take(64));
+                    .take(limit)
+                    .chain(pool.range(pivot..).take(limit));
                 candidates
                     .map(|&candidate| {
                         let row = &rows[candidate.1];
@@ -594,6 +596,26 @@ mod tests {
         tune(&mut rows, &r, &HashSet::from(["a"]), &HashSet::new());
         assert_eq!(rows[0].id, "b");
         assert_eq!(rows[2].id, "c");
+    }
+    #[test]
+    fn sonic_seed_finds_match_beyond_equal_projections() {
+        let mut sound = [0.; 12];
+        sound[0] = 1.;
+        let mut other = sound;
+        other.swap(0, 1);
+        let ids: Vec<_> = (0..65).map(|i| i.to_string()).collect();
+        let mut rows = vec![sample("seed")];
+        rows[0].sonic = Some(sound);
+        rows.extend(ids.iter().map(|id| Row {
+            sonic: Some(other),
+            ..sample(id)
+        }));
+        rows.push(Row {
+            sonic: Some(sound),
+            ..sample("twin")
+        });
+        sonic_order(&mut rows, &json!({"seed":"seed"}), &HashSet::new(), None);
+        assert_eq!(rows.last().unwrap().score, 0.);
     }
     #[test]
     fn sonic_station_follows_each_pick_after_source_and_filter_selection() {

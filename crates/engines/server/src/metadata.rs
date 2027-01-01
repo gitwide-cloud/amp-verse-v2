@@ -70,6 +70,15 @@ fn read(dir: &std::path::Path, scope: &str, key: &str) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
+fn page_is_current(request: &mut Value, cached: &Value) -> bool {
+    if request["mirror_version"].is_string() {
+        return cached["mirror_version"] == request["mirror_version"];
+    }
+    // Ordinary lists have no index version. Revalidate the authorized page even at equal counts.
+    request["_catalog_digest"] = json!(dj_identity("metadata-1", &cached.to_string()));
+    false
+}
+
 pub(super) fn conditional(p: &Value, answer: Value) -> Value {
     if let Some(expected) = p["_catalog_digest"].as_str()
         && expected == dj_identity("metadata-1", &answer.to_string())
@@ -744,20 +753,30 @@ impl Server {
             p["device"].as_str().ok_or_else(bad)?,
             p["id"].as_str().ok_or_else(bad)?
         );
-        let page = match read(&dir, scope, &key)
-            .filter(|data| data["mirror_version"] == p["mirror_version"])
+        let mut request = p.clone();
+        let cached = read(&dir, scope, &key);
+        let page = if cached
+            .as_ref()
+            .is_some_and(|v| page_is_current(&mut request, v))
         {
-            Some(data) => data,
-            None => {
-                let data = self.send(ctx, "device_playlists", p.clone()).await?;
-                if data["device"] != p["device"]
-                    || data["id"] != p["id"]
-                    || data["song_ids"].as_array().is_none_or(|a| a.len() > 200)
-                {
-                    return Err(failed());
+            cached.ok_or_else(failed)?
+        } else {
+            match self.send(ctx, "device_playlists", request).await {
+                Ok(data) if data["_unchanged"] == true => cached.ok_or_else(failed)?,
+                Err(e) if transport::disconnected(&e) && p["mirror_version"].is_null() => {
+                    cached.filter(|v| v["mirror_version"].is_null()).ok_or(e)?
                 }
-                save_summary(&dir, scope, &key, &data).map_err(|_| failed())?;
-                data
+                Err(e) => return Err(e),
+                Ok(data) => {
+                    if data["device"] != p["device"]
+                        || data["id"] != p["id"]
+                        || data["song_ids"].as_array().is_none_or(|a| a.len() > 200)
+                    {
+                        return Err(failed());
+                    }
+                    save_summary(&dir, scope, &key, &data).map_err(|_| failed())?;
+                    data
+                }
             }
         };
         db(&dir)
@@ -1078,6 +1097,20 @@ mod tests {
         assert_eq!(updates.len(), 2);
         assert_eq!(updates[0], &json!({"sources":sources,"scope":"one"}));
         assert_eq!(updates[1]["sources"], json!([]));
+    }
+    #[test]
+    fn regular_page_revalidates_same_count_replacement() {
+        let old = json!({"total":2,"song_ids":["a","b"]});
+        let new = json!({"total":2,"song_ids":["a","c"]});
+        let mut request = json!({"mirror_version":null});
+        assert!(!page_is_current(&mut request, &old));
+        assert_eq!(conditional(&request, old), json!({"_unchanged":true}));
+        assert_eq!(conditional(&request, new.clone()), new);
+        let mut versioned = json!({"mirror_version":"v1"});
+        let original = json!({"mirror_version":"v1"});
+        let changed = json!({"mirror_version":"v2"});
+        assert!(page_is_current(&mut versioned, &original));
+        assert!(!page_is_current(&mut versioned, &changed));
     }
     #[test]
     fn snapshot_is_scoped_ordered_and_purges_hidden_rows() {

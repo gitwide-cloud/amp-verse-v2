@@ -1043,15 +1043,45 @@ async fn stream_handoff_bounds_retries_and_respects_denial() {
     let core = Arc::new(FakeCore::default());
     let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
     let params = json!({"song":"server:two","index":1});
-    for (code, expected) in [(ErrorCode::Busy, 3), (ErrorCode::Denied, 1)] {
+    for (code, expected, budget) in [
+        (ErrorCode::Busy, 3, 60),
+        (ErrorCode::Denied, 1, 60),
+        (ErrorCode::Timeout, 0, 0),
+    ] {
         core.replies.lock().unwrap().insert(
             "player.advance_stream".into(),
             Outcome::Error(ApiError::new(code, "fixture")),
         );
-        advance_stream(ctx.clone(), params.clone()).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(budget);
+        let mixer = Arc::new(Mutex::new(Mixer {
+            ids: vec!["one".into(), "server:two".into(), "server:three".into()],
+            index: 1,
+            current: Some(Clip {
+                samples: vec![0.1; 32],
+                lufs: None,
+            }),
+            frame: 16,
+            advance_deadline: Some(deadline),
+            ..Default::default()
+        }));
+        advance_stream(ctx.clone(), params.clone(), mixer.clone(), deadline).await;
+        {
+            let m = mixer.lock().unwrap();
+            assert_eq!(m.index, 2);
+            assert!(m.status == Status::Stopped);
+            assert!(m.report().get("advancing_stream").is_none());
+        }
         let mut calls = core.calls.lock().unwrap();
         assert_eq!(calls.len(), expected);
         assert!(calls.iter().all(|c| c.params == params));
         calls.clear();
     }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let mut mixer = Mixer {
+        advance_deadline: Some(deadline),
+        ..Default::default()
+    };
+    mixer.reset();
+    advance_stream(ctx, params, Arc::new(Mutex::new(mixer)), deadline).await;
+    assert!(core.calls.lock().unwrap().is_empty());
 }
